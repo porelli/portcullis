@@ -1049,8 +1049,15 @@ expect_ok "pki_node: node-control role (hub.control, client only, 30 d)" \
   grep -q 'write pki_node/roles/node-control allowed_domains=hub.control allow_subdomains=false allow_bare_domains=true .* client_flag=true server_flag=false .* ttl=720h max_ttl=720h no_store=false not_before_duration=30s' "$STUB_DIR/pki-calls"
 expect_ok "pki_node: node-link role (link.control, client only, 90 d)" \
   grep -q 'write pki_node/roles/node-link allowed_domains=link.control allow_subdomains=false allow_bare_domains=true .* client_flag=true server_flag=false .* ttl=2160h max_ttl=2160h no_store=false not_before_duration=30s' "$STUB_DIR/pki-calls"
+# HA (contract §17.5): nodeadm's three roles.
+expect_ok "pki_node: node-cluster role (client + server, 30 d, subdomains of cluster.portcullis.internal)" \
+  grep -q 'write pki_node/roles/node-cluster allowed_domains=cluster.portcullis.internal allow_subdomains=true allow_bare_domains=false .* client_flag=true server_flag=true .* ttl=720h max_ttl=720h' "$STUB_DIR/pki-calls"
+expect_ok "pki_node: node-frontdoor role (frontdoor.control, client only, 30 d)" \
+  grep -q 'write pki_node/roles/node-frontdoor allowed_domains=frontdoor.control allow_subdomains=false allow_bare_domains=true .* client_flag=true server_flag=false .* ttl=720h max_ttl=720h' "$STUB_DIR/pki-calls"
+expect_ok "pki_node: node-nodeadm role (nodeadm.control + its serving name, client + server, 30 d)" \
+  grep -q 'write pki_node/roles/node-nodeadm allowed_domains=nodeadm.control,nodeadm.portcullis-nodeadm.svc allow_subdomains=false allow_bare_domains=true .* client_flag=true server_flag=true .* ttl=720h max_ttl=720h' "$STUB_DIR/pki-calls"
 expect_eq "pki_node: every node role refuses IP / URI / other SANs and the CSR's names" \
-  "$(grep 'write pki_node/roles/' "$STUB_DIR/pki-calls" | grep -c 'allow_any_name=false allow_localhost=false allow_wildcard_certificates=false enforce_hostnames=true use_csr_common_name=false use_csr_sans=false allow_ip_sans=false allowed_uri_sans= allowed_other_sans=')" 3
+  "$(grep 'write pki_node/roles/' "$STUB_DIR/pki-calls" | grep -c 'allow_any_name=false allow_localhost=false allow_wildcard_certificates=false enforce_hostnames=true use_csr_common_name=false use_csr_sans=false allow_ip_sans=false allowed_uri_sans= allowed_other_sans=')" 6
 expect_ok "pki_node: CRL auto-rebuild + delta" grep -q 'write pki_node/config/crl .*enable_delta=true' "$STUB_DIR/pki-calls"
 NODE_C="$PKI_ROOT/certs"
 expect_ok "pki_node: certs/node-ca.crt is pki_node's CA" cmp -s "$NODE_C/node-ca.crt" "$STUB_DIR/pem/node"
@@ -1117,9 +1124,15 @@ NODE_POLICY="$(awk '
 NODE_POLICY_WANT="$(printf '%s\n' \
   'pki_node/sign/node-worker update deny=alt_names,ip_sans,uri_sans,other_sans' \
   'pki_node/sign/node-control update deny=alt_names,ip_sans,uri_sans,other_sans' \
+  'pki_node/sign/node-cluster update deny=alt_names,ip_sans,uri_sans,other_sans' \
+  'pki_node/sign/node-frontdoor update deny=alt_names,ip_sans,uri_sans,other_sans' \
+  'pki_node/sign/node-nodeadm update' \
   'pki_node/cert/* read' 'pki_node/revoke update' 'pki_node/crl/rotate read' | sort)"
-expect_eq "enroll.hcl: the pki_node paths are exactly sign node-worker / node-control (no SANs), cert read, revoke, crl/rotate" \
+expect_eq "enroll.hcl: the pki_node paths are exactly sign node-worker / node-control / node-cluster / node-frontdoor (no SANs), node-nodeadm, cert read, revoke, crl/rotate" \
   "$NODE_POLICY" "$NODE_POLICY_WANT"
+# node-nodeadm takes exactly its one SAN and the CN out of the SANs.
+expect_eq "enroll.hcl: node-nodeadm's allowed_parameters pin the CN, its one alt_names value and exclude_cn_from_sans" \
+  "$(sed -n '/path "pki_node\/sign\/node-nodeadm"/,/^}/p' "$HERE/../vault/policies/enroll.hcl" | grep -cE '"(common_name" += \["nodeadm.control"\]|alt_names" += \["nodeadm.portcullis-nodeadm.svc"\]|exclude_cn_from_sans" = \["true"\]|csr" += \[\]|ttl" += \[\])')" 5
 expect_fail "enroll.hcl: never node-link, issue, roles, root or a pki_node wildcard" \
   grep -Eq 'path "pki_node/(sign/node-link|issue|roles|root|sign-verbatim|intermediate|config|\*|sign/\*)' "$HERE/../vault/policies/enroll.hcl"
 
@@ -1138,10 +1151,10 @@ expect_ok "cli cert sync error keeps the list" grep -qx '11:22' "$PKI_ROOT/certs
 # ══ monitoring: alertmanager config, textfile metrics ═════
 # shellcheck source=../scripts/lib/monitoring.sh
 source "$HERE/../scripts/lib/monitoring.sh"
-am() { env -u ALERT_WEBHOOK_URL -u ALERT_NTFY_URL -u ALERT_SMTP_SMARTHOST -u ALERT_SMTP_TO "$@" bash -c \
+am() { env -u ALERT_WEBHOOK_URL -u ALERT_NTFY_URL -u ALERT_SMTP_SMARTHOST -u ALERT_SMTP_TO -u ALERT_WATCHDOG_URL "$@" bash -c \
   "source '$HERE/../scripts/lib/common.sh'; source '$HERE/../scripts/lib/monitoring.sh'; alertmanager_config"; }
 OUT="$(am)"
-expect_eq "alertmanager: default receiver has no integrations" "$(printf '%s' "$OUT" | jq -c '.receivers')" '[{"name":"portcullis"}]'
+expect_eq "alertmanager: default receiver has no integrations (+ the Watchdog's empty null)" "$(printf '%s' "$OUT" | jq -c '.receivers')" '[{"name":"portcullis"},{"name":"null"}]'
 expect_eq "alertmanager: route to it" "$(printf '%s' "$OUT" | jq -r '.route.receiver')" portcullis
 OUT="$(am ALERT_WEBHOOK_URL='https://hooks.example/x?a="b"' ALERT_NTFY_URL=https://ntfy.sh/topic)"
 expect_eq "alertmanager: webhook + ntfy (JSON-escaped)" "$(printf '%s' "$OUT" | jq -r '[.receivers[0].webhook_configs[].url] | join(" ")')" \
@@ -1150,6 +1163,62 @@ OUT="$(am ALERT_SMTP_SMARTHOST=smtp.example:587 ALERT_SMTP_TO=ops@example ALERT_
 expect_eq "alertmanager: smtp receiver" "$(printf '%s' "$OUT" | jq -c '.receivers[0].email_configs[0] | [.to, .from, .smarthost, .auth_password, .require_tls]')" \
   '["ops@example","portcullis@d.example","smtp.example:587","p'"'"'w\"d",true]'
 expect_eq "alertmanager: smtp needs a recipient" "$(am ALERT_SMTP_SMARTHOST=smtp.example:587 | jq '.receivers[0] | has("email_configs")')" false
+OUT="$(am ALERT_WATCHDOG_URL='https://watchdog.example/ping')"
+expect_eq "alertmanager: watchdog receiver exists when url is set" "$(printf '%s' "$OUT" | jq -r '.receivers[] | select(.name == "watchdog") | .webhook_configs[0].url')" \
+  'https://watchdog.example/ping'
+expect_eq "alertmanager: watchdog route always exists (set case)" "$(printf '%s' "$OUT" | jq -r '.route.routes[0].matchers[0]')" 'alertname = Watchdog'
+expect_eq "alertmanager: watchdog route goes to watchdog when url is set" "$(printf '%s' "$OUT" | jq -r '.route.routes[0].receiver')" 'watchdog'
+OUT="$(am)"
+expect_eq "alertmanager: null receiver exists when watchdog url is unset" "$(printf '%s' "$OUT" | jq -r '.receivers[] | select(.name == "null") | .name')" 'null'
+expect_eq "alertmanager: watchdog route goes to null when url is unset" "$(printf '%s' "$OUT" | jq -r '.route.routes[0].receiver')" 'null'
+expect_eq "alertmanager: watchdog route always exists (unset case)" "$(printf '%s' "$OUT" | jq -r '.route.routes[0].matchers[0]')" 'alertname = Watchdog'
+expect_eq "alertmanager: the Watchdog's route is the only child route, it doesn't continue" "$(printf '%s' "$OUT" | jq -c '[(.route.routes | length), (.route.routes[0] | has("continue"))]')" '[1,false]'
+expect_eq "alertmanager: the null receiver has no integration" "$(printf '%s' "$OUT" | jq -c '.receivers[] | select(.name == "null")')" '{"name":"null"}'
+expect_eq "alertmanager: no watchdog receiver without the url" "$(printf '%s' "$OUT" | jq '[.receivers[] | select(.name == "watchdog")] | length')" 0
+OUT="$(am ALERT_WATCHDOG_URL='https://watchdog.example/ping')"
+expect_eq "alertmanager: with the url, no null receiver and the watchdog never gets the other alerts" \
+  "$(printf '%s' "$OUT" | jq -c '[([.receivers[].name] | sort), .route.receiver, (.receivers[] | select(.name == "portcullis") | has("webhook_configs"))]')" '[["portcullis","watchdog"],"portcullis",false]'
+# M10: nodeadm down → PortcullisQuorumLost (its up == 0 branch, no system
+# label) inhibits TargetDown for job nodeadm on the same instance.
+expect_eq "alertmanager: PortcullisQuorumLost (nodeadm down) inhibits TargetDown{job=nodeadm}" \
+  "$(printf '%s' "$OUT" | jq -c '.inhibit_rules[] | select(.source_matchers[0] == "alertname = PortcullisQuorumLost")')" \
+  '{"source_matchers":["alertname = PortcullisQuorumLost","job = nodeadm","system = \"\""],"target_matchers":["alertname = TargetDown","job = nodeadm"],"equal":["job","instance"]}'
+expect_eq "alertmanager: the Vault inhibit rule is kept" "$(printf '%s' "$OUT" | jq -c '.inhibit_rules[0].source_matchers')" '["alertname = VaultSealedOrDown"]'
+# I3: the webhook, ntfy and watchdog URLs (they may carry a token) reach jq
+# through its environment (env.X), never its argv: a jq stub on PATH logs
+# every argv, the URLs must be in the output and in no logged argv.
+mkdir -p "$WORK/jqargv"
+REAL_JQ="$(command -v jq)"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$WORK/jqargv/log" "$REAL_JQ" > "$WORK/jqargv/jq"
+chmod +x "$WORK/jqargv/jq"
+OUT="$(PATH="$WORK/jqargv:$PATH" am ALERT_WEBHOOK_URL='https://hooks.example/x?token=HOOKSECRET1' \
+  ALERT_NTFY_URL='https://ntfy.example/t?auth=NTFYSECRET2' ALERT_WATCHDOG_URL='https://watchdog.example/ping/WDSECRET3')"
+expect_eq "alertmanager: the jq stub ran" "$([ -s "$WORK/jqargv/log" ] && echo yes)" yes
+expect_eq "alertmanager: the three URLs are in the config" \
+  "$(printf '%s' "$OUT" | grep -o 'HOOKSECRET1\|NTFYSECRET2\|WDSECRET3' | sort -u | tr '\n' ' ')" 'HOOKSECRET1 NTFYSECRET2 WDSECRET3 '
+expect_eq "alertmanager: no URL on jq's argv" "$(grep -c 'HOOKSECRET1\|NTFYSECRET2\|WDSECRET3\|hooks.example\|ntfy.example\|watchdog.example' "$WORK/jqargv/log" || true)" 0
+expect_eq "alertmanager: alertmanager_config passes no URL with --arg" \
+  "$(declare -f alertmanager_config | grep -cE -- '--arg(json)? +[A-Za-z_]+ +"?\$\{?(ALERT_(WEBHOOK|NTFY|WATCHDOG)_URL|ntfy|watchdog|webhook)' || true)" 0
+
+# C1: monitoring_prepare's file_sd targets — nodeadm in its own namespace
+# (KUBE_NODEADM_NS, the chart's ha.nodeadmNamespace) and the front door in
+# the core one, on Kubernetes in HA only; [] everywhere else (no target, no
+# TargetDown, no HA alert outside HA).
+mon_targets() {
+  local root="$WORK/montargets-$1"; shift
+  rm -rf "$root"; mkdir -p "$root"
+  env -u PORTCULLIS_HA -u CONTAINER_RUNTIME PORTCULLIS_ROOT="$root" PORTCULLIS_DOMAIN=d.example "$@" bash -c "
+    source '$HERE/../scripts/lib/common.sh'; source '$HERE/../scripts/lib/monitoring.sh'
+    MONITORING_SECRETS='$root/secrets/monitoring'; MONITORING_TEXTFILE_DIR='$root/monitoring/textfile'
+    monitoring_fix_perms() { :; }; vpn_prom_targets() { :; }
+    monitoring_prepare >/dev/null 2>&1 || exit 1
+    jq -c . '$root/secrets/monitoring/prometheus/nodeadm-targets.json' '$root/secrets/monitoring/prometheus/frontdoor-targets.json' | tr '\n' ' '"
+}
+expect_eq "monitoring targets: Kubernetes in HA → nodeadm in portcullis-nodeadm, the front door in the core namespace" \
+  "$(mon_targets ha CONTAINER_RUNTIME=kubernetes PORTCULLIS_HA=on)" \
+  '[{"targets":["nodeadm.portcullis-nodeadm.svc.cluster.local:9105"],"labels":{}}] [{"targets":["frontdoor.portcullis.svc.cluster.local:9106"],"labels":{}}] '
+expect_eq "monitoring targets: Kubernetes without HA → none" "$(mon_targets kube CONTAINER_RUNTIME=kubernetes)" '[] [] '
+expect_eq "monitoring targets: Docker → none" "$(mon_targets docker CONTAINER_RUNTIME=docker PORTCULLIS_HA=on)" '[] [] '
 
 # shellcheck disable=SC2034  # read by metrics_textfile_write
 MONITORING_TEXTFILE_DIR="$WORK/textfile"
@@ -1396,6 +1465,29 @@ expect_eq "realm export: users linked by entryUUID, username / RDN uid" \
 expect_eq "keycloak configure: existing realm re-linked by entryUUID, username / RDN kept" \
   "$(printf '%s' '{"config":{"uuidLDAPAttribute":["uid"],"usernameLDAPAttribute":["uid"],"rdnLDAPAttribute":["uid"]}}' | LLDAP_PASS=pw _kc_ldap_patch dc=ex,dc=org | jq -c '.config | [.uuidLDAPAttribute, .usernameLDAPAttribute, .rdnLDAPAttribute]')" \
   '[["entryUUID"],["uid"],["uid"]]'
+# Task 33b VM run 46211127155: a pooled LDAP connection to an lldap pod
+# whose node was reset hung a token request 21 s. The federation's connect
+# and read timeouts are 5 s (export + configure, pooling kept on), and the
+# JNDI pool drops idle connections after 30 s (JAVA_OPTS_APPEND in compose
+# and the chart, both modes; the HA one keeps the jgroups bind address).
+expect_eq "realm export: LDAP pooling on, connect / read timeout 5 s" \
+  "$(jq -c "$LDAPC | .config | [.connectionPooling, .connectionTimeout, .readTimeout]" "$HERE/../keycloak/realm-export.json")" '[["true"],["5000"],["5000"]]'
+expect_eq "keycloak configure: existing realm gets the 5 s LDAP timeouts, pooling on" \
+  "$(printf '%s' '{"config":{"connectionPooling":["false"],"readTimeout":["60000"]}}' | LLDAP_PASS=pw _kc_ldap_patch dc=ex,dc=org | jq -c '.config | [.connectionPooling, .connectionTimeout, .readTimeout]')" '[["true"],["5000"],["5000"]]'
+expect_eq "compose: Keycloak's JNDI pool idle timeout 10 s" \
+  "$(yq -r '.services.keycloak.environment.JAVA_OPTS_APPEND' "$HERE/../docker-compose.yml")" "-Dcom.sun.jndi.ldap.connect.pool.timeout=10000"
+if command -v helm >/dev/null && python3 -c 'import sys; sys.path.insert(0, "'"$HERE"'"); import k8s_lib' 2>/dev/null; then
+  expect_eq "chart: Keycloak's JAVA_OPTS_APPEND has the 10 s pool timeout (non-HA, HA with the jgroups bind and DNS_PING's query, R36-22b)" \
+    "$(python3 -c 'import sys, json, yaml; sys.path.insert(0, "'"$HERE"'"); import k8s_lib as K
+out = []
+for extra in (None, yaml.safe_load(open("'"$HERE"'/k8s-ci-values-ha.yaml"))):
+    c = K.deployments(K.render(extra=extra))["keycloak"]["spec"]["template"]["spec"]["containers"][0]
+    out.append([e["value"] for e in c["env"] if e["name"] == "JAVA_OPTS_APPEND"])
+print(json.dumps(out))')" \
+    '[["-Dcom.sun.jndi.ldap.connect.pool.timeout=10000"], ["-Dcom.sun.jndi.ldap.connect.pool.timeout=10000 -Djgroups.bind.address=$(POD_IP) -Djgroups.dns.query=keycloak-discovery.portcullis.svc.cluster.local"]]'
+else
+  t_fail "chart Keycloak JAVA_OPTS_APPEND: helm or k8s_lib not available"
+fi
 GM='{"id":"g","providerId":"group-ldap-mapper","config":{"groups.dn":["ou=groups,dc=old"],"drop.non.existing.groups.during.sync":["false"],"group.name.ldap.attribute":["cn"]}}'
 G1="$(printf '%s' "$GM" | _kc_group_mapper_patch dc=ex,dc=org)"
 expect_eq "keycloak configure: group mapper patched" "$(printf '%s' "$G1" | jq -c '.config | [.["groups.dn"], .["drop.non.existing.groups.during.sync"], .mode, .["group.name.ldap.attribute"]]')" \
@@ -1621,6 +1713,201 @@ expect_ok "sessions: ... with the new hash" grep -qF "#$(printf '%s' "$SP1" | op
 expect_eq "sessions: no temp file left" "$(find "$SR/secrets/sessions" -name '.valkey.conf.*' | wc -l | tr -d ' ')" 0
 rc=0; (PATH="$WORK/sessbin:$PATH" PORTCULLIS_ROOT="$SR" FORWARD_AUTH_REDIS_PASSWORD='' FORWARD_AUTH_EXT_REDIS_PASSWORD="$SP2" sessions_prepare) >/dev/null 2>&1 || rc=$?
 expect_eq "sessions: a missing password fails (never a default)" "$rc" 1
+# HA (plan Task 25): secrets/sessions-ha/ for the Valkey pods and the
+# Sentinels (ha.sh kube_sessions_ha_prepare).
+sess eval 'kube_sessions_ha_prepare' >/dev/null 2>&1; expect_eq "sessions HA: kube_sessions_ha_prepare succeeds" "$?" 0
+SH="$SR/secrets/sessions-ha"
+expect_eq "sessions HA: secrets/sessions-ha 0700, its four files 0600" \
+  "$(file_mode "$SH") $(file_mode "$SH/internal") $(file_mode "$SH/valkey.conf") $(file_mode "$SH/sentinel.conf") $(file_mode "$SH/sentinel-monitor.conf")" "700 600 600 600 600"
+IPW="$(cat "$SH/internal")"; HI="$(printf '%s' "$IPW" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+HF1="$(printf '%s' "$SP1" | openssl dgst -sha256 -r | cut -d' ' -f1)"; HF2="$(printf '%s' "$SP2" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+expect_ok "sessions HA: the internal password is 40 alphanumerics" grep -qxE '[A-Za-z0-9]{40}' <<< "$IPW"
+expect_eq "sessions HA: valkey.conf = the base users + the replica's link user + the Sentinels' user, masteruser / masterauth" \
+  "$(grep -c '^user ' "$SH/valkey.conf"):$(grep '^user sessions-repl ' "$SH/valkey.conf"):$(grep -c "^masteruser sessions-repl$" "$SH/valkey.conf"):$(grep -cxF "masterauth $IPW" "$SH/valkey.conf")" \
+  "5:user sessions-repl on resetpass resetkeys resetchannels -@all +psync +replconf +ping #$HI:1:1"
+expect_eq "sessions HA: the Sentinels' user on Valkey = what a Sentinel sends (valkey 9.1.3 src/sentinel.c), its hello channel, no key" \
+  "$(grep '^user sessions-admin ' "$SH/valkey.conf")" \
+  "user sessions-admin on resetpass resetkeys resetchannels -@all +multi +exec +slaveof +replicaof +failover +ping +info +role +config|rewrite +client|setname +client|kill +script|kill +subscribe +publish &__sentinel__:hello #$HI"
+expect_eq "sessions HA: the Sentinels' default user = both oauth2-proxies' passwords, only go-redis's failover commands and channels" \
+  "$(grep '^user default ' "$SH/sentinel.conf")" \
+  "user default on resetpass resetkeys resetchannels &+switch-master &+replica-reconf-done -@all +ping +subscribe +sentinel|get-master-addr-by-name +sentinel|sentinels +sentinel|replicas #$HF1 #$HF2"
+if grep '^user default ' "$SH/sentinel.conf" | grep -qiE '\+sentinel( |$)|\+sentinel\|(failover|set|monitor|remove|reset|flushconfig|config|debug)|\+@all|allchannels|nopass|>'; then
+  t_fail "sessions HA: the Sentinels' default user may fail over / reconfigure"
+else t_pass "sessions HA: the Sentinels' default user can't fail over, set, monitor, remove or reset"; fi
+expect_eq "sessions HA: the peers / guard user and the Sentinel names (hostnames)" \
+  "$(grep -cE "^(user sessions-admin on resetpass resetkeys allchannels \+@all #$HI|sentinel sentinel-user sessions-admin|sentinel sentinel-pass $IPW|sentinel resolve-hostnames yes|sentinel announce-hostnames yes|port 26379)$" "$SH/sentinel.conf")" 6
+expect_eq "sessions HA: the monitor tail: master portcullis-sessions, auth, 5 s down-after, 60 s failover timeout" \
+  "$(paste -sd'|' "$SH/sentinel-monitor.conf")" \
+  "sentinel auth-user portcullis-sessions sessions-admin|sentinel auth-pass portcullis-sessions $IPW|sentinel down-after-milliseconds portcullis-sessions 5000|sentinel failover-timeout portcullis-sessions 60000|sentinel parallel-syncs portcullis-sessions 1"
+case "$(cat "$SH"/*.conf)" in *"$SP1"*|*"$SP2"*) t_fail "sessions HA: an oauth2-proxy's password in the HA configs" ;; *) t_pass "sessions HA: the oauth2-proxies' passwords only as hashes" ;; esac
+sess eval 'kube_sessions_ha_prepare' >/dev/null 2>&1
+expect_eq "sessions HA: the internal password is made once (kept on the next run)" "$(cat "$SH/internal")" "$IPW"
+printf 'short' > "$SH/internal"
+sess eval 'kube_sessions_ha_prepare' >/dev/null 2>&1
+expect_ok "sessions HA: a malformed internal password is replaced" grep -qxE '[A-Za-z0-9]{40}' "$SH/internal"
+expect_eq "sessions HA: no temp file left" "$(find "$SH" -name '.*' -type f | wc -l | tr -d ' ')" 0
+# HA (plan Task 25, Amendment 2): the session store's init guard
+# (charts/portcullis/files/sessions-ha/guard.sh) never elects itself.
+GD="$WORK/guard"; rm -rf "$GD"; mkdir -p "$GD/bin"
+cat > "$GD/bin/valkey-cli" <<'GSTUB'
+#!/bin/sh
+# Sentinel answers from $GD_DIR: master (its name, or empty), replicas, after-failover.
+echo "$*" >> "$GD_DIR/calls"
+case "$*" in
+  *"sentinel get-master-addr-by-name portcullis-sessions")
+    # Per Sentinel (master-<n>: that one's own answer, "-" = silent), else the common one.
+    h="$*"; h="${h#*-h sessions-sentinel-}"; f="$GD_DIR/master-${h%%.*}"
+    [ -e "$f" ] || f="$GD_DIR/master"
+    [ -s "$f" ] && [ "$(cat "$f")" != - ] || exit 0
+    if [ -e "$GD_DIR/failed-over" ]; then [ -e "$GD_DIR/silent-after" ] && exit 0; cat "$GD_DIR/after"; else cat "$f"; echo; fi; echo 6379 ;;
+  *"-p 6379 info replication")
+    # Per pod (role-<pod>: that one's role), the failover's new master a
+    # master, else the other pod's own view (peer).
+    h="$*"; h="${h#*-h }"; h="${h%% *}"; h="${h%%.*}"
+    if [ -e "$GD_DIR/role-$h" ]; then [ -s "$GD_DIR/role-$h" ] || exit 1; printf 'role:%s\r\nmaster_repl_offset:7\r\n' "$(cat "$GD_DIR/role-$h")"; exit 0; fi
+    if [ -e "$GD_DIR/failed-over" ] && [ "$h" = "$(sed 's/\..*//' "$GD_DIR/after")" ]; then printf 'role:master\r\nmaster_repl_offset:7\r\n'; exit 0; fi
+    [ -s "$GD_DIR/peer" ] || exit 1; cat "$GD_DIR/peer" ;;
+  *"sentinel failover portcullis-sessions") [ -e "$GD_DIR/no-failover" ] || touch "$GD_DIR/failed-over"; echo OK ;;
+esac
+GSTUB
+printf '#!/bin/sh\nexit 0\n' > "$GD/bin/sleep"
+chmod +x "$GD/bin/valkey-cli" "$GD/bin/sleep"
+guard() { # guard <master answer> <the other pod's INFO replication ("" = unreachable)> [after-failover master]
+  rm -f "$GD/calls" "$GD/failed-over" "$GD/conf"; printf '%s' "$1" > "$GD/master"; printf '%s' "$2" > "$GD/peer"; printf '%s\n' "${3:-}" > "$GD/after"
+  rm -f "$GD/term"
+  ( export PATH="$GD/bin:$PATH" GD_DIR="$GD" POD_NAMESPACE=portcullis POD_NAME=sessions-1 GUARD_WAIT=3 GUARD_CONF="$GD/conf" GUARD_TERMLOG="$GD/term"
+    sh "$HERE/../charts/portcullis/files/sessions-ha/guard.sh" ) >/dev/null 2>&1; echo "rc=$?"
+}
+P0=sessions-0.sessions-pods.portcullis.svc.cluster.local P1=sessions-1.sessions-pods.portcullis.svc.cluster.local
+REP0="$(printf '# Replication\r\nrole:slave\r\nmaster_link_status:down\r\nmaster_repl_offset:133960\r\n')"
+expect_eq "sessions guard: the Sentinels name another master (it says role:master) → this pod replicates from it" \
+  "$(echo master > "$GD/role-sessions-0"; guard "$P0" ""; rm -f "$GD/role-sessions-0")$(grep -c "^replicaof $P0 6379$" "$GD/conf")$(grep -c '^include /etc/valkey-ha/valkey.conf$' "$GD/conf")" "rc=011"
+# Task 33 part B (VM run 6): never a replica of a replica.
+expect_eq "sessions guard: the named master says role:slave (a loop) → asked again, then refused (exit 1), no config, the named error" \
+  "$(echo slave > "$GD/role-sessions-0"; guard "$P0" ""; rm -f "$GD/role-sessions-0")$(test -e "$GD/conf" && echo conf || echo noconf)$(grep -c '^portcullis-sessions: the master the Sentinels name .* says role slave: refusing to start as its replica' "$GD/term")" "rc=1noconf1"
+expect_eq "sessions guard: the named master unreachable → never replicated from blindly: refused after the wait (exit 1), no config" \
+  "$(: > "$GD/role-sessions-0"; guard "$P0" ""; rm -f "$GD/role-sessions-0")$(test -e "$GD/conf" && echo conf || echo noconf)$(grep -c 'unknown (unreachable)' "$GD/term")" "rc=1noconf1"
+expect_eq "sessions guard: named itself (a fast restart, empty), the other pod a replica holding data (asked directly; its link down) → SENTINEL FAILOVER first, then a replica of the new master" \
+  "$(guard "$P1" "$REP0" "$P0")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls")$(grep -c "^replicaof $P0 6379$" "$GD/conf")" "rc=011"
+expect_eq "sessions guard: named itself, the Sentinels never fail over (a replica they refuse) → asked first, then the master after the wait (sign-in over the sessions)" \
+  "$(touch "$GD/no-failover"; guard "$P1" "$REP0" "$P0"; rm -f "$GD/no-failover")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls")$(grep -c '^replicaof' "$GD/conf")$(grep -c '^include ' "$GD/conf")" "rc=0101"
+expect_eq "sessions guard: named itself, the other pod unreachable or never replicated → the master (nothing to lose)" \
+  "$(guard "$P1" "")$(grep -c '^replicaof' "$GD/conf")$(guard "$P1" "$(printf '%s' "$REP0" | sed 's/:133960/:0/')")$(grep -c '^replicaof' "$GD/conf")" "rc=00rc=00"
+expect_eq "sessions guard: named itself while the other pod is a master with data → refused (exit 1), never two masters" \
+  "$(guard "$P1" "$(printf '%s' "$REP0" | sed 's/role:slave/role:master/')")$(test -e "$GD/conf" && echo conf || echo noconf)" "rc=1noconf"
+expect_eq "sessions guard: no Sentinel answers → refused (exit 1: never a second master), no config written" \
+  "$(guard "" "")$(test -e "$GD/conf" && echo conf || echo noconf)" "rc=1noconf"
+expect_eq "sessions guard: a Sentinel naming a host that isn't one of the two Valkey pods is ignored (refused)" \
+  "$(guard "evil.example.org" "")" "rc=1"
+expect_eq "sessions guard: every Sentinel silent after the FAILOVER → refused (exit 1), never a master config (review I1)" \
+  "$(touch "$GD/silent-after"; guard "$P1" "$REP0" "$P0"; rm -f "$GD/silent-after")$(test -e "$GD/conf" && echo conf || echo noconf)" "rc=1noconf"
+# Found under load (CI): two clock readings in one round could straddle the
+# deadline, so a silent round started the pod as the master. A clock that
+# advances 1 s per reading (GUARD_WAIT=2) put the old code exactly there.
+mkdir -p "$GD/clock"; printf '#!/bin/sh\nn=$(cat "$GD_DIR/clock/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$GD_DIR/clock/n"; echo $((1000 + n))\n' > "$GD/clock/date"; chmod +x "$GD/clock/date"
+OUT="$(rm -f "$GD/calls" "$GD/failed-over" "$GD/conf" "$GD/clock/n"; printf '%s' "$P1" > "$GD/master"; printf '%s' "$REP0" > "$GD/peer"; printf '%s\n' "$P0" > "$GD/after"; touch "$GD/silent-after"
+  ( export PATH="$GD/clock:$GD/bin:$PATH" GD_DIR="$GD" POD_NAMESPACE=portcullis POD_NAME=sessions-1 GUARD_WAIT=2 GUARD_CONF="$GD/conf" GUARD_TERMLOG="$GD/term"
+    sh "$HERE/../charts/portcullis/files/sessions-ha/guard.sh" ) >/dev/null 2>&1; echo "rc=$?"; rm -f "$GD/silent-after")"
+expect_eq "sessions guard: silent after the FAILOVER with the deadline falling between two clock readings → still refused, no config (one reading per round)" \
+  "$OUT$(test -e "$GD/conf" && echo conf || echo noconf)$(grep -c 'no two Sentinels answer after the failover' "$GD/term")" "rc=1noconf1"
+expect_eq "sessions guard: one Sentinel alone names another master (the others silent) → no two agreeing answers, refused (review M2)" \
+  "$(printf '%s' - > "$GD/master-1"; printf '%s' - > "$GD/master-2"; guard "$P0" ""; rm -f "$GD"/master-[012])$(test -e "$GD/conf" && echo conf || echo noconf)" "rc=1noconf"
+expect_eq "sessions guard: two of three Sentinels agree (the third names this pod) → the two decide: a replica of their master" \
+  "$(printf '%s' "$P1" > "$GD/master-2"; echo master > "$GD/role-sessions-0"; guard "$P0" ""; rm -f "$GD"/master-[012] "$GD/role-sessions-0")$(grep -c "^replicaof $P0 6379$" "$GD/conf")" "rc=01"
+expect_eq "sessions guard: the three Sentinels disagree (two name different pods) → refused with the named error (the termination message the status and HA page show)" \
+  "$(printf '%s' "$P1" > "$GD/master-1"; printf '%s' - > "$GD/master-2"; guard "$P0" ""; rm -f "$GD"/master-[012])$(grep -c '^portcullis-sessions: the Sentinels disagree on the master' "$GD/term")" "rc=11"
+t0="$(date +%s)"; guard "" "" >/dev/null
+expect_eq "sessions guard: the wait counts real seconds (GUARD_WAIT 3 → refused after 3-5 s, not 4 rounds of 2)" "$(( $(date +%s) - t0 >= 3 && $(date +%s) - t0 <= 6 ))" 1
+# Task 36 ruling R36-12 (VM run 47031701817: the session store deadlocked
+# for 3 h): the guard runs at EVERY container start (start.sh, then
+# valkey-server), never only as an init container — a liveness restart
+# re-ran nothing, so sessions-0, named the master by two Sentinels, came
+# back each time as the replica of a dead sessions-1 its first start had
+# written, and sessions-1's guard refused a master that never said
+# role:master. A container restart with that stale config now converges.
+SS="$WORK/start"; rm -rf "$SS"; mkdir -p "$SS/bin"
+cp "$GD/bin/valkey-cli" "$GD/bin/sleep" "$SS/bin/"
+printf '#!/bin/sh\necho "valkey-server $*" > "$GD_DIR/server"\n' > "$SS/bin/valkey-server"; chmod +x "$SS/bin/valkey-server"
+start_as() { # start_as <pod> <master the Sentinels name> <the other pod's INFO replication ("" = down)>
+  rm -f "$GD/calls" "$GD/failed-over" "$GD/server" "$GD/term"
+  printf 'include /etc/valkey-ha/valkey.conf\nreplica-announce-ip x\nreplicaof %s 6379\n' "$P1" > "$GD/conf"  # the stale config
+  printf '%s' "$2" > "$GD/master"; printf '%s' "$3" > "$GD/peer"; printf '\n' > "$GD/after"
+  ( export PATH="$SS/bin:$PATH" GD_DIR="$GD" POD_NAMESPACE=portcullis POD_NAME="$1" GUARD_WAIT=3 GUARD_CONF="$GD/conf" GUARD_TERMLOG="$GD/term" GUARD_SCRIPT="$HERE/../charts/portcullis/files/sessions-ha/guard.sh"
+    sh "$HERE/../charts/portcullis/files/sessions-ha/start.sh" ) >/dev/null 2>&1; echo "rc=$?"
+}
+expect_eq "sessions start (R36-12): sessions-0 restarted with a stale 'replica of sessions-1' config, the Sentinels name it, sessions-1 down → the guard runs again: no replicaof, valkey-server on /conf/valkey.conf" \
+  "$(start_as sessions-0 "$P0" "")$(grep -c '^replicaof' "$GD/conf")$(cat "$GD/server" 2>/dev/null)" "rc=00valkey-server $GD/conf"
+expect_eq "sessions start (R36-12): then sessions-1's start: the Sentinels name sessions-0, which says role:master → a replica of it" \
+  "$(echo master > "$GD/role-sessions-0"; start_as sessions-1 "$P0" ""; rm -f "$GD/role-sessions-0")$(grep -c "^replicaof $P0 6379$" "$GD/conf")" "rc=01"
+expect_eq "sessions start (R36-12): a guard refusal never starts valkey-server (exit 1: the container restarts and asks again)" \
+  "$(start_as sessions-1 "" "")$(test -e "$GD/server" && echo started || echo none)" "rc=1none"
+# The session store's liveness (Task 33 part B, VM run 6: a replication
+# loop left no master for 2 h): live.sh restarts a pod only on a definite
+# inconsistency, never on a master that's just unreachable.
+LV="$WORK/live"; rm -rf "$LV"; mkdir -p "$LV/bin"
+cat > "$LV/bin/valkey-cli" <<'LSTUB'
+#!/bin/sh
+# Answers from $LV_DIR: ping (NOAUTH or not), info-<host> (INFO replication;
+# absent = unreachable), s<n> (sentinel n's master).
+case "$*" in
+  *" ping") [ -e "$LV_DIR/dead" ] && exit 1; echo "NOAUTH Authentication required." ;;
+  *"-p 26379 sentinel get-master-addr-by-name portcullis-sessions")
+    [ ! -e "$LV_DIR/slow" ] || sleep 5
+    case "$*" in *".svc.cluster.local. -p 26379"*) ;; *) echo "not fully qualified: $*" >&2; exit 1 ;; esac
+    h="$*"; h="${h#*-h sessions-sentinel-}"; f="$LV_DIR/s${h%%.*}"; [ -s "$f" ] || exit 0; cat "$f"; echo; echo 6379 ;;
+  *"info replication")
+    h="$*"; h="${h#*-h }"; h="${h%% *}"; h="${h%%.*}"; f="$LV_DIR/info-$h"; [ -e "$f" ] || exit 1; cat "$f" ;;
+esac
+LSTUB
+chmod +x "$LV/bin/valkey-cli"
+live() { # live <this pod's INFO> <its master's INFO ("" = unreachable)> [sentinels naming this pod: 0-3]
+  rm -f "$LV"/info-* "$LV"/s[012] "$LV/dead"
+  printf '%s' "$1" > "$LV/info-127"; [ -z "$2" ] || printf '%s' "$2" > "$LV/info-sessions-0"
+  for i in 0 1 2; do if [ "$i" -lt "${3:-0}" ]; then echo "sessions-1.sessions-pods.portcullis.svc.cluster.local"; else echo "sessions-0.sessions-pods.portcullis.svc.cluster.local"; fi > "$LV/s$i"; done
+  ( export PATH="$LV/bin:$PATH" LV_DIR="$LV" POD_NAMESPACE=portcullis POD_NAME=sessions-1
+    sh "$HERE/../charts/portcullis/files/sessions-ha/live.sh" ) >/dev/null 2>&1; echo $?
+}
+LREP="$(printf 'role:slave\r\nmaster_host:sessions-0.sessions-pods.portcullis.svc.cluster.local\r\nmaster_link_status:down\r\n')"
+LMASTER="$(printf 'role:master\r\nmaster_repl_offset:9\r\n')"
+expect_eq "sessions live: the process doesn't answer the PING → fails" "$(touch "$LV/dead"; ( export PATH="$LV/bin:$PATH" LV_DIR="$LV" POD_NAMESPACE=portcullis POD_NAME=sessions-1; sh "$HERE/../charts/portcullis/files/sessions-ha/live.sh" ) >/dev/null 2>&1; echo $?; rm -f "$LV/dead")" 1
+expect_eq "sessions live: a master → passes" "$(live "$LMASTER" "")" 0
+expect_eq "sessions live: a replica whose link is up → passes" "$(live "$(printf '%s' "$LREP" | sed 's/link_status:down/link_status:up/')" "$(printf 'role:slave\r\n')")" 0
+expect_eq "sessions live: a replica (link down) whose master says role:slave → fails (a loop: no master)" "$(live "$LREP" "$(printf 'role:slave\r\nmaster_link_status:down\r\n')")" 1
+expect_eq "sessions live: a replica whose master is unreachable (a failover under way) → passes (a restart would empty it)" "$(live "$LREP" "")" 0
+expect_eq "sessions live: a replica whose master is a master (just a slow link) → passes" "$(live "$LREP" "$LMASTER")" 0
+expect_eq "sessions live: a replica (link down, master unreachable) that two Sentinels name the master → fails" "$(live "$LREP" "" 2)" 1
+expect_eq "sessions live: one Sentinel alone naming it → passes (two must agree)" "$(live "$LREP" "" 1)" 0
+expect_eq "sessions live: two Sentinels naming it, asked by fully qualified names (a trailing dot) → fails" "$(live "$LREP" "" 3)" 1
+expect_eq "sessions live (review M5): the Sentinels too slow for the budget → passes (out of time is never a reason: a DNS outage can't restart a replica)" \
+  "$(touch "$LV/slow"; export LIVE_BUDGET=2; t0=$(date +%s); r="$(live "$LREP" "" 2)"; echo "$r$(( $(date +%s) - t0 <= 4 ))"; rm -f "$LV/slow")" 01
+expect_eq "sessions live: the checks run under timeout, inside the probe's 10 s" "$(grep -c 'timeout "${LIVE_BUDGET:-8}" sh "$0"' "$HERE/../charts/portcullis/files/sessions-ha/live.sh")" 1
+expect_eq "sessions live: the password never on valkey-cli's argv (VALKEYCLI_AUTH only)" "$(grep -c -E 'valkey-cli[^|]*(-a |--pass)' "$HERE/../charts/portcullis/files/sessions-ha/live.sh")" 0
+# sentinel-init (review M-b): two agreeing other Sentinels decide; a split
+# between them is a named error and the Valkey pods' own master decides;
+# exactly one answering with no Valkey reachable is followed; else sessions-0.
+SI="$WORK/sinit"; rm -rf "$SI"; mkdir -p "$SI/bin" "$SI/parts"; : > "$SI/parts/sentinel.conf"; : > "$SI/parts/sentinel-monitor.conf"
+cat > "$SI/bin/valkey-cli" <<'SISTUB'
+#!/bin/sh
+h="$*"; h="${h#*-h }"; h="${h%% *}"
+case "$*" in
+  *"sentinel get-master-addr-by-name"*) f="$SI_DIR/s-${h%%.*}"; [ -s "$f" ] || exit 0; cat "$f"; echo; echo 6379 ;;
+  *"info replication"*) f="$SI_DIR/v-${h%%.*}"; [ -s "$f" ] || exit 1; cat "$f" ;;
+esac
+SISTUB
+chmod +x "$SI/bin/valkey-cli"
+sinit() { # sinit <sentinel-1 answer> <sentinel-2 answer> <sessions-0 INFO> <sessions-1 INFO>
+  rm -f "$SI"/s-* "$SI"/v-* "$SI/out" "$SI/term"
+  printf '%s' "$1" > "$SI/s-sessions-sentinel-1"; printf '%s' "$2" > "$SI/s-sessions-sentinel-2"; printf '%s' "$3" > "$SI/v-sessions-0"; printf '%s' "$4" > "$SI/v-sessions-1"
+  ( export PATH="$SI/bin:$PATH" SI_DIR="$SI" POD_NAMESPACE=portcullis POD_NAME=sessions-sentinel-0 SENTINEL_INIT_PARTS="$SI/parts" SENTINEL_INIT_OUT="$SI/out" SENTINEL_INIT_TERMLOG="$SI/term"
+    sh "$HERE/../charts/portcullis/files/sessions-ha/sentinel-init.sh" ) >/dev/null 2>&1
+  sed -n 's/^sentinel monitor portcullis-sessions \([^ .]*\).* 6379 2$/\1/p' "$SI/out"
+}
+MASTERINFO="$(printf 'role:master\r\nconnected_slaves:1\r\n')"
+expect_eq "sentinel-init: both other Sentinels agree → their master" "$(sinit "$P1" "$P1" "$MASTERINFO" "")" sessions-1
+expect_eq "sentinel-init: the other two disagree → a named error, and the Valkey pods' own master decides" "$(sinit "$P0" "$P1" "" "$MASTERINFO"):$(grep -c '^portcullis-sessions: the other two Sentinels disagree' "$SI/term")" "sessions-1:1"
+expect_eq "sentinel-init: exactly one other Sentinel answers and no Valkey pod can be asked → follow it (never split from the one that's up)" "$(sinit "" "$P1" "" "")" sessions-1
+expect_eq "sentinel-init: nobody answers → sessions-0 (a first start)" "$(sinit "" "" "" "")" sessions-0
+expect_eq "sessions guard: the password never on valkey-cli's argv (VALKEYCLI_AUTH only)" "$(grep -c -- ' -a \| --pass ' "$GD/calls" || true)" 0
 # Restart only a running store, only when its config changed, before compose up.
 : > "$STUB_DIR/sess-calls"; rm -f "$STUB_DIR/sess-running"
 sess eval 'SESSIONS_CONF_CHANGED=true; sessions_restart_if_changed' >/dev/null 2>&1
@@ -3167,6 +3454,229 @@ SJ="$( (require_cmd() { :; }; dc() { :; }; rt_health() { echo healthy; }; kc_log
 expect_eq "status --json: dns.main / dns.domains" "$(printf '%s' "$SJ" | jq -c '[.dns.main.name, (.dns.domains | keys), .ok]')" '["ci.example.org",["team-b.test"],false]'
 expect_eq "status --json has runtime{}" "$(printf '%s' "$SJ" | jq -c '[.runtime.name, .runtime.version, .runtime.rootless, .runtime.checks, (.problems | type)]')" '["docker","29.0.0",false,[],"number"]'
 
+# ══ HA: the CAA account flip to the front door (Task 29, spec §11.2) ═══
+# dns_flip_main_account <uri>: relax → settle → issue → re-pin, with the
+# Docker flip's settle point and waits; the front door's order through a
+# recorded `domains frontdoor` (the leader's pod over kubectl exec).
+FD_URI="https://acme-staging-v02.api.letsencrypt.org/acme/acct/4242"
+FDF="export DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123
+_dns_frontdoor() { echo \"frontdoor \$*\" >> \"\$STUB_DIR/dt/order\"; [ ! -f \"\$STUB_DIR/dt/fd-rc\" ] || { [ \"\$(cat \"\$STUB_DIR/dt/fd-rc\")\" != 1 ] || echo '{\"refused\":\"standing by\"}'; return \"\$(cat \"\$STUB_DIR/dt/fd-rc\")\"; }; echo '{\"issued\":true,\"account_uri\":\"$FD_URI\",\"not_after\":\"2027-02-01T00:00:00Z\"}'; }"
+rm -f "$STUB_DIR/dt/out-check" "$STUB_DIR/dt/rc-apply" "$STUB_DIR/dt/fd-rc" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env" "$PORTCULLIS_ROOT/secrets/domains/main-domain.env"
+echo '{"ttl": 300, "caa_relaxed": false}' > "$STUB_DIR/dt/out-ttl"
+wait_out true true 0
+OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
+expect_eq "dns_flip_main_account: order relax, settle, issue, re-pin (ttl read, CA-only apply with --settle, public check, the front door's order, the pin)" \
+  "$(paste -sd' ' "$STUB_DIR/dt/order"):${OUT##*rc=}" "ttl apply refresh check frontdoor issue --account-uri $FD_URI apply refresh:0"
+expect_eq "dns_flip_main_account: the relax settles past the saved point, the re-pin waits by the stored TTL" \
+  "$(grep -c 'dns-tool apply --wait auto --settle --settle-after [0-9][0-9]*$' "$STUB_DIR/dt/argv"):$(grep -c 'dns-tool apply --wait auto$' "$STUB_DIR/dt/argv")" "1:1"
+expect_eq "dns_flip_main_account: the last apply pins the front door's account; main-domain.env records it" \
+  "$(dtin apply '[.sets, .caa.account_uri] | @json'):$(cat "$PORTCULLIS_ROOT/secrets/domains/main-domain.env")" \
+  "[[\"caa\"],\"$FD_URI\"]:DOMAINS_MAIN_ACME_ACCOUNT_URI=$FD_URI"
+expect_eq "dns_flip_main_account: the settle point stays saved after the re-pin (only a finished ACME_STAGING flip removes it)" \
+  "$([ -e "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env" ] && echo kept)" kept
+case "$OUT" in *"Relaxing the CAA of ci.example.org to CA-only (the front door registers a new ACME account)"*"pinned to $FD_URI"*) t_pass "dns_flip_main_account: the messages name the front door" ;; *) t_fail "flip messages: $OUT" ;; esac
+case "$OUT" in *tok-SECRET-123*) t_fail "dns_flip_main_account printed a credential" ;; *) t_pass "dns_flip_main_account: no credential in its output" ;; esac
+# Not settled: written, but caches may still hold the old pin → stops
+# before the order, exit 1, the settle point saved for the rerun.
+rm -f "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+wait_out false false 540 8.8.8.8:53
+echo 1 > "$STUB_DIR/dt/rc-apply"
+OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
+expect_eq "dns_flip_main_account: settle not reached → stops before issue (no order, no pin), exit 1, settle point saved" \
+  "$(paste -sd' ' "$STUB_DIR/dt/order"):${OUT##*rc=}:$([ -e "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env" ] && echo saved)" "ttl apply refresh:1:saved"
+case "$OUT" in *"stops before the order"*"nothing is ordered against the old pin"*) t_pass "dns_flip_main_account: unsettled → says it stops before the order" ;; *) t_fail "flip unsettled: $OUT" ;; esac
+# A saved settle point still in the future: no write at all, nothing ordered.
+rm -f "$STUB_DIR/dt/rc-apply"
+wait_out true true 0
+printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=%s\n' "$(date +%s)" "$(( $(date +%s) + 3600 ))" > "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+jq '.wait.settled = false | .wait.beyond_cap = true | .wait.settle_cause = "saved"' "$STUB_DIR/dt/out-apply" > "$STUB_DIR/dt/out-apply2" && mv "$STUB_DIR/dt/out-apply2" "$STUB_DIR/dt/out-apply"
+echo 1 > "$STUB_DIR/dt/rc-apply"
+OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
+expect_eq "dns_flip_main_account: a saved settle point ahead → no order" "$(grep -c frontdoor "$STUB_DIR/dt/order" || true):${OUT##*rc=}" "0:1"
+rm -f "$STUB_DIR/dt/rc-apply" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+wait_out true true 0
+# The public check refuses (a pin still live elsewhere) → no order.
+jq '.items = [{set: "caa", name: "ci.example.org", type: "CAA", want: ["x"], live: ["0 issue \"letsencrypt.org; accounturi=https://x/acct/5\""], status: "wrong", severity: "problem", fix: "auto", steps: []}] | .caa.would_issue = false' \
+  "$STUB_DIR/dt/out-default" > "$STUB_DIR/dt/out-check"
+OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
+expect_eq "dns_flip_main_account: the public check refuses → no order, no pin, exit 1" \
+  "$(grep -c frontdoor "$STUB_DIR/dt/order" || true):$(grep -c 'dns-tool apply' "$STUB_DIR/dt/argv"):${OUT##*rc=}" "0:1:1"
+rm -f "$STUB_DIR/dt/out-check" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+# The front door refuses (standing by / another account) or fails → the
+# CAA stays CA-only (no pin), exit 1 / 3.
+for fr in 1:1 3:3; do
+  echo "${fr%%:*}" > "$STUB_DIR/dt/fd-rc"
+  rm -f "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+  OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
+  expect_eq "dns_flip_main_account: the front door's order exits ${fr%%:*} → no re-pin, exit ${fr##*:}" \
+    "$(grep -c 'dns-tool apply' "$STUB_DIR/dt/argv"):$(dtin apply '.caa.account_uri'):${OUT##*rc=}" "1::${fr##*:}"
+done
+rm -f "$STUB_DIR/dt/fd-rc" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+# CAA not managed (manual provider): no relax, no pin; the public check,
+# then the order.
+OUT="$(dt "$FDF; export DNS_PROVIDER=gcloud; dns_flip_main_account '$FD_URI'")"
+expect_eq "dns_flip_main_account: CAA not managed → check, order, no CAA write" \
+  "$(paste -sd' ' "$STUB_DIR/dt/order"):${OUT##*rc=}" "check frontdoor issue --account-uri $FD_URI:0"
+OUT="$(dt "$FDF; dns_flip_main_account 'http://evil/acct/1'")"
+expect_eq "dns_flip_main_account: a non-https URI is refused before anything" "$([ -s "$STUB_DIR/dt/order" ] && echo ran):${OUT##*rc=}" ":3"
+# HA: the tighten never pins (Traefik has no account there), and the plan
+# judges against the pin the last flip recorded.
+OUT="$(dt "$FDF; export CONTAINER_RUNTIME=kubernetes PORTCULLIS_HA=on; _rt_is_kube() { true; }; dns_traefik_account_uri() { echo TRAEFIK >> \"\$STUB_DIR/dt/order\"; }; dns_tighten_main")"
+expect_eq "HA: dns_tighten_main does nothing (no Traefik account read, no CAA write)" "$([ -s "$STUB_DIR/dt/order" ] && echo ran):${OUT##*rc=}" ":0"
+echo "DOMAINS_MAIN_ACME_ACCOUNT_URI=$FD_URI" > "$PORTCULLIS_ROOT/secrets/domains/main-domain.env"
+OUT="$(dt "$FDF; export PORTCULLIS_HA=on; _rt_is_kube() { true; }; dns_traefik_account_uri() { echo https://traefik/acct/1; }; _dns_ips() { :; }; _dns_prepare; echo \"URI=\$DNS_ACCOUNT_URI\"")"
+case "$OUT" in *"URI=$FD_URI"*) t_pass "HA: _dns_prepare pins the front door's account (main-domain.env), never Traefik's" ;; *) t_fail "HA prepare: $OUT" ;; esac
+# _dns_frontdoor: the Lease holder's pod, the frontdoor container; no
+# holder → exit 3 without an exec.
+mkdir -p "$WORK/fdk"
+cat > "$WORK/fdk/kubectl" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$STUB_DIR/dt/kubectl"
+case "$*" in
+  *"get lease portcullis-frontdoor"*) cat "$STUB_DIR/dt/holder" 2>/dev/null; exit 0 ;;
+  *" exec "*) echo "https://ca.example/acct/1"; exit 0 ;;
+esac
+STUB
+chmod +x "$WORK/fdk/kubectl"
+fdk() { rm -f "$STUB_DIR/dt/kubectl"; (PATH="$WORK/fdk:$PATH" bash -c ". '$WORK/dtenv.sh'; export CONTAINER_RUNTIME=kubernetes PORTCULLIS_HA=on PORTCULLIS_KUBE_CONTEXT=ci; _rt_is_kube() { true; }; $1" 2>&1; echo "rc=$?"); }
+echo "frontdoor-7d9c-x2k4p" > "$STUB_DIR/dt/holder"
+OUT="$(fdk "_dns_frontdoor account-uri")"
+expect_eq "_dns_frontdoor: kubectl exec into the Lease holder's pod, container frontdoor" \
+  "$(grep -c -- '--context ci -n portcullis exec pod/frontdoor-7d9c-x2k4p -c frontdoor -- domains frontdoor account-uri$' "$STUB_DIR/dt/kubectl"):${OUT##*rc=}" "1:0"
+echo 'x; rm -rf /' > "$STUB_DIR/dt/holder"
+OUT="$(fdk "_dns_frontdoor account-uri")"
+expect_eq "_dns_frontdoor: no (or a malformed) Lease holder → exit 3, no exec" "$(grep -c ' exec ' "$STUB_DIR/dt/kubectl" || true):${OUT##*rc=}" "0:3"
+OUT="$(fdk "export PORTCULLIS_HA=off; _dns_frontdoor account-uri")"
+expect_eq "_dns_frontdoor: outside HA → exit 3, no kubectl" "$([ -s "$STUB_DIR/dt/kubectl" ] && echo ran):${OUT##*rc=}" ":3"
+rm -f "$PORTCULLIS_ROOT/secrets/domains/main-domain.env" "$STUB_DIR/dt/holder"
+# config apply in HA (fix round 1, C1): relax → settle → public check FIRST,
+# with the front door's CA and account untouched; only then the new CA in
+# .env and the pending mark; `up` (after the chart rolled the front door
+# onto it) finishes: its account, the order, the re-pin, the sentinel.
+FLH_ROOT="$WORK/fliph"; mkdir -p "$FLH_ROOT/certs"
+STG_CA=https://acme-staging-v02.api.letsencrypt.org/directory
+fliph() { # fliph <staging> <extra shell> [cmd]
+  rm -f "$STUB_DIR/dt/argv" "$STUB_DIR/dt/order"
+  printf 'PORTCULLIS_DOMAIN=ci.example.org\nACME_STAGING=%s\nACME_CA_SERVER=https://acme-v02.api.letsencrypt.org/directory\n' "$1" > "$FLH_ROOT/.env"
+  (PATH="$WORK/dtbin:$PATH" PORTCULLIS_ROOT="$FLH_ROOT" bash -c ". '$WORK/dtenv.sh'; export PORTCULLIS_ROOT='$FLH_ROOT' PORTCULLIS_HA=on; _rt_is_kube() { true; }
+    config_build_ca_bundle() { :; }; kube_ctl() { echo \"kubectl \$*\" >> \"\$STUB_DIR/dt/order\"; }
+    dns_frontdoor_account_uri() { echo account-uri >> \"\$STUB_DIR/dt/order\"; echo '$FD_URI'; }
+    dns_flip_main_settle() { echo settle >> \"\$STUB_DIR/dt/order\"; return \"\${SETTLE_RC:-0}\"; }
+    dns_flip_main_finish() { echo \"finish \$1\" >> \"\$STUB_DIR/dt/order\"; return \"\${FINISH_RC:-0}\"; }
+    dns_relax_done() { echo relax-done >> \"\$STUB_DIR/dt/order\"; }
+    rt_stop() { echo STOP >> \"\$STUB_DIR/dt/order\"; }; _cfg_acme_clear() { echo CLEAR >> \"\$STUB_DIR/dt/order\"; }; $2; ${3:-config_apply}" 2>&1; echo "rc=$?")
+}
+fl_state() { printf '%s|%s|%s' "$(sed -n 's/^ACME_CA_SERVER=//p' "$FLH_ROOT/.env")" "$(cat "$FLH_ROOT/certs/.acme-staging-last" 2>/dev/null)" "$(cat "$FLH_ROOT/certs/.acme-ha-flip-pending" 2>/dev/null)"; }
+echo false > "$FLH_ROOT/certs/.acme-staging-last"; rm -f "$FLH_ROOT/certs/.acme-ha-flip-pending"
+OUT="$(fliph true "export SETTLE_RC=1")"
+expect_eq "config apply flip in HA: relax not settled → the front door's CA and account unchanged (no .env CA, no kubectl, no account read, no pending mark), rc 1" \
+  "$(paste -sd'|' "$STUB_DIR/dt/order"):$(fl_state):${OUT##*rc=}" "settle:https://acme-v02.api.letsencrypt.org/directory|false|:1"
+OUT="$(fliph true ":")"
+expect_eq "config apply flip in HA: settled → the new CA in .env and the pending mark; nothing patched out of band, nothing ordered, the sentinel unchanged" \
+  "$(paste -sd'|' "$STUB_DIR/dt/order"):$(fl_state):${OUT##*rc=}" "settle:$STG_CA|false|true:0"
+case "$OUT" in *"Finish with: ./portcullis up"*) t_pass "config apply flip in HA: says up finishes it" ;; *) t_fail "HA flip message: $OUT" ;; esac
+# up's finish (dns_tighten_main → dns_ha_flip_finish), after the chart moved the front door.
+OUT="$(fliph true ":" dns_tighten_main)"
+expect_eq "up after the settled flip: the new account, the order + re-pin, then the sentinel; the mark and the settle point go" \
+  "$(paste -sd'|' "$STUB_DIR/dt/order"):$(fl_state):${OUT##*rc=}" "account-uri|finish $FD_URI|relax-done:https://acme-v02.api.letsencrypt.org/directory|true|:0"
+# A finish that fails keeps the mark and the old sentinel (up warns, rerun).
+echo false > "$FLH_ROOT/certs/.acme-staging-last"; echo true > "$FLH_ROOT/certs/.acme-ha-flip-pending"
+OUT="$(fliph true "export FINISH_RC=3" dns_tighten_main)"
+expect_eq "up: an unfinished HA flip keeps the mark and the old sentinel, warns, rc 0" \
+  "$(grep -c relax-done "$STUB_DIR/dt/order" || true):$(cat "$FLH_ROOT/certs/.acme-staging-last"):$(cat "$FLH_ROOT/certs/.acme-ha-flip-pending"):${OUT##*rc=}" "0:false:true:0"
+case "$OUT" in *"isn't finished"*"Run ./portcullis up again"*) t_pass "up: the unfinished HA flip says rerun up" ;; *) t_fail "HA finish fail: $OUT" ;; esac
+# ACME_STAGING reverted mid-flip (fix round 2, R-I1): a flip BACK — the
+# same settle first, then the mark for the old value; the next up finishes
+# for the old CA (its account, an order or a no-op, the re-pin).
+echo false > "$FLH_ROOT/certs/.acme-staging-last"; echo true > "$FLH_ROOT/certs/.acme-ha-flip-pending"
+OUT="$(fliph false "export SETTLE_RC=1")"
+expect_eq "revert of a pending HA flip, not settled: rc 1, the mark (true) kept, the CA and sentinel unchanged" \
+  "$(paste -sd'|' "$STUB_DIR/dt/order"):$(fl_state):${OUT##*rc=}" "settle:https://acme-v02.api.letsencrypt.org/directory|false|true:1"
+OUT="$(fliph false ":")"
+expect_eq "revert of a pending HA flip (after the order): settled → the mark now false, the old CA in .env" \
+  "$(paste -sd'|' "$STUB_DIR/dt/order"):$(fl_state):${OUT##*rc=}" "settle:https://acme-v02.api.letsencrypt.org/directory|false|false:0"
+case "$OUT" in *"was reverted: flipping back"*"Finish with: ./portcullis up"*) t_pass "revert of a pending HA flip: says it flips back and up finishes" ;; *) t_fail "revert message: $OUT" ;; esac
+OUT="$(fliph false ":" dns_tighten_main)"
+expect_eq "revert after the order: the next up orders with A and re-pins A (its account, the finish), the mark goes, the sentinel stays false" \
+  "$(paste -sd'|' "$STUB_DIR/dt/order"):$(fl_state):${OUT##*rc=}" "account-uri|finish $FD_URI|relax-done:https://acme-v02.api.letsencrypt.org/directory|false|:0"
+# A mark that disagrees with ACME_STAGING without a config apply: up finishes nothing.
+echo true > "$FLH_ROOT/certs/.acme-ha-flip-pending"
+OUT="$(fliph false ":" dns_tighten_main)"
+expect_eq "up with a mark that disagrees with ACME_STAGING (no config apply since): no finish, the mark kept, warned" \
+  "$([ -s "$STUB_DIR/dt/order" ] && echo ran):$(cat "$FLH_ROOT/certs/.acme-ha-flip-pending"):$(printf '%s' "$OUT" | grep -c 'Run ./portcullis config apply'):${OUT##*rc=}" ":true:1:0"
+rm -f "$FLH_ROOT/certs/.acme-ha-flip-pending"
+expect_eq "config apply flip in HA: Traefik is never stopped and acme.json never cleared" "$(cat "$STUB_DIR/dt/order" 2>/dev/null | grep -c -e STOP -e CLEAR || true)" 0
+expect_eq "config apply runs under cli_lock (fix round 1, I1)" \
+  "$(sed -n '/^cli_lock() {/,/^}/p' "$HERE/../scripts/lib/common.sh" | grep -c 'config) case "$sub" in apply) ;; \*) return 0 ;; esac ;;')" 1
+expect_eq "config apply in HA never patches the front door out of band (fix round 1, M4)" "$(grep -c 'set env' "$HERE/../scripts/lib/config.sh" || true)" 0
+# dns_flip_main_finish: a current certificate → nothing ordered, the re-pin
+# still runs (M2); kubectl's own exit 1 (no refusal JSON) is a failure (n1).
+rm -f "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+wait_out true true 0
+FDC="export DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123
+_dns_frontdoor() { echo \"frontdoor \$*\" >> \"\$STUB_DIR/dt/order\"; echo '{\"issued\":false,\"current\":true,\"account_uri\":\"$FD_URI\",\"not_after\":\"2027-02-01T00:00:00Z\"}'; }"
+OUT="$(dt "$FDC; dns_flip_main_finish '$FD_URI'")"
+case "$OUT" in *"already holds a current certificate"*"nothing ordered"*"pinned to $FD_URI"*rc=0) t_pass "dns_flip_main_finish: a current certificate → no new order, straight to the re-pin" ;; *) t_fail "finish current: $OUT" ;; esac
+OUT="$(dt "export DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123; _dns_frontdoor() { echo 'error: unable to upgrade connection' >&2; return 1; }; dns_flip_main_finish '$FD_URI'")"
+case "$OUT" in *"couldn't be reached"*rc=3) t_pass "dns_flip_main_finish: kubectl's own exit 1 is a failure (3), not the front door's refusal" ;; *) t_fail "finish kubectl: $OUT" ;; esac
+# M3: in HA the pin record reaches the domains service now.
+OUT="$(dt "export CONTAINER_RUNTIME=kubernetes; _rt_is_kube() { true; }; rt_running() { true; }; kube_sync_secrets() { echo SYNC >> \"\$STUB_DIR/dt/order\"; }; kube_ctl() { echo \"kubectl \$*\" >> \"\$STUB_DIR/dt/order\"; }
+  DNS_MAIN_ENV_WHO=\"The front door's\" dns_main_env_write 'https://ca.example/acct/99' if-running")"
+expect_eq "dns_main_env_write on kubernetes: domains-env synced, then domains restarted; worded for the front door" \
+  "$(paste -sd'|' "$STUB_DIR/dt/order"):$(printf '%s' "$OUT" | grep -c "The front door's ACME account")" "SYNC|kubectl -n portcullis rollout restart deployment/domains:1"
+rm -f "$PORTCULLIS_ROOT/secrets/domains/main-domain.env"
+# M1: status's line from cert-status.
+for c in 'null|fail|be read' '{"present":false}|fail|no certificate' \
+  '{"present":true,"not_after":"2026-01-05T00:00:00Z","renews_on_its_own":true,"account_uri":"u"}|fail|under 14 days' \
+  '{"present":true,"not_after":"2026-03-01T00:00:00Z","renews_on_its_own":false,"why":"the certificate is account x"}|warn|the certificate is account x' \
+  '{"present":true,"not_after":"2026-03-01T00:00:00Z","renews_on_its_own":true,"account_uri":"u"}|ok|renewed on its own'; do
+  j="${c%%|*}"; rest="${c#*|}"; want="${rest%%|*}"; txt="${rest#*|}"
+  OUT="$(dt "_st_line() { echo \"LINE \$1 \$2\"; }; KUBE_NOW=1767225600 dns_frontdoor_cert_lines '$j'")"
+  case "$OUT" in *"LINE $want "*) case "$OUT" in *$txt*) t_pass "status front door certificate: $want ($txt)" ;; *) t_fail "cert line text: $OUT" ;; esac ;; *) t_fail "cert line $want: $OUT" ;; esac
+done
+# I2: the backup seals both Secrets to the domains key in a helper pod
+# (the recipient on argv, the data on stdin only); restore unseals and
+# patches each one's data from stdin.
+mkdir -p "$WORK/fdb/work" "$WORK/fdb/root/secrets/domains"
+printf '# created: x\n# public key: age1qqqqtestrecipient\nAGE-SECRET-KEY-1TESTIDENTITY\n' > "$WORK/fdb/root/secrets/domains/age.key"
+cat > "$WORK/fdb/stub.sh" <<'STUB'
+kube_ctl() {
+  echo "kubectl $*" >> "$FDB/calls"
+  case "$*" in
+    *"get secret frontdoor-acme frontdoor-cert -o json") echo '{"items":[{"metadata":{"name":"frontdoor-acme"},"data":{"frontdoor-x":"QUNDVC1LRVk="}},{"metadata":{"name":"frontdoor-cert"},"data":{"tls.key":"S0VZ"}}]}' ;;
+    *"get secret frontdoor-acme frontdoor-cert -o name --ignore-not-found") [ "${FDB_GET:-both}" != error ] || return 1
+      case "${FDB_GET:-both}" in both) printf 'secret/frontdoor-acme\nsecret/frontdoor-cert\n' ;; one) echo secret/frontdoor-acme ;; esac ;;
+    *" exec -i "*"domains seal "*) cat > "$FDB/sealed-in"; echo '-----BEGIN AGE ENCRYPTED FILE-----'; echo 'Zm9v'; echo '-----END AGE ENCRYPTED FILE-----' ;;
+    *" exec -i "*"domains unseal") cat > "$FDB/unseal-in"; echo '{"v":1,"secrets":[{"name":"frontdoor-acme","data":{"frontdoor-x":"QUNDVC1LRVk="}},{"name":"frontdoor-cert","data":{"tls.key":"S0VZ"}}]}' ;;
+    *" patch secret "*) cat >> "$FDB/patches" ;;
+  esac
+}
+_kube_helper_pod() { echo "helper $*" >> "$FDB/calls"; echo helper-1; }
+_kube_helper_done() { :; }
+_kube_image_of() { echo localhost/portcullis-domains@sha256:abc; }
+STUB
+fdb() { rm -f "$WORK/fdb/calls" "$WORK/fdb/patches"; (export FDB="$WORK/fdb" PORTCULLIS_ROOT="$WORK/fdb/root" PORTCULLIS_HA=on CONTAINER_RUNTIME=kubernetes; bash -c "source '$HERE/../scripts/lib/common.sh' >/dev/null 2>&1; source '$WORK/fdb/stub.sh'; $1" 2>&1; echo "rc=$?"); }
+OUT="$(fdb "_kube_backup_frontdoor '$WORK/fdb/work'")"
+expect_eq "backup: frontdoor.age sealed in a domains helper pod to the domains key (recipient on argv only, the Secrets' data only on stdin)" \
+  "$(head -c 34 "$WORK/fdb/work/frontdoor.age"):$(grep -c 'exec -i helper-1 -- domains seal age1qqqqtestrecipient$' "$WORK/fdb/calls"):$(jq -r '.secrets | map(.name) | join(",")' "$WORK/fdb/sealed-in"):$(grep -c 'QUNDVC1LRVk\|S0VZ' "$WORK/fdb/calls" || true):${OUT##*rc=}" \
+  "-----BEGIN AGE ENCRYPTED FILE-----:1:frontdoor-acme,frontdoor-cert:0:0"
+OUT="$(fdb "_kube_restore_frontdoor '$WORK/fdb/work'")"
+expect_eq "restore: frontdoor.age unsealed with the domains key on stdin, each Secret's data patched from stdin" \
+  "$(grep -c -- '--type=merge --patch-file=/dev/stdin' "$WORK/fdb/calls"):$(jq -sc 'map(.data | keys[0])' "$WORK/fdb/patches"):$(grep -c 'AGE-SECRET-KEY-1TESTIDENTITY' "$WORK/fdb/unseal-in"):$(grep -c 'AGE-SECRET-KEY\|QUNDVC1LRVk' "$WORK/fdb/calls" || true):${OUT##*rc=}" \
+  '2:["frontdoor-x","tls.key"]:1:0:0'
+OUT="$(fdb "export PORTCULLIS_HA=; _kube_backup_frontdoor '$WORK/fdb/work2'")"
+expect_eq "backup outside HA: no front-door step" "$([ -s "$WORK/fdb/calls" ] && echo ran):${OUT##*rc=}" ":0"
+# R-M1: skipped only when neither Secret exists; an API error or one of the
+# two missing fails the backup.
+for g in none:0:skipped error:1:failed one:1:failed; do
+  OUT="$(fdb "export FDB_GET=${g%%:*}; _kube_backup_frontdoor '$WORK/fdb/work3'")"
+  rc_w="${g#*:}"; rc_w="${rc_w%%:*}"
+  expect_eq "backup: the front door's Secrets ${g%%:*} → ${g##*:} (rc $rc_w, no seal)" "$(grep -c 'domains seal' "$WORK/fdb/calls" || true):${OUT##*rc=}" "0:$rc_w"
+done
+expect_eq "restore: a newline between the identity file and frontdoor.age (k5)" "$(grep -cF "secrets/domains/age.key\"; printf '\\n'; cat \"\$dir/frontdoor.age\"" "$HERE/../scripts/lib/ha.sh")" 1
+expect_eq "the kube backup and restore run the front-door steps" \
+  "$(grep -c 'kube_frontdoor_backup_step "$work"' "$HERE/../scripts/lib/kube.sh"):$(grep -c 'kube_frontdoor_restore_step "$dir"' "$HERE/../scripts/lib/kube.sh")" "1:1"
+
 # ══ runtime: CONTAINER_RUNTIME (scripts/lib/runtime.sh) ═════
 # docker stub: the engine's components by DOCKER_HOST — the rootless Podman
 # socket answers STUB_PODMAN_SOCK_ENGINE, anything else
@@ -4182,7 +4692,7 @@ case "$*" in
   "get nodes -o json") cat "$K/nodes.json" ;;
   "create --dry-run=server -f -") cat >/dev/null; cat "$K/svc-dryrun.err" >&2; exit 1 ;;
   "get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o json") cat "$K/eps.json" ;;
-  "get --raw /api/v1/nodes/"*"/proxy/configz") cat "$K/configz.json" 2>/dev/null || exit 1 ;;
+  "get --raw /api/v1/nodes/"*"/proxy/configz") n="$*"; n="${n#*nodes/}"; n="${n%%/*}"; cat "$K/configz-$n.json" 2>/dev/null || cat "$K/configz.json" 2>/dev/null || exit 1 ;;
   "get services -A -o json") [ ! -e "$K/svcs.fail" ] || { echo 'Error from server (Forbidden)' >&2; exit 1; }; cat "$K/svcs.json" 2>/dev/null || echo '{"items":[]}' ;;
   "get service traefik -o json") cat "$K/traefik-svc.json" 2>/dev/null || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
   "get namespace "*" -o json")
@@ -4220,6 +4730,11 @@ case "$*" in
     lk="$(jq -r .kind "$3").$(jq -r .metadata.name "$3")"
     [ -e "$STUB_DIR/live/$lk.json" ] || { echo "Error from server (NotFound)" >&2; exit 1; }
     echo "$lk" ;;
+  "create --field-manager="*" -f -")
+    mkdir -p "$STUB_DIR/live"; in="$(cat)"
+    lk="$(printf '%s' "$in" | jq -r '.kind + "." + .metadata.name')"
+    printf 'create %s\n' "$lk" >> "$STUB_DIR/order"
+    printf '%s' "$in" > "$STUB_DIR/live/$lk.json" ;;
   "replace --field-manager="*" -f "*|"create --field-manager="*" -f "*)
     all="$*"; f="${all##* -f }"
     lk="$(jq -r .kind "$f").$(jq -r .metadata.name "$f")"
@@ -4229,11 +4744,19 @@ case "$*" in
     mkdir -p "$STUB_DIR/live"; cp "$f" "$STUB_DIR/live/$lk.json" ;;
   "create -f "*"bindings.yaml --dry-run=client -o json")
     python3 -c 'import json, sys, yaml; [print(json.dumps(d)) for d in yaml.safe_load_all(open(sys.argv[1])) if d]' "$3" ;;
-  "get validatingadmissionpolicybinding -l portcullis.io/binding,portcullis.io/params-generation!="*" -o name")
+  "get validatingadmissionpolicybinding -l portcullis.io/binding,portcullis.io/params-generation,portcullis.io/params-generation!="*" -o name")
     g="${4##*!=}"
     for b in "$STUB_DIR"/live/Binding.*.json; do [ -e "$b" ] || continue
-      [ "$(jq -r '.metadata.labels["portcullis.io/params-generation"]' "$b")" = "$g" ] || echo "validatingadmissionpolicybinding.admissionregistration.k8s.io/$(jq -r .metadata.name "$b")"
+      bg="$(jq -r '.metadata.labels["portcullis.io/params-generation"] // ""' "$b")"
+      [ -z "$bg" ] || [ "$bg" = "$g" ] || echo "validatingadmissionpolicybinding.admissionregistration.k8s.io/$(jq -r .metadata.name "$b")"
     done ;;
+  # portcullis-removed-nodes' own params and fixed binding (Task 30 fix round 2).
+  "get configmap portcullis-removed-nodes -o name"|"get configmap portcullis-removed-nodes -o json")
+    [ -z "${STUB_REMOVED_READ_FAIL:-}" ] || { echo "Error from server (Forbidden)" >&2; exit 1; }
+    [ -e "$STUB_DIR/live/ConfigMap.portcullis-removed-nodes.json" ] || { echo 'Error from server (NotFound): configmaps "portcullis-removed-nodes" not found' >&2; exit 1; }
+    if [ "$4" = name ]; then echo configmap/portcullis-removed-nodes; else cat "$STUB_DIR/live/ConfigMap.portcullis-removed-nodes.json"; fi ;;
+  "get validatingadmissionpolicybinding portcullis-nodes-guard-removed -o json")
+    cat "$STUB_DIR/live/Binding.portcullis-nodes-guard-removed.json" 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
   "get validatingadmissionpolicybinding -l portcullis.io/binding -o json")
     set -- "$STUB_DIR"/live/Binding.*.json
     if [ -e "$1" ]; then jq -s '{items: .}' "$@"; else echo '{"items":[]}'; fi ;;
@@ -4256,6 +4779,10 @@ case "$*" in
     g="$(printf '%s' "$in" | jq -r '.metadata.annotations["portcullis.io/params-generation"] // ""')"
     k="$(printf '%s' "$in" | jq -r .kind)"
     case "$k:$ns" in
+      Pod:portcullis-ingress) b=portcullis-ingress-guard-pods ;;
+      Secret:portcullis-ingress) b=portcullis-ingress-guard-default-cert ;;
+      ConfigMap:*) b=portcullis-core-guard-frontdoor-status ;;
+      Pod:portcullis) b=portcullis-core-guard-descheduler ;;
       Pod:*) b=portcullis-apps-guard-pods ;; Deployment:*) b=portcullis-apps-guard-workloads ;; Service:*) b=portcullis-apps-guard-services ;;
       NetworkPolicy:*) b=portcullis-apps-guard-netpol ;; IngressRoute:"${STUB_APPS_NS:-portcullis-apps}") b=portcullis-apps-guard-traefik ;; *) b=portcullis-edge-guard-routes ;;
     esac
@@ -4268,6 +4795,33 @@ case "$*" in
     fi
     case "$in" in *'Host(`portcullis-admission-probe.'*) exit 0 ;; esac
     echo "ValidatingAdmissionPolicy 'portcullis-edge-routes' with binding 'portcullis-edge-guard-routes-x' denied request: a route on a reserved core hostname" >&2; exit 1 ;;
+  "--as=system:serviceaccount:portcullis-nodeadm:nodeadm --as-group=system:masters create --dry-run=server -f -"|"--as=system:serviceaccount:portcullis:portcullis-hub --as-group=system:masters create --raw "*|"--as=system:node:portcullis-admission-probe --as-group=system:nodes --as-group=system:authenticated create --dry-run=server -f -")
+    # HA probes: nodeadm's Secret (a dry run), a node's Node, the Hub's exec.
+    if [ "$4" = --raw ]; then
+      b=portcullis-core-guard-exec g="${5##*command=probe-}"; g="${g%%&*}"
+      [ "$6 $7" = "-f -" ] || { echo "stub: exec probe without -f -" >&2; exit 97; }
+    else
+      in="$(cat)"; g="$(printf '%s' "$in" | jq -r '.metadata.annotations["portcullis.io/params-generation"] // ""')"
+      case "$(printf '%s' "$in" | jq -r .kind):$ns" in
+        Secret:kube-system) b=portcullis-nodeadm-guard-tokens ;; Node:) b=portcullis-nodes-guard-labels ;; *) echo "stub: nodeadm probe $ns" >&2; exit 97 ;;
+      esac
+      # portcullis-removed-nodes' probe: its own annotation (Task 30 fix
+      # round 1), its fixed binding on its own params (fix round 2).
+      rg="$(printf '%s' "$in" | jq -r '.metadata.annotations["portcullis.io/removed-nodes-generation"] // ""')"
+      if [ -n "$rg" ]; then
+        printf 'probe portcullis-nodes-guard-removed\n' >> "$STUB_DIR/order"
+        if [ -z "${STUB_PROBE_STALE:-}" ] && [ "${STUB_PROBE_STALE_BINDING:-}" != portcullis-nodes-guard-removed ] && [ -e "$STUB_DIR/live/Binding.portcullis-nodes-guard-removed.json" ] \
+            && [ "$(jq -r .data.generation "$STUB_DIR/live/ConfigMap.portcullis-removed-nodes.json" 2>/dev/null)" = "$rg" ]; then
+          echo "ValidatingAdmissionPolicy 'portcullis-removed-nodes' with binding 'portcullis-nodes-guard-removed' denied request: admission probe: params generation $rg in effect" >&2
+        else echo "denied request: failed to configure binding: no params found" >&2; fi
+        exit 1
+      fi
+    fi
+    printf 'probe %s\n' "$b" >> "$STUB_DIR/order"
+    if [ -z "${STUB_PROBE_STALE:-}" ] && [ "${STUB_PROBE_STALE_BINDING:-}" != "$b" ] && [ -e "$STUB_DIR/live/Binding.$b-$g.json" ] && [ -e "$STUB_DIR/live/ConfigMap.portcullis-admission-params-$g.json" ]; then
+      echo "ValidatingAdmissionPolicy 'x' with binding '$b-$g' denied request: admission probe: params generation $g in effect" >&2
+    else echo "denied request: failed to configure binding: no params found" >&2; fi
+    exit 1 ;;
   "get secrets -o json"|"get configmaps -o json")
     case "$ns" in
       portcullis)
@@ -4309,6 +4863,19 @@ case "$*" in
   "exec client-ingress -- nc"*) exit "${STUB_DIAL_INGRESS:-1}" ;;
   "exec client-egress -- nc"*) exit "${STUB_DIAL_EGRESS:-1}" ;;
   "get pod server -o jsonpath={.status.podIP}") echo 10.42.0.9 ;;
+  "get configmap portcullis-cluster-addresses -o json") cat "$K/cluster-addresses.json" 2>/dev/null || { echo 'Error from server (NotFound): configmaps "portcullis-cluster-addresses" not found' >&2; exit 1; } ;;
+  "get configmap portcullis-admission-active -o json") cat "$K/active.json" 2>/dev/null || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
+  "get configmap portcullis-admission-params-"*" -o json") g="${3#portcullis-admission-params-}"; cat "$K/params-$g.json" 2>/dev/null || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
+  "get configmap portcullis-admission-params-"*" -o name") g="${3#portcullis-admission-params-}"; [ -e "$K/params-$g.json" ] && echo "configmap/$3" || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
+  "get validatingadmissionpolicybinding -l portcullis.io/params-generation="*" -o json") g="${4#*=}"; cat "$K/bindings-$g.json" 2>/dev/null || echo '{"items":[]}' ;;
+  # CNPG (Task 23): the live Cluster (NotFound unless a fixture) and the
+  # labelled nodes at main (review I1).
+  "get cluster.postgresql.cnpg.io portcullis-pg -o json")
+    [ ! -e "$K/pg-cluster.fail" ] || { echo 'Error from server (Forbidden)' >&2; exit 1; }
+    cat "$K/pg-cluster.json" 2>/dev/null || { echo 'Error from server (NotFound): clusters.postgresql.cnpg.io "portcullis-pg" not found' >&2; exit 1; } ;;
+  "get nodes -l node-role.kubernetes.io/control-plane -o json") [ ! -e "$K/cp-nodes.fail" ] || exit 1; echo '{"items":[{"spec":{"podCIDR":"10.42.0.0/24"}}]}' ;;
+  "get nodes -l portcullis.io/site=main,portcullis.io/class in (home,cloud) -o json")
+    [ ! -e "$K/pg-nodes.fail" ] || exit 1; cat "$K/pg-nodes.json" 2>/dev/null || echo '{"items":[]}' ;;
   *) [ -n "${STUB_KUBE_SCRIPT:-}" ] && . "$STUB_KUBE_SCRIPT" ;;
 esac
 exit 0
@@ -4319,7 +4886,7 @@ printf '%s\n' "$*" >> "$STUB_DIR/helm-calls"
 printf 'helm %s\n' "$*" >> "$STUB_DIR/order"
 case "$*" in
   *" template "*"--show-only templates/oneshot.yaml"*) printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: oneshot\nspec:\n  containers:\n    - name: x\n      image: ghcr.io/porelli/portcullis-hub@sha256:%064d\n      command: ["/usr/local/bin/hub"]\n' 1 ;;
-  *" upgrade --install "*) [ -z "${STUB_HELM_FAIL:-}" ] || { echo "Error: context deadline exceeded" >&2; exit 1; } ;;
+  *" upgrade --install portcullis "*) [ -z "${STUB_HELM_FAIL:-}" ] || { echo "Error: context deadline exceeded" >&2; exit 1; } ;;
 esac
 exit 0
 HSTUB
@@ -4329,7 +4896,7 @@ k_fixtures() {
   printf 'ci\nother\n' > "$KS/kube/contexts"
   echo '{"serverVersion":{"gitVersion":"v1.37.2+k3s1"}}' > "$KS/kube/version.json"
   cat > "$KS/kube/nodes.json" <<'J'
-{"items":[{"metadata":{"name":"node1","annotations":{"k3s.io/node-args":"[\"server\",\"--disable\",\"traefik\",\"--secrets-encryption\",\"--kubelet-arg\",\"pod-max-pids=1024\",\"--node-external-ip\",\"198.51.100.1\"]"}},
+{"items":[{"metadata":{"name":"node1","labels":{"node-role.kubernetes.io/control-plane":"true"},"annotations":{"k3s.io/node-args":"[\"server\",\"--disable\",\"traefik\",\"--secrets-encryption\",\"--kubelet-arg\",\"pod-max-pids=1024\",\"--node-external-ip\",\"198.51.100.1\",\"--cluster-cidr\",\"10.42.0.0/24\"]"}},
   "spec":{"podCIDR":"10.42.0.0/24","podCIDRs":["10.42.0.0/24"]},
   "status":{"addresses":[{"type":"InternalIP","address":"10.1.0.4"},{"type":"ExternalIP","address":"198.51.100.1"}]}}]}
 J
@@ -4346,6 +4913,191 @@ kt() {
     unset _RT_CHECKED _RT_HOST_OK
     ( eval "$1" ); echo "rc=$?" ) 2>&1
 }
+
+# The Vault raft snapshot on Kubernetes (plan Task 25, Amendment 2): from
+# the voter whose own Vault says is_self (asked in each pod; no label
+# decides), through a port-forward to that pod, retried, the token never
+# on argv.
+VS="$WORK/vsnap"; rm -rf "$VS"; mkdir -p "$VS/bin"
+cat > "$VS/bin/curl" <<'VCURL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$VS_DIR/curl-args"
+out="" url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac; shift; done
+port="${url#http://127.0.0.1:}"; port="${port%%/*}"
+case "$url" in
+  */v1/sys/leader) cat "$VS_DIR/leader-$port" 2>/dev/null || echo '{}' ;;
+  */v1/sys/storage/raft/snapshot) echo "$port" >> "$VS_DIR/snap-ports"; cp "$VS_SNAP" "$out"; printf 200 ;;
+esac
+VCURL
+chmod +x "$VS/bin/curl"
+# The kubectl stub's port-forward (the real _kube_with_forward runs it as its
+# own child): pod/vault-<n> → local port 701<n>, then held open.
+cat > "$VS/pf.sh" <<'VPF'
+case "$*" in
+  "port-forward --address 127.0.0.1 pod/vault-"[0-9]" :8200")
+    a="$*"; t="${a#*pod/vault-}"; echo "pod/vault-${t%% *}" >> "$VS_DIR/fwd"; echo "Forwarding from 127.0.0.1:701${t%% *} -> 8200"; exec sleep 47 ;;
+esac
+VPF
+vsnap() { # vsnap <vault-0's status json> <vault-1's> <vault-2's> [extra code]
+  rm -f "$VS"/leader-* "$VS/fwd" "$VS/snap-ports" "$VS/curl-args" "$VS/out.snap" "$VS"/st-*
+  printf '%s' "$1" > "$VS/st-vault-0"; printf '%s' "$2" > "$VS/st-vault-1"; printf '%s' "$3" > "$VS/st-vault-2"
+  for i in 0 1 2; do cp "$VS/st-vault-$i" "$VS/leader-701$i"; done
+  kt "export VS_DIR='$VS' VS_SNAP='$WORK/good.snap' PATH='$VS/bin':\$PATH VAULT_TOKEN=s.vsnap-token-1234 KUBE_VAULT_SNAPSHOT_TRIES=2 KUBE_VAULT_SNAPSHOT_WAIT=0
+    kube_vault_voters() { printf 'vault-0\nvault-1\nvault-2\n'; }
+    export STUB_KUBE_SCRIPT='$VS/pf.sh'
+    kube_ctl() { case \"\$*\" in *' exec vault-'[0-9]' -c vault -- vault status -format=json') a=\"\$*\"; p=\"\${a#* exec }\"; cat \"$VS/st-\${p%% *}\" ;; *) return 1 ;; esac; }
+    ${4:-}
+    _backup_vault_snapshot '$VS/out.snap'"
+}
+L='{"ha_enabled":true,"is_self":true}' S='{"ha_enabled":true,"is_self":false}'
+OUT="$(vsnap "$S" "$L" "$S")"
+expect_eq "backup: vault snapshot taken through the leader (the voter that says is_self, by its own pod)" \
+  "$(printf '%s' "$OUT" | tail -n1):$(paste -sd, "$VS/fwd"):$(paste -sd, "$VS/snap-ports"):$(cmp -s "$VS/out.snap" "$WORK/good.snap" && echo same)" "rc=0:pod/vault-1:7011:same"
+expect_eq "backup: the Vault token never on curl's argv" "$(grep -c 's.vsnap-token-1234' "$VS/curl-args")" 0
+OUT="$(vsnap "$L" "$S" "$S" "printf '%s' '$S' > '$VS/leader-7010'")"
+case "$OUT" in *"no Vault leader answers"*"rc=1") t_pass "backup: the leader's own API no longer says is_self (it stepped down) → no snapshot from it" ;; *) t_fail "vault snapshot stepped-down leader: $OUT" ;; esac
+OUT="$(vsnap "$S" "$S" '')"
+case "$OUT" in *"no leader answered in 2 tries"*"rc=1") t_pass "backup: no Vault leader anywhere (one voter unreachable) → refused after the tries, nothing written" ;; *) t_fail "vault snapshot without a leader: $OUT" ;; esac
+[ ! -s "$VS/snap-ports" ] && t_pass "backup: no snapshot asked of a voter that isn't the leader" || t_fail "a snapshot was taken from a non-leader: $(cat "$VS/snap-ports")"
+# Security review: no forward record on disk to plant. Planted records
+# (symlinks, a file naming another process) in TMPDIR are never followed,
+# written or acted on; the forwards end (no kubectl left running).
+sleep 300 & VICTIM=$!
+printf 'keep' > "$VS/planted-target"
+for pfx in "${TMPDIR:-/tmp}/.portcullis-fwd-" "$VS/.portcullis-fwd-"; do
+  ln -sf "$VS/planted-target" "${pfx}1-7011"; printf '7011' > "${pfx}$$-$VICTIM"
+done
+sleep 1; touch "$VS/planted-at"
+OUT="$(TMPDIR="$VS" vsnap "$S" "$L" "$S")"
+expect_eq "backup: a planted forward record / symlink neither kills its process nor gets written; no record made" \
+  "$(printf '%s' "$OUT" | tail -n1):$(kill -0 "$VICTIM" 2>/dev/null && echo alive):$(cat "$VS/planted-target"):$(find "$VS" -maxdepth 1 -name '.portcullis-fwd-*' -newer "$VS/planted-at" | wc -l | tr -d ' ')" "rc=0:alive:keep:0"
+kill "$VICTIM" 2>/dev/null; rm -f "${TMPDIR:-/tmp}"/.portcullis-fwd-1-7011 "${TMPDIR:-/tmp}/.portcullis-fwd-$$-$VICTIM" "$VS"/.portcullis-fwd-*
+expect_eq "backup: the snapshot's port-forwards end with it (no stub kubectl left running)" "$(pgrep -fx 'sleep 47' | grep -c . || true)" 0
+OUT="$(kt "kube_ctl() { case \"\$*\" in *' exec vault-1 '*) echo '{\"ha_enabled\":true,\"is_self\":true}' ;; *' get statefulset vault '*) echo 3 ;; *) return 1 ;; esac; }; kube_vault_pod_set; kube_ctl() { return 1; }; kube_vault_pod; echo \"cached=\$_K_VAULT_POD\"")"
+expect_eq "kube_vault_pod: the leader (asked once, kept for the run)" "$(printf '%s\n' "$OUT" | head -n2 | tr '\n' ' ')" "vault-1 cached=vault-1 "
+t0="$(date +%s)"; OUT="$(kt "_kube_bounded 1 sh -c 'sleep 30; echo late' | cat; echo after")"
+expect_eq "_kube_bounded: a hung command (and its child holding the pipe) is cut at the bound" "$(printf '%s\n' "$OUT" | head -n1):$(( $(date +%s) - t0 < 10 ))" "after:1"
+t0="$(date +%s)"; OUT="$(kt "_kube_bounded 20 echo quick | cat")"
+expect_eq "_kube_bounded: a quick command returns at once (the watchdog holds no pipe)" "$(printf '%s\n' "$OUT" | head -n1):$(( $(date +%s) - t0 < 10 ))" "quick:1"
+# Fewer voters (HA off, review M3, re-review I-a / M-a): through vault-0;
+# the unhealthy dropped peers first, a quorum after every step (else refused
+# before any removal, naming the down voter); the record before the first
+# removal, finished (wiped + deleted) after the chart; HA on refused while
+# it is there.
+VSH="$WORK/vshrink"; rm -rf "$VSH"; mkdir -p "$VSH"
+# vstate <map json> — autopilot's state: true = healthy, 3.2 ms since the
+# leader's last contact; false = unhealthy, 14.5 s; an object as given.
+vstate() {
+  printf '%s' "${1:-{\"vault-0\":true,\"vault-1\":true,\"vault-2\":true\}}" | jq -c '{data: {servers: (to_entries | map({key, value: (.value
+    | if type == "boolean" then {healthy: ., status: "voter", last_contact: (if . then "3.2ms" else "14.5s" end)} else . end)}) | from_entries)}}'
+}
+vshrink() { # vshrink <live replicas> <healthy map json> <extra code> [want: HA on = 3]
+  rm -f "$VSH"/calls "$VSH"/peers "$VSH"/state "$VSH"/k "$VSH"/*.fail; printf 'vault-0\nvault-1\nvault-2\n' > "$VSH/peers"
+  vstate "${2:-}" > "$VSH/state"; rm -f "$VSH/state.next"
+  kt "export VAULT_TOKEN=s.shrink-tok KUBE_VAULT_REMOVE_WAIT=0 KUBE_VAULT_PROVE_WAIT=${VPROVE:-7} ${4:+PORTCULLIS_HA=on}
+    _kube_vault_age() { echo ${VAGE:-9}; }
+    kube_ctl() { echo \"\$*\" >> '$VSH/k'; case \"\$*\" in
+      *'get statefulset vault -o jsonpath={.spec.replicas}') echo $1 ;;
+      *'get configmap portcullis-vault-shrink -o json') [ -e '$VSH/rec' ] && jq -n --rawfile d '$VSH/rec' '{data: {dropped: \$d}}' || { echo 'Error from server (NotFound)'; return 1; } ;;
+      *'apply -f -') jq -j 'select(.kind == \"ConfigMap\" and .metadata.name == \"portcullis-vault-shrink\" and .metadata.namespace == \"portcullis\") | .data.dropped' > '$VSH/rec.new'; [ -s '$VSH/rec.new' ] && mv '$VSH/rec.new' '$VSH/rec' || rm -f '$VSH/rec.new' ;;
+      *'delete configmap portcullis-vault-shrink'*) rm -f '$VSH/rec' ;;
+      *) return 1 ;; esac; }
+    vexec() { echo \"\$* @\${_K_VAULT_POD:-}\" >> '$VSH/calls'; case \"\$1 \$2 \$3\" in
+      'operator raft list-peers') [ ! -e '$VSH/list.fail' ] || return 1; jq -Rn '{data: {config: {servers: [inputs | {node_id: .}]}}}' < '$VSH/peers' ;;
+      'read -format=json sys/storage/raft/autopilot/state') cat '$VSH/state' ;;
+      'operator raft remove-peer') [ ! -e '$VSH/remove.fail' ] || return 1; grep -vx \"\$4\" '$VSH/peers' > '$VSH/p.tmp'; mv '$VSH/p.tmp' '$VSH/peers'; [ ! -e '$VSH/state.next' ] || mv '$VSH/state.next' '$VSH/state' ;;
+    esac; }
+    ${3:-}
+    kube_vault_shrink_prepare; echo \"shrink=\$_KUBE_VAULT_SHRINK\""
+}
+removals() { grep -o 'remove-peer vault-[0-9] @vault-0' "$VSH/calls" 2>/dev/null | sed 's/remove-peer //; s/ @vault-0//' | paste -sd, -; }
+rm -f "$VSH/rec"; OUT="$(vshrink 3)"
+expect_eq "vault voters 3 → 1 (HA off), all healthy: vault-2 then vault-1 removed through vault-0, the peers then exactly vault-0, the record written first" \
+  "$(printf '%s\n' "$OUT" | grep '^shrink='):$(removals):$(paste -sd, "$VSH/peers"):$(cat "$VSH/rec")" "shrink= vault-2 vault-1:vault-2,vault-1:vault-0:vault-2 vault-1"
+rm -f "$VSH/rec"; OUT="$(vshrink 3 '{"vault-0":true,"vault-1":false,"vault-2":true}')"
+expect_eq "vault voters 3 → 1 with vault-1 down (re-review I-a): the unhealthy vault-1 removed first, so {vault-0, vault-2} keeps its quorum" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(removals)" "rc=0:vault-1,vault-2"
+rm -f "$VSH/rec"; OUT="$(vshrink 3 '{"vault-0":{"healthy":true,"status":"leader","last_contact":"0s"},"vault-1":{"healthy":true,"status":"voter","last_contact":"7.5s"},"vault-2":{"healthy":true,"status":"voter","last_contact":"850µs"}}')"
+expect_eq "vault voters 3 → 1, vault-1 still healthy to autopilot but 7.5 s since its last echo (past the 5 s heartbeat + 2; re-review 2 M-2) → counted down, removed first; the leader's 0s and 850µs count as up" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(removals)" "rc=0:vault-1,vault-2"
+rm -f "$VSH/rec"; OUT="$(VAGE=4 VPROVE=4 vshrink 3 '{"vault-0":{"healthy":true,"status":"leader","last_contact":"0s"},"vault-1":{"healthy":true,"status":"voter","last_contact":"2.5s"},"vault-2":{"healthy":true,"status":"voter","last_contact":"0.5s"}}')"
+expect_eq "vault voters 3 → 1, vault-1 lost just before HA off (no echo since the round began 4 s ago, autopilot still healthy) → counted down, removed first; vault-2 echoed 0.5 s before the (≤ 2 s old) state, 4 s in → up" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(removals)" "rc=0:vault-1,vault-2"
+rm -f "$VSH/rec"; OUT="$(VAGE=2 VPROVE=2 vshrink 3 '{"vault-0":{"healthy":true,"status":"leader","last_contact":"0s"},"vault-1":{"healthy":true,"status":"voter","last_contact":"0.5s"},"vault-2":{"healthy":true,"status":"voter","last_contact":"0.5s"}}')"
+case "$OUT" in *"would leave no quorum after removing vault-2"*"rc=1") t_pass "vault voters 3 → 1, 2 s into the round a 0.5 s last contact is still unproven (autopilot's state may be 2 s old; re-review 3 M-3) → nobody counted up but the leader → refused before any removal" ;; *) t_fail "shrink cache margin: $OUT" ;; esac
+rm -f "$VSH/rec"; OUT="$(vshrink 3 "" "printf 'vault-0\n' > '$VSH/peers'")"
+expect_eq "vault voters 3 → 1, the raft peers already exactly vault-0 → nothing removed, but the record written and the dropped PVCs owed (re-review 3 N-f)" \
+  "$(printf '%s\n' "$OUT" | grep '^shrink='):$(removals):$(cat "$VSH/rec")" "shrink= vault-2 vault-1::vault-2 vault-1"
+rm -f "$VSH/rec"; OUT="$(vshrink 3 '{"vault-0":{"healthy":true,"status":"voter","last_contact":"1m2s"},"vault-1":{"healthy":true,"status":"leader","last_contact":"0s"},"vault-2":true}')"
+case "$OUT" in *"would leave no quorum after removing vault-2 (down: vault-0), its failure tolerance below 0"*"rc=1") t_pass "vault voters 3 → 1, the kept vault-0 stale-healthy (1m2s since its last contact) → refused before any removal" ;; *) t_fail "shrink stale kept: $OUT" ;; esac
+vstate '{"vault-0":{"healthy":true,"status":"voter","last_contact":"9s"},"vault-1":true}' > "$VSH/state.after"
+rm -f "$VSH/rec"; OUT="$(vshrink 3 "" "cp '$VSH/state.after' '$VSH/state.next'")"
+case "$OUT" in *"Vault's HA off stopped part way: removing vault-1 would leave no quorum (down: vault-0)"*"rc=1") t_pass "vault voters 3 → 1, vault-0 goes stale after the first removal → the fresh read refuses the second (Vault keeps its quorum)" ;; *) t_fail "shrink midway: $OUT" ;; esac
+expect_eq "... vault-2 alone removed, the record kept for the next up" "$(removals):$(cat "$VSH/rec")" "vault-2:vault-2 vault-1"
+rm -f "$VSH/rec"; OUT="$(vshrink 3 '{"vault-0":false,"vault-1":true,"vault-2":true}')"
+case "$OUT" in *"would leave no quorum after removing vault-2 (down: vault-0)"*"rc=1") t_pass "vault voters 3 → 1 with the kept vault-0 down → refused before any removal, naming vault-0" ;; *) t_fail "shrink kept down: $OUT" ;; esac
+expect_eq "... and nothing removed, nothing recorded" "$(removals):$(test -e "$VSH/rec" && echo rec || echo none)" ":none"
+rm -f "$VSH/rec"; OUT="$(vshrink 1)"
+expect_eq "vault voters unchanged, no record → no raft call" "$(printf '%s\n' "$OUT" | tail -n1):$(test -e "$VSH/calls" && echo calls || echo none)" "rc=0:none"
+printf 'vault-2 vault-1' > "$VSH/rec"; OUT="$(vshrink 1)"
+expect_eq "vault HA off interrupted after the chart (record left, voters already 1) → the next up owes the wipe (re-review M-a)" "$(printf '%s\n' "$OUT" | grep '^shrink=')" "shrink= vault-2 vault-1"
+printf 'vault-2 vault-1' > "$VSH/rec"; OUT="$(vshrink 3 "" "" ha)"
+case "$OUT" in *"Vault's HA off isn't finished: the volumes of vault-2 vault-1 are still to be wiped"*"rc=1") t_pass "vault HA off interrupted before the chart (3 replicas), then HA on → refused before helm (re-review 2 M-1)" ;; *) t_fail "shrink HA on cur 3 with record: $OUT" ;; esac
+expect_eq "... no raft call" "$(test -e "$VSH/calls" && echo calls || echo none)" "none"
+printf 'vault-2 vault-1' > "$VSH/rec"; OUT="$(vshrink 1 "" "" ha)"
+case "$OUT" in *"Vault's HA off isn't finished: the volumes of vault-2 vault-1 are still to be wiped"*"rc=1") t_pass "vault HA on while an HA off still owes its wipe → refused" ;; *) t_fail "shrink HA on with record: $OUT" ;; esac
+rm -f "$VSH/rec"; OUT="$(vshrink 3 "" "touch '$VSH/list.fail'")"
+case "$OUT" in *"can't read Vault's raft peers: refusing"*"rc=1") t_pass "vault voters 3 → 1, the peers unreadable → refused, nothing deployed" ;; *) t_fail "shrink list fail: $OUT" ;; esac
+rm -f "$VSH/rec"; OUT="$(vshrink 3 "" "touch '$VSH/remove.fail'")"
+case "$OUT" in *"could not remove Vault's raft peer vault-2: refusing"*"rc=1") t_pass "vault voters 3 → 1, a removal fails → refused, the record kept for the next up" ;; *) t_fail "shrink remove fail: $OUT" ;; esac
+rm -f "$VSH/rec"; OUT="$(vshrink 3 "" "printf 'vault-0\nvault-1\nstranger\n' > '$VSH/peers'")"
+case "$OUT" in *"a peer stranger that isn't a voter of this chart"*"rc=1") t_pass "vault voters: a raft peer the chart doesn't know → refused, never removed blindly" ;; *) t_fail "shrink stranger: $OUT" ;; esac
+rm -f "$VSH/k"; printf 'x' > "$VSH/rec"
+OUT="$(kt "_KUBE_VAULT_SHRINK=' vault-2 vault-1'; kube_ctl() { echo \"\$*\" >> '$VSH/k'; case \"\$*\" in *' get pod vault-'*) echo 'Error from server (NotFound): pods \"x\" not found'; return 1 ;; *' get pvc data-vault-'*) echo pvc ;; esac; }; _kube_helper_pod() { echo \"helper-\$1\"; }; _kube_helper_done() { echo \"done \$1\" >> '$VSH/k'; }; kube_vault_shrink_finish")"
+expect_eq "vault voters lowered: each removed voter's PVC emptied once its pod is gone, then the record deleted" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -cE 'wait --for=delete pod/vault-[12]' "$VSH/k"):$(grep -cE 'exec helper-data-vault-[12] -- find /vol' "$VSH/k"):$(grep -c 'delete configmap portcullis-vault-shrink' "$VSH/k")" "rc=0:2:2:1"
+OUT="$(kt "_KUBE_VAULT_SHRINK=' vault-1'; kube_ctl() { case \"\$*\" in *' get pod vault-1 '*) echo pod/vault-1 ;; esac; }; kube_vault_shrink_finish")"
+case "$OUT" in *"the dropped voter vault-1 still runs"*"rc=1") t_pass "vault voters lowered, a dropped voter still running → its volume isn't touched, the record kept" ;; *) t_fail "shrink finish running: $OUT" ;; esac
+rm -f "$VSH/k"
+OUT="$(kt "_KUBE_VAULT_SHRINK=' vault-1'; kube_ctl() { echo \"\$*\" >> '$VSH/k'; case \"\$*\" in *' get pod vault-1 '*) echo 'Error from server (NotFound)'; return 1 ;; *' get pvc data-vault-1 '*) echo 'Unable to connect to the server: connection refused'; return 1 ;; esac; }; kube_vault_shrink_finish")"
+case "$OUT" in *"can't read PVC data-vault-1: the removed voter's raft data is still to be wiped"*"rc=1") t_pass "vault voters lowered, the PVC unreadable (not NotFound) → refused, never counted as no PVC (re-review 2 N-a)" ;; *) t_fail "shrink finish pvc error: $OUT" ;; esac
+expect_eq "... the record kept" "$(grep -c 'delete configmap' "$VSH/k")" "0"
+OUT="$(kt "_KUBE_VAULT_SHRINK=' vault-1'; kube_ctl() { case \"\$*\" in *' get pod vault-1 '*) echo 'Unable to connect to the server'; return 1 ;; esac; }; kube_vault_shrink_finish")"
+case "$OUT" in *"can't tell whether the dropped voter vault-1 still runs"*"rc=1") t_pass "vault voters lowered, the pod unreadable → refused, not counted as gone" ;; *) t_fail "shrink finish pod error: $OUT" ;; esac
+# The join listener's TLS (review M1): a private CA here, one server
+# certificate for every voter's name, the CA key never synced.
+JT="$WORK/jtls"; rm -rf "$JT"; mkdir -p "$JT/secrets"
+kt "PORTCULLIS_ROOT='$JT'; kube_vault_join_tls_prepare" >/dev/null
+JD="$JT/secrets/vault-join-tls"
+expect_eq "vault join TLS: 0700, the files 0600, the certificate verifies against the CA, serverAuth, every voter's name" \
+  "$(file_mode "$JD"):$(file_mode "$JD/ca.key"):$(file_mode "$JD/tls.key"):$(openssl verify -CAfile "$JD/ca.crt" "$JD/tls.crt" 2>&1 | grep -c ': OK$'):$(openssl x509 -in "$JD/tls.crt" -noout -text | grep -c 'TLS Web Server Authentication'):$(openssl x509 -in "$JD/tls.crt" -noout -ext subjectAltName | grep -o 'vault-[0-9].vault-internal,' | sort -u | wc -l | tr -d ' ')" "700:600:600:1:1:3"
+SUM="$(cat "$JD"/*.crt | openssl dgst -sha256 -r)"
+kt "PORTCULLIS_ROOT='$JT'; kube_vault_join_tls_prepare" >/dev/null
+expect_eq "vault join TLS: kept on the next run (not reissued)" "$(cat "$JD"/*.crt | openssl dgst -sha256 -r)" "$SUM"
+expect_eq "vault join TLS: the CA key and the names file are never synced; the certificate and its key are" \
+  "$(kt "_kube_sync_skip vault-join-tls/ca.key && echo skip; _kube_sync_skip vault-join-tls/sans && echo skip; _kube_sync_skip vault-join-tls/tls.key || echo sync" | grep -c -E '^(skip|sync)$')" 3
+# Cluster DNS in HA (controller ruling 3, fix round 2): k3s's CoreDNS one
+# per non-small node at main (never more: N-1), ours on the small nodes
+# from kube/ha/coredns/small.yaml, PreferSameNode, a PDB; reverted with HA off.
+CD="$WORK/coredns"; rm -rf "$CD"; mkdir -p "$CD"
+cdns() { rm -f "$CD/k" "$CD/apply"; kt "kube_ctl() { echo \"\$*\" >> '$CD/k'; case \"\$*\" in *'get nodes -l portcullis.io/site=main,portcullis.io/class!=small -o json') printf '{\"items\":[%s]}' '$1' ;; *'get deployment coredns -o name') echo deployment.apps/coredns ;; *' patch '*) [ -z '${2:-}' ] || return 1 ;; esac; }; _ha_apply() { cat > '$CD/apply'; }; ha_coredns"; }
+OUT="$(cdns '{},{},{}')"
+P="$(grep 'patch deployment coredns' "$CD/k" | sed 's/.* -p //')"
+expect_eq "HA CoreDNS: 3 non-small nodes at main → k3s's 3 replicas, required at main, one per node; PreferSameNode; our file applied" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(printf '%s' "$P" | jq -c '[.spec.replicas, .spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values, .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey, (.spec.template.spec | has("tolerations"))]'):$(grep -c 'patch service kube-dns --type=merge -p {"spec": {"trafficDistribution": "PreferSameNode"}}' "$CD/k"):$(cmp -s "$CD/apply" "$HERE/../kube/ha/coredns/small.yaml" && echo file)" \
+  'rc=0:[3,["main"],"kubernetes.io/hostname",false]:1:file'
+OUT="$(cdns '{}')"
+expect_eq "HA CoreDNS: one non-small node at main → 1 replica (never one left Pending by the anti-affinity, re-review N-1)" "$(grep 'patch deployment coredns' "$CD/k" | sed 's/.* -p //' | jq -c .spec.replicas)" 1
+OUT="$(cdns '{},{}' fail)"
+case "$OUT" in *"could not spread CoreDNS"*"rc=1") t_pass "HA CoreDNS: a refused patch → refused (nothing deployed)" ;; *) t_fail "coredns patch fail: $OUT" ;; esac
+OUT="$(kt "kube_ctl() { echo \"\$*\" >> '$CD/r'; case \"\$*\" in *'get service kube-dns -o jsonpath={.spec.trafficDistribution}') echo PreferSameNode ;; *'get daemonset portcullis-dns-small -o name') echo daemonset.apps/portcullis-dns-small ;; esac; }; ha_coredns_revert")"
+expect_eq "HA off reverts the CoreDNS layout: k3s's 1 replica without affinity, no PreferSameNode, our DaemonSet and PDB gone (re-review N-3)" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'patch deployment coredns --type=merge -p {"spec": {"replicas": 1, "template": {"spec": {"affinity": null}}}}' "$CD/r"):$(grep -c '"trafficDistribution": null' "$CD/r"):$(grep -c 'delete daemonset portcullis-dns-small' "$CD/r"):$(grep -c 'delete poddisruptionbudget coredns' "$CD/r"):$(grep -c 'delete serviceaccount portcullis-dns\|delete clusterrolebinding portcullis-dns\|delete clusterrole portcullis-dns' "$CD/r")" "rc=0:1:1:1:1:3"
+rm -f "$CD/r"; OUT="$(kt "kube_ctl() { echo \"\$*\" >> '$CD/r'; }; ha_coredns_revert")"
+expect_eq "HA off on a cluster that never had the layout → CoreDNS untouched" "$(grep -c 'patch\|delete' "$CD/r")" 0
+OUT="$(kt "kube_ctl() { return 1; }; kube_vault_pod")"
+expect_eq "kube_vault_pod: no leader (not initialised, or none answers) → vault-0" "$(printf '%s\n' "$OUT" | head -n1)" "vault-0"
 
 # The cluster check's refresh (final review I4): `kube check`, the
 # portcullis-kube-check.timer init installs (every 6 h), status at 20 / 24 h.
@@ -4478,11 +5230,439 @@ rc=0"
 echo 'error: something else entirely' > "$KS/kube/svc-dryrun.err"
 OUT="$(kt 'kube_detect_cidrs')"
 case "$OUT" in *"rc=1") t_pass "kube_detect_cidrs: an unparsable dry-run answer → refused" ;; *) t_fail "kube unparsable svc cidr: $OUT" ;; esac
+# ── HA Task 17: init installs k3s on pcmesh (scripts/lib/kube_install.sh) ──
+# A multi-node k3s cluster (Task 21, the Task 17 ruling): accepted, every
+# node checked on its own — the server flags on every server, podPidsLimit
+# on every node, AppArmor on this host only ("not checked" elsewhere); a
+# multi-node cluster that isn't k3s stays refused.
+k_fixtures
+jq '.items = [.items[0], (.items[0] | .metadata.name = "n2" | .spec.podCIDRs = ["10.42.1.0/24"] | .status.addresses = [{"type":"InternalIP","address":"10.215.0.2"}]),
+              (.items[0] | .metadata.name = "n3" | .spec.podCIDRs = ["10.42.2.0/24"] | .status.addresses = [{"type":"InternalIP","address":"10.215.0.3"}]
+                 | .metadata.annotations["k3s.io/node-args"] = "[\"server\",\"--disable\",\"traefik\",\"--cluster-cidr\",\"10.42.0.0/24\"]")]' \
+  "$KS/kube/nodes.json" > "$KS/kube/n3.json" && mv "$KS/kube/n3.json" "$KS/kube/nodes.json"
+expect_eq "kube_detect_cidrs: a 3-node k3s cluster → accepted, the cluster CIDR from the servers' node-args" \
+  "$(kt 'kube_detect_cidrs; echo "$_K_POD_CIDR"')" "10.42.0.0/24
+rc=0"
+echo '{"kubeletconfig":{"podPidsLimit":0}}' > "$KS/kube/configz-n2.json"
+OUT="$(kt 'kube_host_checks')"
+if [ "$(printf '%s\n' "$OUT" | grep -c "^fail	node n2: kubelet podPidsLimit is 0"):$(printf '%s\n' "$OUT" | grep -c "^fail	k3s server n3 runs without --secrets-encryption"):$(printf '%s\n' "$OUT" | grep -c "^ok	node node1: kubelet podPidsLimit 1024"):$(printf '%s\n' "$OUT" | grep -c "^ok	k3s server node1:")" = "1:1:1:1" ]; then
+  t_pass "kube_host_checks (3 nodes): n2's podPidsLimit 0 and n3 without --secrets-encryption fail; node1 passes both"
+else t_fail "kube_host_checks 3 nodes: $OUT"; fi
+expect_eq "kube_host_checks (3 nodes): AppArmor not checked on the two other nodes" \
+  "$(printf '%s\n' "$OUT" | grep -c "^warn	AppArmor stacking on node n[23]: not checked")" 2
+# Roles come from the control-plane label, cross-checked with the API
+# servers; node-args can't promote or demote a node.
+expect_eq "kube_host_checks (3 nodes): control-plane nodes that aren't the API servers → fail" \
+  "$(printf '%s\n' "$OUT" | grep -c "^fail	the control-plane nodes (10.1.0.4 10.215.0.2 10.215.0.3) aren't the API servers (10.1.0.4)")" 1
+cp "$KS/kube/eps.json" "$KS/kube/eps.saved"
+echo '{"items":[{"ports":[{"port":6443}],"endpoints":[{"addresses":["10.1.0.4"]},{"addresses":["10.215.0.2"]},{"addresses":["10.215.0.3"]}]}]}' > "$KS/kube/eps.json"
+cp "$KS/kube/nodes.json" "$KS/kube/nodes.saved"
+jq '.items[1].metadata.annotations["k3s.io/node-args"] = "[\"agent\"]" | .items[2].metadata.labels = {}' "$KS/kube/nodes.saved" > "$KS/kube/nodes.json"
+OUT="$(kt 'kube_node_args_checks "$(kube_ctl get nodes -o json)"')"
+if [ "$(printf '%s\n' "$OUT" | grep -c "^fail	k3s node n2 is a control-plane node but its node-args say agent"):$(printf '%s\n' "$OUT" | grep -c "^fail	k3s node n3: its node-args claim a server, but it has no control-plane label"):$(printf '%s\n' "$OUT" | grep -c "^fail	the control-plane nodes (10.1.0.4 10.215.0.2) aren't the API servers")" = "1:1:1" ]; then
+  t_pass "kube_node_args_checks: a control-plane node claiming agent and an unlabelled node claiming server fail; the cross-check names the mismatch"
+else t_fail "node args roles: $OUT"; fi
+cp "$KS/kube/nodes.saved" "$KS/kube/nodes.json"
+OUT="$(kt 'kube_node_args_checks "$(kube_ctl get nodes -o json)"')"
+expect_eq "kube_node_args_checks: the control-plane nodes are exactly the API servers → ok" \
+  "$(printf '%s\n' "$OUT" | grep -c "^ok	the control-plane nodes are the API servers (10.1.0.4 10.215.0.2 10.215.0.3)")" 1
+mv "$KS/kube/eps.saved" "$KS/kube/eps.json"; rm -f "$KS/kube/nodes.saved"
+rm -f "$KS/kube/configz-n2.json"
+jq '.items |= map(.metadata.annotations = {} | .metadata.labels = {})' "$KS/kube/nodes.json" > "$KS/kube/n3.json" && mv "$KS/kube/n3.json" "$KS/kube/nodes.json"
+OUT="$(kt 'kube_detect_cidrs || { echo "$_K_ERR"; exit 1; }')"
+case "$OUT" in *"more than one node and isn't k3s"*"rc=1") t_pass "kube_detect_cidrs: three nodes of another distribution → refused" ;; *) t_fail "kube detect multi non-k3s: $OUT" ;; esac
+k_fixtures
+expect_eq "kube_detect_cidrs: k3s's --cluster-cidr node arg is the pod CIDR" "$(kt 'kube_detect_cidrs; echo "$_K_POD_CIDR"')" "10.42.0.0/24
+rc=0"
+jq '.items[0].metadata.annotations["k3s.io/node-args"] = "[\"agent\",\"--cluster-cidr\",\"10.99.0.0/16\"]"' "$KS/kube/nodes.json" > "$KS/kube/n1.json" && mv "$KS/kube/n1.json" "$KS/kube/nodes.json"
+case "$(kt 'kube_detect_cidrs || { echo "$_K_ERR"; exit 1; }')" in
+  *"node node1 is a control-plane node but its node-args say agent: refused"*"rc=1") t_pass "kube_detect_cidrs: a control-plane node whose node-args claim agent → refused (the role is the label's)" ;;
+  *) t_fail "kube detect cp agent" ;; esac
+# Two servers whose --cluster-cidr disagree → refused.
+k_fixtures
+jq '.items += [(.items[0] | .metadata.name = "node2" | .metadata.annotations["k3s.io/node-args"] = "[\"server\",\"--cluster-cidr=10.99.0.0/16\"]")]' "$KS/kube/nodes.json" > "$KS/kube/n1.json" && mv "$KS/kube/n1.json" "$KS/kube/nodes.json"
+case "$(kt 'kube_detect_cidrs || { echo "$_K_ERR"; exit 1; }')" in
+  *"the servers' --cluster-cidr disagree (10.42.0.0/24, 10.99.0.0/16 on node2)"*"rc=1") t_pass "kube_detect_cidrs: servers with different --cluster-cidr → refused" ;;
+  *) t_fail "kube detect cidr disagree" ;; esac
+# An unlabelled node's server node-args name no cluster CIDR (2 → spec.podCIDRs).
+k_fixtures
+jq '.items[0].metadata.labels = {}' "$KS/kube/nodes.json" > "$KS/kube/n1.json" && mv "$KS/kube/n1.json" "$KS/kube/nodes.json"
+expect_eq "kube_detect_cidrs: node-args without the control-plane label decide nothing (the node's podCIDRs)" "$(kt 'kube_detect_cidrs; echo "$_K_POD_CIDR"')" "10.42.0.0/24
+rc=0"
+# The cluster addresses document (contract §20.9): checked against the
+# fixed mesh and the cluster itself; it overrides nothing.
+k_fixtures
+echo '{"items":[{"ports":[{"port":6443}],"endpoints":[{"addresses":["10.215.0.1"]},{"addresses":["10.215.0.10"]}]}]}' > "$KS/kube/eps.json"
+ca() { # ca <addresses.json> → the ConfigMap
+  jq -n --arg d "$1" '{data: {"addresses.json": $d}}' > "$KS/kube/cluster-addresses.json"; }
+CA_OK='{"v":1,"mesh_cidr":"10.215.0.0/24","cluster_cidr":"10.42.0.0/24","service_cidr":"10.43.0.0/16","api":["10.215.0.10","10.215.0.1"],"nodes":{"n1":{"mesh":"10.215.0.1"},"n2":{"mesh":"10.215.0.10"}}}'
+car() { kt "PORTCULLIS_KUBE_API_ENDPOINTS='10.215.0.10:6443 10.215.0.1:6443'; kube_forward_core() { :; }; kube_runtime_check && echo \"\$PORTCULLIS_KUBE_API_ENDPOINTS\""; }
+ca "$CA_OK"
+expect_eq "kube_runtime_check: a cluster addresses document matching the mesh and the cluster → ok, nothing overridden" "$(car)" "10.215.0.10:6443 10.215.0.1:6443
+rc=0"
+ca "$(jq -c '.mesh_cidr = "0.0.0.0/0"' <<< "$CA_OK")"
+case "$(car)" in *"give the mesh as 0.0.0.0/0, not 10.215.0.0/24"*"rc=1") t_pass "kube_cluster_addresses: a mesh_cidr other than 10.215.0.0/24 → refused" ;; *) t_fail "ca mesh: $(car)" ;; esac
+ca "$(jq -c '.api = ["10.215.0.1","192.0.2.7"]' <<< "$CA_OK")"
+case "$(car)" in *"list 192.0.2.7, which isn't an address in 10.215.0.0/24"*"rc=1") t_pass "kube_cluster_addresses: an API address outside the mesh → refused" ;; *) t_fail "ca api out: $(car)" ;; esac
+ca "$(jq -c '.nodes.n2.mesh = "10.215.0.300"' <<< "$CA_OK")"
+case "$(car)" in *"list 10.215.0.300, which isn't an address"*"rc=1") t_pass "kube_cluster_addresses: a node's mesh address that isn't an IPv4 address in the mesh → refused" ;; *) t_fail "ca node mesh: $(car)" ;; esac
+ca "$(jq -c '.nodes.n2 = {"lan":[]}' <<< "$CA_OK")"
+case "$(car)" in *"portcullis-cluster-addresses) don't parse"*"rc=1") t_pass "kube_cluster_addresses: a node without a mesh address → refused" ;; *) t_fail "ca no mesh: $(car)" ;; esac
+ca "$(jq -c '.api = ["10.215.0.1"]' <<< "$CA_OK")"
+case "$(car)" in *"list the API servers 10.215.0.1:6443, but the cluster has 10.215.0.10:6443 10.215.0.1:6443"*"rc=1") t_pass "kube_cluster_addresses: an api list ≠ the cluster's EndpointSlice → refused naming both" ;; *) t_fail "ca api diff: $(car)" ;; esac
+ca "$(jq -c '.cluster_cidr = "10.99.0.0/16"' <<< "$CA_OK")"
+case "$(car)" in *"give pods 10.99.0.0/16 and services 10.43.0.0/16, but the cluster has 10.42.0.0/24"*"rc=1") t_pass "kube_cluster_addresses: a cluster CIDR ≠ the cluster's → refused" ;; *) t_fail "ca cidr: $(car)" ;; esac
+# Task 30 (found live): the CLI creates the ConfigMap empty for nodeadm;
+# until nodeadm writes it, it counts as absent (an init re-run passed).
+echo '{"metadata":{"name":"portcullis-cluster-addresses"}}' > "$KS/kube/cluster-addresses.json"
+expect_eq "kube_cluster_addresses: the empty ConfigMap (nodeadm hasn't written it yet) → as absent" "$(car)" "10.215.0.10:6443 10.215.0.1:6443
+rc=0"
+echo '{"data":{"other":"x"}}' > "$KS/kube/cluster-addresses.json"
+case "$(car)" in *"don't parse"*"rc=1") t_pass "kube_cluster_addresses: data without addresses.json → still refused" ;; *) t_fail "ca other key: $(car)" ;; esac
+ca "$(jq -c '.cluster_cidr = "10.99.0.0/16"' <<< "$CA_OK")"
+OUT="$(kt "PORTCULLIS_KUBE_API_ENDPOINTS='10.215.0.10:6443 10.215.0.1:6443'; kube_host_checks")"
+case "$OUT" in *"fail	can't read the cluster's networks: the cluster addresses give pods 10.99.0.0/16"*) t_pass "kube_host_checks: a mismatched cluster addresses document → fail" ;; *) t_fail "ca host: $OUT" ;; esac
+# ── HA Task 21: nodeadm's CLI side (scripts/lib/node.sh, ruling R-ADM) ──
+# The params generation is nodeadm's (shared vectors).
+PGV="$HERE/../nodeadm/testdata/params_generation_vectors.json"
+bad=""
+for i in $(seq 0 $(( $(jq length "$PGV") - 1 ))); do
+  got="$(jq -r --argjson i "$i" '.[$i].params | to_entries[] | "\(.key)\t\(.value)"' "$PGV" | kt 'kube_params_generation' | head -n1)"
+  [ "$got" = "$(jq -r --argjson i "$i" '.[$i].want_generation' "$PGV")" ] || bad="$bad $i"
+done
+expect_eq "params generation: vectors equal nodeadm's (kube_params_generation)" "$bad" ""
+expect_eq "kube_admission_params_apply's generation is kube_params_generation, and it writes the active record after the probe" \
+  "$(sed -n '/^kube_admission_params_apply() {/,/^}/p' "$HERE/../scripts/lib/kube.sh" | grep -c 'kube_params_generation\|kube_admission_active_put "$gen" "$params"')" 2
+# The cluster addresses → the params' addresses: pending and active nodes,
+# never a removed one; anything that doesn't validate changes nothing.
+CA_ST='{"v":1,"mesh_cidr":"10.215.0.0/24","cluster_cidr":"10.42.0.0/24","service_cidr":"10.43.0.0/16","api":["10.215.0.10","10.215.0.1"],"nodes":{"n1":{"mesh":"10.215.0.1","lan":["192.0.2.10"],"public":["198.51.100.7"],"state":"active"},"n2":{"mesh":"10.215.0.10","lan":[],"public":[],"state":"pending"},"n3":{"mesh":"10.215.0.30","lan":["192.0.2.30"],"public":[],"state":"removed"}},"removed_names":["n3","a0"]}'
+# The live nodes (the API server's view): n1 (with an ExternalIP the
+# document doesn't list) and n2, both control-plane servers.
+cp_node() { jq -nc --arg n "$1" --arg ip "$2" --arg ext "${3:-}" '{metadata: {name: $n, labels: {"node-role.kubernetes.io/control-plane": "true"},
+    annotations: {"k3s.io/node-args": "[\"server\",\"--cluster-cidr\",\"10.42.0.0/24\"]"}},
+  status: {addresses: ([{type: "InternalIP", address: $ip}] + (if $ext == "" then [] else [{type: "ExternalIP", address: $ext}] end))}}'; }
+live_nodes() { printf '%s\n' "$@" | jq -s '{items: .}' > "$KS/kube/nodes.json"; }
+live_nodes "$(cp_node n1 10.215.0.1 198.51.100.9)" "$(cp_node n2 10.215.0.10)"
+kda() { kt "kube_doc_addresses && echo \"\$_K_DOC_NODES|\$_K_DOC_API\" || { r=\$?; echo \"rc\$r \${_K_ERR:-}\"; exit \$r; }"; }
+ca "$CA_ST"
+expect_eq "kube_doc_addresses: the pending and active nodes' addresses ∪ every live Node's (not a removed node without a Node), api, each /32" "$(kda)" "10.215.0.1/32 10.215.0.10/32 192.0.2.10/32 198.51.100.7/32 198.51.100.9/32|10.215.0.1/32 10.215.0.10/32
+rc=0"
+# Task 30 fix round 1: the removed names must be node ids (strict; fix
+# round 2: nodeadm's own params carry them, never these params).
+for bad in 'del(.removed_names)' '.removed_names = "n3"' '.removed_names = ["N3"]' '.removed_names = ["n3 a0"]' '.removed_names = [3]'; do
+  ca "$(printf '%s' "$CA_ST" | jq -c "$bad")"
+  case "$(kda)" in *"rc1 "*"don't parse"*) t_pass "kube_doc_addresses: $bad → refused" ;; *) t_fail "kda removed $bad: $(kda)" ;; esac
+done
+ca "$CA_ST"
+# A removed node whose Node object still exists stays excluded.
+live_nodes "$(cp_node n1 10.215.0.1 198.51.100.9)" "$(cp_node n2 10.215.0.10)" "$(cp_node n3 10.215.0.30 | jq -c '.metadata.labels = {} | .metadata.annotations = {"k3s.io/node-args": "[\"agent\"]"}')"
+case "$(kda)" in *"10.215.0.30/32"*"192.0.2.30/32"*"rc=0") t_pass "kube_doc_addresses: a removed node keeps its addresses excluded while its Node exists" ;; *) t_fail "kda removed live: $(kda)" ;; esac
+# A live Node the document doesn't list: no sync.
+live_nodes "$(cp_node n1 10.215.0.1 198.51.100.9)" "$(cp_node n2 10.215.0.10)" "$(cp_node n4 10.215.0.40 | jq -c '.metadata.labels = {} | .metadata.annotations = {}')"
+case "$(kda)" in *"rc1 the cluster addresses don't list the node(s) n4"*) t_pass "kube_doc_addresses: a live Node missing from the document → refused" ;; *) t_fail "kda missing: $(kda)" ;; esac
+live_nodes "$(cp_node n1 10.215.0.1 198.51.100.9)" "$(cp_node n2 10.215.0.10)"
+# Strict IPv4: an IPv6 or out-of-range entry refuses the whole document.
+for bad in '.nodes.n1.lan = ["2001:db8::1"]' '.nodes.n1.public = ["198.51.100.300"]' '.nodes.n2.lan = ["010.1.2.3"]' '.nodes.n1.public = ["::ffff:198.51.100.7"]'; do
+  ca "$(printf '%s' "$CA_ST" | jq -c "$bad")"
+  case "$(kda)" in *"rc1 "*"don't parse"*) t_pass "kube_doc_addresses: $bad → refused" ;; *) t_fail "kda strict $bad: $(kda)" ;; esac
+done
+# The node address rule nodeadm applies (tests/node_address_vectors.json,
+# also TestNodeAddressVectors): the same verdict for every vector.
+bad=""
+NAV="$HERE/node_address_vectors.json"
+for i in $(seq 0 $(( $(jq '.vectors | length' "$NAV") - 1 ))); do
+  addr="$(jq -r --argjson i "$i" '.vectors[$i].address' "$NAV")"
+  want="$(jq -r --argjson i "$i" '.vectors[$i].accept' "$NAV")"
+  ca "$(printf '%s' "$CA_ST" | jq -c --arg a "$addr" '.nodes.n1.lan = [$a]')"
+  case "$(kda)" in *"rc=0") got=true ;; *"don't parse"*) got=false ;; *) got=other ;; esac
+  [ "$got" = "$want" ] || bad="$bad [$addr]=$got"
+done
+expect_eq "kube_doc_addresses: the shared node address vectors give nodeadm's verdict" "$bad" ""
+ca "$CA_ST"
+ca "$(printf '%s' "$CA_ST" | jq -c '.nodes.n2.state = "joining"')"
+case "$(kda)" in *"rc1 the cluster addresses (ConfigMap portcullis-cluster-addresses) don't parse"*) t_pass "kube_doc_addresses: an unknown node state → refused" ;; *) t_fail "kda state: $(kda)" ;; esac
+ca "$(printf '%s' "$CA_ST" | jq -c '.nodes.n1.public = ["not an address"]')"
+case "$(kda)" in *"rc1 "*"don't parse"*) t_pass "kube_doc_addresses: a malformed address → refused" ;; *) t_fail "kda addr: $(kda)" ;; esac
+rm -f "$KS/kube/cluster-addresses.json"
+case "$(kda)" in *"rc2"*) t_pass "kube_doc_addresses: no document yet → 2 (the .env addresses)" ;; *) t_fail "kda none: $(kda)" ;; esac
+# params-sync: the active generation's params with the document's four
+# keys; unchanged → nothing; changed → the swap; refused → nothing.
+PS_BASE="$(printf 'hubImage\tghcr.io/porelli/portcullis-hub@sha256:%064d\nappsNamespace\tportcullis-apps\nnodeAddresses\t10.215.0.1/32\napiAddresses\t10.215.0.1/32 10.215.0.10/32\npodCIDR\t10.42.0.0/24\nserviceCIDR\t10.43.0.0/16' 1)"
+PS_BINDINGS="$(kt 'echo $KUBE_BINDINGS' | head -n1)"
+psync() { # psync <base params lines> [drop binding] [record jq] → kube_params_sync with the stub's active record / params / bindings
+  local g; g="$(printf '%s\n' "$1" | kt kube_params_generation | head -n1)"
+  printf '%s\n' "$1" | jq -R 'split("\t") | {(.[0]): .[1]}' | jq -s --arg g "$g" '{data: (add + {generation: $g})}' > "$KS/kube/params-$g.json"
+  jq -n --arg g "$g" --slurpfile p "$KS/kube/params-$g.json" '{data: {"active.json": ({generation: $g, node_addresses: ($p[0].data.nodeAddresses | split(" ")),
+      api_addresses: ($p[0].data.apiAddresses | split(" ")), proven_at: "x"} | '"${3:-.}"' | tojson)}}' > "$KS/kube/active.json"
+  printf '%s\n' $PS_BINDINGS | grep -vx "${2:-none}" | jq -R --arg g "$g" '{metadata: {name: (. + "-" + $g)}, spec: {paramRef: {name: ("portcullis-admission-params-" + $g)}}}' \
+    | jq -s '{items: .}' > "$KS/kube/bindings-$g.json"
+  # portcullis-removed-nodes' fixed binding on its own params (fix round 2).
+  mkdir -p "$KS/live"
+  jq -n '{metadata: {name: "portcullis-nodes-guard-removed", labels: {"portcullis.io/binding": "portcullis-nodes-guard-removed"}}, spec: {paramRef: {name: "portcullis-removed-nodes"}}}' \
+    > "$KS/live/Binding.portcullis-nodes-guard-removed.json"
+  jq -n '{kind: "ConfigMap", metadata: {name: "portcullis-removed-nodes"}, data: {removedNodes: "", generation: "0000000000000000"}}' > "$KS/live/ConfigMap.portcullis-removed-nodes.json"
+  [ "${4:-}" != no-removed-binding ] || rm -f "$KS/live/Binding.portcullis-nodes-guard-removed.json"
+  kt "kube_admission_params_apply() { echo \"APPLY \$1\"; printf '%s\n' \"\$2\" | awk -F'\t' '\$1 ~ /Addresses\$/ || \$1 == \"removedNodes\"'; }; kube_params_sync"
+}
+ca "$CA_ST"
+OUT="$(psync "$(printf '%s\n' "$PS_BASE" | sed 's#^nodeAddresses\t.*#nodeAddresses\t10.215.0.1/32 10.215.0.10/32 192.0.2.10/32 198.51.100.7/32 198.51.100.9/32#')")"
+expect_eq "kube params-sync: the document's addresses already in the active generation → nothing" "$OUT" "rc=0"
+# Unchanged but not judging (review I3): a binding gone, or the record
+# naming other addresses → repaired by the same swap.
+PS_SAME="$(printf '%s\n' "$PS_BASE" | sed 's#^nodeAddresses\t.*#nodeAddresses\t10.215.0.1/32 10.215.0.10/32 192.0.2.10/32 198.51.100.7/32 198.51.100.9/32#')"
+OUT="$(psync "$PS_SAME" "$(printf '%s\n' $PS_BINDINGS | sed -n 3p)")"
+case "$OUT" in *"is recorded but the binding $(printf '%s\n' $PS_BINDINGS | sed -n 3p)-"*"is missing: repairing it"*"APPLY "*"rc=0") t_pass "kube params-sync: an unchanged generation missing a binding → repaired" ;; *) t_fail "psync missing binding: $OUT" ;; esac
+OUT="$(psync "$PS_SAME" none '.node_addresses = ["10.215.0.1/32"]')"
+case "$OUT" in *"doesn't match it: repairing it"*"APPLY "*"rc=0") t_pass "kube params-sync: an unchanged generation whose record doesn't match → repaired" ;; *) t_fail "psync record: $OUT" ;; esac
+expect_eq "kube params-sync and kube check run under cli_lock (review I3)" \
+  "$(sed -n '/^cli_lock() {/,/^}/p' "$HERE/../scripts/lib/common.sh" | grep -c 'kube) case "$sub" in params-sync|check) ;; \*) return 0 ;; esac ;;')" 1
+OUT="$(psync "$PS_BASE")"
+case "$OUT" in *"APPLY ghcr.io/porelli/portcullis-hub@sha256:"*"nodeAddresses	10.215.0.1/32 10.215.0.10/32 192.0.2.10/32 198.51.100.7/32 198.51.100.9/32"*"apiAddresses	10.215.0.1/32 10.215.0.10/32"*"rc=0")
+  t_pass "kube params-sync: a pending node's addresses → the swap with the document's addresses and the active hub image" ;; *) t_fail "psync change: $OUT" ;; esac
+# Task 30 fix round 2: the removed names are nodeadm's own params, never a
+# params generation's: a newly removed name changes nothing here; the fixed
+# binding missing is repaired.
+ca "$(printf '%s' "$CA_ST" | jq -c '.removed_names += ["z9"]')"
+OUT="$(psync "$PS_SAME")"
+expect_eq "kube params-sync: a newly removed node name → no swap (nodeadm's own params carry it)" "$OUT" "rc=0"
+OUT="$(psync "$PS_SAME" none . no-removed-binding)"
+case "$OUT" in *"is recorded but the binding portcullis-nodes-guard-removed is missing: repairing it"*"APPLY "*"rc=0") t_pass "kube params-sync: the fixed removed-nodes binding missing → repaired" ;; *) t_fail "psync removed binding: $OUT" ;; esac
+case "$OUT" in *removedNodes*) t_fail "psync wrote removedNodes: $OUT" ;; *) t_pass "kube params-sync: never removedNodes in a params generation" ;; esac
+ca "$(printf '%s' "$CA_ST" | jq -c '.nodes.n2.mesh = "10.9.0.1"')"
+OUT="$(psync "$PS_BASE")"
+case "$OUT" in *APPLY*) t_fail "psync bad doc applied: $OUT" ;; *"rc=1") t_pass "kube params-sync: a node outside the mesh → nothing changed, exit 1" ;; *) t_fail "psync bad: $OUT" ;; esac
+OUT="$(kt 'PORTCULLIS_POD_CIDR=10.42.9.0/24; kube_params_sync')"
+case "$OUT" in *"the cluster CIDR is 10.42.0.0/24 but .env has PORTCULLIS_POD_CIDR=10.42.9.0/24: nothing is changed"*"rc=1") t_pass "kube params-sync: a cluster CIDR other than .env's → refused" ;; *) t_fail "psync cidr: $OUT" ;; esac
+rm -f "$KS/kube/active.json"; ca "$CA_ST"
+case "$(kt 'kube_params_sync')" in *"no active admission params yet"*"rc=1") t_pass "kube params-sync: no active record → refused (run up first)" ;; *) t_fail "psync no active" ;; esac
+rm -f "$KS/kube/cluster-addresses.json"
+case "$(kt 'kube_params_sync')" in *"no cluster addresses yet"*"rc=0") t_pass "kube params-sync: no document yet → nothing to sync" ;; *) t_fail "psync no doc" ;; esac
+# portcullis-kube-params.timer: every 30 s, as the operator, kube params-sync.
+OUT="$(kt "PATH='$KCT/bin':\$PATH; kube_params_timer_units '$KCT/p'; cat '$KCT/p/portcullis-kube-params.service' '$KCT/p/portcullis-kube-params.timer'")"
+expect_eq "kube params timer: a oneshot as the operator running kube params-sync, every 30 s from boot" \
+  "$(printf '%s\n' "$OUT" | grep -cE '^(Type=oneshot|User=.+|ExecStart=.*/portcullis kube params-sync|OnBootSec=30s|OnUnitActiveSec=30s|WantedBy=timers.target)$')" 6
+expect_eq "init on kubernetes installs the params timer" "$(sed -n '/^init_run() {/,/^}/p' "$HERE"/../scripts/lib/stack.sh | grep -c '_rt_is_kube || kube_params_timer_install')" 1
+# up installs a timer a late init failure left out (controller ruling after
+# the VM rebuild: joins waited silently for the params), never one installed.
+KTE="$WORK/kte"; rm -rf "$KTE"; mkdir -p "$KTE/bin" "$KTE/run"
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$1 $2" in "cat portcullis-kube-params.timer") exit "${STUB_PARAMS_RC:-0}" ;; "cat portcullis-kube-check.timer") exit "${STUB_CHECK_RC:-0}" ;; esac\nexit 0\n' "$KTE" > "$KTE/bin/systemctl"; chmod +x "$KTE/bin/systemctl"
+kte() { rm -f "$KTE/calls"; kt "PATH='$KTE/bin':\$PATH; KUBE_SYSTEMD_RUN='$KTE/run'; $1; kube_check_timer_install() { echo INSTALL-check; }; kube_params_timer_install() { echo INSTALL-params; }; kube_timers_ensure"; }
+OUT="$(kte "export STUB_PARAMS_RC=1")"
+expect_eq "up: the params timer missing (init failed late) → installed; the check timer there → left alone" "$(printf '%s\n' "$OUT" | grep -c INSTALL-params):$(printf '%s\n' "$OUT" | grep -c INSTALL-check):$(printf '%s\n' "$OUT" | tail -n1)" "1:0:rc=0"
+OUT="$(kte "export STUB_PARAMS_RC=1 STUB_CHECK_RC=1")"
+expect_eq "up: both timers missing → both installed" "$(printf '%s\n' "$OUT" | grep -c 'INSTALL-')" 2
+OUT="$(kte ":")"
+expect_eq "up: both timers installed → nothing installed" "$(printf '%s\n' "$OUT" | grep -c 'INSTALL-')" 0
+OUT="$(kt "PATH='$KTE/bin':\$PATH; KUBE_SYSTEMD_RUN='$KTE/none'; kube_params_timer_install() { echo INSTALL-params; }; kube_timers_ensure")"
+expect_eq "up: no systemd → nothing (init's warning names the manual run)" "$(printf '%s\n' "$OUT" | grep -c 'INSTALL-'):$(printf '%s\n' "$OUT" | tail -n1)" "0:rc=0"
+expect_eq "up on kubernetes ensures the timers" "$(sed -n '/^stack_up() {/,/^}/p' "$HERE"/../scripts/lib/stack.sh | grep -c '_rt_is_kube || kube_timers_ensure')" 1
+# kube_build_local's options: podman's docker format; the fake DNS
+# provider's domains build only with PORTCULLIS_TESTPROVIDER=1 (CI).
+expect_eq "kube build options: docker domains → none; podman → --format docker; testprovider → GO_TAGS only for domains" \
+  "$(kt '_kube_build_opts docker domains' | head -n1)|$(kt '_kube_build_opts podman enroll' | head -n1)|$(kt 'PORTCULLIS_TESTPROVIDER=1 _kube_build_opts docker domains' | head -n1)|$(kt 'PORTCULLIS_TESTPROVIDER=1 _kube_build_opts docker enroll' | head -n1)" \
+  "|--format docker |--build-arg GO_TAGS=testprovider |"
+# nodeadm's objects: off unless init installed k3s and the image is known;
+# the server token reaches its Secret through --from-file only, once.
+expect_eq "kube_nodeadm_on: needs PORTCULLIS_K3S_VERSION and a nodeadm image by digest" \
+  "$(kt 'PORTCULLIS_K3S_VERSION=v1; PORTCULLIS_NODEADM_IMAGE=ghcr.io/x/nodeadm:edge; kube_nodeadm_on' | tail -n1):$(kt "PORTCULLIS_K3S_VERSION=v1; PORTCULLIS_NODEADM_IMAGE=ghcr.io/x/nodeadm@sha256:$(printf '%064d' 4); kube_nodeadm_on" | tail -n1)" "rc=1:rc=0"
+KN="$WORK/kn"; rm -rf "$KN"; mkdir -p "$KN/var/lib/rancher/k3s/server" "$KN/root/secrets/enroll"
+printf 'K10%064d::server:%s' 7 "s3cr3t-server-token-value" > "$KN/var/lib/rancher/k3s/server/token"
+OUT="$(kt "PORTCULLIS_ROOT='$KN/root'; KUBE_INSTALL_PREFIX='$KN'; PORTCULLIS_K3S_VERSION=v1; PORTCULLIS_NODEADM_IMAGE=ghcr.io/x/nodeadm@sha256:$(printf '%064d' 4)
+  kube_ctl() { printf 'ARGV %s\n' \"\$*\" >&2; case \"\$*\" in *'get secret nodeadm-k3s-token'*|*'get secret nodeadm-state'*|*'get configmap portcullis-cluster-addresses'*) return 1 ;;
+    *'--dry-run=client -o json'*) printf '{\"metadata\":{}}' ;; *' get nodes -o json'*) echo '{\"items\":[]}' ;; esac; }
+  kube_namespace_apply() { echo \"NS \$*\"; }; _kube_put() { echo PUT; }
+  kube_nodeadm_prepare; kube_nodeadm_sync; stat -c %a '$KN/root/secrets/enroll/nodeadm-api-secret'")"
+case "$OUT" in *"NS portcullis-nodeadm restricted restricted restricted"*"--from-file=bearer="*"--from-file=token="*"create --field-manager"*"state.json"*"addr.json"*"600"*"rc=0") t_pass "kube_nodeadm_sync: its namespace, its bearer and the server token by --from-file, the state Secret and the addresses ConfigMap created" ;; *) t_fail "nodeadm sync: $OUT" ;; esac
+case "$OUT" in *"s3cr3t-server-token-value"*) t_fail "a k3s token reached argv or the output" ;; *) t_pass "kube_nodeadm_sync: the server token is on no argv" ;; esac
+case "$OUT" in *"--from-file=agent="*) t_fail "kube_nodeadm_sync: an agent token in nodeadm-k3s-token" ;; *) t_pass "kube_nodeadm_sync: nodeadm-k3s-token holds the server token only (no agent token: agent-token fix)" ;; esac
+rm -f "$KS/kube/cluster-addresses.json"
+k_fixtures
+
+# The installer sandbox: every host path under KUBE_INSTALL_PREFIX, a fake
+# curl serving the pinned downloads, a fake installer recording its argv,
+# environment and stdin, fake wg / systemctl.
+KI="$WORK/ki"
+ki_reset() {
+  rm -rf "$KI"; mkdir -p "$KI/bin" "$KI/dl" "$KI/root/proc" "$KI/root/etc/rancher/k3s"
+  printf 'MemTotal:        8000000 kB\n' > "$KI/root/proc/meminfo"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/argv"\nenv > "%s/env"\ncat > "%s/stdin" </dev/null\necho "installer ran"\n' "$KI" "$KI" "$KI" > "$KI/dl/install.sh"
+  printf 'K3S-BINARY\n' > "$KI/dl/k3s"
+  printf '#!/bin/sh\necho "$*" >> "%s/k3s-calls"\n' "$KI" > "$KI/bin/k3s"
+  cat > "$KI/bin/curl" <<'C'
+#!/bin/sh
+out="" url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -*) ;; *) url="$1" ;; esac; shift; done
+echo "$url" >> "$KI_DIR/curl-calls"
+case "$url" in
+  https://raw.githubusercontent.com/k3s-io/k3s/v1.37.2%2Bk3s1/install.sh) cp "$KI_DIR/dl/install.sh" "$out" ;;
+  https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s) cp "$KI_DIR/dl/k3s" "$out" ;;
+  *) exit 22 ;;
+esac
+C
+  printf '#!/bin/sh\necho "$*" >> "%s/systemctl-calls"\n' "$KI" > "$KI/bin/systemctl"
+  printf '#!/bin/sh\necho "$*" >> "%s/wg-calls"\n[ "$1" = genkey ] && echo "PRIVKEY-FIXTURE-k3Jq9zZ0aWc="\nexit 0\n' "$KI" > "$KI/bin/wg"
+  chmod +x "$KI/bin/"*
+  printf 'apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: Q0E=\n    server: https://10.215.0.1:6443\n  name: default\ncontexts:\n- context:\n    cluster: default\n    user: default\n  name: default\ncurrent-context: default\nkind: Config\nusers:\n- name: default\n  user:\n    client-key-data: S0VZ\n' > "$KI/root/etc/rancher/k3s/k3s.yaml"
+}
+# kik <code> — kt with the sandbox: the pins = the fakes' sha256, amd64,
+# no cluster answering, no Ready wait, no public address.
+kik() {
+  kt "export KI_DIR='$KI' PATH='$KI/bin':\$PATH KUBE_INSTALL_PREFIX='$KI/root' KUBE_INSTALL_ARCH=x86_64
+    unset PORTCULLIS_PUBLIC_IPV4
+    KUBE_K3S_SCRIPT_SHA256=\$(_kube_sha '$KI/dl/install.sh') KUBE_K3S_SHA256_AMD64=\$(_kube_sha '$KI/dl/k3s')
+    _ki_cluster_answers() { return 1; }; _ki_wait_ready() { :; }
+    $1"
+}
+ki_reset
+OUT="$(kik "KUBE_K3S_SCRIPT_SHA256=$(printf '0%.0s' $(seq 64)); kube_install_k3s")"
+case "$OUT" in *"install.sh doesn't match its pinned sha256"*"nothing was installed"*"rc=1") t_pass "kube_install_k3s: refuses a script whose sha256 differs (rc=1)" ;; *) t_fail "ki sha: $OUT" ;; esac
+expect_eq "kube_install_k3s: a refused script → nothing executed, no binary, no token, no flannel conf" \
+  "$(ls "$KI/argv" "$KI/root/usr/local/bin/k3s" "$KI/root/etc/rancher/k3s/token" "$KI/root/etc/rancher/k3s/flannel-net-conf.json" 2>/dev/null | wc -l | tr -d ' ')" 0
+ki_reset; mkdir -p "$KI/tmp"
+OUT="$(kik "export TMPDIR='$KI/tmp'; KUBE_K3S_SHA256_AMD64=$(printf 'a%.0s' $(seq 64)); kube_install_k3s")"
+expect_eq "kube_install_k3s: a refused download leaves no temp directory" "$(ls -A "$KI/tmp" | wc -l | tr -d ' ')" 0
+case "$OUT" in *"k3s doesn't match its pinned sha256"*"rc=1") t_pass "kube_install_k3s: refuses a binary whose sha256 differs" ;; *) t_fail "ki bin sha: $OUT" ;; esac
+expect_eq "kube_install_k3s: a refused binary → the installer never ran" "$(test -e "$KI/argv" && echo ran || echo no)" no
+ki_reset
+printf 'FIXTURE-K3S-TOKEN-7f3a9c\n' > "$KI/root/etc/rancher/k3s/token"; chmod 600 "$KI/root/etc/rancher/k3s/token"
+OUT="$(kik 'kube_install_k3s' 2>&1)"
+cp "$KI/k3s-calls" "$WORK/k3s-calls.keep" 2>/dev/null || :
+expect_eq "kube_install_k3s: installs (rc=0)" "$(printf '%s\n' "$OUT" | tail -n1)" "rc=0"
+expect_eq "kube_install_k3s: flags exactly (the recorded argv = tests/fixtures/k3s-server-flags.txt, sorted)" \
+  "$(head -n1 "$KI/argv"):$(tail -n +2 "$KI/argv" | LC_ALL=C sort | diff - "$HERE/fixtures/k3s-server-flags.txt" >/dev/null && echo same || tail -n +2 "$KI/argv" | LC_ALL=C sort | diff - "$HERE/fixtures/k3s-server-flags.txt")" "server:same"
+expect_eq "kube_install_k3s: the installer skips its download and pins the version (no K3S_TOKEN in its environment)" \
+  "$(grep -cxE 'INSTALL_K3S_SKIP_DOWNLOAD=true|INSTALL_K3S_VERSION=v1\.37\.2\+k3s1' "$KI/env"):$(grep -c '^K3S_' "$KI/env" || true)" "2:0"
+expect_eq "kube_install_k3s: token never on argv (argv, environment, stdin, output, curl calls)" \
+  "$(cat "$KI/argv" "$KI/env" "$KI/stdin" "$KI/curl-calls" | grep -c 'FIXTURE-K3S-TOKEN' || true):$(printf '%s' "$OUT" | grep -c 'FIXTURE-K3S-TOKEN' || true)" "0:0"
+expect_eq "kube_install_k3s: no separate agent token (no --agent-token-file, no agent-token file: k3s can't rotate one safely; agent-token fix)" \
+  "$(grep -c 'agent-token' "$KI/argv" || true):$(test -e "$KI/root/etc/rancher/k3s/agent-token" && echo file || echo none)" "0:none"
+expect_eq "kube_install_k3s: an existing token file is kept, 0600" "$(cat "$KI/root/etc/rancher/k3s/token"):$(file_mode "$KI/root/etc/rancher/k3s/token")" "FIXTURE-K3S-TOKEN-7f3a9c:600"
+expect_eq "kube_install_k3s: flannel's net-conf = tests/fixtures/k3s-flannel-net-conf.json (WireGuard on 51840, the cluster network)" \
+  "$(diff "$KI/root/etc/rancher/k3s/flannel-net-conf.json" "$HERE/fixtures/k3s-flannel-net-conf.json" >/dev/null && echo same):$(jq -r '.Backend.ListenPort' "$KI/root/etc/rancher/k3s/flannel-net-conf.json")" "same:51840"
+expect_eq "kube_install_k3s: k3s starts after pcmesh (a 10-pcmesh.conf drop-in)" \
+  "$(grep -cxE '\[Unit\]|After=wg-quick@pcmesh\.service|Requires=wg-quick@pcmesh\.service' "$KI/root/etc/systemd/system/k3s.service.d/10-pcmesh.conf")" 3
+expect_eq "kube_install_k3s: the pinned binary installed 0755" "$(cat "$KI/root/usr/local/bin/k3s"):$(file_mode "$KI/root/usr/local/bin/k3s")" "K3S-BINARY:755"
+KCF="$PORTCULLIS_ROOT/secrets/kube/kubeconfig"
+expect_eq "kube_install_k3s: the kubeconfig at secrets/kube/kubeconfig (0600), context portcullis, server https://10.215.0.1:6443" \
+  "$(file_mode "$KCF"):$(grep -c 'name: portcullis$' "$KCF"):$(grep -c 'current-context: portcullis$' "$KCF"):$(grep -c 'server: https://10.215.0.1:6443$' "$KCF"):$(grep -c default "$KCF" || true)" "600:3:1:1:0"
+rm -f "$KCF"
+ki_reset
+OUT="$(kik 'kube_install_k3s --node-external-ip=198.51.100.1')"
+expect_eq "kube_install_k3s: a fresh token is 64 hex in a 0600 file, never printed; extra flags appended" \
+  "$(grep -cE '^[0-9a-f]{64}$' "$KI/root/etc/rancher/k3s/token"):$(file_mode "$KI/root/etc/rancher/k3s/token"):$(printf '%s' "$OUT" | grep -c "$(cat "$KI/root/etc/rancher/k3s/token")" || true):$(tail -n1 "$KI/argv")" "1:600:0:--node-external-ip=198.51.100.1"
+rm -f "$KCF"
+ki_reset
+OUT="$(kik '_ki_cluster_answers() { return 0; }; kube_install_k3s')"
+case "$OUT" in *"already answers"*"rc=0") [ -e "$KI/argv" ] && t_fail "ki answers: ran" || t_pass "kube_install_k3s: a cluster answering on init's context → not installed again" ;; *) t_fail "ki answers: $OUT" ;; esac
+# The class suggestion: small below 3.5 GiB (3 670 016 KiB) or on a Pi (no
+# storage label), cloud when the public address is local, else home.
+ki_reset; printf 'MemTotal:        3600000 kB\n' > "$KI/root/proc/meminfo"
+expect_eq "kube_k3s_node_labels: 3 600 000 KiB (below 3.5 GiB) → small" "$(kik 'kube_k3s_node_labels | grep class=')" "portcullis.io/class=small
+rc=0"
+ki_reset; printf 'MemTotal:        3700000 kB\n' > "$KI/root/proc/meminfo"
+expect_eq "kube_k3s_node_labels: 3 700 000 KiB (above 3.5 GiB) → home, storage on (and Longhorn's default disk: the first node is at main)" "$(kik 'kube_k3s_node_labels | grep -E "class=|storage=|create-default-disk" | tr "\n" " "')" "portcullis.io/class=home portcullis.io/storage=true node.longhorn.io/create-default-disk=true rc=0"
+ki_reset; printf 'MemTotal:        2000000 kB\n' > "$KI/root/proc/meminfo"
+expect_eq "kube_k3s_node_labels: 2 GB → class small, no storage label (no default disk)" "$(kik 'kube_k3s_node_labels | grep -E "class=|storage=|create-default-disk"')" "portcullis.io/class=small
+rc=0"
+ki_reset; mkdir -p "$KI/root/proc/device-tree"; printf 'Raspberry Pi 5 Model B Rev 1.0\0' > "$KI/root/proc/device-tree/model"
+expect_eq "kube_k3s_node_labels: a Raspberry Pi → small" "$(kik 'kube_k3s_node_labels | grep -c class=small')" "1
+rc=0"
+ki_reset
+expect_eq "kube_k3s_node_labels: the public address on this host → cloud" "$(kik 'PORTCULLIS_PUBLIC_IPV4=198.51.100.1; kube_k3s_node_labels | grep class=')" "portcullis.io/class=cloud
+rc=0"
+# Ruling R-NODELABELS: no placement label or portcullis.io/ taint among the
+# kubelet's flags; the CLI labels the registered node.
+expect_eq "kube_k3s_server_flags: no --node-label / --node-taint for the reserved prefixes" \
+  "$(kik 'kube_k3s_server_flags' | grep -cE -- '^--node-(label|taint)=(portcullis\.io/|topology\.kubernetes\.io/|node\.longhorn\.io/|svccontroller\.k3s\.cattle\.io/)' || true)" "0"
+expect_eq "kube_install_k3s: after Ready, the CLI labels node-1, then removes its unlabelled taint (k3s kubectl, its admin identity)" \
+  "$(grep -nE '^kubectl (label|taint) node node-1' "$WORK/k3s-calls.keep" 2>/dev/null | cut -d: -f2-)" "kubectl label node node-1 --overwrite portcullis.io/class=home portcullis.io/site=main topology.kubernetes.io/zone=main portcullis.io/ingress=true svccontroller.k3s.cattle.io/enablelb=true portcullis.io/storage=true node.longhorn.io/create-default-disk=true
+kubectl taint node node-1 nodeadm.portcullis/unlabelled:NoSchedule-"
+expect_eq "kube_k3s_server_flags: the node registers with the unlabelled taint (the one registration portcullis-node-labels admits)" \
+  "$(kik 'kube_k3s_server_flags' | grep -cx -- '--node-taint=nodeadm.portcullis/unlabelled=true:NoSchedule')" "1"
+OUT="$(kik 'k3s() { case "$*" in *taint*) echo "error: taint \"nodeadm.portcullis/unlabelled:NoSchedule\" not found" >&2; return 1 ;; esac; }; _ki_label_node')"
+expect_eq "_ki_label_node: the taint already gone → fine" "$OUT" "rc=0"
+OUT="$(kik 'k3s() { case "$*" in *taint*) echo "error: Unauthorized" >&2; return 1 ;; esac; }; _ki_label_node')"
+case "$OUT" in *"could not remove the taint nodeadm.portcullis/unlabelled from the node node-1"*"rc=1") t_pass "_ki_label_node: a refused taint removal fails init" ;; *) t_fail "label taint fail: $OUT" ;; esac
+
+# The mesh: the private key generated here (0600), never printed and never
+# in the config (PostUp loads it), wg-quick@pcmesh enabled.
+ki_reset
+OUT="$(kik 'kube_install_mesh')"
+MK="$KI/root/etc/wireguard/pcmesh.key" MC="$KI/root/etc/wireguard/pcmesh.conf"
+expect_eq "kube_install_mesh: private key mode 0600 (dir 0700) and never printed" \
+  "$(cat "$MK"):$(file_mode "$MK"):$(file_mode "$(dirname "$MK")"):$(printf '%s' "$OUT" | grep -c PRIVKEY-FIXTURE || true)" "PRIVKEY-FIXTURE-k3Jq9zZ0aWc=:600:700:0"
+expect_eq "kube_install_mesh: pcmesh.conf 0600, 10.215.0.1/24 on UDP 51830, MTU 1420, the key by PostUp only" \
+  "$(file_mode "$MC"):$(grep -cxE 'Address = 10\.215\.0\.1/24|ListenPort = 51830|MTU = 1420|PostUp = wg set %i private-key /etc/wireguard/pcmesh\.key' "$MC"):$(grep -c 'PRIVKEY-FIXTURE\|PrivateKey' "$MC" || true)" "600:4:0"
+expect_eq "kube_install_mesh: PostUp builds PORTCULLIS-MESH-IN with exactly tests/fixtures/mesh-input-rules.txt (the nodeagent's meshInRules for a server) and jumps to it from INPUT, inserted first when missing (Task 28 fix round 2)" \
+  "$(sed -n 's/^PostUp = iptables -w 5 \(-A PORTCULLIS-MESH-IN .*\)$/\1/p' "$MC" | cmp -s - "$HERE/fixtures/mesh-input-rules.txt" && echo same):$(grep -c '^PostUp = iptables -w 5 -F PORTCULLIS-MESH-IN$' "$MC"):$(grep -c '^PostUp = iptables -w 5 -C INPUT -j PORTCULLIS-MESH-IN 2>/dev/null || iptables -w 5 -I INPUT 1 -j PORTCULLIS-MESH-IN$' "$MC")" "same:1:1"
+expect_eq "kube_install_mesh: wg-quick@pcmesh enabled and checked active, wg only asked for genkey" "$(tr '\n' ' ' < "$KI/systemctl-calls"):$(cat "$KI/wg-calls")" "enable --now wg-quick@pcmesh is-active --quiet wg-quick@pcmesh :genkey"
+printf '#!/bin/sh\necho "-- journal for $*"\necho "[#] wg set pcmesh private-key /etc/wireguard/pcmesh.key"\necho "PRIVKEY-FIXTURE-k3Jq9zZ0aWc= leaked line"\necho "Unable to read: Permission denied"\n' > "$KI/bin/journalctl"; chmod +x "$KI/bin/journalctl"
+OUT="$(kik 'systemctl() { [ "$1" = enable ]; }; kube_install_mesh')"
+case "$OUT" in *"last 20 journal lines of wg-quick@pcmesh"*"| -- journal for -u wg-quick@pcmesh -n 20"*"| Unable to read: Permission denied"*"didn't start (its last journal lines are above)"*"rc=1") t_pass "kube_install_mesh: enable --now answering 0 but the unit not active → its journal tail printed, then refused" ;; *) t_fail "ki mesh journal: $OUT" ;; esac
+expect_eq "kube_install_mesh: the journal tail drops any line holding the mesh key" "$(printf '%s' "$OUT" | grep -c PRIVKEY-FIXTURE || true)" 0
+rm -f "$KI/bin/journalctl"
+OUT="$(kik 'kube_install_mesh')"
+expect_eq "kube_install_mesh: a re-run keeps the key and the config" "$(cat "$MK"):$(cat "$KI/wg-calls")" "PRIVKEY-FIXTURE-k3Jq9zZ0aWc=:genkey"
+
+# Host checks before the install, then ONE confirmation listing the
+# packages to install (wireguard-tools here is installed).
+ki_reset; mkdir -p "$KI/root/sys/module/wireguard"
+kip() { kik "KUBE_INSTALL_OS=Linux; INIT_INTERACTIVE=true
+  _ki_pkg_installed() { [ \"\$1\" = wireguard-tools ]; }; _ki_port_busy() { return 1; }; _ki_mesh_taken() { :; }; _ki_fs_type() { echo ext4; }; _ki_link_up() { return 1; }; _ki_k3s_ours() { return 1; }
+  confirm() { echo \"CONFIRM \$1\" >> '$KI/log'; $1; }
+  _ki_sudo() { echo \"SUDO \$*\" >> '$KI/log'; }
+  $2"; }
+OUT="$(kip 'return 0' 'kube_install_preflight')"
+expect_eq "kube_host_checks: one confirmation lists open-iscsi nfs-common (wireguard-tools present)" \
+  "$(grep -c '^CONFIRM' "$KI/log"):$(grep '^CONFIRM' "$KI/log" | grep -c 'k3s v1.37.2+k3s1.*pcmesh (10.215.0.1, UDP 51830), and the packages: open-iscsi nfs-common\. Continue?$')" "1:1"
+expect_eq "kube_install_preflight: apt-get installs exactly those packages, iscsid enabled" \
+  "$(grep -c '^SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends open-iscsi nfs-common$' "$KI/log"):$(grep -c '^SUDO systemctl enable --now iscsid$' "$KI/log")" "1:1"
+case "$OUT" in *"open-iscsi is not installed"*"no watchdog device"*"rc=0") t_pass "kube_install_preflight: the node checks (open-iscsi, watchdog) are reported, not refused" ;; *) t_fail "ki preflight: $OUT" ;; esac
+rm -f "$KI/log"
+OUT="$(kip 'return 1' 'kube_install_preflight')"
+case "$OUT" in *"nothing was installed"*"rc=1") [ "$(grep -c '^SUDO' "$KI/log" || true)" = 0 ] && t_pass "kube_install_preflight: the confirmation declined → refused, nothing installed" || t_fail "ki decline installed" ;; *) t_fail "ki decline: $OUT" ;; esac
+rm -f "$KI/log"
+OUT="$(kip 'return 0' '_ki_port_busy() { [ "$1" = 6443 ]; }; kube_install_preflight')"
+case "$OUT" in *"port 6443/tcp is in use"*"sudo /usr/local/bin/k3s-uninstall.sh; sudo systemctl disable --now wg-quick@pcmesh; sudo rm -f /etc/wireguard/pcmesh.conf /etc/wireguard/pcmesh.key"*"rc=1") [ ! -e "$KI/log" ] && t_pass "kube_install_preflight: a failed host check (6443 in use) → refused before the confirmation" || t_fail "ki port: asked" ;; *) t_fail "ki port: $OUT" ;; esac
+OUT="$(kip 'return 0' '_ki_mesh_taken() { echo 10.215.0.7; }; kube_install_host_checks')"
+case "$OUT" in *"fail	the mesh subnet 10.215.0.0/24 is already in use on this host (10.215.0.7)"*) t_pass "kube_install_host_checks: the mesh subnet taken → fail" ;; *) t_fail "ki mesh taken: $OUT" ;; esac
+OUT="$(kip 'return 0' 'mkdir -p "$KUBE_INSTALL_PREFIX/dev" && : > "$KUBE_INSTALL_PREFIX/dev/watchdog"; _ki_fs_type() { echo zfs; }; _ki_pkg_installed() { return 0; }; _ki_node_checks')"
+case "$OUT" in *"ok	open-iscsi installed"*"ok	nfs-common installed"*"ok	watchdog device /dev/watchdog"*"warn	/var/lib is on ZFS"*) t_pass "_ki_node_checks: packages, the watchdog and ZFS reported" ;; *) t_fail "ki node checks: $OUT" ;; esac
+OUT="$(kip 'return 0' '_ki_have() { [ "$1" != ss ]; }; kube_install_host_checks')"
+case "$OUT" in *"fail	ss (iproute2) is missing: the ports can't be checked free"*) t_pass "kube_install_host_checks: no ss → fail (never every port free)" ;; *) t_fail "ki no ss: $OUT" ;; esac
+OUT="$(KUBE_INSTALL_OS=Linux KUBE_INSTALL_PREFIX="$KI/root" bash -c '. "$1/scripts/lib/common.sh"; . "$1/scripts/lib/kube_install.sh"; _ki_port_busy() { return 1; }; kube_install_host_checks' _ "$HERE/.." 2>&1)"
+case "$OUT" in *"fail	the mesh subnet 10.215.0.0/24 can't be checked free (network.sh isn't loaded)"*) t_pass "kube_install_host_checks: only common.sh + kube_install.sh (no cidr_contains) → the mesh check fails closed" ;; *) t_fail "ki no network.sh: $OUT" ;; esac
+# A half-finished init of our own resumes (I3): pcmesh up with our config
+# and key holds 51830; k3s with our token, net-conf and unit holds its ports.
+kir() { kik "KUBE_INSTALL_OS=Linux; INIT_INTERACTIVE=false; _ki_pkg_installed() { return 0; }; _ki_mesh_taken() { :; }; _ki_fs_type() { echo ext4; }; _ki_link_up() { return 0; }
+  $1"; }
+ki_reset; mkdir -p "$KI/root/sys/module/wireguard"
+kik 'kube_install_mesh' >/dev/null
+OUT="$(kir '_ki_port_busy() { [ "$1" = 51830 ]; }; kube_install_preflight; echo resumed')"
+case "$OUT" in *"pcmesh is a half-finished init's: resuming"*"resumed"*"rc=0") t_pass "kube_install_preflight: mesh up (ours), k3s failed → the re-run resumes" ;; *) t_fail "ki resume mesh: $OUT" ;; esac
+kik 'kube_install_k3s' >/dev/null; rm -f "$PORTCULLIS_ROOT/secrets/kube/kubeconfig" "$KI/argv"
+mkdir -p "$KI/root/etc/systemd/system"; : > "$KI/root/etc/systemd/system/k3s.service"
+TOK="$(cat "$KI/root/etc/rancher/k3s/token")"
+OUT="$(kir '_ki_port_busy() { return 0; }; kube_install_preflight && kube_install_mesh && kube_install_k3s')"
+case "$OUT" in *"k3s is a half-finished init's: resuming"*"rc=0") t_pass "kube_install_preflight: k3s not Ready (ours, every port held) → the re-run resumes" ;; *) t_fail "ki resume k3s: $OUT" ;; esac
+expect_eq "kube_install_k3s: the resumed run keeps the token and runs the installer again" "$([ "$(cat "$KI/root/etc/rancher/k3s/token")" = "$TOK" ] && echo kept):$(head -n1 "$KI/argv" 2>/dev/null)" "kept:server"
+rm -f "$PORTCULLIS_ROOT/secrets/kube/kubeconfig"
+echo '{"Network":"10.99.0.0/16"}' > "$KI/root/etc/rancher/k3s/flannel-net-conf.json"
+OUT="$(kir '_ki_port_busy() { [ "$1" = 6443 ]; }; kube_install_preflight')"
+case "$OUT" in *"port 6443/tcp is in use"*"k3s-uninstall.sh"*"rc=1") t_pass "kube_install_preflight: k3s that isn't ours (another net-conf) → refused with the teardown" ;; *) t_fail "ki not ours: $OUT" ;; esac
+expect_eq "kube_host_checks runs the node checks only on init's own context" "$(sed -n '/^kube_host_checks() {/,/^}/p' "$HERE"/../scripts/lib/kube.sh | grep -c '"${PORTCULLIS_KUBE_CONTEXT:-}" != "$(kube_install_context)" ] || \[ ! -s "$(kube_install_kubeconfig)" \] || _ki_node_checks')" 1
+OUT="$(kt "mkdir -p '$PORTCULLIS_ROOT/secrets/kube' && echo x > '$PORTCULLIS_ROOT/secrets/kube/kubeconfig'; KUBE_LOCAL_ADDRS=; kube_host_checks | grep -c 'watchdog' ; rm -f '$PORTCULLIS_ROOT/secrets/kube/kubeconfig'")"
+expect_eq "kube_host_checks: another context (ci) with init's kubeconfig present → no node checks" "$(printf '%s\n' "$OUT" | head -n1)" 0
+# kube_install_run: the order is preflight → mesh → k3s, and the context.
+OUT="$(kik 'kube_install_preflight() { echo pre; }; kube_install_mesh() { echo mesh; }; kube_install_k3s() { echo k3s; }; kube_install_run; echo "ctx=$PORTCULLIS_KUBE_CONTEXT"; _K_POD_CIDR=10.42.0.0/16 _K_SVC_CIDR=10.43.0.0/16 _K_API_EP=10.215.0.1:6443; kube_env_keys portcullis | grep K3S')"
+expect_eq "kube_install_run: preflight, mesh, k3s in that order; context portcullis; PORTCULLIS_K3S_VERSION written" "$(printf '%s\n' "$OUT" | tr '\n' ' ')" "pre mesh k3s ctx=portcullis PORTCULLIS_K3S_VERSION=v1.37.2+k3s1 rc=0 "
+expect_eq "kube_env_keys: no PORTCULLIS_K3S_VERSION for a named cluster" "$(kt 'kube_detect_cidrs; kube_env_keys ci | grep -c K3S' | head -n1)" 0
+expect_eq "kube.sh doesn't grow (plan R8: new kube CLI code in kube_install.sh)" "$([ "$(wc -l < "$HERE/../scripts/lib/kube.sh")" -le 2326 ] && echo ok)" ok
 k_fixtures
 OUT="$(kt 'kube_host_checks')"
 expect_eq "kube_host_checks: a prepared k3s → no fail line" "$(printf '%s\n' "$OUT" | grep -c '^fail' || true)" 0
 case "$OUT" in *"ok	Kubernetes v1.37.2+k3s1"*"ok	PORTCULLIS_TRAEFIK_SERVICE_IP=10.43.0.20 is free"*"ok	namespace portcullis: not there yet"*"ok	namespace portcullis-storage: not there yet"*) t_pass "kube_host_checks: version, fixed ClusterIPs, the three namespaces" ;; *) t_fail "kube_host_checks ok: $OUT" ;; esac
-sed -i.bak 's/"10.42.0.0\/24","fd00:10:42::\/56"/X/; s/"podCIDRs":\["10.42.0.0\/24"\]/"podCIDRs":["10.42.0.0\/24","fd00:42::\/56"]/' "$KS/kube/nodes.json"
+sed -i.bak 's/"10.42.0.0\/24","fd00:10:42::\/56"/X/; s/"podCIDRs":\["10.42.0.0\/24"\]/"podCIDRs":["10.42.0.0\/24","fd00:42::\/56"]/; s/\\"10.42.0.0\/24\\"\]/\\"10.42.0.0\/24,fd00:42::\/56\\"]/' "$KS/kube/nodes.json"
 OUT="$(kt 'kube_host_checks')"
 case "$OUT" in *"fail	dual-stack or IPv6 cluster"*) t_pass "kube_host_checks: an IPv6 pod CIDR → refused" ;; *) t_fail "kube ipv6: $OUT" ;; esac
 OUT="$(kt 'runtime_check')"
@@ -4514,6 +5694,48 @@ case "$OUT" in *"warn	client IPs will be rewritten"*"--node-external-ip=203.0.11
 case "$OUT" in *"fail	client IPs"*) t_fail "kube source ip: a refusal" ;; *) t_pass "kube_host_checks: the source-IP row is never a refusal" ;; esac
 OUT="$(kt 'kube_host_checks')"
 case "$OUT" in *"ok	client addresses kept: 198.51.100.1"*) t_pass "kube_host_checks: the public IP is the node's ExternalIP → ok" ;; *) t_fail "kube source ip ok: $OUT" ;; esac
+# The first node's LAN addresses (Task 33b review I5: docker0's
+# 172.17.0.1 led node-1's list, sorted by text, and same-site peers dialled
+# it): the default-route interface's first, the kernel's order kept, no
+# container / bridge / overlay / VPN interface.
+LANB="$WORK/lanbin"; rm -rf "$LANB"; mkdir -p "$LANB"
+cat > "$LANB/ip" <<'LANIP'
+#!/usr/bin/env bash
+case "$*" in
+  "-4 route show default") echo "default via 192.168.1.1 dev enp1s0 proto dhcp src 192.168.1.20 metric 100" ;;
+  "-4 -o addr show")
+    printf '%s\n' '1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever' \
+      '3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\       valid_lft forever preferred_lft forever' \
+      '4: br-1a2b3c    inet 172.18.0.1/16 brd 172.18.255.255 scope global br-1a2b3c\       valid_lft forever preferred_lft forever' \
+      '5: eth1    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth1\       valid_lft forever preferred_lft forever' \
+      '2: enp1s0    inet 192.168.1.20/24 brd 192.168.1.255 scope global dynamic enp1s0\       valid_lft 86000sec preferred_lft 86000sec' \
+      '6: cni0    inet 10.42.0.1/24 brd 10.42.0.255 scope global cni0\       valid_lft forever preferred_lft forever' \
+      '7: flannel-wg    inet 10.42.0.0/32 scope global flannel-wg\       valid_lft forever preferred_lft forever' \
+      '8: pcmesh    inet 10.215.0.1/24 scope global pcmesh\       valid_lft forever preferred_lft forever' \
+      '9: veth9f8e@if3    inet 169.254.1.1/32 scope global veth9f8e\       valid_lft forever preferred_lft forever' \
+      '10: podman0    inet 10.88.0.1/16 brd 10.88.255.255 scope global podman0\       valid_lft forever preferred_lft forever' \
+      '11: tailscale0    inet 100.64.0.7/32 scope global tailscale0\       valid_lft forever preferred_lft forever' \
+      '2: enp1s0    inet 192.168.1.21/24 brd 192.168.1.255 scope global secondary enp1s0\       valid_lft forever preferred_lft forever' ;;
+esac
+LANIP
+chmod +x "$LANB/ip"
+OUT="$(PATH="$LANB:$PATH" bash -c 'unset KUBE_LAN_ADDRS; source "$1"; _kube_lan_addrs' _ "$HERE/../scripts/lib/kube_install.sh" 2>&1)"
+[ "$OUT" = "192.168.1.20 192.168.1.21 10.0.0.5" ] && t_pass "_kube_lan_addrs: the default-route interface's first, kernel order, no docker0 / br- / cni0 / flannel / pcmesh / veth / podman / tailscale address" || t_fail "_kube_lan_addrs: $OUT"
+OUT="$(printf '%s\n' '3: docker0    inet 172.17.0.1/16 scope global docker0' '5: wlan0    inet 192.168.7.9/24 scope global wlan0' | bash -c 'source "$1"; _kube_lan_pick ""' _ "$HERE/../scripts/lib/kube_install.sh" 2>&1)"
+[ "$OUT" = "192.168.7.9" ] && t_pass "_kube_lan_pick: no default route → the kept interfaces in their order, never docker0" || t_fail "_kube_lan_pick no default: $OUT"
+for n in docker0 br-x podman1 cni0 flannel.1 flannel-wg veth1@if2 pcmesh virbr0 cali1 cilium_host lxcbr0 tunl0 vxlan.calico kube-ipvs0 tailscale0 wg0 lo; do
+  bash -c 'source "$1"; _kube_lan_iface_ok "$2"' _ "$HERE/../scripts/lib/kube_install.sh" "$n" && t_fail "_kube_lan_iface_ok accepts $n"
+done
+t_pass "_kube_lan_iface_ok: every container / bridge / overlay / VPN interface refused"
+for n in eth0 enp1s0 ens5 wlan0 bond0 eno1; do
+  bash -c 'source "$1"; _kube_lan_iface_ok "$2"' _ "$HERE/../scripts/lib/kube_install.sh" "$n" || t_fail "_kube_lan_iface_ok refuses $n"
+done
+t_pass "_kube_lan_iface_ok: ordinary NICs accepted"
+# kube_first_node_addresses writes that list in that order (jq's unique
+# sorted it before).
+OUT="$(kt 'kube_ctl() { case "$*" in "get nodes -o json") echo "{\"items\":[{\"metadata\":{\"name\":\"node-1\",\"annotations\":{}},\"status\":{\"addresses\":[{\"type\":\"InternalIP\",\"address\":\"10.215.0.1\"}]}}]}" ;; annotate*) printf "ANN %s\n" "$*" >&2 ;; esac; }
+  KUBE_MESH_IP=10.215.0.1 KUBE_MESH_CIDR=10.215.0.0/24 KUBE_LAN_ADDRS="192.168.1.20 10.0.0.5 192.168.1.20 10.42.0.1"; kube_first_node_addresses')"
+case "$OUT" in *'ANN annotate node node-1 portcullis.io/addresses={"lan":["192.168.1.20","10.0.0.5"],"public":["198.51.100.1"]}'*) t_pass "kube_first_node_addresses: the LAN list in _kube_lan_addrs' order, each once, the pod network left out" ;; *) t_fail "kube_first_node_addresses: $OUT" ;; esac
 # K8: :6443 / :10250 answering on the public address → a warning.
 OUT="$(kt 'KUBE_TCP_PROBE=true; kube_host_checks')"
 case "$OUT" in *"warn	port 6443 answers on the public address 198.51.100.1"*"warn	port 10250 answers"*) t_pass "kube_host_checks: the API / kubelet on the public address → warning (K8)" ;; *) t_fail "kube K8: $OUT" ;; esac
@@ -4521,6 +5743,14 @@ case "$OUT" in *"warn	port 6443 answers on the public address 198.51.100.1"*"war
 echo '{"items":[{"metadata":{"namespace":"kube-system","name":"x"},"spec":{"clusterIP":"10.43.0.21"}},{"metadata":{"namespace":"portcullis","name":"traefik"},"spec":{"clusterIP":"10.43.0.20"}}]}' > "$KS/kube/svcs.json"
 OUT="$(kt 'kube_host_checks')"
 case "$OUT" in *"ok	PORTCULLIS_TRAEFIK_SERVICE_IP=10.43.0.20 is free"*"fail	PORTCULLIS_TRAEFIK_VPN_SERVICE_IP=10.43.0.21 is already taken by Service kube-system/x"*) t_pass "kube_host_checks: a fixed ClusterIP held by another Service → refused (ours is fine)" ;; *) t_fail "kube svc ip taken: $OUT" ;; esac
+# HA (found live, Task 31): Traefik's Services live in portcullis-ingress
+# at the same fixed ClusterIPs: ours there too; without HA they aren't.
+echo '{"items":[{"metadata":{"namespace":"portcullis-ingress","name":"traefik"},"spec":{"clusterIP":"10.43.0.20"}}]}' > "$KS/kube/svcs.json"
+OUT="$(kt 'export PORTCULLIS_HA=on; kube_host_checks')"
+case "$OUT" in *"ok	PORTCULLIS_TRAEFIK_SERVICE_IP=10.43.0.20 is free"*) t_pass "kube_host_checks: in HA the ingress namespace's traefik holds its fixed ClusterIP (ours)" ;; *) t_fail "kube svc ip HA: $OUT" ;; esac
+OUT="$(kt 'kube_host_checks')"
+case "$OUT" in *"fail	PORTCULLIS_TRAEFIK_SERVICE_IP=10.43.0.20 is already taken by Service portcullis-ingress/traefik"*) t_pass "kube_host_checks: without HA the ingress namespace's holder is refused" ;; *) t_fail "kube svc ip non-HA: $OUT" ;; esac
+echo '{"items":[{"metadata":{"namespace":"kube-system","name":"x"},"spec":{"clusterIP":"10.43.0.21"}},{"metadata":{"namespace":"portcullis","name":"traefik"},"spec":{"clusterIP":"10.43.0.20"}}]}' > "$KS/kube/svcs.json"
 OUT="$(kt 'PORTCULLIS_WG_EDGE_SERVICE_IP=10.43.9.1; kube_host_checks')"
 case "$OUT" in *"fail	PORTCULLIS_WG_EDGE_SERVICE_IP=10.43.9.1 is outside the service CIDR's static band (the first 256 addresses"*) t_pass "kube_host_checks: a fixed ClusterIP outside the static band → refused" ;; *) t_fail "kube band: $OUT" ;; esac
 k_fixtures
@@ -4586,32 +5816,39 @@ expect_eq "cluster setup: params ConfigMap carries the resolved Hub digest, the 
 expect_eq "cluster setup: the params ConfigMap has exactly params.tmpl.yaml's keys" \
   "$(jq -r '.data | keys | join(" ")' "$PJ") " \
   "$(sed -n '/^data:/,$p' "$HERE/../kube/admission/params.tmpl.yaml" | sed -n 's/^  \([A-Za-z]*\): .*/\1/p' | sort | tr '\n' ' ')"
-expect_eq "cluster setup: the six bindings as <name>-<generation> on portcullis-admission-params-<generation>, labelled with their base name" \
-  "$(jq -s -r --arg g "$G1" 'map(select(.metadata.labels["portcullis.io/params-generation"] == $g) | [.metadata.name == .metadata.labels["portcullis.io/binding"] + "-" + $g, .spec.paramRef.name == "portcullis-admission-params-" + $g] | all) | [length, all] | map(tostring) | join(":")' "$KS"/live/Binding.*.json)" "6:true"
-expect_eq "cluster setup: the five apps bindings select portcullis-apps, the edge one portcullis-edge" \
+expect_eq "cluster setup: thirteen generation bindings as <name>-<generation> on portcullis-admission-params-<generation>, labelled with their base name" \
+  "$(jq -s -r --arg g "$G1" 'map(select(.metadata.labels["portcullis.io/params-generation"] == $g) | [.metadata.name == .metadata.labels["portcullis.io/binding"] + "-" + $g, .spec.paramRef.name == "portcullis-admission-params-" + $g] | all) | [length, all] | map(tostring) | join(":")' "$KS"/live/Binding.*.json)" "13:true"
+# Task 30 fix round 2: portcullis-nodes-guard-removed under its own name,
+# no generation, on its own params (created empty: nodeadm's from then on).
+expect_eq "cluster setup: portcullis-nodes-guard-removed fixed, on portcullis-removed-nodes (created with no name, its generation)" \
+  "$(jq -c '[.metadata.labels["portcullis.io/params-generation"], .metadata.labels["portcullis.io/binding"], .spec.paramRef.name, .spec.paramRef.namespace]' "$KS/live/Binding.portcullis-nodes-guard-removed.json") $(jq -c '.data' "$KS/live/ConfigMap.portcullis-removed-nodes.json")" \
+  "[null,\"portcullis-nodes-guard-removed\",\"portcullis-removed-nodes\",\"portcullis\"] {\"removedNodes\":\"\",\"generation\":\"$(printf 'removedNodes\t\n' | sha256sum | cut -c1-16)\"}"
+expect_eq "cluster setup: the five apps bindings select portcullis-apps, the edge one portcullis-edge, (HA) the exec one the core namespace, nodeadm's tokens kube-system, the ingress one portcullis-ingress" \
   "$(jq -s -r --arg g "$G1" 'map(select(.metadata.labels["portcullis.io/params-generation"] == $g) | .spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]) | group_by(.) | map("\(.[0])=\(length)") | join(" ")' "$KS"/live/Binding.*.json)" \
-  "portcullis-apps=5 portcullis-edge=1"
+  "kube-system=1 portcullis=4 portcullis-apps=5 portcullis-edge=1 portcullis-ingress=2"
 expect_eq "cluster setup: first run → params, bindings, probe (3 requests), nothing older to delete" \
-  "$(grep -E '^(apply bindings|probe|delete binding|delete params|stamp)' "$KS/order" | sed "s/$G1/G1/; s/^probe .*/probe/" | uniq -c | tr -s ' ' | tr '\n' ';')" " 1 apply bindings G1; 8 probe;"
-expect_eq "cluster setup: every one of the six bindings probed with its own object" \
+  "$(grep -E '^(apply bindings|probe|delete binding|delete params|stamp)' "$KS/order" | sed "s/$G1/G1/; s/^probe .*/probe/" | uniq -c | tr -s ' ' | tr '\n' ';')" " 1 apply bindings G1; 16 probe;"
+expect_eq "cluster setup: every one of the twelve bindings probed with its own object" \
   "$(grep '^probe portcullis-' "$KS/order" | sort | tr '\n' ' ')" "$(printf 'probe %s\n' $KUBE_BINDINGS | sort | tr '\n' ' ')"
-expect_eq "cluster setup: the four namespaces with PSA labels and K11's label + install annotation (server-side)" \
+expect_eq "cluster setup: the five namespaces with PSA labels and K11's label + install annotation (server-side)" \
   "$(jq -cs '[.[] | select(.kind == "Namespace") | [.metadata.name, .metadata.labels["pod-security.kubernetes.io/enforce"], .metadata.labels["pod-security.kubernetes.io/warn"], .metadata.labels["app.kubernetes.io/managed-by"], .metadata.annotations["portcullis.io/install"]]]' < <(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(type == "object")' 2>/dev/null))" \
-  '[["portcullis","restricted","restricted","portcullis","0b0e2b3c-1111-4222-8333-444455556666"],["portcullis-apps","privileged","baseline","portcullis","0b0e2b3c-1111-4222-8333-444455556666"],["portcullis-storage","privileged","baseline","portcullis","0b0e2b3c-1111-4222-8333-444455556666"],["portcullis-edge","restricted","restricted","portcullis","0b0e2b3c-1111-4222-8333-444455556666"]]'
+  '[["portcullis","restricted","restricted","portcullis","0b0e2b3c-1111-4222-8333-444455556666"],["portcullis-apps","privileged","baseline","portcullis","0b0e2b3c-1111-4222-8333-444455556666"],["portcullis-storage","privileged","baseline","portcullis","0b0e2b3c-1111-4222-8333-444455556666"],["portcullis-edge","restricted","restricted","portcullis","0b0e2b3c-1111-4222-8333-444455556666"],["portcullis-ingress","privileged","baseline","portcullis","0b0e2b3c-1111-4222-8333-444455556666"]]'
+# (10.1.0.4/32 three times: the storage namespace's API egress, and
+# cnpg-system's operator policy — its API egress and its webhook source.)
 expect_eq "cluster setup: CRDs and VAPs applied server-side (never Helm), bindings.yaml never applied under its own names, the storage API egress to each endpoint" \
-  "$(grep -c 'apply --server-side --force-conflicts --field-manager=portcullis-cli -f .*charts/portcullis/crds/traefik-v3.7.17.yaml' "$KS/kubectl-calls"):$(grep -c 'apply --server-side .* -f .*kube/admission/policies.yaml' "$KS/kubectl-calls"):$(grep -c 'apply --server-side .* -f .*kube/admission/bindings.yaml' "$KS/kubectl-calls"):$(grep -c 'apply --server-side .* -f .*/bindings.json' "$KS/kubectl-calls"):$(grep -c '"cidr": "10.1.0.4/32"' "$KS/kubectl-stdin")" "1:1:0:1:1"
+  "$(grep -c 'apply --server-side --force-conflicts --field-manager=portcullis-cli -f .*charts/portcullis/crds/traefik-v3.7.17.yaml' "$KS/kubectl-calls"):$(grep -c 'apply --server-side .* -f .*kube/admission/policies.yaml' "$KS/kubectl-calls"):$(grep -c 'apply --server-side .* -f .*kube/admission/bindings.yaml' "$KS/kubectl-calls"):$(grep -c 'apply --server-side .* -f .*/bindings.json' "$KS/kubectl-calls"):$(grep -c '"cidr": "10.1.0.4/32"' "$KS/kubectl-stdin")" "1:1:0:1:3"
 expect_eq "cluster setup: applied.json records every step (0600)" \
-  "$(jq -r 'keys | join(" ")' "$CS_ROOT/secrets/kube/applied.json"):$(file_mode "$CS_ROOT/secrets/kube/applied.json")" "cluster.admission cluster.crds cluster.namespaces cluster.params cluster.storage:600"
+  "$(jq -r 'keys | join(" ")' "$CS_ROOT/secrets/kube/applied.json"):$(file_mode "$CS_ROOT/secrets/kube/applied.json")" "cluster.admission cluster.cnpg cluster.crds cluster.namespaces cluster.params cluster.priorities cluster.storage:600"
 rm -f "$KS/order"
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD'; kube_cluster_setup")"
 expect_eq "cluster setup: unchanged params → the same generation re-applied and probed, nothing deleted, no Hub scaling" \
-  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'delete binding\|scale deploy/hub' "$KS/order" || true):$(grep -c '^probe' "$KS/order")" "rc=0:0:8"
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c 'delete binding\|scale deploy/hub' "$KS/order" || true):$(grep -c '^probe' "$KS/order")" "rc=0:0:16"
 rm -f "$KS/order"
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_KUBE_NODE_ADDRESSES='10.1.0.4 198.51.100.7'; kube_cluster_setup")"
 G2="$(grep '^apply bindings ' "$KS/order" | tail -n1 | cut -d' ' -f3)"
 expect_eq "cluster setup: changed params → create-before-delete: the new generation's bindings, the probe, only then the older bindings deleted; the older params stamped, not deleted; the Hub never scaled" \
   "$(printf '%s\n' "$OUT" | tail -n1):$([ "$G2" != "$G1" ] && echo new-gen):$(grep -E '^(apply bindings|probe|delete binding|delete params|stamp|kubectl .*scale)' "$KS/order" | sed "s/$G2/G2/; s/$G1/G1/; s/^probe .*/probe/" | uniq -c | tr -s ' ' | tr '\n' ';')" \
-  "rc=0:new-gen: 1 apply bindings G2; 8 probe; 1 delete binding portcullis-apps-guard-netpol-G1; 1 delete binding portcullis-apps-guard-pods-G1; 1 delete binding portcullis-apps-guard-services-G1; 1 delete binding portcullis-apps-guard-traefik-G1; 1 delete binding portcullis-apps-guard-workloads-G1; 1 delete binding portcullis-edge-guard-routes-G1; 1 stamp portcullis-admission-params-G1;"
+  "rc=0:new-gen: 1 apply bindings G2; 16 probe; 1 delete binding portcullis-apps-guard-netpol-G1; 1 delete binding portcullis-apps-guard-pods-G1; 1 delete binding portcullis-apps-guard-services-G1; 1 delete binding portcullis-apps-guard-traefik-G1; 1 delete binding portcullis-apps-guard-workloads-G1; 1 delete binding portcullis-core-guard-descheduler-G1; 1 delete binding portcullis-core-guard-exec-G1; 1 delete binding portcullis-core-guard-frontdoor-status-G1; 1 delete binding portcullis-edge-guard-routes-G1; 1 delete binding portcullis-ingress-guard-default-cert-G1; 1 delete binding portcullis-ingress-guard-pods-G1; 1 delete binding portcullis-nodeadm-guard-tokens-G1; 1 delete binding portcullis-nodes-guard-labels-G1; 1 stamp portcullis-admission-params-G1;"
 echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"portcullis-admission-params-ffffffffffffffff","labels":{"app.kubernetes.io/managed-by":"portcullis","portcullis.io/params-generation":"ffffffffffffffff"},"annotations":{"portcullis.io/orphaned-at":"a[$(touch '"$WORK"'/pwned)]"}},"data":{}}' > "$KS/live/ConfigMap.portcullis-admission-params-ffffffffffffffff.json"
 echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"portcullis-admission-params-evil","labels":{"app.kubernetes.io/managed-by":"portcullis","portcullis.io/params-generation":"x"},"annotations":{"portcullis.io/orphaned-at":"1"}},"data":{}}' > "$KS/live/ConfigMap.portcullis-admission-params-evil.json"
 rm -f "$KS/order"
@@ -4629,11 +5866,55 @@ rm -f "$KS/order"
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_KUBE_NODE_ADDRESSES='10.1.0.4 198.51.100.8' KUBE_ADMISSION_PROBE_WAIT=0; export STUB_PROBE_STALE_BINDING=portcullis-apps-guard-netpol; kube_cluster_setup")"
 case "$OUT" in *"not live with generation"*"portcullis-apps-guard-netpol"*"aren't live with their params"*"rc=1") t_pass "cluster setup: one binding of the six (netpol) not live → refused, the older bindings kept" ;; *) t_fail "cluster setup one stale binding: $OUT" ;; esac
 expect_eq "cluster setup: one stale binding deletes nothing" "$(grep -c '^delete binding' "$KS/order" || true)" 0
-expect_eq "cluster setup: a failed probe deletes no binding" "$(grep -c '^delete binding' "$KS/order" || true):$(ls "$KS"/live/Binding.*-"$G2".json | wc -l | tr -d ' ')" "0:6"
+expect_eq "cluster setup: a failed probe deletes no binding" "$(grep -c '^delete binding' "$KS/order" || true):$(ls "$KS"/live/Binding.*-"$G2".json | wc -l | tr -d ' ')" "0:13"
 rm -f "$KS/order"
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_KUBE_NODE_ADDRESSES='10.1.0.4 198.51.100.9'; export STUB_BINDINGS_FAIL=1; kube_cluster_setup")"
 case "$OUT" in *"could not create the admission bindings of params generation"*"the older ones still judge"*"rc=1") t_pass "cluster setup: the new bindings can't be created → refused, nothing deleted" ;; *) t_fail "cluster setup bindings failure: $OUT" ;; esac
-expect_eq "cluster setup: failed bindings → the older bindings kept" "$(grep -c '^delete binding' "$KS/order" || true):$(ls "$KS"/live/Binding.*-"$G2".json | wc -l | tr -d ' ')" "0:6"
+expect_eq "cluster setup: failed bindings → the older bindings kept" "$(grep -c '^delete binding' "$KS/order" || true):$(ls "$KS"/live/Binding.*-"$G2".json | wc -l | tr -d ' ')" "0:13"
+# Task 30 fix round 2: portcullis-removed-nodes' params are nodeadm's once
+# made (never rewritten); its binding not live with their generation →
+# refused; params unreadable → nothing applied.
+RNG="$(printf 'removedNodes\ta1 b2\n' | sha256sum | cut -c1-16)"
+jq -n --arg g "$RNG" '{kind: "ConfigMap", metadata: {name: "portcullis-removed-nodes"}, data: {removedNodes: "a1 b2", generation: $g}}' > "$KS/live/ConfigMap.portcullis-removed-nodes.json"
+rm -f "$KS/order"
+OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_KUBE_NODE_ADDRESSES='10.1.0.4 198.51.100.10'; kube_cluster_setup")"
+expect_eq "cluster setup: nodeadm's removed-node params kept as they are, probed by their own generation" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(jq -r '.data.removedNodes' "$KS/live/ConfigMap.portcullis-removed-nodes.json"):$(grep -c '^create ConfigMap.portcullis-removed-nodes' "$KS/order" || true)" "rc=0:a1 b2:0"
+rm -f "$KS/order"
+OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_KUBE_NODE_ADDRESSES='10.1.0.4 198.51.100.11' KUBE_ADMISSION_PROBE_WAIT=0; export STUB_PROBE_STALE_BINDING=portcullis-nodes-guard-removed; kube_cluster_setup")"
+case "$OUT" in *"not live with generation"*"portcullis-nodes-guard-removed"*"rc=1") t_pass "cluster setup: portcullis-nodes-guard-removed not live with its params → refused, the older bindings kept" ;; *) t_fail "cluster setup removed stale: $OUT" ;; esac
+expect_eq "cluster setup: the removed-nodes binding not live deletes nothing" "$(grep -c '^delete binding' "$KS/order" || true)" 0
+OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_KUBE_NODE_ADDRESSES='10.1.0.4 198.51.100.12'; export STUB_REMOVED_READ_FAIL=1; kube_cluster_setup")"
+case "$OUT" in *"can't read the ConfigMap portcullis-removed-nodes"*"rc=1") t_pass "cluster setup: the removed-node params unreadable → refused" ;; *) t_fail "cluster setup removed unreadable: $OUT" ;; esac
+# Security review: the params are seeded only when absent, from nodeadm's
+# published removed names (never an empty list while one exists), and the
+# probe confirms them only while they cover every published name.
+RNDOC='{"v":1,"nodes":{},"api":[],"removed_names":["n3","a0","n3"]}'
+rn_gen() { printf 'removedNodes\t%s\n' "$1" | sha256sum | cut -c1-16; }
+jq -n --arg d "$RNDOC" '{data: {"addresses.json": $d}}' > "$KS/kube/cluster-addresses.json"
+rm -f "$KS/live/ConfigMap.portcullis-removed-nodes.json"
+OUT="$(kt 'kube_removed_params_seed')"
+expect_eq "kube_removed_params_seed: absent → created from nodeadm's removed_names (sorted unique) with their generation" \
+  "$(printf '%s\n' "$OUT" | tail -n1) $(jq -c '.data' "$KS/live/ConfigMap.portcullis-removed-nodes.json")" "rc=0 {\"removedNodes\":\"a0 n3\",\"generation\":\"$(rn_gen 'a0 n3')\"}"
+jq -n --arg g "$(rn_gen 'a0 b2 n3')" '{kind: "ConfigMap", metadata: {name: "portcullis-removed-nodes"}, data: {removedNodes: "a0 b2 n3", generation: $g}}' > "$KS/live/ConfigMap.portcullis-removed-nodes.json"
+OUT="$(kt 'kube_removed_params_seed')"
+expect_eq "kube_removed_params_seed: an existing list (nodeadm's) is never rewritten or reset (up / init / params-sync)" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(jq -r '.data.removedNodes' "$KS/live/ConfigMap.portcullis-removed-nodes.json")" "rc=0:a0 b2 n3"
+expect_eq "_kube_removed_generation: consistent and covering nodeadm's names → its generation" "$(kt '_kube_removed_generation' | head -n1)" "$(rn_gen 'a0 b2 n3')"
+jq -n --arg d "$(printf '%s' "$RNDOC" | jq -c '.removed_names += ["z9"]')" '{data: {"addresses.json": $d}}' > "$KS/kube/cluster-addresses.json"
+expect_eq "_kube_removed_generation: behind nodeadm (a published name missing) → none: no older binding goes" "$(kt '_kube_removed_generation' | head -n1)" "rc=0"
+jq -n --arg d "$RNDOC" '{data: {"addresses.json": $d}}' > "$KS/kube/cluster-addresses.json"
+jq '.data.generation = "0000000000000000"' "$KS/live/ConfigMap.portcullis-removed-nodes.json" > "$KS/rn.t" && mv "$KS/rn.t" "$KS/live/ConfigMap.portcullis-removed-nodes.json"
+expect_eq "_kube_removed_generation: a generation that isn't its list's → none" "$(kt '_kube_removed_generation' | head -n1)" "rc=0"
+rm -f "$KS/live/ConfigMap.portcullis-removed-nodes.json"
+jq -n '{data: {"addresses.json": "{\"removed_names\":[\"N3\"]}"}}' > "$KS/kube/cluster-addresses.json"
+OUT="$(kt 'kube_removed_params_seed')"
+case "$OUT" in *"hold no valid removed_names"*"isn't created"*"rc=1") t_pass "kube_removed_params_seed: nodeadm's names unreadable → nothing created (never an empty list)" ;; *) t_fail "seed bad doc: $OUT" ;; esac
+expect_eq "kube_removed_params_seed: nothing created on a bad document" "$(ls "$KS/live/ConfigMap.portcullis-removed-nodes.json" 2>/dev/null | wc -l | tr -d ' ')" 0
+rm -f "$KS/kube/cluster-addresses.json"
+OUT="$(kt 'kube_removed_params_seed')"
+expect_eq "kube_removed_params_seed: no document yet → the empty list" "$(printf '%s\n' "$OUT" | tail -n1):$(jq -r '.data.removedNodes' "$KS/live/ConfigMap.portcullis-removed-nodes.json")" "rc=0:"
+jq -n --arg g "$RNG" '{kind: "ConfigMap", metadata: {name: "portcullis-removed-nodes"}, data: {removedNodes: "a1 b2", generation: $g}}' > "$KS/live/ConfigMap.portcullis-removed-nodes.json"
 echo '{"items":[{"kind":"IngressRoute","metadata":{"name":"app-ok","labels":{"portcullis.io/instance":"a"}}},{"kind":"IngressRoute","metadata":{"name":"app-bad","labels":{"portcullis.io/instance":"b"}},"spec":{"x":"REFUSE-ME"}}]}' > "$KS/kube/edge-hub-ir.json"
 rm -f "$KS/order"
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD'; kube_cluster_setup")"
@@ -4642,9 +5923,9 @@ expect_eq "cluster setup: every owner=hub edge object re-judged; the one the new
 rm -f "$KS/kube/edge-hub-ir.json"
 k_fixtures
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_APPS_NAMESPACE=team-apps; export STUB_APPS_NS=team-apps; kube_cluster_setup")"
-expect_eq "cluster setup, PORTCULLIS_APPS_NAMESPACE=team-apps: the five apps bindings select team-apps, the edge one portcullis-edge" \
+expect_eq "cluster setup, PORTCULLIS_APPS_NAMESPACE=team-apps: the five apps bindings select team-apps, the edge one portcullis-edge (the HA ones unchanged)" \
   "$(printf '%s\n' "$OUT" | tail -n1) $(jq -s -r 'map(.spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]) | group_by(.) | map("\(.[0])=\(length)") | join(" ")' "$KS"/live/Binding.*.json)" \
-  "rc=0 portcullis-edge=1 team-apps=5"
+  "rc=0 kube-system=1 portcullis=5 portcullis-edge=1 portcullis-ingress=2 team-apps=5"
 expect_eq "no Hub scaling around the admission bindings (create-before-delete needs none)" "$(declare -f kube_admission_params_apply kube_cluster_setup | grep -c '_kube_scale\|deployment hub' || true)" 0
 k_fixtures
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD'; export STUB_WHOAMI_FAIL=1; kube_cluster_setup")"
@@ -4658,7 +5939,7 @@ rm -rf "$CS_ROOT/secrets/kube"
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD'; export STUB_APPLY_FAIL_MATCH=kube/admission/policies.yaml; kube_cluster_setup")"
 case "$OUT" in *"could not apply the admission policies"*"rc=1") t_pass "cluster setup: a failed VAP apply fails the setup" ;; *) t_fail "cluster setup VAP failure: $OUT" ;; esac
 expect_eq "cluster setup: a failed VAP apply leaves applied.json without the admission and params steps" \
-  "$(jq -r 'keys | join(" ")' "$CS_ROOT/secrets/kube/applied.json")" "cluster.crds cluster.namespaces cluster.storage"
+  "$(jq -r 'keys | join(" ")' "$CS_ROOT/secrets/kube/applied.json")" "cluster.cnpg cluster.crds cluster.namespaces cluster.priorities cluster.storage"
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE=ghcr.io/porelli/portcullis-hub:edge; kube_cluster_setup")"
 case "$OUT" in *"isn't resolved to a digest"*"rc=1") t_pass "cluster setup: an unresolved Hub tag → refused (the params pin a digest)" ;; *) t_fail "cluster setup tag: $OUT" ;; esac
 OUT="$(kt "PORTCULLIS_ROOT='$CS_ROOT' KUBE_HUB_IMAGE='$HUBD' PORTCULLIS_KUBE_NODE_ADDRESSES=' '; kube_ctl() { [ \"\$1 \$2\" = 'get nodes' ] && { echo '{\"items\":[]}'; return 0; }; command kubectl --context ci \"\$@\"; }; kube_admission_params x")"
@@ -4722,9 +6003,34 @@ expect_eq "kube/storage/admission.yaml pins the same helper and provisioner imag
 expect_eq "StorageClasses: portcullis-core Retain, portcullis-apps Delete, both portcullis.io/local-path with the three owner patterns, never volumeType local" \
   "$(python3 -c 'import sys, yaml; print([(d["metadata"]["name"], d["reclaimPolicy"], d["provisioner"], sorted(d["parameters"]), "volumeType" in d["parameters"]) for d in yaml.safe_load_all(open(sys.argv[1]))])' "$HERE/../kube/storage/storageclasses.yaml")" \
   "[('portcullis-core', 'Retain', 'portcullis.io/local-path', ['groupPattern', 'permPattern', 'userPattern'], False), ('portcullis-apps', 'Delete', 'portcullis.io/local-path', ['groupPattern', 'permPattern', 'userPattern'], False)]"
-expect_eq "kube/admission: six policies, six bindings (portcullis-apps-guard-<policy>, portcullis-edge-guard-routes; Deny, params missing = Deny, Fail)" \
-  "$(python3 -c 'import sys, yaml; P = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]; B = [d for d in yaml.safe_load_all(open(sys.argv[2])) if d]; print(sorted(p["metadata"]["name"] for p in P), all(p["spec"]["failurePolicy"] == "Fail" for p in P), sorted((b["metadata"]["name"], b["spec"]["policyName"], b["spec"]["validationActions"] == ["Deny"], b["spec"]["paramRef"]["parameterNotFoundAction"]) for b in B))' "$HERE/../kube/admission/policies.yaml" "$HERE/../kube/admission/bindings.yaml")" \
-  "['portcullis-apps-netpol', 'portcullis-apps-pods', 'portcullis-apps-services', 'portcullis-apps-traefik', 'portcullis-apps-workloads', 'portcullis-edge-routes'] True [('portcullis-apps-guard-netpol', 'portcullis-apps-netpol', True, 'Deny'), ('portcullis-apps-guard-pods', 'portcullis-apps-pods', True, 'Deny'), ('portcullis-apps-guard-services', 'portcullis-apps-services', True, 'Deny'), ('portcullis-apps-guard-traefik', 'portcullis-apps-traefik', True, 'Deny'), ('portcullis-apps-guard-workloads', 'portcullis-apps-workloads', True, 'Deny'), ('portcullis-edge-guard-routes', 'portcullis-edge-routes', True, 'Deny')]"
+expect_eq "kube/admission: ten policies (policies.yaml + nodeadm-tokens.yaml), ten bindings (portcullis-apps-guard-<policy>, portcullis-edge-guard-routes, HA: portcullis-core-guard-exec, portcullis-nodeadm-guard-tokens, portcullis-ingress-guard-pods; Deny, params missing = Deny, Fail)" \
+  "$(python3 -c 'import sys, yaml; P = [d for f in sys.argv[2:] for d in yaml.safe_load_all(open(f)) if d]; B = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]; print(sorted(p["metadata"]["name"] for p in P), all(p["spec"]["failurePolicy"] == "Fail" for p in P), sorted((b["metadata"]["name"], b["spec"]["policyName"], b["spec"]["validationActions"] == ["Deny"], b["spec"]["paramRef"]["parameterNotFoundAction"]) for b in B))' "$HERE/../kube/admission/bindings.yaml" "$HERE/../kube/admission/policies.yaml" "$HERE/../kube/admission/nodeadm-tokens.yaml")" \
+  "['portcullis-apps-netpol', 'portcullis-apps-pods', 'portcullis-apps-services', 'portcullis-apps-traefik', 'portcullis-apps-workloads', 'portcullis-core-descheduler', 'portcullis-core-exec', 'portcullis-edge-routes', 'portcullis-frontdoor-status', 'portcullis-ingress-default-cert', 'portcullis-ingress-pods', 'portcullis-node-labels', 'portcullis-nodeadm-tokens', 'portcullis-removed-nodes'] True [('portcullis-apps-guard-netpol', 'portcullis-apps-netpol', True, 'Deny'), ('portcullis-apps-guard-pods', 'portcullis-apps-pods', True, 'Deny'), ('portcullis-apps-guard-services', 'portcullis-apps-services', True, 'Deny'), ('portcullis-apps-guard-traefik', 'portcullis-apps-traefik', True, 'Deny'), ('portcullis-apps-guard-workloads', 'portcullis-apps-workloads', True, 'Deny'), ('portcullis-core-guard-descheduler', 'portcullis-core-descheduler', True, 'Deny'), ('portcullis-core-guard-exec', 'portcullis-core-exec', True, 'Deny'), ('portcullis-core-guard-frontdoor-status', 'portcullis-frontdoor-status', True, 'Deny'), ('portcullis-edge-guard-routes', 'portcullis-edge-routes', True, 'Deny'), ('portcullis-ingress-guard-default-cert', 'portcullis-ingress-default-cert', True, 'Deny'), ('portcullis-ingress-guard-pods', 'portcullis-ingress-pods', True, 'Deny'), ('portcullis-nodeadm-guard-tokens', 'portcullis-nodeadm-tokens', True, 'Deny'), ('portcullis-nodes-guard-labels', 'portcullis-node-labels', True, 'Deny'), ('portcullis-nodes-guard-removed', 'portcullis-removed-nodes', True, 'Deny')]"
+expect_eq "KUBE_BINDINGS lists portcullis-nodeadm-guard-tokens (and the other HA bindings), never a guard on admission objects (R-ADM)" \
+  "$(for b in portcullis-core-guard-exec portcullis-nodeadm-guard-tokens portcullis-ingress-guard-pods portcullis-nodes-guard-labels; do case " $KUBE_BINDINGS " in *" $b "*) printf y ;; *) printf n ;; esac; done):$(printf '%s\n' $KUBE_BINDINGS | grep -c 'nodeadm-guard-admission')" yyyy:0
+expect_eq "cluster setup applies the two policy files (KUBE_POLICY_FILES), never a binding of them" \
+  "$KUBE_POLICY_FILES:$(grep -c 'kind: ValidatingAdmissionPolicyBinding' "$HERE/../kube/admission/nodeadm-tokens.yaml" "$HERE/../kube/admission/policies.yaml" | awk -F: '{s += $2} END {print s}')" "policies.yaml nodeadm-tokens.yaml:0"
+# Every pod the CLI builds itself (keygen, the volume helpers) names
+# portcullis-core (Task 18 ruling I5); only the server dry-run probes don't.
+expect_eq "the CLI's jq-built pods name priorityClassName portcullis-core (the dry-run probes aside)" \
+  "$(python3 - "$HERE"/../scripts/lib/*.sh <<'PY3'
+import re, sys
+bad = []
+for f in sys.argv[1:]:
+    lines = open(f).read().split("\n")
+    fn = ""
+    for i, l in enumerate(lines):
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{", l)
+        if m:
+            fn = m.group(1)
+        if 'kind: "Pod"' in l and fn not in ("_kube_probe_object", "_kube_probe_ha"):
+            if 'priorityClassName: "portcullis-core"' not in "\n".join(lines[i:i + 4]):
+                bad.append(f"{f.rsplit('/', 1)[-1]}:{i + 1} ({fn})")
+print(" ".join(bad))
+PY3
+)" ""
+expect_eq "cluster setup applies kube/priorityclasses.yaml (server-side) before the storage step (the provisioner names portcullis-core)" \
+  "$(awk '/apply --server-side .* -f .*kube\/priorityclasses.yaml/ { p = NR } /apply --server-side .* -f .*kube\/storage\/namespace.yaml/ { s = NR } END { print (p > 0 && p < s) ? "first" : "p=" p " s=" s }' "$KS/kubectl-calls")" first
 expect_eq "the CLI's KUBE_BINDINGS = bindings.yaml's names" \
   "$(python3 -c 'import sys, yaml; print(" ".join(d["metadata"]["name"] for d in yaml.safe_load_all(open(sys.argv[1])) if d))' "$HERE/../kube/admission/bindings.yaml")" "$KUBE_BINDINGS"
 expect_eq "admission edgeCoreMiddlewares = the CLI's KUBE_EDGE_CORE_MIDDLEWARES = the params example's" "$(sed -n 's/^  edgeCoreMiddlewares: //p' "$HERE/../kube/admission/params.yaml")" "$KUBE_EDGE_CORE_MIDDLEWARES"
@@ -4732,10 +6038,14 @@ expect_eq "admission fileMiddlewares = the CLI's KUBE_FILE_NAMES = the params ex
 # ── Task 15: sync, values, the release, one-shots, restore, VPN, revocation ──
 # shellcheck source=../scripts/lib/signin.sh
 source "$HERE/../scripts/lib/signin.sh"
+# shellcheck source=../scripts/lib/users.sh
+source "$HERE/../scripts/lib/users.sh"
 K15="$WORK/k15"
 k15_root() {
   rm -rf "$K15"; mkdir -p "$K15/secrets/hub/lldap" "$K15/secrets/wg" "$K15/secrets/domains/certs-endpoint" "$K15/secrets/kube" "$K15/certs/revocation" "$K15/certs/truststore"
   printf 'SECRET-LLDAP-PW-123' > "$K15/secrets/hub/lldap/password"
+  # LLDAP's key seed (users.sh; kube_sync_secrets refuses without one).
+  mkdir -p "$K15/secrets/lldap"; printf 'LLDAPSEEDxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' > "$K15/secrets/lldap/key-seed"
   printf 'portcullis-hub' > "$K15/secrets/hub/lldap/username"
   printf '{"root_token":"ROOT-TOKEN-XYZ"}' > "$K15/secrets/vault-init.json"
   printf 'CA-KEY-SECRET' > "$K15/secrets/domains/certs-endpoint/ca.key"
@@ -4744,7 +6054,7 @@ k15_root() {
   printf 'cert' > "$K15/certs/ca-chain.crt"; printf 'KEY' > "$K15/certs/server.key"; printf '1a\n' > "$K15/certs/revocation/revoked-serials.txt"
   echo "PORTCULLIS_DOMAIN=k.example.org" > "$K15/.env"
 }
-K15_ENV="export PORTCULLIS_ROOT='$K15' POSTGRES_PASSWORD=PG-SECRET-777 HUB_PROXY_SECRET=HUB-PROXY-SECRET-555 HUB_CLI_PROXY_SECRET=HUB-CLI-SECRET-666 KEYCLOAK_ADMIN_PASSWORD=KC-SECRET PORTCULLIS_DOMAIN=k.example.org PORTCULLIS_TRAEFIK_SERVICE_IP=10.43.0.20 PORTCULLIS_TRAEFIK_VPN_SERVICE_IP=10.43.0.21 PORTCULLIS_WG_EDGE_SERVICE_IP=10.43.0.22"
+K15_ENV="export PORTCULLIS_ROOT='$K15' FORWARD_AUTH_REDIS_PASSWORD=FA-REDIS-SECRET-111 FORWARD_AUTH_EXT_REDIS_PASSWORD=FAX-REDIS-SECRET-222 POSTGRES_PASSWORD=PG-SECRET-777 HUB_PROXY_SECRET=HUB-PROXY-SECRET-555 HUB_CLI_PROXY_SECRET=HUB-CLI-SECRET-666 KEYCLOAK_ADMIN_PASSWORD=KC-SECRET PORTCULLIS_DOMAIN=k.example.org PORTCULLIS_TRAEFIK_SERVICE_IP=10.43.0.20 PORTCULLIS_TRAEFIK_VPN_SERVICE_IP=10.43.0.21 PORTCULLIS_WG_EDGE_SERVICE_IP=10.43.0.22"
 k_fixtures; k15_root; rm -f "$KS/order"
 OUT="$(kt "set -euo pipefail; $K15_ENV; kube_sync_secrets" </dev/null)"
 expect_eq "sync: every object applied (under set -euo pipefail)" "$(printf '%s\n' "$OUT" | tail -n1)" "rc=0"
@@ -4752,6 +6062,8 @@ expect_eq "sync: no secret on argv (kubectl / helm argv recorded)" \
   "$(cat "$KS/kubectl-calls" "$KS/helm-calls" 2>/dev/null | grep -cE 'SECRET-LLDAP-PW-123|PG-SECRET-777|HUB-PROXY-SECRET-555|KC-SECRET|ROOT-TOKEN-XYZ|CA-KEY-SECRET' || true)" 0
 expect_eq "sync: Secrets from secrets/ dirs (--from-file), portcullis-env, ConfigMaps; never vault-init.json or the endpoint CA key" \
   "$(grep -cE 'create secret generic secrets-hub-lldap .*--from-file=|create secret generic portcullis-env .*--from-file=|create configmap certs-revocation .*--from-file=|create secret generic secrets-certs .*--from-file=' "$KS/kubectl-calls"):$(grep -rlE 'ROOT-TOKEN-XYZ|CA-KEY-SECRET' "$KS/kubectl-stdin" 2>/dev/null | wc -l | tr -d ' ')" "4:0"
+expect_eq "sync: the session store's HA configs (plan Task 25) as the Secret secrets-sessions-ha, the oauth2-proxies' passwords never on argv or in it" \
+  "$(grep -cE 'create secret generic secrets-sessions-ha .*--from-file=' "$KS/kubectl-calls"):$(cat "$KS/kubectl-calls" "$K15/secrets/sessions-ha"/* | grep -cE 'FA-REDIS-SECRET-111|FAX-REDIS-SECRET-222' || true)" "1:0"
 expect_eq "sync: the hub-proxy-secret Middleware from stdin (jq), its secret not on argv" \
   "$(grep -c '"X-Portcullis-Proxy-Secret": "HUB-PROXY-SECRET-555"' "$KS/kubectl-stdin"):$(grep -c 'HUB-PROXY-SECRET-555' "$KS/kubectl-calls" || true)" "1:0"
 expect_eq "sync: the hub-cli-proxy-secret Middleware from stdin (jq), its secret not on argv" \
@@ -4802,6 +6114,31 @@ OUT="$(kt "$K15_ENV; _K_IMAGES='{\"hub\":\"ghcr.io/porelli/portcullis-hub@sha256
 expect_eq "kube_render_values: .env → values (the networks, the ClusterIPs, the six classes, the pools, the Hub's digest)" "$(printf '%s\n' "$OUT" | head -n1)" \
   "[\"k.example.org\",\"10.42.0.0/24\",\"[\\\"10.1.0.4:6443\\\"]\",\"[\\\"10.1.0.4\\\",\\\"198.51.100.1\\\"]\",\"10.43.0.20\",\"websecure\",\"10.42.0.0/24 10.43.0.0/16\",\"ghcr.io/porelli/portcullis-hub@sha256:$(printf '%064d' 1)\"]"
 expect_eq "kube_render_values: no secret in values.yaml (0600)" "$(grep -cE 'PG-SECRET|HUB-PROXY|KC-SECRET' "$K15/secrets/kube/values.yaml" || true):$(file_mode "$K15/secrets/kube/values.yaml")" "0:600"
+OUT="$(kt "$K15_ENV; export DNS_PROVIDER=porkbun; _K_IMAGES='{}'; kube_render_values; jq -r .dnsProvider \"$K15/secrets/kube/values.yaml\"; export DNS_PROVIDER='tok=SECRET'; kube_render_values; jq -r .dnsProvider \"$K15/secrets/kube/values.yaml\"")"
+expect_eq "kube_render_values: dnsProvider = DNS_PROVIDER's name only (HUB_DNS_PROVIDER), never anything else" "$(printf '%s\n' "$OUT" | head -n2 | tr '\n' ' ')" "porkbun  "
+expect_eq "hub_env_write: core.env carries DNS_PROVIDER's name (the HA page), and nothing that isn't a provider id" \
+  "$( (export PORTCULLIS_ROOT="$WORK/dnsp"; mkdir -p "$PORTCULLIS_ROOT"; DNS_PROVIDER=route53 hub_env_write; grep '^DNS_PROVIDER=' "$PORTCULLIS_ROOT/secrets/hub/core.env"; DNS_PROVIDER='x y=SECRET' hub_env_write; grep '^DNS_PROVIDER=' "$PORTCULLIS_ROOT/secrets/hub/core.env") 2>/dev/null | tr '\n' ' ')" "DNS_PROVIDER=route53 DNS_PROVIDER= "
+# HA (Task 19): ha.enabled from PORTCULLIS_HA=on, the non-small nodes at main.
+OUT="$(kt "$K15_ENV; _K_IMAGES='{}'; kube_render_values; jq -c .ha \"$K15/secrets/kube/values.yaml\"")"
+expect_eq "kube_render_values: ha off without PORTCULLIS_HA=on" "$(printf '%s\n' "$OUT" | head -n1)" '{"enabled":false,"nonSmallNodesAtPrimary":0,"primarySite":"main"}'
+OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; kube_nonsmall_at_primary() { echo 3; }; _K_IMAGES='{}'; kube_render_values; jq -c .ha \"$K15/secrets/kube/values.yaml\"")"
+expect_eq "kube_render_values: PORTCULLIS_HA=on → ha.enabled, the non-small nodes at main (Keycloak ×3)" "$(printf '%s\n' "$OUT" | head -n1)" '{"enabled":true,"nonSmallNodesAtPrimary":3,"primarySite":"main"}'
+OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; kube_nonsmall_at_primary() { echo oops; }; _K_IMAGES='{}'; kube_render_values; jq -c .ha.nonSmallNodesAtPrimary \"$K15/secrets/kube/values.yaml\"")"
+expect_eq "kube_render_values: an unreadable node count → 0 (Keycloak ×2)" "$(printf '%s\n' "$OUT" | head -n1)" "0"
+# Task 20 (contract §20.11): the primary site is fixed to main, never from .env (no option).
+OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on PORTCULLIS_PRIMARY_SITE=edge; kube_nonsmall_at_primary() { echo 2; }; _K_IMAGES='{}'; kube_render_values; jq -r .ha.primarySite \"$K15/secrets/kube/values.yaml\"")"
+expect_eq "kube_render_values: ha.primarySite is main" "$(printf '%s\n' "$OUT" | head -n1)" "main"
+OUT="$(kt "kube_ctl() { printf '%s' '{\"items\":[{\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\"}]}},{\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"False\"}]}},{\"status\":{}}]}'; echo \"\$*\" > '$WORK/nsp-args'; }; kube_nonsmall_at_primary")"
+expect_eq "kube_nonsmall_at_primary: Ready home / cloud nodes at main only (review M8)" "$(printf '%s\n' "$OUT" | head -n1 | sed 's/rc=0//'):$(cat "$WORK/nsp-args")" \
+  "1:get nodes -l portcullis.io/site=main,portcullis.io/class in (home,cloud) -o json"
+OUT="$(kt "for v in hub_data hub_secrets lldap_data domains_data wg_data traefik_acme; do kube_pvc_name \$v; done | tr '\n' ' '; export PORTCULLIS_HA=on; for v in hub_data hub_secrets lldap_data domains_data wg_data prometheus_data; do kube_pvc_name \$v; done | tr '\n' ' '; echo")"
+expect_eq "kube_pvc_name: hub_data is hub-state; in HA the replicated ones are <name>-r (the chart's portcullis.pvcName)" "$(printf '%s\n' "$OUT" | head -n1)" \
+  "hub-state hub-secrets lldap-data domains-data wg-data traefik-acme hub-state-r hub-secrets-r lldap-data domains-data-r wg-data-r prometheus-data "
+OUT="$(kt "kube_traefik_peer; PORTCULLIS_HA=on kube_traefik_peer")"
+expect_eq "kube_traefik_peer: the admission params' Traefik peer, its DaemonSet's pods in portcullis-ingress in HA" "$(printf '%s\n' "$OUT" | head -n2 | tr '\n' ' ')" \
+  "portcullis:portcullis.io/component=traefik portcullis-ingress:app.kubernetes.io/name=traefik "
+expect_eq "_kube_sync_ingress: Traefik's objects into portcullis-ingress, the endpoint Secret's client side only, never portcullis-env" \
+  "$(declare -f _kube_sync_ingress | grep -c 'portcullis-env\|server.key'):$(declare -f _kube_sync_ingress | grep -c 'client.key=')" "0:1"
 OUT="$(kt "$K15_ENV; unset PORTCULLIS_WG_EDGE_SERVICE_IP; _K_IMAGES='{}'; kube_render_values")"
 case "$OUT" in *"PORTCULLIS_WG_EDGE_SERVICE_IP is not set in .env (required by the chart)"*"rc=1") t_pass "kube_render_values: a required key missing → refused naming it" ;; *) t_fail "values missing key: $OUT" ;; esac
 # rt_up: K1 local builds first; helm failure → health report, applied.json unchanged
@@ -4882,9 +6219,9 @@ expect_eq "restore: an unreadable Secret list refuses (a credential would surviv
 # with that password, which Keycloak then reads (the old one = Keycloak never
 # connects again).
 RB="$(sed -n '/^_backup_restore_kube() {/,/^}/p' "$HERE/../scripts/lib/kube.sh")"
-expect_eq "kube restore: kube_sync_secrets after the .env is restored and before the fresh Postgres" \
-  "$(printf '%s\n' "$RB" | awk '/cat "\$dir\/.env"/ {printf "cat "} /kube_sync_secrets/ {printf "kube_sync_secrets "} /_kube_empty_volume postgres_data/ {printf "_kube_empty_volume "}')" \
-  "cat kube_sync_secrets _kube_empty_volume "
+expect_eq "kube restore: kube_sync_secrets and the roles' Secrets after the .env is restored, before the CNPG databases are replaced (plan Task 23)" \
+  "$(printf '%s\n' "$RB" | awk '/cat "\$dir\/.env"/ {printf "cat "} /kube_sync_secrets/ {printf "kube_sync_secrets "} /^ *kube_pg_sync_secrets/ {printf "kube_pg_sync_secrets "} /_kube_restore_pg "/ {printf "_kube_restore_pg "}')" \
+  "cat kube_sync_secrets kube_pg_sync_secrets _kube_restore_pg "
 # The LLDAP guard on kubernetes counts LLDAP's users from its PVC (never the
 # docker-only volume helper), and still refuses an empty LLDAP.
 OUT="$(kt '_restore_lldap_count() { echo DOCKER-HELPER; }; _restore_kc_federated_count() { echo 5; }; _kube_restore_lldap_count() { echo 3; }; _restore_lldap_guard false; echo "rc=$?"')"
@@ -4912,11 +6249,32 @@ CRASH_APPS='{"items":[
  {"metadata":{"name":"fa--x-6b7c8d9e0-zzzzz","labels":{"pod-template-hash":"6b7c8d9e0"},"ownerReferences":[{"kind":"ReplicaSet","name":"fa--x-6b7c8d9e0"}]},
   "status":{"containerStatuses":[{"restartCount":3,"ready":true,"state":{"running":{}},"lastState":{"terminated":{"finishedAt":"'"$REC"'"}}}]}}]}'
 printf '%s' "$CRASH_CORE" > "$WORK/crash-core.json"; printf '%s' "$CRASH_APPS" > "$WORK/crash-apps.json"
-cj() { kt "kube_ctl() { case \"\$*\" in *'-n portcullis get pods -o json'*) ${1:-cat '$WORK/crash-core.json'} ;; *'-n portcullis-apps get pods -o json'*) cat '$WORK/crash-apps.json' ;; esac; }; kube_crashing_json"; }
+cj() { kt "kube_ctl() { case \"\$*\" in *'-n cnpg-system get pods -o json'*) echo '{\"items\":[]}' ;; *'-n portcullis get pods -o json'*) ${1:-cat '$WORK/crash-core.json'} ;; *'-n portcullis-apps get pods -o json'*) cat '$WORK/crash-apps.json' ;; esac; }; kube_crashing_json"; }
 expect_eq "kube_crashing_json: the crash-looping Hub and an app restarted 2 min ago and not ready; not one ready again, an old restart, a Job's pod or a terminating pod" \
   "$(cj | head -n1 | jq -c '[.[] | [.namespace, .deployment, .reason]]')" \
   '[["portcullis","hub","CrashLoopBackOff"],["portcullis-apps","echo-k--web","restarted"]]'
 expect_eq "kube_crashing_json: an unreadable pod list → null (status counts it a problem)" "$(cj 'return 1' | head -n1)" "null"
+printf '%s' '{"items":[{"metadata":{"name":"sessions-1","ownerReferences":[{"kind":"StatefulSet","name":"sessions"}]},
+  "status":{"initContainerStatuses":[{"restartCount":3,"lastState":{"terminated":{"exitCode":1,"message":"portcullis-sessions: the Sentinels disagree on the master (x): refusing to start\n"}},"state":{"waiting":{"reason":"PodInitializing"}}}],
+            "containerStatuses":[{"restartCount":0,"state":{"waiting":{"reason":"PodInitializing"}}}]}}]}' > "$WORK/crash-sess.json"
+printf '%s' '{"items":[{"metadata":{"name":"echo-k--web-0","ownerReferences":[{"kind":"StatefulSet","name":"sessions"}]},
+  "status":{"containerStatuses":[{"restartCount":1,"ready":false,"lastState":{"terminated":{"exitCode":1,"message":"portcullis-sessions: spoofed by an app","finishedAt":"'"$REC"'"}},"state":{"running":{}}}]}}]}' > "$WORK/crash-spoof.json"
+expect_eq "kube_crashing_json: an apps-namespace pod writing the session store's prefix → its message is never the reason (security review)" \
+  "$(kt "kube_ctl() { case \"\$*\" in *'-n cnpg-system get pods -o json'*) echo '{\"items\":[]}' ;; *'-n portcullis get pods -o json'*) echo '{\"items\":[]}' ;; *'-n portcullis-apps get pods -o json'*) cat '$WORK/crash-spoof.json' ;; esac; }; kube_crashing_json" | head -n1 | jq -c '[.[] | .reason]')" '["restarted"]'
+printf '%s' '{"items":[{"metadata":{"name":"sessions-1","ownerReferences":[{"kind":"StatefulSet","name":"sessions"}]},
+  "status":{"initContainerStatuses":[{"restartCount":2,"lastState":{"terminated":{"exitCode":1,"message":"portcullis-sessions: line one\u001b[31m\u009b2J\nline two '"$(printf 'x%.0s' $(seq 1 300))"'"}},"state":{"waiting":{"reason":"PodInitializing"}}}]}}]}' > "$WORK/crash-long.json"
+expect_eq "kube_crashing_json: the named error stripped of C0, DEL and C1 control characters (CSI U+009B) and capped at 200 characters" \
+  "$(cj "cat '$WORK/crash-long.json'" | head -n1 | jq -r '.[] | select(.namespace == "portcullis") | .reason' | LC_ALL=C awk '{ print length($0) ":" (index($0, "\033") == 0) ":" (index($0, "\302\233") == 0) }')" "200:1:1"
+# The guard's master fallback names what it did and exits 0: that pod is
+# healthy and not listed (re-review 2 N-d); a failed start (exit 1) is.
+printf '%s' '{"items":[{"metadata":{"name":"sessions-0","ownerReferences":[{"kind":"StatefulSet","name":"sessions"}]},
+  "status":{"initContainerStatuses":[{"restartCount":0,"ready":false,"state":{"terminated":{"exitCode":0,"reason":"Completed","message":"portcullis-sessions: started as the master; the sessions were lost"}}}],
+            "containerStatuses":[{"restartCount":0,"ready":true,"state":{"running":{}}}]}}]}' > "$WORK/crash-fallback.json"
+expect_eq "kube_crashing_json: a sessions pod whose guard named its fallback and exited 0 → healthy, not listed" \
+  "$(cj "cat '$WORK/crash-fallback.json'" | head -n1 | jq -c '[.[] | select(.namespace == "portcullis")]')" '[]'
+expect_eq "kube_crashing_json: a StatefulSet's pod with the session store's named error → that error is the reason (review M-b)" \
+  "$(cj "cat '$WORK/crash-sess.json'" | head -n1 | jq -c '[.[] | select(.namespace == "portcullis") | [.deployment, .reason]]')" \
+  '[["sessions","portcullis-sessions: the Sentinels disagree on the master (x): refusing to start"]]'
 # status --json runtime
 OUT="$(kt 'kube_status_json v1.37.2+k3s1')"
 expect_eq "status --json runtime.name = kubernetes, runtime.context set, version, the § 6 rows as checks" \
@@ -5317,7 +6675,9 @@ mkdir -p "$ML.lock-root"
 sleep 1
 rc=0; ( export PORTCULLIS_ROOT="$ML.lock-root" PORTCULLIS_LOCK_WAIT=1; unset PORTCULLIS_LOCKED; cli_lock backup ) >/dev/null 2>&1 || rc=$?
 expect_eq "cli_lock: a held lock → backup waits, then refuses" "$rc" 1
-rc=0; ( export PORTCULLIS_ROOT="$ML.lock-root" PORTCULLIS_LOCK_WAIT=1; unset PORTCULLIS_LOCKED; cli_lock mail rotate --help; cli_lock status ) >/dev/null 2>&1 || rc=$?
+rc=0; ( export PORTCULLIS_ROOT="$ML.lock-root" PORTCULLIS_LOCK_WAIT=1; unset PORTCULLIS_LOCKED; cli_lock kube params-sync ) >/dev/null 2>&1 || rc=$?
+expect_eq "cli_lock: a held lock → kube params-sync waits, then refuses (review I3)" "$rc" 1
+rc=0; ( export PORTCULLIS_ROOT="$ML.lock-root" PORTCULLIS_LOCK_WAIT=1; unset PORTCULLIS_LOCKED; cli_lock mail rotate --help; cli_lock status; cli_lock kube status; cli_lock kube params-sync --help ) >/dev/null 2>&1 || rc=$?
 expect_eq "cli_lock: --help and read-only commands never wait" "$rc" 0
 wait "$lockpid" 2>/dev/null
 rc=0; ( export PORTCULLIS_ROOT="$ML.lock-root" PORTCULLIS_LOCK_WAIT=1; unset PORTCULLIS_LOCKED; cli_lock mail rotate ) >/dev/null 2>&1 || rc=$?
@@ -5738,6 +7098,448 @@ expect_eq "link status: a peer silent for 10 min → stale, a problem" \
 expect_eq "link status: the role on, wg not answering → a problem" "$(ls_json on '' | jq -c '{up, problem}')" '{"up":false,"problem":true}'
 expect_eq "link status: link null in a fresh status.json → down" "$(ls_json on "{\"version\":1,\"written\":\"$NOW\",\"link\":null}" | jq -c '{up, problem}')" '{"up":false,"problem":true}'
 
+# ── HA Task 23: Postgres on CloudNativePG (scripts/lib/ha.sh) ──
+CN="$WORK/cnpg"; rm -rf "$CN"; mkdir -p "$CN/kube/ha/cnpg" "$CN/charts/portcullis"
+cp "$HERE/../kube/ha/cnpg/cloudnative-pg-0.29.2.tgz" "$HERE/../kube/ha/cnpg/values.yaml" "$HERE/../kube/ha/cnpg/rbac.yaml" "$CN/kube/ha/cnpg/"
+cp "$HERE/../charts/portcullis/namespaces.json" "$CN/charts/portcullis/"
+k_fixtures; rm -f "$KS/helm-calls" "$KS/kubectl-calls"; mkdir -p "$WORK/cnroot/secrets"
+OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot'; ha_install_cnpg")"
+expect_eq "ha_install_cnpg: applies pinned manifests only (digest check): the vendored chart with its values file, release cnpg in cnpg-system, waited for" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -c "^--kube-context ci upgrade --install cnpg $CN/kube/ha/cnpg/cloudnative-pg-0.29.2.tgz -n cnpg-system -f $CN/kube/ha/cnpg/values.yaml --history-max 3 --wait --timeout 5m$" "$KS/helm-calls")" "rc=0:1"
+expect_eq "ha_install_cnpg: never helm --set (with a secret or anything: every value in the vendored file)" \
+  "$(grep -c -- '--set' "$KS/helm-calls" || true):$(declare -f ha_install_cnpg | grep -c -- '--set' || true)" "0:0"
+expect_eq "ha_install_cnpg: cnpg-system with PSA restricted (namespaces.json cnpg) and the install's ownership" \
+  "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(type == "object" and .kind == "Namespace" and .metadata.name == "cnpg-system") | [.metadata.labels["pod-security.kubernetes.io/enforce"], .metadata.annotations["portcullis.io/install"]]' 2>/dev/null)" \
+  '["restricted","0b0e2b3c-1111-4222-8333-444455556666"]'
+printf 'x' >> "$CN/kube/ha/cnpg/cloudnative-pg-0.29.2.tgz"; rm -f "$KS/helm-calls"
+OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot'; ha_install_cnpg" 2>&1)"
+case "$OUT" in *"the CloudNativePG pins don't hold: kube/ha/cnpg/cloudnative-pg-0.29.2.tgz has sha256 "*"not the pinned 9df3f074"*"rc=1") t_pass "ha_install_cnpg: a chart that isn't the pinned sha256 → refused, nothing installed" ;; *) t_fail "cnpg tampered chart: $OUT" ;; esac
+expect_eq "ha_install_cnpg: the refused chart never reached helm" "$(cat "$KS/helm-calls" 2>/dev/null | grep -c upgrade || true)" 0
+cp "$HERE/../kube/ha/cnpg/cloudnative-pg-0.29.2.tgz" "$CN/kube/ha/cnpg/"
+sed -i.bak 's/^  tag: .*/  tag: "1.30.2"/' "$CN/kube/ha/cnpg/values.yaml" && rm -f "$CN/kube/ha/cnpg/values.yaml.bak"
+OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot'; ha_install_cnpg" 2>&1)"
+case "$OUT" in *"doesn't pin the operator image to sha256:f96f6be3"*"rc=1") t_pass "ha_install_cnpg: values without the pinned operator digest → refused" ;; *) t_fail "cnpg unpinned values: $OUT" ;; esac
+expect_eq "the argv grep covers scripts/lib/ha.sh" "$(printf '%s\n' "$HERE"/../scripts/lib/*.sh | grep -c '/ha\.sh$')" 1
+OUT="$(kt "kube_ctl() { echo '{\"items\":[{\"spec\":{\"podCIDR\":\"10.42.0.0/24\"}},{\"spec\":{\"podCIDR\":\"10.42.1.0/24\"}},{\"spec\":{}},{\"spec\":{\"podCIDR\":\"bogus\"}}]}'; }; kube_apiserver_sources; echo")"
+expect_eq "kube_apiserver_sources: the API endpoints and each server's pod-range gateways (flannel .0, cni0 .1), nothing unparsable" \
+  "$(printf '%s\n' "$OUT" | head -n1)" "10.1.0.4 10.42.0.0 10.42.0.1 10.42.1.0 10.42.1.1"
+OUT="$(kt "kube_ctl() { return 1; }; kube_apiserver_sources && echo GOT; echo \"[\$(kube_apiserver_sources)]\"")"
+expect_eq "kube_apiserver_sources: the nodes unreadable → nothing and exit 1, never the endpoints alone (re-review M-c)" "$(printf '%s\n' "$OUT" | grep -c 'GOT'):$(printf '%s\n' "$OUT" | grep -c '^\[\]$')" "0:1"
+OUT="$(kt "PORTCULLIS_KUBE_API_ENDPOINTS=; kube_ctl() { return 1; }; kube_apiserver_sources; echo \"[\$(kube_apiserver_sources)]\"")"
+expect_eq "kube_apiserver_sources: nothing readable → empty (kube_render_values then refuses)" "$(printf '%s\n' "$OUT" | grep -c '^\[\]$')" 1
+k_fixtures; k15_root; rm -f "$KS/order"
+OUT="$(kt "$K15_ENV LLDAP_PG_PASSWORD=LLPG-SECRET-888; kube_pg_sync_secrets" </dev/null)"
+expect_eq "kube_pg_sync_secrets: the roles' basic-auth Secrets in cnpg-system and LLDAP's URL Secret in the core namespace, built --from-file" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -cE 'create secret generic portcullis-pg-keycloak -n cnpg-system --type=kubernetes.io/basic-auth --from-file=|create secret generic portcullis-pg-lldap -n cnpg-system --type=kubernetes.io/basic-auth --from-file=|create secret generic portcullis-pg-lldap -n portcullis --from-file=' "$KS/kubectl-calls")" "rc=0:3"
+expect_eq "kube_pg_sync_secrets: no password on argv (kubectl / helm argv recorded)" \
+  "$(cat "$KS/kubectl-calls" "$KS/helm-calls" 2>/dev/null | grep -cE 'LLPG-SECRET-888|PG-SECRET-777' || true)" 0
+expect_eq "kube_pg_sync_secrets: LLDAP's URL is the rw Service's, its password in the Secret (base64), never in a log" \
+  "$(grep -c "$(printf 'postgres://lldap:LLPG-SECRET-888@portcullis-pg-rw.cnpg-system.svc.cluster.local:5432/lldap' | base64 | tr -d '\n')" "$KS/kubectl-stdin"):$(printf '%s\n' "$OUT" | grep -c 'LLPG-SECRET-888' || true)" "1:0"
+expect_eq "kube_pg_sync_secrets: the roles' Secrets carry cnpg.io/reload (the operator re-applies a changed password only then)" \
+  "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(type == "object" and .metadata.namespace? == "portcullis" and (.metadata.name | startswith("portcullis-pg-"))) | .metadata.labels["cnpg.io/reload"]' 2>/dev/null | sort | uniq -c | tr -s ' ')" "$(printf ' 2 "true"\n 1 null')"
+# Task 36 (CI run 46792165805, e2e-k3s dest): a restore of a Docker backup
+# leaves LLDAP_PG_PASSWORD only in the environment (the backup's .env has
+# none; env_reload keeps a key the file lacks): the password the Secrets
+# get is the one .env keeps, else the next command made a new one and LLDAP
+# (started on the old URL) was locked out at Postgres' next restart.
+k_fixtures; k15_root; rm -f "$KS/order"
+OUT="$(kt "$K15_ENV LLDAP_PG_PASSWORD=LLPG-SECRET-888; kube_pg_sync_secrets; echo \"FILE=\$(env_get LLDAP_PG_PASSWORD)\"" </dev/null)"
+expect_eq "kube_pg_sync_secrets: a password only in the environment is kept in .env, the one the Secrets got" \
+  "$(printf '%s\n' "$OUT" | grep -c '^FILE=LLPG-SECRET-888$'):$(grep -c '^LLDAP_PG_PASSWORD=LLPG-SECRET-888$' "$K15/.env"):$(grep -v '^---$' "$KS/kubectl-stdin" | jq -r 'select(type == "object" and .metadata.name? == "portcullis-pg-lldap" and .metadata.namespace? == "portcullis") | .data.LLDAP_DATABASE_URL | @base64d' 2>/dev/null | grep -c '^postgres://lldap:LLPG-SECRET-888@')" "1:1:1"
+k_fixtures; k15_root; rm -f "$KS/order"
+OUT="$(kt "$K15_ENV; unset LLDAP_PG_PASSWORD; kube_pg_sync_secrets" </dev/null)"
+GEN="$(sed -n 's/^LLDAP_PG_PASSWORD=//p' "$K15/.env")"
+expect_eq "kube_pg_sync_secrets: none anywhere → one generated into .env, the Secrets get that one" \
+  "$(printf '%s\n' "$OUT" | tail -n1):${#GEN}:$(grep -v '^---$' "$KS/kubectl-stdin" | jq -r 'select(type == "object" and .metadata.name? == "portcullis-pg-lldap" and (.data.password? != null)) | .data.password | @base64d' 2>/dev/null | sort -u | grep -cx "$GEN")" "rc=0:24:1"
+# HA ← main (Task 26 ruling): LLDAP's key is the seed file on Kubernetes too,
+# no keygen pod, no secrets-lldap-key.
+expect_eq "kube: no LLDAP keygen pod or server key file left (the seed is secrets-lldap)" \
+  "$(grep -c 'kube_lldap_server_key\|lldap-key\|secrets-lldap-key' "$HERE"/../scripts/lib/*.sh "$HERE"/../charts/portcullis/templates/*.yaml | awk -F: '{s += $2} END {print s}')" 0
+expect_eq "kube_sync_secrets requires LLDAP's seed before anything is synced" \
+  "$(declare -f kube_sync_prepare_t26 | grep -c lldap_key_seed_require):$(declare -f kube_sync_secrets | awk '/kube_sync_prepare_t26/ {r=NR} /kube_sync_stage/ {s=NR} END {print (r && s > r) ? "first" : "no"}')" 1:first
+PGX="$WORK/pgx"; rm -rf "$PGX"; mkdir -p "$PGX/b1" "$PGX/b2" "$PGX/pre"
+printf 'PGDMPkc' > "$PGX/b1/postgres.dump"; printf 'PGDMPll' > "$PGX/b1/lldap.dump"
+printf 'PGDMPkc' > "$PGX/b2/postgres.dump"; printf 'tar' > "$PGX/b2/lldap_data.tar.gz"
+# _kube_pg_exec's fake: every call logged; pg_dump prints a dump; a
+# pg_restore into $PGX_FAIL fails (fault injection); the swap's SQL kept.
+pgx() { kt "_kube_pg_wait() { :; }; _kube_pg_roles_wait() { echo \"PG roles-wait \$1\" >> '$PGX/calls'; }
+  _kube_pg_exec() { echo \"PG \$*\" >> '$PGX/calls'; case \"\$1\" in pg_dump) printf PGDMPlive ;; pg_restore) cat > '$PGX/in-'\"\$3\"; [ \"\$3\" != \"\${PGX_FAIL:-}\" ] || return 1 ;; psql) cat > '$PGX/swap.sql' ;; esac; }
+  kube_ctl() { echo \"KCTL \$*\" >> '$PGX/calls'; }; _kube_restore_pg '$1' '$PGX/pre'" 2>&1; }
+rm -f "$PGX/calls" "$PGX/swap.sql"; OUT="$(pgx "$PGX/b1")"
+expect_eq "_kube_restore_pg (test_restore_into_cnpg): the live keycloak and lldap dumped into the pre-restore dir first (review I3)" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(head -n2 "$PGX/calls" | tr '\n' ';'):$(cat "$PGX/pre/postgres.dump"):$(cat "$PGX/pre/lldap.dump")" \
+  "rc=0:PG pg_dump -d keycloak -Fc;PG pg_dump -d lldap -Fc;:PGDMPlive:PGDMPlive"
+expect_eq "_kube_restore_pg: each dump into <db>_restore as its own role in one transaction, never into the live database" \
+  "$(grep -c '^PG pg_restore -d keycloak_restore --no-owner --no-privileges --role=keycloak --exit-on-error --single-transaction$\|^PG pg_restore -d lldap_restore --no-owner --no-privileges --role=lldap --exit-on-error --single-transaction$' "$PGX/calls"):$(grep -cE '^PG (pg_restore -d|dropdb .*) (keycloak|lldap)$' "$PGX/calls" || true):$(cat "$PGX/in-lldap_restore")" "2:0:PGDMPll"
+expect_eq "_kube_restore_pg: then one transaction renames live → <db>_pre_restore and <db>_restore → live; Jobs removed; passwords waited for" \
+  "$(grep -c '^alter database' "$PGX/swap.sql"):$(grep -c '^PG psql -X -q -v ON_ERROR_STOP=1 -1 -d postgres -f -$' "$PGX/calls"):$(grep -c 'KCTL -n portcullis delete job -l portcullis.io/component=lldap-schema' "$PGX/calls"):$(grep -c '^PG roles-wait 300$' "$PGX/calls")" "4:1:1:1"
+# Fault injection (review I3): a broken lldap.dump → the live pair untouched.
+rm -f "$PGX/calls" "$PGX/swap.sql"; OUT="$(PGX_FAIL=lldap_restore pgx "$PGX/b1")"
+case "$OUT" in *"pg_restore of lldap.dump failed: the live databases are untouched (their dumps before this restore: $PGX/pre/postgres.dump, $PGX/pre/lldap.dump)"*"rc=1") t_pass "_kube_restore_pg: a pg_restore failure refuses naming the pre-restore dumps" ;; *) t_fail "restore fault: $OUT" ;; esac
+expect_eq "_kube_restore_pg: after a failed pg_restore no rename, no drop of a live database, the half-made copies dropped" \
+  "$(test -e "$PGX/swap.sql" && echo swapped || echo none):$(grep -cE '^PG dropdb .* (keycloak|lldap)$' "$PGX/calls" || true):$(grep -c '^PG dropdb --if-exists --force keycloak_restore$\|^PG dropdb --if-exists --force lldap_restore$' "$PGX/calls")" "none:0:4"
+# Re-review N1: the swap is one transaction. A Postgres fake that applies
+# the renames in order, all-or-nothing only under -1 -f -, with the second
+# rename (lldap → lldap_pre_restore) refused: both live databases stay.
+SW="$WORK/swap"; rm -rf "$SW"; mkdir -p "$SW"
+cat > "$SW/pg.sh" <<'PGFAKE'
+# _kube_pg_exec's fake: databases are lines of $SW/dbs.
+_kube_pg_exec() {
+  case "$1" in
+    dropdb) shift; for a in "$@"; do :; done; grep -vx "$a" "$SW/dbs" > "$SW/dbs.t" || true; mv "$SW/dbs.t" "$SW/dbs" ;;
+    psql)
+      local tx=false sql state; case " $* " in *" -1 "*" -f - "*) tx=true ;; esac
+      sql="$(cat)"; cp "$SW/dbs" "$SW/dbs.before"
+      while IFS= read -r line; do
+        case "$line" in "alter database "*" rename to "*)
+          set -- $line; from="$3" to="${6%;}"
+          if [ "$from" = lldap ]; then $tx && cp "$SW/dbs.before" "$SW/dbs"; return 1; fi
+          sed -i.b "s/^$from\$/$to/" "$SW/dbs" && rm -f "$SW/dbs.b" ;;
+        esac
+      done <<< "$sql" ;;
+  esac
+}
+PGFAKE
+printf 'keycloak\nlldap\nkeycloak_restore\nlldap_restore\n' > "$SW/dbs"
+OUT="$(kt "SW='$SW'; . '$SW/pg.sh'; sleep() { :; }; _kube_pg_swap && echo SWAPPED || echo REFUSED")"
+expect_eq "_kube_pg_swap (re-review N1): the second rename refused → refused, both live databases and both copies still there" \
+  "$(printf '%s\n' "$OUT" | grep -c '^REFUSED$'):$(sort "$SW/dbs" | tr '\n' ' ')" "1:keycloak keycloak_restore lldap lldap_restore "
+rm -f "$PGX/calls" "$PGX/swap.sql"; OUT="$(pgx "$PGX/b2")"
+case "$OUT" in *"the backup has no LLDAP database to restore"*"rc=1") t_pass "_kube_restore_pg: a Docker backup not converted first is refused (never an empty LLDAP)" ;; *) t_fail "restore pg docker backup unconverted: $OUT" ;; esac
+rm -f "$PGX/calls" "$PGX/swap.sql"; OUT="$(KUBE_LLDAP_CONVERTED=true pgx "$PGX/b2")"
+case "$OUT" in *"rc=0") t_pass "_kube_restore_pg: a converted Docker backup → Keycloak restored, the converted lldap_restore swapped in" ;; *) t_fail "restore pg docker backup converted: $OUT" ;; esac
+expect_eq "_kube_restore_pg: the converted lldap_restore is kept as it is (never re-made, never pg_restore'd)" \
+  "$(grep -c 'pg_restore -d lldap\|createdb -O lldap lldap_restore\|dropdb --if-exists --force lldap_restore$' "$PGX/calls" || true):$(grep -c '^alter database' "$PGX/swap.sql")" "0:4"
+# ── Task 26: LLDAP SQLite → Postgres (lldap_convert.sh) ──
+LC="$WORK/lconv"; rm -rf "$LC"; mkdir -p "$LC"
+printf 'SQLite format 3\000rest' > "$LC/users.db"
+printf 'postgres://lldap:SECRET-LLPW-42@h:5432/lldap_restore' > "$LC/url"
+SUMS='users 3
+uuids aa
+groups bb
+memberships cc
+hash_count 2
+hashes dd
+attributes ee
+rows:users ff
+rows:groups 11'
+# The fakes: _kube_pg_exec answers the emptiness check ($LC_TABLES), the
+# columns, the dump (kept), the target summary ($LC_DST); the Python and
+# create_schema are stubbed.
+lconv() { kt "_lldap_convert_schema() { echo \"SCHEMA \$(cat \"\$1\" | wc -c)\" >> '$LC/calls'; }
+  _lldap_convert_py() { echo \"PY \$1\" >> '$LC/calls'; case \"\$1\" in sql) printf 'BEGIN;\nINSERT 1;\nCOMMIT;\n' ;; summary) printf '%s\n' \"\$LC_SRC\" ;; rowsql) echo 'select rows;' ;; esac; }
+  _kube_pg_exec() { echo \"PG \$*\" >> '$LC/calls'; case \"\$*\" in *pg_tables*) echo \"\${LC_TABLES:-0}\" ;; *information_schema*) echo '{\"users\":{\"uuid\":\"text\"}}' ;;
+      'psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v SHOW_CONTEXT=never -d lldap_restore -f -') cat > '$LC/dump.sql'
+        [ -z \"\${LC_DUMP_ERR:-}\" ] || { printf '%s\n' \"\$LC_DUMP_ERR\" >&2; return 3; } ;;
+      'psql -XtAq -d lldap_restore -f -') cat > '$LC/cleanup.sql' ;; *'-f -') cat > /dev/null; printf '%s\n' \"\$LC_DST\" ;; esac; }
+  lldap_convert_sqlite_to_pg '$LC/users.db' '$LC/url'" 2>&1; }
+rm -f "$LC/calls"; OUT="$(LC_SRC="$SUMS" LC_DST="$SUMS" lconv)"
+case "$OUT" in *"3 user(s), 2 password hash(es)"*"rc=0") t_pass "lldap_convert: equal summaries → converted" ;; *) t_fail "lldap_convert ok: $OUT" ;; esac
+expect_eq "lldap_convert: create_schema, the dump into the target, then both summaries (in that order)" \
+  "$(grep -o '^SCHEMA\|^PY [a-z]*\|VERBOSITY=terse\|ON_ERROR_STOP=1 -d lldap_restore -f -' "$LC/calls" | tr '\n' ';')" "SCHEMA;PY sql;VERBOSITY=terse;PY summary;ON_ERROR_STOP=1 -d lldap_restore -f -;PY rowsql;ON_ERROR_STOP=1 -d lldap_restore -f -;"
+for k in users uuids groups memberships hash_count hashes attributes rows:users rows:groups; do
+  rm -f "$LC/calls"; OUT="$(LC_SRC="$SUMS" LC_DST="$(printf '%s\n' "$SUMS" | sed "s/^$k .*/$k XX/")" lconv)"
+  case "$OUT" in *"LLDAP conversion changed $(_lldap_convert_what "$k"): nothing was switched"*"rc=1") t_pass "lldap_convert: a different $k → refused naming it" ;; *) t_fail "lldap_convert diff $k: $OUT" ;; esac
+done
+expect_ok "lldap_convert: a refusal empties the target again (public recreated for its owner)" grep -q "drop schema public cascade'; EXECUTE 'create schema public authorization ' || quote_ident((SELECT pg_get_userbyid(datdba)" "$LC/cleanup.sql"
+rm -f "$LC/calls"; OUT="$(LC_TABLES=4 LC_SRC="$SUMS" LC_DST="$SUMS" lconv)"
+case "$OUT" in *"the target database lldap_restore isn't empty (4)"*"rc=1") t_pass "lldap_convert: a target with tables is refused before anything is written" ;; *) t_fail "lldap_convert non-empty: $OUT" ;; esac
+expect_eq "lldap_convert: nothing written into a non-empty target" "$(grep -c '^SCHEMA\|^PY' "$LC/calls" || true)" 0
+rm -f "$LC/calls"; OUT="$(PORTCULLIS_DEV_LLDAP_CONVERT_FAULT='select 1;' LC_SRC="$SUMS" LC_DST="$SUMS" lconv)"
+case "$OUT" in *"for development only (HUB_DEV=1)"*"rc=1") t_pass "lldap_convert: the fault hook is refused without HUB_DEV=1" ;; *) t_fail "lldap_convert fault hook: $OUT" ;; esac
+rm -f "$LC/calls"; OUT="$(HUB_DEV=1 PORTCULLIS_DEV_LLDAP_CONVERT_FAULT='UPDATE users SET uuid = 1;' LC_SRC="$SUMS" LC_DST="$SUMS" lconv)"
+expect_eq "lldap_convert: the dev fault goes inside the transaction, just before COMMIT" "$(tr '\n' ';' < "$LC/dump.sql")" "BEGIN;;INSERT 1;;UPDATE users SET uuid = 1;;COMMIT;;"
+expect_eq "lldap_convert: the target URL (its password) never on argv or in output" \
+  "$(cat "$LC/calls" | grep -c 'SECRET-LLPW-42' || true):$(printf '%s' "$OUT" | grep -c 'SECRET-LLPW-42' || true)" "0:0"
+printf 'not sqlite' > "$LC/bad.db"
+OUT="$(kt "lldap_convert_sqlite_to_pg '$LC/bad.db' '$LC/url'" 2>&1)"
+case "$OUT" in *"is not a SQLite database"*"rc=1") t_pass "lldap_convert: a non-SQLite file refused" ;; *) t_fail "lldap_convert bad db: $OUT" ;; esac
+expect_eq "lldap_convert: the pods get the URL from a temporary Secret (--from-file), labelled lldap-schema + lldap-convert, their log cut of credentials" \
+  "$(declare -f _lldap_convert_pod | grep -c -- '--from-file="$st/s"'):$(declare -f _lldap_convert_pod | grep -c '"portcullis.io/component": "lldap-schema", "portcullis.io/lldap-convert": "true"'):$(declare -f _lldap_convert_pod | grep -c "s#://\[^/@ \]\*@#://\*\*\*@#g")" "1:1:1"
+# Review M6: Postgres' errors print only the ERROR line, quoted data cut.
+rm -f "$LC/calls"; OUT="$(LC_DUMP_ERR='psql:<stdin>:7: ERROR:  invalid input syntax for type boolean: "HASHSECRET-77fe" in "users"
+DETAIL:  Failing row contains (alice, HASHSECRET-77fe, x).
+LINE 1: INSERT INTO "users" VALUES (HASHSECRET-77fe)' LC_SRC="$SUMS" LC_DST="$SUMS" lconv)"
+case "$OUT" in *"Postgres: invalid input syntax for type boolean: \"…\" in \"…\""*"Postgres refused the dump"*"rc=1") t_pass "lldap_convert: a refused dump prints only its ERROR line, values cut (no DETAIL / LINE)" ;; *) t_fail "lldap_convert pg error: $OUT" ;; esac
+expect_eq "lldap_convert: no row content of a refused dump in the output" "$(printf '%s' "$OUT" | grep -c 'HASHSECRET\|DETAIL\|LINE 1' || true)" 0
+# Review M3 + M2 on the real Python: a users.db without a private-key hash
+# is refused; the full-row digests normalise per target type (a timestamp
+# with nanoseconds and an offset, bytea, booleans, NULL).
+if command -v python3 >/dev/null && python3 -c 'import sqlite3' 2>/dev/null; then
+  PYD="$WORK/lpy"; rm -rf "$PYD"; mkdir -p "$PYD"
+  python3 - "$PYD/u.db" <<'PY'
+import sqlite3, sys
+d = sqlite3.connect(sys.argv[1])
+d.executescript("""create table metadata (version integer, private_key_hash blob, private_key_location text);
+insert into metadata values (11, NULL, NULL);
+create table users (user_id text, uuid text, password_hash blob, creation_date text, flag integer);
+insert into users values ('a', 'u-1', x'0102', '2026-11-21T16:22:53.3628605+00:00', 1);
+insert into users values ('b', 'u-2', NULL, '2026-11-21 16:22:53', 0);
+create table groups (group_id integer, display_name text, uuid text);
+create table memberships (user_id text, group_id integer);""")
+d.commit()
+PY
+  echo '{"users":{"user_id":"character varying","uuid":"character varying","password_hash":"bytea","creation_date":"timestamp without time zone","flag":"boolean"},"groups":{"group_id":"integer","display_name":"text","uuid":"text"},"memberships":{"user_id":"text","group_id":"integer"},"metadata":{}}' > "$PYD/cols"
+  pyrun() { { cat "$PYD/cols"; cat "$PYD/u.db"; } | python3 -c "$_LLDAP_CONVERT_PY" "$1" "users groups memberships" 2>&1; echo "rc=$?"; }
+  OUT="$(pyrun sql)"
+  case "$OUT" in *"users.db has no private-key hash: LLDAP would accept any seed (refused)"*) t_pass "lldap_convert (python): a users.db without a private-key hash → refused" ;; *) t_fail "lldap_convert no hash: $OUT" ;; esac
+  want="$(printf '%s\n' "$(printf 'a\x1fu-1\x1f0102\x1f2026-11-21 16:22:53.362860\x1ftrue')" "$(printf 'b\x1fu-2\x1f\x01\x1f2026-11-21 16:22:53.000000\x1ffalse')" | LC_ALL=C sort | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.read().rstrip("\n").encode()).hexdigest())')"
+  expect_eq "lldap_convert (python): full-row digest = the rows normalised by target type (µs half-even, wall time, bytea hex, booleans, NULL)" \
+    "$(pyrun summary | awk '$1 == "rows:users" {print $2}')" "$want"
+  expect_eq "lldap_convert (python): the Postgres side normalises the same way" \
+    "$(pyrun rowsql | grep -c "to_char(\"creation_date\", 'YYYY-MM-DD HH24:MI:SS.US')\|encode(\"password_hash\", 'hex')")" 1
+fi
+# Review M8: the converted lldap_restore never outlives a failed restore.
+OUT="$(kt "kube_lldap_convert_backup() { KUBE_LLDAP_CONVERTED=true; }; _kube_pg_exec() { echo \"PG \$*\" >> '$LC/m8'; }
+  rm -f '$LC/m8'; mkdir -p '$LC/b'; printf x > '$LC/b/lldap_data.tar.gz'; kube_lldap_convert_preflight '$LC/b'; fail 'a later step failed'")"
+expect_eq "kube restore: a failure after the conversion drops lldap_restore (EXIT trap)" "$(grep -c '^PG dropdb --if-exists --force lldap_restore$' "$LC/m8"):$(printf '%s' "$OUT" | tail -n1)" "1:rc=1"
+# Review NN3: chained after the caller's own EXIT trap; a parent's (not live in a subshell) never runs.
+OUT="$(kt "kube_lldap_convert_backup() { KUBE_LLDAP_CONVERTED=true; }; _kube_pg_exec() { echo \"PG \$*\" >> '$LC/m8'; }
+  rm -f '$LC/m8'; mkdir -p '$LC/b'; printf x > '$LC/b/lldap_data.tar.gz'; trap 'echo CALLER-TRAP' EXIT; kube_lldap_convert_preflight '$LC/b'; fail 'a later step failed'")"
+expect_eq "kube restore: the drop is chained before the caller's own EXIT trap (both run)" "$(grep -c '^PG dropdb --if-exists --force lldap_restore$' "$LC/m8"):$(printf '%s\n' "$OUT" | grep -c '^CALLER-TRAP$'):$(printf '%s' "$OUT" | tail -n1)" "1:1:rc=1"
+OUT="$(trap 'echo PARENT-TRAP-RAN' EXIT; kt "kube_lldap_convert_backup() { :; }; mkdir -p '$LC/b'; printf x > '$LC/b/lldap_data.tar.gz'; _kube_pg_exec() { :; }; kube_lldap_convert_preflight '$LC/b'; trap -p EXIT")"
+expect_eq "kube restore: a parent shell's EXIT trap (not live in the subshell) is never chained" "$(printf '%s\n' "$OUT" | grep -c 'PARENT-TRAP-RAN')" 1
+# The queued early check: the backup's seed against its users.db, before anything changes.
+OUT="$(kt "_kube_pg_wait() { :; }; _kube_pg_fresh_db() { :; }; LLDAP_PG_PASSWORD=x
+  lldap_convert_sqlite_to_pg() { :; }; _lldap_convert_pod() { echo \"POD \$2 \$3\" >> '$LC/sc'; [ \"\$2\" != seedcheck ]; }
+  _kube_pg_exec() { echo \"PG \$*\" >> '$LC/sc'; }; tar() { mkdir -p \"\${4}\" && printf 'SQLite format 3' > \"\${4}/users.db\"; }
+  rm -f '$LC/sc'; mkdir -p '$LC/b/secrets/lldap'; printf s > '$LC/b/secrets/lldap/key-seed'; kube_lldap_convert_backup '$LC/b'")"
+case "$OUT" in *"the backup's key seed doesn't open its users.db"*"nothing was switched"*"rc=1") t_pass "kube restore: the backup's seed checked against its converted users.db (refused → nothing switched)" ;; *) t_fail "seed check: $OUT" ;; esac
+expect_eq "kube restore: the seed check runs LLDAP with the BACKUP's seed, and a refusal drops lldap_restore" \
+  "$(grep -c "^POD seedcheck $LC/b/secrets/lldap/key-seed$" "$LC/sc"):$(grep -c '^PG dropdb --if-exists --force lldap_restore$' "$LC/sc")" "1:1"
+expect_eq "lldap_convert: the seed check is LLDAP's own run + healthcheck readiness on the backup's seed (a temporary Secret)" \
+  "$(declare -f _lldap_convert_pod | grep -c '"/app/lldap", "run", "--config-file", "/dev/null"'):$(declare -f _lldap_convert_pod | grep -c 'readinessProbe: {exec: {command: \["/app/lldap", "healthcheck"')" "1:1"
+expect_eq "kube restore: the conversion runs before the Hub is stopped (a refusal changes nothing)" \
+  "$(declare -f _backup_restore_kube | awk '/kube_lldap_convert_preflight/ {c=NR} /Stopping the Hub/ {h=NR} END {print (c && h > c) ? "first" : "no"}')" first
+expect_eq "kube restore: the replaced databases dropped only after the stack is healthy" \
+  "$(declare -f _backup_restore_kube | awk '/wait_healthy 300/ {w=NR} /_kube_pg_drop_pre_restore/ {d=NR} END {print (w && d > w) ? "after" : "no"}')" after
+# Review I1: CNPG's instances follow the labelled nodes, never readiness;
+# unreadable → refused; never below the live Cluster's (but KUBE_PG_SHRINK=1).
+k_fixtures
+echo '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"status":{"conditions":[{"type":"Ready","status":"False"}]}},{"status":{}}]}' > "$KS/kube/pg-nodes.json"
+echo '{"spec":{"instances":3}}' > "$KS/kube/pg-cluster.json"
+OUT="$(kt "kube_pg_nodes_at_primary; kube_pg_min_instances; kube_pg_min_instances --shrink")"
+expect_eq "kube_pg_nodes_at_primary: NotReady and unknown nodes count (3 labelled); kube_pg_min_instances: the live 3 (0 only with the node-remove path's --shrink)" "$(printf '%s\n' "$OUT" | head -n3 | tr '\n' ' ')" "3 3 0 "
+# Re-review N2: never from .env / the environment.
+OUT="$(kt "export KUBE_PG_SHRINK=1; kube_pg_min_instances || echo REFUSED; KUBE_PG_SHRINK= kube_pg_min_instances --shrink || echo REFUSED" 2>&1)"
+expect_eq "KUBE_PG_SHRINK in the environment (even empty) → refused, also with --shrink" \
+  "$(printf '%s\n' "$OUT" | grep -c '^REFUSED$'):$(printf '%s\n' "$OUT" | grep -c 'KUBE_PG_SHRINK is set in .env or the environment: refused')" "2:2"
+k15_root; printf 'KUBE_PG_SHRINK=1\n' >> "$K15/.env"
+OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; env_load; _K_IMAGES='{}'; kube_render_values" 2>&1)"
+case "$OUT" in *"KUBE_PG_SHRINK is set in .env or the environment: refused"*"rc=1") t_pass "kube_render_values: a KUBE_PG_SHRINK line in .env refuses the render (the floor can't be switched off)" ;; *) t_fail "render KUBE_PG_SHRINK in .env: $OUT" ;; esac
+touch "$KS/kube/pg-nodes.fail" "$KS/kube/pg-cluster.fail"
+OUT="$(kt "kube_pg_nodes_at_primary || echo REFUSED; kube_pg_min_instances || echo REFUSED")"
+expect_eq "unreadable nodes or Cluster → refused, never 0" "$(printf '%s\n' "$OUT" | grep -c '^REFUSED$')" 2
+rm -f "$KS/kube/pg-nodes.fail" "$KS/kube/pg-cluster.fail" "$KS/kube/pg-cluster.json"
+OUT="$(kt "kube_pg_min_instances")"
+expect_eq "kube_pg_min_instances: no Cluster yet (NotFound) → 0" "$(printf '%s\n' "$OUT" | head -n1)" 0
+k15_root; echo '{"spec":{"instances":2}}' > "$KS/kube/pg-cluster.json"
+OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; kube_nonsmall_at_primary() { echo 1; }; _K_IMAGES='{}'; kube_render_values; jq -c .cnpg \"$K15/secrets/kube/values.yaml\"")"
+expect_eq "kube_render_values (HA, one main node NotReady): CNPG's input is the labelled count and its floor the live instances (no scale-down)" \
+  "$(printf '%s\n' "$OUT" | head -n1)" '{"nodesAtPrimary":3,"minInstances":2}'
+touch "$KS/kube/pg-nodes.fail"
+OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; _K_IMAGES='{}'; kube_render_values" 2>&1)"
+case "$OUT" in *"can't read the nodes at main: Postgres' instance count would be a guess (nothing rendered)"*"rc=1") t_pass "kube_render_values (HA): unreadable nodes → refused" ;; *) t_fail "render pg nodes unreadable: $OUT" ;; esac
+rm -f "$KS/kube/pg-nodes.fail" "$KS/kube/pg-cluster.json"
+# Review M3: the primary is the Cluster's currentPrimary, the one Running pod labelled so.
+pp() { kt "kube_ctl() { case \"\$*\" in *'get cluster'*) echo '{\"status\":{\"currentPrimary\":\"$1\"}}' ;; *'get pods'*) echo '$2' ;; esac; }; kube_pg_primary || echo NONE"; }
+P1='{"metadata":{"name":"portcullis-pg-1"},"status":{"phase":"Running"}}'; P2='{"metadata":{"name":"portcullis-pg-2"},"status":{"phase":"Running"}}'
+expect_eq "kube_pg_primary: currentPrimary = the one Running labelled pod → it; a stale second label, a mismatch or no status → none" \
+  "$(pp portcullis-pg-1 "{\"items\":[$P1]}" | head -n1) $(pp portcullis-pg-1 "{\"items\":[$P1,$P2]}" | head -n1) $(pp portcullis-pg-2 "{\"items\":[$P1]}" | head -n1) $(pp '' "{\"items\":[$P1]}" | head -n1)" \
+  "portcullis-pg-1 NONE NONE NONE"
+# Review M5: a Failed schema Job is removed before the release (Helm makes it again).
+OUT="$(kt "kube_ctl() { case \"\$*\" in *'get jobs'*) echo '{\"items\":[{\"metadata\":{\"name\":\"lldap-schema-a\"},\"status\":{\"conditions\":[{\"type\":\"Failed\",\"status\":\"True\"}]}},{\"metadata\":{\"name\":\"lldap-schema-b\"},\"status\":{\"succeeded\":1}}]}' ;; *) echo \"KCTL \$*\" >> '$WORK/retry-calls' ;; esac; }; rm -f '$WORK/retry-calls'; kube_lldap_schema_retry")"
+expect_eq "kube_lldap_schema_retry: only the Failed Job deleted" "$(tr '\n' ';' < "$WORK/retry-calls")" "KCTL -n portcullis delete job lldap-schema-a;"
+expect_eq "rt_up: Failed schema Jobs removed after the cluster setup, before the release" \
+  "$(declare -f _rtk_up | awk '/kube_lldap_schema_retry/ {r=NR} /kube_helm upgrade/ {h=NR} END {print (r && h > r) ? "before" : "no"}')" before
+# Review I4: cnpg-system's deny and the operator's flows from the CLI, before the operator.
+k_fixtures; mkdir -p "$WORK/cnroot/secrets"; cp "$HERE/../kube/ha/cnpg/values.yaml" "$CN/kube/ha/cnpg/"
+OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot'; kube_ctl() { echo \"K \$*\" >> '$WORK/cn-order'; case \"\$*\" in *'apply'*'-f -') cat > '$WORK/cn-pol.json' ;; *'get nodes'*) echo '{\"items\":[]}' ;; esac; }; kube_helm() { echo \"H \$*\" >> '$WORK/cn-order'; }; kube_namespace_apply() { echo \"NS \$1\" >> '$WORK/cn-order'; }; rm -f '$WORK/cn-order'; ha_install_cnpg")"
+expect_eq "ha_install_cnpg: namespace → its NetworkPolicies → the operator's RBAC → helm (review I2, I4)" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep -v 'get nodes' "$WORK/cn-order" | sed -E 's/^(NS|K|H) .*(apply --server-side --force-conflicts --field-manager=portcullis-cli -f -|rbac.yaml|upgrade --install cnpg).*/\1 \2/; s/^NS .*/NS/' | tr '\n' ';')" \
+  "rc=0:NS;K apply --server-side --force-conflicts --field-manager=portcullis-cli -f -;K rbac.yaml;H upgrade --install cnpg;"
+expect_eq "ha_install_cnpg: default-deny, kube-dns and cnpg-operator (its webhook from the API endpoint only here), all in cnpg-system" \
+  "$(jq -c '[.items[] | [.metadata.namespace, .metadata.name]]' "$WORK/cn-pol.json"):$(jq -c '[.items[] | select(.metadata.name == "cnpg-operator") | .spec.ingress[0].from[].ipBlock.cidr]' "$WORK/cn-pol.json")" \
+  '[["cnpg-system","default-deny"],["cnpg-system","kube-dns"],["cnpg-system","cnpg-operator"]]:["10.1.0.4/32"]'
+OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot' PORTCULLIS_KUBE_API_ENDPOINTS=; kube_ctl() { echo \"K \$*\"; return 1; }; kube_helm() { echo HELM-RAN; }; ha_install_cnpg" 2>&1)"
+case "$OUT" in *"the CNPG webhook would admit nobody (nothing installed)"*"rc=1") t_pass "ha_install_cnpg: no API server address → refused before anything" ;; *) t_fail "cnpg no sources: $OUT" ;; esac
+expect_eq "ha_install_cnpg: refused → no helm, no apply" "$(printf '%s\n' "$OUT" | grep -c 'HELM-RAN\|K apply' || true)" 0
+OUT="$(kt "_kube_pg_exec() { echo 3; }; _kube_pg_lldap_count; _kube_pg_exec() { echo 'ERROR: relation \"users\" does not exist'; return 1; }; _kube_pg_lldap_count")"
+expect_eq "the restore's LLDAP guard on Kubernetes counts LLDAP's users in Postgres; no schema → missing" "$(printf '%s\n' "$OUT" | head -n2 | tr '\n' ' ')" "3 missing "
+OUT="$(kt "_kube_pg_exec() { echo \"PG \$*\"; }; rt_exec postgres -- pg_dump -d keycloak -Fc; rt_exec -i postgres -- pg_restore --list")"
+expect_eq "rt_exec postgres on Kubernetes: the CNPG primary's postgres container" "$(printf '%s\n' "$OUT" | grep -c '^PG pg_dump -d keycloak -Fc$\|^PG pg_restore --list$')" 2
+
+# ── HA Task 24: Longhorn, external-snapshotter, fencing, cert-manager (scripts/lib/ha.sh) ──
+H24="$WORK/h24"; rm -rf "$H24"; mkdir -p "$H24/kube/storage" "$H24/charts/portcullis" "$WORK/h24root/secrets"
+cp -R "$HERE/../kube/ha" "$H24/kube/"; cp "$HERE/../kube/storage/storageclass-replicated.yaml" "$H24/kube/storage/"
+cp "$HERE/../charts/portcullis/namespaces.json" "$H24/charts/portcullis/"
+# Nodes: m1, m2 (main storage), m3 (main small), e1 (edge).
+H24_NODES='{"items":[
+ {"metadata":{"name":"m1","labels":{"portcullis.io/site":"main","portcullis.io/class":"cloud","node.longhorn.io/create-default-disk":"true"}},"spec":{"podCIDR":"10.42.0.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.215.0.1"}]}},
+ {"metadata":{"name":"m2","labels":{"portcullis.io/site":"main","portcullis.io/class":"home","node.longhorn.io/create-default-disk":"true"}},"spec":{"podCIDR":"10.42.1.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.215.0.2"}]}},
+ {"metadata":{"name":"m3","labels":{"portcullis.io/site":"main","portcullis.io/class":"small"}},"spec":{"podCIDR":"10.42.2.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.215.0.3"}]}},
+ {"metadata":{"name":"e1","labels":{"portcullis.io/site":"edge","portcullis.io/class":"cloud"}},"spec":{"podCIDR":"10.42.3.0/24"},"status":{"addresses":[{"type":"InternalIP","address":"10.215.0.4"}]}}]}'
+printf '%s' "$H24_NODES" > "$WORK/h24-nodes.json"
+# h24 <code>: the libs on the copy; kube_ctl logs every call (order) and
+# answers the nodes; the probes, the render and the waits are stubs set by
+# the code (STUB_PROBE: lines to answer, else every check ok).
+h24() {
+  rm -f "$WORK/h24-calls" "$WORK/h24-applied"
+  kt "PORTCULLIS_HOME='$H24' PORTCULLIS_ROOT='$WORK/h24root'
+    kube_ctl() { echo \"K \$*\" >> '$WORK/h24-calls'
+      case \"\$*\" in *'get nodes -o json'*) cat '$WORK/h24-nodes.json' ;; *'control-plane -o json'*) echo '{\"items\":[{\"spec\":{\"podCIDR\":\"10.42.0.0/24\"}}]}' ;; *'-f -')
+        cat >> '$WORK/h24-applied' ;; *' get namespace '*) return 0 ;; esac; }
+    kube_namespace_apply() { echo \"NS \$1 \$2\" >> '$WORK/h24-calls'; }
+    _ha_node_probes() { local ns=\"\$1\" c=\"\$2\" n x; shift 2; echo \"PROBE \$ns \$c \$*\" >> '$WORK/h24-calls'
+      for n in \"\$@\"; do for x in \$c; do
+        if [ -n \"\${STUB_PROBE_FAIL:-}\" ] && [ \"\$n \$x\" = \"\${STUB_PROBE_FAIL%%:*}\" ]; then echo \"\$n \$x fail \${STUB_PROBE_FAIL#*:}\"; else echo \"\$n \$x ok\"; fi
+      done; done; }
+    ha_render() { echo \"RENDER \$*\" >> '$WORK/h24-calls'; echo '{}'; }
+    _ha_wait() { echo \"WAIT \$2\" >> '$WORK/h24-calls'; }
+    _ha_crds_established() { :; }; _ha_fencing_cert() { echo CERT >> '$WORK/h24-calls'; }
+    _ha_probe_setup() { echo PROBESETUP >> '$WORK/h24-calls'; }
+    _ha_policy_in_force() { echo \"INFORCE \$2\" >> '$WORK/h24-calls'; }
+    ha_fencing_ready() { echo READY-CHECK >> '$WORK/h24-calls'; }
+    _kube_apply_files() { echo \"FILES \$*\" >> '$WORK/h24-calls'; }
+    $1" 2>&1
+}
+OUT="$(STUB_PROBE_FAIL='m2 iscsid:open-iscsi is not installed (apt install open-iscsi): Longhorn needs it' h24 ha_install_longhorn)"
+case "$OUT" in *"node m2: open-iscsi is not installed"*"Longhorn needs these on every node it runs on"*"(nothing installed)"*"rc=1")
+  t_pass "ha_install_longhorn: refuses without open-iscsi on every storage node (naming the node)" ;; *) t_fail "longhorn no iscsi: $OUT" ;; esac
+expect_eq "ha_install_longhorn: a failed check → nothing rendered or applied but the namespace's own deny policies" \
+  "$(grep -c 'RENDER\|FILES' "$WORK/h24-calls" || true):$(jq -r '.items[].metadata.name' "$WORK/h24-applied" | tr '\n' ' ')" "0:default-deny kube-dns kube-api longhorn-internal "
+expect_eq "ha_install_longhorn: checks the main site's non-small nodes (not the small m3, not edge's e1); the ZFS check on the storage nodes" \
+  "$(grep '^PROBE ' "$WORK/h24-calls" | tr '\n' ';')" "PROBE portcullis-ha-probe iscsid iscsi_tcp nfs_common multipath_blacklist m1 m2;PROBE portcullis-ha-probe longhorn_path m1 m2;"
+OUT="$(STUB_PROBE_FAIL='m1 longhorn_path:/var/lib/longhorn is on a ZFS dataset: use a zvol or a separate disk' h24 ha_install_longhorn)"
+case "$OUT" in *"node m1: /var/lib/longhorn is on a ZFS dataset"*"rc=1") t_pass "ha_install_longhorn: a ZFS dataset under /var/lib/longhorn → refused (spike S2)" ;; *) t_fail "longhorn zfs: $OUT" ;; esac
+OUT="$(h24 ha_install_longhorn)"
+expect_eq "ha_install_longhorn: namespace (PSA longhorn) → deny policies → node checks → render (API + initiator sources) → apply → waits → StorageClass" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(sed -E 's/^(K) .*apply --server-side.* -f -$/\1 apply/; s/^(NS) .*/\1/; s/^(PROBE [a-z-]+).*/\1/; s/^FILES .*\/(.*)$/FILES \1/' "$WORK/h24-calls" | grep -v 'get nodes' | uniq | tr '\n' ';')" \
+  "rc=0:NS;K apply;PROBESETUP;PROBE portcullis-ha-probe;K get ValidatingWebhookConfiguration longhorn-webhook-validator -o name;K get MutatingWebhookConfiguration longhorn-webhook-mutator -o name;RENDER longhorn 10.1.0.4 10.42.0.0 10.42.0.1 10.215.0.1 10.42.0.0 10.42.0.1 10.215.0.2 10.42.1.0 10.42.1.1 10.215.0.3 10.42.2.0 10.42.2.1 10.215.0.4 10.42.3.0 10.42.3.1;K apply;WAIT Longhorn's manager (DaemonSet longhorn-manager);WAIT Longhorn's CSI driver;FILES storageclass-replicated.yaml;K get namespace longhorn-system -o name;K -n longhorn-system delete networkpolicy backup-destination --ignore-not-found;K -n longhorn-system delete networkpolicy backup-destination-manager backup-destination-instance-manager --ignore-not-found;K apply;"
+expect_eq "ha_install_longhorn: then its backup target (Task 26; no destination here → an empty target, no egress policy)" \
+  "$(grep -v '^---$' "$WORK/h24-applied" 2>/dev/null | jq -c 'select(.kind? == "BackupTarget") | .spec' 2>/dev/null | tail -n1)" '{"backupTargetURL":"","credentialSecret":"","pollInterval":"5m0s"}'
+expect_eq "ha_install_longhorn: the namespace is longhorn-system with namespaces.json's longhorn levels; applied.json records ha.longhorn" \
+  "$(grep '^NS' "$WORK/h24-calls"):$(jq -r 'has("ha.longhorn")' "$WORK/h24root/secrets/kube/applied.json")" "NS longhorn-system $(jq -r '.longhorn[0]' "$HERE/../charts/portcullis/namespaces.json"):true"
+# Fix round 1: Longhorn's webhook configurations are the CLI's (no create
+# right for Longhorn), empty, with wrangler's objectset labels so its apply
+# patches them; present ones are left alone.
+LHW="$(printf '%s' "/v1, Kind=Secretlonghorn-webhook-calonghorn-system" | { sha1sum 2>/dev/null || shasum -a 1; } | awk '{print $1}')"
+OUT="$(kt "kube_ctl() { case \"\$*\" in get*) return 1 ;; *'create -f -'*) cat >> '$WORK/lhw.json' ;; esac; }; rm -f '$WORK/lhw.json'; _ha_longhorn_webhooks")"
+expect_eq "_ha_longhorn_webhooks: the validator and the mutator made empty, labelled with wrangler's hash (owner = longhorn-webhook-ca)" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(jq -sc '[.[] | [.kind, .metadata.name, .metadata.labels["objectset.rio.cattle.io/hash"] == "'"$LHW"'", .metadata.annotations["objectset.rio.cattle.io/owner-name"], (.webhooks | length)]]' "$WORK/lhw.json")" \
+  'rc=0:[["ValidatingWebhookConfiguration","longhorn-webhook-validator",true,"longhorn-webhook-ca",0],["MutatingWebhookConfiguration","longhorn-webhook-mutator",true,"longhorn-webhook-ca",0]]'
+OUT="$(kt "kube_ctl() { case \"\$*\" in *'create'*) echo CREATED ;; esac; }; _ha_longhorn_webhooks")"
+expect_eq "_ha_longhorn_webhooks: present ones are kept (no create)" "$(printf '%s\n' "$OUT" | grep -c CREATED || true)" 0
+expect_eq "Longhorn's ClusterRole: no create on webhook configurations (the CLI makes them)" \
+  "$(awk '/webhookconfigurations/ { w = 1; next } w && /verbs:/ { print; w = 0 }' "$HERE/../kube/ha/longhorn/rbac.yaml" | grep -c create || true)" 0
+printf 'x' >> "$H24/kube/ha/longhorn/upstream/longhorn-1.13.0.tgz"
+OUT="$(h24 ha_install_longhorn)"
+case "$OUT" in *"the Longhorn pins don't hold: kube/ha/longhorn/upstream/longhorn-1.13.0.tgz has sha256"*"not the pinned e57f010d"*"rc=1") t_pass "ha_install_longhorn: a chart that isn't the pinned release asset → refused" ;; *) t_fail "longhorn pin: $OUT" ;; esac
+expect_eq "ha_install_longhorn: a refused pin → not one cluster call" "$(cat "$WORK/h24-calls" 2>/dev/null | wc -l | tr -d ' ')" 0
+cp "$HERE/../kube/ha/longhorn/upstream/longhorn-1.13.0.tgz" "$H24/kube/ha/longhorn/upstream/"
+printf '%s' '{"items":[{"metadata":{"name":"m3","labels":{"portcullis.io/site":"main","portcullis.io/class":"small"}}}]}' > "$WORK/h24-nodes.json"
+OUT="$(h24 ha_install_longhorn)"
+case "$OUT" in *"no storage node at main"*"(nothing installed)"*"rc=1") t_pass "ha_install_longhorn: no storage node → refused" ;; *) t_fail "longhorn no storage: $OUT" ;; esac
+printf '%s' "$H24_NODES" > "$WORK/h24-nodes.json"
+OUT="$(h24 ha_install_fencing)"
+case "$OUT" in *"the SNR image (ghcr.io/porelli/portcullis-snr:edge@sha256:0000"*"isn't published yet"*"nothing installed"*"rc=1")
+  t_pass "ha_install_fencing: the placeholder SNR digest (before snr.yml's first main build) → refused" ;; *) t_fail "fencing placeholder: $OUT" ;; esac
+expect_eq "ha_install_fencing: the placeholder refused before any cluster call" "$(cat "$WORK/h24-calls" 2>/dev/null | wc -l | tr -d ' ')" 0
+ONES="1111111111111111111111111111111111111111111111111111111111111111"
+OUT="$(kt "PORTCULLIS_HOME='$H24'; PORTCULLIS_DEV_SNR_IMAGE=localhost/x@sha256:$ONES; ha_snr_image; HUB_DEV=1 PORTCULLIS_DEV_SNR_IMAGE=localhost/x:tag ha_snr_image; HUB_DEV=1 PORTCULLIS_DEV_SNR_IMAGE=localhost/x@sha256:$ONES ha_snr_image" 2>&1)"
+expect_eq "ha_snr_image: a dev SNR image only with HUB_DEV=1, and only name@sha256" \
+  "$(printf '%s\n' "$OUT" | grep -c 'is for development only (HUB_DEV=1)\|must be name@sha256'):$(printf '%s\n' "$OUT" | grep -c '^localhost/x@sha256:1')" "2:1"
+OUT="$(STUB_PROBE_FAIL='e1 watchdog:no watchdog device (/dev/watchdog; modprobe softdog provides it)' h24 "HUB_DEV=1 PORTCULLIS_DEV_SNR_IMAGE=localhost/portcullis-snr@sha256:1111111111111111111111111111111111111111111111111111111111111111; ha_install_fencing")"
+case "$OUT" in *"node e1 has no watchdog: fencing can't be confirmed (no watchdog device"*"fencing needs a watchdog on every node"*"(nothing installed)"*"rc=1")
+  t_pass "ha_install_fencing: refuses a node without /dev/watchdog: 'node <n> has no watchdog: fencing can't be confirmed'" ;; *) t_fail "fencing no watchdog: $OUT" ;; esac
+expect_eq "ha_install_fencing: every node checked (the small one and the edge one too); refused → no certificate, render or config" \
+  "$(grep '^PROBE ' "$WORK/h24-calls"):$(grep -c 'CERT\|RENDER\|FILES' "$WORK/h24-calls" || true)" "PROBE portcullis-ha-probe watchdog m1 m2 m3 e1:0"
+OUT="$(h24 "HUB_DEV=1 PORTCULLIS_DEV_SNR_IMAGE=localhost/portcullis-snr@sha256:1111111111111111111111111111111111111111111111111111111111111111; ha_install_fencing")"
+expect_eq "ha_install_fencing: namespace → policies → watchdogs → certificate → render → managers → config.yaml → agents → ha_fencing_ready" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(sed -E 's/^(K) .*apply --server-side.* -f -$/\1 apply/; s/^(NS) .*/\1/; s/^(PROBE [a-z-]+).*/\1/; s/^FILES .*\/(.*)$/FILES \1/' "$WORK/h24-calls" | grep -v 'get nodes' | uniq | tr '\n' ';')" \
+  "rc=0:NS;K apply;PROBESETUP;PROBE portcullis-ha-probe;CERT;K apply;INFORCE portcullis-fencing-pods;RENDER fencing;K apply;WAIT SNR's manager;FILES config.yaml;WAIT SNR's agents (DaemonSet self-node-remediation-ds);READY-CHECK;"
+expect_eq "ha_install_fencing: portcullis-fencing's policies: deny, DNS, API, SNR's peers on 30001 only between agents" \
+  "$(jq -c '[.items[] | .metadata.name] + [.items[] | select(.metadata.name == "snr-peers") | .spec.ingress[0].ports[0].port]' < <(jq -cn 'first(inputs)' "$WORK/h24-applied" 2>/dev/null))" \
+  '["default-deny","kube-dns","kube-api","snr-peers",30001]'
+OUT="$(h24 ha_install_snapshotter)"
+expect_eq "ha_install_snapshotter: its own kube-system policy first (only its pods), the CRDs, then the controller" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(head -c 4000 "$WORK/h24-applied" | jq -sc '.[0] | [.metadata.namespace, .spec.podSelector.matchLabels["app.kubernetes.io/name"], .spec.policyTypes]'):$(grep -o 'FILES .*crds.yaml\|RENDER snapshotter' "$WORK/h24-calls" | sed 's/FILES .*\//FILES /' | tr '\n' ';')" \
+  'rc=0:["kube-system","snapshot-controller",["Ingress","Egress"]]:FILES crds.yaml;RENDER snapshotter;'
+OUT="$(h24 ha_install_certmanager)"
+expect_eq "ha_install_certmanager: cert-manager (restricted) → deny + its webhook :10250 from the API server only → render" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(grep '^NS' "$WORK/h24-calls"):$(jq -sc '.[0].items[] | select(.metadata.name == "webhook") | [[.spec.ingress[0].from[].ipBlock.cidr], .spec.ingress[0].ports[0].port]' "$WORK/h24-applied")" \
+  'rc=0:NS cert-manager restricted:[["10.1.0.4/32","10.42.0.0/32","10.42.0.1/32"],10250]'
+# Fix round 1 (security review): the host probes run in their own
+# namespace, after its default-deny, the policy's params (the helper image
+# and the exact script) and the policy itself. An apply from stdin logs once
+# it has read it all, so a pipe's order is the stub's (both sides start at once).
+rm -f "$WORK/ps-calls" "$WORK/ps-in" "$WORK/ps-pol"
+OUT="$(kt "PORTCULLIS_HOME='$H24'; mkdir -p '$H24/kube/ha/probe'; cp '$HERE/../kube/ha/probe/admission.yaml' '$H24/kube/ha/probe/'
+  kube_namespace_apply() { echo \"NS \$*\" >> '$WORK/ps-calls'; }; _ha_policy_in_force() { :; }
+  kube_ctl() { case \"\$*\" in *'-f -'*) cat >> '$WORK/ps-in' ;; esac; echo \"K \$*\" >> '$WORK/ps-calls'; case \"\$*\" in *'create configmap'*) all=\"\$*\"; d=\"\${all##*--from-file=}\"; d=\"\${d%% *}\"; jq -n --rawfile i \"\$d/image\" --rawfile s \"\$d/script\" '{data: {image: \$i, script: \$s}}' ;; *admission.yaml) cp \"\${@: -1}\" '$WORK/ps-pol' ;; esac; }
+  _ha_probe_setup; jq -sj '.[1].data.script' '$WORK/ps-in' | cmp -s - <(printf '%s' \"\$HA_PROBE_SH\") && echo SCRIPT-SAME")"
+expect_eq "_ha_probe_setup: portcullis-ha-probe (PSA haprobe) → its default-deny → the params (helper image, the exact probe script) → the probe policy" \
+  "$(printf '%s\n' "$OUT" | tail -n1):$(sed -E 's/^(K) .*(create configmap ha-probe-params).*/\1 \2/; s/^K .*apply.*-f -$/K apply/; s/^K .*apply.*admission.yaml$/K policy/' "$WORK/ps-calls" | tr '\n' ';')" \
+  "rc=0:NS portcullis-ha-probe privileged privileged baseline;K apply;K create configmap ha-probe-params;K apply;K policy;"
+expect_eq "_ha_probe_setup: the policy applied carries its own generation (no placeholder left), the one _ha_policy_gen names" \
+  "$(grep -o 'portcullis-ha-probe-pods generation [0-9a-f]* is in force' "$WORK/ps-pol" | sort -u):$(grep -c '@POLICY_GENERATION@' "$WORK/ps-pol" || true)" \
+  "portcullis-ha-probe-pods generation $(kt "_ha_policy_gen '$HERE/../kube/ha/probe/admission.yaml'" | head -n1) is in force:0"
+expect_eq "_ha_probe_setup: the namespace's only policy is default-deny; the params hold the helper image and HA_PROBE_SH exactly" \
+  "$(jq -sc '[.[0].items[].metadata.name]' "$WORK/ps-in"):$(jq -sr '.[1].data.image' "$WORK/ps-in"):$(printf '%s\n' "$OUT" | grep -c '^SCRIPT-SAME$')" \
+  '["default-deny"]:docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a:1'
+# Review M1: a policy is in force once a pod no shape admits is refused BY
+# it (server dry-run); never refused → not in force (fail).
+rm -f "$WORK/pif"
+OUT="$(kt "sleep() { :; }; kube_ctl() { jq -r '.metadata.annotations[\"portcullis.io/policy-check\"]' > '$WORK/pif-ann'; echo . >> '$WORK/pif'; [ \$(wc -l < '$WORK/pif') -ge 3 ] && echo \"denied: ValidatingAdmissionPolicy 'portcullis-fencing-pods' with binding x denied request: portcullis-fencing-pods generation 0123456789abcdef is in force\" >&2; return 1; }; _ha_policy_in_force portcullis-fencing portcullis-fencing-pods 0123456789abcdef && echo IN-FORCE
+  _ha_policy_in_force portcullis-fencing portcullis-fencing-pods fedcba9876543210 || echo OLD-GEN
+  kube_ctl() { cat >/dev/null; return 0; }; _ha_policy_in_force portcullis-fencing portcullis-fencing-pods 0123456789abcdef || echo NOT-IN-FORCE")"
+expect_eq "_ha_policy_in_force: refused by the policy with its generation (after two misses) → in force; another generation's refusal (an older copy) or admitted → not in force; the probe pod carries the generation" \
+  "$(printf '%s\n' "$OUT" | grep -c '^IN-FORCE$\|^OLD-GEN$\|^NOT-IN-FORCE$'):$(cat "$WORK/pif-ann")" 3:fedcba9876543210
+# ha_fencing_ready (the jq over SNR's agents → per node ready), fail closed.
+FR_CFG='{"spec":{"watchdogFilePath":"/dev/watchdog","safeTimeToAssumeNodeRebootedSeconds":150}}'
+fr() { kt "_ha_deploy_ready() { [ -z \"\${STUB_MGR_DOWN:-}\" ]; }; kube_ctl() { case \"\$*\" in *'get nodes'*) printf '%s' '{\"items\":[{\"metadata\":{\"name\":\"m1\"}},{\"metadata\":{\"name\":\"m2\"}}]}' ;;
+    *'get pods'*) [ -n '$1' ] || return 1; printf '%s' '$1' ;; *selfnoderemediationconfigs*) printf '%s' '$2' ;; esac; }; ha_fencing_ready"; }
+SNRIMG="ghcr.io/porelli/portcullis-snr:edge@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+AGENT='{"metadata":{"name":"self-node-remediation-ds-%s","ownerReferences":[{"kind":"DaemonSet","name":"self-node-remediation-ds"}]},"spec":{"nodeName":"%s","containers":[{"image":"%s"}]},"status":{"conditions":[{"type":"Ready","status":"%s"}]}}'
+A1="$(printf "$AGENT" a m1 "$SNRIMG" True)" A2="$(printf "$AGENT" b m2 "$SNRIMG" True)" A2N="$(printf "$AGENT" b m2 "$SNRIMG" False)"
+A2OLD="$(printf "$AGENT" b m2 "quay.io/medik8s/self-node-remediation-operator:v0.13.0@sha256:9ad002dca9ea183c72e350f72e47aff7020397fd476b4a3ac4ebc3627412a5b0" True)"
+expect_eq "ha_fencing_ready: every node's agent Ready and our configuration → each node ready, exit 0" \
+  "$(fr "{\"items\":[$A1,$A2]}" "$FR_CFG" | tr '\t\n' ' ;')" "m1 ready;m2 ready;rc=0;"
+expect_eq "ha_fencing_ready: m2's agent of another (old) image → m2 not ready (review nit 7)" \
+  "$(fr "{\"items\":[$A1,$A2OLD]}" "$FR_CFG" | tr '\t\n' ' ;')" "m1 ready;m2 not ready (no Ready SNR agent);rc=1;"
+expect_eq "ha_fencing_ready: m2's agent not Ready → m2 not ready, exit 1 (Task 31 stops: no stateful failover)" \
+  "$(fr "{\"items\":[$A1,$A2N]}" "$FR_CFG" | tr '\t\n' ' ;')" "m1 ready;m2 not ready (no Ready SNR agent);rc=1;"
+expect_eq "ha_fencing_ready: another safe time / watchdog (not ours) → no node ready" \
+  "$(fr "{\"items\":[$A1,$A2]}" '{"spec":{"watchdogFilePath":"/dev/watchdog","safeTimeToAssumeNodeRebootedSeconds":90}}' | grep -c 'not ready (SNR configuration missing or not ours)'):$(fr "{\"items\":[$A1,$A2]}" '{"spec":{}}' | tail -n1)" "2:rc=1"
+expect_eq "ha_fencing_ready: SNR's manager not available → no node ready (no out-of-service taint)" \
+  "$(STUB_MGR_DOWN=1 fr "{\"items\":[$A1,$A2]}" "$FR_CFG" | grep -c "not ready (SNR's manager isn't available)")" 2
+OUT="$(fr "" "$FR_CFG")"
+case "$OUT" in *"can't read SNR's agents: fencing unconfirmed"*"rc=1") t_pass "ha_fencing_ready: the agents unreadable → fencing unconfirmed, exit 1" ;; *) t_fail "fencing unreadable: $OUT" ;; esac
+# Fail closed (Global Constraints [24]): no volume leaves an unfenced node by timeout.
+expect_eq "fencing unconfirmed → no stateful failover: every server's kube-controller-manager never force-detaches (init flags, nodeadm's join flags)" \
+  "$(grep -c '^--kube-controller-manager-arg=disable-force-detach-on-timeout=true$' "$HERE/fixtures/k3s-server-flags.txt"):$(grep -c '"--kube-controller-manager-arg=disable-force-detach-on-timeout=true"' "$HERE/../nodeadm/flags.go")" "1:1"
+# The bundled settings (static; tests/k8s_hardening.py checks the render).
+LHV="$HERE/../kube/ha/longhorn/values.yaml"
+expect_eq "longhorn settings: node-down-pod-deletion-policy do-nothing, no soft anti-affinity, disks only on labelled nodes, system pods at main" \
+  "$(grep -cE '^  (nodeDownPodDeletionPolicy: do-nothing|replicaSoftAntiAffinity: false|createDefaultDiskLabeledNodes: true|systemManagedComponentsNodeSelector: "portcullis.io/site:main"|upgradeChecker: false)$' "$LHV")" 5
+expect_eq "fencing config: watchdog /dev/watchdog, safe time 150 (S3), small nodes tolerated; no NHC (nodeadm remediates)" \
+  "$(grep -cE '^  (watchdogFilePath: /dev/watchdog|safeTimeToAssumeNodeRebootedSeconds: 150|maxApiErrorThreshold: 2)$|key: portcullis.io/small, operator: Exists' "$HERE/../kube/ha/fencing/config.yaml"):$(grep -c 'NodeHealthCheck\|node-healthcheck' "$HERE/../kube/ha/fencing/config.yaml" "$HERE/../kube/ha/fencing/kustomization.yaml" "$HERE/../kube/ha/fencing/rbac.yaml" "$HERE/../scripts/lib/ha.sh" | awk -F: '{s += $2} END {print s}')" "4:0"
+# ha manifests: every image pinned by digest (lint_images over kube/ha;
+# a broken digest in a values file and a kustomization fails it).
+LT="$WORK/lint-ha"; rm -rf "$LT"; mkdir -p "$LT"
+( cd "$HERE/.." && find . -path ./.git -prune -o -path './kube/ha/*/upstream' -prune -o -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.sh' \
+    -o -name Dockerfile -o -name portcullis \) -print | tar -cf - -T - ) | tar -xf - -C "$LT"
+expect_eq "ha manifests: every image pinned by digest (tests/lint_images.sh)" "$(bash "$LT/tests/lint_images.sh" >/dev/null 2>&1; echo $?)" 0
+sed -i.bak 's/v2.18.0@sha256:[0-9a-f]*"/v2.18.0"/' "$LT/kube/ha/longhorn/values.yaml"
+awk '!/^    digest: sha256:0000/' "$LT/kube/ha/fencing/kustomization.yaml" > "$LT/k.t" && mv "$LT/k.t" "$LT/kube/ha/fencing/kustomization.yaml"
+OUT="$(bash "$LT/tests/lint_images.sh" 2>&1)"
+expect_eq "ha manifests: a values tag without a digest and a kustomization image without one → lint fails naming both" \
+  "$(printf '%s\n' "$OUT" | grep -c 'values.yaml:.*v2.18.0 (not <tag>@sha256)\|fencing/kustomization.yaml: image quay.io/medik8s/self-node-remediation-operator without a sha256 digest')" 2
+# Never on a non-HA install: only ha enable (Task 31) calls them.
+expect_eq "the Task 24 installs are never on a non-HA install (no caller in the cluster setup, rt_up, init or up)" \
+  "$(grep -n 'ha_install_\(longhorn\|snapshotter\|fencing\|certmanager\)\|ha_fencing_ready' "$HERE"/../scripts/lib/*.sh "$HERE"/../portcullis | grep -v '^[^:]*ha\.sh:' | grep -vc '^[^:]*:[0-9]*: *#' || true)" 0
+expect_eq "ha_install_*: never helm --set or helm install (a pinned render, applied server-side)" \
+  "$(declare -f ha_render ha_install_longhorn ha_install_fencing ha_install_snapshotter ha_install_certmanager 2>/dev/null | grep -c -- '--set\|helm upgrade\|helm install\|kube_helm' || true)" 0
 # ── LLDAP's key seed (users.sh): per install, never the public default ──
 # shellcheck source=../scripts/lib/users.sh
 source "$HERE/../scripts/lib/users.sh"
@@ -5787,6 +7589,22 @@ KS_RT="$( ( rt_running() { return 0; }; rt_exec() { return 1; }; lldap_key_seed_
 case "$KS_RT" in *"couldn't be checked"*) t_pass "lldap key seed (container): a failed exec is a problem (fail closed)" ;; *) t_fail "lldap key seed exec failure: $KS_RT" ;; esac
 expect_eq "lldap key seed (container): LLDAP not running → nothing here (status shows LLDAP down)" \
   "$( ( rt_running() { return 1; }; lldap_key_seed_runtime_problems ) )" ""
+# LLDAP's readiness name existing (final review M6): a status warning on
+# Kubernetes; absent → nothing; no answer → couldn't be checked; Docker →
+# not asked.
+expect_eq "lldap readiness name: present → the warning names it" \
+  "$( ( _rt_is_kube() { return 0; }; export LLDAP_ADMIN_PASSWORD=pw; _lldap_login() { echo tok; }
+        _lldap_gql() { printf '%s\n' "$3" > "$WORK/ru-vars"; echo '{"data":{"user":{"id":"portcullis-readiness-none"}}}'; }; lldap_readiness_user_line ) | grep -c 'LLDAP has a user named portcullis-readiness-none')" 1
+expect_eq "lldap readiness name: asked by its exact name" "$(jq -r .id "$WORK/ru-vars" 2>/dev/null)" portcullis-readiness-none
+expect_eq "lldap readiness name: absent (LLDAP's not-found error) → nothing" \
+  "$( ( _rt_is_kube() { return 0; }; export LLDAP_ADMIN_PASSWORD=pw; _lldap_login() { echo tok; }
+        _lldap_gql() { echo '{"data":null,"errors":[{"message":"Entity not found"}]}'; }; lldap_readiness_user_line ) )" ""
+case "$( ( _rt_is_kube() { return 0; }; export LLDAP_ADMIN_PASSWORD=pw; _lldap_login() { echo tok; }; _lldap_gql() { return 7; }; lldap_readiness_user_line ) )" in
+  *"couldn't be checked"*) t_pass "lldap readiness name: no answer → couldn't be checked (a warning)" ;; *) t_fail "lldap readiness name: no answer" ;; esac
+case "$( ( _rt_is_kube() { return 0; }; unset LLDAP_ADMIN_PASSWORD; lldap_readiness_user_line ) )" in
+  *"couldn't be checked"*) t_pass "lldap readiness name: no admin password → couldn't be checked" ;; *) t_fail "lldap readiness name: no admin password" ;; esac
+expect_eq "lldap readiness name: Docker → not asked" \
+  "$( ( _rt_is_kube() { return 1; }; _lldap_gql() { echo ASKED; }; lldap_readiness_user_line ) )" ""
 # A backup without the seed is incomplete (its users.db can't start without it).
 KB="$WORK/ks-backup"; mkdir -p "$KB/secrets/vault-unseal"
 printf '{"format":%s}' "$BACKUP_FORMAT" > "$KB/MANIFEST.json"
@@ -5835,6 +7653,1725 @@ expect_eq "compose lldap: the seed by file, no key file, no plain seed, no image
 expect_eq "the SELinux overlay labels the seed for LLDAP alone (Z)" \
   "$(grep -c 'source: ./secrets/lldap/key-seed, target: /run/portcullis/lldap/key-seed, read_only: true, bind: {selinux: Z}' "$HERE/../docker-compose.podman-selinux.yml")" 1
 expect_eq "nothing else mounts LLDAP's seed" "$(grep -c '^ *- \./secrets/lldap' "$CY")" 1
+
+# ── Task 26: the backup destination (backup.sh, ha.sh) ──
+BD="$WORK/bdest"; rm -rf "$BD"; mkdir -p "$BD/root/secrets" "$BD/bin"
+printf 'CONTAINER_RUNTIME=kubernetes\n' > "$BD/root/.env"
+# curl stub: argv and stdin (curl's -K - config) logged apart; the status
+# from STUB_CURL_PUT / STUB_CURL_DEL.
+cat > "$BD/bin/curl" <<'CSTUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BD_DIR/curl-argv"
+cat >> "$BD_DIR/curl-stdin"
+case "$*" in *"-X PUT"*) printf '%s' "${STUB_CURL_PUT:-200}" ;; *"-X DELETE"*) printf '%s' "${STUB_CURL_DEL:-204}" ;; *) printf 000 ;; esac
+CSTUB
+chmod +x "$BD/bin/curl"
+BD_KEY="AKIATESTKEY0000SECRET1" BD_SEC="wJalrXUtnFEMI/K7MDENG/bPxRfiCYsecretKEY99"
+# The in-cluster DNS probe's double (review NM4; the pod's Python has its
+# own test below): the lookups from the getent stub, as the probe stops
+# (an empty answer or a changed set), BD_TTL / BD_LONG as its TTL / verdict.
+cat > "$BD/probe-double.sh" <<'PDOUBLE'
+_backup_dest_dns_probe() {
+  local i g first="" out="" n=0
+  for ((i = 1; i <= ${BACKUP_DEST_RESOLVE_TRIES:-5}; i++)); do
+    g="$(getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | LC_ALL=C sort -u | jq -Rsc 'split("\n") | map(select(. != ""))')"
+    out="$out${out:+,}{\"ips\":$g,\"ttl\":${BD_TTL:-1}}"; n=$((n + 1))
+    [ "$g" != "[]" ] || break
+    [ -n "$first" ] || first="$g"
+    [ "$g" = "$first" ] || break
+    [ "${BD_LONG:-false}" = false ] || break
+  done
+  echo "{\"lookups\":[$out],\"long\":${BD_LONG:-false}}"
+}
+# hub vpn host-info: BD_HOSTINFO (exported; "fail" = the Hub not answering).
+_vpn_host_info() {
+  [ "${BD_HOSTINFO:-}" != fail ] || return 1
+  local d='{"local_networks":["10.0.0.0/8"],"provider_ranges":[]}'
+  printf '%s' "${BD_HOSTINFO:-$d}"
+}
+PDOUBLE
+bdk() { rm -f "$BD/curl-argv" "$BD/curl-stdin"; k_fixtures; : > "$KS/kube/ns-cnpg-system.json"
+  kt "export PORTCULLIS_ROOT=\"\${BD_ROOT:-$BD/root}\" BD_DIR='$BD' PATH='$BD/bin':\$PATH PORTCULLIS_KUBE_NODE_ADDRESSES=\${BD_NODES-198.51.100.1} BACKUP_DEST_RESOLVE_WAIT=0
+    getent() { echo '203.0.113.50 STREAM s3.example.org'; }
+    . '$BD/probe-double.sh'; env_load 2>/dev/null || true; $1"; }
+OUT="$(printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nAWS_DEFAULT_REGION=eu-west-1\n' "$BD_KEY" "$BD_SEC" \
+  | bdk "backup_dest_set https://s3.example.org/pc-bucket/site-a")"
+case "$OUT" in *"wrote and deleted a test object"*"Backup destination set: https://s3.example.org/pc-bucket/site-a"*"rc=0") t_pass "backup destination set: tested, then stored, synced" ;; *) t_fail "backup destination set: $OUT" ;; esac
+expect_eq "backup destination set: credentials never on argv (stdin only) — not in curl's or kubectl's argv, nor in the output" \
+  "$(cat "$BD/curl-argv" "$KS/kubectl-calls" 2>/dev/null | grep -c "$BD_KEY\|$BD_SEC" || true):$(printf '%s' "$OUT" | grep -c "$BD_KEY\|$BD_SEC" || true)" "0:0"
+expect_eq "backup destination set: the key pair reaches curl on its stdin config (-K -), SigV4 with the region" \
+  "$(grep -c "^user = \"$BD_KEY:$BD_SEC\"$" "$BD/curl-stdin"):$(grep -c '^aws-sigv4 = "aws:amz:eu-west-1:s3"$' "$BD/curl-stdin"):$(grep -c -- '-K - -X PUT' "$BD/curl-argv")" "2:2:1"
+expect_eq "backup destination test: one PUT and one DELETE of the same test object under <url>/" \
+  "$(grep -o -- '-X [A-Z]*' "$BD/curl-argv" | tr '\n' ' '):$(grep -o 'https://s3.example.org/pc-bucket/site-a/\.portcullis-test-[0-9]*-[0-9a-f]*$' "$BD/curl-argv" | sort -u | wc -l | tr -d ' ')" "-X PUT -X DELETE :1"
+expect_eq "backup destination set: secrets/backup-destination.env 0600, the URL in .env" \
+  "$(file_mode "$BD/root/secrets/backup-destination.env"):$(grep -c '^PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket/site-a$' "$BD/root/.env")" "600:1"
+expect_eq "backup destination set: the Secret backup-destination from files (base64 in its data), never a literal" \
+  "$(grep -c -- '--from-literal' "$KS/kubectl-calls" || true):$(grep -c "$(printf '%s' "$BD_SEC" | base64 | tr -d '\n')" "$KS/kubectl-stdin"):$(grep -c "$BD_SEC" "$KS/kubectl-stdin" || true)" "0:1:0"
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket/site-a; backup_dest_show")"
+case "$OUT" in *"credentials: set"*"region: eu-west-1"*) t_pass "backup destination show: URL, parts, region, credentials set" ;; *"region: eu-west-1"*"credentials: set"*) t_pass "backup destination show: URL, parts, region, credentials set" ;; *) t_fail "backup destination show: $OUT" ;; esac
+expect_eq "backup destination show: no secret in output (not the key, not the secret, not a prefix of either)" \
+  "$(printf '%s' "$OUT" | grep -c "${BD_KEY:0:8}\|${BD_SEC:0:8}" || true)" 0
+for u in "http://s3.example.org/b1b/p|must be https" "https://AKIA:pw@s3.example.org/bkt|credentials, a query" "https://s3.example.org/bkt?x=1|a query" \
+         "https://s3.example.org/B|no valid bucket" "https://s3.example.org/bkt/../x|. or .." "s3://bkt/p|https:// URL"; do
+  case "$(backup_dest_url_problem "${u%%|*}")" in *"${u#*|}"*) t_pass "backup destination: ${u%%|*} refused" ;; *) t_fail "backup destination url ${u%%|*}: $(backup_dest_url_problem "${u%%|*}")" ;; esac
+done
+expect_eq "backup destination: an https bucket with a prefix is fine; http only with HUB_DEV=1" \
+  "$(backup_dest_url_problem https://s3.eu.example.org:9000/pc-bkt/a/b):$(HUB_DEV=1 backup_dest_url_problem http://10.0.0.5:9000/pc-bkt)" ":"
+OUT="$(printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SESSION_TOKEN=x\n' "$BD_KEY" | bdk "backup_dest_set https://s3.example.org/pc-bucket")"
+case "$OUT" in *"unknown line on stdin"*"rc=1") t_pass "backup destination set: an unknown stdin line refused" ;; *) t_fail "backup destination unknown line: $OUT" ;; esac
+OUT="$(printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$BD_KEY" "$BD_SEC" | STUB_CURL_PUT=403 bdk "backup_dest_set https://s3.example.org/pc-bucket")"
+case "$OUT" in *"refused a test write (HTTP 403"*"rc=1") t_pass "backup destination set: a refused test write fails (nothing synced)" ;; *) t_fail "backup destination 403: $OUT" ;; esac
+# restic: the destination is the repository (s3:<url>/core), its keys BACKUP_AWS_*.
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket/site-a BACKUP_PASSWORD=x; _restic_require; echo \"REPO=\$BACKUP_REPOSITORY\"; [ \"\$BACKUP_AWS_SECRET_ACCESS_KEY\" = '$BD_SEC' ] && echo KEYS-OK")"
+case "$OUT" in *"REPO=s3:https://s3.example.org/pc-bucket/site-a/core"*"KEYS-OK"*) t_pass "restic: with a destination the repository is s3:<url>/core with its keys (BACKUP_AWS_*)" ;; *) t_fail "restic destination: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket/site-a BACKUP_PASSWORD=x BACKUP_REPOSITORY=/srv/elsewhere; _restic_require")"
+case "$OUT" in *"isn't the backup destination's"*"rc=1") t_pass "restic: another BACKUP_REPOSITORY next to the destination is refused" ;; *) t_fail "restic two repositories: $OUT" ;; esac
+# The chart's values and the Hub's record.
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9:9000/pc-bucket/site-a; f=\$(mktemp); echo '{}' > \$f; _kube_barman_ready() { return 0; }; kube_backup_values \$f; jq -c .backup \$f")"
+case "$OUT" in *'{"destination":true,"cnpg":{"enabled":true,"destinationPath":"s3://pc-bucket/site-a/cnpg","endpointURL":"https://203.0.113.9:9000","port":9000,"serverName":"portcullis-pg-0b0e2b3c","publicEgress":false,"endpointCIDRs":["203.0.113.9/32"],'*) t_pass "kube_backup_values: the destination, CNPG's path and endpoint under <url>/cnpg" ;; *) t_fail "kube_backup_values: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; f=\$(mktemp); echo '{}' > \$f; _kube_barman_ready() { return 1; }; kube_backup_values \$f; jq -c '.backup | [.destination, .cnpg.enabled]' \$f")"
+case "$OUT" in *'[true,false]'*) t_pass "kube_backup_values: no CNPG archive while the plugin isn't ready" ;; *) t_fail "kube_backup_values no plugin: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=; f=\$(mktemp); echo '{}' > \$f; kube_backup_values \$f; jq -c '.backup | [.destination, .cnpg.enabled]' \$f")"
+case "$OUT" in *'[false,false]'*) t_pass "kube_backup_values: no destination → nothing" ;; *) t_fail "kube_backup_values none: $OUT" ;; esac
+# Review M1: a refused test leaves no file and .env as it was.
+mkdir -p "$BD/root2/secrets"; printf 'CONTAINER_RUNTIME=kubernetes\n' > "$BD/root2/.env"
+OUT="$(printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$BD_KEY" "$BD_SEC" | BD_ROOT="$BD/root2" STUB_CURL_PUT=403 bdk "backup_dest_set https://s3.example.org/pc-bucket")"
+expect_eq "backup destination set: after a 403, no credentials file and .env unchanged (tested from variables first)" \
+  "$(printf '%s' "$OUT" | tail -n1):$(test -e "$BD/root2/secrets/backup-destination.env" && echo file || echo nofile):$(cat "$BD/root2/.env")" "rc=1:nofile:CONTAINER_RUNTIME=kubernetes"
+OUT="$(printf 'AWS_ACCESS_KEY_ID=AKIA:X\nAWS_SECRET_ACCESS_KEY=%s\n' "$BD_SEC" | BD_ROOT="$BD/root2" bdk "backup_dest_set https://s3.example.org/pc-bucket")"
+case "$OUT" in *"AWS_ACCESS_KEY_ID on stdin has a ':'"*"rc=1") t_pass "backup destination set: a ':' in the key id refused (curl's user value)" ;; *) t_fail "key id colon: $OUT" ;; esac
+# Review I2: https checked at every use — an http URL in .env without HUB_DEV is refused.
+for fn in "f=\$(mktemp); echo '{}' > \$f; kube_backup_values \$f" "BACKUP_PASSWORD=x _restic_require" ": > '$KS/kube/ns-longhorn-system.json'; ha_longhorn_backup_target" "backup_dest_test"; do
+  OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=http://203.0.113.9/pc-bucket; unset HUB_DEV; $fn")"
+  case "$OUT" in *"PORTCULLIS_BACKUP_S3_URL in .env: the destination must be https://"*"rc=1") t_pass "backup destination: http in .env without HUB_DEV refused at use (${fn%%;*})" ;; *) t_fail "http at use (${fn%%;*}): $OUT" ;; esac
+done
+# Review I1: the archive's serverName from the install id.
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; f=\$(mktemp); echo '{}' > \$f; _kube_barman_ready() { return 0; }; kube_backup_values \$f; jq -r .backup.cnpg.serverName \$f")"
+expect_eq "kube_backup_values: serverName = portcullis-pg-<install id's first 8 hex>" "$(printf '%s\n' "$OUT" | head -n1)" "portcullis-pg-0b0e2b3c"
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket PORTCULLIS_KUBE_INSTALL_ID=bogus; f=\$(mktemp); echo '{}' > \$f; _kube_barman_ready() { return 0; }; kube_backup_values \$f")"
+case "$OUT" in *"isn't a uuid"*"rc=1") t_pass "kube_backup_values: no install id → refused (never a shared archive path)" ;; *) t_fail "serverName no id: $OUT" ;; esac
+# Review I3: rotating addresses → any public address on 443; stable → pinned.
+ROT="getent() { n=\$(cat '$BD/rot' 2>/dev/null || echo 0); echo \$((n + 1)) > '$BD/rot'; echo \"52.0.0.\$((n % 3 + 1)) STREAM\"; }"
+# The opt-in is .env's (review NM3): BD_ALLOW writes it there.
+BD_ALLOW="env_set PORTCULLIS_BACKUP_ALLOW_ROTATING true; export PORTCULLIS_BACKUP_ALLOW_ROTATING=true"
+bd_allow_off() { grep -v '^PORTCULLIS_BACKUP_ALLOW_ROTATING=' "$BD/root/.env" > "$BD/env.tmp" || true; cat "$BD/env.tmp" > "$BD/root/.env"; }
+rm -f "$BD/rot"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.us-east-1.amazonaws.com/pc-bucket; $ROT; backup_dest_egress_resolve")"
+case "$OUT" in *"addresses rotate"*"Refused; to allow TCP 443 to any public address from the backup pods, set it again with --allow-rotating-addresses"*"rc=1") t_pass "backup egress: a rotating name without the opt-in → refused naming --allow-rotating-addresses (never automatic)" ;; *) t_fail "rotating no opt-in: $OUT" ;; esac
+rm -f "$BD/rot"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.us-east-1.amazonaws.com/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve; echo \"MODE=\$_BD_EGRESS_MODE\"; printf '%s\n' \"\$_BD_EGRESS_EXCEPT\"")"; bd_allow_off
+expect_eq "backup egress: a rotating name → public (the probe stops at the first change)" "$(printf '%s\n' "$OUT" | grep -c '^MODE=public$'):$(cat "$BD/rot")" "1:2"
+expect_eq "backup egress (public): RFC 1918, CGNAT, link-local, loopback, the pod / service / mesh CIDRs, the nodes and API endpoints excepted" \
+  "$(for c in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 10.42.0.0/24 10.43.0.0/16 10.215.0.0/24 198.51.100.1/32 10.1.0.4/32; do printf '%s\n' "$OUT" | grep -qx "$c" || echo "missing $c"; done)" ""
+rm -f "$BD/rot"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org:9000/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve")"; bd_allow_off
+case "$OUT" in *"addresses rotate"*"its port is 9000 (refused)"*"rc=1") t_pass "backup egress: rotating addresses on a port other than 443 → refused" ;; *) t_fail "rotating 9000: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; backup_dest_egress_resolve; echo \"MODE=\$_BD_EGRESS_MODE \$_BD_EGRESS_CIDRS\"")"
+expect_eq "backup egress: a stable name → pinned /32s" "$(printf '%s\n' "$OUT" | grep '^MODE=')" "MODE=pinned 203.0.113.50/32"
+OUT="$(rm -f "$BD/rot"; bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket; $BD_ALLOW; $ROT; _ha_backup_egress longhorn-system backup-destination-manager '{\"matchLabels\":{\"app\":\"longhorn-manager\"}}'")"; bd_allow_off
+expect_eq "_ha_backup_egress (public): the exact pods, 0.0.0.0/0 minus the private ranges, 443" \
+  "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(.kind? == "NetworkPolicy") | [.spec.podSelector, .spec.egress[0].to[0].ipBlock.cidr, (.spec.egress[0].to[0].ipBlock.except | index("10.0.0.0/8") != null), .spec.egress[0].ports]')" \
+  '[{"matchLabels":{"app":"longhorn-manager"}},"0.0.0.0/0",true,[{"protocol":"TCP","port":443}]]'
+# Security review: the opt-in is set's flag, stored in .env, shown by show and status.
+mkdir -p "$BD/root3/secrets"; printf 'CONTAINER_RUNTIME=kubernetes\n' > "$BD/root3/.env"
+rm -f "$BD/rot"; OUT="$(printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$BD_KEY" "$BD_SEC" | BD_ROOT="$BD/root3" bdk "$ROT; backup_dest_set https://s3.amazonaws.com/pc-bucket true; backup_dest_show")"
+expect_eq "backup destination set --allow-rotating-addresses: PORTCULLIS_BACKUP_ALLOW_ROTATING=true in .env, shown by show" \
+  "$(grep -c '^PORTCULLIS_BACKUP_ALLOW_ROTATING=true$' "$BD/root3/.env"):$(printf '%s\n' "$OUT" | grep -c 'rotating addresses: allowed'):$(printf '%s' "$OUT" | tail -n1)" "1:1:rc=0"
+rm -f "$BD/rot" "$BD/root3/secrets/backup-destination.env"; printf 'CONTAINER_RUNTIME=kubernetes\n' > "$BD/root3/.env"
+OUT="$(printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$BD_KEY" "$BD_SEC" | BD_ROOT="$BD/root3" bdk "$ROT; backup_dest_set https://s3.amazonaws.com/pc-bucket false")"
+expect_eq "backup destination set without the flag: a rotating destination refused, nothing written" \
+  "$(printf '%s' "$OUT" | grep -c 'with --allow-rotating-addresses'):$(test -e "$BD/root3/secrets/backup-destination.env" && echo file || echo nofile):$(grep -c BACKUP_S3_URL "$BD/root3/.env" || true)" "1:nofile:0"
+OUT="$( ( _st_line() { echo "$1 $2"; }; kube_backup_status_lines '{"egress":"public","allow_rotating":true,"cnpg":null,"longhorn":null}' ) )"
+expect_eq "status: the rotating opt-in is shown" "$(printf '%s\n' "$OUT" | grep -c 'rotating addresses allowed (PORTCULLIS_BACKUP_ALLOW_ROTATING=true')" 1
+# Security review: the instance-backup move never unpacks on the host (an
+# archive with a symlink member pointing outside, and a file through it).
+MV="$WORK/ibmove"; rm -rf "$MV"; mkdir -p "$MV/src/backups" "$MV/outside" "$MV/b"
+ln -s "$MV/outside" "$MV/src/backups/evil"; tar -czf "$MV/b/hub_data.tar.gz" -C "$MV/src" ./backups
+rm -rf "$MV/src"; mkdir -p "$MV/src2/backups/evil"; printf x > "$MV/src2/backups/evil/pwn"
+tar -czf "$MV/b/hub_data2.tar.gz" -C "$MV/src2" ./backups && cat "$MV/b/hub_data2.tar.gz" >> "$MV/b/hub_data.tar.gz"
+OUT="$(kt "_kube_restore_volume() { :; }; _kube_volume_exists() { :; }; _kube_empty_volume() { :; }; _kube_helper_done() { :; }
+  _kube_helper_pod() { case \"\$1\" in hub-state*) echo src-pod ;; *) echo dst-pod ;; esac; }
+  kube_ctl() { echo \"K \$*\" >> '$MV/calls'; case \"\$*\" in *'tar -cf -'*) printf TARSTREAM ;; *'tar -xf -'*) cat > '$MV/streamed' ;;
+    *'du -sk'*) echo \"\${MV_DU:-100} /vol/backups\" ;; *'get pvc'*) printf 1Gi ;; esac; return 0; }
+  cd '$MV' && _kube_restore_volume_t26 '$MV/b' hub_data 10001 10001")"
+expect_eq "instance-backup move: pod to pod (hub-state's tar → hub-backups' tar), nothing unpacked on the host, a symlink member can't reach a host path" \
+  "$(printf '%s' "$OUT" | tail -n1):$(grep -c 'exec src-pod -- tar -cf - -C /vol/backups .' "$MV/calls"):$(grep -c 'exec -i dst-pod -- sh -c m="$(stat -c %a /vol)" && tar -xf - -C /vol && chmod "$m" /vol' "$MV/calls"):$(cat "$MV/streamed"):$(test -e "$MV/outside/pwn" && echo PWNED || echo clean):$(declare -f _kube_restore_volume_t26 | grep -c 'tar -x[a-z]*f "\$dir' || true)" \
+  "rc=0:1:1:TARSTREAM:clean:0"
+# Re-review R2-N1: the size check before hub-backups is emptied, and its refusal.
+OUT="$(kt 'for q in 1Gi 512Mi 2048Ki 1073741824 1G 10Ti 1.5Gi 1gi ""; do printf "%s=%s " "$q" "$(_kube_quantity_kib "$q")"; done; echo')"
+expect_eq "_kube_quantity_kib: binary / decimal suffixes and bytes in KiB; anything else nothing (refused upstream)" "$(printf '%s\n' "$OUT" | head -n1)" \
+  "1Gi=1048576 512Mi=524288 2048Ki=2048 1073741824=1048576 1G=976562 10Ti=10737418240 1.5Gi= 1gi= = "
+mvsize() { rm -f "$MV/calls" "$MV/streamed"; kt "_kube_restore_volume() { :; }; _kube_volume_exists() { :; }; _kube_empty_volume() { echo EMPTIED >> '$MV/calls'; }; _kube_helper_done() { echo \"DONE \$1\" >> '$MV/calls'; }
+  _kube_helper_pod() { case \"\$1\" in hub-state*) echo src-pod ;; *) echo dst-pod ;; esac; }
+  kube_ctl() { echo \"K \$*\" >> '$MV/calls'; case \"\$*\" in *'tar -cf -'*) printf TARSTREAM ;; *'tar -xf -'*) cat > '$MV/streamed' ;;
+    *'du -sk'*) echo '$1 /vol/backups' ;; *'get pvc'*) printf '%s' '$2' ;; esac; return 0; }
+  cd '$MV' && _kube_restore_volume_t26 '$MV/b' hub_data 10001 10001"; }
+OUT="$(mvsize 1048000 1Gi)"
+case "$OUT" in *"instance backups (1048000 KiB) don't fit the hub-backups volume (1048576 KiB): they stay in hub_data"*"rc=1")
+  expect_eq "instance-backup move: too big for hub-backups → refused before it is emptied, nothing streamed, the source helper removed" \
+    "$(grep -c '^EMPTIED$' "$MV/calls" || true):$(grep -c 'tar -cf' "$MV/calls" || true):$(test -e "$MV/streamed" && echo streamed || echo none):$(grep -c '^DONE src-pod$' "$MV/calls")" "0:0:none:1" ;;
+  *) t_fail "move too big: $OUT" ;; esac
+OUT="$(mvsize 900000 1Gi)"
+expect_eq "instance-backup move: within hub-backups (with the 5 % + 1 MiB margin) → moved" "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^EMPTIED$' "$MV/calls")" "rc=0:1"
+for bad in "x:1Gi" "100:" "100:1.5Gi"; do
+  OUT="$(mvsize "${bad%%:*}" "${bad#*:}")"
+  case "$OUT" in *"don't fit the hub-backups volume"*"rc=1") t_pass "instance-backup move: an unreadable size or capacity ($bad) → refused (fail closed)" ;; *) t_fail "move unreadable $bad: $OUT" ;; esac
+done
+# Re-review R2-M1: the plugin installed but down at the last up → a Postgres line, never none.
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; kube_values_file() { echo /nonexistent; }; _kube_barman_ready() { return 1; }
+  kube_ctl() { case \"\$*\" in *'get deploy barman-cloud -o name'*) echo deployment.apps/barman-cloud ;; *'get cluster.postgresql.cnpg.io'*) echo '{\"spec\":{},\"status\":{\"conditions\":[]}}' ;; *) return 1 ;; esac; }
+  j=\$(kube_backup_status_json); echo \"J \$j\"; _st_line() { echo \"\$1 \$2\"; }; kube_backup_status_lines \"\$j\"; echo \"lines=\$?\"")"
+expect_eq "status: the plugin installed but down at the last up (the Cluster without it) → archiving stopped, a problem naming why" \
+  "$(printf '%s\n' "$OUT" | sed -n 's/^J //p' | jq -c '[.cnpg.stopped, .cnpg.plugin, .cnpg.plugin_ready]'):$(printf '%s\n' "$OUT" | grep -c "^fail backup destination: Postgres archiving stopped: the Cluster doesn't name the barman-cloud plugin (it is not available; it wasn't at the last ./portcullis up)"):$(printf '%s\n' "$OUT" | grep '^lines=')" \
+  '[true,false,false]:1:lines=1'
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; kube_values_file() { echo /nonexistent; }; _kube_barman_ready() { return 1; }; kube_ctl() { return 1; }; kube_backup_status_json")"
+expect_eq "status json: no plugin installed and the release not archiving → no Postgres object (nothing to judge)" "$(printf '%s\n' "$OUT" | head -n1 | jq -c .cnpg)" null
+# The first base backup after the release (found in e2e-k3s: not immediate).
+kbar() { kt "KBAR_VF=\$(mktemp); echo '{\"backup\":{\"cnpg\":{\"enabled\":$1}}}' > \$KBAR_VF; kube_values_file() { echo \$KBAR_VF; }; KUBE_PG_ARCHIVE_WAIT=5
+  kube_ctl() { echo \"K \$*\" >> '$BD/kbar'; case \"\$*\" in *'get cluster.postgresql.cnpg.io'*) echo '{\"spec\":{\"instances\":1},\"status\":{\"readyInstances\":1,\"conditions\":[{\"type\":\"ContinuousArchiving\",\"status\":\"$2\"}]}}' ;;
+    *'get backups'*) echo '{\"items\":$3}' ;; 'create -f '*) jq -c . \"\${@: -1}\" >> '$BD/kbar' ;; esac; }; kube_backup_after_release"; }
+rm -f "$BD/kbar"; OUT="$(kbar true True '[{"spec":{"method":"plugin","cluster":{"name":"portcullis-pg"}},"status":{"phase":"failed"}}]')"
+expect_eq "kube_backup_after_release: archiving and no completed / running plugin Backup → one Backup (method plugin) made" \
+  "$(grep -c '^{"apiVersion":"postgresql.cnpg.io/v1","kind":"Backup".*"spec":{"method":"plugin","pluginConfiguration":{"name":"barman-cloud.cloudnative-pg.io"},"cluster":{"name":"portcullis-pg"}}}$' "$BD/kbar"):$(printf '%s' "$OUT" | tail -n1)" "1:rc=0"
+rm -f "$BD/kbar"; OUT="$(kbar true True '[{"spec":{"method":"plugin","cluster":{"name":"portcullis-pg"}},"status":{"phase":"completed"}}]')"
+expect_eq "kube_backup_after_release: a completed plugin Backup → none made" "$(grep -c '"kind":"Backup"' "$BD/kbar" || true)" 0
+rm -f "$BD/kbar"; OUT="$(kbar true False '[]')"
+case "$OUT" in *"ContinuousArchiving is False"*"rc=0") t_pass "kube_backup_after_release: not archiving → a warning, no Backup, up goes on" ;; *) t_fail "after release not archiving: $OUT" ;; esac
+rm -f "$BD/kbar"; OUT="$(kbar false True '[]')"
+expect_eq "kube_backup_after_release: no archive → nothing asked" "$(test -e "$BD/kbar" && echo asked || echo none)" none
+expect_eq "rt_up: the first base backup after the release (and Vault's voters)" \
+  "$(declare -f _rtk_up | awk '/kube_helm upgrade/ {h=NR} /kube_backup_after_release/ {b=NR} END {print (h && b > h) ? "after" : "no"}')" after
+# Review NM5: only this Cluster's Backups count; finalizing / walArchivingFailing are in progress.
+kbar2() { kt "KBAR_VF=\$(mktemp); echo '{\"backup\":{\"cnpg\":{\"enabled\":true,\"serverName\":\"portcullis-pg-0b0e2b3c\"}}}' > \$KBAR_VF; kube_values_file() { echo \$KBAR_VF; }
+  KUBE_PG_ARCHIVE_WAIT=\${KBAR_WAIT:-5} KUBE_PG_ARCHIVE_FALSE_WAIT=10; sleep() { :; }
+  kube_ctl() { echo \"K \$*\" >> '$BD/kbar'; case \"\$*\" in *'get cluster.postgresql.cnpg.io'*) printf '%s' '$1' ;;
+    *'get backups'*) echo '{\"items\":$2}' ;; 'create -f '*) jq -c . \"\${@: -1}\" >> '$BD/kbar' ;; esac; }; kube_backup_after_release"; }
+KB_CL='{"metadata":{"uid":"u-1","creationTimestamp":"2026-11-20T10:00:00Z"},"spec":{"instances":1},"status":{"readyInstances":1,"conditions":[{"type":"ContinuousArchiving","status":"True"}]}}'
+kb_made() { grep -c '"kind":"Backup"' "$BD/kbar" || true; }
+KB_B() { local o=""; [ -z "${4:-}" ] || o=',"ownerReferences":[{"kind":"Cluster","uid":"'"$4"'"}]'
+  printf '{"metadata":{"creationTimestamp":"%s"%s},"spec":{"method":"plugin","cluster":{"name":"portcullis-pg"}},"status":{"phase":"%s","serverName":"%s"}}' "$1" "$o" "$2" "$3"; }
+for ph in finalizing walArchivingFailing running; do
+  rm -f "$BD/kbar"; kbar2 "$KB_CL" "[$(KB_B 2026-11-20T11:00:00Z "$ph" portcullis-pg-0b0e2b3c)]" >/dev/null
+  expect_eq "kube_backup_after_release: a $ph Backup of this archive → none made (in progress)" "$(kb_made)" 0
+done
+rm -f "$BD/kbar"; kbar2 "$KB_CL" "[$(KB_B 2026-11-20T11:00:00Z completed portcullis-pg-deadbeef)]" >/dev/null
+expect_eq "kube_backup_after_release: a completed Backup of another serverName → the first base backup still made" "$(kb_made)" 1
+rm -f "$BD/kbar"; kbar2 "$KB_CL" "[$(KB_B 2026-11-19T11:00:00Z completed portcullis-pg-0b0e2b3c)]" >/dev/null
+expect_eq "kube_backup_after_release: a completed Backup older than the Cluster (an earlier incarnation) → made" "$(kb_made)" 1
+rm -f "$BD/kbar"; kbar2 "$KB_CL" "[$(KB_B 2026-11-20T11:00:00Z completed portcullis-pg-0b0e2b3c u-0)]" >/dev/null
+expect_eq "kube_backup_after_release: a completed Backup owned by another Cluster uid → made" "$(kb_made)" 1
+rm -f "$BD/kbar"; kbar2 "$KB_CL" "[$(KB_B 2026-11-20T11:00:00Z completed portcullis-pg-0b0e2b3c u-1)]" >/dev/null
+expect_eq "kube_backup_after_release: a completed Backup of this Cluster and archive → none made" "$(kb_made)" 0
+rm -f "$BD/kbar"; OUT="$(KBAR_WAIT=300 kbar2 '{"spec":{"instances":1},"status":{"readyInstances":1,"conditions":[{"type":"ContinuousArchiving","status":"False","message":"unexpected failure invoking barman-cloud-wal-archive"}]}}' '[]')"
+expect_eq "kube_backup_after_release: ContinuousArchiving already False → the wait ends early (not 300 s) with its message, no Backup" \
+  "$(grep -c 'get cluster.postgresql.cnpg.io' "$BD/kbar"):$(printf '%s\n' "$OUT" | grep -c "ContinuousArchiving is False (unexpected failure invoking barman-cloud-wal-archive)"):$(kb_made):$(printf '%s' "$OUT" | tail -n1)" "2:1:0:rc=0"
+# Review NM5 / NM1: status — no base backup yet is a warning naming the next one; the plugin down while the Cluster names it is a problem.
+OUT="$( ( _st_line() { echo "$1 $2"; }; kube_backup_status_lines '{"egress":"pinned","cnpg":{"plugin":true,"plugin_ready":true,"archiving":true,"last_backup":"Unknown","next_base":"2026-11-22T03:15:00Z","message":""},"longhorn":null}'; echo "rc=$?" ) )"
+expect_eq "status: WAL archived, no base backup yet → a warning naming when it's taken (not ok, not a problem)" \
+  "$(printf '%s\n' "$OUT" | grep -c '^warn backup destination: Postgres archives WAL but has no base backup yet .*runs at 2026-11-22T03:15:00Z'):$(printf '%s\n' "$OUT" | grep -c '^ok '):$(printf '%s' "$OUT" | tail -n1)" "1:0:rc=0"
+OUT="$( ( _st_line() { echo "$1 $2"; }; kube_backup_status_lines '{"egress":"pinned","cnpg":{"plugin":true,"plugin_ready":false,"archiving":true,"last_backup":"True","message":""},"longhorn":null}'; echo "rc=$?" ) )"
+expect_eq "status: the Cluster archives through a plugin that isn't available → a problem of its own" \
+  "$(printf '%s\n' "$OUT" | grep -c "^fail backup destination: the Postgres Cluster archives through the barman-cloud plugin, which isn't available"):$(printf '%s' "$OUT" | tail -n1)" "1:rc=1"
+KBS="$BD/kbs.json"; echo '{"backup":{"cnpg":{"enabled":true}}}' > "$KBS"
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; kube_values_file() { echo '$KBS'; }; _kube_barman_ready() { return 1; }
+  kube_ctl() { case \"\$*\" in *'get cluster.postgresql.cnpg.io'*) echo '{\"spec\":{\"plugins\":[{\"name\":\"barman-cloud.cloudnative-pg.io\"}]},\"status\":{\"conditions\":[{\"type\":\"ContinuousArchiving\",\"status\":\"True\"},{\"type\":\"LastBackupSucceeded\",\"status\":\"True\"}]}}' ;; *) return 1 ;; esac; }
+  kube_backup_status_json")"
+expect_eq "status json: the plugin down → the Cluster is still read (plugin named, not ready)" \
+  "$(printf '%s\n' "$OUT" | head -n1 | jq -c '[.cnpg.plugin, .cnpg.plugin_ready, .cnpg.archiving, .cnpg.last_backup]')" '[true,false,true,"True"]'
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; kube_values_file() { echo '$KBS'; }; _kube_barman_ready() { return 1; }; kube_ctl() { return 1; }; kube_backup_status_json")"
+expect_eq "status json: the plugin down and the Cluster unreadable while the release archives → unreadable (a problem)" "$(printf '%s\n' "$OUT" | head -n1 | jq -c .cnpg)" '{"unreadable":true}'
+# Found in e2e-k3s: the plugin scaled to 0 isn't ready (0 of 0 available).
+for rep in 0:0 1:1 1:0; do
+  kbr_r="${rep%:*}" kbr_a="${rep#*:}"
+  OUT="$(kt "kube_ctl() { echo '{\"metadata\":{\"generation\":2},\"spec\":{\"replicas\":$kbr_r},\"status\":{\"observedGeneration\":2,\"availableReplicas\":$kbr_a,\"updatedReplicas\":$kbr_a}}'; }; _kube_barman_ready && echo READY || echo NOT")"
+  expect_eq "_kube_barman_ready: $kbr_r replica(s), $kbr_a available → $( [ "$kbr_a" = 1 ] && echo ready || echo not ready)" "$(printf '%s\n' "$OUT" | head -n1)" "$( [ "$kbr_a" = 1 ] && echo READY || echo NOT)"
+done
+# Review NM3: the opt-in is .env's only.
+rm -f "$BD/rot"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.us-east-1.amazonaws.com/pc-bucket PORTCULLIS_BACKUP_ALLOW_ROTATING=true; $ROT; backup_dest_egress_resolve")"
+case "$OUT" in *"PORTCULLIS_BACKUP_ALLOW_ROTATING in the environment (true) differs from .env (empty)"*"rc=1") t_pass "backup egress: the opt-in from the process environment alone → refused (.env only)" ;; *) t_fail "env opt-in: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket PORTCULLIS_BACKUP_ALLOW_ROTATING=true; _kube_barman_ready() { return 1; }; kube_ctl() { return 1; }; kube_backup_status_json")"
+expect_eq "status json: allow_rotating is .env's, not the environment's" "$(printf '%s\n' "$OUT" | head -n1 | jq -c .allow_rotating)" false
+expect_eq "restore keeps this host's PORTCULLIS_BACKUP_ALLOW_ROTATING (a kubernetes key)" "$(case " $(kt 'echo $RESTORE_KUBE_KEY_NAMES' | tr '\n' ' ') " in *" PORTCULLIS_BACKUP_ALLOW_ROTATING "*) echo kept ;; *) echo no ;; esac)" kept
+RK="$WORK/rkeys"; rm -rf "$RK"; mkdir -p "$RK"; printf 'CONTAINER_RUNTIME=kubernetes\nPORTCULLIS_BACKUP_ALLOW_ROTATING=true\n' > "$RK/.env"
+OUT="$(kt "export PORTCULLIS_ROOT='$RK'; RESTORE_RUNTIME=kubernetes RESTORE_KUBE_KEYS=\$'PORTCULLIS_KUBE_CONTEXT=ci\n'; _restore_runtime_keys")"
+expect_eq "restore: the backup's opt-in dropped (this host's is off), with a line naming it" \
+  "$(grep -c '^PORTCULLIS_BACKUP_ALLOW_ROTATING=true' "$RK/.env" || true):$(printf '%s\n' "$OUT" | grep -c "The backup's PORTCULLIS_BACKUP_ALLOW_ROTATING=true isn't kept")" "0:1"
+printf 'CONTAINER_RUNTIME=kubernetes\n' > "$RK/.env"
+OUT="$(kt "export PORTCULLIS_ROOT='$RK'; RESTORE_RUNTIME=kubernetes RESTORE_KUBE_KEYS=\$'PORTCULLIS_BACKUP_ALLOW_ROTATING=true\n'; _restore_runtime_keys")"
+expect_eq "restore: this host's opt-in kept, with a line naming it" \
+  "$(grep -c '^PORTCULLIS_BACKUP_ALLOW_ROTATING=true$' "$RK/.env"):$(printf '%s\n' "$OUT" | grep -c "Kept this host's PORTCULLIS_BACKUP_ALLOW_ROTATING=true")" "1:1"
+# Review NM4: the TTL too long for the probe window → can't tell (the opt-in, an IP or a short TTL needed).
+OUT="$(BD_LONG=true BD_TTL=300 bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; backup_dest_egress_resolve")"
+case "$OUT" in *"TTL of 300s, too long to tell"*"can't tell; addresses may rotate"*"--allow-rotating-addresses"*"rc=1") t_pass "backup egress: a TTL longer than the probe window → can't tell, refused without the opt-in" ;; *) t_fail "long ttl: $OUT" ;; esac
+OUT="$(BD_LONG=true BD_TTL=300 bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; $BD_ALLOW; backup_dest_egress_resolve; echo MODE=\$_BD_EGRESS_MODE")"; bd_allow_off
+expect_eq "backup egress: a TTL longer than the window with the opt-in → public" "$(printf '%s\n' "$OUT" | grep '^MODE=')" "MODE=public"
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; _backup_dest_dns_probe() { echo PROBED; }; backup_dest_egress_resolve; echo MODE=\$_BD_EGRESS_MODE")"
+expect_eq "backup egress: an IPv4 literal → pinned, no DNS probe" "$(printf '%s\n' "$OUT" | grep -c PROBED):$(printf '%s\n' "$OUT" | grep '^MODE=')" "0:MODE=pinned"
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _backup_dest_dns_probe() { return 1; }; backup_dest_egress_resolve")"
+case "$OUT" in *"couldn't be looked up from inside the cluster (CoreDNS)"*"rc=1") t_pass "backup egress: the in-cluster probe failing → refused" ;; *) t_fail "probe fails: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _kube_image_of() { echo gg@sha256:x; }; _kube_helper_pod() { echo \"POD \$*\" >> '$BD/probe'; echo dns-pod; }; _kube_helper_done() { echo \"DONE \$1\" >> '$BD/probe'; }
+  kube_ctl() { echo \"K \${*:1:10} | \${*: -4}\" >> '$BD/probe'; [ \"\${11}\" != \"\$_BD_DNS_PROBE_PY\" ] || echo SRC-OK >> '$BD/probe'; echo '{\"lookups\":[{\"ips\":[\"203.0.113.50\"],\"ttl\":5}],\"long\":false}'; }; unset -f _backup_dest_dns_probe; . '$HERE/../scripts/lib/ha.sh'; _backup_dest_dns_probe s3.example.org")"; PRB="$(cat "$BD/probe" 2>/dev/null)"; rm -f "$BD/probe"
+expect_eq "the DNS probe: a restricted helper pod (nobody, no volume) of group-gate's image, the Python on exec, the pod removed" \
+  "$(printf '%s\n' "$PRB" | grep -c '^POD  65534:65534 ro gg@sha256:x backup-dns-probe$'):$(printf '%s\n' "$PRB" | grep -c '^K -n portcullis exec dns-pod -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -c | s3.example.org 150 5 0$'):$(printf '%s\n' "$PRB" | grep -c '^SRC-OK$'):$(printf '%s\n' "$PRB" | grep -c '^DONE dns-pod$')" "1:1:1:1"
+# The probe's Python against a fake DNS server (UDP): stable, rotating, a long TTL.
+PRD="$WORK/dnsprobe"; rm -rf "$PRD"; mkdir -p "$PRD"; echo 'nameserver 127.0.0.1' > "$PRD/resolv"
+cat > "$PRD/fakedns.py" <<'FDNS'
+import itertools, socket, struct, sys
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); sock.bind(("127.0.0.1", 0))
+open(sys.argv[1], "w").write(str(sock.getsockname()[1]))
+ttl = int(sys.argv[2]); sets = itertools.cycle([s.split(",") for s in sys.argv[3].split(";")])
+while True:
+    data, addr = sock.recvfrom(512)
+    i = 12
+    while data[i]:
+        i += data[i] + 1
+    ips = next(sets)
+    ans = b"".join(b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, ttl, 4) + socket.inet_aton(ip) for ip in ips)
+    sock.sendto(data[:2] + struct.pack(">HHHHH", 0x8180, 1, len(ips), 0, 0) + data[12:i + 5] + ans, addr)
+FDNS
+prb() { rm -f "$PRD/port"; python3 "$PRD/fakedns.py" "$PRD/port" "$1" "$2" & local p=$! i
+  for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$PRD/port" ] && break; sleep 0.2; done
+  (cd "$PRD" && python3 -I -c "$(kt 'printf "%s" "$_BD_DNS_PROBE_PY"' | sed '$d')" s3.example.org "$3" 3 0 "$PRD/resolv" "$(cat "$PRD/port")"); kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true; }
+expect_eq "DNS probe (Python): a stable set → every lookup the same, each past the TTL" "$(prb 0 '198.51.100.7,198.51.100.8' 30 | jq -c '[(.lookups | length), (.lookups | map(.ips) | unique), .long]')" '[3,[["198.51.100.7","198.51.100.8"]],false]'
+expect_eq "DNS probe (Python): a rotating set → stops at the first change" "$(prb 0 '198.51.100.7;198.51.100.9' 30 | jq -c '[(.lookups | length), .lookups[1].ips, .long]')" '[2,["198.51.100.9"],false]'
+expect_eq "DNS probe (Python): a TTL longer than the window → long after one lookup" "$(prb 300 '198.51.100.7' 30 | jq -c '[(.lookups | length), .lookups[0].ttl, .long]')" '[1,300,true]'
+# Review NM2: public mode excepts the VPN subnet (custom), the Hub's Local
+# networks / provider ranges, the server's public addresses and the special-purpose ranges.
+mkdir -p "$BD/root/secrets/domains"; printf 'DOMAINS_PUBLIC_IPV4=203.0.113.77\n' > "$BD/root/secrets/domains/public-ips.env"; rm -f "$BD/root/secrets/kube/backup-egress-hub-ranges"
+rm -f "$BD/rot"; OUT="$(BD_HOSTINFO='{"local_networks":["10.0.0.0/8","81.2.3.0/24","2001:db8::/32"],"provider_ranges":["45.1.0.0/16"]}' bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket PORTCULLIS_VPN_SUBNET=44.10.0.0/22 PORTCULLIS_MAIL_PUBLIC_IPV4=192.0.2.99; $BD_ALLOW; $ROT; backup_dest_egress_resolve; printf '%s\n' \"\$_BD_EGRESS_EXCEPT\"")"; bd_allow_off
+expect_eq "backup egress (public): a custom VPN subnet, the Hub's Local networks / provider ranges, the public IPv4s and every special-purpose range excepted; IPv6 skipped" \
+  "$(for c in 44.10.0.0/22 81.2.3.0/24 45.1.0.0/16 203.0.113.77/32 192.0.2.99/32 198.51.100.1/32 192.0.0.0/24 192.0.2.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 192.88.99.0/24 224.0.0.0/4 240.0.0.0/4 0.0.0.0/8; do printf '%s\n' "$OUT" | grep -qx "$c" || echo "missing $c"; done)$(printf '%s\n' "$OUT" | grep -c ':' || true):$(printf '%s' "$OUT" | tail -n1)" "0:rc=0"
+expect_eq "backup egress (public): the Hub's ranges kept for an up with the Hub at 0" "$(tr '\n' ' ' < "$BD/root/secrets/kube/backup-egress-hub-ranges")" "10.0.0.0/8 81.2.3.0/24 2001:db8::/32 45.1.0.0/16 "
+rm -f "$BD/rot"; OUT="$(BD_HOSTINFO=fail bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve; printf '%s\n' \"\$_BD_EGRESS_EXCEPT\"")"; bd_allow_off
+expect_eq "backup egress (public): the Hub not answering → its ranges as last read, said so" \
+  "$(printf '%s\n' "$OUT" | grep -cx '81.2.3.0/24'):$(printf '%s\n' "$OUT" | grep -c "the Hub didn't answer hub vpn host-info"):$(printf '%s' "$OUT" | tail -n1)" "1:1:rc=0"
+rm -f "$BD/rot" "$BD/root/secrets/kube/backup-egress-hub-ranges"; OUT="$(BD_HOSTINFO=fail bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve")"; bd_allow_off
+case "$OUT" in *"Local networks and wired-VPN provider ranges can't be read"*"(refused)"*"rc=1") t_pass "backup egress (public): the Hub's ranges never read and the Hub not answering → refused" ;; *) t_fail "no hub ranges: $OUT" ;; esac
+rm -f "$BD/rot"; OUT="$(BD_HOSTINFO='{"local_networks":["81.2.3.0/33"],"provider_ranges":[]}' bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve")"; bd_allow_off
+case "$OUT" in *"81.2.3.0/33 (the VPN subnet or a Hub Local network / provider range) isn't an IPv4 CIDR"*"rc=1") t_pass "backup egress (public): an invalid Hub range → refused" ;; *) t_fail "bad hub range: $OUT" ;; esac
+rm -f "$BD/root/secrets/domains/public-ips.env" "$BD/root/secrets/kube/backup-egress-hub-ranges"
+# Review NN7: one resolution per run (Longhorn's and CloudNativePG's policies the same).
+CNT="getent() { n=\$(cat '$BD/cnt' 2>/dev/null || echo 0); echo \$((n + 1)) > '$BD/cnt'; echo '203.0.113.50 STREAM'; }"
+rm -f "$BD/cnt"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; $CNT; backup_dest_egress_resolve; f=\$(mktemp); echo '{}' > \$f; _kube_barman_ready() { return 0; }; kube_backup_values \$f; jq -c .backup.cnpg.endpointCIDRs \$f")"
+expect_eq "kube_backup_values: the run's resolution reused (one probe of 5 lookups), the same /32s" "$(cat "$BD/cnt"):$(printf '%s\n' "$OUT" | head -n1)" '5:["203.0.113.50/32"]'
+# Review NN2: the old namespace-wide policy goes before anything can refuse.
+rm -f "$BD/rot" "$BD/lh"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket; $ROT
+  kube_backup_destination_sync() { echo SYNC >> '$BD/lh'; }; kube_ctl() { echo \"K \$*\" >> '$BD/lh'; return 0; }; ha_longhorn_backup_target")"
+expect_eq "ha_longhorn_backup_target: a rotating destination without the opt-in fails, the old policy already deleted first" \
+  "$(head -n2 "$BD/lh" | sed -n 2p):$(printf '%s' "$OUT" | tail -n1)" "K -n longhorn-system delete networkpolicy backup-destination --ignore-not-found:rc=1"
+# Review NM1: the CNPG namespace (operator + plugin) is judged for crashes too.
+OUT="$(kt "kube_ctl() { echo \"\$2\" >> '$BD/crash'; echo '{\"items\":[]}'; }; kube_crashing_json")"; CR="$(sort -u "$BD/crash" | tr '\n' ' ')"; rm -f "$BD/crash"
+expect_eq "kube_crashing_json: the core, apps and cnpg-system namespaces" "$CR:$(printf '%s\n' "$OUT" | head -n1)" "cnpg-system portcullis portcullis-apps :[]"
+# Security review: empty / invalid API endpoints or node addresses refuse.
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket PORTCULLIS_KUBE_API_ENDPOINTS=; backup_dest_cidrs")"
+case "$OUT" in *"PORTCULLIS_KUBE_API_ENDPOINTS unknown: the backup destination can't be checked (refused)"*"rc=1") t_pass "backup_dest_cidrs: no API endpoints → refused" ;; *) t_fail "no api: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket PORTCULLIS_KUBE_API_ENDPOINTS='10.1.0.999:6443'; backup_dest_cidrs")"
+case "$OUT" in *"the cluster address 10.1.0.999"*"isn't an IPv4 address"*"rc=1") t_pass "backup_dest_cidrs: an API endpoint that isn't an IPv4 → refused" ;; *) t_fail "bad api: $OUT" ;; esac
+OUT="$(BD_NODES='198.51.100.1 node-x' bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; backup_dest_cidrs")"
+case "$OUT" in *"the cluster address node-x"*"rc=1") t_pass "backup_dest_cidrs: a node address that isn't an IPv4 → refused" ;; *) t_fail "bad node: $OUT" ;; esac
+# Review I1 / I3: status — not archiving, Longhorn unavailable, the public-egress notice.
+OUT="$( ( _st_line() { echo "$1 $2"; }; kube_backup_status_lines '{"egress":"public","cnpg":{"plugin":true,"plugin_ready":true,"archiving":false,"last_backup":"True","message":"WAL upload failed"},"longhorn":{"available":false}}'; echo "rc=$?" ) )"
+expect_eq "status: Postgres not archiving and Longhorn's target unavailable are problems; public egress a notice" \
+  "$(printf '%s\n' "$OUT" | grep -c '^fail backup destination: Postgres isn.t archiving (WAL upload failed)'):$(printf '%s\n' "$OUT" | grep -c '^fail backup destination: Longhorn'):$(printf '%s\n' "$OUT" | grep -c '^warn backup egress: any public address on 443 (the destination.s addresses rotate)'):$(printf '%s\n' "$OUT" | tail -n1)" "1:1:1:rc=1"
+OUT="$( ( _st_line() { echo "$1 $2"; }; kube_backup_status_lines '{"egress":"pinned","cnpg":{"plugin":true,"plugin_ready":true,"archiving":true,"last_backup":"True","message":""},"longhorn":{"available":true}}'; echo "rc=$?" ) )"
+expect_eq "status: archiving + an available target → ok" "$(printf '%s\n' "$OUT" | grep -c '^ok '):$(printf '%s\n' "$OUT" | tail -n1)" "2:rc=0"
+expect_eq "status runs the backup destination's check on Kubernetes" "$(grep -c 'kube_backup_status_lines' "$HERE/../scripts/lib/status.sh")" 2
+# Security ruling: the backup egress reaches exactly the endpoint, from the exact pods.
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.ci.invalid/pc-bucket; getent() { [ \"\$1 \$2\" = 'ahostsv4 s3.ci.invalid' ] && printf '198.51.100.20 STREAM s3.ci.invalid\n198.51.100.21 STREAM\n198.51.100.20 DGRAM\n'; }; backup_dest_cidrs")"
+expect_eq "backup_dest_cidrs: a host name resolved now, each IPv4 a /32, unique" "$(printf '%s\n' "$OUT" | tr '\n' ' ')" "198.51.100.20/32 198.51.100.21/32 rc=0 "
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.ci.invalid/pc-bucket; getent() { return 2; }; backup_dest_cidrs")"
+case "$OUT" in *"doesn't resolve to an IPv4 address"*"rc=1") t_pass "backup_dest_cidrs: an unresolvable endpoint is refused (no policy)" ;; *) t_fail "backup_dest_cidrs unresolvable: $OUT" ;; esac
+for ip in 10.42.0.7 10.43.0.1 10.215.0.2 198.51.100.1 10.1.0.4; do
+  OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://$ip/pc-bucket PORTCULLIS_KUBE_NODE_ADDRESSES=198.51.100.1; backup_dest_cidrs")"
+  case "$OUT" in *"resolves inside the cluster ($ip)"*"rc=1") t_pass "backup_dest_cidrs: an endpoint inside the cluster ($ip) is refused" ;; *) t_fail "backup_dest_cidrs in-cluster $ip: $OUT" ;; esac
+done
+# Security review (fail closed): unknown ranges / nodes, a bad range or a bad
+# resolved address refuse instead of passing.
+for c in "PORTCULLIS_POD_CIDR=|POD_CIDR / PORTCULLIS_SERVICE_CIDR unknown" "PORTCULLIS_SERVICE_CIDR=|POD_CIDR / PORTCULLIS_SERVICE_CIDR unknown" \
+         "PORTCULLIS_POD_CIDR=10.42.0.0/99|isn't an IPv4 CIDR" "PORTCULLIS_SERVICE_CIDR=bogus|isn't an IPv4 CIDR"; do
+  OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket ${c%%|*}; backup_dest_cidrs")"
+  case "$OUT" in *"${c#*|}"*"rc=1") t_pass "backup_dest_cidrs: ${c%%|*} → refused" ;; *) t_fail "backup_dest_cidrs ${c%%|*}: $OUT" ;; esac
+done
+OUT="$(BD_NODES='' bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; kube_node_addresses() { :; }; backup_dest_cidrs")"
+case "$OUT" in *"the nodes' addresses are unknown"*"rc=1") t_pass "backup_dest_cidrs: no node addresses (none in .env, none from the cluster) → refused" ;; *) t_fail "backup_dest_cidrs no nodes: $OUT" ;; esac
+OUT="$(BD_NODES='' bdk "export PORTCULLIS_BACKUP_S3_URL=https://198.51.100.77/pc-bucket; kube_node_addresses() { echo '198.51.100.77 198.51.100.78'; }; backup_dest_cidrs")"
+case "$OUT" in *"resolves inside the cluster (198.51.100.77)"*"rc=1") t_pass "backup_dest_cidrs: the nodes from the cluster when .env has none (a node's address refused)" ;; *) t_fail "backup_dest_cidrs node fallback: $OUT" ;; esac
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.ci.invalid/pc-bucket; getent() { echo '999.1.1.1 STREAM s3.ci.invalid'; }; backup_dest_cidrs")"
+case "$OUT" in *"isn't an IPv4 address (refused)"*"rc=1") t_pass "backup_dest_cidrs: a resolved address cidr_contains can't judge → refused" ;; *) t_fail "backup_dest_cidrs bad address: $OUT" ;; esac
+# Security review: the first version's namespace-wide backup-destination
+# policy is deleted by up (kube_sync_prepare_t26 → ha_longhorn_backup_target),
+# with a destination before the new ones, and without one.
+printf 'LLDAPSEEDxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' > "$BD/root/secrets/lldap/key-seed" 2>/dev/null || { mkdir -p "$BD/root/secrets/lldap"; printf 'LLDAPSEEDxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' > "$BD/root/secrets/lldap/key-seed"; }
+for d in "https://203.0.113.9/pc-bucket" ""; do
+  OUT="$(bdk ": > '$KS/kube/ns-longhorn-system.json'; export PORTCULLIS_BACKUP_S3_URL=$d; kube_sync_prepare_t26")"
+  expect_eq "up (${d:-no destination}): the old namespace-wide backup-destination policy in longhorn-system is deleted$( [ -n "$d" ] && echo ', before the new ones are applied')" \
+    "$(printf '%s\n' "$OUT" | tail -n1):$(awk '/-n longhorn-system delete networkpolicy backup-destination( |$)/ {del=NR} /apply --server-side/ && !a {a=NR} END {print (del && (!a || del < a)) ? "deleted-first" : "no"}' "$KS/kubectl-calls")" "rc=0:deleted-first"
+done
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; _ha_backup_egress longhorn-system x '{}'")"
+case "$OUT" in *"a pod selector naming the component is required"*"rc=1") t_pass "_ha_backup_egress: a namespace-wide selector is refused" ;; *) t_fail "_ha_backup_egress {}: $OUT" ;; esac
+OUT="$(bdk "export HUB_DEV=1 PORTCULLIS_BACKUP_S3_URL=http://203.0.113.9/pc-bucket; _ha_backup_egress longhorn-system backup-destination-manager '{\"matchLabels\":{\"app\":\"longhorn-manager\"}}'")"
+expect_eq "_ha_backup_egress: the exact pods, the endpoint's /32 and port only" \
+  "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -c 'select(.kind? == "NetworkPolicy") | [.spec.podSelector, .spec.egress]')" \
+  '[{"matchLabels":{"app":"longhorn-manager"}},[{"to":[{"ipBlock":{"cidr":"203.0.113.9/32"}}],"ports":[{"protocol":"TCP","port":80}]}]]'
+OUT="$(bdk "kube_backup_status_record")"
+expect_eq "kube_backup_status_record: ConfigMap portcullis-backup-status with last_success (RFC 3339 UTC)" \
+  "$(grep -v '^---$' "$KS/kubectl-stdin" | jq -r 'select(.metadata.name? == "portcullis-backup-status") | .data.last_success' | grep -cE '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')" 1
+expect_eq "backup --offsite records the time for the Hub only after the upload (Kubernetes with a destination)" \
+  "$(declare -f backup_offsite | awk '/restic backup failed/ {u=NR} /kube_backup_status_record/ {r=NR} END {print (u && r > u) ? "after" : "no"}')" after
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=; kube_backup_destination_sync")"
+expect_eq "kube_backup_destination_sync: no destination → the Secret deleted in cnpg-system and longhorn-system" \
+  "$(grep -c 'delete secret backup-destination --ignore-not-found' "$KS/kubectl-calls")" 2
+expect_eq "the chart's Hub: HUB_BACKUP_DESTINATION from backup.destination only (never the URL)" \
+  "$(grep -c '"HUB_BACKUP_DESTINATION" "value" (ternary "set" "" (.Values.backup.destination | default false))' "$HERE/../charts/portcullis/templates/hub.yaml"):$(grep -c 'destinationPath\|endpointURL\|backup-destination' "$HERE/../charts/portcullis/templates/hub.yaml" || true)" "1:0"
+expect_eq "kube_sync_secrets syncs the destination's Secret" "$(declare -f kube_sync_prepare_t26 | grep -c 'kube_backup_destination_sync')" 1
+
+# ── ./portcullis node … (plan Task 30): thin clients of the Hub ──
+# A kubectl stub as the cluster: the Lease names the Hub pod hub-abc;
+# `exec -i … hub servers …` answers like the Hub's socket client (code
+# alone on stdout, the rest on stderr). Each call's argv goes to calls,
+# its stdin to stdin.<n>.
+ND="$WORK/node"
+mkdir -p "$ND/bin" "$ND/root"
+printf 'CONTAINER_RUNTIME=kubernetes\nPORTCULLIS_KUBE_CONTEXT=ci\nPORTCULLIS_NAMESPACE=portcullis\n' > "$ND/root/.env"
+cat > "$ND/bin/kubectl" <<'KSTUB'
+#!/usr/bin/env bash
+n=$(( $(cat "$ND/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$ND/n"
+printf '%s\n' "$*" >> "$ND/calls"
+case "$*" in *" exec -i "*) cat > "$ND/stdin.$n" ;; esac
+case "$*" in
+  "--context ci -n portcullis get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
+  "--context ci -n portcullis get pod hub-abc -o name") echo pod/hub-abc ;;
+  "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers add-cluster-node")
+    [ -f "$ND/refuse" ] && { echo "server n4 already exists" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
+    echo '{"op_id":"op1","role":"agent","class":"cloud","site":"edge","expires_at":"2026-11-22T10:15:00Z","warnings":["w1"],"command":"curl -fsSL https://ex.org/node/join.sh | sudo sh"}' >&2
+    echo pcj2.SECRETCODE
+    # An interrupt once the code is in the CLI's temporary file.
+    [ ! -f "$ND/term" ] || kill -TERM "$NODE_CLI_PID" ;;
+  "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers list")
+    [ ! -f "$ND/hang-list" ] || exec sleep 300
+    # $ND/lists: one answer per call (the last one repeats).
+    if [ -s "$ND/lists" ]; then head -n1 "$ND/lists"; [ "$(wc -l < "$ND/lists")" -le 1 ] || sed -i.bak 1d "$ND/lists"; exit 0; fi
+    echo '{"servers":[{"id":"primary","state":"ready"},{"id":"nas","kind":"worker","state":"ready"},{"id":"n4","kind":"cluster-node","role":"agent","class":"cloud","site":"edge","mesh_ip":"10.215.0.4","state":"enrolling"},{"id":"n6","kind":"cluster-node","role":"agent","state":"revoked"},{"id":"n7","kind":"cluster-node","role":"server","state":"revoked","revoke_confirmed":true},{"id":"n8","kind":"cluster-node","role":"server","state":"revoked","revoke_confirmed":true,"error":"revoked; waiting for quorum to remove its etcd member"}]}' ;;
+  "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers remove n4") echo '{"status":"removing","server":"n4","op_id":"op9","op":"server.remove"}' ;;
+  "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers op n4 op9") echo '{"op":"server.remove","op_id":"op9","ok":true,"steps":[{"key":"drain","label":"Draining","state":"done"}]}' ;;
+  "--context ci -n portcullis exec -i pod/hub-abc -c hub -- hub servers revoke n4")
+    # broken: the exec breaks under the restarts (no "command terminated");
+    # refuse-revoke: the Hub's own refusal.
+    [ ! -f "$ND/broken" ] || { echo "error: error reading from error stream: read tcp 10.215.0.1:4: connection reset by peer" >&2; exit 1; }
+    # hang: the exec into a Hub on the node being revoked never ends (VM run 15).
+    [ ! -f "$ND/hang" ] || exec sleep 300
+    [ ! -f "$ND/broken-once" ] || { rm -f "$ND/broken-once"; echo "error: unable to upgrade connection: container not found" >&2; exit 1; }
+    [ ! -f "$ND/standby-once" ] || { rm -f "$ND/standby-once"; echo '{"error":"this Hub is standing by: another Hub is the active writer"}' >&2; echo "command terminated with exit code 3" >&2; exit 1; }
+    [ ! -f "$ND/lists-after-revoke" ] || mv "$ND/lists-after-revoke" "$ND/lists"
+    [ ! -f "$ND/refuse-revoke" ] || { echo "server n4 is enrolling: stop its operation first" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
+    # cutoff: nodeadm hasn't proven n4 cut off yet (Task 33b security review).
+    [ ! -f "$ND/cutoff" ] || { echo '{"status":"revoked","server":"n4","parked":true,"warning":"waiting for n4 to be cut off: its Node is Ready; power the machine off (or cut its network) and nodeadm finishes the revoke","detail":"revoked; waiting for n4 to be cut off: its Node is Ready; power the machine off"}'; exit 0; }
+    echo '{"status":"revoked","server":"n4"}' ;;
+  *) echo "unexpected kubectl $*" >&2; exit 98 ;;
+esac
+KSTUB
+chmod +x "$ND/bin/kubectl"
+# nodecli <stdin> <args…> — cmd_node in the CLI's libraries (the cluster
+# check stubbed); OUT = stdout, ERR = stderr, RC.
+nodecli() {
+  local in="$1"; shift
+  rm -f "$ND/calls" "$ND/n" "$ND"/stdin.*
+  rm -rf "$ND/tmp"; mkdir -p "$ND/tmp"
+  RC=0
+  printf '%s' "$in" | (unset CONTAINER_RUNTIME _RT_CHECKED; export PATH="$ND/bin:$PATH" PORTCULLIS_ROOT="$ND/root" ND TMPDIR="$ND/tmp" NODE_POLL=0
+    bash -c 'cd "$PORTCULLIS_ROOT"; for l in $(sed -n "s/^for _lib in \(.*\); do\$/\1/p" "$1/portcullis"); do . "$1/scripts/lib/$l.sh"; done
+      kube_runtime_check() { :; }; kube_api_endpoints_refresh() { echo "API ENDPOINTS REFRESHED" >&2; }; export NODE_CLI_PID=$$; shift; cmd_node "$@"' _ "$HERE/.." "$@") >"$ND/out" 2>"$ND/err" || RC=$?
+  OUT="$(cat "$ND/out")"; ERR="$(cat "$ND/err")"
+}
+nodecli "" add n4 --role agent --class cloud --site edge
+expect_eq "node add: request on stdin, nothing on argv but the subcommand" \
+  "$RC|$(grep -c 'exec -i pod/hub-abc -c hub -- hub servers add-cluster-node$' "$ND/calls")|$(cat "$ND"/stdin.* | jq -c .)" \
+  '0|1|{"id":"n4","role":"agent","class":"cloud","site":"edge"}'
+expect_eq "node add: no argument of the Hub call names the id, a flag or the code" "$(grep 'exec -i' "$ND/calls" | grep -c 'n4\|--role\|edge\|pcj2')" 0
+expect_eq "node add: the join code alone on stdout" "$OUT" "pcj2.SECRETCODE"
+case "$ERR" in *"Node n4: join code made (role agent, class cloud, site edge"*"Warning: w1"*"curl -fsSL https://ex.org/node/join.sh | sudo sh"*"paste the join code"*)
+  t_pass "node add: the one-liner, the role and the warnings on stderr" ;; *) t_fail "node add stderr: $ERR" ;; esac
+expect_eq "node add: the code never on stderr" "$(printf '%s' "$ERR" | grep -c SECRETCODE)" 0
+nodecli "" add n4
+expect_eq "node add: no flags → only the id in the request" "$(cat "$ND"/stdin.* | jq -c .)" '{"id":"n4"}'
+touch "$ND/refuse"
+nodecli "" add n4
+case "$RC:$OUT:$ERR" in "1::"*"server n4 already exists"*"the Hub made no join code for n4"*) t_pass "node add: the Hub's refusal → exit 1, its text, nothing on stdout" ;; *) t_fail "node add refused: $RC $OUT $ERR" ;; esac
+expect_eq "node add: kubectl's 'command terminated' line dropped" "$(printf '%s' "$ERR" | grep -c 'command terminated')" 0
+rm -f "$ND/refuse"
+nodecli "" list
+case "$RC:$OUT" in "0:ID"*"primary"*"n4"*"agent"*"edge"*"10.215.0.4"*"enrolling"*) t_pass "node list: the cluster nodes as a table" ;; *) t_fail "node list: $RC $OUT" ;; esac
+expect_eq "node list: a Docker worker isn't a cluster node" "$(printf '%s' "$OUT" | grep -c nas)" 0
+nodecli "n5"$'\n' remove n4
+case "$RC:$ERR" in "1:"*"the typed id doesn't match n4: nothing was changed"*) t_pass "node remove: typed id mismatch → refused" ;; *) t_fail "node remove mismatch: $RC $ERR" ;; esac
+expect_eq "node remove: a mismatch never reaches the Hub" "$( (cat "$ND/calls" 2>/dev/null || true) | grep -c 'hub servers')" 0
+nodecli "" revoke n4
+expect_eq "node revoke: nothing typed → refused, the Hub not asked" "$RC:$( (cat "$ND/calls" 2>/dev/null || true) | grep -c 'hub servers')" "1:0"
+nodecli "n4"$'\n' remove n4
+expect_eq "node remove: the typed id → the confirm body on stdin, the op waited for" \
+  "$RC|$(cat "$ND"/stdin.* | jq -c . | head -n1)|$(grep -c 'hub servers op n4 op9$' "$ND/calls")|$(printf '%s' "$ERR" | grep -c 'n4 removed')" '0|{"confirm":"n4"}|1|1'
+nodecli "n4"$'\n' revoke n4
+expect_eq "node revoke: the typed id → revoked" "$RC|$(cat "$ND"/stdin.* | jq -c .)|$(printf '%s' "$ERR" | grep -c 'n4 revoked')" '0|{"confirm":"n4"}|1'
+expect_eq "node remove|revoke: the API servers re-detected afterwards (Task 30 fix round 1)" "$(printf '%s' "$ERR" | grep -c 'API ENDPOINTS REFRESHED')" 1
+# Task 30 fix round 1 (review M3): the code's temporary directory never
+# outlives the command — done, refused, or interrupted once the code is in it.
+nodecli "" add n4
+expect_eq "node add: no temporary file left after the code" "$(find "$ND/tmp" -mindepth 1 | wc -l | tr -d ' ')" 0
+touch "$ND/refuse"; nodecli "" add n4; rm -f "$ND/refuse"
+expect_eq "node add: no temporary file left after a refusal" "$(find "$ND/tmp" -mindepth 1 | wc -l | tr -d ' ')" 0
+touch "$ND/term"; nodecli "" add n4; rm -f "$ND/term"
+expect_eq "node add: interrupted with the code in its file → no code on stdout, nothing left (exit 130)" \
+  "$RC:$OUT:$(find "$ND/tmp" -mindepth 1 | wc -l | tr -d ' ')" "130::0"
+expect_eq "node add: the code is never read into a variable (streamed from its file)" \
+  "$(sed -n '/^_node_add() {/,/^}/p' "$HERE/../scripts/lib/node.sh" | grep -c 'code="\$(\|\$code\b')" 0
+# The forwarded endpoint of a NATed node (the NAT model, contract §20.11).
+nodecli "" add n4 --site edge --public-endpoint 203.0.113.7:40000
+expect_eq "node add --public-endpoint: in the request on stdin" "$RC|$(cat "$ND"/stdin.* | jq -c .)" '0|{"id":"n4","site":"edge","public_endpoint":"203.0.113.7:40000"}'
+for bad in 203.0.113.7 '203.0.113.7:40000:1' host.example:51830 '[2001:db8::1]:51830'; do
+  nodecli "" add n4 --public-endpoint "$bad"
+  expect_eq "node add --public-endpoint $bad → usage error, the Hub not asked" "$RC:$( (cat "$ND/calls" 2>/dev/null || true) | grep -c 'hub servers')" "2:0"
+done
+# node list: revoked nodes as revoked (Task 30 fix round 1).
+nodecli "" list
+expect_eq "node list: a revoked node going on, a confirmed one, a parked one" \
+  "$(printf '%s\n' "$OUT" | awk '$1 ~ /^n[678]$/ { $1 = $1; print }' | tr '\n' '|')" \
+  "n6 agent - - - revoked (goes on)|n7 server - - - revoked|n8 server - - - revoked (revoked; waiting for quorum to remove its etcd member)|"
+# node revoke whose exec breaks under the server restarts: the outcome is
+# polled from the Hub (listed before, then revoked and confirmed / gone).
+L_READY='{"servers":[{"id":"n4","kind":"cluster-node","state":"ready"}]}'
+L_GOING='{"servers":[{"id":"n4","kind":"cluster-node","state":"revoked"}]}'
+L_DONE='{"servers":[{"id":"n4","kind":"cluster-node","state":"revoked","revoke_confirmed":true}]}'
+touch "$ND/broken"
+printf '%s\n' "$L_READY" "$L_READY" "not json" "$L_GOING" "$L_DONE" > "$ND/lists"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "0:"*"connection to the Hub broke during the revoke"*"n4 revoked"*) t_pass "node revoke: a broken exec → the Hub's list polled until revoked and confirmed" ;; *) t_fail "revoke broken: $RC $ERR" ;; esac
+printf '%s\n' "$L_READY" '{"servers":[]}' > "$ND/lists"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "0:"*"n4 revoked (the Hub no longer lists it)"*) t_pass "node revoke: a broken exec, then the node gone from the list → revoked" ;; *) t_fail "revoke gone: $RC $ERR" ;; esac
+printf '%s\n' '{"servers":[]}' > "$ND/lists"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "1:"*"the Hub doesn't list n4"*"isn't known to be revoked"*) t_pass "node revoke: a broken exec for a node never listed → not claimed revoked" ;; *) t_fail "revoke unlisted: $RC $ERR" ;; esac
+rm -f "$ND/broken" "$ND/lists"
+# Found live: the Hub restarted mid-call (its Lease lost while the servers
+# restarted) and recorded nothing: it lists the node ready again, so the
+# revoke is asked once more (nodeadm answers a finished one done).
+touch "$ND/broken-once"
+printf '%s\n' "$L_READY" "$L_READY" > "$ND/lists"; printf '%s\n' "$L_DONE" > "$ND/lists-after-revoke"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "0:"*"broke during the revoke"*"asking it to revoke n4 again"*"n4 revoked"*) t_pass "node revoke: the Hub lost the broken revoke → asked again → revoked" ;; *) t_fail "revoke resend: $RC $ERR" ;; esac
+expect_eq "node revoke: the revoke sent twice (the broken one, the one asked again)" "$(grep -c 'hub servers revoke n4$' "$ND/calls")" 2
+# Found live: the Hub asked again was a new pod still standing by (a 503:
+# `hub servers` exits 3, not answered): not a refusal, the outcome is polled.
+touch "$ND/broken-once" "$ND/standby-once"
+printf '%s\n' "$L_READY" "$L_READY" "$L_READY" > "$ND/lists"; printf '%s\n' "$L_DONE" > "$ND/lists-after-revoke"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "0:"*"n4 revoked"*) t_pass "node revoke: a Hub standing by when asked again → polled, asked again later → revoked" ;; *) t_fail "revoke standby: $RC $ERR" ;; esac
+rm -f "$ND/lists" "$ND/lists-after-revoke" "$ND/broken-once" "$ND/standby-once"
+rm -f "$ND/lists" "$ND/lists-after-revoke" "$ND/broken-once"
+# Fix round 2 (nit 3): mid-operation (removing, enrolling) the revoke is
+# never resent (the Hub would refuse it, or turn a removal into a revoke):
+# waited for; ready / offline are asked again.
+L_REMOVING='{"servers":[{"id":"n4","kind":"cluster-node","state":"removing"}]}'
+for st in removing enrolling; do
+  touch "$ND/broken-once"
+  printf '%s\n' "$L_READY" "${L_REMOVING/removing/$st}" "${L_REMOVING/removing/$st}" "$L_DONE" > "$ND/lists"
+  nodecli "n4"$'\n' revoke n4
+  case "$RC:$ERR" in "0:"*"lists n4 as $st: waiting for that operation to end"*"n4 revoked"*) t_pass "node revoke: the Hub lists n4 $st → waited for, not resent" ;; *) t_fail "revoke $st: $RC $ERR" ;; esac
+  expect_eq "node revoke: $st → the revoke sent once (the broken one)" "$(grep -c 'hub servers revoke n4$' "$ND/calls")" 1
+done
+touch "$ND/broken-once"
+printf '%s\n' "$L_READY" "${L_READY/ready/offline}" > "$ND/lists"; printf '%s\n' "$L_DONE" > "$ND/lists-after-revoke"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "0:"*"lists n4 as offline: asking it to revoke n4 again"*"n4 revoked"*) t_pass "node revoke: offline → asked again" ;; *) t_fail "revoke offline: $RC $ERR" ;; esac
+rm -f "$ND/lists" "$ND/lists-after-revoke" "$ND/broken-once"
+# Task 33b VM run 15 (controller ruling): the revoke's exec never ends
+# (the Hub ran on the node being revoked): bounded by NODE_REVOKE_WAIT in
+# all, then what's pending and how to check, exit 1, no stray process.
+touch "$ND/hang"
+printf '%s\n' "$L_READY" "$L_GOING" > "$ND/lists"
+t0=$SECONDS
+# 12 s: the hanging exec takes ¾ of the wait, the list after it the rest; 6 s
+# left 1.5 s for the list, too little on a loaded runner (CI 46354240103:
+# "not answered").
+NODE_REVOKE_WAIT=12 nodecli "n4"$'\n' revoke n4
+el=$((SECONDS - t0))
+case "$RC:$ERR" in "1:"*"didn't answer the revoke within the wait"*"isn't confirmed revoked after"*"last listed it as: revoked (goes on in nodeadm)"*"./portcullis node list"*"isn't known to be revoked"*)
+  t_pass "node revoke: a hanging exec → bounded, the pending state and the checks named, exit 1" ;; *) t_fail "revoke hang: $RC $ERR" ;; esac
+[ "$el" -le 25 ] && t_pass "node revoke: the hanging exec ended within the wait (${el} s)" || t_fail "node revoke: hung ${el} s"
+expect_eq "node revoke: no stray hanging exec left (killed)" "$(pgrep -fx 'sleep 300' | wc -l | tr -d ' ')" 0
+# The Hub's list hanging too: still bounded.
+touch "$ND/hang-list"
+t0=$SECONDS
+NODE_REVOKE_WAIT=2 nodecli "n4"$'\n' revoke n4
+el=$((SECONDS - t0))
+case "$RC:$ERR" in "1:"*"isn't confirmed revoked after"*"last listed it as: not answered"*) t_pass "node revoke: a hanging list → bounded, exit 1" ;; *) t_fail "revoke hang list: $RC $ERR" ;; esac
+[ "$el" -le 20 ] && t_pass "node revoke: hanging lists bounded (${el} s)" || t_fail "node revoke: hung ${el} s on the list"
+rm -f "$ND/hang" "$ND/hang-list" "$ND/lists"
+# Task 33b security review: a server not yet proven cut off: the Hub's
+# parked answer polled on within the wait (never "revoked" before it is),
+# done once nodeadm finishes; still waiting at the bound → exit 1, the
+# way out named.
+L_CUT='{"servers":[{"id":"n4","kind":"cluster-node","state":"revoked","error":"revoked; waiting for n4 to be cut off: its Node is Ready; power the machine off"}]}'
+touch "$ND/cutoff"
+printf '%s\n' "$L_READY" "$L_CUT" "$L_CUT" "$L_DONE" > "$ND/lists"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "0:"*"waiting for n4 to be cut off: its Node is Ready"*"n4 revoked"*) t_pass "node revoke: not yet cut off → polled until done" ;; *) t_fail "revoke cutoff: $RC $ERR" ;; esac
+case "$ERR" in *"connection to the Hub broke"*) t_fail "node revoke cutoff: said the connection broke" ;; *) t_pass "node revoke cutoff: no broken-connection line" ;; esac
+printf '%s\n' "$L_READY" "$L_CUT" > "$ND/lists"
+NODE_REVOKE_WAIT=2 nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "1:"*"last listed it as: revoked (goes on in nodeadm): revoked; waiting for n4 to be cut off"*"power that machine off"*"isn't known to be revoked"*) t_pass "node revoke: still not cut off at the bound → exit 1, the way out" ;; *) t_fail "revoke cutoff bound: $RC $ERR" ;; esac
+rm -f "$ND/cutoff" "$ND/lists"
+# Fix round 2 (nit 2): the admission probes' node identity is reserved.
+for rid in portcullis-admission-probe portcullis-admission-x; do
+  nodecli "" add "$rid"
+  case "$RC:$ERR" in "2:"*"node id $rid is reserved"*) t_pass "node add $rid: reserved (usage error)" ;; *) t_fail "add reserved $rid: $RC $ERR" ;; esac
+done
+touch "$ND/refuse-revoke"
+nodecli "n4"$'\n' revoke n4
+case "$RC:$ERR" in "1:"*"is enrolling: stop its operation first"*"the Hub refused to revoke n4"*) t_pass "node revoke: the Hub's own refusal (command terminated) → refused, no polling" ;; *) t_fail "revoke refused: $RC $ERR" ;; esac
+expect_eq "node revoke: a refusal polls nothing (one list before, no more)" "$(grep -c 'hub servers list$' "$ND/calls")" 1
+rm -f "$ND/refuse-revoke"
+# Docker: refused before any cluster call.
+printf 'CONTAINER_RUNTIME=docker\n' > "$ND/root/.env"
+RC=0; ( export PATH="$ND/bin:$WORK/bin:$PATH" PORTCULLIS_ROOT="$ND/root" ND; unset CONTAINER_RUNTIME; rm -f "$ND/calls"
+  bash -c 'cd "$PORTCULLIS_ROOT"; for l in $(sed -n "s/^for _lib in \(.*\); do\$/\1/p" "$1/portcullis"); do . "$1/scripts/lib/$l.sh"; done; cmd_node add n4' _ "$HERE/..") >/dev/null 2>"$ND/err" || RC=$?
+case "$RC:$(cat "$ND/err")" in "1:"*"node add: Kubernetes only"*) t_pass "node add on Docker: refused (Kubernetes only)" ;; *) t_fail "node add docker: $RC $(cat "$ND/err")" ;; esac
+expect_eq "node add on Docker: no kubectl call" "$(cat "$ND/calls" 2>/dev/null)" ""
+
+# ── the first node's nodeagent (plan Task 30 carry): kube_first_nodeagent ──
+# A prefix as the host (init's k3s server dir, k3s's unit naming node-1),
+# a kubectl stub as the cluster, a k3s stub as this host's containerd
+# holding nodeadm's image by its pinned digest (its rootfs: the stand-in
+# nodeagent), a stand-in nodeagent (adopt-csr makes a key + CSR, adopt
+# records its stdin), a curl stub as Vault signing under a test node CA.
+FN="$WORK/fn"; FP="$FN/p"
+mkdir -p "$FN/bin" "$FN/root/certs" "$FN/root/secrets" "$FP/var/lib/rancher/k3s/server" "$FP/etc/systemd/system" "$FN/rootfs/usr/local/lib/portcullis"
+printf "[Service]\nExecStart=/usr/local/bin/k3s \\\\\n    server \\\\\n\t'--cluster-init' \\\\\n\t'--node-name=node-1' \\\\\n\t'--secrets-encryption' \\\\\n" > "$FP/etc/systemd/system/k3s.service"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$FN/ca.key" -out "$FN/root/certs/node-ca.crt" \
+  -subj "/CN=test Node CA" -days 3650 -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign >/dev/null 2>&1
+printf '{"root_token":"VAULTROOTTOKEN"}' > "$FN/root/secrets/vault-init.json"
+cat > "$FN/agent.sh" <<'AGENT'
+#!/usr/bin/env bash
+d="$FN_P/var/lib/portcullis/nodeagent"; mkdir -p "$d"
+echo "agent $*" >> "$FN_CALLS"
+case "$1" in
+  adopt-csr) openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$d/adopt.key" -subj "/CN=$2.cluster.portcullis.internal" 2>/dev/null ;;
+  adopt) cat > "$FN_DIR/adopt.json"; jq -r .certificate "$FN_DIR/adopt.json" > "$d/crt"; cat "$d/adopt.key" "$d/crt" > "$d/node.pem"; echo '{"v":1,"adopted":true}' > "$d/state.json" ;;
+esac
+AGENT
+cp "$FN/agent.sh" "$FN/rootfs/usr/local/lib/portcullis/nodeagent-amd64"
+FN_IMG="ghcr.io/x/nodeadm@sha256:$(printf '%064d' 1)"
+cat > "$FN/bin/kubectl" <<'KSTUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FN_CALLS"
+case "$*" in
+  "--context ci get nodes -o json") cat "$FN_DIR/nodes.json" ;;
+  "--context ci get node node-1 -o json") echo '{"metadata":{"labels":{"portcullis.io/site":"main","portcullis.io/class":"home"}}}' ;;
+  # The first node's serials (review I2): read, then put by server-side apply.
+  "--context ci -n portcullis get configmap portcullis-first-node -o json")
+    [ -f "$FN_DIR/firstnode.json" ] && cat "$FN_DIR/firstnode.json" || { echo 'Error from server (NotFound): configmaps "portcullis-first-node" not found' >&2; exit 1; } ;;
+  "--context ci apply --server-side --force-conflicts --field-manager=portcullis-cli -f -")
+    [ ! -f "$FN_DIR/apply-fails" ] || exit 1
+    cat > "$FN_DIR/firstnode.json" ;;
+  *) echo "unexpected kubectl $*" >&2; exit 98 ;;
+esac
+KSTUB
+# k3s ctr: images ls / pull / mount / unmount (namespace k8s.io), digest
+# from $FN_DIR/digest; mount copies $FN_DIR/rootfs.
+cat > "$FN/bin/k3s" <<'K3S'
+#!/usr/bin/env bash
+printf 'k3s %s\n' "$*" >> "$FN_CALLS"
+[ "$1 $2 $3 $4" = "ctr -n k8s.io images" ] || exit 97
+shift 4
+case "$1" in
+  ls) [ -f "$FN_DIR/present" ] || { echo "REF TYPE DIGEST"; exit 0; }
+      printf 'REF TYPE DIGEST\n%s application/vnd.oci.image.index.v1+json %s\n' "${2#name==}" "$(cat "$FN_DIR/digest")" ;;
+  pull) [ -f "$FN_DIR/pullable" ] && touch "$FN_DIR/present" ;;
+  mount) cp -R "$FN_DIR/rootfs/." "${@: -1}/" ;;
+  unmount) printf '%s\n' "$*" >> "$FN_DIR/unmounts"; rm -rf "${@: -1}"/* ;;
+  *) exit 96 ;;
+esac
+K3S
+cat > "$FN/bin/curl" <<'CSTUB'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$FN_CALLS"
+out=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -H) case "$2" in @*) cat "${2#@}" >> "$FN_DIR/curl-headers" ;; esac; shift ;; esac; shift; done
+jq -r .csr > "$FN_DIR/req.csr"
+printf 'extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:node-1.cluster.portcullis.internal\n' > "$FN_DIR/ext"
+if openssl x509 -req -in "$FN_DIR/req.csr" -CA "$FN_DIR/root/certs/node-ca.crt" -CAkey "$FN_DIR/ca.key" -CAcreateserial -days 30 -extfile "$FN_DIR/ext" -out "$FN_DIR/leaf.crt" 2>/dev/null; then
+  jq -n --rawfile c "$FN_DIR/leaf.crt" '{data: {certificate: $c}}' > "$out"; printf 200
+else printf 400; fi
+CSTUB
+# wg: this host's pcmesh public key (the first node's enrolled key for
+# nodeadm, Task 33b third security review); $FN/nowg: unreadable.
+cat > "$FN/bin/wg" <<'WSTUB'
+#!/usr/bin/env bash
+[ "$*" = "show pcmesh public-key" ] && [ ! -e "$FN_DIR/nowg" ] && { echo "c1wVmg+oSgt7CNxscBVVhrNfF8ov37hpOdtk57TYzxI="; exit 0; }
+exit 1
+WSTUB
+chmod +x "$FN/bin/kubectl" "$FN/bin/curl" "$FN/bin/k3s" "$FN/agent.sh" "$FN/bin/wg"
+fn_nodes() { # fn_nodes <name>=<ip>… → the cluster's Nodes
+  local a; printf '{"items":[' > "$FN/nodes.json"
+  for a in "$@"; do printf '{"metadata":{"name":"%s"},"status":{"addresses":[{"type":"InternalIP","address":"%s"}]}},' "${a%%=*}" "${a#*=}"; done | sed 's/,$//' >> "$FN/nodes.json"
+  printf ']}' >> "$FN/nodes.json"; }
+fn_nodes node-2=10.215.0.2 node-1=10.215.0.1
+printf '%s' "${FN_IMG##*@}" > "$FN/digest"; touch "$FN/present"
+# fnode [KEY=value…] — kube_first_nodeagent; prints its output, then rc=N.
+fnode() {
+  # shellcheck disable=SC2163  # "$@": the caller's KEY=value overrides
+  ( export PATH="$FN/bin:$PATH" PORTCULLIS_ROOT="$FN/root" KUBE_INSTALL_PREFIX="$FP" KUBE_INSTALL_ARCH=amd64 FN_P="$FP" FN_DIR="$FN" FN_CALLS="$FN/calls" \
+      PORTCULLIS_KUBE_CONTEXT=ci PORTCULLIS_K3S_VERSION=v1.37.2+k3s1 VAULT_ADDR=http://127.0.0.1:18200 \
+      PORTCULLIS_NODEADM_IMAGE="$FN_IMG" "$@"
+    unset VAULT_TOKEN
+    bash -c 'for l in $(sed -n "s/^for _lib in \(.*\); do\$/\1/p" "$1/portcullis"); do . "$1/scripts/lib/$l.sh"; done; kube_first_nodeagent; echo "rc=$?"' _ "$HERE/.." ) 2>&1
+}
+rm -f "$FN/calls"
+OUT="$(fnode)"
+case "$OUT" in *"First node node-1: its nodeagent runs"*"rc=0") t_pass "first node: adopted (the nodeagent from nodeadm's pinned image, Vault's certificate, adopt)" ;; *) t_fail "first node adopt: $OUT" ;; esac
+expect_eq "first node: the adoption request (id, mesh ip, site, class from the Node; the node CA)" \
+  "$(jq -c '[.id, .mesh_ip, .site, .class, (.ca == $ca)]' --rawfile ca "$FN/root/certs/node-ca.crt" "$FN/adopt.json" 2>/dev/null)" '["node-1","10.215.0.1","main","home",true]'
+expect_eq "first node: the certificate is node-1.cluster.portcullis.internal from the node CA" \
+  "$(jq -r .certificate "$FN/adopt.json" | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null)" "subject=CN=node-1.cluster.portcullis.internal"
+expect_eq "first node: the binary installed 0755, the pinned image's copy" \
+  "$(file_mode "$FP/usr/local/lib/portcullis/nodeagent"):$(cmp -s "$FP/usr/local/lib/portcullis/nodeagent" "$FN/agent.sh" && echo same)" "755:same"
+expect_eq "first node: the binary comes from this host's containerd by the pinned reference (mounted, then unmounted), never a pod" \
+  "$(grep -c "^k3s ctr -n k8s.io images mount --platform linux/amd64 $FN_IMG " "$FN/calls"):$(grep -c '^k3s ctr -n k8s.io images unmount ' "$FN/calls"):$(grep -c ' exec \| cp ' "$FN/calls")" "1:1:0"
+expect_eq "first node: the CSR from adopt-csr <id>, then adopt (no argument)" "$(grep '^agent ' "$FN/calls" | tr '\n' '|')" "agent adopt-csr node-1|agent adopt|"
+expect_eq "first node: Vault's root token in a header from a pipe, never on argv" \
+  "$(grep -c VAULTROOTTOKEN "$FN/calls"):$(grep -c 'X-Vault-Token: VAULTROOTTOKEN' "$FN/curl-headers")" "0:1"
+expect_eq "first node: pki_node/sign/node-cluster" "$(grep -c '^curl .*/v1/pki_node/sign/node-cluster$' "$FN/calls")" 1
+# Review I2: the signed serial recorded where nodeadm's removal finds it.
+expect_eq "first node: its certificate's serial in portcullis-first-node (id node-1, Vault's form, notAfter)" \
+  "$(jq -r '.data["first-node.json"] | fromjson | [.v, .id, (.serials | length), (.serials[0].serial == $s), (.serials[0].not_after | test("^[0-9-]+T[0-9:]+Z$"))] | map(tostring) | join(":")' \
+     --arg s "$(openssl x509 -in "$FN/leaf.crt" -noout -serial | sed 's/^serial=//' | tr A-F a-f | sed 's/../&:/g; s/:$//')" "$FN/firstnode.json")" "1:node-1:1:true:true"
+expect_eq "first node: the image's mount unmounted with its snapshot removed (--rm, review M4)" "$(grep -c -- '^unmount --rm ' "$FN/unmounts")" 1
+# Task 33b third security review: the first node's pcmesh key recorded as
+# nodeadm's enrolled key for it; unreadable → nothing installed.
+expect_eq "first node: its pcmesh public key in portcullis-first-node (mesh_pub)" \
+  "$(jq -r '.data["first-node.json"] | fromjson | .mesh_pub' "$FN/firstnode.json")" "c1wVmg+oSgt7CNxscBVVhrNfF8ov37hpOdtk57TYzxI="
+expect_eq "first node: its mesh address in portcullis-first-node (mesh_ip: a revoke's mesh cut trusts nodeadm's records, never the Node)" \
+  "$(jq -r '.data["first-node.json"] | fromjson | .mesh_ip' "$FN/firstnode.json")" "10.215.0.1"
+rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: adopted, the certificate fresh, the binary the image's → nothing done" "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^agent ' "$FN/calls")" "rc=0:0"
+rm -f "$FN/calls"
+OUT="$(fnode KUBE_NODEAGENT_NOW=$(( $(date +%s) + 25 * 86400 )))"
+expect_eq "first node: ⅓ of the certificate's life left → renewed (a new CSR, adopt again)" "$(printf '%s' "$OUT" | tail -n1):$(grep -c '^agent adopt' "$FN/calls")" "rc=0:2"
+expect_eq "first node: a renewal adds its serial, the earlier one kept until it expires" "$(jq -r '.data["first-node.json"] | fromjson | .serials | length' "$FN/firstnode.json")" 2
+# Review M4: nothing is installed before Vault signed and the serial is
+# recorded; a refused adopt puts the old binary back.
+cp "$FP/usr/local/lib/portcullis/nodeagent" "$FN/installed.before"
+echo '# a newer binary' >> "$FN/rootfs/usr/local/lib/portcullis/nodeagent-amd64"
+touch "$FN/apply-fails"; rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: the serial can't be recorded → refused, the old binary in place, no adopt, nothing staged" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cmp -s "$FP/usr/local/lib/portcullis/nodeagent" "$FN/installed.before" && echo unchanged):$(grep -c '^agent adopt$' "$FN/calls"):$(find "$FP/usr/local/lib/portcullis" -name "*.new" -o -name "*.old" | grep -c .)" \
+  "rc=1:unchanged:0:0"
+rm -f "$FN/apply-fails"
+touch "$FN/nowg"; rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: pcmesh's public key unreadable → refused, the old binary in place, no adopt" \
+  "$(printf '%s' "$OUT" | tail -n1):$(cmp -s "$FP/usr/local/lib/portcullis/nodeagent" "$FN/installed.before" && echo unchanged):$(grep -c '^agent adopt$' "$FN/calls")" "rc=1:unchanged:0"
+rm -f "$FN/nowg"
+sed -i.bak 's/^  adopt) /  adopt) [ ! -f "$FN_DIR\/adopt-fails" ] || { echo "adopt refused" >\&2; exit 1; }; /' "$FN/agent.sh"
+cp "$FN/agent.sh" "$FN/rootfs/usr/local/lib/portcullis/nodeagent-amd64"; echo '# newer again' >> "$FN/rootfs/usr/local/lib/portcullis/nodeagent-amd64"
+touch "$FN/adopt-fails"; rm -f "$FN/calls"
+OUT="$(fnode)"
+case "$OUT" in *"nodeagent adopt: adopt refused"*"rc=1") t_pass "first node: adopt refused → refused" ;; *) t_fail "first node adopt refused: $OUT" ;; esac
+expect_eq "first node: a refused adopt puts the old binary back (no .new / .old left)" \
+  "$(cmp -s "$FP/usr/local/lib/portcullis/nodeagent" "$FN/installed.before" && echo restored):$(find "$FP/usr/local/lib/portcullis" -name "*.new" -o -name "*.old" | grep -c .)" "restored:0"
+rm -f "$FN/adopt-fails"; mv "$FN/agent.sh.bak" "$FN/agent.sh"; cp "$FN/agent.sh" "$FN/rootfs/usr/local/lib/portcullis/nodeagent-amd64"
+# Security review: the image's digest is the anchor. containerd holding the
+# name under another digest (another binary) → refused, nothing installed.
+rm -f "$FN/calls" "$FP/var/lib/portcullis/nodeagent/state.json"
+cp "$FP/usr/local/lib/portcullis/nodeagent" "$FN/installed.before"
+printf 'sha256:%064d' 2 > "$FN/digest"; echo '# another binary' >> "$FN/rootfs/usr/local/lib/portcullis/nodeagent-amd64"
+OUT="$(fnode)"
+case "$OUT" in *"not its pinned digest: nothing installed"*"rc=1") t_pass "first node: an image that isn't the pinned digest (another binary) → refused" ;; *) t_fail "first node digest: $OUT" ;; esac
+expect_eq "first node: a refused image installs nothing, mounts nothing and adopts nothing" \
+  "$(grep -c '^agent \| images mount ' "$FN/calls"):$(cmp -s "$FP/usr/local/lib/portcullis/nodeagent" "$FN/installed.before" && echo unchanged)" "0:unchanged"
+printf '%s' "${FN_IMG##*@}" > "$FN/digest"; cp "$FN/agent.sh" "$FN/rootfs/usr/local/lib/portcullis/nodeagent-amd64"
+# Absent: pulled by its digest, else refused.
+rm -f "$FN/present" "$FN/calls"
+OUT="$(fnode)"
+case "$OUT" in *"couldn't be pulled by its digest: nothing installed"*"rc=1") t_pass "first node: the image absent and not pullable → refused" ;; *) t_fail "first node pull: $OUT" ;; esac
+expect_eq "first node: the pull is by the pinned reference" "$(grep -c "^k3s ctr -n k8s.io images pull --platform linux/amd64 $FN_IMG$" "$FN/calls")" 1
+touch "$FN/present"
+# Security review: the Node is k3s's --node-name here, the only one with
+# the first mesh address.
+fn_nodes node-1=10.215.0.1 rogue=10.215.0.1
+rm -f "$FN/calls"
+OUT="$(fnode)"
+case "$OUT" in *"this host's Node node-1 must be the only Node with InternalIP 10.215.0.1"*"rc=1") t_pass "first node: another Node claiming the first mesh address → refused" ;; *) t_fail "first node rogue: $OUT" ;; esac
+fn_nodes node-1=10.215.0.9 rogue=10.215.0.1
+OUT="$(fnode)"
+case "$OUT" in *"must be the only Node with InternalIP 10.215.0.1"*"rc=1") t_pass "first node: a rogue Node holding the address, this host's elsewhere → refused (never adopted as the rogue)" ;; *) t_fail "first node rogue2: $OUT" ;; esac
+expect_eq "first node: no adoption for a mismatched Node" "$(grep -c '^agent ' "$FN/calls")" 0
+fn_nodes node-1=10.215.0.1
+sed -i.bak "/--node-name=/d" "$FP/etc/systemd/system/k3s.service"
+OUT="$(fnode)"
+case "$OUT" in *"k3s's unit here names no --node-name"*"rc=1") t_pass "first node: no --node-name in k3s's unit → refused" ;; *) t_fail "first node no name: $OUT" ;; esac
+mv "$FP/etc/systemd/system/k3s.service.bak" "$FP/etc/systemd/system/k3s.service"
+rm -rf "$FP/var/lib/rancher/k3s/server"; rm -f "$FN/calls"
+OUT="$(fnode)"
+expect_eq "first node: not init's k3s server host → nothing (no cluster call)" "$OUT:$(cat "$FN/calls" 2>/dev/null)" "rc=0:"
+OUT="$(fnode PORTCULLIS_NODEADM_IMAGE=)"
+expect_eq "first node: no nodeadm → nothing" "$OUT" "rc=0"
+expect_eq "up adopts the first node after a waited release; kube check too" \
+  "$(grep -c '^  kube_cluster_check; \[ "\${#wait\[@\]}" -eq 0 \] || kube_first_nodeagent || true  #\|; ( kube_first_nodeagent ) || true$' "$HERE/../scripts/lib/kube.sh")" 2
+# Found live (Task 30): a background port-forward inherited the CLI lock
+# (fd 9) and, left behind, held it: params-sync waited for ever and no
+# join passed waiting_admission. Every background forward closes fd 9.
+expect_eq "every background kubectl port-forward closes the CLI lock's fd 9" \
+  "$(grep -hE 'port-forward .*&( pid=\$!)?$' "$HERE"/../scripts/lib/*.sh | grep -vEc '9>&- &( pid=\$!)?$')" 0
+expect_eq "the background port-forwards (kube_forward_core, _kube_with_forward, the probe's)" "$(grep -hE 'port-forward .*9>&- &( pid=\$!)?$' "$HERE"/../scripts/lib/*.sh | wc -l | tr -d ' ')" 3
+# Review I1: a backgrounded kube_ctl is a forked subshell; bash <= 5.2
+# doesn't exec its last command, so `kill $!` ended the subshell and left
+# kubectl running. kubectl itself is the background child.
+expect_eq "no background port-forward runs through the kube_ctl function" \
+  "$(grep -hE 'kube_ctl .*port-forward.*&[[:space:]]*($|[a-z_]+=\$!)' "$HERE"/../scripts/lib/*.sh | grep -c .)" 0
+expect_eq "every background port-forward is kubectl itself, on the install's context" \
+  "$(grep -hE 'port-forward .*&[[:space:]]*($|pid=\$!$)' "$HERE"/../scripts/lib/*.sh | grep -vc '^[[:space:]]*kubectl --context "\$PORTCULLIS_KUBE_CONTEXT" ')" 0
+# Review M2: every backgrounded command in the CLI (forwards, their
+# watchers, _kube_bounded's job and watchdog) closes the lock's fd 9.
+BG_ALL="$(grep -nE '(^|[^&>|])&[[:space:]]*($|[a-z_]+=\$!)' "$HERE"/../scripts/lib/*.sh "$HERE"/../portcullis | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#')"
+expect_eq "every backgrounded command in scripts/lib closes the CLI lock's fd 9" \
+  "$(printf '%s\n' "$BG_ALL" | grep . | grep -vc '9>&- &')" 0
+expect_eq "the backgrounded commands found (3 forwards, 2 watchers, _kube_bounded's 2)" "$(printf '%s\n' "$BG_ALL" | grep -c .)" 7
+expect_eq "the three background port-forwards are found by the kubectl-itself check" "$(grep -hE 'port-forward .*&[[:space:]]*($|pid=\$!$)' "$HERE"/../scripts/lib/*.sh | grep -c .)" 3
+# Live behaviour: kube_port_forward_stop / the watcher end kubectl itself
+# (a stub that sleeps under a unique name), whatever bash execs.
+PFB="$(mktemp -d)"
+cat > "$PFB/kubectl" <<'STUB'
+#!/usr/bin/env bash
+echo "Forwarding from 127.0.0.1:41234 -> 8200"
+exec -a pf-stub-sleep-4711 sleep 300
+STUB
+chmod +x "$PFB/kubectl"
+OUT="$(PATH="$PFB:$PATH" PORTCULLIS_KUBE_CONTEXT=ci bash -c '
+  source "'"$HERE"'/../scripts/lib/common.sh" >/dev/null 2>&1
+  kube_ns() { echo portcullis; }
+  kube_port_forward vault 8200 >/dev/null; kube_port_forward_stop
+  sleep 0.5; pgrep -f "pf-stub-sleep-471[1]" | grep -c . || true' 2>/dev/null)"
+expect_eq "kube_port_forward_stop ends kubectl itself (no orphan)" "$OUT" 0
+pkill -f "pf-stub-sleep-471[1]" 2>/dev/null || true
+OUT="$(PATH="$PFB:$PATH" PORTCULLIS_KUBE_CONTEXT=ci bash -c '
+  source "'"$HERE"'/../scripts/lib/common.sh" >/dev/null 2>&1
+  kube_ns() { echo portcullis; }
+  _kube_forward pod/vault-0 8200 >/dev/null' >/dev/null 2>&1; sleep 2.5; pgrep -f "pf-stub-sleep-471[1]" | grep -c . || true)"
+expect_eq "_kube_forward's kubectl ends with the CLI (no orphan)" "$OUT" 0
+pkill -f "pf-stub-sleep-471[1]" 2>/dev/null || true
+rm -rf "$PFB"
+
+# ── ./portcullis ha status | enable (plan Task 31) ──
+# A kubectl stub as the cluster: the Hub pod hub-abc answers `hub ha
+# checklist` from $HE/view.json; PVCs, pods and the writers' replicas are
+# files under $HE/k; every call's argv goes to calls, writes to order.
+HE="$WORK/haenable"
+rm -rf "$HE"; mkdir -p "$HE/bin" "$HE/root/secrets/kube" "$HE/k"
+printf 'CONTAINER_RUNTIME=kubernetes\nPORTCULLIS_KUBE_CONTEXT=ci\nPORTCULLIS_NAMESPACE=portcullis\nPORTCULLIS_DOMAIN=ha.example.org\nDNS_PROVIDER=cloudflare\nCLOUDFLARE_API_TOKEN=CF-SECRET-TOKEN-9\n' > "$HE/root/.env"
+cat > "$HE/bin/kubectl" <<'KSTUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HE/calls"
+a="$*"; a="${a#--context ci }"; a="${a#-n portcullis }"
+set -f; set -- $a
+case "$a" in
+  "get lease portcullis-hub -o jsonpath={.spec.holderIdentity}") printf 'hub-abc' ;;
+  "get pod hub-abc -o name") echo pod/hub-abc ;;
+  "exec pod/hub-abc -c hub -- hub ha checklist")
+    [ -s "$HE/view.json" ] || { echo "the Hub isn't running" >&2; echo "command terminated with exit code 1" >&2; exit 1; }
+    cat "$HE/view.json" ;;
+  "get configmap portcullis-vault-shrink -o json") echo 'Error from server (NotFound): configmaps "portcullis-vault-shrink" not found' >&2; exit 1 ;;
+  "get pvc "*" -o jsonpath={.status.phase}") [ -e "$HE/k/pvc-$3" ] || { echo "Error from server (NotFound)" >&2; exit 1; }; [ -e "$HE/k/pending-$3" ] && echo Pending || echo Bound ;;
+  "delete pvc "*) rm -f "$HE/k/pvc-$3" "$HE/k/pending-$3"; echo "delete pvc $3" >> "$HE/order" ;;
+  "get pvc "*" -o name") [ -e "$HE/k/pvc-$3" ] && echo "persistentvolumeclaim/$3" || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
+  "get pvc "*" -o json") [ -e "$HE/k/pvc-$3" ] || exit 1
+    echo '{"metadata":{"name":"'"$3"'","annotations":{"portcullis.io/uid":"10001","portcullis.io/gid":"10001","portcullis.io/mode":"0750","other":"x"}},"spec":{"resources":{"requests":{"storage":"1Gi"}}}}' ;;
+  "get pvc "*) [ "$#" = 3 ] && [ -e "$HE/k/pvc-$3" ] || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
+  "get deployment "*" -o name") [ -e "$HE/k/deploy-$3" ] && echo "deployment.apps/$3" || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
+  "get deployment "*" -o jsonpath={.spec.replicas}") [ -e "$HE/k/deploy-$3" ] || exit 1; cat "$HE/k/deploy-$3" ;;
+  "scale deployment "*) d="$3" r="${4#--replicas=}"; echo "$r" > "$HE/k/deploy-$d"; echo "scale $d $r" >> "$HE/order" ;;
+  "wait --for=delete pod -l portcullis.io/component="*) echo "gone ${5#portcullis.io/component=}" >> "$HE/order" ;;
+  "get pods -l portcullis.io/component="*" -o json") echo '{"items":[]}' ;;
+  "get pods -o json") cat "$HE/k/pods.json" 2>/dev/null || echo '{"items":[]}' ;;
+  "create -f -")
+    j="$(cat)"; k="$(printf '%s' "$j" | jq -r .kind)" n="$(printf '%s' "$j" | jq -r .metadata.name)"
+    case "$k" in
+      Pod) c="$(printf '%s' "$j" | jq -r '.spec.volumes[] | select(.name == "vol") | .persistentVolumeClaim.claimName')"
+        ro="$(printf '%s' "$j" | jq -r '.spec.volumes[] | select(.name == "vol") | .persistentVolumeClaim.readOnly')"
+        echo "$c" > "$HE/k/pod-$n"; printf '%s' "$j" > "$HE/k/podjson-$c"; echo "create pod $c ro=$ro" >> "$HE/order" ;;
+      PersistentVolumeClaim) printf '%s' "$j" > "$HE/k/pvc-$n"; echo "create pvc $n" >> "$HE/order" ;;
+    esac ;;
+  "wait --for=condition=Ready pod/"*) ;;
+  "delete pod "*) echo "delete pod $(cat "$HE/k/pod-$3" 2>/dev/null)" >> "$HE/order"; rm -f "$HE/k/pod-$3" ;;
+  "wait --for=delete pod/"*) ;;
+  "exec "*" -- find /vol "*) echo "empty $(cat "$HE/k/pod-$2")" >> "$HE/order" ;;
+  "exec "*" -- sh -c cd /vol && find . -mindepth 1 -maxdepth 1"*) echo 2 ;;
+  "exec "*" -- tar -cf - -C /vol -T /tmp/list") echo "tar from $(cat "$HE/k/pod-$2")" >> "$HE/order"; echo TARDATA ;;
+  "exec -i "*" -- tar -xpf - -C /vol") cat >/dev/null; echo "untar into $(cat "$HE/k/pod-$3")" >> "$HE/order"
+    [ ! -e "$HE/int-on-untar" ] || { rm -f "$HE/int-on-untar"; kill -INT "$HA_CLI_PID"; sleep 1; }; [ ! -e "$HE/fault-tar" ] ;;
+  "exec "*" -- sh -c cd /vol || exit 3"*)
+    c="$(cat "$HE/k/pod-$2")"
+    if [ -e "$HE/fault-manifest" ] && [ "${c%-r}" != "$c" ]; then printf '%064d\n' 2; else printf '%064d\n' 1; fi ;;
+  "apply --server-side "*) cat > "$HE/k/applied.$(date +%s%N)"; echo "apply" >> "$HE/order" ;;
+  "get service "*" -o jsonpath={.spec.type}") [ -e "$HE/k/svc-$3" ] && cat "$HE/k/svc-$3" || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
+  "delete service "*) rm -f "$HE/k/svc-$3"; echo "delete service $3" >> "$HE/order" ;;
+  "get deployment "*" -o json") [ -e "$HE/k/deploy-$3" ] || exit 1; c=hub-state; [ ! -e "$HE/k/onrep-$3" ] || c=hub-state-r; echo '{"spec":{"template":{"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"'"$c"'"}}]}}}}' ;;
+  "-n cnpg-system get cluster.postgresql.cnpg.io portcullis-pg -o json") cat "$HE/k/cluster.json" 2>/dev/null || exit 1 ;;
+  "get secret frontdoor-cert -o json") cat "$HE/k/frontdoor-cert.json" 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
+  "-n portcullis-ingress get secret traefik-default-cert -o json") cat "$HE/k/tdc.json" 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; } ;;
+  "exec "*" -- cat /vol/acme.json") cat "$HE/acme.json" ;;
+  "get statefulset vault -o jsonpath={.spec.replicas}") printf 3 ;;
+  "--request-timeout=5s exec vault-"*" -c vault -- vault status -format=json")
+    if [ -e "$HE/k/vault-down-$3" ]; then echo "error: unable to upgrade connection: container not found" >&2; exit 1
+    elif [ -e "$HE/k/vault-active-$3" ]; then echo '{"ha_enabled":true,"is_self":true}'; else echo '{"ha_enabled":true,"is_self":false}'; fi ;;
+  *) echo "unexpected kubectl $*" >&2; exit 98 ;;
+esac
+KSTUB
+chmod +x "$HE/bin/kubectl"
+# Vault: vault-0 is the active voter unless a test says otherwise.
+touch "$HE/k/vault-active-vault-0"
+he_green='{"experimental":true,"enabled":false,"checklist":[{"id":"nodes","ok":true,"text":""},{"id":"watchdog","ok":true,"text":""}],"guarantee":"Degraded: one more failure may lose the last writes","nodes":[{"name":"n1","role":"server","class":"cloud","site":"main","ready":true,"fencing":false,"n_minus_1":"green"}],"quorum":{"etcd":{"voters":1,"healthy":1},"vault":{"voters":1,"healthy":1},"sentinel":{"voters":0,"healthy":0}},"frontdoor":{"state":"","error":""},"warnings":[]}'
+# hacli <stdin> <setup code> <args…> — cmd_ha in the CLI's libraries.
+hacli() {
+  local in="$1" setup="$2"; shift 2
+  rm -f "$HE/calls" "$HE/order"
+  RC=0
+  printf '%s' "$in" | (unset CONTAINER_RUNTIME _RT_CHECKED; export PATH="$HE/bin:$PATH" PORTCULLIS_ROOT="$HE/root" HE HA_POLL=0
+    bash -c 'cd "$PORTCULLIS_ROOT"; for l in $(sed -n "s/^for _lib in \(.*\); do\$/\1/p" "$1/portcullis"); do . "$1/scripts/lib/$l.sh"; done
+      kube_runtime_check() { :; }; runtime_check() { :; }; export HA_CLI_PID=$$; eval "$2"; shift 2; cmd_ha "$@"' _ "$HERE/.." "$setup" "$@") >"$HE/out" 2>"$HE/err" || RC=$?
+  OUT="$(cat "$HE/out")"; ERR="$(cat "$HE/err")"
+}
+he_writes() { grep -cE ' (apply|create|patch|scale|delete|annotate|label|replace|run|rollout|set|edit|cp) ' "$HE/calls" 2>/dev/null || true; }
+
+# Docker: refused before anything.
+printf 'CONTAINER_RUNTIME=docker\nPORTCULLIS_DOMAIN=ha.example.org\n' > "$HE/root.docker.env"
+cp "$HE/root/.env" "$HE/root.kube.env"; cp "$HE/root.docker.env" "$HE/root/.env"
+hacli "" "" enable --yes
+case "$RC:$ERR" in "1:"*"high availability needs Kubernetes"*) t_pass "ha enable: refuses on docker: 'high availability needs Kubernetes'" ;; *) t_fail "ha enable docker: $RC $ERR" ;; esac
+expect_eq "ha enable on docker: no cluster call, no record" "$( (cat "$HE/calls" 2>/dev/null || true) | grep -c .):$(ls "$HE/root/secrets/kube")" "0:"
+hacli "" "" status
+case "$RC:$ERR" in "1:"*"high availability needs Kubernetes"*) t_pass "ha status: refuses on docker" ;; *) t_fail "ha status docker: $RC $ERR" ;; esac
+cp "$HE/root.kube.env" "$HE/root/.env"
+
+# A red checklist (the Hub's, and the CLI's own) changes nothing.
+printf '%s' "$he_green" | jq -c '.checklist[1] = {id: "watchdog", ok: false, text: "node n3 has no watchdog: fencing can'"'"'t be confirmed"}' > "$HE/view.json"
+hacli "" "" enable --yes
+case "$RC:$ERR" in "1:"*"Watchdogs (fencing): node n3 has no watchdog"*"1 checklist item(s) not green: nothing changed"*) t_pass "ha enable: a red checklist item refuses, naming it" ;; *) t_fail "ha enable red: $RC $ERR" ;; esac
+expect_eq "ha enable: a red checklist changes nothing (no kubectl write recorded, no record)" "$(he_writes):$(ls "$HE/root/secrets/kube")" "0:"
+# N−1 before the switch: shown, not gated (the single-node shape is never
+# N−1 green); with HA on it gates like every item.
+printf '%s' "$he_green" | jq -c '.checklist += [{id: "n_minus_1", ok: false, text: "the N−1 check isn'"'"'t green"}]' > "$HE/view.json"
+hacli "" "need_env; ha_enable_step_checklist; echo PASSED" status
+case "$RC:$OUT:$ERR" in "0:"*PASSED*":"*"N−1 isn't green yet"*"step (10) requires it green"*) t_pass "ha enable step 1: a red N−1 before the switch is shown, not gated" ;; *) t_fail "n1 off: $RC $OUT $ERR" ;; esac
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_enable_step_checklist; echo PASSED" status
+case "$RC:$OUT:$ERR" in "1:"*"N−1 check: the N−1 check isn't green"*) t_pass "ha enable step 1: a red N−1 with HA on refuses" ;; *) t_fail "n1 on: $RC $OUT $ERR" ;; esac
+printf '%s' "$he_green" > "$HE/view.json"
+sed -i.bak '/^CLOUDFLARE_API_TOKEN=/d' "$HE/root/.env"
+hacli "" "" enable --yes
+case "$RC:$ERR" in "1:"*"DNS provider (DNS_PROVIDER=cloudflare) must be automated with its credentials"*"nothing changed"*) t_pass "ha enable: the front door's DNS credentials missing → refused" ;; *) t_fail "ha enable no creds: $RC $ERR" ;; esac
+expect_eq "ha enable: the CLI's red item changes nothing either" "$(he_writes):$(ls "$HE/root/secrets/kube")" "0:"
+cp "$HE/root.kube.env" "$HE/root/.env"
+rm -f "$HE/view.json"
+hacli "" "" enable --yes
+case "$RC:$ERR" in "1:"*"can't read the Hub's HA checklist (the Hub isn't running): nothing changed"*) t_pass "ha enable: an unreadable checklist refuses" ;; *) t_fail "ha enable no hub: $RC $ERR" ;; esac
+expect_eq "ha enable: an unreadable checklist changes nothing" "$(he_writes):$(ls "$HE/root/secrets/kube")" "0:"
+printf '%s' "$he_green" > "$HE/view.json"
+hacli "" "" enable
+case "$RC:$ERR" in "2:"*"no terminal to confirm on: pass --yes"*) t_pass "ha enable: no terminal and no --yes → usage error" ;; *) t_fail "ha enable no tty: $RC $ERR" ;; esac
+
+# test_ha_enable_resumes_each_step: every step stubbed (logging its name);
+# a fault after step n's work (before its record) → a re-run starts at n,
+# the recorded steps 1..n-1 are never run again; after a full run nothing
+# runs again.
+HE_STUBS='for s in $HA_ENABLE_STEPS; do eval "ha_enable_step_$s() { echo $s >> \"\$HE/ran\"; [ \"\${HE_FAULT:-}\" != $s ] || fail \"fault in $s\"; }"; done'
+he_resume_ok=1
+for f in checklist confirm installs volumes switch postgres vault sessions frontdoor status; do
+  rm -f "$HE/root/secrets/kube/ha-enable.json" "$HE/ran"
+  hacli "" "$HE_STUBS; export HE_FAULT=$f" enable --yes
+  first="$(tr '\n' ' ' < "$HE/ran")"
+  n="$(jq -r '.done | length' "$HE/root/secrets/kube/ha-enable.json" 2>/dev/null || echo 0)"
+  rm -f "$HE/ran"
+  hacli "" "$HE_STUBS" enable --yes
+  second="$(tr '\n' ' ' < "$HE/ran")"
+  want_n=$(( $(printf '%s\n' checklist confirm installs volumes switch postgres vault sessions frontdoor status | grep -n "^$f\$" | cut -d: -f1) - 1 ))
+  case "$first" in *"$f ") ;; *) he_resume_ok=0; t_fail "fault at $f: first run ran '$first'" ;; esac
+  [ "$n" = "$want_n" ] || { he_resume_ok=0; t_fail "fault at $f: $n steps recorded, want $want_n"; }
+  case "$second" in "$f "*) ;; *) he_resume_ok=0; t_fail "fault at $f: the re-run began with '$second'" ;; esac
+  expect_eq "ha enable: after a fault at $f the re-run runs each remaining step once" "$(printf '%s' "$second" | wc -w | tr -d ' ')" $((10 - want_n))
+done
+[ "$he_resume_ok" = 0 ] || t_pass "test_ha_enable_resumes_each_step: a fault at step n → the re-run starts at n, steps 1..n-1 not repeated"
+expect_eq "ha enable: the record names every step in order with its number" "$(jq -r '[.done[] | "\(.n):\(.step)"] | join(" ")' "$HE/root/secrets/kube/ha-enable.json")" \
+  "1:checklist 2:confirm 3:installs 4:volumes 5:switch 6:postgres 7:vault 8:sessions 9:frontdoor 10:status"
+expect_eq "ha enable: the record is 0600" "$(stat -c %a "$HE/root/secrets/kube/ha-enable.json" 2>/dev/null || stat -f %Lp "$HE/root/secrets/kube/ha-enable.json")" 600
+rm -f "$HE/ran"
+hacli "" "$HE_STUBS" enable --yes
+case "$RC:$OUT$ERR" in "0:"*"every step of ha enable is done"*) t_pass "ha enable: done → nothing runs again" ;; *) t_fail "ha enable done: $RC $ERR" ;; esac
+expect_eq "ha enable: done → no step ran" "$(cat "$HE/ran" 2>/dev/null)" ""
+
+# Stop (SIGINT) between steps: the record holds the finished steps (valid
+# JSON), the CLI says how to resume, the re-run resumes there.
+rm -f "$HE/root/secrets/kube/ha-enable.json" "$HE/ran"
+hacli "" "$HE_STUBS; ha_enable_step_installs() { echo installs >> \"\$HE/ran\"; kill -INT \$HA_CLI_PID; sleep 1; echo after >> \"\$HE/ran\"; }" enable --yes
+case "$RC:$ERR" in "130:"*"ha enable stopped"*"resume at step 3 (installs)"*) t_pass "ha enable: Stop (SIGINT) between steps leaves a resumable record" ;; *) t_fail "ha enable SIGINT: $RC $ERR" ;; esac
+expect_eq "ha enable: after SIGINT the record is whole (steps 1-2), nothing past the stop ran" \
+  "$(jq -r '[.done[].step] | join(" ")' "$HE/root/secrets/kube/ha-enable.json"):$(grep -c after "$HE/ran")" "checklist confirm:0"
+rm -f "$HE/ran"
+hacli "" "$HE_STUBS" enable --yes
+expect_eq "ha enable: after SIGINT the re-run resumes at step 3" "$RC:$(head -n1 "$HE/ran")" "0:installs"
+
+# ha status mid-way: the record's progress; the Hub stopped by step 4.
+printf '{"v":1,"done":[{"step":"checklist","n":1,"at":"t"},{"step":"confirm","n":2,"at":"t"},{"step":"installs","n":3,"at":"t"},{"step":"volumes","n":4,"at":"t"}]}' > "$HE/root/secrets/kube/ha-enable.json"
+rm -f "$HE/view.json"
+hacli "" "" status
+case "$RC:$OUT" in "0:High availability: off"*"ha enable: 4 of 10 steps done; next: step 5 (switch)"*"The Hub is stopped by ha enable"*) t_pass "ha status: the progress, and the Hub stopped by ha enable after step 4" ;; *) t_fail "ha status mid: $RC $OUT" ;; esac
+printf '%s' "$he_green" > "$HE/view.json"
+hacli "" "" status
+case "$RC:$OUT" in "0:"*"ok       3 or more nodes"*"Guarantee: Degraded"*"Quorum: etcd 1/1, Vault 1/1, Sentinel 0/0"*"n1"*"server"*"main"*) t_pass "ha status: the checklist, guarantee, quorum and nodes" ;; *) t_fail "ha status: $RC $OUT" ;; esac
+hacli "" "" status --json
+expect_eq "ha status --json: {ha, enable, hub}" "$(printf '%s' "$OUT" | jq -c '[.ha, (.enable.done | length), .hub.experimental]')" '[false,4,true]'
+expect_eq "ha status reads only" "$(he_writes)" 0
+# N−1 yellow by ruling P7 (controller ruling): the Hub's item is ok with its
+# reason; ha status prints the reason on the ok line, and step 10's green
+# test passes it, while a not-ok N−1 still blocks.
+# The CLI's libraries in this shell, as the entrypoint sources them.
+# shellcheck disable=SC1090  # its own libraries, by name
+ha_libs() { for l in $(sed -n "s/^for _lib in \(.*\); do\$/\1/p" "$HERE/../portcullis"); do . "$HERE/../scripts/lib/$l.sh"; done; }
+he_p7="$(printf '%s' "$he_green" | jq -c '.checklist |= map(select(.id != "n_minus_1")) + [{id: "n_minus_1", ok: true, text: "yellow on n1, n2 and n3 (P7), which passes: if one fails, every core set keeps its minimum"}]')"
+printf '%s' "$he_p7" > "$HE/view.json"
+hacli "" "" status
+case "$RC:$OUT" in "0:"*"  ok       N−1 check: yellow on n1, n2 and n3 (P7), which passes"*) t_pass "ha status: an ok N−1 yellow by P7 says why it passes" ;; *) t_fail "ha status P7: $RC $OUT" ;; esac
+case "$OUT" in *"ok       3 or more nodes:"*) t_fail "ha status: an ok item without a text got a colon: $OUT" ;; *) t_pass "ha status: ok items without a text print the label alone" ;; esac
+# Below three servers (Task 33b ruling A after VM run 46194242002): no fault
+# tolerance; ha status and status say so, nothing at three.
+he_two="$(printf '%s' "$he_green" | jq -c '.enabled = true | .nodes = [.nodes[0], (.nodes[0] | .name = "n2"), (.nodes[0] | .name = "a1" | .role = "agent")]')"
+printf '%s' "$he_two" > "$HE/view.json"
+hacli "" "" status
+case "$RC:$OUT" in "0:"*"Servers: 2 Ready: below 3 servers there is no fault tolerance: a restart or reboot of one server makes the other lose quorum, and it can fence itself (reset); add servers back to 3 before any maintenance"*) t_pass "ha status: 2 servers (an agent not counted) → no fault tolerance, back to 3 first" ;; *) t_fail "ha status 2 servers: $RC $OUT" ;; esac
+printf '%s' "$he_two" | jq -c '.nodes += [(.nodes[0] | .name = "n3")]' > "$HE/view.json"
+hacli "" "" status
+case "$OUT" in *"no fault tolerance"*) t_fail "ha status 3 servers warns: $OUT" ;; *) t_pass "ha status: 3 servers, no below-three line" ;; esac
+# A dead server adds no fault tolerance (Task 33b review M8): 3 listed,
+# 2 Ready → the warning, naming both counts.
+printf '%s' "$he_two" | jq -c '.nodes += [(.nodes[0] | .name = "n3" | .ready = false)]' > "$HE/view.json"
+hacli "" "" status
+case "$OUT" in *"Servers: 2 Ready (of 3): below 3 servers there is no fault tolerance"*) t_pass "ha status: 3 servers, one NotReady → the below-three line (2 Ready of 3)" ;; *) t_fail "ha status 3 servers one dead: $OUT" ;; esac
+printf '%s' "$he_green" > "$HE/view.json"
+hacli "" "" status
+case "$OUT" in *"no fault tolerance"*) t_fail "ha status warns with HA off in the Hub: $OUT" ;; *) t_pass "ha status: HA not on in the Hub, no below-three line" ;; esac
+OUT="$( (cd "$HE/root" && ha_libs; export C_YELLOW="" C_NC=""; kube_ha_servers_line 2; kube_ha_servers_line 3; kube_ha_servers_line null) 2>&1)"
+expect_eq "status: below-three line at 2, nothing at 3, unknown said" "$OUT" "$(printf '  ! kubernetes: 2 Ready server(s): below 3 servers there is no fault tolerance: a restart or reboot of one server makes the other lose quorum, and it can fence itself (reset); add servers back to 3 before any maintenance (./portcullis node add)\n  ! kubernetes: couldn'"'"'t count the servers (the Nodes unreadable): whether a server can be restarted safely is unknown')"
+OUT="$( (cd "$HE/root" && ha_libs; kube_ctl() { [ "$*" = "get nodes -l node-role.kubernetes.io/control-plane=true -o json" ] && echo '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"status":{"conditions":[{"type":"MemoryPressure","status":"False"},{"type":"Ready","status":"True"}]}},{"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}},{}]}'; }; kube_ha_server_count; kube_ctl() { return 1; }; kube_ha_server_count) 2>&1)"
+expect_eq "status: the Ready servers counted from the control-plane Nodes (a NotReady / unknown one not: review M8); unreadable → null" "$(printf '%s' "$OUT" | tr '\n' ' ')" "2 null"
+he_g7="$(printf '%s' "$he_p7" | jq -c '.enabled = true | .quorum = {etcd: {voters: 3, healthy: 3}, vault: {voters: 3, healthy: 3}, sentinel: {voters: 3, healthy: 3}} | .guarantee = "Zero loss on one failure" | .frontdoor = {state: "leading"} | .volumes = [] | .checklist |= map(.ok = (.ok or .id != "n_minus_1"))')"
+RC=0; OUT="$(cd "$HE/root" && ha_libs; _ha_green "$he_g7")" || RC=$?
+expect_eq "step 10: N−1 yellow by P7 (ok) is green" "$RC:$OUT" "0:"
+RC=0; OUT="$(cd "$HE/root" && ha_libs; _ha_green "$(printf '%s' "$he_g7" | jq -c '.checklist |= map(if .id == "n_minus_1" then .ok = false | .text = "the N−1 check isn'"'"'t green" else . end)')")" || RC=$?
+case "$OUT" in *"N−1 check: the N−1 check isn't green"*) t_pass "step 10: any other N−1 yellow still blocks" ;; *) t_fail "step 10 other yellow: $RC $OUT" ;; esac
+# wg-data-r with no consumer (controller ruling): the VPN off (no wg in
+# COMPOSE_PROFILES) leaves it out of step 10's volume check; another
+# volume, or wg-data-r with the VPN on, still blocks.
+he_gv="$(printf '%s' "$he_g7" | jq -c '.volumes = [{name: "hub-state-r", robustness: "healthy"}, {name: "wg-data-r", robustness: "unknown"}]')"
+hagreen() { (cd "$HE/root" && export COMPOSE_PROFILES="$1" && ha_libs; _ha_green "$2"); }
+expect_eq "step 10: wg-data-r unknown with the VPN off is left out" "$(hagreen "monitoring" "$he_gv")" ""
+expect_eq "step 10: wg-data-r unknown with the VPN on blocks" "$(hagreen "monitoring,wg" "$he_gv")" "volume wg-data-r: unknown"
+expect_eq "step 10: another unknown volume blocks with the VPN off" "$(hagreen "" "$(printf '%s' "$he_gv" | jq -c '.volumes[0].robustness = "degraded"')")" "volume hub-state-r: degraded"
+rm -f "$HE/root/secrets/kube/ha-enable.json"
+
+# test_ha_enable_never_two_writers (step 4, real code against the stub):
+# the writers are at 0 and gone before any helper pod; the copy's target
+# is <pvc>-r on the replicated class with Helm's ownership; the source is
+# mounted read-only; a fault in the copy (the stream, or the manifests
+# differing) → refused, the writers stay at 0 on their old volumes (never
+# scaled up, never pointed at the new one), both helpers removed.
+he_vols() { rm -rf "$HE/k"; mkdir -p "$HE/k"; for v in hub-state hub-secrets hub-backups domains-data wg-data; do touch "$HE/k/pvc-$v"; done; for d in hub domains wg; do echo 1 > "$HE/k/deploy-$d"; done; touch "$HE/k/vault-active-vault-0"; }
+he_vols
+hacli "" "" status >/dev/null
+hacli "" "need_env; ha_enable_step_volumes; exit 0" status
+expect_eq "ha enable step 4: copied" "$RC:$(grep -c '^create pvc .*-r$' "$HE/order"):$(grep -c '^untar into ' "$HE/order")" "0:5:5"
+first_pod="$(grep -n '^create pod' "$HE/order" | head -n1 | cut -d: -f1)"
+last_scale="$(grep -n '^gone ' "$HE/order" | tail -n1 | cut -d: -f1)"
+expect_eq "test_ha_enable_never_two_writers: hub, domains, wg at 0 and gone before the first helper pod" \
+  "$(grep -c '^scale \(hub\|domains\|wg\) 0$' "$HE/order"):$([ "$last_scale" -lt "$first_pod" ] && echo before)" "3:before"
+expect_eq "step 4: no writer ever scaled up" "$(grep -c '^scale .* [1-9]' "$HE/order")" 0
+expect_eq "step 4: every source mounted read-only, every target read-write" \
+  "$(grep -c '^create pod [a-z-]*[^r] ro=true$\|^create pod [a-z-]*-[^r][a-z]* ro=true$' "$HE/order"):$(grep -c '^create pod .*-r ro=false$' "$HE/order")" "5:5"
+expect_eq "step 4: every helper pod removed" "$(grep -c '^create pod' "$HE/order"):$(grep -c '^delete pod' "$HE/order")" "10:10"
+expect_eq "step 4: the new PVCs: replicated class, the owner annotations, Helm's ownership" \
+  "$(jq -c '[.spec.storageClassName, .metadata.labels["app.kubernetes.io/managed-by"], .metadata.annotations["meta.helm.sh/release-name"], .metadata.annotations["meta.helm.sh/release-namespace"], .metadata.annotations["portcullis.io/uid"], .metadata.annotations.other, .spec.resources.requests.storage]' "$HE/k/pvc-hub-state-r")" \
+  '["portcullis-core-replicated","Helm","portcullis","portcullis","10001",null,"1Gi"]'
+expect_eq "step 4: the replicated side's helper runs where Longhorn does (main, not small), the local side's tolerates small" \
+  "$(jq -c '[.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions, .spec.tolerations]' "$HE/k/podjson-hub-state-r"):$(jq -c '[.spec.affinity, .spec.tolerations[0].key]' "$HE/k/podjson-hub-state")" \
+  '[[{"key":"portcullis.io/site","operator":"In","values":["main"]},{"key":"portcullis.io/class","operator":"NotIn","values":["small"]}],null]:[null,"portcullis.io/small"]'
+# A stopped copy left an unbound <pvc>-r (maybe on a node without Longhorn): made again; a bound one is kept.
+he_vols; echo '{}' > "$HE/k/pvc-hub-state-r"; touch "$HE/k/pending-hub-state-r" "$HE/k/pvc-wg-data-r"
+hacli "" "need_env; ha_enable_step_volumes; exit 0" status
+expect_eq "step 4: an unbound <pvc>-r is deleted and made again, a bound one kept" \
+  "$RC:$(grep -c '^delete pvc hub-state-r$' "$HE/order"):$(grep -c '^create pvc hub-state-r$' "$HE/order"):$(grep -c 'pvc wg-data-r$' "$HE/order")" "0:1:1:0"
+for fault in fault-tar fault-manifest; do
+  he_vols; touch "$HE/$fault"
+  hacli "" "need_env; ha_enable_step_volumes; exit 0" status
+  case "$RC:$ERR" in "1:"*"the copy of hub-state failed"*"stay stopped on their old volumes"*) t_pass "step 4 ($fault): refused, naming the volume and how to resume" ;; *) t_fail "step 4 $fault: $RC $ERR" ;; esac
+  expect_eq "test_ha_enable_never_two_writers ($fault): the writers stay at 0, never scaled up; both helpers removed" \
+    "$(cat "$HE/k/deploy-hub"):$(grep -c '^scale .* [1-9]' "$HE/order"):$(grep -c '^create pod' "$HE/order"):$(grep -c '^delete pod' "$HE/order")" "0:0:2:2"
+  expect_eq "step 4 ($fault): no Deployment pointed at the new volume" "$(grep -c ' patch \| set \| apply ' "$HE/calls")" 0
+  rm -f "$HE/$fault"
+done
+
+# frontdoor-env: the credentials reach the Secret through jq's environment
+# and kubectl's stdin, never argv.
+rm -f "$HE"/k/applied.*
+hacli "" "need_env; ha_frontdoor_env_sync; exit 0" status
+expect_eq "ha_frontdoor_env_sync: credentials.json = the provider and its dns-tool keys" \
+  "$(cat "$HE"/k/applied.* | jq -r '.data["credentials.json"]' | base64 -d | jq -c .)" '{"provider":"cloudflare","credentials":{"api_token":"CF-SECRET-TOKEN-9"}}'
+expect_eq "ha_frontdoor_env_sync: the token never on kubectl's argv" "$(grep -c 'CF-SECRET' "$HE/calls")" 0
+
+# Before Traefik moves (Task 29 carry; fix round 1, I2): the certificate
+# the HA ingress serves from the switch, valid for the account switch's
+# worst case + 7 days, chosen before anything changes: frontdoor-cert's
+# pair kept, else Traefik's ACME pair, else a traefik/dynamic pair, seeded
+# with Helm's ownership (the release adopts the Secret); the key on pipes
+# only. None → refused, naming each source, nothing written.
+he_vols; touch "$HE/k/pvc-traefik-acme"; rm -f "$HE"/k/applied.*
+he_cert() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days "$1" -subj "/CN=ha.example.org" \
+  -addext "subjectAltName=DNS:ha.example.org,DNS:*.ha.example.org" -keyout "$2.key" -out "$2.crt" >/dev/null 2>&1; }
+he_cert 30 "$HE/le"; he_cert 3 "$HE/near"
+he_b64() { base64 < "$1" | tr -d '\n'; }
+he_acme() { jq -n --arg c "$(he_b64 "$1.crt")" --arg k "$(he_b64 "$1.key")" '{letsencrypt: {Account: {Registration: {uri: "https://acme.example/acct/7"}, PrivateKey: "ACCOUNT-KEY"},
+  Certificates: [{domain: {main: "other.example.org"}, certificate: "X", key: "Y"}, {domain: {main: "ha.example.org", sans: ["*.ha.example.org"]}, certificate: $c, key: $k, Store: "default"}]}}' > "$HE/acme.json"; }
+he_acme "$HE/le"
+mkdir -p "$HE/home/traefik/dynamic"
+HE_SEED="export PORTCULLIS_HOME='$HE/home'; need_env; _ha_main_cert_plan && echo SRC=\$_HA_CERT_SRC && _ha_frontdoor_cert_seed; exit 0"
+hacli "" "$HE_SEED" status
+expect_eq "switch's certificate: Traefik's pair seeded, its account, Helm's ownership" \
+  "$RC|$(printf '%s' "$OUT" | grep -c '^SRC=acme$')|$(cat "$HE"/k/applied.* | jq -c --arg c "$(he_b64 "$HE/le.crt")" --arg k "$(he_b64 "$HE/le.key")" '[.metadata.name, .metadata.labels["app.kubernetes.io/managed-by"], .metadata.annotations["meta.helm.sh/release-name"], .metadata.annotations["helm.sh/resource-policy"], (.data["tls.crt"] == $c), (.data["tls.key"] == $k), (.data["account-uri"] | @base64d)]')" \
+  '0|1|["frontdoor-cert","Helm","portcullis","keep",true,true,"https://acme.example/acct/7"]'
+expect_eq "switch's certificate: no key on argv, the helpers removed" "$(grep -c 'PRIVATE\|ACCOUNT-KEY' "$HE/calls"):$(grep -c '^delete pod traefik-acme' "$HE/order")" "0:2"
+# A current pair already in frontdoor-cert (a resumed switch): kept.
+rm -f "$HE"/k/applied.*
+jq -n --arg c "$(he_b64 "$HE/le.crt")" '{data: {"tls.crt": $c}}' > "$HE/k/frontdoor-cert.json"
+hacli "" "$HE_SEED" status
+expect_eq "switch's certificate: a current pair in frontdoor-cert is kept" "$RC:$(printf '%s' "$OUT" | grep -c '^SRC=kept$'):$(ls "$HE"/k/applied.* 2>/dev/null | wc -l | tr -d ' ')" "0:1:0"
+# Near expiry (3 days, under the switch's worst case + margin): refused.
+jq -n --arg c "$(he_b64 "$HE/near.crt")" '{data: {"tls.crt": $c}}' > "$HE/k/frontdoor-cert.json"; he_acme "$HE/near"
+hacli "" "$HE_SEED" status
+case "$RC:$ERR" in "1:"*"frontdoor-cert holds a pair, but it expires"*"under the 8 days the account switch may need"*"Traefik's ACME certificate: it expires"*"nothing changed. Fix one: let Traefik order or renew"*) t_pass "switch's certificate: near expiry → refused, naming each source and the fix" ;; *) t_fail "seed near: $RC $ERR" ;; esac
+expect_eq "switch's certificate: a refusal writes nothing" "$(ls "$HE"/k/applied.* 2>/dev/null | wc -l | tr -d ' '):$(grep -c ' apply \| create .*secret\| patch ' "$HE/calls")" "0:0"
+# No traefik-acme volume, no traefik/dynamic certificate: refused.
+rm -f "$HE/k/frontdoor-cert.json" "$HE/k/pvc-traefik-acme"
+hacli "" "$HE_SEED" status
+case "$RC:$ERR" in "1:"*"there is no traefik-acme volume"*"traefik/dynamic names no certificate"*"nothing changed"*) t_pass "switch's certificate: no ACME volume and no traefik/dynamic pair → refused" ;; *) t_fail "seed novol: $RC $ERR" ;; esac
+# A traefik/dynamic pair (the CI-style internal certificate): seeded from
+# certs/ by jq reading the files, no account.
+mkdir -p "$HE/root/certs"; cp "$HE/le.crt" "$HE/root/certs/server.crt"; cp "$HE/le.key" "$HE/root/certs/server.key"
+printf 'tls:\n  certificates:\n    - certFile: /certs/server.crt\n      keyFile: /certs/server.key\n' > "$HE/home/traefik/dynamic/ci-certs.yml"
+hacli "" "$HE_SEED" status
+expect_eq "switch's certificate: a traefik/dynamic pair seeded, no account" \
+  "$RC|$(printf '%s' "$OUT" | grep -c '^SRC=dynamic ')|$(cat "$HE"/k/applied.* | jq -c --arg c "$(he_b64 "$HE/le.crt")" '[(.data["tls.crt"] == $c), (.data["account-uri"] | @base64d)]')|$(grep -c 'PRIVATE' "$HE/calls")" '0|1|[true,""]|0'
+# A longer saved CAA settle point raises the floor (the 30-day pair isn't
+# enough for 40 days; a minute's slack: the floor is computed seconds later).
+rm -f "$HE"/k/applied.*; mkdir -p "$HE/root/secrets/domains"
+printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=60\nRELAX_NOT_BEFORE=%s\n' "$(date +%s)" "$(( $(date +%s) + 40 * 86400 + 60 ))" > "$HE/root/secrets/domains/acme-relax.env"
+hacli "" "$HE_SEED" status
+case "$RC:$ERR" in "1:"*"under the 47 days"*) t_pass "switch's certificate: a saved settle point further out raises the floor" ;; *) t_fail "seed floor: $RC $ERR" ;; esac
+rm -rf "$HE/root/secrets/domains" "$HE/home/traefik/dynamic/ci-certs.yml" "$HE/root/certs"
+
+# Fix round 2, M3 (and its security review): Traefik's default certificate.
+# Before every HA release the served pair of frontdoor-cert becomes the
+# ingress namespace's traefik-default-cert, type kubernetes.io/tls with
+# exactly tls.crt and tls.key (the chart's own document names it); the key
+# only on pipes; a pair that doesn't hold together is never written (an
+# existing pair kept, none = refused); traefik/dynamic may not define a store.
+he_fdc() { jq -n --arg c "$(he_b64 "$1.crt")" --arg k "$(he_b64 "$2.key")" '{data: {"tls.crt": $c, "tls.key": $k}}' > "$HE/k/frontdoor-cert.json"; }
+HE_DC="export PORTCULLIS_HOME='$HE/home'; need_env; ha_default_cert_sync; echo DC-DONE; exit 0"
+rm -f "$HE"/k/applied.* "$HE/k/tdc.json"; he_fdc "$HE/le" "$HE/le"
+hacli "" "$HE_DC" status
+expect_eq "default certificate: a kubernetes.io/tls Secret of exactly the served pair, in the ingress namespace, owner core" \
+  "$RC|$(cat "$HE"/k/applied.* | jq -c --arg c "$(he_b64 "$HE/le.crt")" --arg k "$(he_b64 "$HE/le.key")" '[.metadata.namespace, .metadata.name, .type, .metadata.labels["portcullis.io/owner"], (.data | keys), .data["tls.crt"] == $c, .data["tls.key"] == $k]')" \
+  '0|["portcullis-ingress","traefik-default-cert","kubernetes.io/tls","core",["tls.crt","tls.key"],true,true]'
+expect_eq "default certificate: no key or certificate on argv" "$(grep -c 'PRIVATE\|BEGIN' "$HE/calls")" 0
+rm -f "$HE"/k/applied.*; he_fdc "$HE/le" "$HE/near"
+hacli "" "$HE_DC" status
+case "$RC:$ERR" in "1:"*"Traefik would have no default certificate (frontdoor-cert's served key isn't its certificate's; portcullis-ingress/traefik-default-cert holds none either): nothing deployed"*) t_pass "default certificate: a key of another certificate, no document yet → refused" ;; *) t_fail "default cert mismatch: $RC $ERR" ;; esac
+expect_eq "default certificate: a refusal writes nothing" "$(ls "$HE"/k/applied.* 2>/dev/null | wc -l | tr -d ' ')" 0
+jq -n '{type: "kubernetes.io/tls", data: {"tls.crt": "Qw==", "tls.key": "Sw=="}}' > "$HE/k/tdc.json"
+hacli "" "$HE_DC" status
+case "$RC:$OUT:$ERR" in "0:"*"DC-DONE"*"default certificate is kept as it is (frontdoor-cert's served key isn't its certificate's)"*) t_pass "default certificate: a bad pair keeps the existing one (warned)" ;; *) t_fail "default cert kept: $RC $ERR" ;; esac
+expect_eq "default certificate: kept means nothing written" "$(ls "$HE"/k/applied.* 2>/dev/null | wc -l | tr -d ' ')" 0
+rm -f "$HE/k/tdc.json" "$HE/k/frontdoor-cert.json"
+hacli "" "$HE_DC" status
+case "$RC:$ERR" in "1:"*"frontdoor-cert holds no served certificate"*) t_pass "default certificate: no served pair and no document → refused" ;; *) t_fail "default cert none: $RC $ERR" ;; esac
+he_fdc "$HE/le" "$HE/le"; printf 'tls:\n  stores:\n    default:\n      defaultCertificate: {}\n' > "$HE/home/traefik/dynamic/mine.yml"
+hacli "" "$HE_DC" status
+case "$RC:$ERR" in "1:"*"traefik/dynamic defines a TLS store"*) t_pass "default certificate: a traefik/dynamic TLS store is refused in HA" ;; *) t_fail "default cert store: $RC $ERR" ;; esac
+rm -f "$HE/home/traefik/dynamic/mine.yml" "$HE/k/frontdoor-cert.json" "$HE"/k/applied.*
+
+# Found live (Task 31): on Kubernetes the dns tool's one-shot runs the
+# release's image: domains_image_ensure builds nothing and never refuses.
+OUT="$(CONTAINER_RUNTIME=kubernetes bash -c 'for l in common domains; do source "'"$HERE"'/../scripts/lib/$l.sh" >/dev/null 2>&1; done; runtime_build_service() { echo BUILT; }; domains_image_ensure "for the dns tool"; echo "rc=$?"' 2>&1)"
+expect_eq "domains_image_ensure on kubernetes: nothing built, no refusal" "$OUT" "rc=0"
+
+# Found live (Task 31): the Hub's core.env node addresses are the admission
+# params' (the cluster addresses document's mesh, LAN and public ones), or
+# every app's egress policy is refused once a second node has a LAN address.
+NA_ROOT="$WORK/na-root"; rm -rf "$NA_ROOT"; mkdir -p "$NA_ROOT"; printf 'PORTCULLIS_DOMAIN=na.example\n' > "$NA_ROOT/.env"
+na_run() { ( export PORTCULLIS_ROOT="$NA_ROOT" CONTAINER_RUNTIME=kubernetes PORTCULLIS_POD_CIDR=10.42.0.0/16 PORTCULLIS_SERVICE_CIDR=10.43.0.0/16
+  # shellcheck source=/dev/null
+  source "$HERE/../scripts/lib/common.sh" >/dev/null 2>&1
+  # shellcheck source=/dev/null
+  source "$HERE/../scripts/lib/network.sh" >/dev/null 2>&1
+  kube_node_addresses() { echo "10.215.0.1 10.215.0.2"; }; eval "$1"; env_load; hub_env_write 2>/dev/null
+  grep '^PORTCULLIS_KUBE_NODE_ADDRESSES=' "$NA_ROOT/secrets/hub/core.env" ); }
+expect_eq "core.env node addresses: the cluster addresses document's (the params')" \
+  "$(na_run 'kube_doc_addresses() { _K_DOC_NODES="10.215.0.1/32 10.215.0.2/32 192.168.77.38/32 198.51.100.133/32"; return 0; }')" \
+  "PORTCULLIS_KUBE_NODE_ADDRESSES=10.215.0.1 10.215.0.2 192.168.77.38 198.51.100.133"
+expect_eq "core.env node addresses: a /128 is stripped as /32 is (fix round 1, M7)" \
+  "$(na_run 'kube_doc_addresses() { _K_DOC_NODES="10.215.0.1/32 2001:db8::5/128"; return 0; }')" \
+  "PORTCULLIS_KUBE_NODE_ADDRESSES=10.215.0.1 2001:db8::5"
+expect_eq "core.env node addresses: no document yet → the nodes' (as the params then)" \
+  "$(na_run 'kube_doc_addresses() { return 2; }')" "PORTCULLIS_KUBE_NODE_ADDRESSES=10.215.0.1 10.215.0.2"
+
+# The copy's manifest (run here on two trees, /vol swapped): a directory's
+# setgid bit (fsGroup on the replicated volume) doesn't count; a file's
+# content or mode does.
+if stat -c %a / >/dev/null 2>&1; then
+  MF="$WORK/manifest"; rm -rf "$MF"; mkdir -p "$MF/a/d" "$MF/b/d"; echo x > "$MF/a/d/f"; echo x > "$MF/b/d/f"; chmod 2750 "$MF/b/d"; chmod 750 "$MF/a/d"
+  mf() { ( cd "$MF/$1" && sh -c "$(printf '%s' "$HA_MANIFEST_SH_T" | sed 's#cd /vol#cd .#')" ); }
+  HA_MANIFEST_SH_T="$(bash -c 'source "'"$HERE"'/../scripts/lib/common.sh" >/dev/null 2>&1; printf "%s" "$HA_MANIFEST_SH"')"
+  expect_eq "the copy's manifest: a directory's setgid bit doesn't count" "$( [ "$(mf a)" = "$(mf b)" ] && echo same)" same
+  chmod 600 "$MF/b/d/f"
+  expect_eq "the copy's manifest: a file's mode counts" "$( [ "$(mf a)" != "$(mf b)" ] && echo differ)" differ
+  chmod 644 "$MF/b/d/f"; echo y > "$MF/b/d/f"
+  expect_eq "the copy's manifest: a file's content counts" "$( [ "$(mf a)" != "$(mf b)" ] && echo differ)" differ
+fi
+
+# The switch (found live): the core namespace's old Traefik Services go
+# before the release (its traefik in portcullis-ingress takes the same
+# fixed ClusterIP); an ExternalName one stays; an absent one is fine.
+he_vols; printf LoadBalancer > "$HE/k/svc-traefik"; printf ClusterIP > "$HE/k/svc-traefik-vpn"; printf ExternalName > "$HE/k/svc-keycloak-internal"
+hacli "" "need_env; _ha_services_move; exit 0" status
+expect_eq "switch: the old traefik / traefik-vpn Services deleted, an ExternalName kept, a missing one skipped" \
+  "$RC:$(grep -c '^delete service' "$HE/order"):$([ -e "$HE/k/svc-keycloak-internal" ] && echo 1 || echo 0)" "0:2:1"
+# A writer already on its <pvc>-r (an earlier switch applied it): never
+# copied over again.
+he_vols; touch "$HE/k/onrep-hub"
+hacli "" "need_env; _ha_writers_on_replicated && echo ONREP; exit 0" status
+expect_eq "switch: a writer on a <pvc>-r is seen (no copy over it)" "$RC:$OUT" "0:ONREP"
+rm -f "$HE/k/onrep-hub"
+hacli "" "need_env; _ha_writers_on_replicated || echo LOCAL; exit 0" status
+expect_eq "switch: writers on their old volumes" "$RC:$OUT" "0:LOCAL"
+# Fix round 1, M5 (stubbed flows, no source grep): the release's order —
+# with HA on, the front door's credentials after the sync and Traefik's
+# old Services moved after the images, sync and probes, right before helm;
+# with HA off neither.
+HE_UP='for f in kube_images_ready hub_env_write kube_sync_secrets ha_frontdoor_env_sync ha_default_cert_sync kube_cluster_setup kube_pg_sync_secrets kube_lldap_schema_retry kube_netpol_probe kube_render_values kube_vault_shrink_prepare _ha_services_move kube_vault_shrink_finish kube_backup_after_release kube_cluster_check kube_first_nodeagent kube_forward_core; do eval "$f() { echo $f >> \"\$HE/ran\"; }"; done
+  kube_helm() { echo "helm $1" >> "$HE/ran"; }; export PORTCULLIS_HOME=/x; need_env'
+rm -f "$HE/ran"; hacli "" "$HE_UP; export PORTCULLIS_HA=on; _rtk_up; exit 0" status
+expect_eq "an HA release: the front door's credentials after the sync, Traefik's Services moved right before helm" \
+  "$RC:$(tr '\n' ' ' < "$HE/ran")" \
+  "0:kube_images_ready hub_env_write kube_sync_secrets ha_frontdoor_env_sync ha_default_cert_sync kube_cluster_setup kube_pg_sync_secrets kube_lldap_schema_retry kube_netpol_probe kube_render_values kube_vault_shrink_prepare _ha_services_move helm upgrade kube_vault_shrink_finish kube_backup_after_release kube_cluster_check kube_first_nodeagent kube_forward_core "
+rm -f "$HE/ran"; hacli "" "$HE_UP; unset PORTCULLIS_HA; _rtk_up; exit 0" status
+expect_eq "a non-HA release: no front-door credentials, no default certificate, no Services moved" "$RC:$(grep -c 'ha_frontdoor_env_sync\|ha_default_cert_sync\|_ha_services_move' "$HE/ran")" "0:0"
+# The switch on replicated writers copies nothing (never over a writer's new data).
+HE_SW='_ha_main_cert_plan() { echo plan >> "$HE/ran"; }; _ha_writers_on_replicated() { return 0; }; _ha_writers_stopped() { echo stopped >> "$HE/ran"; }
+  _ha_volumes_same() { echo same >> "$HE/ran"; }; ha_enable_step_volumes() { echo COPY >> "$HE/ran"; }; ha_frontdoor_env_sync() { echo env >> "$HE/ran"; }
+  _ha_frontdoor_cert_seed() { echo seed >> "$HE/ran"; }; env_set() { echo "env_set $1=$2" >> "$HE/ran"; }; stack_up() { echo up >> "$HE/ran"; }; need_env'
+rm -f "$HE/ran"; hacli "" "$HE_SW; ha_enable_step_switch; exit 0" status
+expect_eq "switch on writers already on <pvc>-r: the certificate plan first, no copy check, no copy" "$RC:$(tr '\n' ' ' < "$HE/ran")" "0:plan env seed env_set PORTCULLIS_HA=on up "
+rm -f "$HE/ran"; hacli "" "$HE_SW; _ha_writers_on_replicated() { return 1; }; _ha_volumes_same() { echo same >> \"\$HE/ran\"; return 1; }; ha_enable_step_switch; exit 0" status
+expect_eq "switch after a write since the copy: copied again before anything else changes" "$RC:$(tr '\n' ' ' < "$HE/ran")" "0:plan stopped same COPY env seed env_set PORTCULLIS_HA=on up "
+expect_eq "switch: says once that monitoring may raise PortcullisQuorumLost during the scale-out" \
+  "$(printf '%s\n%s\n' "$OUT" "$ERR" | grep -c 'Monitoring may raise PortcullisQuorumLost until the new voters are ready.')" 1
+
+# Found live (Task 31): a one-shot's stdout is its own (the dns tool's
+# JSON): the local image build's progress goes to stderr.
+rm -f "$HE/ran"
+hacli "" 'need_env; kube_images_ready() { echo "==> Building portcullis-domains:kube-local..."; }; kube_render_values() { :; }
+  kube_helm() { printf "apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\nspec:\n  containers:\n    - name: x\n      image: i\n"; }
+  kube_ctl() { case "$*" in *"create --dry-run=client -o json -f -"*) cat >/dev/null; echo "{\"spec\":{\"containers\":[{\"image\":\"i\",\"command\":[\"domains\",\"dns\"]}]}}" ;; *" run "*) echo "{\"tool\":\"json\"}" ;; esac; }
+  mkdir -p "$PORTCULLIS_ROOT/secrets/kube"; echo x > "$PORTCULLIS_ROOT/secrets/kube/values.yaml"
+  out="$(_rtk_run dns-tool -i -- check 2>/dev/null)"; echo "STDOUT=$out"; exit 0' status
+expect_eq "_rtk_run: the one-shot's stdout is its own, the image build's lines on stderr" "$RC:$(printf '%s' "$OUT" | grep '^STDOUT=')" '0:STDOUT={"tool":"json"}'
+
+# Fix round 1, I1: step 3 ends with the one-instance Cluster archiving
+# through the barman-cloud plugin — a release with HA still off after the
+# installs, then the wait — so the switch's release never adds the plugin.
+HE_I1='for f in ha_install_snapshotter ha_install_longhorn ha_install_fencing ha_install_certmanager ha_install_barman; do eval "$f() { echo $f >> \"\$HE/ran\"; }"; done
+  ha_fencing_ready() { echo ha_fencing_ready >> "$HE/ran"; }
+  stack_up() { echo "stack_up HA=${PORTCULLIS_HA:-off}" >> "$HE/ran"; [ ! -e "$HE/k/archive-on-up" ] || cp "$HE/k/archive-on-up" "$HE/k/cluster.json"; echo "{\"backup\":{\"cnpg\":{\"enabled\":true}}}" > "$PORTCULLIS_ROOT/secrets/kube/values.yaml"; }
+  export HA_ARCHIVE_WAIT=0; need_env'
+he_cluster() { jq -nc --arg s "$1" --argjson p "$2" '{spec: {instances: 1, plugins: (if $p then [{name: "barman-cloud.cloudnative-pg.io", isWALArchiver: true}] else [] end)}, status: {readyInstances: 1, conditions: [{type: "ContinuousArchiving", status: $s}]}}'; }
+rm -f "$HE/ran" "$HE/k/cluster.json"; he_cluster True true > "$HE/k/archive-on-up"
+hacli "" "$HE_I1; ha_enable_step_installs; echo DONE" status
+expect_eq "step 3: the installs, then a release with HA off, then the plugin's archiving gate" \
+  "$RC:$(tr '\n' ' ' < "$HE/ran"):$(printf '%s' "$OUT" | grep -c 'archives through the backup plugin')" \
+  "0:ha_install_snapshotter ha_install_longhorn ha_install_fencing ha_fencing_ready ha_install_certmanager ha_install_barman stack_up HA=off :1"
+rm -f "$HE/ran"; he_cluster False true > "$HE/k/archive-on-up"
+hacli "" "$HE_I1; ha_enable_step_installs; echo DONE" status
+case "$RC:$ERR" in "1:"*"didn't archive its WAL through the backup plugin"*"run ./portcullis ha enable again"*) t_pass "step 3: archiving not healthy → refused (the switch never runs without it)" ;; *) t_fail "step 3 archive false: $RC $ERR" ;; esac
+he_cluster True false > "$HE/k/archive-on-up"
+hacli "" "$HE_I1; ha_enable_step_installs; echo DONE" status
+expect_eq "step 3: a Cluster without the plugin as WAL archiver → refused" "$RC" 1
+rm -f "$HE/k/archive-on-up" "$HE/k/cluster.json" "$HE/ran"
+
+# Fix round 1, M1: Stop (SIGINT) in the middle of a copy removes that
+# copy's helpers (the trap reads the run's helper list); the record keeps
+# steps 1-3 and the writers stay at 0.
+he_vols; touch "$HE/int-on-untar"; printf '%s' "$he_green" > "$HE/view.json"
+printf '{"v":1,"done":[{"step":"checklist","n":1,"at":"t"},{"step":"confirm","n":2,"at":"t"},{"step":"installs","n":3,"at":"t"}]}' > "$HE/root/secrets/kube/ha-enable.json"
+hacli "" "" enable --yes
+expect_eq "Stop mid-copy: exit 130, both helpers of the interrupted copy removed, the record whole, the writers at 0" \
+  "$RC:$(grep -c '^create pod' "$HE/order"):$(grep -c '^delete pod' "$HE/order"):$(jq -r '.done | length' "$HE/root/secrets/kube/ha-enable.json"):$(cat "$HE/k/deploy-hub")" "130:2:2:3:0"
+rm -f "$HE/root/secrets/kube/ha-enable.json" "$HE/int-on-untar"
+
+# Fix round 1, M2: a component whose replicas all sit on one node is named
+# with its fix (a node-local per-replica volume named too); spread ones
+# and single-replica ones aren't.
+jq -n '{items: [
+  {metadata: {name: "group-gate-0", labels: {"portcullis.io/component": "group-gate"}}, spec: {nodeName: "vm2", volumes: [{persistentVolumeClaim: {claimName: "data-group-gate-0"}}]}, status: {phase: "Running"}},
+  {metadata: {name: "group-gate-1", labels: {"portcullis.io/component": "group-gate"}}, spec: {nodeName: "vm2", volumes: [{persistentVolumeClaim: {claimName: "data-group-gate-1"}}]}, status: {phase: "Running"}},
+  {metadata: {name: "sessions-0", labels: {"portcullis.io/component": "sessions"}}, spec: {nodeName: "vm2"}, status: {phase: "Running"}},
+  {metadata: {name: "sessions-1", labels: {"portcullis.io/component": "sessions"}}, spec: {nodeName: "vm2"}, status: {phase: "Running"}},
+  {metadata: {name: "keycloak-0", labels: {"portcullis.io/component": "keycloak"}}, spec: {nodeName: "vm2"}, status: {phase: "Running"}},
+  {metadata: {name: "keycloak-1", labels: {"portcullis.io/component": "keycloak"}}, spec: {nodeName: "node-1"}, status: {phase: "Running"}},
+  {metadata: {name: "hub-x", labels: {"portcullis.io/component": "hub"}}, spec: {nodeName: "vm2"}, status: {phase: "Running"}}]}' > "$HE/k/pods.json"
+hacli "" "need_env; _ha_spread_lines; exit 0" status
+expect_eq "spread: the packed components named with their fixes, the spread and single ones not" "$RC|$OUT" \
+  "0|group-gate: all 2 replicas on node vm2 (one node lost takes them all): kubectl -n portcullis delete pvc data-group-gate-1 --wait=false && kubectl -n portcullis delete pod group-gate-1 (its node-local volume goes too: a gate's own log)
+sessions: all 2 replicas on node vm2 (one node lost takes them all): kubectl -n portcullis delete pod sessions-1 (it starts again on another node)"
+printf '%s' "$he_green" | jq -c '.enabled = true' > "$HE/view.json"
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status" status
+case "$OUT" in *"Not spread:"*"  group-gate: all 2 replicas on node vm2"*"  sessions: all 2"*) t_pass "ha status: names the components not spread" ;; *) t_fail "ha status spread: $OUT" ;; esac
+hacli "" "export PORTCULLIS_HA=on HA_STATUS_WAIT=0; need_env; _ha_green() { :; }; ha_enable_step_status" status
+case "$RC:$ERR" in "1:"*"group-gate: all 2 replicas on node vm2"*"ha status isn't all green"*) t_pass "step 10: not green while replicas aren't spread" ;; *) t_fail "step 10 spread: $RC $ERR" ;; esac
+rm -f "$HE/k/pods.json"
+
+# Fix round 2 (Vault, found live: no active node for ~50 min, nodeadm down
+# with it): ha status asks the voters itself and says it plainly; step 10
+# isn't green; --json carries vault_active. With a leader: nothing.
+printf '%s' "$he_green" | jq -c '.enabled = true' > "$HE/view.json"
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status" status
+case "$OUT" in *"no active Vault"*) t_fail "ha status: no-active-Vault line with vault-0 leading: $OUT" ;; *) t_pass "ha status: no Vault line while a voter leads" ;; esac
+rm -f "$HE/k/vault-active-vault-0"
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status" status
+case "$OUT" in *"Vault: no active Vault: no voter leads"*"get pods -l portcullis.io/component=vault"*"Quorum:"*) t_pass "ha status: no active Vault said plainly (the voters asked)" ;; *) t_fail "ha status no active Vault: $OUT" ;; esac
+hacli "" "export PORTCULLIS_HA=on" status
+expect_eq "ha status: every voter asked, once" "$RC:$(grep -c 'exec vault-[0-2] -c vault -- vault status' "$HE/calls")" 0:3
+rm -f "$HE/view.json"
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status" status
+case "$OUT" in *"Vault: no active Vault"*"The Hub's HA view: unreadable"*) t_pass "ha status: no active Vault also while the Hub's view is unreadable" ;; *) t_fail "ha status no Vault, no view: $OUT" ;; esac
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status true" status
+expect_eq "ha status --json: vault_active false, vault no_active (every voter answered)" "$(jq -c '[.vault_active, .vault]' <<<"$OUT")" '[false,{"state":"no_active","answered":3,"voters":3}]'
+# Round 3: an exec that fails is "couldn't ask", never "no active Vault".
+touch "$HE/k/vault-down-vault-0" "$HE/k/vault-down-vault-1" "$HE/k/vault-down-vault-2"
+hacli "" "export PORTCULLIS_HA=on" status
+case "$OUT" in *"no active Vault"*) t_fail "ha status: no exec answered but said no active Vault: $OUT" ;;
+  *"Vault: couldn't ask the Vault voters (0 of 3 answered kubectl exec"*"whether one is active is unknown"*) t_pass "ha status: no voter answered → couldn't ask the Vault voters (round 3)" ;; *) t_fail "ha status couldn't ask: $OUT" ;; esac
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status true" status
+expect_eq "ha status --json: couldn't ask → vault_active null, vault unasked 0 of 3 (round 3)" "$(jq -c '[.vault_active, .vault]' <<<"$OUT")" '[null,{"state":"unasked","answered":0,"voters":3}]'
+rm -f "$HE/k/vault-down-vault-1" "$HE/k/vault-down-vault-2"
+hacli "" "export PORTCULLIS_HA=on" status
+case "$OUT" in *"Vault: couldn't ask the Vault voters (2 of 3 answered"*) t_pass "ha status: one voter unanswered, the others not leading → couldn't ask (it may lead) (round 3)" ;; *) t_fail "ha status 2 of 3: $OUT" ;; esac
+printf '%s' "$he_green" | jq -c '.enabled = true' > "$HE/view.json"
+hacli "" "export PORTCULLIS_HA=on HA_STATUS_WAIT=0; need_env; _ha_green() { :; }; _ha_spread_lines() { :; }; ha_enable_step_status" status
+case "$RC:$ERR" in "1:"*"couldn't ask the Vault voters"*"ha status isn't all green"*) t_pass "step 10: not green while the voters can't be asked (round 3)" ;; *) t_fail "step 10 unasked: $RC $ERR" ;; esac
+touch "$HE/k/vault-active-vault-1"
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status true" status
+expect_eq "ha status --json: a leader among those who answered → active (the unanswered one doesn't matter) (round 3)" "$(jq -c '[.vault_active, .vault.state]' <<<"$OUT")" '[true,"active"]'
+rm -f "$HE/k/vault-down-vault-0" "$HE/k/vault-active-vault-1"; rm -f "$HE/view.json"
+printf '%s' "$he_green" | jq -c '.enabled = true' > "$HE/view.json"
+hacli "" "export PORTCULLIS_HA=on HA_STATUS_WAIT=0; need_env; _ha_green() { :; }; _ha_spread_lines() { :; }; ha_enable_step_status" status
+case "$RC:$ERR" in "1:"*"no active Vault"*"ha status isn't all green"*) t_pass "step 10: not green without an active Vault" ;; *) t_fail "step 10 no Vault: $RC $ERR" ;; esac
+touch "$HE/k/vault-active-vault-1"
+hacli "" "export PORTCULLIS_HA=on; need_env; ha_status true" status
+expect_eq "ha status --json: vault_active true (vault-1 leads)" "$(jq -r .vault_active <<<"$OUT")" true
+hacli "" "need_env; ha_status true" status
+expect_eq "ha status --json: vault_active and vault null without HA" "$(jq -c '[.vault_active, .vault]' <<<"$OUT")" '[null,null]'
+rm -f "$HE/k/vault-active-vault-1" "$HE/view.json"; touch "$HE/k/vault-active-vault-0"
+
+# Task 33a review M1: vault/entrypoint.sh render's performance_multiplier:
+# unset (compose) → no line; 1 and 10 → the line in storage "raft"; 0, 11,
+# x, a value with a newline → refused (a whole-value check, never spliced).
+vr_render() { env -u VAULT_RAFT_PERFORMANCE_MULTIPLIER ${1:+VAULT_RAFT_PERFORMANCE_MULTIPLIER="$1"} PORTCULLIS_VAULT_TEMPLATE="$HERE/../vault/vault.hcl.tmpl" sh "$HERE/../vault/entrypoint.sh" render 2>/dev/null; }
+expect_eq "vault render: no performance_multiplier when unset" "$(vr_render "" | grep -c "^ *performance_multiplier ="):$(vr_render "" | grep -c 'storage "raft"')" "0:1"
+expect_eq "vault render: performance_multiplier = 1 inside storage \"raft\"" \
+  "$(vr_render 1 | sed -n '/^storage "raft"/,/^}/p' | grep -cx '  performance_multiplier = 1')" 1
+expect_eq "vault render: performance_multiplier = 10" "$(vr_render 10 | grep -cx '  performance_multiplier = 10')" 1
+for v in 0 11 x 01 ' 1' "1
+}
+listener \"tcp\" {"; do
+  expect_fail "vault render: performance_multiplier $(printf %s "$v" | head -c 6 | tr '\n' '~') refused" vr_render "$v"
+  expect_eq "vault render: nothing rendered for $(printf %s "$v" | head -c 6 | tr '\n' '~')" "$(vr_render "$v" | grep -c 'listener')" 0
+done
+
+# Fix round 2 (Vault, found live): vault/serving.sh, the HA voter's
+# readiness and liveness — 0 only when this voter is active or its
+# advertised leader (one of our voters) confirms it is; wget stubbed by URL
+# (each answer a file, a missing one = unreachable). The calls are logged.
+VS="$WORK/vserving"; mkdir -p "$VS/bin" "$VS/r"
+cat > "$VS/bin/wget" <<EOF
+#!/bin/sh
+for u; do :; done
+echo "\$u" >> "$VS/calls"
+f="$VS/r/\$(printf '%s' "\$u" | tr -c 'a-z0-9' '_')"
+[ -f "\$f" ] || exit 1
+cat "\$f"
+EOF
+chmod +x "$VS/bin/wget"
+vs_answer() { printf '%s' "$2" > "$VS/r/$(printf '%s' "$1" | tr -c 'a-z0-9' '_')"; }
+vs_run() { rm -f "$VS/calls"; PATH="$VS/bin:$PATH" VAULT_SERVING_ADDR=http://127.0.0.1:8200 sh "$HERE/../vault/serving.sh"; echo "$?:$(tr '\n' ' ' < "$VS/calls" 2>/dev/null)"; }
+LOC=http://127.0.0.1:8200/v1/sys/leader V0=http://vault-0.vault-internal:8200/v1/sys/leader
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-1.vault-internal:8200"}'
+expect_eq "vault serving: the active node passes on its own answer (never asks another)" "$(vs_run)" "0:$LOC "
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-0.vault-internal:8200"}'
+vs_answer "$V0" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-0.vault-internal:8200"}'
+expect_eq "vault serving: a standby whose leader confirms it is active passes" "$(vs_run)" "0:$LOC $V0 "
+vs_answer "$V0" '{"ha_enabled":true,"is_self":false,"active_time":"0001-01-01T00:00:00Z","leader_address":""}'
+expect_eq "vault serving: the advertised leader isn't active (found live: a dead active node's advertisement) → not serving" "$(vs_run)" "1:$LOC $V0 "
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":false,"leader_address":""}'
+expect_eq "vault serving: no leader advertised → not serving" "$(vs_run)" "1:$LOC "
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":false,"leader_address":"http://evil.example:8200"}'
+expect_eq "vault serving: a leader address that isn't one of our voters is never asked → not serving" "$(vs_run)" "1:$LOC "
+for la in "http://vault-1@evil.example/.vault-internal:8200" "http://vault-1.evil/x.vault-internal:8200" "http://vault-123.vault-internal:8200" "http://vault-1.vault-internal:8200.evil" "https://vault-1.vault-internal:8200"; do
+  vs_answer "$LOC" '{"ha_enabled":true,"is_self":false,"leader_address":"'"$la"'"}'
+  expect_eq "vault serving: a look-alike leader address ($la) is never asked → not serving (round 3)" "$(vs_run)" "1:$LOC "
+done
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-12.vault-internal:8200"}'
+vs_answer "http://vault-12.vault-internal:8200/v1/sys/leader" '{"is_self":true}'
+expect_eq "vault serving: a two-digit voter (vault-12) is ours (round 3)" "$(vs_run)" "0:$LOC http://vault-12.vault-internal:8200/v1/sys/leader "
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-2.vault-internal:8200"}'
+expect_eq "vault serving: the advertised leader unreachable → not serving" "$(vs_run)" "1:$LOC http://vault-2.vault-internal:8200/v1/sys/leader "
+rm -f "$VS/r/"*
+expect_eq "vault serving: the local API not answering (sealed, starting) → not serving" "$(vs_run)" "1:$LOC "
+# Final review ruling C (k3d run 46645722268: after a partition healed,
+# vault-1 still said is_self while raft's leader, vault-2, held the HA
+# lock; every write on vault-1 failed "node is not the leader"): an active
+# node is not serving while a standby voter advertises another voter that
+# confirms it is active (the lock as raft replicated it). A standby, a
+# normal leader, an unconfirmed claim and unreachable peers stay as before.
+vs_peers() { rm -f "$VS/calls"; PATH="$VS/bin:$PATH" VAULT_SERVING_ADDR=http://127.0.0.1:8200 VAULT_RAFT_NODE_ID=vault-1 \
+  VAULT_RAFT_PEERS="vault-0.vault-internal vault-1.vault-internal vault-2.vault-internal" sh "$HERE/../vault/serving.sh"; echo "$?"; }
+V2=http://vault-2.vault-internal:8200/v1/sys/leader V1=http://vault-1.vault-internal:8200/v1/sys/leader
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-1.vault-internal:8200"}'
+vs_answer "$V0" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-2.vault-internal:8200"}'
+vs_answer "$V2" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-2.vault-internal:8200"}'
+expect_eq "vault serving: an active node whose raft leader is another voter (a standby advertises vault-2, which confirms) → not serving" "$(vs_peers)" 1
+expect_eq "vault serving: the stale active never asks itself as a peer" "$(grep -c "$V1" "$VS/calls" 2>/dev/null || true)" 0
+vs_answer "$V0" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-1.vault-internal:8200"}'
+vs_answer "$V2" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-1.vault-internal:8200"}'
+expect_eq "vault serving: a normal leader (every standby advertises it) → serving" "$(vs_peers)" 0
+vs_answer "$V0" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-2.vault-internal:8200"}'
+vs_answer "$V2" '{"ha_enabled":true,"is_self":false,"leader_address":""}'
+expect_eq "vault serving: a standby's advertisement the advertised voter doesn't confirm (a dead active's) → the active still serves" "$(vs_peers)" 0
+rm -f "$VS/r/"*
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-1.vault-internal:8200"}'
+expect_eq "vault serving: the active node with its peers unreachable → serving (a mismatch needs evidence)" "$(vs_peers)" 0
+vs_answer "$V2" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-2.vault-internal:8200"}'
+expect_eq "vault serving: another voter claiming active with no standby's advertisement for it → the active still serves (no evidence which is stale)" "$(vs_peers)" 0
+rm -f "$VS/r/"*
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-1.vault-internal:8200"}'
+vs_answer "$V0" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-2.vault-internal:8200.evil"}'
+vs_answer "http://vault-2.vault-internal:8200.evil/v1/sys/leader" '{"is_self":true}'
+expect_eq "vault serving: a look-alike advertisement is never asked → the active still serves" "$(vs_peers):$(grep -c 'evil' "$VS/calls" 2>/dev/null || true)" "0:0"
+rm -f "$VS/r/"*
+vs_answer "$LOC" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-2.vault-internal:8200"}'
+vs_answer "$V2" '{"ha_enabled":true,"is_self":true,"leader_address":"http://vault-2.vault-internal:8200"}'
+vs_answer "$V0" '{"ha_enabled":true,"is_self":false,"leader_address":"http://vault-1.vault-internal:8200"}'
+expect_eq "vault serving: a standby whose leader confirms stays serving (peers not asked)" "$(vs_peers):$(grep -c "$V0" "$VS/calls" 2>/dev/null || true)" "0:0"
+rm -f "$VS/r/"*
+# The chart: only the HA voters use it, liveness with a 60 s grace
+# (controller ruling, Task 33: the watchdog for a raft leader stuck as a
+# standby, hashicorp/vault#10361's signature, was 3 minutes), startup
+# still vault status; one voter (no HA) unchanged.
+vprobes() { helm template portcullis "$HERE/../charts/portcullis" -n portcullis -f "$HERE/k8s-ci-values.yaml" -f "$VS/img.yaml" "$@" 2>/dev/null \
+  | python3 -c 'import sys, yaml, json
+for d in yaml.safe_load_all(sys.stdin):
+    if d and d.get("kind") == "StatefulSet" and d["metadata"]["name"] == "vault":
+        c = d["spec"]["template"]["spec"]["containers"][0]
+        print(json.dumps([c["readinessProbe"]["exec"]["command"], c["livenessProbe"]["exec"]["command"], c["livenessProbe"]["periodSeconds"] * c["livenessProbe"]["failureThreshold"], c["startupProbe"]["exec"]["command"]]))'; }
+if command -v helm >/dev/null && python3 -c 'import sys; sys.path.insert(0, "'"$HERE"'"); import k8s_lib, yaml; print(yaml.safe_dump(k8s_lib.images_values()))' > "$VS/img.yaml" 2>/dev/null; then
+  expect_eq "vault chart: HA readiness and liveness = serving.sh, liveness grace 60 s, startup vault status" "$(vprobes -f "$HERE/k8s-ci-values-ha.yaml")" \
+    '[["/bin/sh", "/vault/portcullis/serving.sh"], ["/bin/sh", "/vault/portcullis/serving.sh"], 60, ["vault", "status"]]'
+  expect_eq "vault chart: one voter (no HA) keeps vault status everywhere" "$(vprobes)" '[["vault", "status"], ["vault", "status"], 50, ["vault", "status"]]'
+else
+  t_fail "vault chart probes: helm or the images values not available"
+fi
+
+# ── Replicas stuck on a gone server's local volume (Task 33b, ruling B:
+# a status warning and `ha repair-replicas`, nothing deleted without a
+# person). Fixture tests/fixtures/ha-stuck-replicas.json: vault-2 on the
+# removed vm3, mcp-gate-1 on vm4 (its Node still listed, but revoked:
+# nodeadm's removed names), a replicated (Longhorn) claim whose set has no
+# Ready member, a Pending pod on the live vm2, a running vault-0, a volume
+# with a second term that pins no hostname (it could run elsewhere).
+RR="$WORK/repair"; rm -rf "$RR"; mkdir -p "$RR"
+RRFX="$HERE/fixtures/ha-stuck-replicas.json"
+rr_setup='kube_ha_on() { true; }; vault_admin_env() { true; }; kube_vault_pod_set() { :; }
+  kube_ctl() { local a="$*" f="'"$RRFX"'" o="'"$RR"'/order"
+    case "$a" in
+      "-n portcullis get pods -o json") [ ! -e "'"$RR"'/unreadable" ] || return 1; jq "{items: .pods}" "$f" ;;
+      "-n portcullis get pvc -o json") jq "{items: .pvcs}" "$f" ;;
+      "get pv -o json") jq "{items: .pvs}" "$f" ;;
+      "get nodes -o json") jq "{items: .nodes}" "$f" ;;
+      "-n portcullis get statefulsets -o json") jq "{items: .sets}" "$f" ;;
+      "-n portcullis get configmap portcullis-removed-nodes -o json") jq "{data: {removedNodes: .removed}}" "$f" ;;
+      "-n cnpg-system get pods -l cnpg.io/cluster=portcullis-pg -o json") jq "{items: (.pg_pods // [])}" "$f" ;;
+      "-n cnpg-system get pvc -l cnpg.io/cluster=portcullis-pg -o json") jq "{items: (.pg_pvcs // [])}" "$f" ;;
+      "-n cnpg-system get cluster.postgresql.cnpg.io portcullis-pg -o json") jq "(.pg_cluster // {spec: {instances: 3}, status: {readyInstances: 3, currentPrimary: \"portcullis-pg-1\"}})" "$f" ;;
+      "-n portcullis delete pvc "*) echo "delete pvc $5" >> "$o" ;;
+      "-n portcullis delete pod "*) echo "delete pod $5" >> "$o" ;;
+      "-n portcullis get pvc "*" -o jsonpath={.metadata.uid}") if grep -qx "delete pvc $5" "'"$RR"'/order" 2>/dev/null; then echo "new-$5"; else echo "old-$5"; fi ;;
+      "-n portcullis get pvc "*" -o jsonpath={.status.phase}") echo Bound ;;
+      "delete pv "*) echo "delete pv $3" >> "$o" ;;
+      "-n portcullis get pod "*" -o jsonpath={.status.phase}") echo Running ;;
+      "-n portcullis get pod "*" -o jsonpath={.spec.nodeName}") echo vm2 ;;
+      *) echo "unexpected kubectl $a" >&2; return 98 ;;
+    esac; }
+  vexec() { case "$*" in
+      "operator raft list-peers -format=json") echo "{\"data\":{\"config\":{\"servers\":[{\"node_id\":\"vault-0\"},{\"node_id\":\"vault-1\"},{\"node_id\":\"vault-2\"}]}}}" ;;
+      "operator raft remove-peer vault-2") echo "remove-peer vault-2" >> "'"$RR"'/order" ;;
+      *) return 1 ;;
+    esac; }'
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rr_setup" 'kube_stuck_replicas_json')")"
+expect_eq "stuck replicas: the members on gone servers (removed vm3, revoked vm4), the Longhorn one flagged, none on a live node" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .node, .node_state, .local, .set_ready]]')" \
+  '[["vault-2","vm3","removed",true,2],["mcp-gate-1","vm4","removed",true,1],["lh-1","vm3","removed",false,0]]'
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rr_setup" 'touch '"$RR"'/unreadable; kube_stuck_replicas_json')")"
+expect_eq "stuck replicas: an unreadable list is null (unknown, never 'none')" "$(printf '%s' "$OUT" | sed '$d')" null
+rm -f "$RR/unreadable"
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rr_setup" 'kube_stuck_replicas_lines "$(kube_stuck_replicas_json | jq -c "map(select(.local))")"; kube_stuck_replicas_lines null')")"
+case "$OUT" in *"vault's vault-2 is stuck: its volume data-vault-2 is on vm3, a server that's gone (./portcullis ha repair-replicas)"*"mcp-gate's mcp-gate-1 is stuck"*"couldn't check for replicas stuck"*)
+  case "$OUT" in *lh-1*|*live-1*) t_fail "stuck lines name a replicated or live one: $OUT" ;; *) t_pass "stuck lines: a warning per stuck member, the command named; unreadable said" ;; esac ;;
+  *) t_fail "stuck lines: $OUT" ;; esac
+# The repair: --yes (scripts); the plan printed; Vault's raft peer out
+# before its claim; claim → pod → volume per member; the Longhorn one
+# refused and untouched; one record line each.
+rm -f "$RR/order"; mkdir -p "$HE/root/secrets/kube"; rm -f "$HE/root/secrets/kube/ha-repair.jsonl"
+hacli "" "$rr_setup" repair-replicas --yes
+expect_eq "ha repair-replicas --yes: exit 0" "$RC" 0
+expect_eq "ha repair-replicas: Vault's peer first, then claim, pod, volume per member; nothing of the refused or live ones" \
+  "$(cat "$RR/order")" "$(printf 'remove-peer vault-2\ndelete pvc data-vault-2\ndelete pod vault-2\ndelete pv pv-v2\ndelete pvc data-mcp-gate-1\ndelete pod mcp-gate-1\ndelete pv pv-m1')"
+case "$OUT$ERR" in *"vault/vault-2: claim data-vault-2, volume pv-v2 on vm3 (removed); Vault raft peer vault-2 removed first"*"refused: lh/lh-1: data-lh-1 isn't a local-path volume"*|*"refused: lh/lh-1: data-lh-1 isn't a local-path volume"*"vault/vault-2: claim data-vault-2"*)
+  t_pass "ha repair-replicas: lists what it deletes; the replicated volume refused, named" ;; *) t_fail "ha repair-replicas output: $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas: one record line per member (by, set, pod, claim, volume, node, result)" \
+  "$(jq -c '[.action, .set, .pod, .claim, .volume, .node, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" \
+  '["repair-replicas","vault","vault-2","data-vault-2","pv-v2","vm3","ok"] ["repair-replicas","mcp-gate","mcp-gate-1","data-mcp-gate-1","pv-m1","vm4","ok"] '
+# Without a terminal and --yes: exit 2, nothing asked or deleted.
+rm -f "$RR/order"; hacli "" "$rr_setup" repair-replicas
+case "$RC:$ERR" in "2:"*"no terminal to confirm on: pass --yes"*) t_pass "ha repair-replicas: no terminal without --yes → exit 2" ;; *) t_fail "ha repair-replicas no tty: $RC $ERR" ;; esac
+expect_eq "ha repair-replicas: nothing deleted without a confirmation" "$(cat "$RR/order" 2>/dev/null)" ""
+# Unreadable lists: fail closed, nothing deleted.
+touch "$RR/unreadable"; hacli "" "$rr_setup" repair-replicas --yes; rm -f "$RR/unreadable"
+case "$RC:$ERR" in "1:"*"nothing deleted"*) t_pass "ha repair-replicas: unreadable lists fail closed" ;; *) t_fail "ha repair-replicas unreadable: $RC $ERR" ;; esac
+expect_eq "ha repair-replicas unreadable: no delete" "$(cat "$RR/order" 2>/dev/null)" ""
+# vexec drains its stdin as the real one does (kubectl exec -i, no
+# terminal): vault-2 first in the plan, mcp-gate-1 after it is still
+# repaired (Task 33b: the plan loop's stdin isn't vexec's).
+rr_drain="$rr_setup"'
+  eval "$(declare -f vexec | sed "1s/vexec/_rr_vexec/")"
+  vexec() { cat >/dev/null; _rr_vexec "$@"; }'
+rm -f "$RR/order"; rm -f "$HE/root/secrets/kube/ha-repair.jsonl"; hacli "" "$rr_drain" repair-replicas --yes
+expect_eq "ha repair-replicas: vexec reading stdin skips no member (exit 0, both repaired)" "$RC $(cat "$RR/order" 2>/dev/null | tr '\n' ' ')" \
+  "0 remove-peer vault-2 delete pvc data-vault-2 delete pod vault-2 delete pv pv-v2 delete pvc data-mcp-gate-1 delete pod mcp-gate-1 delete pv pv-m1 "
+# Vault's peer list unreadable: vault-2 fails closed (nothing of it
+# deleted, the run fails); the other member is still repaired.
+rr_nopeers="$rr_setup"'
+  vexec() { return 1; }'
+rm -f "$RR/order"; hacli "" "$rr_nopeers" repair-replicas --yes
+case "$RC:$OUT$ERR" in "1:"*"vault-2: can't read Vault's raft peers: nothing of it deleted"*) t_pass "ha repair-replicas: Vault's peers unreadable → vault-2 untouched, exit 1" ;; *) t_fail "ha repair-replicas no peers: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas no peers: only mcp-gate-1 deleted" "$(cat "$RR/order" 2>/dev/null)" "$(printf 'delete pvc data-mcp-gate-1\ndelete pod mcp-gate-1\ndelete pv pv-m1')"
+# A free server (Task 33b ruling A, VM run 46578880082: a repair while
+# only two servers lived put vault-2's new volume next to vault-1's, and
+# the next reboot left vault-1 unschedulable): a member is re-made only
+# while a live, schedulable server holds no member of its set. Variants of
+# the fixture: vault-1 Running on vm2 (no free server for vault-2), vm2
+# NotReady (not free), vm2 NotReady from the act's re-check on.
+rr_variant() { jq "$1" "$RRFX" > "$RR/variant.json"; printf '%s' "$rr_setup" | sed "s#$RRFX#$RR/variant.json#g"; }
+rr_full='.pods += [{"metadata": {"name": "vault-1", "ownerReferences": [{"kind": "StatefulSet", "name": "vault"}]}, "spec": {"nodeName": "vm2"}, "status": {"phase": "Running"}}]'
+rm -f "$RR/order" "$HE/root/secrets/kube/ha-repair.jsonl"; hacli "" "$(rr_variant "$rr_full")" repair-replicas --yes
+case "$OUT$ERR" in *"refused: vault/vault-2: no free server for it (every live, schedulable server holds a member of vault): add a server first, then repair"*) t_pass "ha repair-replicas: no free server for vault-2 → refused, named, the message says to add a server" ;; *) t_fail "no free server: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas no free server: vault-2 untouched, mcp-gate-1 (a free server for it) repaired" \
+  "$(tr '\n' ' ' < "$RR/order" 2>/dev/null)" "delete pvc data-mcp-gate-1 delete pod mcp-gate-1 delete pv pv-m1 "
+expect_eq "ha repair-replicas no free server: the refusal in the record" \
+  "$(jq -c 'select(.pod == "vault-2") | [.pod, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null)" '["vault-2","refused: no free server (add a server first, then repair)"]'
+rr_notready='(.nodes[] | select(.metadata.name == "vm2")) |= (.status.conditions = [{"type": "Ready", "status": "False"}])'
+rm -f "$RR/order"; hacli "" "$(rr_variant "$rr_notready")" repair-replicas --yes
+case "$OUT$ERR" in *"refused: vault/vault-2: no free server"*) t_pass "ha repair-replicas: a NotReady server isn't free (vault-2 refused)" ;; *) t_fail "notready: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas NotReady: nothing of vault-2 deleted" "$(grep -c 'vault-2' "$RR/order" 2>/dev/null || true)" 0
+# Right before acting: free at the plan, not at the act (vm2 NotReady from
+# the second read of the nodes on).
+rr_act="$(rr_variant '.')"'
+  eval "$(declare -f kube_ctl | sed "1s/kube_ctl/_rr_kube_ctl/")"
+  kube_ctl() { if [ "$*" = "get nodes -o json" ]; then n=$(( $(cat "'"$RR"'/nreads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$RR"'/nreads"
+      if [ "$n" -ge 3 ]; then jq "{items: (.nodes | map(if .metadata.name == \"vm2\" then .status.conditions = [{type: \"Ready\", status: \"False\"}] else . end))}" "'"$RR"'/variant.json"; return; fi; fi
+    _rr_kube_ctl "$@"; }'
+rm -f "$RR/order" "$RR/nreads" "$HE/root/secrets/kube/ha-repair.jsonl"; hacli "" "$rr_act" repair-replicas --yes
+case "$RC:$OUT$ERR" in "1:"*"vault/vault-2: no free server for it any more (re-checked): add a server first, then repair: nothing of it deleted"*) t_pass "ha repair-replicas: the free server re-checked right before acting" ;; *) t_fail "act recheck: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas act recheck: nothing of vault-2 deleted, the refusal recorded" \
+  "$(grep -c 'vault-2' "$RR/order" 2>/dev/null || true) $(jq -r 'select(.pod == "vault-2") | .result' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null)" "0 refused: no free server (add a server first, then repair)"
+# ── Postgres instances stuck on a gone server's local volume (Task 33b
+# ruling, VM run 46541152232). Fixture tests/fixtures/ha-stuck-pg.json:
+# pg-1 the Ready primary, pg-2 a Ready replica, pg-3 and pg-5 Pending on
+# the deleted vm3, pg-4 Pending on vm4 (NotReady, still listed: never
+# "gone"). $RP/mode picks a case: failover (the primary moves to pg-3 by
+# the act's re-check), plan-primary (pg-3 the primary already), lowready
+# (one ready instance), primary-down (the primary pod not Ready), slow (a
+# new instance never becomes ready), listed (vm3 answers as a Node).
+RP="$WORK/repair-pg"; rm -rf "$RP"; mkdir -p "$RP"
+RPFX="$HERE/fixtures/ha-stuck-pg.json"
+rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
+  _rp_cluster() { local m; m="$(cat "'"$RP"'/mode" 2>/dev/null)"; n=$(( $(cat "'"$RP"'/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$RP"'/reads"
+    jq --arg m "$m" --argjson n "$n" --argjson d "$(cat "'"$RP"'/order" 2>/dev/null | grep -c "^delete pvc")" ".pg_cluster
+      | if (\$m == \"failover\" and \$n >= 3) or \$m == \"plan-primary\" then .status.currentPrimary = \"portcullis-pg-3\" else . end
+      | if (\$m | startswith(\"phase:\")) and \$n >= 3 then .status.phase = (\$m | ltrimstr(\"phase:\")) else . end
+      | if (\$m | startswith(\"allphase:\")) then .status.phase = (\$m | ltrimstr(\"allphase:\")) else . end
+      | if \$m == \"moving\" and \$n >= 3 then .status.targetPrimary = \"portcullis-pg-2\" else . end
+      | if \$m == \"lowready\" or (\$m == \"degrade\" and \$n >= 3) then .status.readyInstances = 1 else . end
+      | if \$m != \"slow\" and \$m != \"lowready\" and \$m != \"degrade\" and \$d > 0 then .status.readyInstances = 3 else . end" "'"$RPFX"'"; }
+  kube_ctl() { local a="$*" f="'"$RPFX"'" o="'"$RP"'/order" m; m="$(cat "'"$RP"'/mode" 2>/dev/null)"
+    case "$a" in
+      "-n portcullis get pods -o json") jq "{items: .pods}" "$f" ;;
+      "-n portcullis get pvc -o json") jq "{items: .pvcs}" "$f" ;;
+      "get pv -o json") jq "{items: .pvs}" "$f" ;;
+      "get nodes -o json") jq "{items: .nodes}" "$f" ;;
+      "-n portcullis get statefulsets -o json") jq "{items: .sets}" "$f" ;;
+      "-n portcullis get configmap portcullis-removed-nodes -o json") jq "{data: {removedNodes: .removed}}" "$f" ;;
+      "-n cnpg-system get pods -l cnpg.io/cluster=portcullis-pg -o json") jq "{items: .pg_pods}" "$f" ;;
+      "-n cnpg-system get pvc -l cnpg.io/cluster=portcullis-pg -o json") jq "{items: .pg_pvcs}" "$f" ;;
+      "-n cnpg-system get cluster.postgresql.cnpg.io portcullis-pg -o json") _rp_cluster ;;
+      "get node vm3 -o name") if [ "$m" = listed ]; then echo node/vm3; else echo "Error from server (NotFound): nodes \"vm3\" not found" >&2; return 1; fi ;;
+      "get node "*" -o name") echo "node/$3" ;;
+      "-n cnpg-system get pod portcullis-pg-1 -o json") jq --arg m "$m" ".pg_pods[0] | if \$m == \"primary-down\" then .status.conditions[0].status = \"False\" else . end" "$f" ;;
+      "-n cnpg-system get pvc "*" -o jsonpath={.metadata.uid}") if grep -qx "delete pvc $5" "$o" 2>/dev/null; then echo "new-$5"; else echo "old-$5"; fi ;;
+      "-n cnpg-system delete pvc "*) echo "delete pvc $5" >> "$o" ;;
+      "-n cnpg-system delete pod "*) echo "delete pod $5" >> "$o" ;;
+      "delete pv "*) echo "delete pv $3" >> "$o" ;;
+      *) echo "unexpected kubectl $a" >&2; return 98 ;;
+    esac; }'
+rp_run() { rm -f "$RP/order" "$RP/reads" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rp_setup" repair-replicas --yes; }
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rp_setup" 'kube_stuck_pg_json')")"
+expect_eq "stuck postgres: only the instances whose volume's node is gone from the API (vm3; never the listed, NotReady vm4)" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .claim, .volume, .node, .local, .primary]]')" \
+  '[["portcullis-pg-3","portcullis-pg-3","pv-pg3","vm3",true,"portcullis-pg-1"],["portcullis-pg-5","portcullis-pg-5","pv-pg5","vm3",true,"portcullis-pg-1"]]'
+rp_run ""
+expect_eq "ha repair-replicas postgres: claim, pod, volume per instance, one after the other (each ready before the next)" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 delete pvc portcullis-pg-5 delete pod portcullis-pg-5 delete pv pv-pg5 "
+expect_eq "ha repair-replicas postgres: the same audit record (set postgres, result ok)" \
+  "$(jq -c '[.action, .set, .pod, .node, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" \
+  '["repair-replicas","postgres","portcullis-pg-3","vm3","ok"] ["repair-replicas","postgres","portcullis-pg-5","vm3","ok"] '
+rp_run failover
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-3: it is (or is becoming) the primary"*) t_pass "ha repair-replicas postgres: a failover to the instance between plan and act → nothing of it deleted" ;; *) t_fail "postgres failover: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres failover: no delete (the run stops at the first failed instance)" "$(cat "$RP/order" 2>/dev/null)" ""
+rp_run plan-primary
+case "$RC:$OUT$ERR" in *"refused: postgres/portcullis-pg-3: it is Postgres's primary"*) t_pass "ha repair-replicas postgres: the primary refused at the plan, named" ;; *) t_fail "postgres plan primary: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres plan primary: the primary untouched" "$(grep -c 'portcullis-pg-3' "$RP/order" 2>/dev/null || true)" 0
+rp_run lowready
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-3: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas postgres: one ready instance → refused (needs the primary and one more)" ;; *) t_fail "postgres lowready: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres lowready: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+rp_run degrade
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-3: fewer than two ready instances: nothing of it deleted"*) t_pass "ha repair-replicas postgres: two ready at the plan, one at the act → nothing deleted" ;; *) t_fail "postgres degrade: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres degrade: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+# Final review M12 ruling (VM run 46698905456: with an instance stuck on a
+# gone server CNPG says "Waiting for the instances to become active", never
+# healthy): an allowlist of phases — exactly "Cluster in healthy state" or
+# "Waiting for the instances to become active" — and targetPrimary ==
+# currentPrimary; any other or unknown phase refuses (fail closed).
+for ph in "Cluster in healthy state" "Waiting for the instances to become active"; do
+  rp_run "allphase:$ph"
+  expect_eq "ha repair-replicas postgres: phase '$ph' (allowed) → repaired" \
+    "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 delete pvc portcullis-pg-5 delete pod portcullis-pg-5 delete pv pv-pg5 "
+done
+for ph in "Switchover in progress" "Failing over" "Upgrading cluster" "Some phase CNPG adds later" ""; do
+  rp_run "phase:$ph"
+  case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-3: the Cluster isn't settled (phase ${ph:-none}): nothing of it deleted"*) t_pass "ha repair-replicas postgres: phase '${ph:-none}' at the act (not allowed) → refused, nothing deleted" ;; *) t_fail "postgres phase '$ph': $RC $OUT $ERR" ;; esac
+  expect_eq "ha repair-replicas postgres phase '${ph:-none}': no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+done
+rp_run moving
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-3: CNPG is moving the primary (portcullis-pg-1 → portcullis-pg-2): nothing of it deleted"*) t_pass "ha repair-replicas postgres: targetPrimary ≠ currentPrimary at the act → refused, nothing deleted" ;; *) t_fail "postgres moving: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres moving: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+rp_run primary-down
+case "$RC:$OUT$ERR" in "1:"*"the primary portcullis-pg-1 isn't Ready: nothing of it deleted"*) t_pass "ha repair-replicas postgres: the primary not Ready → nothing deleted" ;; *) t_fail "postgres primary-down: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres primary-down: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+rp_run listed
+case "$RC:$OUT$ERR" in "1:"*"its volume's node vm3 is still listed by the API"*) t_pass "ha repair-replicas postgres: the node listed again at the act → nothing deleted" ;; *) t_fail "postgres listed: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres listed: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+rp_run slow
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-3: deleted; Postgres not back to every instance ready"*) t_pass "ha repair-replicas postgres: a new instance not ready → the run stops there" ;; *) t_fail "postgres slow: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres slow: one instance at a time (pg-5 untouched while pg-3's replacement isn't ready)" \
+  "$(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 "
+# ── A Postgres replica crash-looping on a live node (core Task 36 ruling
+# R36-19, VM run 47215407597: portcullis-pg-2 restored a timeline-3
+# segment its history doesn't have and failed "could not locate a valid
+# checkpoint record" at every start). The fixture minus the gone-server
+# instances, plus pg-6 Running on the live vm2 with its postgres
+# container in CrashLoopBackOff (restarted 9 times), its local-path claim
+# there; pg-7 crash-looping only twice (below HA_PG_CRASHLOOP_RESTARTS 5).
+RPC="$RP/crashloop.json"
+jq '.pg_pods |= ([.[] | select(.metadata.name == "portcullis-pg-1" or .metadata.name == "portcullis-pg-2")]
+      + [ {metadata: {name: "portcullis-pg-6", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceRole": "replica"}, ownerReferences: [{kind: "Cluster", name: "portcullis-pg"}]},
+           spec: {nodeName: "vm2"}, status: {phase: "Running", conditions: [{type: "Ready", status: "False"}],
+             containerStatuses: [{name: "postgres", restartCount: 9, state: {waiting: {reason: "CrashLoopBackOff"}}}]}},
+          {metadata: {name: "portcullis-pg-7", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceRole": "replica"}, ownerReferences: [{kind: "Cluster", name: "portcullis-pg"}]},
+           spec: {nodeName: "node-1"}, status: {phase: "Running", conditions: [{type: "Ready", status: "False"}],
+             containerStatuses: [{name: "postgres", restartCount: 2, state: {waiting: {reason: "CrashLoopBackOff"}}}]}} ])
+    | .pg_pvcs += [ {metadata: {name: "portcullis-pg-6", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceName": "portcullis-pg-6"}}, spec: {volumeName: "pv-pg6"}},
+                    {metadata: {name: "portcullis-pg-7", labels: {"cnpg.io/cluster": "portcullis-pg", "cnpg.io/instanceName": "portcullis-pg-7"}}, spec: {volumeName: "pv-pg7"}} ]
+    | .pvs += [ {metadata: {name: "pv-pg6", annotations: {"pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"}},
+                 spec: {storageClassName: "portcullis-core", hostPath: {path: "/var/lib/y"}, nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: "kubernetes.io/hostname", operator: "In", values: ["vm2"]}]}]}}}},
+               {metadata: {name: "pv-pg7", annotations: {"pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"}},
+                 spec: {storageClassName: "portcullis-core", hostPath: {path: "/var/lib/z"}, nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: "kubernetes.io/hostname", operator: "In", values: ["node-1"]}]}]}}}} ]' \
+  "$RPFX" > "$RPC"
+rpc_setup="${rp_setup//$RPFX/$RPC}"
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rpc_setup" 'kube_stuck_pg_json')")"
+expect_eq "crash-looping postgres: a replica in CrashLoopBackOff 5+ times on a live node, with its claim (never one restarted fewer times)" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .claim, .volume, .node, .node_state, .reason, .local]]')" \
+  '[["portcullis-pg-6","portcullis-pg-6","pv-pg6","vm2","live","crashloop",true]]'
+rpc_run() { rm -f "$RP/order" "$RP/reads" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rpc_setup" repair-replicas --yes; }
+rpc_run ""
+expect_eq "ha repair-replicas postgres crash loop: re-cloned through CNPG's path (claim, pod, volume), its live node never 'gone'" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
+expect_eq "ha repair-replicas postgres crash loop: audited (result ok)" \
+  "$(jq -c '[.action, .set, .pod, .node, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" '["repair-replicas","postgres","portcullis-pg-6","vm2","ok"] '
+case "$OUT" in *"postgres/portcullis-pg-6"*"crash-looping"*) t_pass "ha repair-replicas postgres crash loop: the plan says why" ;; *) t_fail "crash loop plan: $OUT" ;; esac
+rpc_run lowready
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-6: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas postgres crash loop: one ready instance → refused" ;; *) t_fail "crash loop lowready: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres crash loop lowready: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+rpc_run degrade
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-6: fewer than two ready instances: nothing of it deleted"*) t_pass "ha repair-replicas postgres crash loop: re-checked right before acting" ;; *) t_fail "crash loop degrade: $RC $OUT $ERR" ;; esac
+jq '.pg_cluster.status.currentPrimary = "portcullis-pg-6" | .pg_cluster.status.targetPrimary = "portcullis-pg-6"' "$RPC" > "$RP/x.json" && mv "$RP/x.json" "$RPC"
+rpc_run ""
+case "$RC:$OUT$ERR" in *"refused: postgres/portcullis-pg-6: it is Postgres's primary"*) t_pass "ha repair-replicas postgres crash loop: the primary never re-cloned" ;; *) t_fail "crash loop primary: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres crash loop primary: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+jq '.pg_cluster.status.currentPrimary = "portcullis-pg-1" | .pg_cluster.status.targetPrimary = "portcullis-pg-1"' "$RPC" > "$RP/x.json" && mv "$RP/x.json" "$RPC"
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rpc_setup" 'kube_stuck_replicas_lines "$(kube_stuck_replicas_json)"')")"
+case "$OUT" in *"postgres's portcullis-pg-6 is crash-looping on vm2"*"./portcullis ha repair-replicas"*) t_pass "status: a crash-looping Postgres replica warned, naming the repair" ;; *) t_fail "crash loop status: $OUT" ;; esac
+expect_eq "ha repair-replicas runs under cli_lock (Task 33b ruling: the existing op lock)" \
+  "$(sed -n '/^cli_lock() {/,/^}/p' "$HERE/../scripts/lib/common.sh" | grep -c 'ha) case "$sub" in enable|repair-replicas) ;; \*) return 0 ;; esac ;;')" 1
+# Vault's autopilot (dead-server cleanup): ours only with all three values;
+# Vault's Go duration read back.
+rr_libs="for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done"
+# (the threshold: s:<Go duration string> or n:<seconds number>)
+for c in 'true 3 s:10m0s 0' 'true 3 n:600 0' 'false 3 s:10m0s 1' 'true 2 s:10m0s 1' 'true 3 s:5m 1'; do
+  read -r a1 a2 a3 a4 <<< "$c"
+  case "$a3" in s:*) a3j="\"${a3#s:}\"" ;; *) a3j="${a3#n:}" ;; esac
+  set -- "$a1" "$a2" "$a3j" "$a4"
+  printf '{"data":{"cleanup_dead_servers":%s,"min_quorum":%s,"dead_server_last_contact_threshold":%s}}' "$1" "$2" "$3" > "$RR/ap.json"
+  OUT="$(kt "$rr_libs
+vexec() { cat '$RR/ap.json'; }; kube_vault_autopilot_ok")"
+  expect_eq "vault autopilot ok? cleanup=$1 min_quorum=$2 threshold=$3" "${OUT##*rc=}" "$4"
+done
+# Task 33b VM run 46183235752: status --json died in HA ("invalid JSON text
+# passed to --argjson"): kube_vault_autopilot_json ran inside
+# `printf "$kx" | jq --argjson ap "$(…)"`, and vexec's kubectl exec -i
+# (without a terminal: `{ token; cat; }`) read the pipe, so jq got no
+# input. The helper never reads its caller's stdin (vexec stubbed as the
+# real one: it drains stdin), and status runs no helper inside a $kx pipe.
+printf '{"data":{"cleanup_dead_servers":true,"min_quorum":3,"dead_server_last_contact_threshold":"10m0s"}}' > "$RR/ap.json"
+OUT="$(kt "$rr_libs
+kube_ha_on() { true; }; vault_admin_env() { true; }; kube_vault_pod_set() { :; }
+vexec() { cat >/dev/null; cat '$RR/ap.json'; }
+printf '{\"kx\":1}' | { kube_vault_autopilot_json; echo \"left: \$(cat)\"; }")"
+expect_eq "vault autopilot json: true, and its caller's stdin left alone" "$(printf '%s' "$OUT" | sed '$d' | tr '\n' ' ')" 'true left: {"kx":1} '
+bad="$(grep -nE "printf '%s' \"\\\$kx\" \| jq .*\\\$\(" "$HERE/../scripts/lib/status.sh" || true)"
+expect_eq "status: no helper runs inside a \$kx | jq pipe (its stdin is the JSON)" "$bad" ""
 
 # ── the CA bundle's Let's Encrypt staging roots (X1 RSA, X2 ECDSA), pinned by SHA-256 ──
 CAB="$WORK/cab"; mkdir -p "$CAB/root/certs" "$CAB/bin" "$CAB/src"

@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs to run: all, or a comma/space-separated list of unit-tests build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
+        description: "Jobs to run: all, or a comma/space-separated list of unit-tests snr-build domains-tests nodeadm-tests build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-ha-k3d e2e-ha-vm e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
         type: string
         default: all
       # `-f scenarios="4 members_only_list"`: only those scenarios of the e2e
@@ -48,13 +48,37 @@ on:
         type: choice
         options: [github, builder]
         default: github
+      # The HA iteration mode (CLAUDE.md "HA iteration mode"; e2e-ha-k3d and
+      # e2e-ha-vm, runner=builder only): keep the install between runs.
+      # e2e-ha-vm reuses the VMs' healthy HA install of a compatible commit
+      # (or ups the changed code onto it); e2e-ha-k3d keeps its stopped k3d
+      # cluster on the builder (6 h hard TTL). A normal run (false) is
+      # unchanged; the final proof before a merge is always a normal run.
+      keep:
+        description: "HA iteration mode: keep the HA install between runs (e2e-ha-k3d / e2e-ha-vm, runner=builder)"
+        type: boolean
+        default: false
+      # E2E_FAIL_FAST: the e2e-ha runners stop at the first failed scenario
+      # (after its settle); the evidence is still collected. auto = on with
+      # keep=true, off otherwise.
+      fail_fast:
+        description: "Stop the HA scenarios at the first failure (auto: with keep=true)"
+        type: choice
+        options: [auto, "true", "false"]
+        default: auto
 
 
 # A newer push to the same ref supersedes the older run (runners are shared
 # across the four repos). Release runs come in via workflow_call and get the
-# caller's group, so they are never cancelled by a push to main.
+# caller's group, so they are never cancelled by a push to main. A
+# workflow_dispatch's group also names its `jobs` (empty = all) and
+# `runner`: dispatches of different jobs on one ref (e2e-ha-k3d next to
+# e2e-ha-vm) run side by side; the same jobs again on the same ref and
+# runner supersede the older run, as a push does. e2e-ha-vm also has a job
+# group of its own (one set of test VMs: queued, never cancelled).
+# Pinned by tests/test_ci_concurrency.py.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-jobs-{0}-{1}', (inputs.jobs == '' || inputs.jobs == 'all') && 'all' || inputs.jobs, inputs.runner) || '' }}
   cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 
 permissions:
@@ -85,6 +109,11 @@ env:
   # workflow_dispatch input `scenarios` for the e2e runners
   # (tests/e2e/scenarios.py); empty (push, pull_request, workflow_call) = all.
   E2E_SCENARIOS: ${{ inputs.scenarios }}
+  # workflow_dispatch inputs `fail_fast` / `keep` (the HA iteration mode,
+  # tests/e2e/scenarios.py): "true" stops the HA runners at the first
+  # failure; empty (push, pull_request, workflow_call, fail_fast=false or
+  # auto without keep) runs every scenario.
+  E2E_FAIL_FAST: ${{ (inputs.fail_fast == 'true' || (inputs.fail_fast == 'auto' && inputs.keep)) && 'true' || '' }}
   # Pebble (ACME test CA) for the domains service test (also in the CI override).
   PEBBLE_IMG: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
 
@@ -142,6 +171,16 @@ jobs:
         run: |
           [[ "$SCENARIOS" != *$'\n'* ]] || { echo "::error::scenarios: one line of names separated by commas and/or spaces"; exit 1; }
           python3 tests/e2e/scenarios.py check --jobs "$JOBS" --scenarios "$SCENARIOS"
+      # keep=true (the HA iteration mode) keeps an install on the builder's
+      # side (its k3d store, the test VMs): GitHub's runners are gone after
+      # the job, so it needs runner=builder.
+      - name: Check the keep input
+        if: github.event_name == 'workflow_dispatch' && inputs.keep
+        env:
+          RUNNER_INPUT: ${{ inputs.runner }}
+        run: |
+          [ "$RUNNER_INPUT" = builder ] || { echo "::error::keep=true needs runner=builder (a GitHub runner keeps nothing between runs)"; exit 1; }
+          echo "keep: the HA iteration mode (e2e-ha-k3d / e2e-ha-vm keep their install)"
 
   unit-tests:
     needs: jobs-input
@@ -155,13 +194,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
-        run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh
+        run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh
       - name: ci.yml stays under GitHub's workflow size limit (lint at 450,000 bytes; GitHub refuses 500 KB)
         run: tests/lint_ci_size.sh
       - name: No compiled program is tracked (tests/lint_no_binaries.sh)
         run: bash tests/lint_no_binaries.sh
       - name: No Actions cache write from the builder (runner=builder jobs; tests/lint_builder_cache.sh)
         run: bash tests/lint_builder_cache.sh .github/workflows/ci.yml
+      # The builder's kept k3d cluster (keep=true): the TTL cleanup in the
+      # runner's hook on every job, one hard 6 h TTL, e2e-ha-k3d only.
+      - name: The builder's kept cluster can't outlive its TTL (tests/lint_builder_keep.sh)
+        run: bash tests/lint_builder_keep.sh
+      # e2e-ha-vm's keep=true logic against a fake ssh (no VM reached).
+      - name: e2e-ha-vm keep mode, a dry run (tests/test_ha_vm_keep.sh)
+        run: bash tests/test_ha_vm_keep.sh
       - name: Dependabot auto-merge tests (fake gh + fixtures)
         run: bash .github/automerge/test.sh
       - name: realm export fits Keycloak's columns
@@ -193,6 +239,10 @@ jobs:
             --require-hashes --only-binary=:all: -r tests/k8s-requirements.txt
       - name: charts/portcullis/images.yaml is generated from docker-compose.yml
         run: /tmp/k8s-venv/bin/python scripts/gen-images-yaml.py --check
+      # ci.yml's concurrency: dispatches of different jobs side by side, a
+      # push / PR / the same dispatch supersedes, e2e-ha-vm one global queue.
+      - name: ci.yml concurrency rules (tests/test_ci_concurrency.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_concurrency.py
       - name: CLI argument parsing tests
         run: PATH="/tmp/k8s-venv/bin:$PATH" bash tests/test_cli.sh
       # charts/portcullis (Task 13): helm lint, kubeconform -strict (pinned
@@ -203,6 +253,13 @@ jobs:
         env:
           REF: ${{ github.head_ref || github.ref_name }}
         run: bash .github/ci/unit-tests-kube-static.sh
+      # The HA forwardAuth loopback (Task 33b ruling (a)) on the pinned
+      # Traefik with the chart's rendered HA values: the auth service and
+      # the app see the same request as without it, a timed-out auth leg is
+      # denied, the entrypoints answer on 127.0.0.1 only.
+      - name: Traefik forwardAuth loopback (HA)
+        timeout-minutes: 10
+        run: HELM="$RUNNER_TEMP/k8s-tools/helm" bash .github/ci/traefik-authloop.sh
       - name: shell library tests (.env, proxy network, revocation sync, pki setup)
         run: bash tests/test_shell_libs.sh
       # group-gate's own pins (group-gate/requirements.txt, hashes), the same
@@ -344,6 +401,16 @@ jobs:
       # closure, the per-job check (tests/e2e/scenarios.py; stdlib only).
       - name: e2e scenario filter unit tests (scenarios.py)
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_scenarios.py
+      # e2e-ha-vm's pure helpers: the writer log's one-history check, etcd
+      # member names, redaction, the WireGuard route parse, victim rotation.
+      - name: e2e-ha-vm helper unit tests (e2e_ha_vm.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_ha_vm.py
+      - name: e2e-ha-vm failure evidence redaction (tests/test_redact_artifacts.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_redact_artifacts.py
+      # e2e_ha.py's HubAPI.wait_serving: re-forwards after a refusal, 503
+      # "standing by" isn't serving (k3d run 46159195822, ha_n_minus_1).
+      - name: e2e-ha helper unit tests (e2e_ha.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_ha.py
       # The local runner's ::add-mask:: (never written, values *** after).
       - name: local CI runner masking unit tests (steps.py)
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_local_steps.py
@@ -432,7 +499,7 @@ jobs:
           docker run --rm -v "$PWD/monitoring/prometheus:/p:ro" -w /p/tests --entrypoint promtool "$PROM" test rules alerts_test.yml
           docker run --rm -v "$PWD/monitoring/blackbox/blackbox.yml:/c.yml:ro" "$BB" --config.file=/c.yml --config.check
           mkdir -p /tmp/am
-          for vars in "X=1" "ALERT_WEBHOOK_URL=https://hooks.example/x" "ALERT_NTFY_URL=https://ntfy.sh/topic" \
+          for vars in "X=1" "ALERT_WEBHOOK_URL=https://hooks.example/x" "ALERT_NTFY_URL=https://ntfy.sh/topic" "ALERT_WATCHDOG_URL=https://watchdog.example/ping" \
                       "ALERT_SMTP_SMARTHOST=smtp.example:587 ALERT_SMTP_TO=ops@example ALERT_SMTP_USERNAME=u ALERT_SMTP_PASSWORD=p"; do
             # shellcheck disable=SC2086
             env $vars bash -c 'source scripts/lib/common.sh; source scripts/lib/monitoring.sh; alertmanager_config' > /tmp/am/alertmanager.yml
@@ -440,6 +507,7 @@ jobs:
           done
           jq -e '.uid == "portcullis" and (.panels | length) > 0' monitoring/grafana/dashboards/portcullis.json >/dev/null
           jq -e '.uid == "portcullis-usage" and .title == "Portcullis usage" and (.panels | length) >= 5' monitoring/grafana/dashboards/usage.json >/dev/null
+          jq -e '.uid == "portcullis-ha-cluster" and ([.panels[].title] | index("Replication Lag") == null and index("Failovers") != null and index("Sites") != null) and ([.panels[].targets[]?.expr] | any(test("increase\\(portcullis_failover_total\\[")))' monitoring/grafana/dashboards/cluster.json >/dev/null
           echo "PASS: prometheus config + rules (+ rule tests), alertmanager receivers, blackbox modules, dashboard"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -490,16 +558,6 @@ jobs:
             go test -count=1 -v -run 'TestLiveSSHVault' . 2>&1 | tee "$RUNNER_TEMP/ssh-live.log"
           test "${PIPESTATUS[0]}" = 0
           grep -q -- '--- PASS: TestLiveSSHVault' "$RUNNER_TEMP/ssh-live.log" || { echo "::error::TestLiveSSHVault didn't run"; exit 1; }
-      - name: domains unit tests (in-process Pebble, fake libdns provider + DNS server)
-        working-directory: domains
-        run: |
-          go mod verify
-          go vet ./...
-          go vet -tags testprovider ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          # The production build (no tags) never links the fake provider.
-          if go list -deps . | grep -q 'internal/fakedns'; then echo "FAIL: production build links internal/fakedns"; exit 1; fi
-          CGO_ENABLED=1 go test -race ./...
       - name: mcp-gate unit tests (config, token checks, resource metadata; contract §15)
         working-directory: mcp-gate
         run: |
@@ -624,6 +682,86 @@ jobs:
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  # The domains service's Go tests (~5 min). Their own job (Task 25 review I2): unit-tests had under a
+  # minute of headroom to its 20 minutes.
+  domains-tests:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',domains-tests,') || contains(format(' ,{0}, ', inputs.jobs), ',domains-tests ') || contains(format(' ,{0}, ', inputs.jobs), ' domains-tests,') || contains(format(' ,{0}, ', inputs.jobs), ' domains-tests ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # No cache: nothing is restored or saved (never from the builder).
+          cache: false
+      - name: domains unit tests (in-process Pebble, fake libdns provider + DNS server)
+        working-directory: domains
+        run: |
+          go mod verify
+          go vet ./...
+          go vet -tags testprovider ./...
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
+          # The production build (no tags) never links the fake provider.
+          if go list -deps . | grep -q 'internal/fakedns'; then echo "FAIL: production build links internal/fakedns"; exit 1; fi
+          CGO_ENABLED=1 go test -race ./...
+
+  # nodeadm's Go tests (~3 min). Their own job (Task 25 review I2): unit-tests had under a
+  # minute of headroom to its 20 minutes.
+  nodeadm-tests:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',nodeadm-tests,') || contains(format(' ,{0}, ', inputs.jobs), ',nodeadm-tests ') || contains(format(' ,{0}, ', inputs.jobs), ' nodeadm-tests,') || contains(format(' ,{0}, ', inputs.jobs), ' nodeadm-tests ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # No cache: nothing is restored or saved (never from the builder).
+          cache: false
+      - name: nodeadm unit tests (the HA API vectors; contract §20.2)
+        working-directory: nodeadm
+        run: |
+          go mod verify
+          go vet ./...
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
+          # The Hub's byte copies (joincode / site roles) are compared by
+          # unit-tests-kube-static.sh; this module's own vectors are authored here.
+          test -s testdata/nodeadm_api_vectors.json && test -s testdata/joincode_v2_vectors.json && test -s testdata/site_roles_vectors.json
+          CGO_ENABLED=1 go test -race ./...
+
+  # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
+  # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
+  # image builds (no push: snr.yml pushes on main). Its own job (Task 25):
+  # the arm64 cross-build pushed unit-tests past its 20 minutes. Skipped
+  # inside the script unless snr-patch/ or the script changed (the patch's
+  # sha256 is checked either way).
+  snr-build:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',snr-build,') || contains(format(' ,{0}, ', inputs.jobs), ',snr-build ') || contains(format(' ,{0}, ', inputs.jobs), ' snr-build,') || contains(format(' ,{0}, ', inputs.jobs), ' snr-build ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # No cache: nothing is restored or saved (never from the builder).
+          cache: false
+      - name: Our SNR build (no push)
+        timeout-minutes: 25
+        env:
+          SNR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash .github/ci/unit-tests-snr.sh
+
   build-and-test:
     needs: jobs-input
     # Runs unless a workflow_dispatch named other jobs (input `jobs`: `all`, or
@@ -736,10 +874,13 @@ jobs:
           # Compose services (minus the locally built enroll and the unpinned
           # edge Hub and Keycloak, pulled by their own steps) + the pinned images used inline
           # here and by the CLI (helper, restic, whoami, curl, docker cli).
+          # Left out like the local images: the all-zero digest, a dev-only
+          # placeholder (our SNR image until main's first build, ha.sh
+          # HA_SNR_PLACEHOLDER) that no registry can serve.
           {
             docker compose config --images | grep -vxE 'portcullis-(enroll|group-gate|domains|mcp-gate)|ghcr\.io/porelli/portcullis-(hub|keycloak):.*'
             grep -ohE '[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' .github/workflows/ci.yml .github/ci/*.sh scripts/lib/*.sh
-          } | sort -u > "$RUNNER_TEMP/images.txt"
+          } | grep -vE '@sha256:0{64}$' | sort -u > "$RUNNER_TEMP/images.txt"
       - name: Load images (cached, verified)
         timeout-minutes: 15
         uses: ./.github/actions/cached-images
@@ -6212,7 +6353,7 @@ jobs:
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-k3s,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-k3s ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-k3s,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-k3s ')
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -6256,6 +6397,9 @@ jobs:
       - name: Docker → Kubernetes restore round trip
         timeout-minutes: 30
         run: bash .github/ci/e2e-k3s-phases.sh restore
+      - name: The backup destination (S3 outside the cluster; CNPG archive, core offsite, Longhorn)
+        timeout-minutes: 30
+        run: bash .github/ci/e2e-k3s-phases.sh dest
       - name: Collect logs and events
         if: failure()
         run: bash .github/ci/e2e-k3s-collect.sh
@@ -6265,6 +6409,373 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-k3s-artifacts
+          path: e2e-artifacts/
+          retention-days: 7
+
+  # High availability on k3d (plan Task 33 part A, spec §19.2; the logic,
+  # not the storage): k3d pinned (3 servers with embedded etcd + 1 small
+  # agent, on the mesh range 10.215.0.0/24), init --runtime kubernetes with
+  # nodeadm (built here with the Hub's nodeagent, testprovider) and the fake
+  # DNS provider, then ha enable's own volume / switch / quorum steps (no
+  # Longhorn or fencing in k3d: the replicated tier is a local-path class).
+  # tests/e2e/e2e_ha.py: CNPG failover (pod, then node container), the
+  # sign-in loop through a Keycloak and a gate kill (≤ 5 / 300 failed),
+  # Sentinel promotion, Vault leader loss, the Hub Lease handover, the N−1
+  # check against the scheduler, a published document within 20 s, the
+  # CoreDNS node kill; then the sites cluster (5 servers over main / edge /
+  # tb). Real partitions, power, disks and fencing are e2e-ha-vm's (part B).
+  # Thin: the steps are .github/ci/e2e-ha-k3d-*.sh. Failure artifacts: logs
+  # and events only.
+  # Reviewed deviations from the plan (controller ruling, Task 33 part A):
+  #   - a node's loss is its isolation (the node container's network
+  #     dropped in its own iptables chain, the API port reset for the load
+  #     balancer), not a container kill: a k3d server container restarted
+  #     or paused doesn't come back healthy; power loss is e2e-ha-vm's;
+  #   - CNPG's node failover counts its 60 s from the node's NotReady (the
+  #     detection is k3s' node-monitor grace, which stays; NodeDown covers
+  #     it), and so does DNS failover's removal (about 30 s, ≤ 45 s);
+  #   - the Lease handover's bound is LeaseDuration + the stopping Hub's
+  #     60 s grace + its start (it renews while background operations end);
+  #   - a cut node whose k3s exits (k3d restarts its container, dropping
+  #     the cut) is cut again: a VM keeps its network across a restart;
+  #   - Vault's leader loss passes by the handover (≤ 30 s) or the watchdog
+  #     (≤ 90 s: serving.sh's 60 s liveness clears a raft leader stuck as a
+  #     standby, hashicorp/vault#10361's signature), the path noted;
+  #   - the Lease handover runs against a second Hub pod of its own (its
+  #     data on emptyDirs): two Hubs never share a data directory (the Hub's
+  #     .hub.lock refuses the second);
+  #   - the nodeagent probes are a test DaemonSet (`nodeagent serve
+  #     --probes-only`) with the harness's probe targets: nodeadm pushes
+  #     targets only for a DNS provider with an egress host, and the fake
+  #     provider has none; `serve --probes-only` answers only the health
+  #     and probe routes (every other route 404);
+  #   - the sites front door writes into a fake zone outside the cluster
+  #     (`domains fakezone` on the runner, DOMAINS_FAKEDNS_REMOTE): its
+  #     own in-memory zone would start empty after every restart, and the
+  #     harness reads the zone and its change log across the quorum loss;
+  #   - N−1 against the scheduler leaves out pods on the replicated tier's
+  #     volumes: that tier is a local-path class in k3d (node-bound), where
+  #     Longhorn's would follow the pod;
+  #   - init runs with the first server alone schedulable (a real install
+  #     starts on one node), and the HA switch is ha enable's own steps
+  #     without its installs (no Longhorn or fencing in k3d: their
+  #     namespaces, and Longhorn's CRDs, only).
+  e2e-ha-k3d:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d ')
+    # GitHub's runner; -f runner=builder: the builder's runner (one k3d
+    # cluster there at a time: the sites cluster is e2e-ha-k3d-sites', on a
+    # GitHub runner of its own). keep=true (builder only) keeps this
+    # cluster on the builder between runs (.github/ci/builder-keep.sh).
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-26.04' }}
+    timeout-minutes: 180
+    env:
+      E2E_DOMAIN: portcullis.local
+      E2E_ARTIFACTS: e2e-artifacts
+      ACME_STAGING: "true"
+      COMPOSE_FILE: docker-compose.yml
+      # The HA iteration mode on the builder (CLAUDE.md "HA iteration mode").
+      E2E_HA_K3D_KEEP: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && inputs.keep && 'true' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The builder's runner already deleted a kept cluster that is past its
+      # 6 h TTL or isn't this job's to reuse (keep-gc.sh, its job-started
+      # hook, before any step); this decides reuse (keep=true) or a fresh one.
+      - name: The builder's kept k3d cluster (keep=true reuses a compatible one)
+        id: keep
+        if: github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'
+        run: bash .github/ci/builder-keep.sh k3d-start
+      - name: Hub image (same-named Hub branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/hub-image
+      - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/keycloak-image
+      - name: The nodeagent (Hub) and nodeadm images
+        timeout-minutes: 20
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-k3d-phases.sh images
+      - name: Install k3d (3 servers + 1 small agent)
+        if: steps.keep.outputs.reuse != 'true'
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-ha-k3d-install.sh main
+      - name: init --runtime kubernetes on k3d (nodeadm, the fake DNS provider)
+        if: steps.keep.outputs.reuse != 'true'
+        timeout-minutes: 40
+        run: bash .github/ci/e2e-ha-k3d-phases.sh init
+      - name: HA on (ha enable's volume, switch and quorum steps)
+        if: steps.keep.outputs.reuse != 'true'
+        timeout-minutes: 40
+        run: bash .github/ci/e2e-ha-k3d-phases.sh ha
+      - name: The kept cluster back (started, its state restored, this checkout's code up)
+        if: steps.keep.outputs.reuse == 'true'
+        timeout-minutes: 40
+        run: bash .github/ci/e2e-ha-k3d-phases.sh resume
+      - name: Install Playwright (pinned) and trust core's CA
+        timeout-minutes: 10
+        run: |
+          python3 -m venv /tmp/e2e-venv
+          /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
+          /tmp/e2e-venv/bin/playwright install chromium
+          sudo apt-get install -y -qq libnss3-tools >/dev/null
+          mkdir -p "$HOME/.pki/nssdb"
+          certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
+          certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n portcullis-root -i certs/root-ca.crt
+      - name: HA scenarios (tests/e2e/e2e_ha.py)
+        timeout-minutes: 80
+        run: bash .github/ci/e2e-ha-k3d-phases.sh scenarios
+      # tests/ha_admission_vectors.json live (Task 33b ruling): the HA pod,
+      # node-label, front-door-status and removed-node policies judged by a
+      # real API server, after the scenarios (it binds test params of its own).
+      - name: HA admission vectors (tests/ha_admission_vectors.json, live)
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-ha-admission.sh ha
+      - name: Collect logs and events
+        if: failure()
+        run: bash .github/ci/e2e-ha-k3d-phases.sh collect
+      - name: Upload logs
+        timeout-minutes: 10
+        # Only redacted evidence (final review M5): collect writes
+        # REDACTED.txt last, once every file went through the redaction.
+        if: failure() && hashFiles('e2e-artifacts/REDACTED.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-ha-k3d-artifacts
+          path: e2e-artifacts/
+          retention-days: 7
+      # keep=true: the cluster stopped (no CPU or memory between runs), its
+      # node addresses pinned, this checkout's install state saved beside
+      # it, and the marker with its hard TTL (6 h from its creation) that the
+      # builder's runner honours (keep-gc.sh); passed or failed alike.
+      - name: Keep the cluster on the builder (stopped, 6 h TTL)
+        if: always() && env.E2E_HA_K3D_KEEP == 'true' && steps.keep.outcome == 'success'
+        timeout-minutes: 10
+        env:
+          KEEP_REUSED: ${{ steps.keep.outputs.reuse }}
+        run: bash .github/ci/builder-keep.sh k3d-save
+
+  # The sites cluster (ruling P48; ha_dns_failover_sites): its own fresh
+  # 5-server k3d install (main ×2, edge ×2, tb ×1) on a GitHub runner of its
+  # own, in parallel with e2e-ha-k3d's scenarios (it was that job's last
+  # step). `-f jobs=e2e-ha-k3d` runs both (e2e-ha-k3d is green only when
+  # both are); `-f jobs=e2e-ha-k3d-sites` this one alone; a `scenarios`
+  # input that doesn't name ha_dns_failover_sites skips it. Always GitHub's
+  # runner: two k3d HA clusters don't fit the builder at once (CLAUDE.md
+  # "HA iteration mode"). Same harness as e2e-ha-k3d (the comment above).
+  e2e-ha-k3d-sites:
+    needs: jobs-input
+    if: >-
+      (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d ')
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites '))
+      && (github.event_name != 'workflow_dispatch' || inputs.scenarios == '' || contains(inputs.scenarios, 'ha_dns_failover_sites'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      E2E_DOMAIN: portcullis.local
+      E2E_ARTIFACTS: e2e-artifacts
+      ACME_STAGING: "true"
+      COMPOSE_FILE: docker-compose.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Hub image (same-named Hub branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/hub-image
+      - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/keycloak-image
+      - name: The nodeagent (Hub) and nodeadm images
+        timeout-minutes: 20
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-k3d-phases.sh images
+      - name: Install k3d (5 servers over main, edge and tb)
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-ha-k3d-install.sh sites
+      - name: Install the scenario runner's Python (pinned)
+        timeout-minutes: 10
+        run: |
+          python3 -m venv /tmp/e2e-venv
+          /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
+      - name: Sites (init, HA on, ha_dns_failover_sites)
+        timeout-minutes: 90
+        run: bash .github/ci/e2e-ha-k3d-phases.sh sites
+      - name: Collect logs and events
+        if: failure()
+        run: bash .github/ci/e2e-ha-k3d-phases.sh collect
+      - name: Upload logs
+        timeout-minutes: 10
+        if: failure() && hashFiles('e2e-artifacts/REDACTED.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-ha-k3d-sites-artifacts
+          path: e2e-artifacts/
+          retention-days: 7
+
+  # High availability on the real test VMs (plan Task 33 part B, D9; spec
+  # §19.2). The four D9 VMs (three servers at site main, one agent at site
+  # edge) exist only for these tests and are deleted at goal end, so the
+  # destructive drills are approved there and ONLY there — never the builder
+  # host. workflow_dispatch with `-f runner=builder` only (it needs the
+  # builder's network to the VMs and its secrets; push / PR / workflow_call
+  # never reach it). Thin: the steps are .github/ci/e2e-ha-vm-*.sh.
+  # tests/e2e/e2e_ha_vm.py runs the physical drills the k3d job can't: real
+  # partitions (the minority self-fences through softdog), power loss, a
+  # dead disk, a full disk, losing the third server, a rolling upgrade under
+  # the sign-in loop, the site uplink / NAT / power drills, and the agent-
+  # token revoke/restart proof; plus the carries (Pebble issue → SNI,
+  # renewal across a Lease move, same-site reachability, etcd remove-member,
+  # the interrupted removal, the front-door-node cuts).
+  #   setup.sh: access (the VMs from the job's secrets), reset (k3s +
+  #   Portcullis uninstalled, a reboot), prep (packages, the harness host
+  #   side, the Longhorn test disk, vm1's Pebble + S3 fixtures), images (the
+  #   nodeagent / nodeadm / SNR / Hub images into vm1's Docker), install
+  #   (init on vm1, the joins, ha enable; its last step's N−1 recorded).
+  #   Reviewed harness-only patches of the copy on vm1 (never shipped): the
+  #   ACME CA is Pebble, the fake DNS provider gets a probe egress host, and
+  #   the front door trusts Pebble and reads the fake zone on vm1 (ci.yml's
+  #   e2e-ha-k3d comment lists the same deviations' k3d forms).
+  # Reviewed deviations (controller rulings, Task 33 part B):
+  #   - a power-off is a sysrq reboot held dark (k3s, its agent and the
+  #     nodeagent kept from starting, the network cut) until the harness
+  #     powers it on: no cloud credentials in CI;
+  #   - vm1 (the CLI and the fixtures: Pebble, S3, the fake zone) is never
+  #     cut; a fencing drill never reuses a node fenced within nodeadm's
+  #     20 min remediation back-off (the run waits);
+  #   - ha_vm_nat_relay asserts vm2 ↔ vm4 keeps working behind real NATs
+  #     (vm2, then both) with sign-in unaffected; the relay through vm1 is
+  #     the meshplan unit vectors' (the Hub keeps proving vm4's endpoint by
+  #     vm4's own handshakes, so it never plans that relay here);
+  #   - the interrupted removal is the agent's (a server removal below 3
+  #     servers is refused by design); etcd remove-member is judged on the
+  #     real member list around revoke_restarts' server revoke;
+  #   - ha_vm_lose_small takes the third server (this bundle has no small
+  #     node: D9's small third voter is a cloud server here).
+  # Secrets (the VM inventory, SSH key, host keys) are repository secrets,
+  # referenced only in this job's access step: written by setup.sh into a
+  # 0700 dir as 0600 files, removed by the always() cleanup step; never
+  # printed, every address derived from them masked, nothing of them in an
+  # artifact. The job runs only for workflow_dispatch with runner=builder:
+  # workflow_call (release.yml) has no `runner` input and passes no secrets,
+  # and push / pull_request never reach it.
+  e2e-ha-vm:
+    needs: jobs-input
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'
+      && (inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-vm,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-vm ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-vm,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-vm '))
+    runs-on: ${{ fromJSON('["self-hosted","linux","x64","pc-builder"]') }}
+    # One set of test VMs for every ref: one e2e-ha-vm job at a time, the
+    # next one queued (never cancelled, never side by side) whatever its
+    # ref or `jobs` input (tests/test_ci_concurrency.py). GitHub keeps one
+    # pending job per group: a third dispatch while one runs and one waits
+    # replaces the waiting one.
+    concurrency:
+      group: e2e-ha-vm-test-vms
+      cancel-in-progress: false
+    timeout-minutes: 300
+    env:
+      E2E_DOMAIN: ha.portcullis.test
+      E2E_ARTIFACTS: e2e-artifacts
+      ACME_STAGING: "true"
+      COMPOSE_FILE: docker-compose.yml
+      # The HA iteration mode (CLAUDE.md "HA iteration mode"; setup.sh keep-*).
+      E2E_HA_VM_KEEP: ${{ inputs.keep && 'true' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The harness directory (runner.temp isn't a job-env context)
+        run: echo "E2E_HA_VM_DIR=$RUNNER_TEMP/ha-vm" >> "$GITHUB_ENV"
+      - name: Hub image (same-named Hub branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/hub-image
+      - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/keycloak-image
+      - name: The runner's tools (SSH client, jq, kubectl at its pin)
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-ha-vm-setup.sh tools
+      - name: Access the VMs (inventory, SSH key, host keys from the job's secrets)
+        timeout-minutes: 5
+        env:
+          E2E_HA_VM_INVENTORY: ${{ secrets.E2E_HA_VM_INVENTORY }}
+          E2E_HA_VM_SSH_KEY: ${{ secrets.E2E_HA_VM_SSH_KEY }}
+          E2E_HA_VM_KNOWN_HOSTS: ${{ secrets.E2E_HA_VM_KNOWN_HOSTS }}
+        run: bash .github/ci/e2e-ha-vm-setup.sh access
+      # keep=true: the VMs' install is reused when it is a healthy HA
+      # install a keep run left (vm1's ~/e2e-ha/keep.json) for this
+      # harness, base and nodeagent: mode reuse (nothing installed), up
+      # (the code changed: the images rebuilt and `up` onto the cluster) or
+      # full (anything else: the normal reset and install). keep=false:
+      # full, as always.
+      - name: Keep the VMs' install? (keep=true; reuse, up or full)
+        id: keep
+        timeout-minutes: 10
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-vm-setup.sh keep-check
+      - name: Reset the VMs (k3s + Portcullis uninstalled, a reboot)
+        if: steps.keep.outputs.mode == 'full'
+        timeout-minutes: 20
+        run: bash .github/ci/e2e-ha-vm-setup.sh reset
+      - name: Prepare the VMs (packages, the harness host side, the test disk, vm1's fixtures)
+        if: steps.keep.outputs.mode == 'full'
+        timeout-minutes: 20
+        run: bash .github/ci/e2e-ha-vm-setup.sh prep
+      - name: The nodeagent, nodeadm, SNR and Hub images into vm1
+        if: steps.keep.outputs.mode != 'reuse'
+        timeout-minutes: 20
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-vm-setup.sh images
+      - name: Install (init on vm1, the joins, ha enable)
+        if: steps.keep.outputs.mode == 'full'
+        timeout-minutes: 90
+        run: bash .github/ci/e2e-ha-vm-setup.sh install
+      - name: Up this checkout's code on the kept install (keep=true, the code changed)
+        if: steps.keep.outputs.mode == 'up'
+        timeout-minutes: 40
+        run: bash .github/ci/e2e-ha-vm-setup.sh keep-up
+      - name: Install Playwright (pinned)
+        timeout-minutes: 10
+        run: |
+          python3 -m venv /tmp/e2e-venv
+          /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
+          /tmp/e2e-venv/bin/playwright install chromium
+      - name: The HA VM drills (tests/e2e/e2e_ha_vm.py)
+        timeout-minutes: 180
+        run: |
+          # keep=true: the drills change the install, so the kept marker
+          # goes first (keep-save writes it again only after a healthy end).
+          [ "$E2E_HA_VM_KEEP" != true ] || bash .github/ci/e2e-ha-vm-setup.sh keep-invalidate
+          bash .github/ci/e2e-ha-vm-chaos.sh scenarios
+      - name: ha status
+        if: always()
+        timeout-minutes: 5
+        run: bash .github/ci/e2e-ha-vm-setup.sh status
+      - name: Keep the VMs' install for the next keep run (keep=true, healthy only)
+        if: always() && env.E2E_HA_VM_KEEP == 'true' && steps.keep.outcome == 'success'
+        timeout-minutes: 15
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-vm-setup.sh keep-save
+      - name: Collect logs and events
+        if: failure()
+        run: bash .github/ci/e2e-ha-vm-chaos.sh collect
+      - name: Remove the VM credentials (always)
+        if: always()
+        run: bash .github/ci/e2e-ha-vm-setup.sh cleanup
+      - name: Upload logs
+        timeout-minutes: 10
+        # Only redacted evidence (final review M5): collect writes
+        # REDACTED.txt last, once every file went through the redaction.
+        if: failure() && hashFiles('e2e-artifacts/REDACTED.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-ha-vm-artifacts
           path: e2e-artifacts/
           retention-days: 7
 

@@ -59,6 +59,23 @@ type providerSpec struct {
 	// noTypes: record types the library can't write (the mail set's TLSA
 	// becomes a manual step).
 	noTypes []string
+	// unpublished: the provider's zone is never served to the public DNS,
+	// so `apply --wait auto` can't ever see it there: one check, no wait
+	// (skipsPublicWait). ONLY the test build's provider "fake"
+	// (testprovider.go, build tag testprovider; never in the production
+	// image) sets it; TestOnlyTheTestProviderSkipsTheWait holds every
+	// other provider to false and the field to that one file.
+	unpublished bool
+}
+
+// skipsPublicWait: apply's automatic public-resolver wait is cut to one
+// check for a provider whose zone no public resolver can serve (the test
+// build's "fake": CI's fake zone; e2e-ha-k3d / e2e-ha-vm waited the whole
+// 15 min cap for it on every init, CLAUDE.md "HA iteration mode"). Every
+// real provider waits as before; so does --settle (a fail-safe settle
+// point) and a fixed --wait <duration> (a caller's own bound).
+func skipsPublicWait(provider string, o waitOpts) bool {
+	return o.auto && !o.settle && providers[provider].unpublished
 }
 
 // noWrite is the record types provider can't write.
@@ -350,6 +367,9 @@ func (s *Service) spec(d *Domain, accountURI string) dnsplan.Spec {
 	}
 	sp := dnsplan.Spec{Name: d.Name, IPv4: s.cfg.IPv4, IPv6: s.cfg.IPv6, CAA: s.cfg.CAA, Issuer: s.cfg.CAAIssuer,
 		AccountURI: accountURI, IODEF: s.cfg.CAAIODEF, NoMail: contains(d.Sets, dnsplan.SetNoMail), Owned: refsToPlan(owned)}
+	if s.cfg.HA {
+		sp.HA = s.haSpecAddrs(d)
+	}
 	if contains(d.Sets, dnsplan.SetMail) {
 		sp.Mail = d.MailWanted
 	}

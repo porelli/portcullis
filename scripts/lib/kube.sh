@@ -6,7 +6,7 @@
 # runtime.sh. Every kubectl / helm call goes through kube_ctl / kube_helm.
 #
 # .env keys (written by `init --runtime kubernetes`, never switched):
-#   PORTCULLIS_KUBE_CONTEXT          the kubeconfig context (required)
+#   PORTCULLIS_KUBE_CONTEXT          the kubeconfig context (required; init's own k3s: portcullis)
 #   PORTCULLIS_NAMESPACE             core's namespace (portcullis)
 #   PORTCULLIS_APPS_NAMESPACE        the app instances' namespace (portcullis-apps)
 #   PORTCULLIS_POD_CIDR / _SERVICE_CIDR / PORTCULLIS_KUBE_API_ENDPOINTS
@@ -21,12 +21,15 @@
 
 KUBE_MIN_VERSION="1.33"
 KUBE_STORAGE_NS="portcullis-storage"
+# The primary site (contract §20.11): fixed to main in this version, the
+# chart's ha.primarySite (it refuses any other value).
+KUBE_PRIMARY_SITE="main"
 # Traefik's only watched namespace (the chart's edgeNamespace): the core
 # IngressRoutes and Middlewares, hub-proxy-secret, never a Secret.
 KUBE_EDGE_NS="portcullis-edge"
-# The six admission bindings (kube/admission/bindings.yaml), live as
-# <name>-<params generation> (kube_admission_params_apply).
-KUBE_BINDINGS="portcullis-apps-guard-pods portcullis-apps-guard-workloads portcullis-apps-guard-services portcullis-apps-guard-traefik portcullis-apps-guard-netpol portcullis-edge-guard-routes"
+# The fourteen admission bindings (kube/admission/bindings.yaml; the last
+# eight HA), live as <name>-<params generation> (kube_admission_params_apply; not KUBE_REMOVED_BINDING).
+KUBE_BINDINGS="portcullis-apps-guard-pods portcullis-apps-guard-workloads portcullis-apps-guard-services portcullis-apps-guard-traefik portcullis-apps-guard-netpol portcullis-edge-guard-routes portcullis-core-guard-exec portcullis-nodeadm-guard-tokens portcullis-ingress-guard-pods portcullis-nodes-guard-labels portcullis-core-guard-frontdoor-status portcullis-ingress-guard-default-cert portcullis-nodes-guard-removed portcullis-core-guard-descheduler"
 KUBE_PROBE_NS="portcullis-netpol-probe"
 KUBE_MANAGED_LABEL="app.kubernetes.io/managed-by"
 KUBE_INSTALL_ANNOTATION="portcullis.io/install"
@@ -43,13 +46,14 @@ kube_ns() { echo "${PORTCULLIS_NAMESPACE:-portcullis}"; }
 kube_apps_ns() { echo "${PORTCULLIS_APPS_NAMESPACE:-portcullis-apps}"; }
 
 _rt_is_kube() { [ "${CONTAINER_RUNTIME:-}" = kubernetes ]; }
+# kube_ha_on — the chart's HA mode (contract §20.1 "HA mode"): .env
+# PORTCULLIS_HA exactly on (written by `ha enable`; absent = off).
+kube_ha_on() { [ "${PORTCULLIS_HA:-}" = on ]; }
 
 # kube_ctl <kubectl args> — kubectl on PORTCULLIS_KUBE_CONTEXT, always
 # with --context (a wrong current context can't hit another cluster).
-kube_ctl() {
-  [ -n "${PORTCULLIS_KUBE_CONTEXT:-}" ] || fail "PORTCULLIS_KUBE_CONTEXT is not set in .env: CONTAINER_RUNTIME=kubernetes never uses the current context"
-  kubectl --context "$PORTCULLIS_KUBE_CONTEXT" "$@"
-}
+kube_ctx() { [ -n "${PORTCULLIS_KUBE_CONTEXT:-}" ] || fail "PORTCULLIS_KUBE_CONTEXT is not set in .env: CONTAINER_RUNTIME=kubernetes never uses the current context"; }
+kube_ctl() { kube_ctx; kubectl --context "$PORTCULLIS_KUBE_CONTEXT" "$@"; }
 
 # kube_helm <helm args> — helm on PORTCULLIS_KUBE_CONTEXT (--kube-context).
 kube_helm() {
@@ -71,8 +75,8 @@ _kube_cidr_ok() {
   [ -n "$first" ] && [ "$(ip_to_int "${1%/*}")" = "$first" ]
 }
 
-# kube_detect_cidrs — sets _K_POD_CIDR (the node's spec.podCIDRs, space-
-# separated), _K_SVC_CIDR (from a server dry-run Service with clusterIP
+# kube_detect_cidrs — sets _K_POD_CIDR (k3s: the cluster CIDR; else the one
+# node's spec.podCIDRs, space-separated), _K_SVC_CIDR (from a server dry-run Service with clusterIP
 # 0.0.0.1, whose rejection names the valid range) and _K_API_EP (the
 # default/kubernetes EndpointSlice: ip:port, space-separated, sorted).
 # An unparsable answer is refused (return 1, _K_ERR says why).
@@ -80,12 +84,15 @@ kube_detect_cidrs() {
   local nodes out
   _K_POD_CIDR="" _K_SVC_CIDR="" _K_API_EP="" _K_ERR=""
   nodes="$(kube_ctl get nodes -o json 2>/dev/null)" || { _K_ERR="kubectl get nodes failed"; return 1; }
+  # k3s: the control-plane nodes' agreeing --cluster-cidr (node.sh); another
+  # distribution: the node's spec.podCIDRs.
+  kube_cluster_cidr "$nodes" || [ "$?" = 2 ] || return 1
   case "$(printf '%s' "$nodes" | jq -r '.items | length' 2>/dev/null)" in
-    1) ;;
     0|"") _K_ERR="the cluster has no node"; return 1 ;;
-    *) _K_ERR="the cluster has more than one node (Portcullis runs on a single-node k3s)"; return 1 ;;
+    1) [ -n "$_K_POD_CIDR" ] || _K_POD_CIDR="$(printf '%s' "$nodes" | jq -r '.items[0].spec | (.podCIDRs // [.podCIDR // empty]) | join(" ")' 2>/dev/null || true)" ;;
+    # k3s: every node checked on its own (node.sh); another one: one node.
+    *) [ -n "$_K_POD_CIDR" ] || { _K_ERR="the cluster has more than one node and isn't k3s: Portcullis supports multi-node k3s clusters only"; return 1; } ;;
   esac
-  _K_POD_CIDR="$(printf '%s' "$nodes" | jq -r '.items[0].spec | (.podCIDRs // [.podCIDR // empty]) | join(" ")' 2>/dev/null || true)"
   [ -n "$_K_POD_CIDR" ] || { _K_ERR="the node has no spec.podCIDRs"; return 1; }
   # A Service no cluster can allocate: the API server names the range.
   out="$(kube_ctl create --dry-run=server -f - 2>&1 >/dev/null <<EOF
@@ -187,9 +194,9 @@ _kube_svc_ip_check() {
   if [ $((n - first)) -lt 1 ] || [ $((n - first)) -ge "$band" ]; then
     _rt_chk fail "$name=$ip is outside the service CIDR's static band (the first $band addresses of $cidr): a dynamic Service could take it"; return 0
   fi
-  holder="$(printf '%s' "$svcs" | jq -r --arg ip "$ip" --arg ns "$(kube_ns)" '
+  holder="$(printf '%s' "$svcs" | jq -r --arg ip "$ip" --arg ns "$(kube_ns)" --arg ins "$(! kube_ha_on || echo "$KUBE_INGRESS_NS")" '
       [.items[] | select(.spec.clusterIP == $ip or ((.spec.clusterIPs // []) | index($ip)))
-       | select((.metadata.namespace == $ns) | not) | "\(.metadata.namespace)/\(.metadata.name)"] | join(", ")' 2>/dev/null)"
+       | select((.metadata.namespace == $ns or .metadata.namespace == $ins) | not) | "\(.metadata.namespace)/\(.metadata.name)"] | join(", ")' 2>/dev/null)"
   if [ -n "$holder" ]; then
     _rt_chk fail "$name=$ip is already taken by Service $holder"
   else
@@ -224,7 +231,8 @@ kube_host_checks() {
   nodes="$(kube_ctl get nodes -o json 2>/dev/null || true)"
   # k3s records its server flags on the node.
   args="$(printf '%s' "$nodes" | jq -r '.items[0].metadata.annotations["k3s.io/node-args"] // empty' 2>/dev/null | jq -r 'join(" ")' 2>/dev/null || true)"
-  if [ -n "$args" ]; then
+  if kube_multi_node_checks "$nodes"; then :
+  elif [ -n "$args" ]; then
     args=" $args "
     case "$args" in
       *" --secrets-encryption "*|*" --secrets-encryption=true "*) _rt_chk ok "k3s --secrets-encryption" ;;
@@ -251,14 +259,16 @@ kube_host_checks() {
     esac
   fi
   _kube_apparmor_check "$nodes"
+  [ "${PORTCULLIS_KUBE_CONTEXT:-}" != "$(kube_install_context)" ] || [ ! -s "$(kube_install_kubeconfig)" ] || _ki_node_checks
   cfg="$(kube_ctl get --raw "/api/v1/nodes/$(printf '%s' "$nodes" | jq -r '.items[0].metadata.name // "?"' 2>/dev/null)/proxy/configz" 2>/dev/null || true)"
   pids="$(printf '%s' "$cfg" | jq -r '.kubeletconfig.podPidsLimit // empty' 2>/dev/null || true)"
-  if [ "$pids" = 1024 ]; then
+  if [ -n "${_K_MULTI:-}" ]; then :
+  elif [ "$pids" = 1024 ]; then
     _rt_chk ok "kubelet podPidsLimit 1024"
   else
     _rt_chk fail "kubelet podPidsLimit is ${pids:-unset}, not 1024: reinstall k3s with --kubelet-arg=pod-max-pids=1024 (the only per-pod pids cap)"
   fi
-  if kube_detect_cidrs; then
+  if kube_detect_settled; then
     if _kube_ipv6_in "$_K_POD_CIDR $_K_SVC_CIDR"; then
       _rt_chk fail "dual-stack or IPv6 cluster (pods $_K_POD_CIDR, services $_K_SVC_CIDR): Portcullis supports IPv4 single-stack only"
     elif [ "${_K_POD_CIDR// /}" != "$_K_POD_CIDR" ] || [ "${_K_SVC_CIDR// /}" != "$_K_SVC_CIDR" ]; then
@@ -323,7 +333,7 @@ _kube_apparmor_check() {
   local sysctl="${KUBE_AA_SYSCTL:-/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined}"
   local enabled="${KUBE_AA_ENABLED:-/sys/module/apparmor/parameters/enabled}"
   local profiles="${KUBE_AA_PROFILES:-/sys/kernel/security/apparmor/profiles}"
-  ips="$(printf '%s' "$nodes" | jq -r '[.items[0].status.addresses[]? | select(.type == "InternalIP" or .type == "ExternalIP") | .address] | join(" ")' 2>/dev/null || true)"
+  ips="$(printf '%s' "$nodes" | jq -r '[.items[].status.addresses[]? | select(.type == "InternalIP" or .type == "ExternalIP") | .address] | join(" ")' 2>/dev/null || true)"
   addrs=" $(_kube_local_addrs) "
   for ip in $ips; do case "$addrs" in *" $ip "*) local_node=true ;; esac; done
   if [ "$local_node" = false ]; then
@@ -356,11 +366,12 @@ kube_require_host() {
 # both values; an IPv6 entry is refused).
 kube_runtime_check() {
   local a v
-  [ -n "${PORTCULLIS_KUBE_CONTEXT:-}" ] || fail "PORTCULLIS_KUBE_CONTEXT is not set in .env (CONTAINER_RUNTIME=kubernetes): ./portcullis init --runtime kubernetes --kube-context <ctx> writes it; the current context is never used"
+  [ -n "${PORTCULLIS_KUBE_CONTEXT:-}" ] || fail "PORTCULLIS_KUBE_CONTEXT is not set in .env (CONTAINER_RUNTIME=kubernetes): ./portcullis init --runtime kubernetes [--kube-context <ctx>] writes it; the current context is never used"
   command -v kubectl >/dev/null 2>&1 || fail "kubectl is missing (CONTAINER_RUNTIME=kubernetes)"
   kube_context_exists "$PORTCULLIS_KUBE_CONTEXT" || fail "the kube context $PORTCULLIS_KUBE_CONTEXT (PORTCULLIS_KUBE_CONTEXT) doesn't exist in the kubeconfig"
-  kube_detect_cidrs || fail "can't read the cluster behind $PORTCULLIS_KUBE_CONTEXT: $_K_ERR"
+  kube_detect_settled || fail "can't read the cluster behind $PORTCULLIS_KUBE_CONTEXT: $_K_ERR"
   ! _kube_ipv6_in "$_K_POD_CIDR $_K_SVC_CIDR" || fail "dual-stack or IPv6 cluster (pods $_K_POD_CIDR, services $_K_SVC_CIDR): Portcullis supports IPv4 single-stack only"
+  kube_api_endpoints_follow  # after a server join / removal (node.sh)
   for a in "PORTCULLIS_POD_CIDR:$_K_POD_CIDR" "PORTCULLIS_SERVICE_CIDR:$_K_SVC_CIDR" "PORTCULLIS_KUBE_API_ENDPOINTS:$_K_API_EP"; do
     v="${a%%:*}"
     [ -n "${!v:-}" ] || fail "$v is not set in .env (./portcullis init --runtime kubernetes detects it)"
@@ -369,29 +380,6 @@ kube_runtime_check() {
   # The CLI's Vault / Keycloak calls go through port-forwards when the
   # release runs (127.0.0.1 inside the pods).
   kube_forward_core
-}
-
-# kube_env_keys — the .env lines of a new kubernetes install (after
-# kube_detect_cidrs): context, namespaces, networks, install id, images,
-# the three fixed ClusterIPs.
-kube_env_keys() {
-  local ctx="$1" id
-  id="$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')" || true
-  [ -n "$id" ] || id="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
-  [[ "$id" =~ ^[0-9a-f-]{36}$ ]] || fail "could not generate PORTCULLIS_KUBE_INSTALL_ID (uuidgen)"
-  cat <<EOF
-PORTCULLIS_KUBE_CONTEXT=$ctx
-PORTCULLIS_NAMESPACE=portcullis
-PORTCULLIS_APPS_NAMESPACE=portcullis-apps
-PORTCULLIS_POD_CIDR=$_K_POD_CIDR
-PORTCULLIS_SERVICE_CIDR=$_K_SVC_CIDR
-PORTCULLIS_KUBE_API_ENDPOINTS=$_K_API_EP
-PORTCULLIS_KUBE_INSTALL_ID=$id
-PORTCULLIS_KUBE_IMAGES=registry
-PORTCULLIS_TRAEFIK_SERVICE_IP=$(kube_svc_ip "$KUBE_TRAEFIK_SVC_OFFSET" "$_K_SVC_CIDR")
-PORTCULLIS_TRAEFIK_VPN_SERVICE_IP=$(kube_svc_ip "$KUBE_TRAEFIK_VPN_SVC_OFFSET" "$_K_SVC_CIDR")
-PORTCULLIS_WG_EDGE_SERVICE_IP=$(kube_svc_ip "$KUBE_WG_EDGE_SVC_OFFSET" "$_K_SVC_CIDR")
-EOF
 }
 
 # ── NetworkPolicy enforcement probe (spec §6) ─────────────
@@ -464,9 +452,9 @@ EOF
 # this shell, and kube_port_forward_stop (the caller's trap) kills it.
 kube_port_forward() {
   local svc="$1" port="$2" log i lp="" pid
-  log="$(mktemp)"
-  kube_ctl -n "$(kube_ns)" port-forward --address 127.0.0.1 "svc/$svc" ":$port" >"$log" 2>&1 &
-  pid=$!
+  kube_ctx; log="$(mktemp)"
+  # kubectl itself, never kube_ctl (review I1: bash <= 5.2 leaves a backgrounded function's child orphaned); no fd 9.
+  kubectl --context "$PORTCULLIS_KUBE_CONTEXT" -n "$(kube_ns)" port-forward --address 127.0.0.1 "svc/$svc" ":$port" >"$log" 2>&1 9>&- & pid=$!
   _K_PF_PIDS="${_K_PF_PIDS:-} $pid"
   for ((i = 0; i < 100; i++)); do
     lp="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> .*/\1/p' "$log" | head -n1)"
@@ -537,7 +525,9 @@ _KUBE_POD_HEALTH_JQ='
 # new config's), else its newest non-terminating pod's.
 _rtk_health() {
   local pods dep
-  dep="$(kube_ctl -n "$(kube_ns)" get deploy "$1" -o json 2>/dev/null)" || { echo missing; return 0; }
+  # Postgres is the CNPG Cluster's primary (ha.sh, plan Task 23).
+  [ "$1" != postgres ] || { _kube_pg_health; return 0; }
+  dep="$(kube_ctl -n "$(kube_ns)" get "$(_rtk_kind "$1")" "$1" -o json 2>/dev/null)" || { echo missing; return 0; }
   if ! printf '%s' "$dep" | jq -e '(.status.observedGeneration // 0) >= .metadata.generation
       and (.status.updatedReplicas // 0) == (.spec.replicas // 1) and (.status.replicas // 0) == (.status.updatedReplicas // 0)' >/dev/null 2>&1; then
     echo starting; return 0
@@ -548,17 +538,19 @@ _rtk_health() {
 }
 
 _rtk_running() {
+  [ "$1" != postgres ] || { kube_pg_primary >/dev/null; return; }
   [ "$(_rtk_pods_json "$1" | jq -r '[.[] | select(.status.phase == "Running")] | length' 2>/dev/null)" -gt 0 ] 2>/dev/null
 }
 
 # _rtk_ps [--json] — the core pods as compose's JSON lines (Service, Name,
-# State, Health, Status), so status reads one format.
+# State, Health, Status), so status reads one format; a Job's pods (LLDAP's schema) aren't services.
 _rtk_ps() {
   local all
   all="$(kube_ctl -n "$(kube_ns)" get pods -l "$_KUBE_COMPONENT" -o json 2>/dev/null)" || return 1
   if [ "${1:-}" = --json ]; then
     printf '%s' "$all" | jq -c "$_KUBE_POD_HEALTH_JQ"'
-      .items[] | (.status.containerStatuses // [] | .[0] // {}) as $cs | health as $h
+      .items[] | select([.metadata.ownerReferences[]?.kind] | index("Job") | not)
+      | (.status.containerStatuses // [] | .[0] // {}) as $cs | health as $h
       | {Service: .metadata.labels["portcullis.io/component"], Name: .metadata.name,
          State: (if .status.phase == "Running" then "running" elif .status.phase == "Pending" then "created" else "exited" end),
          Health: (if $h == "running" then "" else $h end),
@@ -576,7 +568,11 @@ _rtk_exec() {
   local svc="$1"
   shift
   [ "${1:-}" != -- ] || shift
-  kube_ctl -n "$(kube_ns)" exec -i "deploy/$svc" -c "$svc" -- "$@" \
+  # Postgres: the CNPG primary's postgres container (ha.sh).
+  [ "$svc" != postgres ] || { _kube_pg_exec "$@"; return; }
+  # Vault: the leader's pod, else vault-0 (ha.sh kube_vault_pod_set).
+  [ "$svc" != vault ] || kube_vault_pod_set
+  kube_ctl -n "$(kube_ns)" exec -i "$(if [ "$svc" = vault ]; then echo "pod/${_K_VAULT_POD:-vault-0}"; else _rtk_ref "$svc"; fi)" -c "$svc" -- "$@" \
     2> >(awk '!/^command terminated with exit code [0-9]+$/ { print; fflush() }' >&2)
 }
 
@@ -596,7 +592,7 @@ _rtk_logs() {
     esac
     shift
   done
-  kube_ctl -n "$(kube_ns)" logs "deploy/$svc" -c "$svc" ${opts[@]+"${opts[@]}"}
+  kube_ctl -n "$(kube_ns)" logs "$(_rtk_ref "$svc")" -c "$svc" ${opts[@]+"${opts[@]}"}
 }
 
 # _rtk_rolled_running <service> — its Deployment rolled out (as
@@ -604,7 +600,8 @@ _rtk_logs() {
 # whatever its probes say (an uninitialised Vault never starts).
 _rtk_rolled_running() {
   local dep pods
-  dep="$(kube_ctl -n "$(kube_ns)" get deploy "$1" -o json 2>/dev/null)" || return 1
+  [ "$1" != postgres ] || { [ "$(_kube_pg_health)" = healthy ]; return; }
+  dep="$(kube_ctl -n "$(kube_ns)" get "$(_rtk_kind "$1")" "$1" -o json 2>/dev/null)" || return 1
   printf '%s' "$dep" | jq -e '(.status.observedGeneration // 0) >= .metadata.generation
       and (.status.updatedReplicas // 0) == (.spec.replicas // 1) and (.status.replicas // 0) == (.status.updatedReplicas // 0)' >/dev/null 2>&1 || return 1
   pods="$(_rtk_pods_json "$1")" || return 1
@@ -631,7 +628,7 @@ _rtk_wait_ready() {
 _rtk_restart() {
   local svc
   for svc in "$@"; do
-    kube_ctl -n "$(kube_ns)" rollout restart "deploy/$svc" >/dev/null || return 1
+    kube_ctl -n "$(kube_ns)" rollout restart "$(_rtk_ref "$svc")" >/dev/null || return 1
   done
   _rtk_wait_ready "$@"
 }
@@ -640,7 +637,7 @@ _rtk_restart() {
 _rtk_stop() {
   local svc
   for svc in "$@"; do
-    kube_ctl -n "$(kube_ns)" scale "deploy/$svc" --replicas=0 >/dev/null || return 1
+    kube_ctl -n "$(kube_ns)" scale "$(_rtk_ref "$svc")" --replicas=0 >/dev/null || return 1
     kube_ctl -n "$(kube_ns)" wait --for=delete pod -l "$_KUBE_COMPONENT=$svc" --timeout=180s >/dev/null 2>&1 || true
   done
 }
@@ -648,7 +645,7 @@ _rtk_stop() {
 _rtk_start() {
   local svc
   for svc in "$@"; do
-    kube_ctl -n "$(kube_ns)" scale "deploy/$svc" --replicas=1 >/dev/null || return 1
+    kube_ctl -n "$(kube_ns)" scale "$(_rtk_ref "$svc")" --replicas="$(_rtk_replicas "$svc")" >/dev/null || return 1
   done
   _rtk_wait_ready "$@"
 }
@@ -679,7 +676,7 @@ _kube_keygen() {
   # exec cat before deleting the pod.
   N="$name" NS="$ns" IMG="$img" U="$u" S="$svc" jq -n '
     {apiVersion: "v1", kind: "Pod", metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": "keygen"}},
-     spec: {restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false, terminationGracePeriodSeconds: 1,
+     spec: {restartPolicy: "Never", priorityClassName: "portcullis-core", automountServiceAccountToken: false, enableServiceLinks: false, terminationGracePeriodSeconds: 1,
        securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.U | tonumber), seccompProfile: {type: "RuntimeDefault"}},
        volumes: [{name: "k", emptyDir: {medium: "Memory", sizeLimit: "1Mi"}}],
        containers: [{name: "keygen", image: env.IMG,
@@ -738,7 +735,10 @@ _kube_acme_clear() {
   _kube_helper_done "$pod"
   return "$rc"
 }
-_kube_traefik_exists() { kube_ctl -n "$(kube_ns)" get deploy traefik >/dev/null 2>&1; }
+_kube_traefik_exists() {
+  if kube_ha_on; then kube_ctl -n "$KUBE_INGRESS_NS" get daemonset traefik >/dev/null 2>&1; return; fi
+  kube_ctl -n "$(kube_ns)" get deploy traefik >/dev/null 2>&1
+}
 
 # kube_revocation_bump — cert revoke / sync: the certs-revocation ConfigMap
 # synced now, then group-gate's pod annotation portcullis.io/rev bumped so
@@ -764,9 +764,9 @@ kube_vpn_reserved() {
 }
 
 # kube_status_extra — status --json's kubernetes fields: netpol (the CLI's
-# probe ConfigMap), admission (the six bindings), dns_shadows (an app
+# probe ConfigMap), admission (the thirteen bindings), dns_shadows (an app
 # Service named like a core one), kube_api_public (K8).
-# kube_crashing_json — the Deployments of both namespaces whose live pods
+# kube_crashing_json — the Deployments of the core, apps and cnpg-system (CloudNativePG + its barman-cloud plugin: review NM1) namespaces whose live pods
 # crash: a container waiting in CrashLoopBackOff / Error / an image pull
 # backoff, or one that restarted in the last 10 minutes and isn't ready
 # again (a pod that settled after start-up restarts is fine). JSON
@@ -776,23 +776,27 @@ kube_vpn_reserved() {
 kube_crashing_json() {
   local ns pods all='[]' now
   now="$(date +%s)"
-  for ns in "$(kube_ns)" "$(kube_apps_ns)"; do
+  for ns in "$(kube_ns)" "$(kube_apps_ns)" "$KUBE_CNPG_NS"; do
     pods="$(kube_ctl -n "$ns" get pods -o json 2>/dev/null)" \
       && printf '%s' "$pods" | jq -e '.items | type == "array"' >/dev/null 2>&1 || { echo null; return 0; }
-    all="$(NS="$ns" NOW="$now" jq -c --argjson acc "$all" '
+    all="$(NS="$ns" CORE="$(kube_ns)" NOW="$now" jq -c --argjson acc "$all" '
       $acc + [.items[] | select(.metadata.deletionTimestamp == null)
-        | (.metadata.ownerReferences // [] | map(select(.kind == "ReplicaSet")) | .[0].name) as $rs
-        | select($rs != null)
+        | (.metadata.ownerReferences // [] | map(select(.kind == "ReplicaSet" or .kind == "StatefulSet")) | .[0]) as $own
+        | select($own != null)
         | (.metadata.labels["pod-template-hash"] // "") as $h
-        | ($rs | if $h != "" and endswith("-" + $h) then .[0:(length - ($h | length) - 1)] else . end) as $dep
+        | ($own.name | if $own.kind == "ReplicaSet" and $h != "" and endswith("-" + $h) then .[0:(length - ($h | length) - 1)] else . end) as $dep
         | .metadata.name as $pod
         | [(.status.initContainerStatuses // [])[], (.status.containerStatuses // [])[]] as $cs
         | ([$cs[] | .state.waiting.reason // empty | select(. == "CrashLoopBackOff" or . == "Error" or . == "ImagePullBackOff" or . == "ErrImagePull")] | first) as $wait
         | ([$cs[] | select((.restartCount // 0) > 0 and .ready != true)
              | .lastState.terminated.finishedAt // empty | (try fromdateiso8601 catch 0)
              | select(. > ((env.NOW | tonumber) - 600))] | length > 0) as $recent
-        | select($wait != null or $recent)
-        | {namespace: env.NS, deployment: $dep, pod: $pod, reason: ($wait // "restarted"),
+        | (if env.NS == env.CORE and $own.kind == "StatefulSet" and ($own.name == "sessions" or $own.name == "sessions-sentinel")
+           then [$cs[] | .state.terminated, .lastState.terminated | objects | select((.exitCode // 0) != 0) | .message | strings
+                 | select(startswith("portcullis-sessions:")) | gsub("[\u0000-\u001f\u007f-\u009f]"; " ") | rtrimstr(" ") | .[0:200]]
+                 | first else null end) as $named
+        | select($wait != null or $recent or $named != null)
+        | {namespace: env.NS, deployment: $dep, pod: $pod, reason: ($named // $wait // "restarted"),
            restarts: ([$cs[] | .restartCount // 0] | add // 0)}]' <<< "$pods" 2>/dev/null)" || { echo null; return 0; }
   done
   printf '%s\n' "$all" | jq -c 'unique_by([.namespace, .deployment])'
@@ -828,20 +832,23 @@ _rtk_started_at() {
 }
 
 _rtk_services() {
-  kube_ctl -n "$(kube_ns)" get deployments -o json 2>/dev/null | jq -r '.items[].metadata.name' 2>/dev/null
+  kube_ctl -n "$(kube_ns)" get deployments,statefulsets -o json 2>/dev/null | jq -r '.items[].metadata.name' 2>/dev/null
 }
 
 _rtk_require_tools() {
   require_cmd kubectl helm jq
 }
 
-# _rtk_down — every Deployment of both namespaces scaled to 0 (never `helm
-# uninstall`: the release, its PVCs and Secrets stay).
+# _rtk_down — every Deployment of both namespaces and the core one's
+# StatefulSets scaled to 0 (never `helm uninstall`: the release, its PVCs
+# and Secrets stay).
 _rtk_down() {
   local ns
   for ns in "$(kube_ns)" "$(kube_apps_ns)"; do
     kube_ctl -n "$ns" scale deployment --all --replicas=0 >/dev/null || fail "could not scale the Deployments in $ns to 0"
   done
+  [ -z "$(kube_ctl -n "$(kube_ns)" get statefulsets -o name 2>/dev/null)" ] \
+    || kube_ctl -n "$(kube_ns)" scale statefulset --all --replicas=0 >/dev/null || fail "could not scale the StatefulSets in $(kube_ns) to 0"
 }
 
 # kube_init_cluster — init / up / upgrade under kubernetes, before anything
@@ -891,7 +898,7 @@ _kube_apply_files() {
   done
 }
 
-# kube_psa <core|apps|storage|edge> — the namespace's PSA levels
+# kube_psa <core|apps|storage|edge|ingress|nodeadm|cnpg> — the namespace's PSA levels
 # "<enforce> <warn> <audit>" from charts/portcullis/namespaces.json (the
 # chart renders the same file); fails on anything but three known levels.
 kube_psa() {
@@ -921,15 +928,16 @@ kube_admission_params() {
   local hub="$1" ns roots nodes api a ep
   ns="$(kube_ns)"
   roots="${HUB_OVERRIDE_BIND_ROOTS:-/srv:/mnt:/media}"
-  nodes="" api=""
-  for a in ${PORTCULLIS_KUBE_NODE_ADDRESSES:-$(kube_node_addresses)}; do nodes+="${nodes:+ }$a/32"; done
-  for ep in ${PORTCULLIS_KUBE_API_ENDPOINTS:-}; do api+="${api:+ }${ep%:*}/32"; done
+  kube_params_addresses
+  nodes="$_K_PARAM_NODES" api="$_K_PARAM_API"
   [ -n "$nodes" ] || fail "no node address (PORTCULLIS_KUBE_NODE_ADDRESSES): refusing to write admission params that couldn't exclude the nodes"
   [ -n "$api" ] || fail "no kube API endpoint (PORTCULLIS_KUBE_API_ENDPOINTS): refusing to write admission params"
   local me
   me="$(kube_ctl auth whoami -o json 2>/dev/null | jq -r '.status.userInfo.username // empty' 2>/dev/null || true)"
   [ -n "$me" ] || fail "can't tell this CLI's own identity (kubectl auth whoami): refusing to write admission params"
-  local reserved maxprio
+  local reserved maxprio traefik dsch
+  traefik="$(kube_traefik_image)" || exit 1
+  dsch="$(kube_pinned_image descheduler)" || exit 1
   reserved="$(kube_reserved_hosts)" || exit 1
   maxprio="$(jq -r '.maxAppPriority | select(type == "number" and . >= 0)' "$PORTCULLIS_HOME/charts/portcullis/core-routes.json" 2>/dev/null || true)"
   [ -n "$maxprio" ] || fail "charts/portcullis/core-routes.json has no maxAppPriority: refusing to write admission params"
@@ -943,7 +951,7 @@ kube_admission_params() {
     nodeAddresses "$nodes" \
     apiAddresses "$api" \
     kubeDNS "kube-system:k8s-app=kube-dns" \
-    traefik "$ns:portcullis.io/component=traefik" \
+    traefik "$(kube_traefik_peer)" \
     mcpGate "$ns:portcullis.io/component=mcp-gate" \
     wg "$ns:portcullis.io/component=wg" \
     fileMiddlewares "$KUBE_FILE_NAMES" \
@@ -952,7 +960,9 @@ kube_admission_params() {
     edgeNamespace "$KUBE_EDGE_NS" \
     edgeCoreMiddlewares "$KUBE_EDGE_CORE_MIDDLEWARES" \
     reservedHosts "$reserved" \
-    maxAppPriority "$maxprio"
+    maxAppPriority "$maxprio" \
+    nodeadmServiceAccount "$KUBE_NODEADM_SA" \
+    traefikImage "$traefik" deschedulerImage "$dsch"
 }
 
 # kube_reserved_hosts — every host a core route serves (the chart's
@@ -969,9 +979,9 @@ kube_reserved_hosts() {
 # hex), create-before-delete so no object is ever unbound (contract K6):
 #   1. ConfigMap portcullis-admission-params-<gen> (kube_admission_params +
 #      generation; replaced whole);
-#   2. bindings.yaml's six bindings as <name>-<gen> on those params (labels
+#   2. bindings.yaml's bindings as <name>-<gen> on those params (labels
 #      portcullis.io/binding = the base name, portcullis.io/params-generation);
-#      older generations' bindings stay and judge too (stricter, fail safe);
+#      older generations' bindings stay and judge too (stricter, fail safe; KUBE_REMOVED_BINDING in place);
 #   3. kube_admission_probe <gen>: the <gen> bindings are live with these
 #      params, within KUBE_ADMISSION_PROBE_WAIT (60) s — else refused, the
 #      older bindings kept;
@@ -979,8 +989,10 @@ kube_reserved_hosts() {
 #   5. every owner=hub object in the edge namespace is re-judged (server
 #      dry-run replace as the probe identity); one the policies now refuse
 #      is deleted and named.
-# The bindings select the apps namespace (kube_apps_ns) and the edge one by
-# name: bindings.yaml's portcullis-apps / portcullis-edge are rewritten.
+# The bindings select the apps namespace (kube_apps_ns), the edge one and
+# (HA) the core namespace (kube_ns), kube-system and portcullis-ingress by
+# name: bindings.yaml's portcullis-apps / portcullis-edge / portcullis are
+# rewritten.
 # A ConfigMap is never replaced under a live binding, so the API server's
 # stale-params cache (seen on k3s 1.37 after a key-set change) can't apply.
 kube_admission_params_apply() {
@@ -990,32 +1002,35 @@ kube_admission_params_apply() {
   pns="$(kube_ns)"
   # Captured first: a refusal inside it (no node address, no identity, no
   # domain) must stop the setup, which a process substitution would hide.
-  params="$(kube_admission_params "$hub")" || fail "the admission params can't be built (see above): nothing written"
+  params="${2:-}"; [ -n "$params" ] || params="$(kube_admission_params "$hub")" || fail "the admission params can't be built (see above): nothing written"
   tmp="$(mktemp -d)"
   mkdir "$tmp/data"
   while IFS=$'\t' read -r f ep; do printf '%s' "$ep" > "$tmp/data/$f"; done <<< "$params"
-  gen="$(printf '%s\n' "$params" | LC_ALL=C sort | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)"
+  gen="$(printf '%s\n' "$params" | kube_params_generation)"
   printf '%s' "$gen" > "$tmp/data/generation"
   kube_ctl create configmap "portcullis-admission-params-$gen" -n "$pns" --from-file="$tmp/data" --dry-run=client -o json \
     | G="$gen" jq '.metadata.labels = {"app.kubernetes.io/managed-by": "portcullis", "portcullis.io/params-generation": env.G}' > "$tmp/params.json" \
     && kube_ctl create -f "$adm/bindings.yaml" --dry-run=client -o json \
-    | G="$gen" NS="$pns" APPS="$(kube_apps_ns)" EDGE="$KUBE_EDGE_NS" jq -s '{apiVersion: "v1", kind: "List", items: [.[] | (if .kind == "List" then .items[] else . end)
-        | .metadata.labels = {"app.kubernetes.io/managed-by": "portcullis", "portcullis.io/binding": .metadata.name, "portcullis.io/params-generation": env.G}
-        | .metadata.name += "-" + env.G
-        | .spec.paramRef.name = "portcullis-admission-params-" + env.G | .spec.paramRef.namespace = env.NS
+    | G="$gen" NS="$pns" RB="$KUBE_REMOVED_BINDING" RP="$KUBE_REMOVED_PARAMS" APPS="$(kube_apps_ns)" EDGE="$KUBE_EDGE_NS" INGRESS="$KUBE_INGRESS_NS" jq -s '{apiVersion: "v1", kind: "List", items: [.[] | (if .kind == "List" then .items[] else . end)
+        | (.metadata.name == env.RB) as $fixed | .metadata.labels = ({"app.kubernetes.io/managed-by": "portcullis", "portcullis.io/binding": .metadata.name}
+            + (if $fixed then {} else {"portcullis.io/params-generation": env.G} end)) | .metadata.name += (if $fixed then "" else "-" + env.G end)
+        | .spec.paramRef.name = (if $fixed then env.RP else "portcullis-admission-params-" + env.G end) | .spec.paramRef.namespace = env.NS
         | .spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] |=
-            ({"portcullis-apps": env.APPS, "portcullis-edge": env.EDGE}[.] // error("a binding selects namespace \(.), neither portcullis-apps nor portcullis-edge"))]}' > "$tmp/bindings.json" \
+            ({"portcullis-apps": env.APPS, "portcullis-edge": env.EDGE, "portcullis": env.NS, "kube-system": "kube-system", "portcullis-ingress": env.INGRESS}[.]
+              // error("a binding selects namespace \(.), none of portcullis-apps, portcullis-edge, portcullis, kube-system, portcullis-ingress"))]}' > "$tmp/bindings.json" \
     || { rm -rf "$tmp"; fail "could not build the admission params / bindings"; }
   [ "$(jq '.items | length' "$tmp/bindings.json")" = "$(printf '%s\n' $KUBE_BINDINGS | wc -l | tr -d ' ')" ] \
     || { rm -rf "$tmp"; fail "kube/admission/bindings.yaml doesn't hold the $(printf '%s\n' $KUBE_BINDINGS | wc -l | tr -d ' ') bindings KUBE_BINDINGS names"; }
   _kube_put "$tmp/params.json" || { rm -rf "$tmp"; fail "could not write portcullis-admission-params-$gen"; }
+  kube_removed_params_seed || { rm -rf "$tmp"; exit 1; }
   _kube_apply_files "$tmp/bindings.json" || { rm -rf "$tmp"; fail "could not create the admission bindings of params generation $gen: the older ones still judge"; }
   _kube_applied_set cluster.params "$gen"
   rm -rf "$tmp"
   kube_admission_probe "$gen" || fail "the admission bindings of params generation $gen aren't live with their params (see above): the older bindings still judge; nothing deployed"
-  # Only now: the other generations.
+  kube_admission_active_put "$gen" "$params"
+  # Only now: the other generations (KUBE_REMOVED_BINDING has none).
   local old
-  old="$(kube_ctl get validatingadmissionpolicybinding -l "portcullis.io/binding,portcullis.io/params-generation!=$gen" -o name 2>/dev/null)" \
+  old="$(kube_ctl get validatingadmissionpolicybinding -l "portcullis.io/binding,portcullis.io/params-generation,portcullis.io/params-generation!=$gen" -o name 2>/dev/null)" \
     || fail "can't list the older admission bindings"
   if [ -n "$old" ]; then
     info "Cluster setup: params generation $gen is live: removing the older bindings..."
@@ -1095,22 +1110,25 @@ _kube_hub_sa() { echo "system:serviceaccount:$(kube_ns):portcullis-hub"; }
 # admission), server dry-run, nothing kept:
 #   - one object per policy annotated portcullis.io/params-generation=<gen>
 #     (a Pod, a Deployment, a Service, an apps IngressRoute, a NetworkPolicy,
-#     an edge IngressRoute) is refused by <binding>-<gen> naming <gen> (each
-#     policy refuses exactly its own params' generation first; older
-#     generations' bindings let it by);
+#     an edge IngressRoute; HA: a pod of portcullis-ingress, nodeadm's
+#     bootstrap token Secret, a node identity's Node, the Hub's exec `hub rev /hub-data probe-<gen>`
+#     in a reader pod name, refused before anything runs) by <binding>-<gen>
+#     naming <gen> (each policy refuses exactly its own params' generation
+#     first; older generations' bindings let it by; KUBE_REMOVED_BINDING: its own);
 #   - a route on a reserved host is refused by an edge binding;
 #   - the same route on a free host, unannotated, is admitted.
 # Retried for KUBE_ADMISSION_PROBE_WAIT seconds (60).
 kube_admission_probe() {
-  local gen="${1:?}" d reserved i missing refused admitted out b
+  local gen="${1:?}" d reserved i missing refused admitted out b rg bn
   d="${PORTCULLIS_DOMAIN:?}"
   reserved="$(kube_reserved_hosts)" || return 1
   reserved="${reserved%% *}"
   for ((i = 0; ; i += 3)); do
     missing="" refused=false admitted=false
     for b in $KUBE_BINDINGS; do
-      if out="$(_kube_probe_object "$b" "$gen" 2>&1)"; then missing+=" $b (admitted)"; continue; fi
-      case "$out" in *"binding '$b-$gen'"*"admission probe: params generation $gen in effect"*) ;; *) missing+=" $b" ;; esac
+      rg="$gen" bn="$b-$gen"; [ "$b" != "$KUBE_REMOVED_BINDING" ] || { rg="$(_kube_removed_generation)" bn="$b"; }
+      if out="$(_kube_probe_object "$b" "$rg" 2>&1)"; then missing+=" $b (admitted)"; continue; fi
+      case "$out" in *"binding '$bn' denied request: admission probe: params generation $rg in effect"*) ;; *) missing+=" $b" ;; esac
     done
     if ! out="$(_kube_probe_route "$reserved" "" 2>&1)"; then
       case "$out" in *"binding 'portcullis-edge-guard-routes-"*"reserved core hostname"*) refused=true ;; esac
@@ -1132,6 +1150,7 @@ _kube_probe_object() {
   local b="$1" ns kind
   case "$b" in
     portcullis-edge-guard-routes) _kube_probe_route "portcullis-admission-probe.${PORTCULLIS_DOMAIN,,}" "$2"; return ;;
+    portcullis-core-guard-exec|portcullis-nodeadm-guard-tokens|portcullis-ingress-guard-pods|portcullis-nodes-guard-labels|portcullis-core-guard-frontdoor-status|portcullis-ingress-guard-default-cert|portcullis-nodes-guard-removed|portcullis-core-guard-descheduler) _kube_probe_ha "$b" "$2"; return ;;
     portcullis-apps-guard-pods) kind=Pod ;;
     portcullis-apps-guard-workloads) kind=Deployment ;;
     portcullis-apps-guard-services) kind=Service ;;
@@ -1189,12 +1208,14 @@ _kube_configmap_from() {
 #               privileged: its helpers need hostPath; warn / audit
 #               baseline; pinned by kube/storage/admission.yaml),
 #               portcullis-edge (restricted: Traefik's only watched
-#               namespace, no pod, no Secret), all with K11's label +
+#               namespace, no pod, no Secret), portcullis-ingress (NEW, HA:
+#               privileged, Traefik's DaemonSet with hostPort 80/443; pinned
+#               by portcullis-ingress-pods), all with K11's label +
 #               annotation;
 #   storage     the provisioner portcullis.io/local-path (kube/storage),
 #               its ConfigMap, the StorageClasses, its deny policy + API egress;
 #   crds        the Traefik CRDs (K14: kubectl --server-side, never Helm);
-#   admission   the six VAPs and their six bindings (kube/admission);
+#   admission   the thirteen VAPs and their thirteen bindings (kube/admission);
 #   params      portcullis-admission-params: the Hub's resolved digest
 #               (KUBE_HUB_IMAGE, name@sha256:…), roots, ports, networks, peers.
 kube_cluster_setup() {
@@ -1207,14 +1228,17 @@ kube_cluster_setup() {
 
   info "Cluster setup: namespaces..."
   local role nsn psa
-  for role in core apps storage edge; do
-    case "$role" in core) nsn="$(kube_ns)" ;; apps) nsn="$(kube_apps_ns)" ;; storage) nsn="$KUBE_STORAGE_NS" ;; edge) nsn="$KUBE_EDGE_NS" ;; esac
+  for role in core apps storage edge ingress; do
+    case "$role" in core) nsn="$(kube_ns)" ;; apps) nsn="$(kube_apps_ns)" ;; storage) nsn="$KUBE_STORAGE_NS" ;; edge) nsn="$KUBE_EDGE_NS" ;; ingress) nsn="$KUBE_INGRESS_NS" ;; esac
     psa="$(kube_psa "$role")" || exit 1
     # shellcheck disable=SC2086  # three single-word levels
     kube_namespace_apply "$nsn" $psa || fail "could not create the namespace $nsn"
   done
   _kube_applied_set cluster.namespaces "${PORTCULLIS_KUBE_INSTALL_ID}"
 
+  # The PriorityClasses first: the provisioner and the probe name one.
+  _kube_apply_files "$PORTCULLIS_HOME/kube/priorityclasses.yaml" || fail "could not apply the PriorityClasses (kube/priorityclasses.yaml)"
+  _kube_applied_set cluster.priorities "$(_kube_sha "$PORTCULLIS_HOME/kube/priorityclasses.yaml")"
   info "Cluster setup: storage (portcullis.io/local-path)..."
   tmp="$(mktemp -d)"
   cp "$st/config.json" "$tmp/config.json"
@@ -1238,14 +1262,21 @@ kube_cluster_setup() {
     || fail "could not apply the storage namespace's API egress policy"
   _kube_applied_set cluster.storage "$(_kube_sha "$st"/*)"
 
+  # Postgres' operator (plan Task 23, D8: every install), before the chart
+  # sends its Cluster to the operator's webhook.
+  ha_install_cnpg
+  if kube_ha_on; then ha_coredns; else ha_coredns_revert; fi  # cluster DNS (ha.sh)
+
   info "Cluster setup: Traefik CRDs ($(basename "$crds" .yaml))..."
   _kube_apply_files "$crds" || fail "could not apply the Traefik CRDs"
   _kube_applied_set cluster.crds "$(_kube_sha "$crds")"
 
   info "Cluster setup: admission policies..."
   # The bindings are per params generation (kube_admission_params_apply).
-  _kube_apply_files "$adm/policies.yaml" || fail "could not apply the admission policies (see above): nothing recorded"
-  _kube_applied_set cluster.admission "$(_kube_sha "$adm/policies.yaml")"
+  local pf=() f
+  for f in $KUBE_POLICY_FILES; do pf+=("$adm/$f"); done
+  _kube_apply_files "${pf[@]}" || fail "could not apply the admission policies (see above): nothing recorded"
+  _kube_applied_set cluster.admission "$(_kube_sha "${pf[@]}")"
 
   info "Cluster setup: admission params..."
   kube_admission_params_apply "$hub"
@@ -1314,8 +1345,7 @@ kube_build_local() {
     info "Building $img ($builder build)..."
     # The image builder on this host (not a runtime: k3s has none): docker,
     # else podman with --format docker (the OCI format drops HEALTHCHECK).
-    local -a fmt=()
-    [ "$builder" != podman ] || fmt=(--format docker)
+    local -a fmt=(); read -r -a fmt <<< "$(_kube_build_opts "$builder" "$svc")"  # ha.sh
     "$builder" build ${fmt[@]+"${fmt[@]}"} -t "$img" "$PORTCULLIS_HOME/$svc" >&2 || fail "$builder build of $svc failed"
     ref="$(_kube_local_import "$img" "$svc")" || fail "could not import $img into k3s (sudo k3s ctr images import)"
     _K_LOCAL="$(printf '%s' "$_K_LOCAL" | S="$svc" R="$ref" jq -c '.[env.S] = env.R')"
@@ -1371,7 +1401,7 @@ KUBE_ENV_SECRETS="POSTGRES_PASSWORD KEYCLOAK_ADMIN_PASSWORD LLDAP_ADMIN_PASSWORD
 # the endpoint CA's key, the host-specific addresses.
 _kube_sync_skip() {
   case "$1" in
-    kube/*|vault-init.json|domains/certs-endpoint/ca.key|domains/last-public-ipv4|domains/last-public-ipv6|domains/acme-relax.env|domains/public-ips.env|domains/main-domain.env|.gitkeep|*/.gitkeep) return 0 ;;
+    kube/*|vault-init.json|vault-join-tls/ca.key|vault-join-tls/sans|domains/certs-endpoint/ca.key|domains/last-public-ipv4|domains/last-public-ipv6|domains/acme-relax.env|domains/public-ips.env|domains/main-domain.env|.gitkeep|*/.gitkeep) return 0 ;;
   esac
   return 1
 }
@@ -1490,6 +1520,29 @@ _kube_put() {
   fi
 }
 
+# _kube_sync_ingress <scratch file> — HA (plan Amendment 3): the objects
+# Traefik's DaemonSet mounts, put into its namespace (a pod mounts only its
+# own namespace's): config-traefik-dynamic, certs and secrets-certs as
+# staged, and of secrets-domains-certs-endpoint only Traefik's client side
+# (ca.crt, client.crt, client.key; never the domains server's key). Never
+# portcullis-env: Traefik has no DNS credential in HA (no ACME resolver).
+# Put every run (a replace with equal data changes nothing in the pods).
+_kube_sync_ingress() {
+  local want="$1" item kind name dir ins="$KUBE_INGRESS_NS"
+  for item in "${_K_STAGED[@]}"; do
+    IFS='|' read -r kind name dir <<< "$item"
+    case "$name" in
+      config-traefik-dynamic|certs) kube_ctl create configmap "$name" -n "$ins" --from-file="$dir" --dry-run=client -o json ;;
+      secrets-certs) kube_ctl create secret generic "$name" -n "$ins" --from-file="$dir" --dry-run=client -o json ;;
+      secrets-domains-certs-endpoint)
+        kube_ctl create secret generic "$name" -n "$ins" --from-file=ca.crt="$dir/ca.crt" \
+          --from-file=client.crt="$dir/client.crt" --from-file=client.key="$dir/client.key" --dry-run=client -o json ;;
+      *) continue ;;
+    esac > "$want" || return 1
+    _kube_put "$want" || return 1
+  done
+}
+
 # kube_sync_secrets [--full] — stage everything and put each object whose
 # LIVE content (data + binaryData, read with kubectl get) differs from the
 # staged one, or that is missing: no local cache decides (a restore, a reset
@@ -1504,6 +1557,10 @@ kube_sync_secrets() {
   local full=false item kind name dir h ns want live
   [ "${1:-}" = --full ] || [ "${KUBE_SYNC_FULL:-}" = 1 ] && full=true
   ns="$(kube_ns)"
+  kube_nodeadm_prepare
+  kube_sync_prepare_t26  # LLDAP's seed required; the backup destination's Secret (ha.sh)
+  kube_sessions_ha_prepare  # the session store's HA configs (ha.sh)
+  kube_vault_join_tls_prepare  # Vault's join listener TLS (ha.sh)
   kube_sync_stage
   _K_HASHES='{}'
   live="$_K_STAGE/.live" want="$_K_STAGE/.live/want.json"
@@ -1531,6 +1588,9 @@ kube_sync_secrets() {
     fi
     _kube_put "$want" || { rm -rf "$_K_STAGE"; fail "could not sync $kind $name"; }
   done
+  if kube_ha_on; then
+    _kube_sync_ingress "$want" || { rm -rf "$_K_STAGE"; fail "could not sync Traefik's ConfigMaps and Secrets into $KUBE_INGRESS_NS"; }
+  fi
   [ -n "${HUB_PROXY_SECRET:-}" ] || { rm -rf "$_K_STAGE"; fail "HUB_PROXY_SECRET is not set in .env"; }
   NS="$KUBE_EDGE_NS" jq -n '{apiVersion: "traefik.io/v1alpha1", kind: "Middleware",
       metadata: {name: "hub-proxy-secret", namespace: env.NS, labels: {"app.kubernetes.io/managed-by": "portcullis", "portcullis.io/owner": "core"}},
@@ -1543,13 +1603,33 @@ kube_sync_secrets() {
       spec: {headers: {customRequestHeaders: {"X-Portcullis-Proxy-Secret": env.HUB_CLI_PROXY_SECRET}}}}' > "$want" \
     && _kube_put "$want" || { rm -rf "$_K_STAGE"; fail "could not apply the hub-cli-proxy-secret Middleware"; }
   rm -rf "$_K_STAGE"
+  kube_nodeadm_sync
 }
 
 # ── values (no secret ever) ──
 
+# kube_traefik_peer — the admission params' Traefik peer selector (contract
+# §6 "params"): its core-namespace pods, or in HA the DaemonSet's pods in
+# portcullis-ingress (plan Amendment 3; the chart's portcullis.traefikPeer).
+kube_traefik_peer() {
+  if kube_ha_on; then echo "$KUBE_INGRESS_NS:app.kubernetes.io/name=traefik"; else echo "$(kube_ns):portcullis.io/component=traefik"; fi
+}
+
+# kube_nonsmall_at_primary — the Ready nodes labelled portcullis.io/site=main
+# with class home or cloud (preflight P33: Keycloak's 3rd replica needs one
+# there; review M8: an unlabelled or NotReady node never counts); 0 when the
+# nodes can't be read (2 replicas).
+kube_nonsmall_at_primary() {
+  kube_ctl get nodes -l "portcullis.io/site=$KUBE_PRIMARY_SITE,portcullis.io/class in (home,cloud)" -o json 2>/dev/null \
+    | jq -r '[.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length' 2>/dev/null || echo 0
+}
+
 # kube_render_values — secrets/kube/values.yaml from .env, the resolved
 # images, the synced objects' hashes and nested items (JSON, which Helm
 # reads as YAML). A required key missing in .env refuses, naming it.
+# --shrink: only from the node-remove path (Tasks 30/31): CNPG's instances
+# may then go below the live Cluster's (ha.sh kube_pg_min_instances).
+# shellcheck disable=SC2120  # --shrink: the node-remove path only (Tasks 30/31)
 kube_render_values() {
   local f v cls
   for v in PORTCULLIS_DOMAIN PORTCULLIS_POD_CIDR PORTCULLIS_SERVICE_CIDR PORTCULLIS_KUBE_API_ENDPOINTS PORTCULLIS_TRAEFIK_SERVICE_IP PORTCULLIS_TRAEFIK_VPN_SERVICE_IP PORTCULLIS_WG_EDGE_SERVICE_IP; do
@@ -1569,8 +1649,15 @@ kube_render_values() {
   local mon=false wg=false
   case ",${COMPOSE_PROFILES:-}," in *,monitoring,*) mon=true ;; esac
   case ",${COMPOSE_PROFILES:-}," in *,wg,*) wg=true ;; esac
+  local ha=false nsp=0 pgn=0 pgmin=0
+  if kube_ha_on; then ha=true; nsp="$(kube_nonsmall_at_primary)"; fi
+  [[ "$nsp" =~ ^[0-9]+$ ]] || nsp=0
+  # CNPG's instance count (ha.sh, review I1): labelled nodes, a floor at the
+  # live Cluster's; unreadable → refused.
+  if kube_ha_on; then pgn="$(kube_pg_nodes_at_primary)" || exit 1; fi
+  pgmin="$(kube_pg_min_instances ${1:+"$1"})" || exit 1
   jq -n --argjson images "$_K_IMAGES" --argjson hashes "${_K_HASHES:-{\}}" --argjson items "${_K_ITEMS:-{\}}" \
-    --argjson mon "$mon" --argjson wg "$wg" \
+    --argjson mon "$mon" --argjson wg "$wg" --argjson ha "$ha" --argjson nsp "$nsp" --arg psite "$KUBE_PRIMARY_SITE" --arg dnsname "${DNS_PROVIDER:-}" \
     --arg domain "$PORTCULLIS_DOMAIN" --arg pod "$PORTCULLIS_POD_CIDR" --arg svc "$PORTCULLIS_SERVICE_CIDR" \
     --arg api "$PORTCULLIS_KUBE_API_ENDPOINTS" --arg nodes "${PORTCULLIS_KUBE_NODE_ADDRESSES:-$(kube_node_addresses)}" \
     --arg tip "$PORTCULLIS_TRAEFIK_SERVICE_IP" --arg tvip "$PORTCULLIS_TRAEFIK_VPN_SERVICE_IP" --arg weip "$PORTCULLIS_WG_EDGE_SERVICE_IP" \
@@ -1589,7 +1676,7 @@ kube_render_values() {
     --arg kca "${KEYCLOAK_ADMIN:-admin}" --arg bdn "${LLDAP_BASE_DN:-dc=portcullis,dc=local}" \
     --arg roots "${HUB_OVERRIDE_BIND_ROOTS:-}" --arg ipg "${INVITE_PROTECTED_GROUPS:-}" --arg pdn "${PORTAL_DISPLAY_NAME:-Portcullis}" \
     --arg ttl "${CLIENT_CERT_TTL:-720h}" --arg warn "${CERT_EXPIRY_WARN_DAYS:-7}" --arg imp "${IMPERSONATION_MAX_MINUTES:-30}" \
-    --arg smtp "${ALERT_SMTP_FROM:-}" --arg ret "${PROMETHEUS_RETENTION:-30d}" --arg apps "$(kube_apps_ns)" '
+    --argjson pgn "$pgn" --argjson pgmin "$pgmin" --arg smtp "${ALERT_SMTP_FROM:-}" --arg ret "${PROMETHEUS_RETENTION:-30d}" --arg apps "$(kube_apps_ns)" '
     def words: split(" ") | map(select(. != ""));
     {domain: $domain, podCIDR: $pod, serviceCIDR: $svc, apiEndpoints: ($api | words), nodeAddresses: ($nodes | words),
      traefikServiceIP: $tip, traefikVPNServiceIP: $tvip, wgEdgeServiceIP: $weip,
@@ -1605,8 +1692,12 @@ kube_render_values() {
      keycloak: {admin: $kca}, lldap: {baseDN: $bdn},
      hub: {bindRoots: $roots, invitesProtectedGroups: $ipg, portalDisplayName: $pdn, clientCertTTL: $ttl,
            certExpiryWarnDays: $warn, impersonationMaxMinutes: $imp, selfImage: $images.hub, appsNamespace: $apps},
-     alerting: {smtpFrom: $smtp}, appsNamespace: $apps}' > "$f.tmp" && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f" \
+     alerting: {smtpFrom: $smtp}, appsNamespace: $apps,
+     ha: {enabled: $ha, nonSmallNodesAtPrimary: $nsp, primarySite: $psite},
+     cnpg: {nodesAtPrimary: $pgn, minInstances: $pgmin},
+     dnsProvider: (if ($dnsname | test("^[a-z0-9-]{1,32}$")) then $dnsname else "" end)}' > "$f.tmp" && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f" \
     || fail "could not write $f"
+  kube_nodeadm_values "$f"; kube_backup_values "$f"  # nodeadm (node.sh), the backup destination (ha.sh)
 }
 
 # ── the release ──
@@ -1629,7 +1720,7 @@ kube_health_report() {
 }
 
 # kube_cluster_check — the Hub's cluster check input (contract §6): the apps
-# namespace's PSA labels and the six bindings, written as the ConfigMap
+# namespace's PSA labels and the thirteen bindings, written as the ConfigMap
 # portcullis-cluster-check (checked_at RFC 3339 UTC, ok true|false, why).
 # The Hub refuses every runtime operation once it is 24 h old: `up` writes
 # it, and so does `kube check`, which the portcullis-kube-check.timer init
@@ -1667,14 +1758,17 @@ _rtk_up() {
   [ "${KUBE_HELM_WAIT:-true}" = true ] || wait=()
   kube_images_ready
   hub_env_write
-  kube_sync_secrets
+  kube_sync_secrets; ! kube_ha_on || { ha_frontdoor_env_sync; ha_default_cert_sync; }  # the front door's DNS credentials, Traefik's default certificate (ha.sh)
   kube_cluster_setup
+  kube_pg_sync_secrets
+  kube_lldap_schema_retry
   if [ -z "${_K_PROBED:-}" ]; then
     kube_netpol_probe || fail "NetworkPolicy enforcement isn't proven (see above): nothing deployed"
     _K_PROBED=1
   fi
   kube_render_values
   vf="$(kube_values_file)"
+  kube_vault_shrink_prepare; ! kube_ha_on || _ha_services_move  # fewer voters first; HA's Traefik Services (ha.sh)
   info "helm upgrade --install $KUBE_RELEASE${wait[*]:+ (waits up to 10 minutes)}..."
   kube_helm upgrade --install "$KUBE_RELEASE" "$PORTCULLIS_HOME/charts/portcullis" -n "$(kube_ns)" \
     --skip-crds ${wait[@]+"${wait[@]}"} -f "$vf" >&2 || rc=$?
@@ -1683,7 +1777,8 @@ _rtk_up() {
     return "$rc"
   fi
   (umask 077 && printf '%s\n' "$_K_IMAGES" > "$(kube_digests_file)")
-  kube_cluster_check
+  kube_vault_shrink_finish; kube_backup_after_release  # ha.sh: Vault's voters, CNPG's first base backup
+  kube_cluster_check; [ "${#wait[@]}" -eq 0 ] || kube_first_nodeagent || true  # node.sh, once the release is ready
   kube_forward_core
 }
 
@@ -1700,7 +1795,7 @@ _rtk_pull() { kube_resolve_images; }
 _rtk_run() {
   local svc="$1" ep="" spec name img
   shift
-  kube_images_ready
+  kube_images_ready >&2  # its build lines never in the one-shot's stdout (found live: dns check)
   [ -s "$(kube_values_file)" ] || kube_render_values
   while [ "$1" != -- ]; do
     case "$1" in --entrypoint) ep="$2"; shift 2 ;; --user|--label) shift 2 ;; *) shift ;; esac
@@ -1736,8 +1831,10 @@ _rtk_volume_pod() {
   N="$name" NS="$(kube_ns)" P="$pvc" U="$u" G="$g" RO="$ro" IMG="$PORTCULLIS_HELPER_IMAGE" jq -n '
     {apiVersion: "v1", kind: "Pod",
      metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": "volume-helper", "portcullis.io/helper": "volume"}},
-     spec: {restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false,
+     spec: {restartPolicy: "Never", priorityClassName: "portcullis-core", automountServiceAccountToken: false, enableServiceLinks: false,
        securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.G | tonumber), seccompProfile: {type: "RuntimeDefault"}},
+       # Wherever its node-local PVC is, the small node too (a Vault voter: Task 25).
+       tolerations: [{key: "portcullis.io/small", operator: "Exists", effect: "NoSchedule"}],
        containers: [{name: "helper", image: env.IMG, command: ["sleep", "3600"],
          resources: {limits: {memory: "64Mi"}, requests: {memory: "64Mi"}},
          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
@@ -1773,11 +1870,13 @@ _rtk_volume_in() {
 # never sees a trusted proxy); exports VAULT_ADDR / KEYCLOAK_URL. Each
 # forwarder dies with this shell (a watcher), no trap needed.
 kube_forward_core() {
-  local svc port var pf
+  local svc port var pf target
   for svc in vault:8200:VAULT_ADDR keycloak:8080:KEYCLOAK_URL; do
     IFS=: read -r svc port var <<< "$svc"
     rt_running "$svc" || continue
-    pf="$(_kube_forward "$svc" "$port")" || { warn "no port-forward to $svc:$port"; continue; }
+    # Vault: the leader's pod, else vault-0 (ha.sh kube_vault_pod_set).
+    case "$svc" in vault) kube_vault_pod_set; target="pod/${_K_VAULT_POD:-vault-0}" ;; *) target="$svc" ;; esac
+    pf="$(_kube_forward "$target" "$port")" || { warn "no port-forward to $svc:$port"; continue; }
     export "$var=http://127.0.0.1:$pf"
   done
 }
@@ -1785,11 +1884,11 @@ kube_forward_core() {
 # _kube_forward <service> <port> — a port-forward that lives as long as this
 # shell; prints the local port.
 _kube_forward() {
-  local log i lp="" pid parent=$$
-  log="$(mktemp)"
-  kube_ctl -n "$(kube_ns)" port-forward --address 127.0.0.1 "svc/$1" ":$2" >"$log" 2>&1 &
-  pid=$!
-  ( while kill -0 "$parent" 2>/dev/null && kill -0 "$pid" 2>/dev/null; do sleep 1; done; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  local log i lp="" pid parent=$$ target="$1"
+  case "$target" in */*) ;; *) target="svc/$target" ;; esac
+  kube_ctx; log="$(mktemp)"  # kubectl itself below (see kube_port_forward)
+  kubectl --context "$PORTCULLIS_KUBE_CONTEXT" -n "$(kube_ns)" port-forward --address 127.0.0.1 "$target" ":$2" >"$log" 2>&1 9>&- & pid=$!
+  ( while kill -0 "$parent" 2>/dev/null && kill -0 "$pid" 2>/dev/null; do sleep 1; done; kill "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 9>&- &
   for ((i = 0; i < 100; i++)); do
     lp="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> .*/\1/p' "$log" | head -n1)"
     [ -z "$lp" ] || break
@@ -1801,15 +1900,24 @@ _kube_forward() {
   echo "$lp"
 }
 
+
 # ── backup / restore on kubernetes (Task 15; spec §9) ─────
 
-# The PVC of a compose volume key (lldap_data → lldap-data) and its owner
-# on Kubernetes (BACKUP_FILE_VOLUMES' owners; traefik_acme: Traefik's 65532).
-kube_pvc_name() { echo "${1//_/-}"; }
+# The PVC of a compose volume key (lldap_data → lldap-data; hub_data is the
+# Hub's hub-state, contract §20.1 "Core volumes") and its owner on
+# Kubernetes (BACKUP_FILE_VOLUMES' owners; traefik_acme: Traefik's 65532).
+# In HA the replicated ones are <name>-r (the chart's portcullis.pvcName).
+kube_pvc_name() {
+  local n="${1//_/-}"
+  [ "$n" != hub-data ] || n="hub-state"
+  case "$n" in
+    hub-state|hub-secrets|hub-backups|domains-data|wg-data) ! kube_ha_on || n="$n-r" ;;
+  esac
+  echo "$n"
+}
 kube_volume_owner() {
   case "$1" in
     traefik_acme) echo "65532:65532" ;;
-    postgres_data) echo "70:70" ;;
     vault_data) echo "100:1000" ;;
     hub_secrets) echo "$CT_UID_HUB:$CT_UID_HUB" ;;
     *) echo "$2:$3" ;;
@@ -1835,8 +1943,10 @@ _kube_helper_pod() {
   N="$name" NS="$(kube_ns)" P="$pvc" U="$u" G="$g" RO="$ro" IMG="$img" C="$comp" jq -n '
     {apiVersion: "v1", kind: "Pod",
      metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": env.C}},
-     spec: {restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false,
+     spec: {restartPolicy: "Never", priorityClassName: "portcullis-core", automountServiceAccountToken: false, enableServiceLinks: false,
        securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.G | tonumber), seccompProfile: {type: "RuntimeDefault"}},
+       # Wherever its node-local PVC is, the small node too (a Vault voter: Task 25).
+       tolerations: [{key: "portcullis.io/small", operator: "Exists", effect: "NoSchedule"}],
        containers: [{name: "helper", image: env.IMG, command: ["sleep", "3600"],
          resources: {limits: {memory: "256Mi"}, requests: {memory: "256Mi"}},
          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
@@ -1893,10 +2003,13 @@ _backup_create_kube() {
   [ ! -d "$PORTCULLIS_ROOT/config" ] || cp -a "$PORTCULLIS_ROOT/config" "$work/config"
   [ ! -d "$PORTCULLIS_ROOT/certs" ] || cp -a "$PORTCULLIS_ROOT/certs" "$work/certs"
   [ ! -d "$PORTCULLIS_ROOT/secrets" ] || cp -a "$PORTCULLIS_ROOT/secrets" "$work/secrets"
-  _strip_host_files "$work/secrets"
+  _strip_host_files "$work/secrets"; kube_frontdoor_backup_step "$work"
   printf '  %-26s' "vault (raft snapshot)"; _backup_vault_snapshot "$work/vault.snap"; printf ' %sdone%s\n' "$C_GREEN" "$C_NC"
-  printf '  %-26s' "postgres (pg_dump)"; _backup_pg_dump "$work/postgres.dump"; printf ' %sdone%s\n' "$C_GREEN" "$C_NC"
-  for spec in $BACKUP_FILE_VOLUMES; do
+  # The CNPG databases (plan Task 23): keycloak as postgres.dump (the layout
+  # every runtime shares), LLDAP's as lldap.dump (no lldap_data volume here).
+  printf '  %-26s' "postgres (pg_dump)"; _kube_pg_dump keycloak "$work/postgres.dump"; printf ' %sdone%s\n' "$C_GREEN" "$C_NC"
+  printf '  %-26s' "lldap (pg_dump)"; _kube_pg_dump lldap "$work/lldap.dump"; printf ' %sdone%s\n' "$C_GREEN" "$C_NC"
+  for spec in $BACKUP_FILE_VOLUMES $KUBE_BACKUP_EXTRA_VOLUMES; do
     IFS=: read -r key uid gid <<< "$spec"
     _kube_volume_exists "$key" || continue
     printf '  %-26s' "$key"
@@ -1968,7 +2081,7 @@ _kube_restore_stop_secret_apps() {
 }
 
 # _kube_scale <svc> <n> — scale without waiting for readiness.
-_kube_scale() { kube_ctl -n "$(kube_ns)" scale "deploy/$1" --replicas="$2" >/dev/null; }
+_kube_scale() { kube_ctl -n "$(kube_ns)" scale "$(_rtk_ref "$1")" --replicas="$2" >/dev/null; }
 
 # _kube_wait_running <svc> — a pod of the service is Running (not Ready).
 _kube_wait_running() { _rtk_wait_ready "$1"; }
@@ -1979,8 +2092,9 @@ _kube_wait_running() { _rtk_wait_ready "$1"; }
 _kube_restore_vault() {
   local dir="$1" init tmp_key tmp_root code pf
   unset VAULT_TOKEN
+  # vault-0 alone (every voter emptied, ha.sh), the others join it after.
   _kube_scale vault 1 && _kube_wait_running vault || fail "the fresh Vault doesn't start"
-  pf="$(_kube_forward vault 8200)" || fail "no port-forward to Vault"
+  pf="$(_kube_forward pod/vault-0 8200)" || fail "no port-forward to Vault"
   export VAULT_ADDR="http://127.0.0.1:$pf"
   init="$(vexec operator init -key-shares=1 -key-threshold=1 -format=json)" || fail "temporary vault init failed"
   tmp_key="$(printf '%s' "$init" | jq -r '.unseal_keys_b64[0]')"
@@ -1993,22 +2107,12 @@ _kube_restore_vault() {
   [ "$code" = 204 ] || [ "$code" = 200 ] || fail "Vault snapshot restore failed (HTTP ${code:-none})"
   _restore_secrets "$dir"
   kube_sync_secrets --full
-  kube_ctl -n "$(kube_ns)" rollout restart deploy/vault >/dev/null && _kube_wait_running vault || fail "could not restart Vault"
-  pf="$(_kube_forward vault 8200)" || fail "no port-forward to Vault"
+  kube_ctl -n "$(kube_ns)" rollout restart "$(_rtk_ref vault)" >/dev/null && _kube_wait_running vault || fail "could not restart Vault"
+  pf="$(_kube_forward pod/vault-0 8200)" || fail "no port-forward to Vault"
   export VAULT_ADDR="http://127.0.0.1:$pf"
   vault_wait_active 120 || fail "Vault did not unseal with the restored key (secrets/ and vault.snap from different installs?)"
+  _kube_scale vault "$(_rtk_replicas vault)" || fail "could not scale Vault back to its voters"
   ok "Vault restored and unsealed with the original key."
-}
-
-# _kube_restore_lldap_count — LLDAP's users besides admin / portcullis-hub
-# from its PVC (group-gate's python, read-only, as LLDAP's uid), or "missing".
-_kube_restore_lldap_count() {
-  local pod out
-  _kube_volume_exists lldap_data || { echo missing; return 0; }
-  pod="$(_kube_helper_pod lldap-data "$CT_UID_LLDAP:$CT_UID_LLDAP" ro "$(_kube_image_of group-gate)")" || { echo missing; return 0; }
-  out="$(kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_COUNT_LLDAP" 2>/dev/null || echo missing)"
-  _kube_helper_done "$pod"
-  echo "$out"
 }
 
 # _backup_restore_kube <dir> <yes> <allow-empty-lldap> — restore on
@@ -2032,6 +2136,7 @@ _backup_restore_kube() {
     confirm "Continue with restore?" || { echo "Cancelled."; return 0; }
   fi
   [ -n "$RESTORE_RUNTIME" ] || restore_runtime_from_host
+  kube_lldap_convert_preflight "$dir"  # a Docker / Podman backup's LLDAP first (lldap_convert.sh)
   # Every later sync of this run puts every object (never compared).
   export KUBE_SYNC_FULL=1
   info "Stopping the Hub..."
@@ -2063,18 +2168,20 @@ _backup_restore_kube() {
   # Postgres initialises with POSTGRES_PASSWORD from it, and Keycloak reads the
   # same key (with the old one live here Keycloak never connected again).
   kube_sync_secrets --full || fail "could not sync the restored secret variables"
-  # Fresh Postgres and Vault (emptied in place, as their owners).
-  _kube_empty_volume postgres_data 70 70 || fail "could not empty postgres-data"
-  _kube_empty_volume vault_data 100 1000 || fail "could not empty vault-data"
-  info "Starting Postgres..."
-  _kube_scale postgres 1 && rt_start postgres || fail "Postgres doesn't start on the emptied volume"
-  _restore_pg "$dir"
+  # The roles' passwords from the restored .env (ha.sh), then the CNPG
+  # databases replaced by the dumps (Keycloak and LLDAP are at 0), and a
+  # fresh Vault (emptied in place, as its owner).
+  kube_pg_sync_secrets
+  _kube_restore_pg "$dir" "$pre"
+  _kube_empty_vault || fail "could not empty Vault's PVCs"
   _kube_restore_vault "$dir"
-  for spec in $BACKUP_FILE_VOLUMES; do
+  for spec in $BACKUP_FILE_VOLUMES $KUBE_BACKUP_EXTRA_VOLUMES; do
     IFS=: read -r key uid gid <<< "$spec"
     [ -f "$dir/$key.tar.gz" ] || continue
+    # LLDAP is on Postgres here: no lldap_data volume (see _kube_restore_pg).
+    [ "$key" != lldap_data ] || continue
     info "Restoring volume $key..."
-    _kube_restore_volume "$dir" "$key" "$uid" "$gid" || fail "could not restore volume $key"
+    _kube_restore_volume_t26 "$dir" "$key" "$uid" "$gid" || fail "could not restore volume $key"
   done
   info "Emptying hub-secrets (a restore voids every per-person credential)..."
   _kube_empty_volume hub_secrets "$CT_UID_HUB" "$CT_UID_HUB" || fail "could not empty hub-secrets"
@@ -2083,8 +2190,11 @@ _backup_restore_kube() {
   config_build_ca_bundle
   vault_init false
   rt_up || warn "some services did not start — check ./portcullis status"
-  wait_healthy 300 vault postgres lldap keycloak
-  ok "Restore complete. Previous .env/secrets/certs: $pre. Verify with ./portcullis status"
+  # Re-review M-b: a stack that doesn't come up names the replaced databases.
+  ( wait_healthy 300 vault postgres lldap keycloak ) \
+    || fail "the restored stack isn't healthy: the databases this restore replaced are kept as keycloak_pre_restore / lldap_pre_restore (rename them back by hand; dumps in $pre)"
+  kube_frontdoor_restore_step "$dir"; _kube_pg_drop_pre_restore
+  ok "Restore complete. Previous .env/secrets/certs and databases: $pre. Verify with ./portcullis status"
   [ -z "${RESTORE_STOPPED_APPS:-}" ] || warn "Scaled to 0 for the restore and NOT started again: $RESTORE_STOPPED_APPS (their file-share passwords were voided). Start each one from the Hub."
   # Always the last line, as on docker / podman.
   _restore_lost_devices_note
@@ -2123,123 +2233,10 @@ _restic_host() {
   )
 }
 
-# _backup_verify_dir_kube <dir> — backup_verify_dir on kubernetes: the
-# checksums, the raft snapshot, the dump (pg_restore --list in the running
-# Postgres, over exec stdin), LLDAP's database (group-gate's python in a
-# helper pod, the archive on stdin), every archive readable.
-_backup_verify_dir_kube() {
-  local dir="$1" t rc=0 n f pod
-  _backup_check_layout "$dir"
-  _backup_check_manifest "$dir" || fail "checksum mismatch in $dir"
-  ok "checksums match MANIFEST.json ($(jq '.files | length' "$dir/MANIFEST.json") files)"
-  t="$(mktemp -d)"
-  if tar -xzf "$dir/vault.snap" -C "$t" 2>/dev/null && [ -s "$t/state.bin" ] && jq -e '.Index > 0' "$t/meta.json" >/dev/null 2>&1; then
-    ok "vault.snap parses (raft index $(jq -r .Index "$t/meta.json"))"
-  else
-    rc=1; warn "vault.snap is not a valid raft snapshot"
-  fi
-  rm -rf "$t"
-  if n="$(rt_exec -i postgres -- pg_restore --list < "$dir/postgres.dump" 2>/dev/null | grep -c 'TABLE DATA')" && [ "$n" -gt 0 ]; then
-    ok "postgres.dump lists $n tables' data"
-  else
-    rc=1; warn "postgres.dump does not list (pg_restore --list)"
-  fi
-  if [ -f "$dir/lldap_data.tar.gz" ]; then
-    if pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of group-gate)")"; then
-      if f="$(kube_ctl -n "$(kube_ns)" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_CHECK_LLDAP" < "$dir/lldap_data.tar.gz")"; then
-        ok "lldap: $f"
-      else
-        rc=1; warn "lldap_data.tar.gz: the LLDAP database is unusable"
-      fi
-      _kube_helper_done "$pod"
-    else
-      rc=1; warn "could not start a helper to check lldap_data.tar.gz"
-    fi
-  else
-    rc=1; warn "no lldap_data.tar.gz"
-  fi
-  for f in "$dir"/*.tar.gz; do
-    [ -f "$f" ] || continue
-    tar -tzf "$f" >/dev/null 2>&1 && ok "$(basename "$f") is a readable archive" || { rc=1; warn "$(basename "$f") is corrupt"; }
-  done
-  return "$rc"
-}
-
 # ── the cluster check's refresh: `kube check`, its timer, status ──
 
 KUBE_CHECK_WARN_S=72000   # 20 h: status warns
 KUBE_CHECK_MAX_S=86400    # 24 h: the Hub refuses (its guard's clusterCheckMaxAge)
-
-# kube_check_timer_units <dir> — portcullis-kube-check.service / .timer:
-# backup schedule's system-unit pattern (User=, After network-online and
-# k3s.service when this host runs it, Requires it then), every 6 h
-# (Persistent: a host that was off catches up at boot). KUBECONFIG goes
-# along when set (the operator's kubeconfig, never copied).
-kube_check_timer_units() {
-  local out="$1" user after="network-online.target" requires="" env_root="" env_kc=""
-  user="$(id -un)"
-  if systemctl cat k3s.service >/dev/null 2>&1; then after="$after k3s.service" requires="k3s.service"; fi
-  [ "$PORTCULLIS_ROOT" = "$PORTCULLIS_HOME" ] || env_root="Environment=PORTCULLIS_ROOT=$PORTCULLIS_ROOT"
-  [ -z "${KUBECONFIG:-}" ] || env_kc="Environment=KUBECONFIG=$KUBECONFIG"
-  mkdir -p "$out"
-  cat > "$out/portcullis-kube-check.service" <<UNIT
-# portcullis-kube-check.service — generated by ./portcullis init (kubernetes)
-[Unit]
-Description=Portcullis cluster check (the Hub refuses runtime operations once it is 24 h old)
-Wants=network-online.target
-After=$after
-${requires:+Requires=$requires
-}
-[Service]
-Type=oneshot
-User=$user
-WorkingDirectory=$PORTCULLIS_ROOT
-Environment=NO_COLOR=1
-${env_root}
-${env_kc}
-ExecStart=$PORTCULLIS_HOME/portcullis kube check
-TimeoutStartSec=10min
-UNIT
-  cat > "$out/portcullis-kube-check.timer" <<UNIT
-# portcullis-kube-check.timer — generated by ./portcullis init (kubernetes)
-[Unit]
-Description=Portcullis cluster check every 6 hours
-
-[Timer]
-OnCalendar=*-*-* 00/6:00:00
-RandomizedDelaySec=10min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-UNIT
-}
-
-# kube_check_timer_install — init on kubernetes: the units into
-# /etc/systemd/system (root, else sudo), enabled and started. Without
-# systemd or after a failed install: a warning with the manual steps (status
-# warns at 20 h, the Hub refuses at 24 h: fail closed either way).
-kube_check_timer_install() {
-  local tmp sudo="" kd="$PORTCULLIS_ROOT/secrets/kube/systemd"
-  if ! command -v systemctl >/dev/null 2>&1 || [ ! -d "${KUBE_SYSTEMD_RUN:-/run/systemd/system}" ]; then
-    warn "No systemd: run ./portcullis kube check at least every 20 h (cron); the Hub refuses every runtime operation once the cluster check is 24 h old."
-    return 0
-  fi
-  [ "$(id -u)" = 0 ] || sudo=sudo
-  tmp="$(mktemp -d)"
-  kube_check_timer_units "$tmp"
-  info "Installing portcullis-kube-check.timer (the cluster check every 6 h)..."
-  if $sudo install -m 0644 "$tmp/portcullis-kube-check.service" "$tmp/portcullis-kube-check.timer" /etc/systemd/system/ \
-     && $sudo systemctl daemon-reload && $sudo systemctl enable --now portcullis-kube-check.timer >/dev/null 2>&1; then
-    ok "portcullis-kube-check.timer enabled (systemctl list-timers portcullis-kube-check.timer)"
-  else
-    kube_check_timer_units "$kd"
-    warn "Could not install portcullis-kube-check.timer. As root:"
-    printf '  install -m 0644 %s %s /etc/systemd/system/\n  systemctl daemon-reload && systemctl enable --now portcullis-kube-check.timer\n' \
-      "$(_sq "$kd/portcullis-kube-check.service")" "$(_sq "$kd/portcullis-kube-check.timer")" >&2
-  fi
-  rm -rf "$tmp"
-}
 
 # kube_cluster_check_json — the live portcullis-cluster-check as status
 # reads it: {checked_at, ok, why, age_s}, null when missing or unreadable
@@ -2281,7 +2278,8 @@ help_kube() {
   cat <<'HELP'
 Usage: portcullis kube <subcommand>
 
-  check   Refresh the cluster check the Hub reads (Kubernetes only)
+  check        Refresh the cluster check the Hub reads (Kubernetes only)
+  params-sync  Rewrite the admission params from the cluster addresses (Kubernetes only)
 
 Run 'portcullis kube <subcommand> --help' for details.
 HELP
@@ -2292,7 +2290,7 @@ help_kube_check() {
 Usage: portcullis kube check
 
 Kubernetes only. Re-checks the apps namespace's Pod Security labels and the
-six admission bindings and writes the result into the ConfigMap
+thirteen admission bindings and writes the result into the ConfigMap
 portcullis-cluster-check (checked_at, ok, why), which the Hub reads: it
 refuses every runtime operation while the check failed or is more than 24 h
 old. `up` writes it too; init installs portcullis-kube-check.timer, which
@@ -2309,6 +2307,7 @@ cmd_kube() {
   case "$sub" in
     ""|-h|--help|help) help_kube; [ -n "$sub" ] || exit 2; return 0 ;;
     check) ;;
+    params-sync) cmd_kube_params_sync "$@"; return ;;
     *) usage_error kube "unknown subcommand: $sub" ;;
   esac
   while [ $# -gt 0 ]; do
@@ -2321,6 +2320,7 @@ cmd_kube() {
   _rt_is_kube || { warn "kube check: CONTAINER_RUNTIME is $(runtime_name), not kubernetes"; exit 1; }
   _K_CHECK_WHY=""
   kube_cluster_check
+  ( kube_params_sync ) || warn "kube check: params-sync failed (see above): the active admission params stay"; ( kube_first_nodeagent ) || true
   [ -z "$_K_CHECK_WHY" ] || exit 1
   ok "cluster check ok (portcullis-cluster-check written)"
 }

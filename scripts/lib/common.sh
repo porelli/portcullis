@@ -250,7 +250,7 @@ _rt_docker_only() {
 }
 
 # cli_lock <cmd> [args] — the commands that change the stack (up, down,
-# upgrade, restore, backup, mail enable|disable|rotate|cert) run one at a
+# upgrade, restore, backup, config apply, mail enable|disable|rotate|cert) run one at a
 # time: an exclusive flock on $PORTCULLIS_ROOT/.portcullis.lock, held for
 # the process's life, shared with the backup and mail timers (they run
 # these commands). Waits up to PORTCULLIS_LOCK_WAIT seconds (1800), then
@@ -262,6 +262,17 @@ cli_lock() {
   case "$cmd" in
     up|down|upgrade|restore|backup) ;;
     mail) case "$sub" in enable|disable|rotate|cert) ;; *) return 0 ;; esac ;;
+    # config apply: an ACME_STAGING flip relaxes the CAA and waits up to
+    # 15 min, then rewrites .env; never alongside up / upgrade (Task 29 fix
+    # round 1, I1).
+    config) case "$sub" in apply) ;; *) return 0 ;; esac ;;
+    # The admission params' swap (kube params-sync, its 30 s timer, and
+    # kube check) runs one at a time with up / upgrade (review I3).
+    kube) case "$sub" in params-sync|check) ;; *) return 0 ;; esac ;;
+    # ha enable runs up and the CAA account switch: never alongside them.
+    # ha repair-replicas deletes claims and volumes (Task 33b ruling: one at
+    # a time with up / upgrade / restore and the timers).
+    ha) case "$sub" in enable|repair-replicas) ;; *) return 0 ;; esac ;;
     *) return 0 ;;
   esac
   [ -z "${PORTCULLIS_LOCKED:-}" ] || return 0
@@ -749,7 +760,7 @@ secrets_fix_perms() {
 # Core variables the Hub may copy into app .env files (templates reference
 # them as ${VAR}); everything else in .env is a core secret the Hub never
 # sees. Operators can add names via HUB_SHARED_ENV="VAR1 VAR2".
-HUB_ENV_VARS="PORTCULLIS_DOMAIN PORTCULLIS_TRAEFIK_IP PORTCULLIS_MCP_GATE_IP PORTCULLIS_TRAEFIK_SOURCE PORTCULLIS_MCP_GATE_SOURCE PORTCULLIS_PROXY_SUBNET PORTCULLIS_PROXY_IP_RANGE PORTAL_DISPLAY_NAME PORTCULLIS_VPN_MODE PORTCULLIS_VPN_PUBLIC_ENROL PORTCULLIS_VPN_NET PORTCULLIS_VPN_WG_IP PORTCULLIS_VPN_BUILTIN PORTCULLIS_VPN_RESERVED_RANGES PORTCULLIS_LINK_DATA_WG_IP"
+HUB_ENV_VARS="PORTCULLIS_DOMAIN PORTCULLIS_TRAEFIK_IP PORTCULLIS_MCP_GATE_IP PORTCULLIS_TRAEFIK_SOURCE PORTCULLIS_MCP_GATE_SOURCE PORTCULLIS_PROXY_SUBNET PORTCULLIS_PROXY_IP_RANGE PORTAL_DISPLAY_NAME PORTCULLIS_VPN_MODE PORTCULLIS_VPN_PUBLIC_ENROL PORTCULLIS_VPN_NET PORTCULLIS_VPN_WG_IP PORTCULLIS_VPN_BUILTIN PORTCULLIS_VPN_RESERVED_RANGES PORTCULLIS_LINK_DATA_WG_IP DNS_PROVIDER"
 HUB_ENV_PREFIXES="NETBIRD_ COTURN_"
 
 # hub_env_write — secrets/hub/core.env, mounted read-only as the Hub's
@@ -804,6 +815,9 @@ hub_env_write() {
       # Multiple servers (contract §17.2): link's data CONNECT address, the
       # relays' upstream (never a template variable: the prefix is reserved).
       PORTCULLIS_LINK_DATA_WG_IP) val="$(link_data_wg_ip)" ;;
+      # The main domain's DNS provider, its NAME only (the HA page, Hub
+      # Task 15): never a credential, and nothing but a provider id passes.
+      DNS_PROVIDER) val="${DNS_PROVIDER:-}"; [[ "$val" =~ ^[a-z0-9-]{1,32}$ ]] || val="" ;;
       *) val="${!v:-}" ;;
     esac
     content+="$v=$val"$'\n'
@@ -845,7 +859,16 @@ hub_env_write() {
     content+="PORTCULLIS_TRAEFIK_SERVICE_IP=${PORTCULLIS_TRAEFIK_SERVICE_IP:-}"$'\n'
     content+="PORTCULLIS_RUNTIME_ROOTS=$KUBE_RUNTIME_ROOTS"$'\n'
     content+="PORTCULLIS_KUBE_CONTEXT=${PORTCULLIS_KUBE_CONTEXT:-}"$'\n'
-    content+="PORTCULLIS_KUBE_NODE_ADDRESSES=$(kube_node_addresses)"$'\n'
+    # The admission params' nodeAddresses exactly (the cluster addresses
+    # document once nodeadm writes it: every node's mesh, LAN and public
+    # addresses): the apps' egress policy must except every one of them,
+    # or portcullis-apps-netpol refuses it (found live, Task 31: a second
+    # node's LAN address in the params, the mesh ones only here).
+    local _na; _na="$(kube_node_addresses)"
+    # (The document is IPv4-only today, kube_doc_addresses refuses anything
+    # else; /128 is stripped too should that ever change: fix round 1, M7.)
+    if declare -F kube_doc_addresses >/dev/null && kube_doc_addresses 2>/dev/null; then _na="${_K_DOC_NODES//\/32/}"; _na="${_na//\/128/}"; fi
+    content+="PORTCULLIS_KUBE_NODE_ADDRESSES=$_na"$'\n'
   fi
   (umask 077 && mkdir -p "$(dirname "$f")")
   [ -e "$f" ] || (umask 077 && : > "$f")

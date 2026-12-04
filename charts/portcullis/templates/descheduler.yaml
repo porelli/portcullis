@@ -1,0 +1,262 @@
+{{- /* The rebalancer (HA only; core Task 36 ruling R36-15): kubernetes-sigs/descheduler
+with only RemovePodsViolatingTopologySpreadConstraint, over the core namespace
+only. A node that comes back after a loss gets nothing back by itself (the
+scheduler places only new pods), so the replicas packed on the survivors stay
+there and a second node loss can take sign-in down (VM run 47078922967:
+keycloak 2/3, the sessions master and 2 of 3 Sentinels on vm3). Every 3 min a
+Job (concurrency Forbid, one try, history 1 + 1):
+  - its container runs `hub descheduler-gate` (the Hub's binary, seeded by
+    the init container portcullis-bin; ruling R36-21): any node of the
+    primary site not Ready → a "skipped" line and exit 0, the descheduler
+    never started, so a run never fights a recovery and isn't a failure;
+    every one Ready → exec the descheduler, whose exit status is the run's;
+  - the descheduler's one pass: the topology-spread plugin over both kinds of
+    constraint (DoNotSchedule and the gates' ScheduleAnyway), the Default
+    Evictor with nodeFit (a pod is evicted only when another node can take it;
+    topologyBalanceNodeFit too), minReplicas 2 (never a one-copy workload),
+    pods with a PVC protected (a node-local claim pins its pod: an eviction
+    would only bring it back), emptyDir pods evictable. Evictions only through
+    the Eviction API (the PDBs hold).
+Rights: reads (the descheduler's informers: nodes, namespaces, pods,
+priorityclasses, PDBs, PVCs; get / list / watch, ClusterRole) and create
+pods/eviction in the core namespace only (Role). No events, no leases, no
+writes. Its network: the API server only, no ingress. Its pod shape is pinned
+by the admission policy portcullis-core-descheduler (kube/admission). Images by
+digest (images.descheduler: scripts/gen-images-yaml.py KUBE_ONLY; images.hub). Nothing of it without ha.enabled. */ -}}
+{{- if .Values.ha.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $site := include "portcullis.primarySite" . }}
+{{- $policy := printf `apiVersion: descheduler/v1alpha2
+kind: DeschedulerPolicy
+profiles:
+  - name: portcullis-spread
+    pluginConfig:
+      - name: DefaultEvictor
+        args:
+          nodeFit: true
+          minReplicas: 2
+          podProtections:
+            defaultDisabled: ["PodsWithLocalStorage"]
+            extraEnabled: ["PodsWithPVC"]
+      - name: RemovePodsViolatingTopologySpreadConstraint
+        args:
+          constraints: ["DoNotSchedule", "ScheduleAnyway"]
+          topologyBalanceNodeFit: true
+          namespaces:
+            include: [%q]
+    plugins:
+      balance:
+        enabled: ["RemovePodsViolatingTopologySpreadConstraint"]
+` $ns }}
+{{- $pin := include "portcullis.sitePin" (dict "root" . "s" (dict "pin" true)) | trim }}
+{{- $hub := include "portcullis.image" (list . "hub") }}
+{{- $sec := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: descheduler-policy
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+data:
+  policy.yaml: {{ $policy | quote }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: descheduler
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+    portcullis.io/component: descheduler
+spec:
+  schedule: "*/3 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 150
+      ttlSecondsAfterFinished: 900
+      template:
+        metadata:
+          labels:
+            portcullis.io/component: descheduler
+            portcullis.io/net-descheduler: "true"
+          annotations:
+            portcullis.io/config-hash: {{ $policy | sha256sum }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: descheduler
+          automountServiceAccountToken: true
+          enableServiceLinks: false
+          priorityClassName: portcullis-core
+          {{- with $pin }}
+          affinity:
+            {{- . | nindent 12 }}
+          {{- end }}
+          tolerations:
+            - key: node.kubernetes.io/not-ready
+              operator: Exists
+              effect: NoExecute
+              tolerationSeconds: 30
+            - key: node.kubernetes.io/unreachable
+              operator: Exists
+              effect: NoExecute
+              tolerationSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: {{ .Values.uids.nobody }}
+            runAsGroup: {{ .Values.uids.nobody }}
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            # The gate's binary (R36-21): the Hub's own, seeded into an
+            # emptyDir (`hub seed-self`, as the readers' portcullis-bin).
+            - name: portcullis-bin
+              image: {{ $hub }}
+              imagePullPolicy: {{ ternary "Never" "IfNotPresent" (hasPrefix "localhost/" $hub) }}
+              command: ["/usr/local/bin/hub", "seed-self", "/portcullis-bin"]
+              resources:
+                limits:
+                  memory: 192Mi
+                requests:
+                  memory: 192Mi
+              securityContext: {{ toJson $sec }}
+              volumeMounts:
+                - name: portcullis-bin
+                  mountPath: /portcullis-bin
+          containers:
+            # `hub descheduler-gate` (R36-21): every primary-site node
+            # Ready → exec the descheduler (its exit status is the run's);
+            # any not Ready → a "skipped" line and exit 0.
+            - name: descheduler
+              image: {{ include "portcullis.image" (list . "descheduler") }}
+              imagePullPolicy: IfNotPresent
+              command: ["/portcullis-bin/hub", "descheduler-gate", "--selector=portcullis.io/site={{ $site }}", "--",
+                        "/bin/descheduler", "--policy-config-file=/policy/policy.yaml", "--v=2"]
+              resources:
+                limits:
+                  memory: 128Mi
+                requests:
+                  memory: 128Mi
+              securityContext: {{ toJson $sec }}
+              volumeMounts:
+                - name: policy
+                  mountPath: /policy
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+                - name: portcullis-bin
+                  mountPath: /portcullis-bin
+                  readOnly: true
+          volumes:
+            - name: policy
+              configMap:
+                name: descheduler-policy
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+            - name: portcullis-bin
+              emptyDir:
+                sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: descheduler
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+automountServiceAccountToken: false
+---
+# Reads only: the descheduler's informers (it fails to start without them).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: portcullis-descheduler
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces", "pods", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["scheduling.k8s.io"]
+    resources: ["priorityclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: portcullis-descheduler
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: portcullis-descheduler
+subjects:
+  - kind: ServiceAccount
+    name: descheduler
+    namespace: {{ $ns }}
+---
+# Its one write: evictions (the PDBs hold), in the core namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: descheduler-evict
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+rules:
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: descheduler-evict
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: descheduler-evict
+subjects:
+  - kind: ServiceAccount
+    name: descheduler
+    namespace: {{ $ns }}
+---
+# The API server only (the gate's node check, the descheduler's reads and
+# evictions); nothing reaches it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: descheduler
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+spec:
+  podSelector:
+    matchLabels:
+      portcullis.io/component: descheduler
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    {{- range (required "apiEndpoints is required" .Values.apiEndpoints) }}
+    {{- $p := splitList ":" . }}
+    - to:
+        - ipBlock:
+            cidr: {{ index $p 0 }}/32
+      ports:
+        - protocol: TCP
+          port: {{ index $p 1 }}
+    {{- end }}
+{{- end }}

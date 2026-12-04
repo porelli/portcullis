@@ -262,11 +262,13 @@ echo "$CFG" | jq -e '.services["forward-auth"] as $m | .services["forward-auth-e
 # Contract §5 "Sign out": /oauth2/sign_out only behind the guard (router
 # oauth2-signout above oauth2-callback; trustForwardHeader false; only the
 # landing page handed on), the Keycloak logout only on forward-auth, and the
-# Signed out page without forward-auth.
+# Signed out page without forward-auth. The callback rate-limited per client
+# address (final review I2: any client can make oauth2-proxy answer 500 there).
 echo "$CFG" | jq -e '.services["forward-auth"] as $m | .services["forward-auth-ext"] as $x | .services["group-gate"].labels as $g
     | $m.labels["traefik.http.routers.oauth2-signout.rule"] == "Host(`auth.portcullis.local`) && PathPrefix(`/oauth2/sign_out`)"
     and $m.labels["traefik.http.routers.oauth2-signout.priority"] == "1001"
     and $m.labels["traefik.http.routers.oauth2-callback.priority"] == "1000"
+    and $m.labels["traefik.http.routers.oauth2-callback.middlewares"] == "rate-limit-auth@file"
     and $m.labels["traefik.http.routers.oauth2-signout.middlewares"] == "rate-limit-auth@file,security-headers@file,portcullis-signout-guard@docker"
     and $m.labels["traefik.http.routers.oauth2-signout.service"] == "forward-auth"
     and $g["traefik.http.middlewares.portcullis-signout-guard.forwardauth.address"] == "http://group-gate:8080/signout-guard"

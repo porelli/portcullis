@@ -3,6 +3,15 @@
 groups:
   - name: portcullis
     rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels: {severity: none}
+        annotations:
+          summary: Alertmanager is working
+          description: >-
+            This alert always fires. If ALERT_WATCHDOG_URL is set, Alertmanager sends
+            it to the watchdog receiver once per minute (a dead-man's switch).
+
       - alert: VaultSealedOrDown
         expr: probe_success{job="vault_health"} == 0
         for: 2m
@@ -235,6 +244,20 @@ groups:
           description: >-
             Its healthcheck has failed for 5 minutes. See the instance in the Hub (logs, restart).
 
+      # High availability (contract §20.8, Task 29 fix round 1 M1): the main
+      # domain's certificate in the front door's store (job frontdoor; no
+      # target outside HA). 0 = none yet: fires too (nothing is served).
+      - alert: PortcullisFrontdoorCertExpiring
+        expr: portcullis_frontdoor_certificate_expiry_timestamp_seconds - time() < 14 * 86400
+        for: 1h
+        labels: {severity: critical}
+        annotations:
+          summary: "The main domain's certificate (front door) expires in under 14 days, or there is none"
+          description: >-
+            The front door renews it with 30 days left only while it belongs to its current ACME
+            account. ./portcullis status names why it isn't renewing (a pending ACME_STAGING flip:
+            run ./portcullis up; the front door's log says the rest).
+
       # Mail (contract §19.8): the wired provider's contract gauges (job
       # mail-provider); MailCertExpiring is core's textfile metric.
       - alert: MailQueueHigh
@@ -303,3 +326,158 @@ groups:
         annotations:
           summary: ./portcullis status reported problems
           description: Run ./portcullis status on the host.
+
+      # High availability (contract §20.2, Task 32): nodeadm's R7 cluster
+      # gauges (job nodeadm), the front door's (job frontdoor) and the
+      # offsite backup's textfile metric. Severities are the plan's alert
+      # table (Global Constraints): Problem and Warning → warning,
+      # Critical → critical, Info → info; a "for" only where the table gives
+      # a duration (DNSFailoverStuck's 5 min and BackupStale's 26 h are the
+      # metric's own age, so no "for" on top). Fix round 3 (controller
+      # ruling): QuorumAtRisk, PostgresNotSynchronous and SmallNodePressure
+      # hold 5m (a planned rolling restart or a short standby restart isn't
+      # a warning). Outside HA none fires: nodeadm
+      # and the front door have no target there (their file_sd is []), so
+      # their series are absent, and BackupStale needs up{job="nodeadm"}.
+      # nodeadm drops its cluster gauges after a failed snapshot (absent,
+      # never stale-healthy) and says so with PortcullisNodeadmBlind.
+      - alert: PortcullisNodeDown
+        expr: portcullis_node_ready == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "The node {{ $labels.node }} is NotReady"
+          description: >-
+            It has been NotReady for a minute: its pods aren't rescheduled until fencing
+            confirms it is off. Run ./portcullis ha status and kubectl get nodes -o wide.
+
+      # total = the configured voters (StatefulSet replicas, the server
+      # nodes); fewer than 2 configured never alerts (the doctor's rule: a
+      # single voter has no quorum to put at risk).
+      - alert: PortcullisQuorumAtRisk
+        expr: >-
+          portcullis_quorum_voters{state="healthy"}
+          == on(job, instance, system) (floor(portcullis_quorum_voters{state="total"} / 2) + 1)
+          and on(job, instance, system) portcullis_quorum_voters{state="total"} >= 2
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.system }}: one more failure loses quorum"
+          description: >-
+            {{ $labels.system }} has {{ $value }} healthy voters, the minimum its quorum
+            needs: one more failure stops it. Run ./portcullis ha status.
+
+      - alert: PortcullisQuorumLost
+        expr: >-
+          (
+            portcullis_quorum_voters{state="healthy"}
+            < on(job, instance, system) (floor(portcullis_quorum_voters{state="total"} / 2) + 1)
+            and on(job, instance, system) portcullis_quorum_voters{state="total"} > 0
+          )
+          or up{job="nodeadm"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Quorum lost or nodeadm is down"
+          description: >-
+            A quorum system has fewer than the majority of its configured voters healthy,
+            or nodeadm can't be scraped: nothing is promoted, moved or flipped. Run
+            ./portcullis ha status.
+
+      - alert: PortcullisVolumeDegraded
+        expr: portcullis_volume_robustness > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "The volume {{ $labels.volume }} is degraded or faulted"
+          description: >-
+            Its robustness is {{ $value }} (0 healthy, 1 degraded, 2 faulted, 3 unknown).
+            A degraded volume has lost one replica; a faulted one has lost all replicas and
+            is offline. Run ./portcullis ha status and check Longhorn.
+
+      # Absent while CNPG's Cluster can't be read (never a 0 by default).
+      - alert: PortcullisPostgresNotSynchronous
+        expr: portcullis_pg_sync_standbys < 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Postgres has no synchronous standby
+          description: >-
+            Degraded: one more failure may lose the last writes. Run ./portcullis ha
+            status and check the CNPG Cluster portcullis-pg.
+
+      - alert: PortcullisFailover
+        expr: increase(portcullis_failover_total[5m]) > 0
+        labels: {severity: info}
+        annotations:
+          summary: "A {{ $labels.kind }} failover happened"
+          description: >-
+            A new {{ $labels.kind }} primary took over in the last 5 minutes, as designed.
+            Run ./portcullis ha status to see where it runs now.
+
+      - alert: PortcullisDNSFailoverStuck
+        expr: portcullis_frontdoor_unhealthy_published_seconds >= 300
+        labels: {severity: warning}
+        annotations:
+          summary: "DNS failover stuck: {{ $labels.name }} still publishes the unhealthy {{ $labels.address }}"
+          description: >-
+            The front door has kept an unhealthy address in the name's published set for
+            5 minutes or more. Run ./portcullis ha status and check the front door's log.
+
+      - alert: PortcullisBackupStale
+        expr: >-
+          time() - portcullis_backup_last_success_timestamp_seconds{kind="offsite"} >= 26 * 3600
+          and on() group(up{job="nodeadm"})
+        labels: {severity: warning}
+        annotations:
+          summary: "No successful offsite backup for 26 hours"
+          description: "The last offsite backup is {{ $value | humanizeDuration }} old. HA requires the offsite destination: check ./portcullis backup destination show and the backup schedule."
+
+      - alert: PortcullisVaultNoActive
+        expr: portcullis_vault_active == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: No active Vault voter serves requests
+          description: >-
+            None of the Vault voters is the active node or a standby with a reachable active
+            node. No certificate is signed and new sign-in setups fail. Wait 3 minutes (each
+            voter's liveness restarts a voter that can't reach an active node); if none becomes
+            active, check ./portcullis ha status and the voters' logs.
+
+      # A small node (portcullis.io/class=small): the kubelet reports a
+      # pressure condition, or its pods request more than 90 % of its
+      # allocatable memory.
+      - alert: PortcullisSmallNodePressure
+        expr: >-
+          (
+            max by (job, instance, node) (portcullis_node_pressure == 1)
+            or max by (job, instance, node) (portcullis_node_requested_memory_bytes / portcullis_node_allocatable_memory_bytes > 0.9)
+          )
+          and on(job, instance, node) portcullis_node_class{class="small"} == 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The small node {{ $labels.node }} is under pressure"
+          description: >-
+            Its kubelet reports memory, disk or PID pressure, or its pods request more than 90 %
+            of its allocatable memory. Small nodes run only the Sentinels and the third Vault
+            voter: check what else landed there with kubectl get pods -A -o wide.
+
+      # nodeadm up but blind (its snapshots fail: etcd without quorum
+      # makes every list fail, and the gauges go absent), or restarting
+      # (3 starts within 10 min: each start resets the age). Critical: it
+      # is how a real quorum loss shows while nodeadm still answers.
+      - alert: PortcullisNodeadmBlind
+        expr: >-
+          portcullis_nodeadm_snapshot_age_seconds > 90
+          or changes(portcullis_nodeadm_start_time_seconds[10m]) > 2
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: nodeadm can't read the cluster
+          description: >-
+            Its cluster snapshots fail (none for over 90 s) or it keeps restarting: the HA
+            gauges are absent, so the other HA alerts can't fire. etcd without quorum looks
+            like this. Run ./portcullis ha status and check nodeadm's log
+            (kubectl -n portcullis-nodeadm logs deploy/nodeadm).

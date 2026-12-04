@@ -4,6 +4,7 @@
 Run: python3 tests/test_group_gate.py
 Starts group-gate in-process on an ephemeral port with temp map/policy files.
 """
+import base64
 import datetime
 import importlib.util
 import html
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -3298,6 +3300,29 @@ class ImpersonationTest(GateTest):
                 self.assert_ended(self.imp())
                 self.assert_ended(self.imp(host="example.com", groups="", gate_path="/portal"))
 
+    def test_imp_ended_logged_before_the_403(self):
+        # The DENIED audit line goes out before the 403 does: the ended page
+        # carries a Content-Length, so the client (and a log capture) can
+        # finish before a line printed after the response (Task 36: CI run
+        # 46767433756 captured '').
+        import contextlib
+        import io
+        from unittest import mock
+        self.write_imp(sessions=[self.session(ended=rfc3339(time.time() - 1))])
+        buf, seen = io.StringIO(), []
+        orig = gg.Handler.send_response
+
+        def send_response(handler, code, *a, **kw):
+            if code == 403:
+                seen.append(buf.getvalue())
+            return orig(handler, code, *a, **kw)
+
+        with mock.patch.object(gg.Handler, "send_response", send_response), contextlib.redirect_stdout(buf):
+            self.assert_ended(self.imp())
+        self.assertEqual(len(seen), 1)
+        self.assertIn("DENIED", seen[0])
+        self.assertIn("reason=impersonation_ended", seen[0])
+
     def test_imp_portal_path(self):
         portal = os.path.join(self.log_dir, "portal-apps.json")
         with open(portal, "w") as f:
@@ -3878,6 +3903,32 @@ class SignOutTest(GateTest):
         # The gate rests down (the login theme's -4 units), still.
         self.assertIn("background-position:calc(-4 * var(--pc-u)) calc(-4 * var(--pc-u))", css)
         self.assertNotIn("animation", css)
+
+    def test_signin_unavailable_page(self):
+        # Task 36 ruling R36-7: Traefik's errors middleware on Keycloak's
+        # browser routes (HA) serves this when no Keycloak replica answers:
+        # Keycloak's own directory-outage page's text (the login theme's),
+        # with Retry-After, never cached, no cookie set. A 200 (final review
+        # I3): the middleware keeps the failed answer's 502–504 for the
+        # client (traefik-authloop.sh 6), and a 503 of the page's own would
+        # count against the replica that served it in Traefik's checks.
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}/signin-unavailable", headers={"Host": "auth.example.com"})
+        with urllib.request.urlopen(r) as e:
+            body, hdrs, code = e.read().decode(), dict(e.headers), e.status
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs.get("Retry-After"), "60")
+        self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+        self.assertNotIn("Set-Cookie", hdrs)
+        self.assertIn("default-src 'none'", hdrs["Content-Security-Policy"])
+        self.assertIn("Sign-in is temporarily unavailable: the user directory can&#x27;t be reached. "
+                      "You are still signed in: try again in a minute.", body)
+        self.assertIn('id="pc-signin-unavailable"', body)
+        # The same as the extension's message (the login theme's copy).
+        kc = os.path.join(HERE, "..", "..", "portcullis-keycloak", "src", "main", "resources", "theme-resources", "messages", "messages_en.properties")
+        if os.path.exists(kc):
+            with open(kc) as f:
+                line = next(x for x in f if x.startswith("portcullisDirectoryUnavailable="))
+            self.assertEqual(gg.SIGNIN_UNAVAILABLE_TEXT, line.split("=", 1)[1].strip().replace("''", "'"))
 
     def test_arch_and_gate_are_the_theme_copies(self):
         img = os.path.join(HERE, "..", "keycloak", "themes", "portcullis", "login", "resources", "img")
@@ -4505,6 +4556,435 @@ class VpnTest(GateTest):
         self.assertEqual({k: by_host["app.example.com"].get(k) for k in ("via", "provider", "device")},
                          {"via": "vpn", "provider": "builtin", "device": "b1"})
         self.assertNotIn("via", by_host["other.example.com"])
+
+
+class LogPortTest(GateTest):
+    """The log port (contract §20.10, Kubernetes HA): GET /v1/log on its own
+    listener, cursor / from / limit, the exclusive cursor and the truncated
+    flag, at most 4 MiB, every other method 405, at most 4 connections of
+    30 s; and the gate's own pruning (GATE_OPENED_PRUNE_DAYS)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.log_srv = gg.LogServer(("127.0.0.1", 0), gg.LogHandler)
+        cls.log_port = cls.log_srv.server_address[1]
+        threading.Thread(target=cls.log_srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.log_srv.shutdown()
+        super().tearDownClass()
+
+    def setUp(self):
+        super().setUp()
+        self.dir = os.path.join(tempfile.mkdtemp(dir=TMP), "opened")
+        old = gg.OPENED_LOG
+        gg.OPENED_LOG = gg.OpenedLog(self.dir, gid=os.getgid())
+        self.addCleanup(setattr, gg, "OPENED_LOG", old)
+
+    def call(self, path="/v1/log", method="GET", port=None):
+        """(status, headers, body bytes) of a request to the log port."""
+        body = b"{}" if method in ("POST", "PUT", "PATCH") else None
+        r = urllib.request.Request(f"http://127.0.0.1:{port or self.log_port}{path}", data=body, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, dict(e.headers), e.read()
+
+    def page(self, query=""):
+        """(lines as dicts, next cursor, truncated) of one 200 answer."""
+        code, headers, body = self.call("/v1/log" + (("?" + query) if query else ""))
+        self.assertEqual(code, 200, body)
+        self.assertEqual(headers.get("Content-Type"), "application/x-ndjson")
+        self.assertIn(headers.get("X-Portcullis-Truncated"), ("true", "false"))
+        self.assertTrue(headers.get("X-Portcullis-Next"))
+        self.assertTrue(body == b"" or body.endswith(b"\n"))
+        return ([json.loads(x) for x in body.decode().split("\n") if x], headers["X-Portcullis-Next"],
+                headers["X-Portcullis-Truncated"] == "true")
+
+    def all_pages(self, first="", limit=1000):
+        """Every line, paging with the cursor until truncated is false; the
+        flags of the pages."""
+        got, flags = [], []
+        lines, cur, trunc = self.page("&".join(x for x in (first, f"limit={limit}") if x))
+        got += lines
+        flags.append(trunc)
+        while trunc:
+            lines, cur, trunc = self.page(f"cursor={cur}&limit={limit}")
+            got += lines
+            flags.append(trunc)
+            self.assertLess(len(flags), 1000)
+        return got, flags, cur
+
+    def write_day(self, day, docs, raw_tail=b""):
+        os.makedirs(self.dir, exist_ok=True)
+        with open(os.path.join(self.dir, f"{day}.jsonl"), "ab") as f:
+            for d in docs:
+                f.write((json.dumps(d, separators=(",", ":")) + "\n").encode())
+            f.write(raw_tail)
+
+    def line(self, t, host="a.example.com", **kw):
+        return {"time": t, "user": "bob", "session": "s1", "host": host, "app": "A", "methods": ["hwk"],
+                "ip": "192.0.2.1", "ua": "UA", "act": "", **kw}
+
+    def test_log_endpoint_get_only(self):
+        self.write_day("2026-11-18", [self.line("2026-11-18T10:00:00Z")])
+        self.assertEqual(len(self.page()[0]), 1)
+        for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "FOO"):
+            with self.subTest(method=method):
+                code, headers, _ = self.call(method=method)
+                self.assertEqual(code, 405)
+                self.assertEqual(headers.get("Allow"), "GET")
+        # Only /v1/log on the log port; the gate port never serves the log.
+        self.assertEqual(self.call("/v1/log/x")[0], 404)
+        self.assertEqual(self.call("/")[0], 404)
+        code, _, body = self.call(port=self.port)
+        self.assertNotEqual(code, 200)
+        self.assertNotIn(b"192.0.2.1", body)
+
+    def test_log_endpoint_serves_the_gates_lines(self):
+        # Requests through the gate write lines; the port serves them as written.
+        for i in range(5):
+            tok = token(amr=["hwk"], preferred_username="bob", sid="s-bob")
+            self.assertEqual(self.req(f"app{i}.example.com", groups="lldap_admin",
+                                      extra={"X-Forwarded-Access-Token": tok}), 200)
+        self.assertTrue(gg.OPENED_LOG.flush())
+        lines, _, trunc = self.page()
+        self.assertEqual(sorted(x["host"] for x in lines), [f"app{i}.example.com" for i in range(5)])
+        self.assertFalse(trunc)
+        on_disk = b"".join(open(os.path.join(self.dir, n), "rb").read() for n in sorted(os.listdir(self.dir)))
+        self.assertEqual(self.call()[2], on_disk)
+        lines, _, trunc = self.page("limit=2")
+        self.assertEqual((len(lines), trunc), (2, True))
+
+    def test_log_endpoint_file_order_and_from(self):
+        # Two days, a torn and unparsable line, a non-day file and a
+        # directory: file order, from = the first line at or after it, the
+        # bad lines never served.
+        self.write_day("2026-11-17", [self.line("2026-11-17T23:59:59Z", "d1.example.com")])
+        self.write_day("2026-11-18", [self.line("2026-11-18T10:00:00Z", "a.example.com"),
+                                      self.line("2026-11-18T10:00:02Z", "c.example.com"),
+                                      self.line("2026-11-18T10:00:01Z", "b.example.com")],
+                       raw_tail=b'not json\n{"time":"x"}\n{"time":"2026-11-18T11:00:00Z","host":"torn')
+        open(os.path.join(self.dir, "notes.txt"), "w").write(json.dumps(self.line("2026-11-18T12:00:00Z")) + "\n")
+        os.mkdir(os.path.join(self.dir, "2026-11-19.jsonl"))
+        hosts = lambda q="": [x["host"] for x in self.page(q)[0]]
+        self.assertEqual(hosts(), ["d1.example.com", "a.example.com", "c.example.com", "b.example.com"])
+        self.assertEqual(hosts("from=2026-11-18T10:00:01Z"), ["c.example.com", "b.example.com"])
+        # Offsets and fractions: 11:00:00.5+01:00 = 10:00:00.5Z, so 10:00:00 is before it.
+        self.assertEqual(hosts("from=" + urllib.parse.quote("2026-11-18T11:00:00.5+01:00")),
+                         ["c.example.com", "b.example.com"])
+        # A fraction finer than a microsecond still rounds up.
+        self.assertEqual(hosts("from=2026-11-18T10:00:00.0000001Z"), ["c.example.com", "b.example.com"])
+        self.assertEqual(hosts("from=2026-11-18T10:00:00Z&limit=1"), ["a.example.com"])
+        self.assertEqual(hosts("from=2026-11-19T00:00:00Z"), [])
+        self.assertEqual(hosts("limit=10000"), hosts())
+        # No log at all: an empty answer, still with its headers.
+        shutil.rmtree(self.dir)
+        self.assertEqual(self.page(), ([], self.page()[1], False))
+
+    def test_log_paging_lines_sharing_one_second(self):
+        # 2500 lines in one second, and more around them: the cursor pages
+        # through every line once, in file order, truncated until the last.
+        docs = ([self.line("2026-11-18T09:59:59Z", "before.example.com")]
+                + [self.line("2026-11-18T10:00:00Z", f"h{i}.example.com") for i in range(2500)]
+                + [self.line("2026-11-18T10:00:01Z", "after.example.com")])
+        self.write_day("2026-11-18", docs)
+        got, flags, _ = self.all_pages(limit=1000)
+        self.assertEqual([x["host"] for x in got], [d["host"] for d in docs])
+        self.assertEqual(flags, [True, True, False])
+        # A first page by from, then the cursor: the same, from the second.
+        got, flags, _ = self.all_pages("from=2026-11-18T10:00:00Z", limit=999)
+        self.assertEqual([x["host"] for x in got], [d["host"] for d in docs[1:]])
+        self.assertEqual(flags, [True, True, False])
+        # Exactly `limit` lines left: not truncated.
+        lines, _, trunc = self.page("from=2026-11-18T10:00:01Z&limit=1")
+        self.assertEqual((len(lines), trunc), (1, False))
+
+    def test_log_paging_4_mib_cut(self):
+        # 100 lines of ~60 KiB (6 MiB) and one longer than any line the gate
+        # writes (skipped): pages stop at whole lines ≤ 4 MiB, truncated set
+        # by the cut, and the cursor continues right after it.
+        big = "x" * 60000
+        docs = [self.line(f"2026-11-18T10:{i // 60:02d}:{i % 60:02d}Z", ua=big) for i in range(100)]
+        self.write_day("2026-11-18", docs[:50] + [self.line("2026-11-18T10:00:50Z", ua="y" * 70000)] + docs[50:])
+        code, headers, body = self.call("/v1/log?limit=10000")
+        self.assertEqual(code, 200)
+        self.assertLessEqual(len(body), 4 << 20)
+        self.assertGreater(len(body), (4 << 20) - 70000)
+        self.assertEqual(headers["X-Portcullis-Truncated"], "true")
+        got, flags, _ = self.all_pages(limit=10000)
+        self.assertEqual([x["time"] for x in got], [d["time"] for d in docs])
+        self.assertEqual(flags, [True, False])
+
+    def test_log_cursor_follows_new_lines_and_days(self):
+        self.write_day("2026-11-18", [self.line("2026-11-18T10:00:00Z", "a.example.com")])
+        lines, cur, trunc = self.page()
+        self.assertEqual((len(lines), trunc), (1, False))
+        lines, cur2, trunc = self.page(f"cursor={cur}")
+        self.assertEqual((lines, trunc, cur2), ([], False, cur))  # nothing new: the same position
+        self.write_day("2026-11-18", [self.line("2026-11-18T23:59:59Z", "b.example.com")])
+        self.write_day("2026-11-19", [self.line("2026-11-19T00:00:01Z", "c.example.com")])
+        lines, cur, _ = self.page(f"cursor={cur}")
+        self.assertEqual([x["host"] for x in lines], ["b.example.com", "c.example.com"])
+        self.assertEqual(self.page(f"cursor={cur}")[0], [])
+        # The cursor's day pruned: the later days from their start.
+        os.remove(os.path.join(self.dir, "2026-11-19.jsonl"))
+        self.write_day("2026-11-20", [self.line("2026-11-20T08:00:00Z", "d.example.com")])
+        self.assertEqual([x["host"] for x in self.page(f"cursor={cur}")[0]], ["d.example.com"])
+
+    def test_log_cursor_that_no_longer_holds_is_expired(self):
+        # A day file rewritten shorter, or longer with the cursor mid-line:
+        # 410 cursor_expired (the Hub restarts with from).
+        self.write_day("2026-11-18", [self.line("2026-11-18T10:00:00Z", "a.example.com"),
+                                      self.line("2026-11-18T10:00:05Z", "b.example.com"),
+                                      self.line("2026-11-18T10:00:09Z", "c.example.com")])
+        _, cur, _ = self.page("limit=2")  # after b
+        for docs in ([self.line("2026-11-18T10:00:05Z", "b.example.com")],
+                     [self.line("2026-11-18T10:00:00Z", "a-long-name.example.com"),
+                      self.line("2026-11-18T10:00:05Z", "b.example.com")]):
+            os.remove(os.path.join(self.dir, "2026-11-18.jsonl"))
+            self.write_day("2026-11-18", docs)
+            code, _, body = self.call(f"/v1/log?cursor={cur}")
+            self.assertEqual((code, body), (410, b"cursor_expired\n"))
+
+    def test_log_cursor_expires_on_every_new_generation(self):
+        # With the log port on, each day file gets a generation token when
+        # it is created. Recreated twice, with the same bytes (so the old
+        # offsets still fall on line starts): every older cursor is 410.
+        log = gg.OpenedLog(self.dir, gid=os.getgid(), generation=True)
+        gg.OPENED_LOG = log
+        now = datetime.datetime(2026, 11, 18, 10, 0, tzinfo=datetime.timezone.utc)
+        recs = lambda: [log._write(now, (json.dumps(self.line("2026-11-18T10:00:00Z", f"h{i}.example.com"),
+                                                     separators=(",", ":")) + "\n").encode()) for i in range(4)]
+        recs()
+        gen_file = os.path.join(self.dir, ".2026-11-18.gen")
+        g1 = open(gen_file).read()
+        self.assertRegex(g1, r"^[0-9a-f]{32}$")
+        self.assertEqual(stat.S_IMODE(os.stat(gen_file).st_mode), 0o640)
+        _, c1, _ = self.page("limit=2")
+        self.assertEqual(gg.decode_cursor(c1)[3], g1)
+        self.assertEqual(len(self.page(f"cursor={c1}")[0]), 2)  # the same generation
+        cursors = [c1]
+        for _ in range(2):
+            os.remove(os.path.join(self.dir, "2026-11-18.jsonl"))
+            recs()
+            self.assertNotIn(open(gen_file).read(), [gg.decode_cursor(c)[3] for c in cursors])
+            for c in cursors:
+                self.assertEqual(self.call(f"/v1/log?cursor={c}")[0], 410)
+            cursors.append(self.page("limit=2")[1])
+        # A file made without the log port has no generation: its cursors hold.
+        self.write_day("2026-11-19", [self.line("2026-11-19T10:00:00Z")] * 3)
+        lines, cur, _ = self.page("from=2026-11-19T00:00:00Z&limit=1")
+        self.assertEqual(gg.decode_cursor(cur)[3], "")
+        self.assertEqual(len(self.page(f"cursor={cur}")[0]), 2)
+        # Pruning takes the generation files with their days.
+        old = "2026-10-01"  # an orphan generation file
+        open(os.path.join(self.dir, f".{old}.gen"), "w").write("0" * 32)
+        log.prune(7, now=datetime.datetime(2026, 12, 31, tzinfo=datetime.timezone.utc))
+        self.assertFalse(os.path.exists(gen_file))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, f".{old}.gen")))
+        # Without the log port (Docker) no generation file is ever written.
+        plain = os.path.join(tempfile.mkdtemp(dir=TMP), "opened")
+        gg.OpenedLog(plain, gid=os.getgid())._write(now, b'{"time":"2026-11-18T10:00:00Z"}\n')
+        self.assertEqual(os.listdir(plain), ["2026-11-18.jsonl"])
+
+    def test_log_endpoint_bad_queries(self):
+        good = gg.encode_cursor(("2026-11-18", 0, 0, ""))
+        for q in ("limit=0", "limit=10001", "limit=20000", "limit=-1", "limit=1.5", "limit=", "limit=abc",
+                  "limit=00001", "limit=01", "limit=%2B5",
+                  "from=2026-11-18", "from=2026-11-18T10:00:00", "from=yesterday", "from=",
+                  "from=2026-11-18T10:00:00+01:00",  # an unescaped + is a space
+                  "from=2026-13-40T10:00:00Z", "limit=1&limit=2", "since=2026-11-18T10:00:00Z", "x",
+                  # out of range once normalised (were 500s)
+                  "from=0001-01-01T00:00:00%2B23:59", "from=9999-12-31T23:59:59.5Z",
+                  "from=9999-12-31T23:59:59-23:59",
+                  "cursor=", "cursor=***", "cursor=" + good + "A", f"cursor={good}&from=2026-11-18T10:00:00Z",
+                  "cursor=" + base64.urlsafe_b64encode(b"gg2|2026-11-18|01|0|").decode().rstrip("="),
+                  "cursor=" + base64.urlsafe_b64encode(b"gg2|2026-02-30|0|0|").decode().rstrip("="),
+                  "cursor=" + base64.urlsafe_b64encode(b"gg2|2026-11-18|0|999999999999|").decode().rstrip("="),
+                  f"cursor={good}&cursor={good}",
+                  "cursor=" + base64.urlsafe_b64encode(b"gg1|2026-11-18|0|0").decode().rstrip("="),
+                  "cursor=" + base64.urlsafe_b64encode(b"gg2|2026-11-18|0|0|ABC").decode().rstrip("="),
+                  "cursor=" + base64.urlsafe_b64encode(b"gg2|2026-11-18|0|0|" + b"A" * 32).decode().rstrip("=")):
+            with self.subTest(q=q):
+                self.assertEqual(self.call("/v1/log?" + q)[0], 400)
+        self.assertEqual(self.call(f"/v1/log?cursor={good}")[0], 200)
+
+    def test_log_endpoint_refuses_a_symlinked_day(self):
+        self.write_day("2026-11-18", [self.line("2026-11-18T10:00:00Z")])
+        secret = os.path.join(TMP, "secret.jsonl")
+        open(secret, "w").write(json.dumps(self.line("2026-11-19T10:00:00Z", "secret.example.com")) + "\n")
+        os.symlink(secret, os.path.join(self.dir, "2026-11-19.jsonl"))
+        code, _, body = self.call()
+        self.assertEqual(code, 500)
+        self.assertNotIn(b"secret.example.com", body)
+        # A symlink in the directory's place: never followed.
+        shutil.rmtree(self.dir)
+        target = tempfile.mkdtemp(dir=TMP)
+        open(os.path.join(target, "2026-11-18.jsonl"), "w").write(json.dumps(self.line("2026-11-18T10:00:00Z", "secret.example.com")) + "\n")
+        os.symlink(target, self.dir)
+        code, _, body = self.call()
+        self.assertEqual(code, 500)
+        self.assertNotIn(b"secret.example.com", body)
+
+    def raw_conn(self):
+        c = socket.create_connection(("127.0.0.1", self.log_port), timeout=5)
+        self.addCleanup(c.close)
+        return c
+
+    def test_log_port_connection_cap(self):
+        # 4 idle connections hold every slot: a 5th is closed at once; once
+        # they go, requests are served again.
+        idle = [self.raw_conn() for _ in range(4)]
+        time.sleep(0.2)
+        fifth = self.raw_conn()
+        fifth.sendall(b"GET /v1/log HTTP/1.0\r\n\r\n")
+        self.assertEqual(fifth.recv(100), b"")
+        for c in idle:
+            c.close()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                if self.call()[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.1)
+        self.assertEqual(self.call()[0], 200)
+
+    def test_log_port_whole_request_deadline(self):
+        # A client trickling its request is cut off at the deadline, though
+        # each byte comes well inside the per-operation timeout.
+        old = gg.LOG_REQUEST_DEADLINE
+        gg.LOG_REQUEST_DEADLINE = 1.0
+        self.addCleanup(setattr, gg, "LOG_REQUEST_DEADLINE", old)
+        c = self.raw_conn()
+        t0 = time.monotonic()
+        closed = False
+        for ch in b"GET /v1/log HTTP/1.0\r\nX-A: " + b"a" * 40:
+            try:
+                c.sendall(bytes([ch]))
+            except OSError:
+                closed = True
+                break
+            c.settimeout(0.2)
+            try:
+                if c.recv(100) == b"":
+                    closed = True
+                    break
+            except socket.timeout:
+                pass
+        self.assertTrue(closed)
+        self.assertLess(time.monotonic() - t0, 5)
+        gg.LOG_REQUEST_DEADLINE = old
+        self.assertEqual(self.call()[0], 200)
+
+    def write_days(self, *ages):
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        names = {}
+        for age in ages:
+            day = (today - datetime.timedelta(days=age)).isoformat()
+            self.write_day(day, [self.line(day + "T10:00:00Z")])
+            names[age] = os.path.join(self.dir, day + ".jsonl")
+        return names
+
+    def test_prune_days(self):
+        names = self.write_days(9, 8, 7, 2, 0, -1)
+        other = os.path.join(self.dir, "notes.txt")
+        open(other, "w").close()
+        self.assertEqual(gg.OPENED_LOG.prune(7), 2)
+        self.assertEqual({a: os.path.exists(p) for a, p in names.items()},
+                         {9: False, 8: False, 7: True, 2: True, 0: True, -1: True})
+        self.assertTrue(os.path.exists(other))
+        # Today's file never goes, whatever the days.
+        self.assertEqual(gg.OPENED_LOG.prune(0), 2)
+        self.assertEqual(sorted(os.listdir(self.dir)), sorted([os.path.basename(names[0]), os.path.basename(names[-1]), "notes.txt"]))
+        # A missing log prunes nothing.
+        shutil.rmtree(self.dir)
+        self.assertEqual(gg.OPENED_LOG.prune(7), 0)
+
+    def test_prune_symlinks(self):
+        # A symlinked old day file: the link goes, never its target.
+        os.makedirs(self.dir)
+        target = os.path.join(tempfile.mkdtemp(dir=TMP), "keep.jsonl")
+        open(target, "w").close()
+        old = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=30)).isoformat()
+        os.symlink(target, os.path.join(self.dir, old + ".jsonl"))
+        self.assertEqual(gg.OPENED_LOG.prune(7), 1)
+        self.assertFalse(os.path.lexists(os.path.join(self.dir, old + ".jsonl")))
+        self.assertTrue(os.path.exists(target))
+        # A symlink in the directory's place: nothing deleted.
+        elsewhere = tempfile.mkdtemp(dir=TMP)
+        open(os.path.join(elsewhere, old + ".jsonl"), "w").close()
+        shutil.rmtree(self.dir)
+        os.symlink(elsewhere, self.dir)
+        self.assertEqual(gg.OPENED_LOG.prune(7), 0)
+        self.assertTrue(os.path.exists(os.path.join(elsewhere, old + ".jsonl")))
+
+    def test_prune_at_start_and_daily(self):
+        names = self.write_days(10, 1)
+        stop = threading.Event()
+        t = threading.Thread(target=gg.OPENED_LOG.prune_forever, args=(7, 0.05, stop), daemon=True)
+        t.start()
+        self.addCleanup(t.join, 2)
+        self.addCleanup(stop.set)
+        deadline = time.monotonic() + 2
+        while os.path.exists(names[10]) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(os.path.exists(names[10]))  # at start
+        again = self.write_days(30)[30]
+        deadline = time.monotonic() + 2
+        while os.path.exists(again) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(os.path.exists(again))  # on the next round
+        self.assertTrue(os.path.exists(names[1]))
+
+    def test_prune_survives_an_unexpected_failure(self):
+        log = gg.OPENED_LOG
+        calls = []
+        real = log.prune
+
+        def flaky(days):
+            calls.append(days)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return real(days)
+        log.prune = flaky
+        names = self.write_days(10)
+        before = gg.METRICS.get("group_gate_opened_log_failures_total")
+        stop = threading.Event()
+        t = threading.Thread(target=log.prune_forever, args=(7, 0.05, stop), daemon=True)
+        t.start()
+        self.addCleanup(t.join, 2)
+        self.addCleanup(stop.set)
+        deadline = time.monotonic() + 2
+        while os.path.exists(names[10]) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(os.path.exists(names[10]))
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertGreater(gg.METRICS.get("group_gate_opened_log_failures_total"), before)
+
+    def test_startup_refuses_bad_values(self):
+        for var, value in (("LOG_PORT", "x"), ("LOG_PORT", "0"), ("LOG_PORT", "70000"), ("LOG_PORT", str(gg.LISTEN_PORT)),
+                           ("OPENED_PRUNE_DAYS", "0"), ("OPENED_PRUNE_DAYS", "-3"), ("OPENED_PRUNE_DAYS", "seven")):
+            with self.subTest(var=var, value=value):
+                old = getattr(gg, var)
+                setattr(gg, var, value)
+                try:
+                    self.assertIsNotNone(gg.startup_problem())
+                finally:
+                    setattr(gg, var, old)
+        for var, value in (("LOG_PORT", "8091"), ("OPENED_PRUNE_DAYS", "365"), ("LOG_PORT", ""), ("OPENED_PRUNE_DAYS", "")):
+            old = getattr(gg, var)
+            setattr(gg, var, value)
+            try:
+                self.assertIsNone(gg.startup_problem())
+            finally:
+                setattr(gg, var, old)
 
 
 if __name__ == "__main__":

@@ -236,6 +236,16 @@ _kc_report() {
 # validation the same way and is replaced at its next lookup (the
 # operator procedure for an existing deployment is in the docs repo's
 # hardening page).
+# connectionTimeout / readTimeout 5 s (Task 33b VM run 46211127155): a
+# pooled connection to an lldap pod whose node was reset (no FIN or RST)
+# hung a token request for 21 s with no timeout set; now an LDAP call
+# fails within 5 s and the next one opens a fresh connection (and the
+# pool drops idle ones after 10 s: Keycloak's JAVA_OPTS_APPEND,
+# -Dcom.sun.jndi.ldap.connect.pool.timeout=10000, compose and the chart;
+# Task 33b ruling: a bind LLDAP failed late after a Postgres failover
+# leaves an unbound pooled connection, so they mustn't live long; 5 s
+# cost +394 ms on an idle sign-in's median, over the 150 ms the ruling
+# allows, so 10 s).
 _kc_ldap_patch() {
   jq --arg b "$1" '
     .config.usersDn = ["ou=people," + $b] |
@@ -247,7 +257,10 @@ _kc_ldap_patch() {
     .config.editMode = ["READ_ONLY"] |
     .config.removeInvalidUsersEnabled = ["true"] |
     .config.fullSyncPeriod = ["3600"] |
-    .config.uuidLDAPAttribute = ["entryUUID"]'
+    .config.uuidLDAPAttribute = ["entryUUID"] |
+    .config.connectionPooling = ["true"] |
+    .config.connectionTimeout = ["5000"] |
+    .config.readTimeout = ["5000"]'
 }
 
 # _kc_group_mapper_patch <base-dn>: the LDAP group mapper (JSON on stdin):

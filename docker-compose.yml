@@ -440,13 +440,14 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-    # Server mode with raft storage (vault/vault.hcl). The wrapper starts
+    # Server mode with raft storage (vault/vault.hcl.tmpl, rendered by the
+    # wrapper into the tmpfs /tmp: the single node portcullis-vault-1). The wrapper starts
     # Vault and auto-unseals it on every container start from
     # secrets/vault-unseal/unseal-key (written by ./portcullis vault init).
     entrypoint: ["/bin/sh", "/vault/portcullis/entrypoint.sh"]
     environment:
       VAULT_ADDR: "http://127.0.0.1:8200"
-      # disable_mlock = true in vault.hcl (recommended for raft) — no
+      # disable_mlock = true in vault.hcl.tmpl (recommended for raft) — no
       # IPC_LOCK capability needed, so skip the image's setcap step.
       SKIP_SETCAP: "true"
     ports:
@@ -456,7 +457,7 @@ services:
       - "127.0.0.1:8200:8200"
     volumes:
       # /vault/file: vault-owned in the image (it runs non-root), so the
-      # fresh named volume gets the right owner. See vault/vault.hcl.
+      # fresh named volume gets the right owner. See vault/vault.hcl.tmpl.
       - vault_data:/vault/file
       - ./vault:/vault/portcullis:ro
       - ./secrets/vault-unseal:/vault/unseal:ro
@@ -582,6 +583,10 @@ services:
       # Where an impersonation start sends the browser (contract §8, §8.1;
       # unset or not http(s) = every start refused).
       PORTCULLIS_PORTAL_URL: https://${PORTCULLIS_DOMAIN:-portcullis.local}/
+      # The LDAP connection pool drops a connection idle for 10 s, so one to
+      # an lldap that went away isn't reused (Task 33b; the federation's own
+      # connect / read timeouts are 5 s, realm-export.json).
+      JAVA_OPTS_APPEND: -Dcom.sun.jndi.ldap.connect.pool.timeout=10000
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -812,6 +817,9 @@ services:
       traefik.http.routers.oauth2-callback.entrypoints: ${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}
       traefik.http.routers.oauth2-callback.tls.options: default
       traefik.http.routers.oauth2-callback.priority: "1000"
+      # Rate-limited per client address (final review I2: any client can
+      # make oauth2-proxy answer 500 here, e.g. a callback without a state).
+      traefik.http.routers.oauth2-callback.middlewares: rate-limit-auth@file
       traefik.http.routers.oauth2-callback.service: forward-auth
       # Sign out (contract §5 "Sign out"): /oauth2/sign_out (and anything
       # under that prefix) only through portcullis-signout-guard, which

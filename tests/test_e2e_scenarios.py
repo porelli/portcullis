@@ -11,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -119,8 +120,39 @@ class Cli(unittest.TestCase):
     def test_every_e2e_job_has_runners(self):
         per_job = scenarios.job_runners(HERE.parent / ".github/workflows/ci.yml")
         for job in ("e2e-mail", "e2e-signin", "e2e-ai", "e2e-vpn", "e2e-folders", "e2e-filesharing",
-                    "e2e-settings", "e2e-instances", "e2e"):
+                    "e2e-settings", "e2e-instances", "e2e", "e2e-ha-k3d"):
             self.assertTrue(per_job.get(job), job)
+
+    def test_ha_k3d_scenarios(self):
+        # Task 33 part A: the job runs tests/e2e/e2e_ha.py, which knows every
+        # k3d scenario (each check gated by scenarios.skip, below).
+        per_job = scenarios.job_runners(HERE.parent / ".github/workflows/ci.yml")
+        self.assertIn(HERE / "e2e" / "e2e_ha.py", per_job.get("e2e-ha-k3d", []))
+        names = scenarios.known([HERE / "e2e" / "e2e_ha.py"])["e2e_ha.py"]
+        for n in ("ha_cnpg_failover", "ha_signin_continuity", "ha_sentinel_promotion", "ha_vault_leader_loss",
+                  "ha_hub_lease_handover", "ha_dns_failover", "ha_n_minus_1", "ha_published_docs",
+                  "ha_dns_failover_sites", "ha_coredns_node_kill", "ha_dns_failover_nodeadm_node", "ha_rebalance", "ha_sentinel_node_cut", "ha_keycloak_cluster"):
+            self.assertIn(n, names)
+        ok = cli("check", "--jobs", "e2e-ha-k3d", "--scenarios", "ha_cnpg_failover")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(cli("check", "--jobs", "e2e-k3s", "--scenarios", "ha_cnpg_failover").returncode, 1)
+
+    def test_ha_vm_scenarios(self):
+        # Task 33 part B: the e2e-ha-vm job runs tests/e2e/e2e_ha_vm.py (the
+        # physical drills), which knows every ha_vm_* scenario (each check
+        # gated by scenarios.skip).
+        per_job = scenarios.job_runners(HERE.parent / ".github/workflows/ci.yml")
+        self.assertIn(HERE / "e2e" / "e2e_ha_vm.py", per_job.get("e2e-ha-vm", []))
+        names = scenarios.known([HERE / "e2e" / "e2e_ha_vm.py"])["e2e_ha_vm.py"]
+        for n in ("ha_vm_partition", "ha_vm_power_off", "ha_vm_disk_kill", "ha_vm_disk_full",
+                  "ha_vm_lose_small", "ha_vm_rolling_upgrade", "ha_vm_site_uplink_down", "ha_vm_site_down",
+                  "ha_vm_nat_relay", "ha_vm_revoke_restarts", "ha_vm_pebble_issue_sni",
+                  "ha_vm_cert_renew_leader_move", "ha_vm_same_site_reach", "ha_vm_etcd_remove_member",
+                  "ha_vm_interrupted_removal", "ha_vm_front_door_node", "ha_vm_front_door_nodeadm_one_node"):
+            self.assertIn(n, names)
+        ok = cli("check", "--jobs", "e2e-ha-vm", "--scenarios", "ha_vm_partition")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(cli("check", "--jobs", "e2e-ha-k3d", "--scenarios", "ha_vm_partition").returncode, 1)
 
     def test_import_refuses_unknown(self):
         r = subprocess.run([sys.executable, "-c", "import scenarios"], cwd=HERE / "e2e", capture_output=True,
@@ -133,7 +165,52 @@ class Cli(unittest.TestCase):
         for p in sorted((HERE / "e2e").glob("e2e_*.py")):
             src = p.read_text()
             if "\ndef check(name: str, fn) -> None:\n" in src:
-                self.assertIn("def check(name: str, fn) -> None:\n    if scenarios.skip(name):", src, p.name)
+                self.assertIn("def check(name: str, fn) -> None:\n    if scenarios.skip(name)", src, p.name)
+                # A runner with fail fast (E2E_FAIL_FAST) gates on stopped() too.
+                if "scenarios.failed(" in src:
+                    self.assertIn("def check(name: str, fn) -> None:\n    if scenarios.skip(name) or scenarios.stopped(name):", src, p.name)
+
+    def test_fail_fast_runners(self):
+        # The HA runners (e2e-ha-k3d, e2e-ha-vm) stop at the first failure.
+        for f in ("e2e_ha.py", "e2e_ha_vm.py"):
+            self.assertIn("scenarios.failed(name)", (HERE / "e2e" / f).read_text(), f)
+
+
+class FailFast(unittest.TestCase):
+    """E2E_FAIL_FAST: the first failed scenario (after its settle) stops the
+    run; later checks are skipped; a `finally` check still runs."""
+
+    def setUp(self):
+        self.addCleanup(setattr, scenarios, "_STOPPED", None)
+        self.addCleanup(os.environ.pop, "E2E_FAIL_FAST", None)
+        scenarios._STOPPED = None
+
+    def test_values(self):
+        for v, on in (("", False), ("0", False), ("false", False), ("no", False),
+                      ("1", True), ("true", True), ("TRUE", True), ("yes", True), ("on", True)):
+            os.environ["E2E_FAIL_FAST"] = v
+            self.assertEqual(scenarios.fail_fast(), on, v)
+        os.environ.pop("E2E_FAIL_FAST")
+        self.assertFalse(scenarios.fail_fast())
+
+    def test_off_never_stops(self):
+        with unittest.mock.patch("builtins.print"):
+            scenarios.failed("a_first: broke")
+            self.assertFalse(scenarios.stopped("b_second: next"))
+
+    def test_on_stops_after_the_first(self):
+        os.environ["E2E_FAIL_FAST"] = "true"
+        with unittest.mock.patch("builtins.print") as pr:
+            self.assertFalse(scenarios.stopped("a_first: runs"))
+            scenarios.failed("a_first: broke")
+            scenarios.failed("b_second: a second failure keeps the first name")
+            self.assertTrue(scenarios.stopped("b_second: skipped"))
+            self.assertTrue(scenarios.stopped("prose setup, skipped too"))
+            self.assertFalse(scenarios.stopped("finally: cleanup still runs"))
+        self.assertEqual(scenarios._STOPPED, "a_first")
+        out = " ".join(str(c) for c in pr.call_args_list)
+        self.assertIn("stopping after a_first", out)
+        self.assertIn("SKIP: b_second: skipped (fail fast: stopped after a_first)", out)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,8 @@ VAULT_METRICS_TOKEN_MIN_LEFT=31536000   # 1 year
 #                       with ?template=alertmanager (ntfy formats the alert)
 #   ALERT_SMTP_SMARTHOST host:port, ALERT_SMTP_FROM, ALERT_SMTP_TO,
 #   ALERT_SMTP_USERNAME, ALERT_SMTP_PASSWORD, ALERT_SMTP_REQUIRE_TLS (true)
+#   ALERT_WATCHDOG_URL  dead-man's-switch / watchdog URL (opt-in, empty by
+#                       default; called by the always-firing Watchdog alert)
 # None set → a receiver without integrations (alerts only visible in
 # Grafana / Prometheus). Values are JSON-encoded by jq, so any character
 # is safe.
@@ -40,27 +42,45 @@ alertmanager_config() {
   if [ -n "$ntfy" ]; then
     case "$ntfy" in *\?*) ntfy="$ntfy&template=alertmanager" ;; *) ntfy="$ntfy?template=alertmanager" ;; esac
   fi
-  ALERT_SMTP_PASSWORD="${ALERT_SMTP_PASSWORD:-}" jq -n \
-    --arg webhook "${ALERT_WEBHOOK_URL:-}" --arg ntfy "$ntfy" \
+  ALERT_WEBHOOK_URL="${ALERT_WEBHOOK_URL:-}" \
+  ALERT_NTFY_URL="$ntfy" \
+  ALERT_WATCHDOG_URL="${ALERT_WATCHDOG_URL:-}" \
+  ALERT_SMTP_PASSWORD="${ALERT_SMTP_PASSWORD:-}" \
+  jq -n \
     --arg smarthost "${ALERT_SMTP_SMARTHOST:-}" --arg from "${ALERT_SMTP_FROM:-}" --arg to "${ALERT_SMTP_TO:-}" \
     --arg user "${ALERT_SMTP_USERNAME:-}" \
     --arg tls "${ALERT_SMTP_REQUIRE_TLS:-true}" --arg domain "${PORTCULLIS_DOMAIN:-portcullis.local}" '
     def nonempty: . != "";
-    ([ (if $webhook | nonempty then {url: $webhook, send_resolved: true} else empty end),
-       (if $ntfy | nonempty then {url: $ntfy, send_resolved: true} else empty end) ]) as $hooks
+    (env.ALERT_WEBHOOK_URL // "") as $webhook
+    | (env.ALERT_NTFY_URL // "") as $ntfy
+    | (env.ALERT_WATCHDOG_URL // "") as $watchdog
+    | ([ (if $webhook | nonempty then {url: $webhook, send_resolved: true} else empty end),
+         (if $ntfy | nonempty then {url: $ntfy, send_resolved: true} else empty end) ]) as $hooks
     | (if ($smarthost | nonempty) and ($to | nonempty) then
          [{to: $to, from: (if $from | nonempty then $from else "portcullis@" + $domain end),
            smarthost: $smarthost, require_tls: ($tls != "false"), send_resolved: true}
           + (if $user | nonempty then {auth_username: $user, auth_password: env.ALERT_SMTP_PASSWORD} else {} end)]
        else [] end) as $mails
+    | (if $watchdog | nonempty then [{url: $watchdog, send_resolved: false}] else [] end) as $watchdog_hooks
+    | ([ {name: "portcullis"}
+         + (if ($hooks | length) > 0 then {webhook_configs: $hooks} else {} end)
+         + (if ($mails | length) > 0 then {email_configs: $mails} else {} end) ]
+       + (if ($watchdog_hooks | length) > 0 then [{name: "watchdog", webhook_configs: $watchdog_hooks}]
+          else [{name: "null"}] end)) as $receivers
     | {
         route: {receiver: "portcullis", group_by: ["alertname", "severity"],
-                group_wait: "30s", group_interval: "5m", repeat_interval: "4h"},
-        receivers: [{name: "portcullis"}
-                    + (if ($hooks | length) > 0 then {webhook_configs: $hooks} else {} end)
-                    + (if ($mails | length) > 0 then {email_configs: $mails} else {} end)],
+                group_wait: "30s", group_interval: "5m", repeat_interval: "4h",
+                routes: [{receiver: (if ($watchdog_hooks | length) > 0 then "watchdog" else "null" end),
+                          matchers: ["alertname = Watchdog"], group_wait: "0s",
+                          group_interval: "1m", repeat_interval: "1m"}]},
+        receivers: $receivers,
         inhibit_rules: [{source_matchers: ["alertname = VaultSealedOrDown"],
-                         target_matchers: ["alertname =~ TargetDown|ServiceProbeFailed"]}]
+                         target_matchers: ["alertname =~ TargetDown|ServiceProbeFailed"]},
+                        # nodeadm down: PortcullisQuorumLost (its up == 0 branch,
+                        # no system label) says it; no TargetDown on top.
+                        {source_matchers: ["alertname = PortcullisQuorumLost", "job = nodeadm", "system = \"\""],
+                         target_matchers: ["alertname = TargetDown", "job = nodeadm"],
+                         equal: ["job", "instance"]}]
       }'
 }
 
@@ -74,6 +94,20 @@ monitoring_prepare() {
   # tls-targets.json: the public endpoint (Traefik's ACME certificate).
   jq -n --arg d "${PORTCULLIS_DOMAIN:-portcullis.local}" \
     '[{targets: ["auth." + $d + ":443"], labels: {probe: "public-cert"}}]' > "$m/prometheus/tls-targets.json"
+  # frontdoor-targets.json: the front door's metrics in HA only (Task 29).
+  if _rt_is_kube && kube_ha_on; then
+    jq -n --arg t "frontdoor.$(kube_ns).svc.cluster.local:9106" '[{targets: [$t], labels: {}}]' > "$m/prometheus/frontdoor-targets.json"
+  else
+    echo '[]' > "$m/prometheus/frontdoor-targets.json"
+  fi
+  # nodeadm-targets.json: nodeadm's R7 cluster metrics in HA only (Task 32),
+  # its Service in its own namespace (the chart's ha.nodeadmNamespace =
+  # KUBE_NODEADM_NS: k8s_parity check_monitoring).
+  if _rt_is_kube && kube_ha_on; then
+    jq -n --arg t "nodeadm.$KUBE_NODEADM_NS.svc.cluster.local:9105" '[{targets: [$t], labels: {}}]' > "$m/prometheus/nodeadm-targets.json"
+  else
+    echo '[]' > "$m/prometheus/nodeadm-targets.json"
+  fi
   # wg-targets.json: the wg job's target only while the profile is on (V13).
   if declare -F vpn_prom_targets >/dev/null; then vpn_prom_targets; fi
   alertmanager_config > "$m/alertmanager/alertmanager.yml.tmp"

@@ -107,6 +107,20 @@ host) this process hasn't logged yet appends a line to
 GATE_OPENED_DIR/<YYYY-MM-DD>.jsonl (OpenedLog; the Hub's sign-in history
 reads it). A failed write is counted, never a deny.
 
+The log port (contract §20.10, Kubernetes HA only: the chart sets both
+variables, Docker sets neither and the Hub reads and prunes the files):
+  - GATE_LOG_PORT (e.g. 8091): a second listener serving only
+    GET /v1/log?cursor=<c>|from=<RFC 3339>&limit=<1-10000, default 1000> —
+    the opened log's lines as they are on disk (JSONL, file order, at most
+    `limit` lines and 4 MiB; headers X-Portcullis-Next, the exclusive
+    cursor of the next page, and X-Portcullis-Truncated), every other
+    method 405; at most 4 connections, 30 s each. No auth: only the Hub pod
+    may reach it (NetworkPolicy, a stated delta in hardening.md). The gate
+    port never serves it.
+  - GATE_OPENED_PRUNE_DAYS (e.g. 365): the gate deletes the opened log's day
+    files older than that many days, at start and then daily (the Hub's
+    rule: never today's file).
+
 Config sources (both re-read on every request; they are tiny):
   - /etc/group-gate/map.conf — <sub>=required_group, expanded to
     <sub>.<PORTCULLIS_DOMAIN> (`*` = any signed-in user, valid only
@@ -196,6 +210,8 @@ import math
 import os
 import queue
 import re
+import secrets
+import socket
 import stat
 import threading
 import time
@@ -224,6 +240,10 @@ BROWSER_CA_FILE = os.environ.get("GATE_BROWSER_CA_FILE", "/etc/group-gate/ca/bro
 OPENED_DIR = os.environ.get("GATE_OPENED_DIR", "/data/opened")
 # The Hub's gid: opened/ is 2770 with this group, its files 0640.
 OPENED_GID = int(os.environ.get("GATE_OPENED_GID", "10001"))
+# The log port and the gate's own pruning (contract §20.10): both unset
+# ("" = off) on Docker; startup_problem() refuses a malformed value.
+LOG_PORT = os.environ.get("GATE_LOG_PORT", "").strip()
+OPENED_PRUNE_DAYS = os.environ.get("GATE_OPENED_PRUNE_DAYS", "").strip()
 # A CRL list this long past its nextUpdate is stale: certificates stop
 # counting until it is read again.
 CRL_STALE_GRACE = 3600.0
@@ -2217,7 +2237,7 @@ class Metrics:
     """Tiny thread-safe counter registry (no client library in the image)."""
 
     HELP = {
-        "group_gate_requests_total": ("counter", "Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out) and result (allow|deny|stepup|needs_stronger|present_certificate)."),
+        "group_gate_requests_total": ("counter", "Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate)."),
         "group_gate_denials_total": ("counter", "Denied requests by reason."),
         "group_gate_stepups_total": ("counter", "Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger."),
         "group_gate_policy_load_errors_total": ("counter", "Requests denied because the Hub policy file or a policy in it is invalid."),
@@ -2513,8 +2533,13 @@ class OpenedLog:
     QUEUE_MAX = 1000
     LOG_EVERY = 60.0
 
-    def __init__(self, directory: str, capacity: int = 10000, gid: Optional[int] = None):
+    def __init__(self, directory: str, capacity: int = 10000, gid: Optional[int] = None,
+                 generation: bool = False):
         self.directory = directory
+        # The log port's cursors (contract §20.10): each new day file gets a
+        # random generation token in .<day>.gen first (off on Docker,
+        # where the Hub reads and prunes the files and would leave them).
+        self.generation = generation
         self.capacity = max(int(capacity), 1)
         self.gid = OPENED_GID if gid is None else gid
         self._seen: "collections.OrderedDict[Tuple[str, str], None]" = collections.OrderedDict()
@@ -2567,6 +2592,8 @@ class OpenedLog:
     def _write(self, now: datetime.datetime, line: bytes):
         self._ensure_dir()
         path = os.path.join(self.directory, now.strftime("%Y-%m-%d") + ".jsonl")
+        if self.generation and not os.path.lexists(path):
+            self._write_gen(now.strftime("%Y-%m-%d"))
         flags = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
                  | getattr(os, "O_CLOEXEC", 0))
         try:
@@ -2665,8 +2692,279 @@ class OpenedLog:
         except Exception as e:  # noqa: BLE001 — logging never denies a request
             self._failed(f"{type(e).__name__}: {e}")
 
+    # ── the log port's read and the gate's own pruning (contract §20.10) ──
 
-OPENED_LOG = OpenedLog(OPENED_DIR)
+    DAY_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
+    # A served line starts with its time, as record() writes it.
+    LINE_HEAD_RE = re.compile(rb'^\{"time":"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)"[,}]')
+    LINE_MAX = 64 << 10  # longer is not a line record() wrote: skipped
+
+    def _open_dir(self) -> Optional[int]:
+        """The directory's fd (never through a symlink; something else in
+        its place is an error), or None when it doesn't exist. Every read
+        and delete below is relative to it."""
+        try:
+            return os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                           | getattr(os, "O_CLOEXEC", 0))
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            raise OSError(f"{self.directory} is not a directory ({e.strerror})") from None
+
+    def _day_files(self, dfd: int) -> List[Tuple[str, str]]:
+        """(day, name) of every day file name, oldest first."""
+        out = []
+        for name in os.listdir(dfd):
+            m = self.DAY_FILE_RE.match(name)
+            if not m:
+                continue
+            try:
+                datetime.date.fromisoformat(m.group(1))
+            except ValueError:
+                continue
+            out.append((m.group(1), name))
+        out.sort()
+        return out
+
+    def _open_day(self, dfd: int, name: str):
+        """A day file opened for reading (a binary file object), or None
+        for a directory or a file gone meanwhile; never through a symlink,
+        a FIFO or other non-regular file is an error."""
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+                         dir_fd=dfd)
+        except FileNotFoundError:
+            return None
+        except IsADirectoryError:
+            return None
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            os.close(fd)
+            return None
+        if not stat.S_ISREG(mode):
+            os.close(fd)
+            raise OSError(f"{name} is not a regular file")
+        return os.fdopen(fd, "rb", buffering=1 << 16)
+
+    def _lines(self, f, start: int):
+        """(offset after the line, raw line without its newline, time) of
+        every whole line from `start`; a line too long or without a
+        newline (torn: the end) is skipped / ends the file. `time` is None
+        for a line that isn't one record() wrote (never served)."""
+        f.seek(start)
+        pos = start
+        while True:
+            raw = f.readline(self.LINE_MAX + 1)
+            if not raw.endswith(b"\n"):
+                if len(raw) <= self.LINE_MAX:
+                    return  # the end, or a torn last line
+                while raw and not raw.endswith(b"\n"):  # too long: skip it whole
+                    pos += len(raw)
+                    raw = f.readline(self.LINE_MAX + 1)
+                if not raw:
+                    return
+                pos += len(raw)
+                continue
+            pos += len(raw)
+            body = raw[:-1]
+            m = self.LINE_HEAD_RE.match(body)
+            t = None
+            if m:
+                try:
+                    if isinstance(json.loads(body), dict):
+                        t = m.group(1).decode()
+                except ValueError:
+                    pass
+            yield pos, body, t
+
+    def _start_of(self, f, from_key: str) -> int:
+        """The offset of the first line whose time is at or after from_key
+        (a prefix compare, no decoding), else the end of the whole lines."""
+        f.seek(0)
+        pos = 0
+        while True:
+            raw = f.readline(self.LINE_MAX + 1)
+            if not raw.endswith(b"\n"):
+                if len(raw) <= self.LINE_MAX:
+                    return pos
+                while raw and not raw.endswith(b"\n"):
+                    pos += len(raw)
+                    raw = f.readline(self.LINE_MAX + 1)
+                if not raw:
+                    return pos
+                pos += len(raw)
+                continue
+            m = self.LINE_HEAD_RE.match(raw)
+            if m and m.group(1).decode() >= from_key:
+                return pos
+            pos += len(raw)
+
+    GEN_RE = re.compile(r"^[0-9a-f]{32}$")
+    GEN_FILE_RE = re.compile(r"^\.(\d{4}-\d{2}-\d{2})\.gen$")
+
+    def _write_gen(self, day: str):
+        """A new random generation for <day>'s file, written (atomically,
+        0640, the Hub's group) before the file is created, so no reader
+        ever sees the file without it."""
+        tmp = os.path.join(self.directory, f".{day}.gen.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o640)
+        try:
+            os.write(fd, secrets.token_hex(16).encode())
+            os.fchmod(fd, 0o640)
+            if os.fstat(fd).st_gid != self.gid:
+                os.fchown(fd, -1, self.gid)
+        finally:
+            os.close(fd)
+        os.replace(tmp, os.path.join(self.directory, f".{day}.gen"))
+
+    def _read_gen(self, dfd: int, day: str) -> str:
+        """<day>'s generation token, "" when it has none (a file made
+        without the log port)."""
+        try:
+            fd = os.open(f".{day}.gen", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+                         dir_fd=dfd)
+        except OSError:
+            return ""
+        try:
+            tok = os.read(fd, 64).decode("ascii", "replace").strip()
+        finally:
+            os.close(fd)
+        return tok if self.GEN_RE.match(tok) else ""
+
+    @staticmethod
+    def _unix(key: str) -> int:
+        return int(datetime.datetime.strptime(key, "%Y-%m-%dT%H:%M:%SZ")
+                   .replace(tzinfo=datetime.timezone.utc).timestamp())
+
+    @staticmethod
+    def _key(unix: int) -> str:
+        return datetime.datetime.fromtimestamp(unix, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def read(self, from_key: Optional[str], cursor: Optional[Tuple[str, int, int, str]], limit: int,
+             max_bytes: int) -> Tuple[bytes, Tuple[str, int, int, str], bool]:
+        """The log port's answer (contract §20.10): (body, next cursor,
+        truncated). Starts at `cursor` (day, byte offset, time, the day
+        file's generation: exclusive, right after the last line served;
+        CursorExpired when that day file is there with another generation
+        or the offset doesn't hold — a pruned day goes on with the later
+        ones) or at the first line, in file order, whose time is at or
+        after `from_key` (whole seconds, UTC), else at the start. Lines in
+        file order, exactly as on disk, whole lines record() wrote only, at
+        most `limit` and `max_bytes`; truncated = a cut stopped the answer
+        while another line was there."""
+        dfd = self._open_dir()
+        if cursor is not None:
+            day, off, t, gen = cursor
+            from_key = None
+        elif from_key is not None:
+            day, off, t, gen = from_key[:10], None, self._unix(from_key), ""
+        else:
+            day, off, t, gen = "0001-01-01", 0, 0, ""
+        out: List[bytes] = []
+        size = 0
+        nxt = (day, off or 0, t, gen)
+        if dfd is None:
+            if cursor is not None and gen:
+                raise CursorExpired()
+            return b"", nxt, False
+        try:
+            for fday, name in self._day_files(dfd):
+                if fday < day:
+                    continue
+                f = self._open_day(dfd, name)
+                if f is None:
+                    continue
+                with f:
+                    fgen = self._read_gen(dfd, fday)
+                    start = 0
+                    if fday == day:
+                        if off is None:
+                            start = self._start_of(f, from_key)
+                        else:
+                            end = os.fstat(f.fileno()).st_size
+                            ok = fgen == gen and off <= end
+                            if ok and off > 0:
+                                f.seek(off - 1)
+                                ok = f.read(1) == b"\n"
+                            if not ok:
+                                raise CursorExpired()
+                            start = off
+                    nxt = (fday, start, nxt[2], fgen)
+                    for pos, body, lt in self._lines(f, start):
+                        if lt is None:
+                            nxt = (fday, pos, nxt[2], fgen)
+                            continue
+                        if len(out) >= limit or size + len(body) + 1 > max_bytes:
+                            return b"".join(out), nxt, True
+                        out.append(body + b"\n")
+                        size += len(body) + 1
+                        nxt = (fday, pos, self._unix(lt), fgen)
+        finally:
+            os.close(dfd)
+        return b"".join(out), nxt, False
+
+    def prune(self, days: int, now: Optional[datetime.datetime] = None) -> int:
+        """Deletes the day files older than `days` (their day before today −
+        days, UTC); today's file (and any later one) is never deleted,
+        whatever `days` is (the Hub's Prune, internal/signinhistory).
+        Other names and directories are left alone, a symlink in a day
+        file's place is removed itself (never its target), and a missing
+        log or a symlink in the directory's place prunes nothing. Returns
+        how many were deleted; a failure is printed and counted, never
+        raised."""
+        today = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc).date()
+        cutoff = (today - datetime.timedelta(days=max(int(days), 0))).isoformat()
+        today = today.isoformat()
+        removed = 0
+        try:
+            dfd = self._open_dir()
+            if dfd is None:
+                return 0
+        except OSError as e:
+            print(f"group-gate: opened log prune: {e}", flush=True)
+            METRICS.inc("group_gate_opened_log_failures_total")
+            return 0
+        try:
+            for name in os.listdir(dfd):
+                m = self.GEN_FILE_RE.match(name)
+                if m and m.group(1) < cutoff and m.group(1) < today:
+                    try:
+                        os.unlink(name, dir_fd=dfd)
+                    except OSError:
+                        pass
+            for day, name in self._day_files(dfd):
+                if not (day < cutoff and day < today):
+                    continue
+                try:
+                    if stat.S_ISDIR(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode):
+                        continue
+                    os.unlink(name, dir_fd=dfd)
+                    removed += 1
+                except FileNotFoundError:
+                    continue
+                except OSError as e:
+                    print(f"group-gate: opened log prune: {name}: {e}", flush=True)
+                    METRICS.inc("group_gate_opened_log_failures_total")
+        finally:
+            os.close(dfd)
+        return removed
+
+    def prune_forever(self, days: int, every: float = 86400.0, stop: Optional[threading.Event] = None):
+        """prune(days) now and then every `every` seconds until `stop`; an
+        unexpected failure is printed and counted, never the end of it."""
+        stop = stop or threading.Event()
+        while True:
+            try:
+                n = self.prune(days)
+                if n:
+                    print(f"group-gate: pruned {n} opened log day file(s) older than {days} days", flush=True)
+            except Exception as e:  # noqa: BLE001 — pruning keeps running
+                print(f"group-gate: opened log prune failed ({type(e).__name__}: {e})", flush=True)
+                METRICS.inc("group_gate_opened_log_failures_total")
+            if stop.wait(every):
+                return
+
+OPENED_LOG = OpenedLog(OPENED_DIR, generation=bool(LOG_PORT))
 
 
 def log_session_id(claims: dict, user: str) -> str:
@@ -3511,6 +3809,28 @@ SIGNED_OUT_CSP = ("default-src 'none'; style-src 'sha256-"
                   + "'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+# Task 36 ruling R36-7: the page Traefik's errors middleware serves on
+# Keycloak's browser routes (HA) when no Keycloak replica answers: the text
+# of Keycloak's own directory-outage page (the extension's
+# portcullisDirectoryUnavailable), with Retry-After, never cached and no
+# cookie set (Traefik drops the failed answer's headers), so nobody is
+# signed out and the browser tries again. Served with 200 (final review I3):
+# the middleware keeps the failed answer's 502–504 for the client, and a
+# 5xx of this page's own would count against the replica serving it.
+SIGNIN_UNAVAILABLE_PATH = "/signin-unavailable"
+SIGNIN_UNAVAILABLE_TEXT = ("Sign-in is temporarily unavailable: the user directory can't be reached. "
+                           "You are still signed in: try again in a minute.")
+
+
+def render_signin_unavailable_page(domain: str) -> bytes:
+    e = lambda v: html.escape(str(v), quote=True)  # noqa: E731
+    return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            f"<title>Sign-in unavailable · {e(domain)}</title>{FAVICON_LINK}</head><body>"
+            f"<main id=\"pc-signin-unavailable\"><h1>{MARK_HTML}Sign-in unavailable</h1>"
+            f"<p>{e(SIGNIN_UNAVAILABLE_TEXT)}</p></main></body></html>").encode()
+
+
 def render_signed_out_page(domain: str) -> bytes:
     """https://<domain>/signed-out (router `signed-out`, no session): where
     every sign-out lands. The login theme's arch with the gate down, and
@@ -3679,6 +3999,10 @@ class Handler(BaseHTTPRequestHandler):
             body = render_ended_page(username, DOMAIN)
             METRICS.inc("group_gate_requests_total", endpoint=self._endpoint, result="deny")
             METRICS.inc("group_gate_denials_total", reason="impersonation_ended")
+            # The audit line before the 403: the page has a Content-Length,
+            # so the client can be done before a line printed after it.
+            print(f"group-gate: DENIED user={username} host={host} imp={imp.id if imp else '-'} "
+                  f"act={imp.admin if imp else '-'} reason=impersonation_ended ({why})", flush=True)
             self.send_response(403)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -3686,8 +4010,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            print(f"group-gate: DENIED user={username} host={host} imp={imp.id if imp else '-'} "
-                  f"act={imp.admin if imp else '-'} reason=impersonation_ended ({why})", flush=True)
             return True, None
         self._imp, self._banner = rec, banner
         return True, rec
@@ -4049,6 +4371,11 @@ class Handler(BaseHTTPRequestHandler):
         if gate_path == "/vpn-required":
             self._vpn_required_page()
             return
+        if gate_path == SIGNIN_UNAVAILABLE_PATH:
+            # Traefik's errors middleware (R36-7): nothing read from the request.
+            METRICS.inc("group_gate_requests_total", endpoint="signin_unavailable", result="deny")
+            self._page(200, render_signin_unavailable_page(DOMAIN), SIGNIN_CSP, {"Retry-After": "60"})
+            return
         if gate_path == SIGNOUT_GUARD_PATH:
             self._signout_guard()
             return
@@ -4246,6 +4573,232 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+# The log port (contract §20.10).
+LOG_PATH = "/v1/log"
+
+
+class CursorExpired(Exception):
+    """The cursor's day file was replaced (another generation) or its
+    offset doesn't hold: 410 cursor_expired, the Hub restarts with from."""
+
+LOG_ANSWER_MAX = 4 << 20
+LOG_LIMIT_DEFAULT = 1000
+LOG_LIMIT_MAX = 10000
+LOG_MAX_CONNECTIONS = 4
+LOG_REQUEST_DEADLINE = 30.0  # seconds, from the connection's accept
+RFC3339_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d{1,9})?([Zz]|[+-]\d{2}:\d{2})$")
+CURSOR_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
+CURSOR_BODY_RE = re.compile(r"^gg2\|(\d{4}-\d{2}-\d{2})\|(0|[1-9]\d{0,9})\|(0|[1-9]\d{0,10})\|([0-9a-f]{32})?$")
+# One read at a time, held until its answer is written: at most one answer
+# (4 MiB) and one read buffer in memory, whoever asks how often.
+_LOG_READ_LOCK = threading.Lock()
+
+
+def parse_rfc3339(text: str) -> Optional[datetime.datetime]:
+    """An RFC 3339 timestamp (seconds required, any fraction, Z or an
+    offset) as an aware datetime, or None. A fraction finer than a
+    microsecond rounds up (never before the instant it names)."""
+    if not RFC3339_RE.match(text):
+        return None
+    head, frac, zone = text[:19], "", text[19:]
+    if zone.startswith("."):
+        k = 1
+        while k < len(zone) and zone[k].isdigit():
+            k += 1
+        frac, zone = zone[1:k], zone[k:]
+    zone = "+00:00" if zone in ("Z", "z") else zone
+    try:
+        t = datetime.datetime.fromisoformat(head.replace("t", "T") + zone)
+        if frac:
+            micro = int((frac + "000000")[:6])
+            t = t.replace(microsecond=micro)
+            if frac[6:].strip("0"):
+                t += datetime.timedelta(microseconds=1)
+    except (ValueError, OverflowError):
+        return None
+    return t
+
+
+def encode_cursor(cur: Tuple[str, int, int, str]) -> str:
+    raw = f"gg2|{cur[0]}|{cur[1]}|{cur[2]}|{cur[3]}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_cursor(text: str) -> Tuple[str, int, int, str]:
+    """A cursor of encode_cursor (day, byte offset, unix time, the day
+    file's generation); ValueError for anything else."""
+    if not CURSOR_RE.match(text):
+        raise ValueError("malformed cursor")
+    try:
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("malformed cursor")
+    m = CURSOR_BODY_RE.match(raw)
+    if not m or encode_cursor((m.group(1), int(m.group(2)), int(m.group(3)), m.group(4) or "")) != text:
+        raise ValueError("malformed cursor")
+    try:
+        datetime.date.fromisoformat(m.group(1))
+        OpenedLog._key(int(m.group(3)))
+    except (ValueError, OverflowError, OSError):
+        raise ValueError("malformed cursor")
+    return m.group(1), int(m.group(2)), int(m.group(3)), m.group(4) or ""
+
+
+def log_query(query: str) -> Tuple[Optional[str], Optional[Tuple[str, int, int, str]], int]:
+    """(from as a whole-second UTC key, rounded up; cursor; limit) of a
+    /v1/log query; ValueError (the 400's text) for anything else: an
+    unknown or repeated parameter, both from and cursor, a `from` that
+    isn't RFC 3339 or is out of range, a bad cursor, a `limit` outside
+    1–10000 or with a sign or leading zero."""
+    try:
+        params = urllib.parse.parse_qs(query, keep_blank_values=True, strict_parsing=bool(query),
+                                       max_num_fields=4)
+    except ValueError:
+        raise ValueError("malformed query")
+    unknown = sorted(set(params) - {"from", "cursor", "limit"})
+    if unknown:
+        raise ValueError(f"unknown parameter {unknown[0]!r}")
+    if any(len(v) != 1 for v in params.values()):
+        raise ValueError("a parameter given twice")
+    if "from" in params and "cursor" in params:
+        raise ValueError("from and cursor together")
+    from_key = None
+    if "from" in params:
+        since = parse_rfc3339(params["from"][0])
+        try:
+            if since is None:
+                raise ValueError
+            since = since.astimezone(datetime.timezone.utc)
+            if since.microsecond:
+                since = since.replace(microsecond=0) + datetime.timedelta(seconds=1)
+            from_key = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (ValueError, OverflowError):
+            raise ValueError("from must be an RFC 3339 timestamp")
+    cursor = decode_cursor(params["cursor"][0]) if "cursor" in params else None
+    limit = LOG_LIMIT_DEFAULT
+    if "limit" in params:
+        text = params["limit"][0]
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", text) or int(text) > LOG_LIMIT_MAX:
+            raise ValueError(f"limit must be 1-{LOG_LIMIT_MAX}")
+        limit = int(text)
+    return from_key, cursor, limit
+
+
+class LogServer(ThreadingHTTPServer):
+    """The log port's server: at most LOG_MAX_CONNECTIONS connections at
+    once (one more is closed at once), each served by a daemon thread."""
+
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs):
+        self._slots = threading.BoundedSemaphore(LOG_MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request, client_address):
+        pass  # a client gone or cut off at the deadline: nothing to log
+
+
+class LogHandler(BaseHTTPRequestHandler):
+    """The log port (GATE_LOG_PORT): GET /v1/log only, every other method
+    405 (contract §20.10). One request per connection (HTTP/1.0), the
+    whole of it within LOG_REQUEST_DEADLINE of the accept (then the
+    connection is shut down). Reachable only from the Hub pod
+    (NetworkPolicy); no auth of its own. Logs nothing."""
+
+    timeout = 10  # per socket operation; the deadline bounds the whole
+    server_version = "group-gate"
+    sys_version = ""
+
+    def setup(self):
+        self._deadline = time.monotonic() + LOG_REQUEST_DEADLINE
+        self._timer = threading.Timer(LOG_REQUEST_DEADLINE, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+        super().setup()
+
+    def _expire(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def finish(self):
+        self._timer.cancel()
+        try:
+            super().finish()
+        except OSError:
+            pass
+
+    def _answer(self, code: int, body: bytes, ctype: str = "text/plain; charset=utf-8",
+                headers: Optional[dict] = None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _not_allowed(self):
+        self._answer(405, b"method not allowed\n", headers={"Allow": "GET"})
+
+    def __getattr__(self, name):
+        # BaseHTTPRequestHandler dispatches to do_<METHOD>: every method but
+        # GET (any name, HEAD included) is 405, never 501.
+        if name.startswith("do_") and name != "do_GET":
+            return self._not_allowed
+        raise AttributeError(name)
+
+    def do_GET(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path != LOG_PATH:
+            self._answer(404, b"not found\n")
+            return
+        try:
+            from_key, cursor, limit = log_query(parts.query)
+        except ValueError as e:
+            self._answer(400, f"{e}\n".encode())
+            return
+        if not _LOG_READ_LOCK.acquire(timeout=max(self._deadline - time.monotonic(), 0)):
+            self._answer(503, b"busy\n")
+            return
+        try:
+            try:
+                body, nxt, truncated = OPENED_LOG.read(from_key, cursor, limit, LOG_ANSWER_MAX)
+            except CursorExpired:
+                self._answer(410, b"cursor_expired\n")
+                return
+            except Exception as e:  # noqa: BLE001 — the gate's requests are never affected
+                print(f"group-gate: log port: reading the opened log failed ({type(e).__name__})", flush=True)
+                self._answer(500, b"the opened log can't be read\n")
+                return
+            self._answer(200, body, "application/x-ndjson",
+                         {"X-Portcullis-Next": encode_cursor(nxt),
+                          "X-Portcullis-Truncated": "true" if truncated else "false"})
+        finally:
+            _LOG_READ_LOCK.release()
+
+    def log_message(self, fmt, *args):
+        pass
+
 def startup_problem() -> Optional[str]:
     """Why the gate must not start, or None."""
     if not DOMAIN_OK:
@@ -4255,6 +4808,11 @@ def startup_problem() -> Optional[str]:
     if old:
         return (f"{', '.join(old)} no longer exist: set GATE_CRL_URLS / GATE_DELTA_CRL_URLS "
                 f"(space-separated, both CAs' lists) and remove {', '.join(old)}")
+    if LOG_PORT and (not re.fullmatch(r"[0-9]{1,5}", LOG_PORT) or not 1 <= int(LOG_PORT) <= 65535
+                     or int(LOG_PORT) == LISTEN_PORT):
+        return f"GATE_LOG_PORT={LOG_PORT!r} must be a port number other than GATE_PORT"
+    if OPENED_PRUNE_DAYS and (not re.fullmatch(r"[0-9]{1,5}", OPENED_PRUNE_DAYS) or int(OPENED_PRUNE_DAYS) < 1):
+        return f"GATE_OPENED_PRUNE_DAYS={OPENED_PRUNE_DAYS!r} must be a positive number of days"
     return None
 
 
@@ -4279,4 +4837,12 @@ if __name__ == "__main__":
     if CRL_CACHE is not None:
         threading.Thread(target=CRL_CACHE.run_forever, args=(warn_crl_coverage,), daemon=True,
                          name="crl-refresh").start()
+    if OPENED_PRUNE_DAYS:
+        threading.Thread(target=OPENED_LOG.prune_forever, args=(int(OPENED_PRUNE_DAYS),), daemon=True,
+                         name="opened-prune").start()
+        print(f"group-gate: pruning the opened log to {OPENED_PRUNE_DAYS} days (daily)", flush=True)
+    if LOG_PORT:
+        log_srv = LogServer(("0.0.0.0", int(LOG_PORT)), LogHandler)
+        threading.Thread(target=log_srv.serve_forever, daemon=True, name="log-port").start()
+        print(f"group-gate: log port :{LOG_PORT} (GET {LOG_PATH})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", LISTEN_PORT), Handler).serve_forever()

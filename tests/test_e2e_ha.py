@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Unit tests for tests/e2e/e2e_ha.py's HubAPI.wait_serving (no cluster):
+a new Hub pod is Ready before it listens (it waits for the Lease first),
+and kubectl port-forward exits at the first refused connection, so the
+wait re-forwards after every refusal and treats 503 "standing by" as not
+serving (k3d run 46159195822, ha_n_minus_1). Run by CI unit-tests; stdlib
+only."""
+import os
+import sys
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "e2e"))
+os.environ.pop("E2E_SCENARIOS", None)
+import e2e_ha as m  # noqa: E402
+
+
+class FakeForward:
+    made: list = []
+
+    def __init__(self, target, port, ns=m.NS):
+        assert (target, port) == ("svc/hub", 8888)
+        self.port, self.closed = 40000 + len(FakeForward.made), False
+        FakeForward.made.append(self)
+
+    def close(self):
+        self.closed = True
+
+
+def answers(*seq):
+    it = iter(seq)
+
+    def call(port, method, path, body=None, timeout=60):
+        a = next(it)
+        if isinstance(a, BaseException):
+            raise a
+        return a
+    return call
+
+
+class WaitServing(unittest.TestCase):
+    def setUp(self):
+        FakeForward.made = []
+        self.clock = [1000.0]
+        patches = [mock.patch.object(m, "Forward", FakeForward),
+                   mock.patch.object(m.time, "sleep", lambda s: self.clock.__setitem__(0, self.clock[0] + s)),
+                   mock.patch.object(m.time, "time", lambda: self.clock[0])]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_refused_then_standby_then_serving(self):
+        refused = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        with mock.patch.object(m, "_hub_call", answers(refused, ConnectionResetError(), (503, {"error": "standing by"}), (200, []))):
+            self.assertEqual(m.HubAPI().wait_serving(600), 200)
+        # A new forward after each refusal (the old one closed), none after the 503.
+        self.assertEqual(len(FakeForward.made), 3)
+        self.assertTrue(FakeForward.made[0].closed and FakeForward.made[1].closed)
+        self.assertFalse(FakeForward.made[2].closed)
+
+    def test_any_http_answer_but_503_is_serving(self):
+        with mock.patch.object(m, "_hub_call", answers((401, "no"))):
+            self.assertEqual(m.HubAPI().wait_serving(600), 401)
+
+    def test_forward_that_cannot_start_is_retried(self):
+        made = []
+
+        def flaky(target, port, ns=m.NS):
+            made.append(1)
+            if len(made) == 1:
+                raise AssertionError("no port-forward to svc/hub")
+            return FakeForward(target, port)
+        with mock.patch.object(m, "Forward", flaky), mock.patch.object(m, "_hub_call", answers((200, []))):
+            self.assertEqual(m.HubAPI().wait_serving(600), 200)
+        self.assertEqual(len(made), 2)
+
+    def test_never_serving_fails_with_the_last_reason(self):
+        refused = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        with mock.patch.object(m, "_hub_call", answers(*[refused] * 1000)):
+            with self.assertRaisesRegex(AssertionError, r"the Hub answering through svc/hub: not within 30 s \(URLError.*refused"):
+                m.HubAPI().wait_serving(30)
+
+    def test_standby_forever_is_not_serving(self):
+        with mock.patch.object(m, "_hub_call", answers(*[(503, "standing by")] * 1000)):
+            with self.assertRaisesRegex(AssertionError, "HTTP 503"):
+                m.HubAPI().wait_serving(30)
+
+
+
+class CnpgSettled(unittest.TestCase):
+    """settle() wants CNPG done failing over (Task 33b ruling 3): a failover a
+    scenario set off can land after its heal, in the next scenario."""
+
+    @staticmethod
+    def c(ready=3, phase="Cluster in healthy state", cur="pg-1", tgt="pg-1"):
+        return {"spec": {"instances": 3}, "status": {"readyInstances": ready, "phase": phase,
+                                                      "currentPrimary": cur, "targetPrimary": tgt}}
+
+    def test_settled(self):
+        self.assertEqual(m.cnpg_unsettled(self.c()), "")
+
+    def test_not_settled(self):
+        for c, word in ((self.c(ready=2), "2/3"), (self.c(phase="Failing over"), "Failing over"),
+                        (self.c(tgt="pg-2"), "pg-1 → pg-2"), (self.c(cur=None, tgt=None), "None"),
+                        ({"spec": {"instances": 3}}, "None/3")):
+            why = m.cnpg_unsettled(c)
+            self.assertTrue(why and word in why, (c, why))
+
+class SentinelSettled(unittest.TestCase):
+    """Task 36 ruling R36-6 (k3d 46890274408 ha_sentinel_promotion): the
+    next scenario starts only once the Sentinels report a master with a
+    good replica and Sentinel's failover delay (2 × failover-timeout, its
+    'Next failover delay') has passed since the last failover (the
+    master's role-reported-time)."""
+    MASTER = ["name", "portcullis-sessions", "ip", "sessions-1.sessions-pods", "flags", "master",
+              "role-reported-time", "130000", "failover-timeout", "60000", "num-slaves", "1"]
+    GOOD = [["name", "sessions-0:6379", "flags", "slave", "master-link-status", "ok"]]
+
+    def test_settled(self):
+        self.assertIsNone(m.sentinel_unsettled(self.MASTER, self.GOOD))
+
+    def test_recent_failover(self):
+        mm = list(self.MASTER)
+        mm[mm.index("role-reported-time") + 1] = "119000"
+        self.assertIn("failover", m.sentinel_unsettled(mm, self.GOOD))
+
+    def test_master_flags(self):
+        for f in ("master,s_down", "master,o_down", "master,failover_in_progress"):
+            mm = list(self.MASTER)
+            mm[mm.index("flags") + 1] = f
+            self.assertIn("flags", m.sentinel_unsettled(mm, self.GOOD), f)
+
+    def test_no_good_replica(self):
+        for reps in ([], [["name", "sessions-0:6379", "flags", "slave,s_down", "master-link-status", "ok"]],
+                     [["name", "sessions-0:6379", "flags", "slave", "master-link-status", "err"]]):
+            self.assertIn("replica", m.sentinel_unsettled(self.MASTER, reps), reps)
+
+    def test_parse(self):
+        self.assertEqual(m.sentinel_kv("name\nx\nflags\nmaster\n"), ["name", "x", "flags", "master"])
+        self.assertEqual(m.sentinel_kvs("name\na\nflags\nslave\nname\nb\nflags\nslave\n"),
+                         [["name", "a", "flags", "slave"], ["name", "b", "flags", "slave"]])
+
+
+class LiveRemovals(unittest.TestCase):
+    """Task 36 ruling R36-4: the front door's zone change log (outside the
+    cluster) shows no live node's address deleted since the cut; only the
+    victim's may go."""
+    LOG = [(100.0, 'delete portcullis.local. @ A "198.51.100.14"'),
+           (110.0, 'append portcullis.local. @ A "198.51.100.12"'),
+           (120.0, 'delete portcullis.local. * A "198.51.100.13"'),
+           (90.0, 'delete portcullis.local. * A "198.51.100.12"')]
+
+    def test_live_removal_found(self):
+        self.assertEqual(m.live_removals(self.LOG, 95.0, "198.51.100.14"), ['delete portcullis.local. * A "198.51.100.13"'])
+
+    def test_victim_and_before_the_cut_ignored(self):
+        self.assertEqual(m.live_removals(self.LOG[:2], 95.0, "198.51.100.14"), [])
+        self.assertEqual(m.live_removals(self.LOG[3:], 95.0, "198.51.100.14"), [])
+
+
+class FailureLogFetches(unittest.TestCase):
+    """Task 36 ruling R36-7b: on a failure every pod's containers (init
+    ones too), each current AND previous, one kubectl call each (one
+    container that can't answer never hides the others), with a --since
+    covering the whole scenario."""
+    POD = {"metadata": {"name": "traefik-x"}, "spec": {"initContainers": [{"name": "init"}], "containers": [{"name": "traefik"}, {"name": "side"}]}}
+
+    def test_every_container_both_runs(self):
+        got = m.log_fetches(self.POD, 1234.2)
+        self.assertEqual([(c, prev) for c, prev, _ in got],
+                         [("init", False), ("init", True), ("traefik", False), ("traefik", True), ("side", False), ("side", True)])
+        for c, prev, argv in got:
+            self.assertIn("traefik-x", argv)
+            self.assertIn(f"--container={c}", argv)
+            self.assertNotIn("--all-containers", argv)
+            self.assertEqual("--previous" in argv, prev)
+            self.assertIn("--since=1355s", argv)  # the scenario's span + 2 min, rounded up
+            self.assertFalse(any(a.startswith("--limit-bytes") for a in argv))
+
+    def test_short_scenario_still_10_min(self):
+        self.assertIn("--since=600s", m.log_fetches(self.POD, 30)[0][2])
+
+
+class VaultSigningPod(unittest.TestCase):
+    """sign_node_cert signs on the active voter raft's leader is (final
+    review ruling C): a stale active pod is logged and never used."""
+
+    def run_with(self, status, leader):
+        names = sorted(status)
+        with mock.patch.object(m, "pods", lambda ns, sel: [{"metadata": {"name": n}} for n in names]), \
+             mock.patch.object(m, "vault_status", lambda p: status[p]), \
+             mock.patch.object(m, "vault_raft_leader", lambda p: leader):
+            return m.vault_signing_pod()
+
+    A = {"is_self": True, "ha_enabled": True, "sealed": False}
+    S = {"is_self": False, "ha_enabled": True, "sealed": False}
+
+    def test_stale_active_skipped(self):
+        with mock.patch("builtins.print") as pr:
+            self.assertEqual(self.run_with({"vault-0": self.S, "vault-1": self.A, "vault-2": self.A}, "vault-2"), "vault-2")
+        self.assertTrue(any("vault-1 claims active but raft's leader is vault-2" in str(c) for c in pr.call_args_list))
+
+    def test_normal_leader(self):
+        self.assertEqual(self.run_with({"vault-0": self.S, "vault-1": self.A, "vault-2": self.S}, "vault-1"), "vault-1")
+
+    def test_leader_not_active_yet(self):
+        with mock.patch("builtins.print"):
+            self.assertEqual(self.run_with({"vault-0": self.S, "vault-1": self.A, "vault-2": self.S}, "vault-2"), "")
+
+
+class CheckFailFast(unittest.TestCase):
+    """check() with E2E_FAIL_FAST (ci.yml's fail_fast, the keep iteration
+    mode): the first failed scenario still gets its settle, then every
+    later check is skipped (its function and settle never run); off, every
+    scenario runs. A failed settle stops the run too."""
+
+    def setUp(self):
+        self.calls = []
+        m.scenarios._STOPPED = None
+        self.addCleanup(setattr, m.scenarios, "_STOPPED", None)
+        self.addCleanup(os.environ.pop, "E2E_FAIL_FAST", None)
+        self.settle_fails = False
+
+        def settle(*a, **k):
+            self.calls.append("settle")
+            if self.settle_fails:
+                self.settle_fails = False
+                raise AssertionError("not settled")
+        patches = [mock.patch.object(m, "settle", settle), mock.patch.object(m, "results", []),
+                   mock.patch("builtins.print"), mock.patch("traceback.print_exc")]
+        patches += [mock.patch.object(m, n, lambda *a, **k: None) for n in ("failure_logs",)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fn(self, tag, ok=True):
+        def f():
+            self.calls.append(tag)
+            assert ok, f"{tag} broke"
+        return f
+
+    def run_three(self):
+        m.check("a_first: passes", self.fn("a"))
+        m.check("b_second: fails", self.fn("b", ok=False))
+        m.check("c_third: after the failure", self.fn("c"))
+        return [(n.split(":")[0], ok) for n, ok, _ in m.results]
+
+    def test_on_stops_after_the_failure_and_its_settle(self):
+        os.environ["E2E_FAIL_FAST"] = "true"
+        self.assertEqual(self.run_three(), [("a_first", True), ("b_second", False)])
+        self.assertEqual(self.calls, ["a", "settle", "b", "settle"])
+
+    def test_off_runs_everything(self):
+        os.environ["E2E_FAIL_FAST"] = "false"
+        self.assertEqual(self.run_three(), [("a_first", True), ("b_second", False), ("c_third", True)])
+        self.assertEqual(self.calls, ["a", "settle", "b", "settle", "c", "settle"])
+
+    def test_a_failed_settle_stops_too(self):
+        os.environ["E2E_FAIL_FAST"] = "1"
+        self.settle_fails = True
+        m.check("a_first: passes, its settle doesn't", self.fn("a"))
+        m.check("b_second: skipped", self.fn("b"))
+        self.assertEqual(self.calls, ["a", "settle"])
+        self.assertEqual([ok for _, ok, _ in m.results], [True, False])
+
+
+class UncordonAll(unittest.TestCase):
+    """settle()'s first node listing retries a transient API error (k3d run
+    47182615606: one 503 right after ha_dns_failover_sites failed its
+    settle at once, outside the wait)."""
+
+    def test_transient_error_retried_then_uncordons(self):
+        calls = {"n": 0}
+        nodes = {"items": [{"metadata": {"name": "a"}, "spec": {"unschedulable": True}}, {"metadata": {"name": "b"}, "spec": {}}]}
+
+        def kj(*argv, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise AssertionError("kubectl get nodes -o json: exit 1: Error from server (ServiceUnavailable)")
+            return nodes
+        k = mock.Mock(return_value="")
+        with mock.patch.object(m, "Kj", kj), mock.patch.object(m, "K", k), mock.patch.object(m.time, "sleep", lambda s: None):
+            m.uncordon_all(30)
+        self.assertEqual(calls["n"], 2)
+        k.assert_called_once_with("uncordon", "a")
+
+
+class KeycloakView(unittest.TestCase):
+    """R36-22b: the last Infinispan cluster view's member count in a log."""
+
+    def test_last_view(self):
+        log = ("2026 INFO [org.infinispan.CLUSTER] ISPN000094: Received new cluster view for channel ISPN: [keycloak-0-1|1] (2) [keycloak-0-1, keycloak-1-2]\n"
+               "2026 INFO [org.infinispan.CLUSTER] ISPN000094: Received new cluster view for channel ISPN: [keycloak-0-1|2] (3) [keycloak-0-1, keycloak-1-2, keycloak-2-3]\n")
+        self.assertEqual(m.keycloak_view_size(log), 3)
+
+    def test_first_member(self):
+        self.assertEqual(m.keycloak_view_size("ISPN000093: Received new, MERGED cluster view for channel ISPN: [keycloak-1-2|5] (1) [keycloak-1-2]"), 1)
+
+    def test_none(self):
+        self.assertIsNone(m.keycloak_view_size("nothing here"))
+
+
+class MtlsProbeVerdict(unittest.TestCase):
+    """R36-22c: a peer without the cluster's certificate is refused; a closed
+    port never counts as a refusal."""
+
+    def test_refused(self):
+        self.assertEqual(m.mtls_probe_problem("SERVER-TLS CN=keycloak\nREFUSED SSLHandshakeException: bad_certificate\n", "rogue"), "")
+        self.assertEqual(m.mtls_probe_problem("CONNECTED\nREFUSED EOF\n", "plain"), "")
+
+    def test_accepted_fails(self):
+        self.assertIn("not refused", m.mtls_probe_problem("SERVER-TLS CN=keycloak\nACCEPTED\n", "nocert"))
+
+    def test_closed_port_isnt_a_refusal(self):
+        self.assertIn("never answered", m.mtls_probe_problem("REFUSED ConnectException: Connection refused\n", "nocert"))
+        self.assertIn("never answered", m.mtls_probe_problem("REFUSED ConnectException\n", "plain"))
+
+
+if __name__ == "__main__":
+    unittest.main()

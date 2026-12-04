@@ -367,6 +367,12 @@ func runDNSTool(args []string, e toolEnv) int {
 		ttl = max(ttl, unknownTTL)
 	}
 	changed := readErr != nil || err != nil || !sameRRsets(before, after)
+	if skipsPublicWait(in.Provider, wait) {
+		// One round of checks, no wait: the public view of this provider's
+		// zone never comes (the outcome is the cap's, "not yet stable").
+		fmt.Fprintf(e.stderr, "domains dns apply: provider %s's zone is never served to the public DNS (a test build's provider): one check, no wait\n", in.Provider)
+		wait.max = time.Nanosecond
+	}
 	fmt.Fprintln(e.stderr, progressMessage(wait, ttl, e.resolvers, writtenAt, changed))
 	// The polls are read-only (public view); the plan printed at the end is
 	// built with the provider, like apply's own (can_write, fix: auto).

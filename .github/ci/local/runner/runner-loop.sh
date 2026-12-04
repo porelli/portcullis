@@ -36,9 +36,28 @@ img="${IMAGE:-pcci-job:runner}"
 c="pcci-runner-$inst"
 api="https://api.github.com/repos/$REPO/actions/runners"
 
+# keep_valid — the image store holds a kept k3d cluster (ci.yml keep=true,
+# .github/ci/builder-keep.sh) whose marker is within its hard TTL
+# (PCCI_KEEP_TTL, 6 h from its creation, never extended): only then do the
+# store's two volumes outlive a job. Its job-started hook (keep-gc.sh) then
+# wipes it for any job but an e2e-ha-k3d keep run.
+PCCI_KEEP_TTL=21600
+keep_valid() {
+  docker volume inspect "$c-docker" >/dev/null 2>&1 || return 1
+  docker run --rm --network none -v "$c-docker:/s:ro" --entrypoint cat "$img" /s/pcci-keep.json 2>/dev/null \
+    | jq -e --argjson now "$(date +%s)" --argjson ttl "$PCCI_KEEP_TTL" \
+      '(.created | type) == "number" and (.expires | type) == "number" and .expires > $now and .expires - .created <= $ttl' >/dev/null 2>&1
+}
+
 clean() {
   docker rm -f "$c" >/dev/null 2>&1 || true
-  for v in work srv tmp docker containerd tools; do docker volume rm -f "$c-$v" >/dev/null 2>&1 || true; done
+  local vols=(work srv tmp tools)
+  if keep_valid; then
+    echo "$NAME: keeping the image store (a kept k3d cluster within its TTL)"
+  else
+    vols+=(docker containerd)
+  fi
+  for v in "${vols[@]}"; do docker volume rm -f "$c-$v" >/dev/null 2>&1 || true; done
 }
 trap clean EXIT
 clean
@@ -81,7 +100,13 @@ for i in $(seq 1 90); do
   [ "$i" = 90 ] && { echo "the container's dockerd didn't start"; exit 1; }
   sleep 2
 done
-docker exec "$c" pcci-docker-sanitize
+# A kept store (keep_valid) is the kept cluster's own: the job's hook
+# decides (keep-gc.sh); any other store is sanitized as always.
+docker cp "$(dirname "$0")/keep-gc.sh" "$c:/usr/local/bin/pcci-keep-gc"
+docker exec "$c" chmod 0755 /usr/local/bin/pcci-keep-gc
+if ! docker exec "$c" test -e /var/lib/docker-store/pcci-keep.json || ! keep_valid; then
+  docker exec "$c" pcci-docker-sanitize
+fi
 docker exec "$c" chown runner:runner /home/runner/work /home/runner/.cache /home/runner/go /opt/hostedtoolcache /srv
 docker exec "$c" chmod 0755 /srv
 docker exec "$c" chmod 1777 /tmp

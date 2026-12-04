@@ -19,3 +19,7 @@ case "${GITHUB_WORKFLOW_REF:-}" in
   *) deny "workflow ${GITHUB_WORKFLOW_REF:-?} (only $PCCI_ALLOWED_REPO/$PCCI_ALLOWED_WORKFLOW on a branch)" ;;
 esac
 echo "pc-builder: admitted $GITHUB_WORKFLOW_REF, dispatched by $GITHUB_TRIGGERING_ACTOR"
+# The kept k3d cluster's TTL / eligibility check, at the start of every job
+# before any step (keep-gc.sh; tests/lint_builder_keep.sh): a failed wipe
+# refuses the job rather than run it next to a stale cluster.
+/usr/local/bin/pcci-keep-gc || deny "the kept k3d cluster couldn't be removed (pcci-keep-gc)"

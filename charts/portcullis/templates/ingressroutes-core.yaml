@@ -25,7 +25,7 @@ core Service's cluster DNS name. k8s_parity.py compares these with compose. */ -
   (dict "name" "keycloak-resources" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/resources/`)" $sub.auth) "prio" 5 "mw" (list "rate-limit@file" "security-headers@file") "svc" "keycloak" "port" 8080)
   (dict "name" "keycloak-admin" "ep" $ep.web.admin "rule" $kcAdmin "prio" 10 "mw" (list "rate-limit-auth@file" "client-cert-pem@file" "portcullis-auth-console" "portcullis-groups@file" "security-headers@file") "svc" "keycloak" "port" 8080)
   (dict "name" "keycloak-admin-vpn" "ep" "vpnsecure" "rule" $kcAdmin "prio" 10 "mw" (list "rate-limit-auth@file" "client-cert-pem@file" "portcullis-auth-console" "portcullis-groups-vpn@file" "security-headers@file") "svc" "keycloak" "port" 8080)
-  (dict "name" "oauth2-callback" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/oauth2`)" $sub.auth) "prio" 1000 "mw" list "svc" "forward-auth" "port" 4180)
+  (dict "name" "oauth2-callback" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/oauth2`)" $sub.auth) "prio" 1000 "mw" (list "rate-limit-auth@file") "svc" "forward-auth" "port" 4180)
   (dict "name" "oauth2-signout" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/oauth2/sign_out`)" $sub.auth) "prio" 1001 "mw" (list "rate-limit-auth@file" "security-headers@file" "portcullis-signout-guard") "svc" "forward-auth" "port" 4180)
   (dict "name" "signed-out" "ep" $ep.ep.enrol "rule" (printf "%s && Path(`/signed-out`)" $h) "mw" (list "rate-limit@file" "security-headers@file") "svc" "group-gate" "port" 8080)
   (dict "name" "portal" "ep" $ep.web.core "rule" $h "mw" (list "rate-limit@file" "client-headers@file" "portcullis-auth@file" "portal-path" "security-headers@file") "svc" "group-gate" "port" 8080)
@@ -44,11 +44,33 @@ core Service's cluster DNS name. k8s_parity.py compares these with compose. */ -
   (dict "name" "hub-mcp" "ep" $ep.ep.admin "rule" (printf "%s && %s" $sub.hub $mcpPaths) "prio" 200 "mw" (list "rate-limit@file" "security-headers@file") "svc" "mcp-gate" "port" 8080)
   (dict "name" "people-mcp" "ep" $ep.ep.admin "rule" (printf "%s && %s" $sub.people $mcpPaths) "prio" 200 "mw" (list "rate-limit@file" "security-headers@file") "svc" "mcp-gate" "port" 8080)
 -}}
+{{- /* R36-7b (HA only): Keycloak's machine endpoints — token, introspect,
+revoke, certs, userinfo, CIBA, device and every .well-known — on their own
+router, the same backend, middlewares, health check and core-retry as
+keycloak's but never keycloak-unavailable@file: their clients (oauth2-proxy's
+refresh, native-OIDC apps, discovery) keep Keycloak's JSON answers. Priority
+3: above keycloak's 1, below keycloak-resources' 5 and the console's 10, so
+/realms/master stays behind the console's gate. */ -}}
+{{- if .Values.ha.enabled -}}
+{{- $machine := printf "%s && (PathRegexp(`^/realms/[^/]+/protocol/openid-connect/(token|token/introspect|revoke|certs|userinfo|ext/ciba/auth|auth/device)$`) || PathRegexp(`^/realms/[^/]+/\\.well-known/.+`))" $sub.auth -}}
+{{- $routers = append $routers (dict "name" "keycloak-machine" "ep" $ep.ep.enrol "rule" $machine "prio" 3 "mw" (list "rate-limit-auth@file" "client-cert-pem@file" "security-headers@file") "svc" "keycloak" "port" 8080 "machine" true) -}}
+{{- end -}}
 {{- if .Values.monitoring.enabled -}}
 {{- $routers = append $routers (dict "name" "grafana-metrics" "ep" $ep.web.admin "rule" $sub.metrics "mw" (list "rate-limit@file" "client-headers@file" "portcullis-auth@file" "portcullis-groups@file" "security-headers@file") "svc" "grafana" "port" 3000) -}}
 {{- $routers = append $routers (dict "name" "grafana-metrics-vpn" "ep" "vpnsecure" "rule" $sub.metrics "mw" (list "rate-limit@file" "client-headers@file" "portcullis-auth@file" "portcullis-groups-vpn@file" "security-headers@file") "svc" "grafana" "port" 3000) -}}
 {{- end -}}
+{{- /* HA (plan Amendment 2): the Keycloak routers retry the backend
+(core-retry@file, last: only the backend call is retried); the gates' too
+(Task 36 ruling R36-1: their servers are their replicas by name). Not the Hub's
+(review M6): it is one replica, so a retry only replays its admin POSTs
+while it is down. */ -}}
+{{- $retry := list "keycloak" "group-gate" "forward-auth" -}}
 {{- range $r := $routers }}
+{{- $mw := $r.mw }}
+{{- /* R36-7: Keycloak's browser routes answer a 502–504 with group-gate's
+sign-in-unavailable page (keycloak-unavailable@file, outside core-retry). */}}
+{{- if and $.Values.ha.enabled (eq $r.svc "keycloak") (not $r.machine) }}{{ $mw = append $mw "keycloak-unavailable@file" }}{{ end }}
+{{- if and $.Values.ha.enabled (has $r.svc $retry) }}{{ $mw = append $mw "core-retry@file" }}{{ end }}
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -67,7 +89,7 @@ spec:
       relative order kept: 10000 + compose's priority, else + Traefik's
       default len(rule). */}}
       priority: {{ add 10000 (default (len $r.rule) $r.prio) }}
-      {{- with $r.mw }}
+      {{- with $mw }}
       middlewares:
         {{- range . }}
         - name: {{ . }}
@@ -86,10 +108,12 @@ spec:
          this namespace. tls is never empty: every route keeps the domains
          (Traefik reads them only with a resolver), because Helm 4's
          server-side apply sends a tls emptied by an upgrade (e.g. the
-         dropped TLS options name) as tls: null, which the CRD
-         refuses; k8s_hardening.py checks it. */}}
+         dropped TLS options name, or `ha enable` dropping the resolver) as
+         tls: null, which the CRD refuses; k8s_hardening.py checks it. No
+         ACME resolver in HA (spec §11.2): the domains HTTP provider's
+         certificates. */}}
   tls:
-    {{- if $r.resolver }}
+    {{- if and $r.resolver (not $.Values.ha.enabled) }}
     certResolver: letsencrypt
     {{- end }}
     domains:
@@ -115,14 +139,18 @@ spec:
       kind: Rule
       middlewares:
         - name: strip-forwarded@file
+        {{- if .Values.ha.enabled }}
+        - name: core-retry@file
+        {{- end }}
       services:
-        - name: core-keycloak-8080@file
+        - name: {{ ternary "core-keycloak-internal-8080@file" "core-keycloak-8080@file" .Values.ha.enabled }}
           kind: TraefikService
 ---
 # kcinternal-logout (contract §5 "Sign out"): forward-auth's backend logout
 # (PORTCULLIS_BACKEND_LOGOUT_URL = keycloak-internal:8081/…/logout?
 # id_token_hint=…) on its own router, the same middleware and service as
-# kcinternal, with no access log: the query carries the session's ID token.
+# kcinternal (in HA also core-retry@file, last), with no access log: the
+# query carries the session's ID token.
 # Keycloak's 8080 stays Traefik-only (it trusts proxy headers from the pod
 # CIDR), so the call can't skip Traefik. Exactly the path; above
 # kcinternal's PathPrefix(`/`).
@@ -144,6 +172,9 @@ spec:
         accessLogs: false
       middlewares:
         - name: strip-forwarded@file
+        {{- if .Values.ha.enabled }}
+        - name: core-retry@file
+        {{- end }}
       services:
-        - name: core-keycloak-8080@file
+        - name: {{ ternary "core-keycloak-internal-8080@file" "core-keycloak-8080@file" .Values.ha.enabled }}
           kind: TraefikService

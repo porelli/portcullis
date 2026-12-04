@@ -233,12 +233,19 @@ _backup_check_layout() {
   [ -f "$dir/MANIFEST.json" ] || fail "$dir has no MANIFEST.json — not a Portcullis backup."
   [ "$(jq -r .format "$dir/MANIFEST.json" 2>/dev/null)" = "$BACKUP_FORMAT" ] \
     || fail "$dir: unsupported backup format (want $BACKUP_FORMAT)."
-  # secrets/lldap/key-seed and lldap_data.tar.gz: LLDAP's stored passwords
-  # are bound to the seed (a users.db without its seed refuses to start).
-  # Backups made before the seed existed are refused (no back-compat).
-  for f in .env vault.snap postgres.dump secrets/vault-init.json secrets/vault-unseal/unseal-key secrets/lldap/key-seed lldap_data.tar.gz; do
+  # secrets/lldap/key-seed and LLDAP's data: its stored passwords are bound
+  # to the seed (a users.db without its seed refuses to start). Backups
+  # made before the seed existed are refused (no back-compat). LLDAP's data
+  # is lldap_data.tar.gz (Docker / Podman: SQLite) or lldap.dump (Kubernetes:
+  # its Postgres database); Docker / Podman restore only the first (there is
+  # no Postgres → SQLite conversion), Kubernetes both (lldap_convert.sh).
+  for f in .env vault.snap postgres.dump secrets/vault-init.json secrets/vault-unseal/unseal-key secrets/lldap/key-seed; do
     [ -s "$dir/$f" ] || fail "$dir lacks $f — incomplete backup."
   done
+  if [ ! -s "$dir/lldap_data.tar.gz" ]; then
+    [ -s "$dir/lldap.dump" ] || fail "$dir lacks lldap_data.tar.gz — incomplete backup."
+    _rt_is_kube || fail "$dir holds LLDAP as lldap.dump (a Kubernetes backup): Docker / Podman restore LLDAP only from lldap_data.tar.gz — restore it on Kubernetes."
+  fi
   # The seed and the users.db it protects travel together: a restore never
   # pairs this host's users.db with the backup's seed, or a seed LLDAP
   # can't use (users.sh lldap_key_seed_problem).
@@ -249,12 +256,30 @@ _backup_check_layout() {
     || fail "$dir/secrets/vault-init.json has no root token / unseal key."
 }
 
+# _backup_vault_snapshot <out> — the raft snapshot (root token, API) into
+# <out>, checked. On Kubernetes from the raft leader (plan Task 25, ha.sh
+# _kube_vault_snapshot: the voter that says it leads, with retries); else
+# from VAULT_ADDR.
 _backup_vault_snapshot() {
   local out="$1" code
-  code="$(curl -s --max-time 300 -o "$out" -w '%{http_code}' \
-    -H @<(printf 'X-Vault-Token: %s\n' "$VAULT_TOKEN") \
-    "${VAULT_ADDR:-http://127.0.0.1:8200}/v1/sys/storage/raft/snapshot" || true)"
+  if _rt_is_kube; then _kube_vault_snapshot "$out"; return; fi
+  code="$(_backup_vault_fetch "${VAULT_ADDR:-http://127.0.0.1:8200}" "$out")"
   [ "$code" = 200 ] || fail "Vault raft snapshot failed (HTTP ${code:-none})"
+  _backup_vault_check "$out"
+}
+
+# _backup_vault_fetch <vault address> <out> — GET the snapshot; prints the
+# HTTP status (the token on a header from a file descriptor, never argv).
+_backup_vault_fetch() {
+  curl -s --max-time 300 -o "$2" -w '%{http_code}' \
+    -H @<(printf 'X-Vault-Token: %s\n' "$VAULT_TOKEN") \
+    "$1/v1/sys/storage/raft/snapshot" || true
+}
+
+# _backup_vault_check <file> — a raft snapshot (gzip tar with meta.json and
+# state.bin), else fail.
+_backup_vault_check() {
+  local out="$1"
   # List into a variable first: `tar -t | grep -q` under pipefail fails
   # whenever grep exits on the first entry (meta.json) and tar, still
   # listing state.bin / SHA256SUMS, dies of SIGPIPE.
@@ -442,6 +467,7 @@ backup_list() {
 _backup_cred() { local o="BACKUP_$1"; printf '%s' "${!o:-${!1:-}}"; }
 
 _restic_require() {
+  backup_dest_restic
   [ -n "${BACKUP_REPOSITORY:-}" ] || fail "BACKUP_REPOSITORY is not set in .env (see docs/backups.md)"
   [ -n "${BACKUP_PASSWORD:-}" ] || fail "BACKUP_PASSWORD is not set in .env (./portcullis init generates it)"
   case "$BACKUP_REPOSITORY" in
@@ -520,6 +546,9 @@ backup_offsite() {
     --keep-daily "$d" --keep-weekly "$w" --keep-monthly "$m" --prune >/dev/null \
     || warn "restic forget/prune failed (the new snapshot is safe)"
   _backup_metrics offsite $(( $(date +%s) - t0 )) "$(_backup_size_bytes "$dir")"
+  # The Hub's backup_stale (contract §14.5): the last core backup that
+  # reached the destination (Kubernetes; a failure to record only warns).
+  if _rt_is_kube && [ -n "${PORTCULLIS_BACKUP_S3_URL:-}" ]; then kube_backup_status_record || warn "could not record the backup's time for the Hub (ConfigMap portcullis-backup-status)"; fi
   ok "Off-host backup done ($BACKUP_REPOSITORY)."
 }
 
@@ -549,6 +578,241 @@ _restic_restore_to() {
     return 0
   fi
   printf '%s' "$target$BACKUP_SNAPSHOT_PATH"
+}
+
+# ── the backup destination (Kubernetes; spec §9.3, plan Task 26) ──
+#
+# PORTCULLIS_BACKUP_S3_URL in .env (the bucket path-style, no secret) and
+# secrets/backup-destination.env (0600: AWS_ACCESS_KEY_ID,
+# AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION), backed up with secrets/. The
+# credentials come from stdin only; they reach restic and curl by
+# environment / a config on stdin, the cluster as Secret backup-destination
+# (ha.sh kube_backup_destination_sync), never argv or a log.
+
+BACKUP_DEST_FILE_REL="secrets/backup-destination.env"
+BACKUP_DEST_KEYS="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION"
+backup_dest_file() { printf '%s/%s' "$PORTCULLIS_ROOT" "$BACKUP_DEST_FILE_REL"; }
+
+# backup_dest_url_problem <url> — why the URL isn't a destination (one
+# line), or nothing. https only (http only with HUB_DEV=1: a local test
+# endpoint); a host, a bucket (S3 naming: 3–63 of [a-z0-9.-]), an optional
+# prefix of plain path segments; no userinfo, query, fragment or spaces.
+backup_dest_url_problem() {
+  local u="$1" rest host path bucket
+  case "$u" in
+    https://*) rest="${u#https://}" ;;
+    http://*) [ "${HUB_DEV:-}" = 1 ] || { echo "the destination must be https:// (its credentials sign every request)"; return 0; }; rest="${u#http://}" ;;
+    *) echo "the destination must be an https:// URL (path-style: https://<endpoint>/<bucket>[/<prefix>])"; return 0 ;;
+  esac
+  case "$rest" in *@*|*\?*|*\#*|*" "*|*"\\"*) echo "the destination URL has credentials, a query, a fragment or a space: give only https://<endpoint>/<bucket>[/<prefix>]"; return 0 ;; esac
+  host="${rest%%/*}"; path="${rest#"$host"}"; path="${path#/}"; path="${path%/}"
+  [[ "$host" =~ ^[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo "the destination URL has no valid host"; return 0; }
+  bucket="${path%%/*}"
+  [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || { echo "the destination URL names no valid bucket (https://<endpoint>/<bucket>[/<prefix>])"; return 0; }
+  [ "$path" = "$bucket" ] || [[ "${path#"$bucket"/}" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] || { echo "the destination's prefix may hold only [A-Za-z0-9._-] segments"; return 0; }
+  case "/$path/" in */./*|*/../*) echo "the destination's prefix has . or .. segments"; return 0 ;; esac
+  return 0
+}
+
+# backup_dest_parts — splits PORTCULLIS_BACKUP_S3_URL (trailing / dropped)
+# into _BD_SCHEME, _BD_HOST (with port), _BD_BUCKET, _BD_PREFIX ("" or
+# "a/b"), _BD_ENDPOINT (scheme://host).
+backup_dest_parts() {
+  local u="${PORTCULLIS_BACKUP_S3_URL%/}" rest path p
+  # Checked at every use (review I2): a URL edited into .env, or set under
+  # HUB_DEV=1 (http), is refused here, never used (fail closed).
+  p="$(backup_dest_url_problem "$u")"
+  [ -z "$p" ] || fail "PORTCULLIS_BACKUP_S3_URL in .env: $p (refusing to use it)"
+  _BD_SCHEME="${u%%://*}"; rest="${u#*://}"
+  _BD_HOST="${rest%%/*}"; path="${rest#"$_BD_HOST"/}"
+  _BD_BUCKET="${path%%/*}"; _BD_PREFIX=""
+  [ "$path" = "$_BD_BUCKET" ] || _BD_PREFIX="${path#"$_BD_BUCKET"/}"
+  _BD_ENDPOINT="$_BD_SCHEME://$_BD_HOST"
+}
+
+# backup_dest_sub <name> — <url>/<name> (core, cnpg, longhorn): the key
+# prefix one mechanism writes under.
+backup_dest_sub() { printf '%s/%s' "${PORTCULLIS_BACKUP_S3_URL%/}" "$1"; }
+
+# backup_dest_read — the credentials file into _BD_AWS_ACCESS_KEY_ID,
+# _BD_AWS_SECRET_ACCESS_KEY, _BD_AWS_DEFAULT_REGION (shell variables, never
+# exported here); fails closed on a missing / malformed file.
+backup_dest_read() {
+  local f line k
+  backup_dest_parts
+  f="$(backup_dest_file)"
+  [ -s "$f" ] || fail "the backup destination is set (PORTCULLIS_BACKUP_S3_URL) but $BACKUP_DEST_FILE_REL is missing: ./portcullis backup destination set"
+  _BD_AWS_ACCESS_KEY_ID="" _BD_AWS_SECRET_ACCESS_KEY="" _BD_AWS_DEFAULT_REGION=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    k="${line%%=*}"
+    case " $BACKUP_DEST_KEYS " in *" $k "*) ;; *) fail "$BACKUP_DEST_FILE_REL has an unknown line (only $BACKUP_DEST_KEYS)" ;; esac
+    printf -v "_BD_$k" '%s' "${line#*=}"
+  done < "$f"
+  [ -n "$_BD_AWS_ACCESS_KEY_ID" ] && [ -n "$_BD_AWS_SECRET_ACCESS_KEY" ] || fail "$BACKUP_DEST_FILE_REL lacks AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY"
+  case "$_BD_AWS_ACCESS_KEY_ID" in *:*) fail "$BACKUP_DEST_FILE_REL: AWS_ACCESS_KEY_ID has a ':' (it would split curl's user value)" ;; esac
+  [ -n "$_BD_AWS_DEFAULT_REGION" ] || _BD_AWS_DEFAULT_REGION=us-east-1
+}
+
+# backup_dest_restic — with a destination (Kubernetes): restic's repository
+# is s3:<url>/core and its credentials the destination's, as BACKUP_AWS_*
+# shell variables (they win over Route53's AWS_*: _backup_cred). Another
+# BACKUP_REPOSITORY is refused (one destination, spec §9.3).
+backup_dest_restic() {
+  local want
+  [ -n "${PORTCULLIS_BACKUP_S3_URL:-}" ] || return 0
+  _rt_is_kube || fail "PORTCULLIS_BACKUP_S3_URL is for Kubernetes installs (Docker / Podman: BACKUP_REPOSITORY)"
+  want="s3:$(backup_dest_sub core)"
+  [ -z "${BACKUP_REPOSITORY:-}" ] || [ "$BACKUP_REPOSITORY" = "$want" ] \
+    || fail "BACKUP_REPOSITORY ($BACKUP_REPOSITORY) isn't the backup destination's $want: unset it (the destination is the one off-host copy)"
+  backup_dest_read
+  BACKUP_REPOSITORY="$want"
+  # shellcheck disable=SC2034  # read through _backup_cred's indirection
+  BACKUP_AWS_ACCESS_KEY_ID="$_BD_AWS_ACCESS_KEY_ID" BACKUP_AWS_SECRET_ACCESS_KEY="$_BD_AWS_SECRET_ACCESS_KEY" BACKUP_AWS_DEFAULT_REGION="$_BD_AWS_DEFAULT_REGION"
+}
+
+# _backup_dest_curl <method> <url> [curl args…] — one SigV4 request (curl
+# --aws-sigv4, curl ≥ 7.75): the key pair reaches curl as a config on stdin
+# (-K -), never argv; prints the HTTP status.
+_backup_dest_curl() {
+  local m="$1" u="$2"; shift 2
+  { printf 'user = "%s:%s"\n' "$_BD_AWS_ACCESS_KEY_ID" "$_BD_AWS_SECRET_ACCESS_KEY"
+    printf 'aws-sigv4 = "aws:amz:%s:s3"\n' "$_BD_AWS_DEFAULT_REGION"; } \
+    | curl -s -o /dev/null -w '%{http_code}' --max-time 60 -K - -X "$m" "$@" "$u" || true
+}
+
+# backup_dest_test — writes one object under <url>/ and deletes it.
+backup_dest_test() {
+  require_cmd curl
+  [ -n "${PORTCULLIS_BACKUP_S3_URL:-}" ] || fail "no backup destination is set (./portcullis backup destination set)"
+  backup_dest_read
+  _backup_dest_probe
+}
+
+# _backup_dest_probe — the test itself, with the _BD_* credentials already
+# in variables (set tests a candidate before anything is written: review M1).
+_backup_dest_probe() {
+  local key code t
+  key="$(backup_dest_sub ".portcullis-test-$(date +%s)-$(openssl rand -hex 4)")"
+  t="$(mktemp)"; printf 'portcullis destination test %s\n' "$(date -u +%FT%TZ)" > "$t"
+  code="$(_backup_dest_curl PUT "$key" -H 'Content-Type: text/plain' -H "x-amz-content-sha256: $(_kube_sha "$t")" --data-binary @"$t")"
+  rm -f "$t"
+  case "$code" in 200|201|204) ;; *) fail "the backup destination refused a test write (HTTP ${code:-none} for PUT $key): check the URL, the bucket and the credentials" ;; esac
+  code="$(_backup_dest_curl DELETE "$key" -H "x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")"
+  case "$code" in 200|202|204) ;; *) fail "the backup destination took the test object but refused its delete (HTTP ${code:-none}): $key is left there; the backups' retention needs delete rights" ;; esac
+  ok "Backup destination: wrote and deleted a test object under ${PORTCULLIS_BACKUP_S3_URL%/}/"
+}
+
+# backup_dest_set <url> — the credentials from stdin (see the help).
+backup_dest_set() {
+  local url="${1%/}" allow="${2:-false}" p line k f tmp n=0 id="" sec="" reg=""
+  p="$(backup_dest_url_problem "$url")"
+  [ -z "$p" ] || fail "$p"
+  [ ! -t 0 ] || fail "backup destination set reads the credentials from stdin (AWS_ACCESS_KEY_ID=… / AWS_SECRET_ACCESS_KEY=… lines), never from an argument: pipe them in"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -n "$line" ] || continue
+    n=$((n + 1)); [ "$n" -le 8 ] || fail "too many lines on stdin (the credentials only)"
+    k="${line%%=*}"
+    case "$k" in AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_DEFAULT_REGION) ;; *) fail "unknown line on stdin (only AWS_ACCESS_KEY_ID=, AWS_SECRET_ACCESS_KEY=, AWS_DEFAULT_REGION=)" ;; esac
+    [[ "${line#*=}" =~ ^[A-Za-z0-9+/=._~:-]{1,256}$ ]] || fail "the value of $k on stdin is empty, too long or has a character a credential doesn't"
+    case "$k" in
+      AWS_ACCESS_KEY_ID) id="${line#*=}"; case "$id" in *:*) fail "AWS_ACCESS_KEY_ID on stdin has a ':' (no access key id does)" ;; esac ;;
+      AWS_SECRET_ACCESS_KEY) sec="${line#*=}" ;;
+      AWS_DEFAULT_REGION) reg="${line#*=}"; [[ "$reg" =~ ^[a-z0-9-]{2,32}$ ]] || fail "AWS_DEFAULT_REGION on stdin isn't a region name" ;;
+    esac
+  done
+  [ -n "$id" ] && [ -n "$sec" ] || fail "stdin needs AWS_ACCESS_KEY_ID=… and AWS_SECRET_ACCESS_KEY=… lines"
+  # The candidate is tested from variables first (review M1): a refused
+  # write or delete leaves the file and .env as they were.
+  PORTCULLIS_BACKUP_S3_URL="$url" backup_dest_parts
+  _BD_AWS_ACCESS_KEY_ID="$id" _BD_AWS_SECRET_ACCESS_KEY="$sec" _BD_AWS_DEFAULT_REGION="${reg:-us-east-1}"
+  PORTCULLIS_BACKUP_S3_URL="$url" _backup_dest_probe
+  # The opt-in for a destination whose addresses rotate (security review:
+  # never automatic), in effect for this check and then stored.
+  local ar=""; [ "$allow" != true ] || ar=true
+  PORTCULLIS_BACKUP_S3_URL="$url" backup_dest_egress_resolve "$ar" || fail "the backup destination: see above (nothing was written)"
+  f="$(backup_dest_file)"
+  (umask 077 && mkdir -p "${f%/*}")
+  tmp="$(umask 077 && mktemp "${f%/*}/.backup-destination.XXXXXX")"
+  { printf 'AWS_ACCESS_KEY_ID=%s\n' "$id"; printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$sec"; printf 'AWS_DEFAULT_REGION=%s\n' "${reg:-us-east-1}"; } > "$tmp"
+  chmod 600 "$tmp" && mv -f "$tmp" "$f"
+  env_set PORTCULLIS_BACKUP_S3_URL "$url"
+  env_set PORTCULLIS_BACKUP_ALLOW_ROTATING "$ar"
+  export PORTCULLIS_BACKUP_S3_URL="$url" PORTCULLIS_BACKUP_ALLOW_ROTATING="$ar"
+  ok "Backup destination set: $url (credentials in $BACKUP_DEST_FILE_REL, 0600)."
+  kube_backup_destination_sync || fail "could not sync the destination to the cluster (Secret backup-destination): run ./portcullis up"
+  ha_longhorn_backup_target
+  info "Run ./portcullis up to apply it to the release (the Hub's HUB_BACKUP_DESTINATION; in HA CloudNativePG's archive and Longhorn's backup target)."
+}
+
+# backup_dest_show — the URL, its parts, the region and whether the
+# credentials are set; never a key or a part of one.
+backup_dest_show() {
+  local f
+  f="$(backup_dest_file)"
+  if [ -z "${PORTCULLIS_BACKUP_S3_URL:-}" ]; then
+    echo "Backup destination: not set (./portcullis backup destination set <url> < credentials)"
+    [ ! -e "$f" ] || warn "$BACKUP_DEST_FILE_REL exists without PORTCULLIS_BACKUP_S3_URL: run backup destination unset, or set it again"
+    return 0
+  fi
+  backup_dest_parts
+  echo "Backup destination: ${PORTCULLIS_BACKUP_S3_URL%/}"
+  echo "  endpoint: $_BD_ENDPOINT  bucket: $_BD_BUCKET  prefix: ${_BD_PREFIX:-(none)}"
+  echo "  core archive (restic): s3:$(backup_dest_sub core)"
+  echo "  CloudNativePG (barman-cloud, HA): s3://$_BD_BUCKET/${_BD_PREFIX:+$_BD_PREFIX/}cnpg"
+  echo "  Longhorn (HA): s3://$_BD_BUCKET@<region>/${_BD_PREFIX:+$_BD_PREFIX/}longhorn"
+  if [ "$(env_get PORTCULLIS_BACKUP_ALLOW_ROTATING 2>/dev/null || true)" = true ]; then
+    echo "  rotating addresses: allowed (--allow-rotating-addresses: if they rotate, the backup pods reach any public address on 443)"
+  else
+    echo "  rotating addresses: not allowed (the endpoint's addresses must be stable: the backup pods reach exactly them)"
+  fi
+  if [ -s "$f" ]; then
+    backup_dest_read
+    echo "  region: $_BD_AWS_DEFAULT_REGION"
+    echo "  credentials: set ($BACKUP_DEST_FILE_REL, mode $(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f"))"
+  else
+    echo "  credentials: MISSING ($BACKUP_DEST_FILE_REL)"
+  fi
+}
+
+# backup_dest_unset — the URL, the file and the cluster's copies removed
+# (the bucket's contents are kept).
+backup_dest_unset() {
+  env_set PORTCULLIS_BACKUP_S3_URL ""
+  env_set PORTCULLIS_BACKUP_ALLOW_ROTATING ""
+  PORTCULLIS_BACKUP_S3_URL="" PORTCULLIS_BACKUP_ALLOW_ROTATING=""
+  rm -f "$(backup_dest_file)"
+  kube_backup_destination_sync || warn "could not remove the cluster's Secret backup-destination: delete it by hand"
+  ha_longhorn_backup_target
+  ok "Backup destination removed (the bucket's contents are kept)."
+  warn "Until ./portcullis up, the release still names it: CloudNativePG's WAL archive fails (its Secret is gone). Run ./portcullis up now."
+}
+
+cmd_backup_destination() {
+  local sub="${1:-}"
+  case "$sub" in
+    -h|--help) help_backup_destination; return 0 ;;
+    "") usage_error "backup destination" "expected set, show, test or unset" ;;
+    set) shift
+         local allow=false
+         case "${1:-}" in -h|--help) help_backup_destination; return 0 ;; --allow-rotating-addresses) allow=true; shift ;; esac
+         case "${1:-}" in "") usage_error "backup destination set" "expected <url> (the credentials come from stdin)" ;; esac
+         # Review NN1: the flag after <url> is taken out, anything else stays an extra argument.
+         [ "${2:-}" != --allow-rotating-addresses ] || { allow=true; set -- "$1" "${@:3}"; }
+         [ $# -eq 1 ] || usage_error "backup destination set" "only <url> (and --allow-rotating-addresses) is an argument: the credentials come from stdin, never argv" ;;
+    show|test|unset) shift
+         case "${1:-}" in -h|--help) help_backup_destination; return 0 ;; "") ;; *) usage_error "backup destination $sub" "unknown argument: $1" ;; esac ;;
+    *) usage_error "backup destination" "unknown subcommand: $sub (set, show, test, unset)" ;;
+  esac
+  need_env
+  _rt_is_kube || fail "the backup destination is for Kubernetes installs (Docker / Podman: BACKUP_REPOSITORY with backup --offsite)"
+  case "$sub" in
+    set) backup_dest_set "$1" "$allow" ;;
+    show) backup_dest_show ;;
+    test) backup_dest_test ;;
+    unset) backup_dest_unset ;;
+  esac
 }
 
 # ── verify ─────────────────────────────────────────────────
@@ -956,8 +1220,12 @@ restore_runtime_from_host() {
   RESTORE_KUBE_KEYS=""
   if [ "$RESTORE_RUNTIME" = kubernetes ]; then
     local k
+    local v
     for k in $RESTORE_KUBE_KEY_NAMES; do
-      [ -z "${!k:-}" ] || RESTORE_KUBE_KEYS+="$k=${!k}"$'\n'
+      v="${!k:-}"
+      # The backup egress opt-in is .env's only (review NM3), never the environment's.
+      [ "$k" != PORTCULLIS_BACKUP_ALLOW_ROTATING ] || v="$(env_get "$k" 2>/dev/null || true)"
+      [ -z "$v" ] || RESTORE_KUBE_KEYS+="$k=$v"$'\n'
     done
   fi
   runtime_check
@@ -967,8 +1235,9 @@ restore_runtime_from_host() {
 # _restore_runtime_keys — the restored .env keeps this host's runtime, never
 # the backup's: CONTAINER_RUNTIME always, the engine socket under podman; a
 # PORTCULLIS_ENGINE_SOCKET the backup carried is dropped under docker.
-# The .env keys that belong to a kubernetes host (restore keeps the host's).
-RESTORE_KUBE_KEY_NAMES="PORTCULLIS_KUBE_CONTEXT PORTCULLIS_NAMESPACE PORTCULLIS_APPS_NAMESPACE PORTCULLIS_POD_CIDR PORTCULLIS_SERVICE_CIDR PORTCULLIS_KUBE_API_ENDPOINTS PORTCULLIS_KUBE_INSTALL_ID PORTCULLIS_KUBE_IMAGES PORTCULLIS_TRAEFIK_SERVICE_IP PORTCULLIS_TRAEFIK_VPN_SERVICE_IP PORTCULLIS_WG_EDGE_SERVICE_IP"
+# The .env keys that belong to a kubernetes host (restore keeps the host's;
+# the backup egress opt-in too, review NM3: a restore never widens it).
+RESTORE_KUBE_KEY_NAMES="PORTCULLIS_KUBE_CONTEXT PORTCULLIS_NAMESPACE PORTCULLIS_APPS_NAMESPACE PORTCULLIS_POD_CIDR PORTCULLIS_SERVICE_CIDR PORTCULLIS_KUBE_API_ENDPOINTS PORTCULLIS_KUBE_INSTALL_ID PORTCULLIS_KUBE_IMAGES PORTCULLIS_TRAEFIK_SERVICE_IP PORTCULLIS_TRAEFIK_VPN_SERVICE_IP PORTCULLIS_WG_EDGE_SERVICE_IP PORTCULLIS_K3S_VERSION PORTCULLIS_BACKUP_ALLOW_ROTATING"
 
 _restore_runtime_keys() {
   local k line
@@ -979,12 +1248,19 @@ _restore_runtime_keys() {
     env_unset PORTCULLIS_ENGINE_SOCKET
   fi
   # The backup's kubernetes keys (if any) never survive; this host's do.
+  local bar
+  bar="$(env_get PORTCULLIS_BACKUP_ALLOW_ROTATING 2>/dev/null || true)"
   for k in $RESTORE_KUBE_KEY_NAMES; do env_unset "$k"; done
   if [ "$RESTORE_RUNTIME" = kubernetes ]; then
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       env_set "${line%%=*}" "${line#*=}"
     done <<< "${RESTORE_KUBE_KEYS:-}"
+    if [ "$(env_get PORTCULLIS_BACKUP_ALLOW_ROTATING 2>/dev/null || true)" = true ]; then
+      info "Kept this host's PORTCULLIS_BACKUP_ALLOW_ROTATING=true (backup destination: rotating addresses allowed), whatever the backup had."
+    elif [ "$bar" = true ]; then
+      info "The backup's PORTCULLIS_BACKUP_ALLOW_ROTATING=true isn't kept (this host never allowed rotating addresses): if wanted, set the destination again with --allow-rotating-addresses."
+    fi
   fi
 }
 
@@ -1249,7 +1525,7 @@ backup_schedule_systemd() {
   else
     after="network-online.target docker.service" requires="docker.service" user_line="User=$user" wanted="timers.target"
   fi
-  [ -z "${BACKUP_REPOSITORY:-}" ] || offsite=" --offsite"
+  [ -z "${BACKUP_REPOSITORY:-}${PORTCULLIS_BACKUP_S3_URL:-}" ] || offsite=" --offsite"
   [ "$PORTCULLIS_ROOT" = "$PORTCULLIS_HOME" ] || env_line="Environment=PORTCULLIS_ROOT=$PORTCULLIS_ROOT"
   svc="$(cat <<EOF
 # portcullis-backup.service — generated by ./portcullis backup schedule --systemd
@@ -1340,8 +1616,61 @@ Options:
   --list      list local backups (with --offsite: the restic snapshots;
               --json for restic's JSON)
 
-Subcommands: verify, schedule (see 'portcullis backup <sub> --help').
+Subcommands: verify, schedule, destination (see 'portcullis backup <sub> --help').
 See docs/backups.md.
+EOF
+}
+
+help_backup_destination() {
+  cat <<'EOF'
+Usage: portcullis backup destination set [--allow-rotating-addresses] <url> < credentials
+       portcullis backup destination show
+       portcullis backup destination test
+       portcullis backup destination unset
+
+Kubernetes only (spec §9.3): the install's one backup destination, an
+S3-compatible bucket outside the cluster. Every core mechanism writes
+there, each under its own prefix of <url>:
+  core/      the `backup --offsite` archive (restic; BACKUP_REPOSITORY must
+             then be unset or equal s3:<url>/core)
+  cnpg/      Postgres WAL and base backups (CloudNativePG's barman-cloud
+             plugin, in HA)
+  longhorn/  Longhorn backups of the replicated volumes (in HA)
+HA can't be turned on without it.
+
+<url> is the bucket, path-style: https://<endpoint>[:port]/<bucket>[/<prefix>]
+(AWS: https://s3.<region>.amazonaws.com/<bucket>/...). No credentials,
+query or fragment in it.
+
+set reads the credentials from STDIN ONLY (never an argument), one per
+line:
+  AWS_ACCESS_KEY_ID=...
+  AWS_SECRET_ACCESS_KEY=...
+  AWS_DEFAULT_REGION=...      (optional, default us-east-1)
+writes PORTCULLIS_BACKUP_S3_URL into .env and the credentials into
+secrets/backup-destination.env (0600; backed up with secrets/), runs
+`test`, then syncs them to the cluster (Secret backup-destination in
+cnpg-system and, with Longhorn, in longhorn-system). For example:
+  printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$K" "$S" \
+    | ./portcullis backup destination set https://s3.example.org/bucket/portcullis
+Then ./portcullis up applies it to the release.
+
+The backup pods (Postgres' instances, Longhorn's manager and instance
+managers) may reach only the destination: set, test and every up resolve
+its name 5 times. Stable addresses: exactly those, on its port. Addresses
+that rotate between lookups (AWS S3, R2, B2 and most CDN-fronted S3) are
+refused unless set was given --allow-rotating-addresses (.env
+PORTCULLIS_BACKUP_ALLOW_ROTATING=true): then the backup pods reach any
+PUBLIC address on TCP 443 (never private, CGNAT, link-local or the
+cluster's ranges), and status says so. An IPv4 address in the URL is
+always stable.
+
+show    the URL, its parts, the region and whether credentials are set
+        (never a key)
+test    writes one object under <url>/ and deletes it again (curl SigV4,
+        curl >= 7.75; the key pair on curl's stdin)
+unset   removes the URL, the credentials file and the cluster's copies (the
+        bucket's contents are kept)
 EOF
 }
 
@@ -1427,6 +1756,7 @@ cmd_backup() {
   local offsite=false list=false json=false sub="" snap="" ldir="" local_only=false systemd=false cal="*-*-* 03:15:00" out=""
   case "${1:-}" in
     verify|schedule) sub="$1"; shift ;;
+    destination) shift; cmd_backup_destination "$@"; return ;;
   esac
   while [ $# -gt 0 ]; do
     case "$sub:$1" in

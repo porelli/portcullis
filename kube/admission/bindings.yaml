@@ -1,10 +1,23 @@
 # One binding per policy (a binding binds exactly one policy, Task 0 Q4;
-# K6 / K-P1): portcullis-apps-guard-<policy>, the apps namespace only, and
-# portcullis-edge-guard-routes on portcullis-edge; the params ConfigMap
-# portcullis-admission-params in the core namespace (no Role of the Hub or
-# any other ServiceAccount there; missing = deny), Deny. The CLI applies each as
+# K6 / K-P1): portcullis-apps-guard-<policy>, the apps namespace only,
+# portcullis-edge-guard-routes on portcullis-edge, and (NEW, HA)
+# portcullis-core-guard-exec on the core namespace,
+# portcullis-nodeadm-guard-tokens on kube-system and
+# portcullis-ingress-guard-pods on portcullis-ingress and
+# portcullis-nodes-guard-labels on Nodes (cluster-scoped) and
+# portcullis-core-guard-frontdoor-status on the core namespace and
+# portcullis-ingress-guard-default-cert on portcullis-ingress and
+# portcullis-nodes-guard-removed on Nodes and CSRs and (R36-15)
+# portcullis-core-guard-descheduler on the core namespace (fourteen); the params
+# ConfigMap portcullis-admission-params in the core namespace (written only
+# by the CLI identity, ruling R-ADM: no Role of the Hub or nodeadm there;
+# missing = deny), Deny. The CLI applies each as
 # <name>-<params generation> on portcullis-admission-params-<generation>,
-# create-before-delete (scripts/lib/kube.sh kube_admission_params_apply).
+# create-before-delete (scripts/lib/kube.sh kube_admission_params_apply),
+# but portcullis-nodes-guard-removed: one binding of that fixed name on
+# its own params portcullis-removed-nodes, which nodeadm updates in place
+# and confirms on every API server before a removed node's Node goes
+# (Task 30 fix round 2).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
@@ -100,3 +113,140 @@ spec:
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: portcullis-edge
+---
+# NEW (HA): the core namespace (kube_ns), kube-system, portcullis-ingress.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-core-guard-exec
+spec:
+  policyName: portcullis-core-exec
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-admission-params
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: portcullis
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-nodeadm-guard-tokens
+spec:
+  policyName: portcullis-nodeadm-tokens
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-admission-params
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-ingress-guard-pods
+spec:
+  policyName: portcullis-ingress-pods
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-admission-params
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: portcullis-ingress
+---
+# R-NODELABELS: Nodes are cluster-scoped (never skipped by the selector).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-nodes-guard-labels
+spec:
+  policyName: portcullis-node-labels
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-admission-params
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: portcullis
+---
+# Task 28 fix round 1: frontdoor-status in the core namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-core-guard-frontdoor-status
+spec:
+  policyName: portcullis-frontdoor-status
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-admission-params
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: portcullis
+---
+# Task 31 fix round 2 (security review): traefik-default-cert in the
+# ingress namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-ingress-guard-default-cert
+spec:
+  policyName: portcullis-ingress-default-cert
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-admission-params
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: portcullis-ingress
+---
+# Task 30 fix rounds 1 and 2: Nodes and CSRs (cluster-scoped: the
+# namespaceSelector has no effect on them) as removed node identities, on
+# their own params (nodeadm's, never a params generation).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-nodes-guard-removed
+spec:
+  policyName: portcullis-removed-nodes
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-removed-nodes
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: portcullis
+---
+# Core Task 36 ruling R36-15: the descheduler's pods in the core namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: portcullis-core-guard-descheduler
+spec:
+  policyName: portcullis-core-descheduler
+  validationActions: ["Deny"]
+  paramRef:
+    name: portcullis-admission-params
+    namespace: portcullis
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: portcullis

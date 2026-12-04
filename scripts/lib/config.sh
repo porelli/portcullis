@@ -159,6 +159,23 @@ config_apply() {
   if [ -z "$last" ] && _cfg_acme_exists; then
     last=false
   fi
+  if _rt_is_kube && kube_ha_on; then
+    if [ -n "$last" ] && [ "$last" != "$staging" ]; then
+      _cfg_flip_ha "$last" "$staging" "$ca_server" "$acme_dns"
+      return
+    fi
+    # ACME_STAGING reverted before a pending flip finished (fix round 2,
+    # R-I1): a flip BACK. The front door may already be on the other CA,
+    # with its certificate served and the CAA CA-only or partly pinned to
+    # that account: the same relax → settle → guard, then the mark for this
+    # value, so the next up finishes for this CA (its account and
+    # certificate slot, one per CA: the order or a no-op, then the re-pin).
+    if [ -f "$(_dns_ha_flip_file)" ] && [ "$(cat "$(_dns_ha_flip_file)" 2>/dev/null)" != "$staging" ]; then
+      info "A pending ACME_STAGING flip in HA was reverted: flipping back."
+      _cfg_flip_ha "$(cat "$(_dns_ha_flip_file)" 2>/dev/null)" "$staging" "$ca_server" "$acme_dns"
+      return
+    fi
+  fi
   if [ -n "$last" ] && [ "$last" != "$staging" ]; then
     warn "ACME_STAGING flipped ($last → $staging): Traefik needs a new ACME account and new certificates."
     flipping=true
@@ -229,6 +246,32 @@ config_apply() {
   # TLS options are static (traefik/dynamic/tls.yml, tracked): the Hub
   # picks one per app router, core routers use default.
   ok "Updated ACME_CA_SERVER. Apply with: ./portcullis up"
+}
+
+# _cfg_flip_ha <last> <staging> <ca_server> <acme_dns> — an
+# ACME_STAGING flip in HA (spec §11.2): Traefik has no ACME resolver there;
+# the main domain's certificate is the front door's, so the flip is the
+# front door's account switch, in the Docker flip's order (fix round 1,
+# C1): first the relax, its settle and the public check
+# (dns_flip_main_settle) with NOTHING else changed — the front door stays on
+# its CA and account, which CA-only lets renew; only once settled the new
+# CA goes into .env and the pending mark (certs/.acme-ha-flip-pending) is
+# written. The next `up` / `upgrade` renders the front door on the new CA
+# through the chart (no out-of-band patch), and then finishes the flip
+# (dns_ha_flip_finish: the new account, the order, the re-pin, the
+# sentinel). Accounts are kept per CA in frontdoor-acme, so a flip stopped
+# or reverted at any point still holds the account the CAA pins.
+_cfg_flip_ha() {
+  local last="$1" staging="$2" ca="$3" acme_dns="$4"
+  warn "ACME_STAGING flipped ($last → $staging) in HA: the front door needs that CA's ACME account and certificate of $PORTCULLIS_DOMAIN."
+  dns_flip_main_settle || fail "The ACME_STAGING flip is not finished (see above): the front door runs on with its current CA and ACME account, nothing was ordered against the old CAA pin, and the settle point is saved: running it again early just waits or stops again."
+  env_set ACME_CA_SERVER "$ca"
+  export ACME_CA_SERVER="$ca"
+  env_set ACME_DNS_PROVIDER "$acme_dns"
+  export ACME_DNS_PROVIDER="$acme_dns"
+  mkdir -p "$PORTCULLIS_ROOT/certs"
+  echo "$staging" > "$(_dns_ha_flip_file)"
+  ok "The CAA of $PORTCULLIS_DOMAIN is CA-only and settled. Finish with: ./portcullis up (the front door moves onto $ca, orders the certificate with that CA's account, or keeps a current one, and the CAA is pinned to it; the added domains switch too)"
 }
 
 # config_init <remote> <clone-url> — config/ as a separate git repo holding

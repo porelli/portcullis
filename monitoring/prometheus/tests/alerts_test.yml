@@ -283,6 +283,26 @@ tests:
               description: >-
                 The engine's data root or the agent's data dir is nearly full: images, volumes and backups on that server will fail. Free space on the worker.
 
+  # HA: the front door's certificate under 14 days (or none) for 1h.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_frontdoor_certificate_expiry_timestamp_seconds{job="frontdoor",instance="frontdoor:9106"}'
+        values: '864000x120'
+      - series: 'portcullis_frontdoor_certificate_expiry_timestamp_seconds{job="frontdoor",instance="other:9106"}'
+        values: '2592000x120'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PortcullisFrontdoorCertExpiring
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: PortcullisFrontdoorCertExpiring
+        exp_alerts:
+          - exp_labels: {severity: critical, job: frontdoor, instance: "frontdoor:9106"}
+            exp_annotations:
+              summary: "The main domain's certificate (front door) expires in under 14 days, or there is none"
+              description: >-
+                The front door renews it with 30 days left only while it belongs to its current ACME account. ./portcullis status names why it isn't renewing (a pending ACME_STAGING flip: run ./portcullis up; the front door's log says the rest).
+
   # Servers: an unhealthy container for 5m.
   - interval: 1m
     input_series:
@@ -573,3 +593,442 @@ tests:
             exp_annotations:
               summary: "hub-usage cannot be scraped"
               description: "hub-metrics:9100 (hub-usage) has been unreachable for 5 minutes."
+
+
+  # ── High availability (Task 32). Boundaries: each condition starts at
+  # t = 1m (values index 1) unless said; "not yet" = start + for − 1s,
+  # firing = start + for (promtool evaluates every 1m: the last evaluation
+  # before start + for − 1s is still inside the hold). Each "not yet" case
+  # fails without its for: / threshold (checked by hand, Task 32 report).
+
+  - interval: 1m
+    input_series:
+      - series: 'ALERTS_dummy'
+        values: '1'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: {severity: none}
+            exp_annotations:
+              summary: Alertmanager is working
+              description: >-
+                This alert always fires. If ALERT_WATCHDOG_URL is set, Alertmanager sends
+                it to the watchdog receiver once per minute (a dead-man's switch).
+
+  # NodeDown: NotReady from 1m, for 1m → not at 1m59s, firing at 2m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_node_ready{job="nodeadm",instance="nodeadm:9105",node="node-1"}'
+        values: '1 0 0 0 0'
+      - series: 'portcullis_node_ready{job="nodeadm",instance="nodeadm:9105",node="node-2"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 1m59s
+        alertname: PortcullisNodeDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PortcullisNodeDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: nodeadm, instance: "nodeadm:9105", node: node-1}
+            exp_annotations:
+              summary: "The node node-1 is NotReady"
+              description: >-
+                It has been NotReady for a minute: its pods aren't rescheduled until fencing
+                confirms it is off. Run ./portcullis ha status and kubectl get nodes -o wide.
+
+  # QuorumAtRisk (fix round 3: held 5m): 2 of 3 healthy from 0 → not at
+  # 4m59s, firing at 5m; 3 of 3 never.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="etcd",state="total"}'
+        values: '3x10'
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="etcd",state="healthy"}'
+        values: '2x10'
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="vault",state="total"}'
+        values: '3x10'
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="vault",state="healthy"}'
+        values: '3x10'
+    alert_rule_test:
+      - eval_time: 4m59s
+        alertname: PortcullisQuorumAtRisk
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PortcullisQuorumAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, job: nodeadm, instance: "nodeadm:9105", system: etcd}
+            exp_annotations:
+              summary: "etcd: one more failure loses quorum"
+              description: >-
+                etcd has 2 healthy voters, the minimum its quorum
+                needs: one more failure stops it. Run ./portcullis ha status.
+
+  # QuorumAtRisk on a single voter (Vault without HA: 1 of 1): never (the
+  # doctor's rule, total >= 2).
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="vault",state="total"}'
+        values: '1x20'
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="vault",state="healthy"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PortcullisQuorumAtRisk
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PortcullisQuorumLost
+        exp_alerts: []
+
+  # QuorumLost (review I6): 3 configured Vault voters, 1 Ready (the others
+  # unscheduled) from 1m, for 2m → not at 2m59s, firing at 3m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="vault",state="total"}'
+        values: '3x6'
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="vault",state="healthy"}'
+        values: '3 1 1 1 1 1 1'
+      - series: 'up{job="nodeadm",instance="nodeadm:9105"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 2m59s
+        alertname: PortcullisQuorumLost
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PortcullisQuorumLost
+        exp_alerts:
+          - exp_labels: {severity: critical, job: nodeadm, instance: "nodeadm:9105", system: vault}
+            exp_annotations:
+              summary: "Quorum lost or nodeadm is down"
+              description: >-
+                A quorum system has fewer than the majority of its configured voters healthy,
+                or nodeadm can't be scraped: nothing is promoted, moved or flipped. Run
+                ./portcullis ha status.
+
+  # 0 configured voters (no Sentinels without HA) never alerts.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="sentinel",state="total"}'
+        values: '0x10'
+      - series: 'portcullis_quorum_voters{job="nodeadm",instance="nodeadm:9105",system="sentinel",state="healthy"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PortcullisQuorumLost
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PortcullisQuorumAtRisk
+        exp_alerts: []
+
+  # QuorumLost via nodeadm down (up == 0 from 1m, for 2m).
+  - interval: 1m
+    input_series:
+      - series: 'up{job="nodeadm",instance="nodeadm:9105"}'
+        values: '1 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m59s
+        alertname: PortcullisQuorumLost
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PortcullisQuorumLost
+        exp_alerts:
+          - exp_labels: {severity: critical, job: nodeadm, instance: "nodeadm:9105"}
+            exp_annotations:
+              summary: "Quorum lost or nodeadm is down"
+              description: >-
+                A quorum system has fewer than the majority of its configured voters healthy,
+                or nodeadm can't be scraped: nothing is promoted, moved or flipped. Run
+                ./portcullis ha status.
+
+  # VolumeDegraded: degraded from 1m, for 10m → not at 10m59s, firing at 11m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_volume_robustness{job="nodeadm",instance="nodeadm:9105",volume="hub-state"}'
+        values: '0 1x12'
+    alert_rule_test:
+      - eval_time: 10m59s
+        alertname: PortcullisVolumeDegraded
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PortcullisVolumeDegraded
+        exp_alerts:
+          - exp_labels: {severity: warning, job: nodeadm, instance: "nodeadm:9105", volume: hub-state}
+            exp_annotations:
+              summary: "The volume hub-state is degraded or faulted"
+              description: >-
+                Its robustness is 1 (0 healthy, 1 degraded, 2 faulted, 3 unknown).
+                A degraded volume has lost one replica; a faulted one has lost all replicas and
+                is offline. Run ./portcullis ha status and check Longhorn.
+
+  # PostgresNotSynchronous (fix round 3: held 5m): 0 sync standbys from 0
+  # → not at 4m59s, firing at 5m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_pg_sync_standbys{job="nodeadm",instance="nodeadm:9105"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m59s
+        alertname: PortcullisPostgresNotSynchronous
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PortcullisPostgresNotSynchronous
+        exp_alerts:
+          - exp_labels: {severity: warning, job: nodeadm, instance: "nodeadm:9105"}
+            exp_annotations:
+              summary: Postgres has no synchronous standby
+              description: >-
+                Degraded: one more failure may lose the last writes. Run ./portcullis ha
+                status and check the CNPG Cluster portcullis-pg.
+
+  # Failover (Info): a new primary counted at 2m → not at 1m59s, firing at
+  # 2m, gone once out of the 5m window.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_failover_total{job="nodeadm",instance="nodeadm:9105",kind="postgres"}'
+        values: '0 0 1x10'
+    alert_rule_test:
+      - eval_time: 1m59s
+        alertname: PortcullisFailover
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PortcullisFailover
+        exp_alerts:
+          - exp_labels: {severity: info, job: nodeadm, instance: "nodeadm:9105", kind: postgres}
+            exp_annotations:
+              summary: "A postgres failover happened"
+              description: >-
+                A new postgres primary took over in the last 5 minutes, as designed.
+                Run ./portcullis ha status to see where it runs now.
+      - eval_time: 8m
+        alertname: PortcullisFailover
+        exp_alerts: []
+
+  # DNSFailoverStuck: published unhealthy from 0 (the metric counts the
+  # seconds), 300 s → not at 4m59s, firing at 5m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_frontdoor_unhealthy_published_seconds{job="frontdoor",instance="frontdoor:9106",name="example.org",address="203.0.113.1"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 4m59s
+        alertname: PortcullisDNSFailoverStuck
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PortcullisDNSFailoverStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, job: frontdoor, instance: "frontdoor:9106", name: "example.org", address: "203.0.113.1"}
+            exp_annotations:
+              summary: "DNS failover stuck: example.org still publishes the unhealthy 203.0.113.1"
+              description: >-
+                The front door has kept an unhealthy address in the name's published set for
+                5 minutes or more. Run ./portcullis ha status and check the front door's log.
+
+  # BackupStale (HA: up{job="nodeadm"} exists): last offsite success at 0,
+  # 26 h → not at 25h59m59s, firing at 26h.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_backup_last_success_timestamp_seconds{job="portcullis",kind="offsite"}'
+        values: '0x1600'
+      - series: 'up{job="nodeadm",instance="nodeadm:9105"}'
+        values: '1x1600'
+    alert_rule_test:
+      - eval_time: 25h59m59s
+        alertname: PortcullisBackupStale
+        exp_alerts: []
+      - eval_time: 26h
+        alertname: PortcullisBackupStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: portcullis, kind: offsite}
+            exp_annotations:
+              summary: "No successful offsite backup for 26 hours"
+              description: "The last offsite backup is 1d 2h 0m 0s old. HA requires the offsite destination: check ./portcullis backup destination show and the backup schedule."
+
+  # BackupStale is HA only (review M8): on Docker (no nodeadm target) the
+  # same stale offsite backup fires only BackupTooOld.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_backup_last_success_timestamp_seconds{job="portcullis",kind="offsite"}'
+        values: '0x2400'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: PortcullisBackupStale
+        exp_alerts: []
+
+  # VaultNoActive: none serving from 1m, for 2m → not at 2m59s, firing at 3m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_vault_active{job="nodeadm",instance="nodeadm:9105"}'
+        values: '1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m59s
+        alertname: PortcullisVaultNoActive
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PortcullisVaultNoActive
+        exp_alerts:
+          - exp_labels: {severity: critical, job: nodeadm, instance: "nodeadm:9105"}
+            exp_annotations:
+              summary: No active Vault voter serves requests
+              description: >-
+                None of the Vault voters is the active node or a standby with a reachable active
+                node. No certificate is signed and new sign-in setups fail. Wait 3 minutes (each
+                voter's liveness restarts a voter that can't reach an active node); if none becomes
+                active, check ./portcullis ha status and the voters' logs.
+
+  # VaultNoActive: "couldn't ask" (the series absent after a failed
+  # snapshot) never counts as inactive.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_vault_active{job="nodeadm",instance="nodeadm:9105"}'
+        values: '1 _x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PortcullisVaultNoActive
+        exp_alerts: []
+
+  # SmallNodePressure (fix round 3: held 5m), from 0: the small n4's pods
+  # request 92.5 % of its memory, the small n5 reports MemoryPressure; the
+  # home n1 at 95 % and with DiskPressure never alerts. Not at 4m59s,
+  # firing at 5m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_node_class{job="nodeadm",instance="nodeadm:9105",node="n4",class="small"}'
+        values: '1x10'
+      - series: 'portcullis_node_class{job="nodeadm",instance="nodeadm:9105",node="n5",class="small"}'
+        values: '1x10'
+      - series: 'portcullis_node_class{job="nodeadm",instance="nodeadm:9105",node="n1",class="home"}'
+        values: '1x10'
+      - series: 'portcullis_node_allocatable_memory_bytes{job="nodeadm",instance="nodeadm:9105",node="n4"}'
+        values: '4000000000x10'
+      - series: 'portcullis_node_requested_memory_bytes{job="nodeadm",instance="nodeadm:9105",node="n4"}'
+        values: '3700000000x10'
+      - series: 'portcullis_node_allocatable_memory_bytes{job="nodeadm",instance="nodeadm:9105",node="n5"}'
+        values: '4000000000x10'
+      - series: 'portcullis_node_requested_memory_bytes{job="nodeadm",instance="nodeadm:9105",node="n5"}'
+        values: '1000000000x10'
+      - series: 'portcullis_node_pressure{job="nodeadm",instance="nodeadm:9105",node="n5",condition="MemoryPressure"}'
+        values: '1x10'
+      - series: 'portcullis_node_allocatable_memory_bytes{job="nodeadm",instance="nodeadm:9105",node="n1"}'
+        values: '4000000000x10'
+      - series: 'portcullis_node_requested_memory_bytes{job="nodeadm",instance="nodeadm:9105",node="n1"}'
+        values: '3800000000x10'
+      - series: 'portcullis_node_pressure{job="nodeadm",instance="nodeadm:9105",node="n1",condition="DiskPressure"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 4m59s
+        alertname: PortcullisSmallNodePressure
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PortcullisSmallNodePressure
+        exp_alerts:
+          - exp_labels: {severity: warning, job: nodeadm, instance: "nodeadm:9105", node: n4}
+            exp_annotations:
+              summary: "The small node n4 is under pressure"
+              description: >-
+                Its kubelet reports memory, disk or PID pressure, or its pods request more than 90 %
+                of its allocatable memory. Small nodes run only the Sentinels and the third Vault
+                voter: check what else landed there with kubectl get pods -A -o wide.
+          - exp_labels: {severity: warning, job: nodeadm, instance: "nodeadm:9105", node: n5}
+            exp_annotations:
+              summary: "The small node n5 is under pressure"
+              description: >-
+                Its kubelet reports memory, disk or PID pressure, or its pods request more than 90 %
+                of its allocatable memory. Small nodes run only the Sentinels and the third Vault
+                voter: check what else landed there with kubectl get pods -A -o wide.
+
+  # NodeadmBlind (review M11, fix round 3: critical): nodeadm up, its
+  # snapshots failing since 0 (the age grows); > 90 s from 2m, for 1m →
+  # not at 2m59s, firing at 3m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_nodeadm_snapshot_age_seconds{job="nodeadm",instance="nodeadm:9105"}'
+        values: '0+60x8'
+      - series: 'portcullis_nodeadm_start_time_seconds{job="nodeadm",instance="nodeadm:9105"}'
+        values: '0x8'
+      - series: 'up{job="nodeadm",instance="nodeadm:9105"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 2m59s
+        alertname: PortcullisNodeadmBlind
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PortcullisNodeadmBlind
+        exp_alerts:
+          - exp_labels: {severity: critical, job: nodeadm, instance: "nodeadm:9105"}
+            exp_annotations: &blind
+              summary: nodeadm can't read the cluster
+              description: >-
+                Its cluster snapshots fail (none for over 90 s) or it keeps restarting: the HA
+                gauges are absent, so the other HA alerts can't fire. etcd without quorum looks
+                like this. Run ./portcullis ha status and check nodeadm's log
+                (kubectl -n portcullis-nodeadm logs deploy/nodeadm).
+
+  # NodeadmBlind: nodeadm restarting every 60 s (each start resets the age,
+  # so it never passes 90 s; up stays 1): the third change of its start
+  # time at 3m, for 1m → not at 3m59s, firing at 4m.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_nodeadm_snapshot_age_seconds{job="nodeadm",instance="nodeadm:9105"}'
+        values: '30x10'
+      - series: 'portcullis_nodeadm_start_time_seconds{job="nodeadm",instance="nodeadm:9105"}'
+        values: '0+60x10'
+      - series: 'up{job="nodeadm",instance="nodeadm:9105"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m59s
+        alertname: PortcullisNodeadmBlind
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PortcullisNodeadmBlind
+        exp_alerts:
+          - exp_labels: {severity: critical, job: nodeadm, instance: "nodeadm:9105"}
+            exp_annotations: *blind
+
+  # One restart (a rollout) and healthy snapshots: never blind.
+  - interval: 1m
+    input_series:
+      - series: 'portcullis_nodeadm_snapshot_age_seconds{job="nodeadm",instance="nodeadm:9105"}'
+        values: '30x20'
+      - series: 'portcullis_nodeadm_start_time_seconds{job="nodeadm",instance="nodeadm:9105"}'
+        values: '0x5 300x15'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PortcullisNodeadmBlind
+        exp_alerts: []
+
+  # No HA alert outside HA: a Docker install's series (no nodeadm or front
+  # door target) fire none of them.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="keycloak",instance="keycloak:9000"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PortcullisNodeDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisQuorumAtRisk
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisQuorumLost
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisVolumeDegraded
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisPostgresNotSynchronous
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisFailover
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisDNSFailoverStuck
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisVaultNoActive
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisSmallNodePressure
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: PortcullisNodeadmBlind
+        exp_alerts: []

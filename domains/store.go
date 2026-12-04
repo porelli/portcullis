@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +62,12 @@ type Domain struct {
 	// to; a different configured address makes the records due at start.
 	AppliedIPv4 string `json:"applied_ipv4,omitempty"`
 	AppliedIPv6 string `json:"applied_ipv6,omitempty"`
+	// HAAddrs / HAChanged (high availability, ha.go): each address-set
+	// name's A / AAAA values after the follower's last step, and when it
+	// last changed (one change per name per 60 s).
+	// (Which addresses are the follower's own comes from Records.)
+	HAAddrs   map[string][]string  `json:"ha_addrs,omitempty"`
+	HAChanged map[string]time.Time `json:"ha_changed,omitempty"`
 	// CAAAccountURI: the ACME account URI the live CAA pin was written
 	// with ("" = none written); another current URI makes caa due.
 	CAAAccountURI string `json:"caa_account_uri,omitempty"`
@@ -95,6 +102,10 @@ type RecordRef struct {
 	Name  string `json:"name"`
 	Type  string `json:"type"`
 	Value string `json:"value"`
+	// ID: the provider's record ID where it has one (the HA follower's
+	// address records on porkbun / hetzner): such a ref is ours only while
+	// a live record carries that ID.
+	ID string `json:"id,omitempty"`
 }
 
 // Account is the ACME account (one for all domains).
@@ -231,12 +242,38 @@ func redact(msg string, creds map[string]string) string {
 		if len(v) < 4 {
 			continue
 		}
-		for _, form := range []string{v, fmt.Sprintf("%q", v), url.QueryEscape(v), url.PathEscape(v)} {
+		b := []byte(v)
+		// base64 (an echoed basic-auth header or request body) in the
+		// four alphabets, padding included and stripped.
+		for _, form := range []string{v, fmt.Sprintf("%q", v), url.QueryEscape(v), url.PathEscape(v),
+			base64.StdEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+			base64.URLEncoding.EncodeToString(b), base64.RawURLEncoding.EncodeToString(b)} {
 			msg = strings.ReplaceAll(msg, form, "[redacted]")
 		}
 		if len(v) >= 12 {
 			// A provider might echo a truncated or partly masked token.
 			msg = strings.ReplaceAll(msg, v[:len(v)/2], "[redacted]")
+		}
+	}
+	// A basic-auth header (base64 of user:password) built from a key and
+	// its value, or from two values.
+	var pairs []string
+	for k, v := range creds {
+		if len(v) < 4 {
+			continue
+		}
+		pairs = append(pairs, k+":"+v)
+		for _, w := range creds {
+			if len(w) >= 4 {
+				pairs = append(pairs, v+":"+w)
+			}
+		}
+	}
+	for _, pr := range pairs {
+		b := []byte(pr)
+		for _, form := range []string{base64.StdEncoding.EncodeToString(b), base64.RawStdEncoding.EncodeToString(b),
+			base64.URLEncoding.EncodeToString(b), base64.RawURLEncoding.EncodeToString(b)} {
+			msg = strings.ReplaceAll(msg, form, "[redacted]")
 		}
 	}
 	return msg

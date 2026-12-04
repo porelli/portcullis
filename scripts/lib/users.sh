@@ -175,6 +175,29 @@ lldap_key_seed_runtime_problems() {
   return 0
 }
 
+# LLDAP_READINESS_USER: the name LLDAP's Kubernetes readiness probe logs in
+# as with a public password (charts/portcullis/templates/lldap.yaml); it
+# must never exist (the Hub and enroll refuse it, case-insensitively).
+LLDAP_READINESS_USER=portcullis-readiness-none
+
+# lldap_readiness_user_line — on Kubernetes, a warning line when LLDAP
+# holds a user named $LLDAP_READINESS_USER (final review M6: made by hand,
+# in LLDAP's own UI; LLDAP's names are lowercase), or when that couldn't be
+# checked; nothing when it doesn't exist. Always returns 0.
+lldap_readiness_user_line() {
+  _rt_is_kube || return 0
+  local tok out
+  [ -n "${LLDAP_ADMIN_PASSWORD:-}" ] && tok="$( (_lldap_login) 2>/dev/null)" || true
+  [ -n "${tok:-}" ] || { echo "the reserved name $LLDAP_READINESS_USER couldn't be checked (no LLDAP admin login)"; return 0; }
+  out="$(_lldap_gql "$tok" 'query($id: String!) { user(userId: $id) { id } }' "$(jq -nc --arg id "$LLDAP_READINESS_USER" '{id: $id}')" 2>/dev/null)" || true
+  case "$(printf '%s' "$out" | jq -r 'if (.data.user.id // "") != "" then "present" elif has("errors") or has("data") then "absent" else "unknown" end' 2>/dev/null)" in
+    present) echo "LLDAP has a user named $LLDAP_READINESS_USER, the name its readiness probe logs in as with a public password: delete that user in LLDAP (if its password is the probe's, LLDAP turns unready and the directory is down)" ;;
+    absent) ;;
+    *) echo "the reserved name $LLDAP_READINESS_USER couldn't be checked (LLDAP didn't answer)" ;;
+  esac
+  return 0
+}
+
 # _lldap_login — prints an LLDAP JWT for the LLDAP admin (LLDAP_ADMIN_PASSWORD).
 _lldap_login() {
   env_require LLDAP_ADMIN_PASSWORD

@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""Unit tests for tests/e2e/e2e_ha_vm.py's pure helpers (no VM, no cluster):
+the writer log's one-history judgement (ha_vm_partition, power_off,
+disk_kill), etcd member names (ha_vm_etcd_remove_member), the redaction of
+setup links and join codes, the WireGuard route parse (ha_vm_nat_relay) and
+the victim rotation's back-off wait. Run by CI unit-tests; stdlib only."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "e2e"))
+
+_d = tempfile.mkdtemp()
+os.chmod(_d, 0o700)
+(Path(_d) / "inventory.json").write_text(json.dumps({
+    "user": "ubuntu", "domain": "ha.example.test", "lan_cidr": "10.0.0.0/16",
+    "vms": [{"vm": "vm1", "node": "node-1", "role": "first", "site": "main", "public": "192.0.2.1", "private": "10.0.0.1"},
+            {"vm": "vm2", "node": "vm2", "role": "server", "site": "main", "public": "192.0.2.2", "private": "10.0.0.2"},
+            {"vm": "vm3", "node": "vm3", "role": "server", "site": "main", "public": "192.0.2.3", "private": "10.0.0.3"},
+            {"vm": "vm4", "node": "vm4", "role": "agent", "site": "edge", "public": "192.0.2.4", "private": "10.1.0.4"}]}))
+os.environ["E2E_HA_VM_DIR"] = _d
+os.environ.pop("E2E_SCENARIOS", None)
+import e2e_ha_vm as m  # noqa: E402
+
+
+class LogConsistent(unittest.TestCase):
+    def test_one_history_passes(self):
+        m.log_consistent([(1, 100, "a"), (2, 101, "a"), (3, 140, "b"), (4, 141, "b")])
+
+    def test_gap_fails(self):
+        with self.assertRaisesRegex(AssertionError, "one history"):
+            m.log_consistent([(1, 100, "a"), (3, 140, "b")])
+
+    def test_repeat_fails(self):  # a fork: two writers continued the same seq
+        with self.assertRaisesRegex(AssertionError, "one history"):
+            m.log_consistent([(1, 100, "a"), (2, 101, "a"), (2, 102, "b")])
+
+    def test_old_writer_back_fails(self):
+        with self.assertRaisesRegex(AssertionError, "wrote again"):
+            m.log_consistent([(1, 100, "a"), (2, 140, "b"), (3, 141, "a")])
+
+    def test_overlap_fails(self):  # two writers at once (b started before a's last line)
+        with self.assertRaisesRegex(AssertionError, "overlap"):
+            m.log_consistent([(1, 100, "a"), (2, 150, "a"), (3, 120, "b")])
+
+    def test_must_start_at_one(self):
+        with self.assertRaisesRegex(AssertionError, "starts at 5"):
+            m.log_consistent([(5, 100, "a"), (6, 101, "a")])
+
+    def test_empty_fails(self):
+        with self.assertRaises(AssertionError):
+            m.log_consistent([])
+
+
+class EtcdMembers(unittest.TestCase):
+    def test_member_of(self):
+        members = ["node-1-1a2b3c", "vm2-4d5e6f", "vm3-2-aa11bb"]
+        self.assertTrue(m.member_of("node-1", members))
+        self.assertTrue(m.member_of("vm3-2", members))
+        self.assertFalse(m.member_of("vm3", ["node-1-1a2b3c", "vm2-4d5e6f"]))
+        # a prefix that isn't a name boundary doesn't count
+        self.assertFalse(m.member_of("vm", members))
+
+
+class Redact(unittest.TestCase):
+    def test_links_and_codes(self):
+        text = "see https://enroll.ha.example.test/invite/AbCdEf0123456789_-xyzAbCdEf0123456789_-xyzAB and pcj2.QUJDREVGR0hJSktMTU5PUFFSU1RVVldY"
+        out = m.redact(text)
+        self.assertNotIn("AbCdEf0123456789", out)
+        self.assertNotIn("QUJDREVGR0hJSktM", out)
+        self.assertIn("/invite/<redacted>", out)
+        self.assertIn("<join code>", out)
+
+
+class WgRoute(unittest.TestCase):
+    def route(self, allowed: str, mesh: str) -> str:
+        real = m.vm
+        m.vm = lambda h, cmd, **kw: allowed
+        try:
+            return m.wg_route("vm4", mesh)
+        finally:
+            m.vm = real
+
+    def test_direct(self):
+        a = "keyA=\t10.215.0.1/32\nkeyB=\t10.215.0.2/32\nkeyC=\t10.215.0.3/32\n"
+        self.assertEqual(self.route(a, "10.215.0.2"), "10.215.0.2")
+
+    def test_through_the_gateway(self):
+        a = "keyA=\t10.215.0.1/32 10.215.0.2/32 10.42.1.0/24\nkeyC=\t10.215.0.3/32\n"
+        self.assertEqual(self.route(a, "10.215.0.2"), "10.215.0.1")
+
+    def test_absent(self):
+        self.assertEqual(self.route("keyA=\t10.215.0.1/32\n", "10.215.0.2"), "")
+
+
+class FreshVictim(unittest.TestCase):
+    def setUp(self):
+        self.real = (m.storage_servers, m.time.sleep, m.note)
+        self.slept = []
+        m.storage_servers = lambda: ["node-1", "vm2", "vm3"]
+        m.time.sleep = self.slept.append
+        m.note = lambda _t: None
+        m.last_cut.clear()
+
+    def tearDown(self):
+        m.storage_servers, m.time.sleep, m.note = self.real
+        m.last_cut.clear()
+
+    def test_never_vm1_and_least_recent(self):
+        m.last_cut.update({"vm2": m.time.time() - 3600})
+        self.assertEqual(m.fresh_victim(), "vm3")  # never cut beats long ago
+        self.assertEqual(self.slept, [])
+
+    def test_waits_out_the_backoff(self):
+        now = m.time.time()
+        m.last_cut.update({"vm2": now - 60, "vm3": now - 120})
+        self.assertEqual(m.fresh_victim(), "vm3")
+        self.assertEqual(len(self.slept), 1)
+        self.assertGreater(self.slept[0], m.BACKOFF_S - 130)
+
+    def test_no_wait_without_fencing(self):
+        now = m.time.time()
+        m.last_cut.update({"vm2": now - 60, "vm3": now - 120})
+        self.assertEqual(m.fresh_victim(need_fence=False), "vm3")
+        self.assertEqual(self.slept, [])
+
+
+
+class ScenarioSelection(unittest.TestCase):
+    """main() under E2E_SCENARIOS: every check() it names is defined (VM run 8
+    died on a NameError, ha_vm_disk_full deleted by an edit, after the two
+    drills before it), and each subset runs exactly its drills plus the ones
+    their needs() pull in. main() runs with the cluster, the browser and
+    check() stubbed: check() records what would run."""
+
+    ALL = ["ha_vm_pebble_issue_sni", "ha_vm_same_site_reach", "ha_vm_partition", "ha_vm_power_off",
+           "ha_vm_disk_kill", "ha_vm_disk_full", "ha_vm_lose_small", "ha_vm_rolling_upgrade",
+           "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_front_door_node",
+           "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
+           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member"]
+    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}}
+
+    def run_main(self, subset):
+        import contextlib
+        import types
+        ran = []
+        saved = {k: getattr(m, k) for k in ("check", "_hub_secret", "retarget_api", "fixtures_ok", "helper_image")}
+        saved_report = m.e2e_ha.report
+        pw = types.ModuleType("playwright.sync_api")
+        pw.sync_playwright = lambda: contextlib.nullcontext(object())
+        mods = {"playwright": types.ModuleType("playwright"), "playwright.sync_api": pw}
+        old_mods = {k: sys.modules.get(k) for k in mods}
+        old_env = os.environ.get(m.scenarios.ENV)
+        try:
+            sys.modules.update(mods)
+            if subset:
+                os.environ[m.scenarios.ENV] = ",".join(subset)
+            else:
+                os.environ.pop(m.scenarios.ENV, None)
+            m.scenarios._WANT = None
+
+            def check(name, fn):
+                self.assertTrue(callable(fn), name)
+                key = name.split(":")[0]
+                if key.startswith("ha_vm_"):
+                    self.assertEqual(fn.__name__, key, f"check {key!r} runs {fn.__name__}")
+                if not m.scenarios.skip(name):
+                    ran.append(key)
+            m.check = check
+            m._hub_secret = lambda: "x"
+            m.retarget_api = lambda *a, **k: None
+            m.fixtures_ok = lambda: None
+            m.helper_image = lambda: "img@sha256:" + "0" * 64
+            m.e2e_ha.report = lambda: 0
+            with open(os.devnull, "w") as dn, contextlib.redirect_stdout(dn):
+                self.assertEqual(m.main(), 0)
+        finally:
+            for k, v in saved.items():
+                setattr(m, k, v)
+            m.e2e_ha.report = saved_report
+            for k, v in old_mods.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+            if old_env is None:
+                os.environ.pop(m.scenarios.ENV, None)
+            else:
+                os.environ[m.scenarios.ENV] = old_env
+            m.scenarios._WANT = None
+        return ran
+
+    def expect(self, subset):
+        want = set(subset)
+        for s in subset:
+            want |= self.PULLED.get(s, set())
+        return ["admin signs in (a setup link, a virtual passkey) through a main ingress node"] + [n for n in self.ALL if n in want]
+
+    def test_all(self):
+        self.assertEqual(self.run_main([]), ["admin signs in (a setup link, a virtual passkey) through a main ingress node"] + self.ALL)
+
+    def test_each_single(self):
+        for n in self.ALL:
+            with self.subTest(n):
+                self.assertEqual(self.run_main([n]), self.expect([n]))
+
+    def test_run_8_subset_and_prefixes(self):
+        six = ["ha_vm_power_off", "ha_vm_disk_kill", "ha_vm_front_door_nodeadm_one_node",
+               "ha_vm_interrupted_removal", "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member"]
+        for k in range(1, len(six) + 1):
+            with self.subTest(k=k):
+                self.assertEqual(self.run_main(six[:k]), self.expect(six[:k]))
+
+
+class SshLost(unittest.TestCase):
+    """vm(): ssh's own exit 255 is named a lost connection with what a fresh
+    connection sees (VM run 10's bare "exit 255"); a command's failure keeps
+    its own message; ssh_ready fails named when the host never answers."""
+
+    def fake(self, body):
+        d = tempfile.mkdtemp()
+        f = Path(d) / "ssh"
+        f.write_text("#!/bin/sh\n" + body + "\n")
+        f.chmod(0o700)
+        return [str(f)]
+
+    def test_255_named(self):
+        old = m.SSH
+        try:
+            m.SSH = self.fake('case "$*" in *boot_id*) echo "abcdef1234"; exit 0;; esac; exit 255')
+            with self.assertRaisesRegex(AssertionError, r"lost SSH to vm4 \(exit 255.*answers \(boot abcdef12\)"):
+                m.vm("vm4", "true")
+        finally:
+            m.SSH = old
+
+    def test_command_failure_kept(self):
+        old = m.SSH
+        try:
+            m.SSH = self.fake('echo "no such unit" >&2; exit 5')
+            with self.assertRaisesRegex(AssertionError, r"vm4: exit 5: no such unit"):
+                m.vm("vm4", "systemctl restart x")
+        finally:
+            m.SSH = old
+
+    def test_timeout_named(self):  # VM run 12: a raw TimeoutExpired from a rebooting host
+        old = m.SSH
+        try:
+            m.SSH = self.fake('case "$*" in *boot_id*) echo "abcdef1234"; exit 0;; esac; sleep 5')
+            self.assertEqual(m.vm("vm2", "cat x", check=False, timeout=1), "")
+            with self.assertRaisesRegex(AssertionError, r"ssh vm2 timed out after 1 s: a fresh connection answers"):
+                m.vm("vm2", "cat x", timeout=1)
+        finally:
+            m.SSH = old
+
+    def test_ready_times_out(self):
+        old = m.SSH
+        try:
+            m.SSH = self.fake('echo "Connection timed out" >&2; exit 255')
+            with self.assertRaisesRegex(AssertionError, r"vm4 doesn't answer SSH before its join .*fails \(exit 255: Connection timed out\)"):
+                m.ssh_ready("vm4", "its join", timeout=0)
+        finally:
+            m.SSH = old
+
+
+class TokenPassword(unittest.TestCase):
+    """The k3s secure token's basic-auth password (VM run 11 sent the whole
+    token: 401 before and after a rotation)."""
+
+    def test_secure(self):
+        self.assertEqual(m.token_password("K10" + "a" * 64 + "::server:s3cr3t\n"), "s3cr3t")
+
+    def test_refused(self):
+        for bad in ("s3cr3t", "K10abc::node:x", "K10abc::server:", "X10abc::server:x"):
+            with self.subTest(bad), self.assertRaisesRegex(AssertionError, "isn't a k3s secure token"):
+                m.token_password(bad)
+
+
+class PendingWhy(unittest.TestCase):
+    """A core pod not running, named with its cause (VM run 13)."""
+
+    def test_gone_local_volume(self):
+        p = {"metadata": {"name": "vault-2"}, "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False",
+             "message": "0/2 nodes are available: 2 node(s) didn't match PersistentVolume's node affinity."}]}}
+        # Never "gone" (VM run 46578880082: the server was live, the spread
+        # refused a second member there): the scheduler's own reason.
+        self.assertEqual(m.pending_why(p), "vault-2 (Pending: its local volume's server can't take it: 0/2 nodes are available: 2 node(s) didn't match PersistentVolume's node affinity.)")
+
+    def test_other(self):
+        p = {"metadata": {"name": "x-1"}, "status": {"phase": "Failed", "conditions": []}}
+        self.assertEqual(m.pending_why(p), "x-1 (Failed)")
+
+class JournalSince(unittest.TestCase):
+    """no_fatal_since's window: since_min back, never before the host's
+    wipe (VM run 46541152232: a re-joined server read its revoked
+    identity's fatal line)."""
+
+    def test_floor_wins_when_later(self):
+        self.assertEqual(m.journal_since(10_000, 3, 9_950), 9_950)
+
+    def test_window_when_no_floor(self):
+        self.assertEqual(m.journal_since(10_000, 3, None), 9_820)
+        self.assertEqual(m.journal_since(10_000, 3, 1_000), 9_820)
+
+    def test_only_the_wiped_host_is_floored(self):
+        # no_fatal_since through its own calls: the wiped vm3 starts at its
+        # floor, a survivor (vm2, never wiped) keeps its full window.
+        seen = []
+
+        def fake_vm(h, command, **kw):
+            if command.startswith("date"):
+                return "10000\n"
+            seen.append((h, command))
+            return ""
+        orig_vm, orig_floor = m.vm, dict(m.JOURNAL_FLOOR)
+        try:
+            m.vm = fake_vm
+            m.JOURNAL_FLOOR.clear()
+            m.JOURNAL_FLOOR["vm3"] = 9_950
+            m.no_fatal_since("vm3")
+            m.no_fatal_since("vm2")
+            m.no_fatal_since("vm2", 15)
+        finally:
+            m.vm = orig_vm
+            m.JOURNAL_FLOOR.clear()
+            m.JOURNAL_FLOOR.update(orig_floor)
+        self.assertIn("--since '@9950'", seen[0][1])
+        self.assertIn("--since '@9820'", seen[1][1])
+        self.assertIn("--since '@9100'", seen[2][1])
+
+    def test_wipe_floors_only_its_host(self):
+        src = (HERE / "e2e" / "e2e_ha_vm.py").read_text()
+        self.assertEqual(src.count("JOURNAL_FLOOR["), 1)
+        self.assertIn("JOURNAL_FLOOR[vmn] = ", src)
+
+
+class Mask(unittest.TestCase):
+    """mask(): every printed line is one ::add-mask:: command (a multi-line
+    print's later lines are plain output: VM runs 46194242002 / 46479942802
+    showed a kubeconfig's client-key-data), each line and each key's value
+    masked."""
+    KC = ("apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: Q0FDRVJUREFUQQ==\n"
+          "    server: https://127.0.0.1:6443\n  name: portcullis\nusers:\n- name: portcullis\n  user:\n"
+          "    client-certificate-data: Q0VSVERBVEFDRVJU\n    client-key-data: S0VZREFUQUtFWURBVEFLRVk=\n")
+
+    def masked(self, *values):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            m.mask(*values)
+        return out.getvalue().splitlines()
+
+    def test_every_line_is_a_command(self):
+        lines = self.masked(self.KC)
+        self.assertTrue(lines)
+        for ln in lines:
+            self.assertTrue(ln.startswith("::add-mask::"), ln)
+
+    def test_key_values_masked(self):
+        got = {ln[len("::add-mask::"):] for ln in self.masked(self.KC)}
+        for v in ("S0VZREFUQUtFWURBVEFLRVk=", "client-key-data: S0VZREFUQUtFWURBVEFLRVk=", "Q0VSVERBVEFDRVJU", "Q0FDRVJUREFUQQ=="):
+            self.assertIn(v, got)
+
+    def test_single_line_value(self):
+        self.assertEqual(self.masked("  tok3n-value \n"), ["::add-mask::tok3n-value"])
+
+
+class CheckFailFast(unittest.TestCase):
+    """check() with E2E_FAIL_FAST (ci.yml's fail_fast, the keep iteration
+    mode): the first failed scenario still gets its settle, then every
+    later check is skipped (its function and settle never run); off, every
+    scenario runs. A failed settle stops the run too."""
+
+    def setUp(self):
+        self.calls = []
+        m.scenarios._STOPPED = None
+        self.addCleanup(setattr, m.scenarios, "_STOPPED", None)
+        self.addCleanup(os.environ.pop, "E2E_FAIL_FAST", None)
+        self.settle_fails = False
+
+        def settle(*a, **k):
+            self.calls.append("settle")
+            if self.settle_fails:
+                self.settle_fails = False
+                raise AssertionError("not settled")
+        patches = [mock.patch.object(m, "settle", settle), mock.patch.object(m, "results", []),
+                   mock.patch("builtins.print"), mock.patch("traceback.print_exc")]
+        patches += [mock.patch.object(m, n, lambda *a, **k: None) for n in ("failure_snapshot", "retarget_api")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fn(self, tag, ok=True):
+        def f():
+            self.calls.append(tag)
+            assert ok, f"{tag} broke"
+        return f
+
+    def run_three(self):
+        m.check("a_first: passes", self.fn("a"))
+        m.check("b_second: fails", self.fn("b", ok=False))
+        m.check("c_third: after the failure", self.fn("c"))
+        return [(n.split(":")[0], ok) for n, ok, _ in m.results]
+
+    def test_on_stops_after_the_failure_and_its_settle(self):
+        os.environ["E2E_FAIL_FAST"] = "true"
+        self.assertEqual(self.run_three(), [("a_first", True), ("b_second", False)])
+        self.assertEqual(self.calls, ["a", "settle", "b", "settle"])
+
+    def test_off_runs_everything(self):
+        os.environ["E2E_FAIL_FAST"] = "false"
+        self.assertEqual(self.run_three(), [("a_first", True), ("b_second", False), ("c_third", True)])
+        self.assertEqual(self.calls, ["a", "settle", "b", "settle", "c", "settle"])
+
+    def test_a_failed_settle_stops_too(self):
+        os.environ["E2E_FAIL_FAST"] = "1"
+        self.settle_fails = True
+        m.check("a_first: passes, its settle doesn't", self.fn("a"))
+        m.check("b_second: skipped", self.fn("b"))
+        self.assertEqual(self.calls, ["a", "settle"])
+        # R36-17: the drill whose settle failed fails itself (one result,
+        # naming the settle), so a cascade fails where it started.
+        self.assertEqual([(n.split(":")[0], ok) for n, ok, _ in m.results], [("a_first", False)])
+        self.assertIn("didn't settle", m.results[0][2])
+
+    def test_a_failed_settle_takes_the_failure_snapshot(self):
+        os.environ["E2E_FAIL_FAST"] = "false"
+        self.settle_fails = True
+        snaps = []
+        with mock.patch.object(m, "failure_snapshot", lambda name: snaps.append(name)):
+            m.check("a_first: passes, its settle doesn't", self.fn("a"))
+        self.assertEqual(len(snaps), 1)
+        self.assertIn("settle", snaps[0])
+
+
+
+class WriteSettled(unittest.TestCase):
+    """Task 36 ruling R36-13: settled.json only when the run's final settle
+    passed; a failed or missing one removes an earlier run's."""
+
+    def test_written_only_on_a_passed_settle(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "settled.json")
+        m.write_settled(d, True, "abc")
+        with open(p) as f:
+            self.assertEqual(json.load(f), {"commit": "abc"})
+        m.write_settled(d, False, "abc")
+        self.assertFalse(os.path.exists(p))
+        m.write_settled(d, True, "abc")
+        m.write_settled(d, None, "")
+        self.assertFalse(os.path.exists(p))
+
+
+
+def _node(name, site="main", ready=True, taints=None, unschedulable=False, cls=None):
+    labels = {"portcullis.io/site": site, "kubernetes.io/hostname": name}
+    if cls:
+        labels["portcullis.io/class"] = cls
+    return {"metadata": {"name": name, "labels": labels},
+            "spec": {"taints": taints or [], "unschedulable": unschedulable},
+            "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}}
+
+
+def _workload(name, replicas, kind="StatefulSet", affinity=None, tolerations=None):
+    t = {"metadata": {"labels": {"portcullis.io/component": name}}, "spec": {"containers": [{"name": "c"}]}}
+    if affinity is not None:
+        t["spec"]["affinity"] = affinity
+    if tolerations is not None:
+        t["spec"]["tolerations"] = tolerations
+    return {"kind": kind, "metadata": {"name": name},
+            "spec": {"replicas": replicas, "selector": {"matchLabels": {"portcullis.io/component": name}}, "template": t}}
+
+
+def _pods(name, nodes):
+    return [{"metadata": {"name": f"{name}-{i}", "labels": {"portcullis.io/component": name}},
+             "spec": {"nodeName": n}, "status": {"phase": "Running"}} for i, n in enumerate(nodes)]
+
+
+MAIN = {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+    {"matchExpressions": [{"key": "portcullis.io/site", "operator": "In", "values": ["main"]}]}]}}}
+SMALL = {"key": "portcullis.io/class", "value": "small", "effect": "NoSchedule"}
+
+
+class Placement(unittest.TestCase):
+    """settle()'s placement check (core Task 36 ruling R36-15): no core
+    workload has more than ceil(replicas / eligible nodes) pods on one node;
+    the error names the workload and the node."""
+    NODES = [_node("node-1"), _node("vm2"), _node("vm3"), _node("vm4", site="edge")]
+
+    def test_spread_passes(self):
+        self.assertEqual(m.placement_problems([_workload("keycloak", 3, affinity=MAIN)], _pods("keycloak", ["node-1", "vm2", "vm3"]), self.NODES), [])
+
+    def test_packed_fails_naming_the_node(self):  # VM run 47078922967: 2 of 3 on vm3
+        got = m.placement_problems([_workload("keycloak", 3, affinity=MAIN)], _pods("keycloak", ["node-1", "vm3", "vm3"]), self.NODES)
+        self.assertEqual(len(got), 1)
+        self.assertIn("keycloak", got[0])
+        self.assertIn("vm3", got[0])
+        self.assertIn("2 of 3", got[0])
+
+    def test_two_replicas_on_three_nodes(self):  # ceil(2/3) = 1
+        self.assertEqual(m.placement_problems([_workload("forward-auth", 2, affinity=MAIN)], _pods("forward-auth", ["vm2", "vm2"]), self.NODES)[0].count("on node vm2"), 1)
+        self.assertEqual(m.placement_problems([_workload("forward-auth", 2, affinity=MAIN)], _pods("forward-auth", ["vm2", "vm3"]), self.NODES), [])
+
+    def test_site_pin_counts_only_main(self):  # vm4 at edge isn't eligible: ceil(4/3) = 2
+        self.assertEqual(m.placement_problems([_workload("x", 4, affinity=MAIN)], _pods("x", ["node-1", "node-1", "vm2", "vm3"]), self.NODES), [])
+        # Without the pin, vm4 counts: ceil(4/4) = 1.
+        self.assertTrue(m.placement_problems([_workload("x", 4)], _pods("x", ["node-1", "node-1", "vm2", "vm3"]), self.NODES))
+
+    def test_untolerated_taint_not_eligible(self):
+        nodes = [_node("node-1"), _node("vm2"), _node("vm3", taints=[SMALL], cls="small")]
+        self.assertEqual(m.placement_problems([_workload("keycloak", 3, affinity=MAIN)], _pods("keycloak", ["node-1", "node-1", "vm2"]), nodes), [])
+        tol = [{"key": "portcullis.io/class", "operator": "Equal", "value": "small", "effect": "NoSchedule"}]
+        self.assertTrue(m.placement_problems([_workload("sentinel", 3, affinity=MAIN, tolerations=tol)], _pods("sentinel", ["node-1", "node-1", "vm2"]), nodes))
+
+    def test_not_ready_or_cordoned_not_eligible(self):
+        nodes = [_node("node-1"), _node("vm2"), _node("vm3", ready=False)]
+        self.assertEqual(m.placement_problems([_workload("k", 3, affinity=MAIN)], _pods("k", ["node-1", "node-1", "vm2"]), nodes), [])
+        nodes = [_node("node-1"), _node("vm2"), _node("vm3", unschedulable=True)]
+        self.assertEqual(m.placement_problems([_workload("k", 3, affinity=MAIN)], _pods("k", ["node-1", "node-1", "vm2"]), nodes), [])
+
+    def test_notin_and_one_replica(self):
+        aff = {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+            {"matchExpressions": [{"key": "portcullis.io/site", "operator": "In", "values": ["main"]},
+                                  {"key": "portcullis.io/class", "operator": "NotIn", "values": ["small"]}]}]}}}
+        nodes = [_node("node-1"), _node("vm2"), _node("vm3", cls="small")]
+        self.assertEqual(m.placement_problems([_workload("lldap", 2, kind="Deployment", affinity=aff)], _pods("lldap", ["node-1", "vm2"]), nodes), [])
+        self.assertTrue(m.placement_problems([_workload("lldap", 2, kind="Deployment", affinity=aff)], _pods("lldap", ["vm2", "vm2"]), nodes))
+        self.assertEqual(m.placement_problems([_workload("hub", 1, kind="Deployment")], _pods("hub", ["vm2"]), nodes), [])
+
+    def test_terminating_and_finished_pods_ignored(self):
+        pods = _pods("k", ["node-1", "vm3", "vm3"])
+        pods[2]["metadata"]["deletionTimestamp"] = "2026-12-03T00:00:00Z"
+        self.assertEqual(m.placement_problems([_workload("k", 3, affinity=MAIN)], pods, self.NODES), [])
+        pods[2] = dict(pods[2], metadata={"name": "k-2", "labels": {"portcullis.io/component": "k"}}, status={"phase": "Succeeded"})
+        self.assertEqual(m.placement_problems([_workload("k", 3, affinity=MAIN)], pods, self.NODES), [])
+
+
+
+
+class LonghornProblems(unittest.TestCase):
+    """R36-17: settle()'s Longhorn check fails on any degraded or faulted
+    volume, attached or detached (a detached faulted volume is the one a
+    pod can't start on: VM run 47215407597, the Hub's hub-state-r)."""
+
+    def vol(self, name, state, robustness):
+        return {"metadata": {"name": name}, "status": {"state": state, "robustness": robustness}}
+
+    def test_healthy_and_idle_pass(self):
+        self.assertEqual(m.longhorn_problems([self.vol("a", "attached", "healthy"), self.vol("b", "detached", "unknown")]), [])
+
+    def test_faulted_detached_fails(self):
+        self.assertEqual(m.longhorn_problems([self.vol("h", "detached", "faulted")]), ["h: detached, faulted"])
+
+    def test_degraded_attached_fails(self):
+        self.assertEqual(m.longhorn_problems([self.vol("d", "attached", "degraded")]), ["d: attached, degraded"])
+
+    def test_attached_unknown_fails(self):
+        self.assertEqual(m.longhorn_problems([self.vol("u", "attached", "unknown")]), ["u: attached, unknown"])
+
+
+class CrashloopingPG(unittest.TestCase):
+    """R36-19: settle() runs ha repair-replicas, as an operator following
+    the runbook would, for a CNPG replica crash-looping 5+ times; never for
+    the primary (current or target) or a pod restarted fewer times."""
+
+    def pod(self, name, restarts, reason="CrashLoopBackOff"):
+        return {"metadata": {"name": name}, "status": {"containerStatuses": [
+            {"name": "postgres", "restartCount": restarts, "state": {"waiting": {"reason": reason}}}]}}
+
+    def cl(self, primary="pg-1", target=None):
+        return {"status": {"currentPrimary": primary, "targetPrimary": target or primary}}
+
+    def test_replica_crashlooping(self):
+        self.assertEqual(m.crashlooping_pg([self.pod("pg-1", 0, ""), self.pod("pg-2", 9)], self.cl()), ["pg-2"])
+
+    def test_primary_or_target_never(self):
+        self.assertEqual(m.crashlooping_pg([self.pod("pg-2", 9)], self.cl("pg-2")), [])
+        self.assertEqual(m.crashlooping_pg([self.pod("pg-2", 9)], self.cl("pg-1", "pg-2")), [])
+
+    def test_few_restarts_or_running(self):
+        self.assertEqual(m.crashlooping_pg([self.pod("pg-2", 2), self.pod("pg-3", 9, "")], self.cl()), [])
+
+
+class UnhealthyCorePods(unittest.TestCase):
+    """R36-21: cluster health reads a CronJob's runs only through its last
+    schedule's outcome, never its old pods; every other core pod must be
+    Running or Succeeded."""
+
+    def pod(self, name, phase, job=None):
+        md = {"name": name}
+        if job:
+            md["ownerReferences"] = [{"kind": "Job", "name": job}]
+        return {"metadata": md, "status": {"phase": phase}}
+
+    def test_cronjob_pods_never_count(self):
+        pods = [self.pod("descheduler-29-a", "Failed", "descheduler-29"), self.pod("keycloak-0", "Running"), self.pod("lldap-schema-x", "Succeeded")]
+        self.assertEqual(m.unhealthy_core_pods(pods, ["descheduler"]), [])
+
+    def test_anything_else_failed_or_pending_counts(self):
+        bad = m.unhealthy_core_pods([self.pod("hub-x", "Failed"), self.pod("vault-2", "Pending"),
+                                     self.pod("x-job-1", "Failed", "x-job"), self.pod("descheduler-1", "Failed")], ["descheduler"])
+        self.assertEqual([p["metadata"]["name"] for p in bad], ["hub-x", "vault-2", "x-job-1", "descheduler-1"])
+
+    def cj(self, sched=None, ok=None, active=None):
+        st = {}
+        if sched:
+            st["lastScheduleTime"] = sched
+        if ok:
+            st["lastSuccessfulTime"] = ok
+        if active:
+            st["active"] = active
+        return {"metadata": {"name": "descheduler"}, "status": st}
+
+    def test_cronjob_outcome(self):
+        self.assertEqual(m.cronjob_problems([self.cj()]), [])  # never ran yet
+        self.assertEqual(m.cronjob_problems([self.cj("2026-12-04T10:03:00Z", "2026-12-04T10:03:20Z")]), [])
+        self.assertEqual(m.cronjob_problems([self.cj("2026-12-04T10:06:00Z", "2026-12-04T10:03:20Z", [{"name": "descheduler-1"}])]), [])  # running
+        got = m.cronjob_problems([self.cj("2026-12-04T10:06:00Z", "2026-12-04T10:03:20Z")])
+        self.assertTrue(got and "descheduler" in got[0] and "10:06:00" in got[0])
+        self.assertTrue(m.cronjob_problems([self.cj("2026-12-04T10:06:00Z")]))  # never succeeded
+
+
+class RebuildRoom(unittest.TestCase):
+    """ha_vm_disk_kill (R36-18: 3 replicas on the 3 storage servers): the
+    killed disk's copy can be rebuilt elsewhere only on a storage node that
+    holds none of the volume's copies; with none, the volume must stay
+    serving, degraded, on the others, and be whole again once the disk is
+    back (settle)."""
+
+    def test_no_room_with_one_copy_per_server(self):
+        self.assertEqual(m.rebuild_room(["node-1", "vm2", "vm3"], ["node-1", "vm2", "vm3"], "vm3"), [])
+
+    def test_room_on_a_fourth_storage_node(self):
+        self.assertEqual(m.rebuild_room(["node-1", "vm2", "vm3", "vm5"], ["node-1", "vm2", "vm3"], "vm3"), ["vm5"])
+
+    def test_two_copies_leave_room(self):
+        self.assertEqual(m.rebuild_room(["node-1", "vm2", "vm3"], ["vm2", "vm3"], "vm3"), ["node-1"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+

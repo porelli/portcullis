@@ -1,0 +1,313 @@
+{{- /* Postgres on CloudNativePG (plan Task 23, D8 "the HA shape always";
+spec §7.4; compose: postgres). The operator is ./portcullis' (namespace
+cnpg-system, ha_install_cnpg: the pinned chart, namespaced mode: no rights
+outside cnpg-system). Here, in cnpg-system:
+  - the Cluster portcullis-pg: portcullis.pgInstances instances (1; in HA
+    min(3, non-small nodes at main), preflight P40); with 2 or 3 one
+    synchronous standby, "preferred" at every count (Task 33b ruling, VM
+    run 46558194034: with "required" at 3, one lost server and one reboot
+    left no standby and every write stopped): with a standby present
+    every commit still waits for it (zero loss on one failure); with none
+    the primary goes on alone, and a commit made then can be lost if the
+    primary dies too before a standby catches up; one instance per host (required anti-affinity), pinned to
+    the primary site in HA and never on a small node (portcullis.sitePin
+    with the class term merged, P36); its volumes on portcullis-core
+    (local: the database replicates itself, spec §8.1 "replicate once"),
+    the K3 owner annotations through inheritedMetadata (uid 26, the image's
+    postgres); priority portcullis-core (ruling I5); no superuser password
+    (enableSuperuserAccess false: the CLI's pg_dump / pg_restore exec into
+    the primary as postgres, peer authentication on the socket); the roles
+    keycloak and lldap with their passwords from the CLI's Secrets
+    portcullis-pg-keycloak / portcullis-pg-lldap (kube_pg_sync_secrets,
+    never Helm), reconciled by the operator; the database keycloak
+    (initdb) and the Database lldap;
+  - the instances' flows (each other on 5432 / 8000, the API server, the
+    operator's status calls on 8000); Postgres 5432 from Keycloak, LLDAP and
+    LLDAP's schema Job only (their egress: netpol-networks.yaml
+    to-postgres). The namespace's default deny, kube-dns and the operator's
+    flows are the CLI's (ha.sh ha_cnpg_policies, applied before the
+    operator: review I4; they outlive this release).
+  - with backup.cnpg.enabled (plan Task 26: a destination set and the
+    barman-cloud plugin installed, ha_install_barman): the plugin as the
+    Cluster's WAL archiver, the ObjectStore portcullis-backup (the keys
+    under <destination>/cnpg, path-style, the credentials from the CLI's
+    Secret backup-destination, gzip, retention backup.cnpg.retention), a
+    daily ScheduledBackup through the plugin, and the instance pods' egress
+    to exactly the destination endpoint's addresses and port.
+Kept on uninstall (helm.sh/resource-policy keep: the data). */ -}}
+{{- $bk := .Values.backup.cnpg -}}
+{{- $cns := .Values.cnpg.namespace -}}
+{{- $n := include "portcullis.pgInstances" . | int -}}
+{{- $ps := dict "pin" true -}}
+{{- if .Values.ha.enabled }}{{ $_ := set $ps "nodeExpressions" (list (dict "key" "portcullis.io/class" "operator" "NotIn" "values" (list "small"))) }}{{ end -}}
+{{- $pin := include "portcullis.sitePin" (dict "root" . "s" $ps) | trim -}}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: portcullis-pg
+  namespace: {{ $cns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+    portcullis.io/component: postgres
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ $n }}
+  imageName: {{ include "portcullis.pgImage" . }}
+  imagePullPolicy: IfNotPresent
+  priorityClassName: portcullis-core
+  enableSuperuserAccess: false
+  enablePDB: {{ gt $n 1 }}
+  {{- /* A restart's smart shutdown gives up after 15 s, then a fast one
+  (crash-safe; WAL not yet archived stays .ready and is archived after the
+  restart): the default 180 s held Postgres down while an archive command
+  failed (Task 31, found live). stopDelay keeps its 1800 s default. */}}
+  smartShutdownTimeout: 15
+  inheritedMetadata:
+    labels:
+      app.kubernetes.io/managed-by: portcullis
+    annotations:
+      portcullis.io/uid: "26"
+      portcullis.io/gid: "26"
+      portcullis.io/mode: "0700"
+  {{- if ge $n 2 }}
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: preferred
+  {{- end }}
+  {{- if $bk.enabled }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: portcullis-backup
+        {{- /* This install's own archive path (review I1): the plugin
+        defaults serverName to the Cluster's name, so a re-made or restored
+        cluster would hit the previous one's archive (refused as not empty)
+        or share it. */}}
+        {{- if not (regexMatch "^portcullis-pg-[0-9a-f]{8}$" ($bk.serverName | default ""))}}{{ fail "backup.cnpg.serverName must be portcullis-pg-<the install id's first 8 hex>" }}{{ end }}
+        serverName: {{ $bk.serverName }}
+  {{- end }}
+  bootstrap:
+    initdb:
+      database: keycloak
+      owner: keycloak
+      secret:
+        name: portcullis-pg-keycloak
+  managed:
+    roles:
+      - name: keycloak
+        ensure: present
+        login: true
+        passwordSecret:
+          name: portcullis-pg-keycloak
+      - name: lldap
+        ensure: present
+        login: true
+        passwordSecret:
+          name: portcullis-pg-lldap
+  storage:
+    storageClass: portcullis-core
+    size: {{ .Values.cnpg.storageSize }}
+  resources:
+    limits:
+      memory: 1Gi
+    requests:
+      memory: {{ include "portcullis.memRequest" (list . "postgres" "1Gi") }}
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: required
+    {{- with $pin }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.ha.enabled }}
+    tolerations:
+      - key: node.kubernetes.io/not-ready
+        operator: Exists
+        effect: NoExecute
+        tolerationSeconds: 30
+      - key: node.kubernetes.io/unreachable
+        operator: Exists
+        effect: NoExecute
+        tolerationSeconds: 30
+    {{- end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: portcullis-pg-lldap
+  namespace: {{ $cns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  name: lldap
+  owner: lldap
+  ensure: present
+  cluster:
+    name: portcullis-pg
+{{- if $bk.enabled }}
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: portcullis-backup
+  namespace: {{ $cns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+spec:
+  retentionPolicy: {{ $bk.retention | quote }}
+  configuration:
+    destinationPath: {{ required "backup.cnpg.destinationPath is required" $bk.destinationPath | quote }}
+    endpointURL: {{ required "backup.cnpg.endpointURL is required" $bk.endpointURL | quote }}
+    s3AddressingStyle: path
+    s3Credentials:
+      accessKeyId:
+        name: backup-destination
+        key: AWS_ACCESS_KEY_ID
+      secretAccessKey:
+        name: backup-destination
+        key: AWS_SECRET_ACCESS_KEY
+      region:
+        name: backup-destination
+        key: AWS_DEFAULT_REGION
+    wal:
+      compression: gzip
+    data:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: portcullis-pg-daily
+  namespace: {{ $cns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+spec:
+  schedule: {{ $bk.schedule | quote }}
+  {{- /* Not immediate: the CLI starts the first base backup once the
+  Cluster archives (ha.sh kube_backup_after_release); an immediate one
+  raced the instances' restart with the plugin's sidecar. */}}
+  immediate: false
+  backupOwnerReference: self
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+  cluster:
+    name: portcullis-pg
+---
+# The instances' archive and base backups (the plugin's sidecar in each
+# instance pod: cnpg.io/podRole instance, never the operator's Job pods)
+# reach exactly the destination endpoint's addresses (backup.cnpg.
+# endpointCIDRs, resolved by the CLI at every up: ha.sh backup_dest_cidrs,
+# never inside the cluster) on its port (security ruling, Task 26).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portcullis-pg-backup
+  namespace: {{ $cns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: portcullis-pg
+      cnpg.io/podRole: instance
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        {{- if $bk.publicEgress }}
+        {{- /* The destination's addresses rotate (review I3): any public
+        address on 443, never the private / cluster ranges the CLI lists. */}}
+        {{- if ne (int $bk.port) 443 }}{{ fail "backup.cnpg.publicEgress is for port 443 only" }}{{ end }}
+        {{- /* ha.sh BACKUP_DEST_PRIVATE_CIDRS (review NM2: the special-purpose ranges too). */}}
+        {{- range (list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "169.254.0.0/16" "127.0.0.0/8" "0.0.0.0/8" "192.0.0.0/24" "192.0.2.0/24" "198.18.0.0/15" "198.51.100.0/24" "203.0.113.0/24" "192.88.99.0/24" "224.0.0.0/4" "240.0.0.0/4") }}
+        {{- if not (has . $bk.publicExcept) }}{{ fail (printf "backup.cnpg.publicExcept lacks %s" .) }}{{ end }}
+        {{- end }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- range $bk.publicExcept }}
+              - {{ . }}
+              {{- end }}
+        {{- else }}
+        {{- range (required "backup.cnpg.endpointCIDRs is required" $bk.endpointCIDRs) }}
+        {{- if not (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/32$" .) }}{{ fail (printf "backup.cnpg.endpointCIDRs: %s isn't one IPv4 address (/32)" .) }}{{ end }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $bk.port | int }}
+{{- end }}
+---
+# The instances (and the operator's initdb / join Job pods, labelled with
+# the cluster too): each other, the API server; Postgres from Keycloak,
+# LLDAP and LLDAP's schema Job in the core namespace; the status port from
+# the operator.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portcullis-pg
+  namespace: {{ $cns }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: portcullis-pg
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchExpressions:
+              - key: portcullis.io/component
+                operator: In
+                values: ["keycloak", "lldap", "lldap-schema"]
+      ports:
+        - protocol: TCP
+          port: 5432
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: portcullis-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 8000
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: portcullis-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 8000
+    {{- range (required "apiEndpoints is required" .Values.apiEndpoints) }}
+    {{- $p := splitList ":" . }}
+    - to:
+        - ipBlock:
+            cidr: {{ index $p 0 }}/32
+      ports:
+        - protocol: TCP
+          port: {{ index $p 1 }}
+    {{- end }}

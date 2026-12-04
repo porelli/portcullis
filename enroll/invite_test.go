@@ -92,7 +92,8 @@ func TestInviteAPIAuthAndProtectedAccounts(t *testing.T) {
 	if w, _ := apiCreate(t, s, false, "alice", "Bearer wrong"); w.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong secret: %d", w.Code)
 	}
-	for _, u := range []string{"admin", "portcullis-hub"} {
+	// Case-insensitively (final review M6: LLDAP's names are).
+	for _, u := range []string{"admin", "portcullis-hub", "portcullis-readiness-none", "Portcullis-Readiness-None", "PORTCULLIS-HUB", "Admin"} {
 		if w, _ := apiCreate(t, s, false, u, "Bearer "+testAPISecret); w.Code != http.StatusConflict {
 			t.Fatalf("%s via the Hub API: %d", u, w.Code)
 		}
@@ -114,6 +115,12 @@ func TestInviteAPIAuthAndProtectedAccounts(t *testing.T) {
 	}
 	if w, _ := apiCreate(t, s, true, "portcullis-hub", ""); w.Code != http.StatusConflict {
 		t.Fatalf("portcullis-hub via exec: %d", w.Code)
+	}
+	// LLDAP's readiness probe's never-existing user: neither path.
+	for _, u := range []string{"portcullis-readiness-none", "Portcullis-READINESS-none", "Portcullis-Hub"} {
+		if w, _ := apiCreate(t, s, true, u, ""); w.Code != http.StatusConflict {
+			t.Fatalf("%s via exec: %d", u, w.Code)
+		}
 	}
 }
 

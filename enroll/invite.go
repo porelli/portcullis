@@ -78,17 +78,21 @@ import (
 )
 
 const (
-	inviteIdPAlias     = "portcullis-invite"
-	inviteClientID     = "keycloak"
-	inviteCookie       = "portcullis_invite"
-	inviteDefaultTTL   = 72 * time.Hour
-	inviteMaxTTL       = 7 * 24 * time.Hour
-	redemptionTTL      = 10 * time.Minute
-	codeTTL            = 60 * time.Second
-	idTokenTTL         = 5 * time.Minute
-	inviteAPIAddr      = ":8444"          // Hub, bearer secret
-	inviteLocalAddr    = "127.0.0.1:8446" // `enroll invite` via docker exec
-	hubServiceAccount  = "portcullis-hub"
+	inviteIdPAlias    = "portcullis-invite"
+	inviteClientID    = "keycloak"
+	inviteCookie      = "portcullis_invite"
+	inviteDefaultTTL  = 72 * time.Hour
+	inviteMaxTTL      = 7 * 24 * time.Hour
+	redemptionTTL     = 10 * time.Minute
+	codeTTL           = 60 * time.Second
+	idTokenTTL        = 5 * time.Minute
+	inviteAPIAddr     = ":8444"          // Hub, bearer secret
+	inviteLocalAddr   = "127.0.0.1:8446" // `enroll invite` via docker exec
+	hubServiceAccount = "portcullis-hub"
+	// readinessUser: the name LLDAP's Kubernetes readiness probe logs in as
+	// (charts/portcullis/templates/lldap.yaml): it must never exist, so no
+	// invite is ever made for it (Task 33b ruling).
+	readinessUser      = "portcullis-readiness-none"
 	bootstrapAdmin     = "admin"
 	inviteFailPerMin   = 20
 	inviteTokenPattern = `^[A-Za-z0-9_-]{43}$`
@@ -139,7 +143,10 @@ type inviteService struct {
 	domain       string
 	clientSecret string // Keycloak ⇄ enroll OIDC client secret
 	apiSecret    string // Hub ⇄ enroll invite API bearer secret
-	lookupUser   func(string) (*User, error)
+	// nodeadmSecret (HA, §17.5): nodeadm's own bearer; it signs and revokes
+	// only nodeadm's three pki_node roles (nodes.go), nothing else.
+	nodeadmSecret string
+	lookupUser    func(string) (*User, error)
 	// userGroups lists the LLDAP groups of a user; protectedGroups are the
 	// groups whose members only the server may invite (lldap_admin & co.).
 	userGroups      func(string) ([]string, error)
@@ -164,8 +171,8 @@ type inviteService struct {
 	ssh           sshBackend
 	sshUserExists func(string) error
 	// Node certificates (nodes.go, contract §17); nil = 503.
-	signNode   func(ctx context.Context, role, cn, csrPEM string) (*nodeCertResult, error)
-	revokeNode func(ctx context.Context, serial string) error
+	signNode   func(ctx context.Context, role, cn, csrPEM string, nodeadm bool) (*nodeCertResult, error)
+	revokeNode func(ctx context.Context, serial string, nodeadm bool) error
 	now        func() time.Time
 
 	mu          sync.Mutex
@@ -285,7 +292,7 @@ var errAuthenticatorUnavailable = errors.New("the authenticator-app step isn't a
 // Create registers a new invite and returns its token. allowAdmin is true
 // only for the loopback (docker exec) path.
 func (s *inviteService) Create(user, landing string, ttl time.Duration, allowAdmin bool, opt inviteOptions) (string, time.Time, error) {
-	if user == hubServiceAccount || (user == bootstrapAdmin && !allowAdmin) {
+	if reservedUser(user) || (strings.EqualFold(user, bootstrapAdmin) && !allowAdmin) {
 		return "", time.Time{}, errProtected
 	}
 	if opt.Authenticator && allowAdmin {
@@ -334,13 +341,19 @@ func (s *inviteService) Create(user, landing string, ttl time.Duration, allowAdm
 	return token, exp, nil
 }
 
+// reservedUser: the Hub's account or LLDAP's readiness name, compared
+// case-insensitively as LLDAP does (final review M6).
+func reservedUser(user string) bool {
+	return strings.EqualFold(user, hubServiceAccount) || strings.EqualFold(user, readinessUser)
+}
+
 // checkNotProtected: nil unless the user is (now) in a protected group
 // (errProtected; the user's outstanding API invites, redemptions and codes
 // are cancelled) or the lookup fails (errGroupCheck, fail closed). An invite
 // hands over the account: whoever holds the API secret must not be able to
 // take over an administrator.
 func (s *inviteService) checkNotProtected(user, step string) error {
-	if user == hubServiceAccount || user == bootstrapAdmin {
+	if reservedUser(user) || strings.EqualFold(user, bootstrapAdmin) {
 		s.cancelAPI(user)
 		return errProtected
 	}

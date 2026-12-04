@@ -1,7 +1,10 @@
 # Reviewed differences between charts/portcullis and docker-compose.yml
 # (tests/k8s_parity.py). Every entry needs a reason; one that no longer
 # applies fails the check. Kinds: user, caps, env-missing, env-extra, mount,
-# bind, tmpfs-mode, kube-probe.
+# bind, tmpfs-mode, kube-probe. Postgres has no compose-shaped form on
+# Kubernetes at all ("postgres: CNPG on Kubernetes", plan Task 23): it is the
+# CloudNativePG Cluster portcullis-pg, held to its own rules by
+# k8s_parity.py check_postgres.
 
 user:
   # compose has no `user:` (the image's USER); restricted PSA needs the
@@ -17,6 +20,9 @@ user:
 groups:
   - {service: hub, item: "10009", reason: "multiple servers: Docker/Podman primaries only (contract §17.1; Servers is off on Kubernetes)"}
   - {service: wg, item: "10009", reason: "multiple servers: Docker/Podman primaries only (contract §17.1; Servers is off on Kubernetes)"}
+  - {service: group-gate, item: "10001", reason: "contract §4: projected documents (0444), no shared volume: hub_data's group isn't needed on Kubernetes (Task 19a review M6)"}
+  - {service: group-gate, item: "10007", reason: "contract §4: projected documents (0444), no shared volume: vpn_doc's group isn't needed on Kubernetes (Task 19a review M6)"}
+  - {service: wg, item: "10007", reason: "contract §4: projected documents (0444), no shared volume: vpn_doc's group isn't needed on Kubernetes (Task 19a review M6)"}
 
 caps:
   - {service: traefik, item: "NET_BIND_SERVICE->", reason: "non-root on :8000/:8443 needs no capability (the LoadBalancer maps 80/443)"}
@@ -45,6 +51,16 @@ env-missing:
   - {service: wg, item: WG_LINK_CA, reason: "multiple servers: Docker/Podman primaries only (contract §17.1; Servers is off on Kubernetes)"}
 
 env-extra:
+  - {service: hub, item: HUB_DNS_PROVIDER, reason: "Kubernetes: the main domain's DNS provider name for the HA page (Hub Task 15); on Docker the Hub reads core.env's DNS_PROVIDER; a name only, never a credential"}
+  - {service: hub, item: HUB_BACKUP_DESTINATION, reason: "Kubernetes (plan Task 26, Hub Task 15): set when the CLI has a backup destination (PORTCULLIS_BACKUP_S3_URL), its presence only; Docker / Podman have no destination (BACKUP_REPOSITORY)"}
+  - {service: hub, item: HUB_TRAEFIK_PEER, reason: "Kubernetes: the routed apps' NetworkPolicy peer, = the admission params' traefik (kube_traefik_peer; Hub Task 13)"}
+  - {service: vault, item: VAULT_RAFT_NODE_ID, reason: "Kubernetes (plan Task 25): node_id = the pod name (downward API: vault-0…); compose renders the template's default portcullis-vault-1"}
+  - {service: vault, item: VAULT_API_ADDR, reason: "Kubernetes (plan Task 25): <pod>.vault-internal:8200, each voter's own address; compose's default http://vault:8200"}
+  - {service: vault, item: VAULT_CLUSTER_ADDR, reason: "Kubernetes (plan Task 25): <pod>.vault-internal:8201, raft's address; compose's default http://vault:8201"}
+  - {service: vault, item: VAULT_JOIN_TLS_DIR, reason: "Kubernetes (plan Task 25 review M1): the join listener's certificate and the CA retry_join trusts (the CLI's private join CA, Secret secrets-vault-join-tls); compose has one node, no join"}
+  - {service: vault, item: VAULT_RAFT_PERFORMANCE_MULTIPLIER, reason: "Kubernetes HA (controller ruling, Task 33): raft's performance_multiplier 1 (elections in 3-6 s, the voters at one site); empty without HA and absent on compose (one node: Vault's default)"}
+  - {service: vault, item: VAULT_RAFT_PEERS, reason: "Kubernetes (plan Task 25): the voters (1 without HA, 3 in HA), one retry_join per other voter; compose has one node, no retry_join"}
+  - {service: keycloak, item: JAVA_OPTS_KC_HEAP, reason: "Task 19 review I2: the heap capped at 768 Mi on Kubernetes so the 1024 Mi request bounds it (Docker keeps the image's default share of mem_limit); re-measured in Task 33"}
   - {service: traefik, item: TRAEFIK_PROVIDERS_KUBERNETESCRD, reason: "spec §5: the kubernetesCRD provider"}
   - {service: traefik, item: TRAEFIK_PROVIDERS_KUBERNETESCRD_NAMESPACES, reason: "spec §5: exactly the core and the apps namespace"}
   - {service: traefik, item: TRAEFIK_PROVIDERS_KUBERNETESCRD_ALLOWCROSSNAMESPACE, reason: "spec §5: false (routes name edge-local or @file objects)"}
@@ -57,6 +73,7 @@ env-extra:
   - {service: traefik, item: TRAEFIK_ACCESSLOG_FORMAT, reason: "JSON access log: e2e-k3s asserts the client address (ClientHost) through ServiceLB"}
   - {service: hub, item: HUB_SELF_IMAGE, reason: "contract §6: the Hub's own digest, its helper pods' image"}
   - {service: hub, item: HUB_APPS_NAMESPACE, reason: "contract §6: the namespace the Hub's Role covers"}
+  - {service: hub, item: POD_NAME, reason: "contract §20.5: the downward API's pod name, the Hub's identity on its Lease portcullis-hub"}
   - {service: wg, item: WG_ADDR_MODE, reason: "K7: pod — one pod address for every role"}
   - {service: wg, item: WG_POD_IP, reason: "K7: the Downward API status.podIP behind WG_VPN_ADDR / WG_EDGE_ADDR / WG_METRICS"}
 
@@ -80,7 +97,11 @@ mount:
 
 tmpfs-mode:
   - {service: hub, item: /home/hub, reason: "K-P25: emptyDir has no mode (it is 0777); only uid 10001 runs in the pod"}
-  - {service: postgres, item: /var/run/postgresql, reason: "K-P25: emptyDir has no mode (it is 0777, compose's 1777 without the sticky bit); only uid 70 runs in the pod"}
+
+kube-ready:
+  # A readiness exec in place of the compose healthcheck (liveness and
+  # startup stay compose's): checked by ready_login_problems.
+  - {service: lldap, item: "unknown-user login", reason: "Task 33b ruling: a login as portcullis-readiness-none (never exists) is answered 401 only after LLDAP's database lookup, so a pod whose Postgres pool is stuck after a failover leaves the Service; compose has no Service to leave"}
 
 kube-probe:
   # Distroless images without a compose healthcheck: a readiness httpGet
@@ -88,3 +109,4 @@ kube-probe:
   # no probe; Traefik and status see it fail there).
   - {service: forward-auth, item: "/ping:4180", reason: "oauth2-proxy's own /ping: a crash loop was invisible to helm --wait and status"}
   - {service: forward-auth-ext, item: "/ping:4180", reason: "oauth2-proxy's own /ping: a crash loop was invisible to helm --wait and status"}
+  - {service: hub, item: "/healthz:8888", reason: "the Hub listens only once it holds its Lease (contract §20.5): without it a starting Hub was Ready and an endpoint of svc/hub before it listened (Task 33b, k3d run 46159195822)"}

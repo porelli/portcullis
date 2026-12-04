@@ -558,6 +558,8 @@
           "searchScope": ["1"],
           "useTruststoreSpi": ["ldapsOnly"],
           "connectionPooling": ["true"],
+          "connectionTimeout": ["5000"],
+          "readTimeout": ["5000"],
           "pagination": ["true"],
           "enabled": ["true"],
           "priority": ["0"]

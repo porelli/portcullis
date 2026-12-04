@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Unit tests for ci.yml's concurrency rules (CI unit-tests, PyYAML from
+tests/k8s-requirements.txt):
+
+1. the workflow's group: a push or PR supersedes the older run of its ref
+   (cancel-in-progress); workflow_dispatch runs of different `jobs` (or
+   runners) on one ref run side by side (e2e-ha-k3d next to e2e-ha-vm); the
+   same jobs again on the same ref supersede the older one; empty and `all`
+   are one group;
+2. e2e-ha-vm's job group: one constant group for every ref and every jobs
+   input, never cancel-in-progress (one set of test VMs: queued, never side
+   by side, never cancelled).
+
+The group expressions are evaluated (a small evaluator of the GitHub
+expression subset they use), not only compared as text.
+
+Run: /tmp/k8s-venv/bin/python tests/test_ci_concurrency.py
+"""
+import re
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CI = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+
+_TOK = re.compile(r"\s*(?:(?P<s>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|[()!,])|(?P<id>[A-Za-z_][A-Za-z0-9_.-]*))")
+
+
+def _lex(src):
+    out, i = [], 0
+    while i < len(src):
+        m = _TOK.match(src, i)
+        if not m or m.end() == i:
+            if src[i:].strip() == "":
+                break
+            raise ValueError(f"can't lex {src[i:]!r}")
+        i = m.end()
+        if m.group("s") is not None:
+            out.append(("s", m.group("s")[1:-1].replace("''", "'")))
+        elif m.group("op"):
+            out.append(("op", m.group("op")))
+        else:
+            out.append(("id", m.group("id")))
+    return out
+
+
+def evaluate(src, ctx):
+    """A GitHub expression (the subset: strings, context paths, ==, !=, !,
+    &&, ||, parentheses, format(), true/false) under ctx."""
+    toks = _lex(src)
+    pos = [0]
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else (None, None)
+
+    def take(v=None):
+        t = toks[pos[0]]
+        if v is not None and t[1] != v:
+            raise ValueError(f"want {v}, got {t}")
+        pos[0] += 1
+        return t
+
+    def truthy(v):
+        return v not in (None, False, "", 0)
+
+    def eq(a, b):
+        if isinstance(a, str) and isinstance(b, str):
+            return a.lower() == b.lower()
+        return a == b
+
+    def primary():
+        k, v = peek()
+        if v == "(":
+            take("(")
+            r = orx()
+            take(")")
+            return r
+        if v == "!":
+            take("!")
+            return not truthy(primary())
+        if k == "s":
+            take()
+            return v
+        if k == "id":
+            take()
+            if v == "true":
+                return True
+            if v == "false":
+                return False
+            if peek()[1] == "(":
+                take("(")
+                args = [orx()]
+                while peek()[1] == ",":
+                    take(",")
+                    args.append(orx())
+                take(")")
+                assert v == "format", v
+                return re.sub(r"\{(\d+)\}", lambda m: str(args[1 + int(m.group(1))] if args[1 + int(m.group(1))] is not None else ""), args[0])
+            cur = ctx
+            for part in v.split("."):
+                cur = cur.get(part) if isinstance(cur, dict) else None
+            return cur
+        raise ValueError(f"unexpected {k} {v}")
+
+    def cmp():
+        a = primary()
+        while peek()[1] in ("==", "!="):
+            op = take()[1]
+            b = primary()
+            a = eq(a, b) if op == "==" else not eq(a, b)
+        return a
+
+    def andx():
+        a = cmp()
+        while peek()[1] == "&&":
+            take()
+            b = cmp()
+            a = b if truthy(a) else a
+        return a
+
+    def orx():
+        a = andx()
+        while peek()[1] == "||":
+            take()
+            b = andx()
+            a = a if truthy(a) else b
+        return a
+
+    r = orx()
+    assert pos[0] == len(toks), f"trailing tokens in {src!r}"
+    return r
+
+
+def interpolate(text, ctx):
+    """A YAML value with ${{ … }} parts, as the runner renders it."""
+    if not isinstance(text, str):
+        return text
+    whole = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", text, re.S)
+    if whole:
+        return evaluate(whole.group(1), ctx)
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda m: "" if (v := evaluate(m.group(1), ctx)) is None else str(v).lower() if isinstance(v, bool) else str(v), text)
+
+
+def ctx(event, ref="refs/heads/main", **inputs):
+    return {"github": {"workflow": "CI", "ref": ref, "event_name": event}, "inputs": inputs}
+
+
+def dispatch(jobs="all", ref="refs/heads/ha", runner="builder", **more):
+    return ctx("workflow_dispatch", ref, jobs=jobs, runner=runner, scenarios="", keep=False, fail_fast="auto", **more)
+
+
+def wf_group(c):
+    return interpolate(CI["concurrency"]["group"], c)
+
+
+def wf_cancel(c):
+    return interpolate(CI["concurrency"]["cancel-in-progress"], c)
+
+
+class Evaluator(unittest.TestCase):
+    def test_basics(self):
+        c = {"a": {"b": "x"}, "inputs": {"k": True}}
+        self.assertEqual(evaluate("a.b == 'X'", c), True)
+        self.assertEqual(evaluate("a.b != 'x' && 'y' || 'z'", c), "z")
+        self.assertEqual(evaluate("format('-{0}-{1}', a.b, 'q')", c), "-x-q")
+        self.assertEqual(evaluate("inputs.k && 'on' || ''", c), "on")
+        self.assertEqual(evaluate("!(a.b == 'x')", c), False)
+
+
+class WorkflowGroup(unittest.TestCase):
+    def test_push_and_pr_supersede_their_ref(self):
+        for ev in ("push", "pull_request"):
+            c1, c2 = ctx(ev), ctx(ev)
+            self.assertEqual(wf_group(c1), wf_group(c2))
+            self.assertEqual(wf_group(c1), "ci-CI-refs/heads/main")
+            self.assertIs(wf_cancel(c1), True, ev)
+        self.assertNotEqual(wf_group(ctx("push")), wf_group(ctx("push", "refs/heads/other")))
+
+    def test_workflow_call_never_cancelled(self):
+        self.assertIs(wf_cancel(ctx("workflow_call")), False)
+
+    def test_k3d_and_vm_dispatches_run_side_by_side(self):
+        k3d, vm = dispatch("e2e-ha-k3d"), dispatch("e2e-ha-vm")
+        self.assertNotEqual(wf_group(k3d), wf_group(vm))
+        self.assertNotEqual(wf_group(dispatch("e2e-ha-k3d", runner="github")), wf_group(vm))
+        # Neither is a push's group either.
+        self.assertNotEqual(wf_group(k3d), wf_group(ctx("push", "refs/heads/ha")))
+
+    def test_the_same_dispatch_again_supersedes(self):
+        self.assertEqual(wf_group(dispatch("e2e-ha-k3d")), wf_group(dispatch("e2e-ha-k3d")))
+        self.assertIs(wf_cancel(dispatch("e2e-ha-k3d")), True)
+        self.assertEqual(wf_group(dispatch("")), wf_group(dispatch("all")))
+        self.assertNotEqual(wf_group(dispatch("e2e-ha-k3d", ref="refs/heads/a")), wf_group(dispatch("e2e-ha-k3d", ref="refs/heads/b")))
+
+
+class VmJobGroup(unittest.TestCase):
+    def test_one_global_group_never_cancelled(self):
+        cc = CI["jobs"]["e2e-ha-vm"].get("concurrency")
+        self.assertIsInstance(cc, dict, "e2e-ha-vm needs a job-level concurrency group")
+        self.assertNotIn("${{", str(cc["group"]), "the VM group must be one constant (every ref, every jobs input)")
+        groups = {interpolate(cc["group"], c) for c in (dispatch("e2e-ha-vm"), dispatch("all", ref="refs/heads/main"),
+                                                        dispatch("e2e-ha-k3d,e2e-ha-vm", ref="refs/heads/x"))}
+        self.assertEqual(len(groups), 1)
+        self.assertIs(cc.get("cancel-in-progress"), False)
+
+    def test_vm_only_on_the_builder_by_dispatch(self):
+        job = CI["jobs"]["e2e-ha-vm"]
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.runner == 'builder'", job["if"])
+
+
+class KeepInputs(unittest.TestCase):
+    def test_fail_fast_env(self):
+        e = CI["env"]["E2E_FAIL_FAST"]
+        for keep, ff, want in ((False, "auto", ""), (True, "auto", "true"), (True, "false", ""),
+                               (False, "true", "true"), (True, "true", "true")):
+            self.assertEqual(interpolate(e, dispatch("e2e-ha-k3d") | {"inputs": {"keep": keep, "fail_fast": ff}}), want, (keep, ff))
+        for ev in ("push", "pull_request", "workflow_call"):
+            self.assertEqual(interpolate(e, ctx(ev)), "", ev)
+
+    def test_k3d_keep_only_on_the_builder(self):
+        e = CI["jobs"]["e2e-ha-k3d"]["env"]["E2E_HA_K3D_KEEP"]
+        self.assertEqual(interpolate(e, dispatch("e2e-ha-k3d") | {"inputs": {"keep": True, "runner": "builder"}}), "true")
+        self.assertEqual(interpolate(e, dispatch("e2e-ha-k3d") | {"inputs": {"keep": True, "runner": "github"}}), "")
+        self.assertEqual(interpolate(e, ctx("push")), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

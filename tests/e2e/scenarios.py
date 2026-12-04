@@ -27,6 +27,13 @@ shell assertions) still run. A scenario that builds on an earlier one's
 state (the runners' needs()) fails closed when that one wasn't named: name
 both.
 
+E2E_FAIL_FAST (ci.yml's workflow_dispatch input `fail_fast`; on by default
+with keep=true, the iteration mode): a runner's check() calls failed(name)
+after a failed scenario and its settle, and stopped(name) before each later
+check: once one failed, every later check is skipped (SKIP, "fail fast"),
+the runner exits non-zero, and the job's evidence collection still runs.
+Off (unset, empty, 0, false): every scenario runs, as before.
+
     python3 tests/e2e/scenarios.py list [<runner.py>…]
     python3 tests/e2e/scenarios.py check --jobs "<jobs input>" --scenarios "<names>" [--workflow ci.yml]
 """
@@ -188,6 +195,34 @@ def skip(name: str) -> bool:
     if wanted(name):
         return False
     print(f"SKIP: {name} ({ENV})", flush=True)
+    return True
+
+
+FAIL_FAST_ENV = "E2E_FAIL_FAST"
+_STOPPED: str | None = None
+
+
+def fail_fast() -> bool:
+    """Whether E2E_FAIL_FAST is on (1, true, yes, on)."""
+    return os.environ.get(FAIL_FAST_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def failed(name: str) -> None:
+    """For a runner's check(): a scenario (or its settle) failed. With
+    E2E_FAIL_FAST the run stops here: every later check is skipped."""
+    global _STOPPED
+    if fail_fast() and _STOPPED is None:
+        _STOPPED = name.split(":", 1)[0]
+        print(f"fail fast ({FAIL_FAST_ENV}): stopping after {_STOPPED}; the later scenarios are skipped "
+              "(the job's evidence collection still runs)", flush=True)
+
+
+def stopped(name: str) -> bool:
+    """For a runner's check(): True (and says so) once fail fast stopped the
+    run (a check keyed `finally` still runs: its cleanup)."""
+    if _STOPPED is None or "finally" in keys(name):
+        return False
+    print(f"SKIP: {name} (fail fast: stopped after {_STOPPED})", flush=True)
     return True
 
 

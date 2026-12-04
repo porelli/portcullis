@@ -86,7 +86,11 @@ done
 
 # Every command listed in `portcullis help` must answer --help with its usage.
 COMMANDS="$(printf '%s\n' "$HELP" | sed -n 's/^  \([a-z][a-z -]*[a-z]\)  .*/\1/p')"
-expect_eq "help lists 56 commands" "$(printf '%s\n' "$COMMANDS" | wc -l | tr -d ' ')" 56
+expect_eq "help lists 63 commands" "$(printf '%s\n' "$COMMANDS" | wc -l | tr -d ' ')" 63
+# plan Tasks 30 / 31 (Task 30 review M6): the cluster-node and HA commands.
+for c in "node add" "node list" "node remove" "node revoke" "ha status" "ha enable" "ha repair-replicas"; do
+  case "$HELP" in *"  $c  "*) t_pass "help lists $c" ;; *) t_fail "help misses $c" ;; esac
+done
 while IFS= read -r c; do
   # shellcheck disable=SC2086
   run $c --help
@@ -115,7 +119,7 @@ expect_eq "every --help works with no engine: the engine was never asked" "$(cat
 run init --help
 case "$OUT" in *"--runtime docker|podman"*"CONTAINER_RUNTIME"*"never switched"*) t_pass "init --help documents --runtime" ;; *) t_fail "init --help lacks --runtime" ;; esac
 
-for g in vault pki keycloak oidc dns cert config signin vpn mail; do
+for g in vault pki keycloak oidc dns cert config signin vpn mail node ha; do
   run "$g";        expect_eq "'$g' without subcommand exits 2" "$RC" 2
   run "$g" --help; expect_eq "'$g --help' exits 0" "$RC" 0
   run "$g" bogus;  expect_eq "'$g bogus' exits 2" "$RC" 2
@@ -143,6 +147,14 @@ backup schedule|--systemd is required
 backup schedule --systemd --on-calendar|--on-calendar needs a value
 backup schedule --cron|unknown argument: --cron
 restore|expected <backup-dir> or --from-offsite
+backup destination|expected set, show, test or unset
+backup destination bogus|unknown subcommand: bogus
+backup destination set|expected <url> (the credentials come from stdin)
+backup destination set --allow-rotating-addresses|expected <url> (the credentials come from stdin)
+backup destination set https://s3.example.org/b AKIASECRET|the credentials come from stdin, never argv
+backup destination set --allow-rotating-addresses https://s3.example.org/b AKIASECRET|the credentials come from stdin, never argv
+backup destination set https://s3.example.org/b --allow-rotating-addresses AKIASECRET|the credentials come from stdin, never argv
+backup destination show extra|unknown argument: extra
 restore a b|unexpected argument: b
 restore --frob|unknown option: --frob
 version --bogus|unknown argument: --bogus
@@ -153,7 +165,6 @@ init --frob|unknown argument: --frob
 init --runtime|--runtime needs a value
 init --runtime lxc|--runtime must be docker, podman or kubernetes
 init --runtime docker --kube-context ci|--kube-context goes with --runtime kubernetes
-init --runtime kubernetes|--runtime kubernetes needs --kube-context
 init --kube-context|--kube-context needs a value
 vault init --rotate-enroll-secret|unknown argument
 pki setup --with-server-certs|unknown argument
@@ -188,6 +199,29 @@ lldap-ui now|unknown argument: now
 signin reset-core --force|unknown argument: --force
 kube check --now|unknown argument: --now
 kube frob|unknown subcommand: frob
+node frob|unknown subcommand: frob
+node add|expected <id>
+node add Bad|invalid node id: Bad
+node add n4 n5|unexpected argument: n5
+node add n4 --role boss|--role must be server or agent
+node add n4 --class huge|--class must be small, home or cloud
+node add n4 --site Main|--site must match
+node add n4 --role|--role needs a value
+node add n4 --code pcj2.x|unknown option: --code
+node list now|unexpected argument: now
+node list --all|unknown option: --all
+node remove|expected <id>
+node remove x;y|invalid node id
+node remove n4 n5|unexpected argument: n5
+node revoke|expected <id>
+node revoke n4 --force|unknown option: --force
+ha frob|unknown subcommand: frob
+ha status now|unexpected argument: now
+ha status --yes|unknown option: --yes
+ha enable --force|unknown option: --force
+ha enable --json|unknown option: --json
+ha repair-replicas --json|unknown option: --json
+ha repair-replicas now|unexpected argument: now
 signin reset-core|no terminal to confirm on: pass --yes
 vpn init extra|unexpected argument: extra
 vpn init --builtin|--builtin needs a value
@@ -289,9 +323,31 @@ expect_eq "mail enable on podman with port start 80 → refused naming net.ipv4.
 
 # ── no secret on a command line (CLAUDE.md: stdin, -H @<(...), key=-, jq
 # --rawfile / env.X) ── lines marked "secret-argv-ok" are reviewed exceptions.
-ARGV_RE='--from-literal|--set(-string|-json)?[ =][^ ]*(secrets/|\$\(cat|PASSWORD|SECRET|TOKEN|SEED)|--arg(json)? [A-Za-z_]+ "?\$\(cat|--arg(json)? [A-Za-z_]+ "?\$\{?[A-Za-z_]*(PASSWORD|SECRET|TOKEN|PASS|SEED)\b|--(admin-)?password[ =]"?\$|--token[ =]"?\$|(PASSWORD|SECRET|TOKEN|SEED)=[^ ]*\$\(cat |(-e|--env)[ =]"?LLDAP_KEY_SEED=|LLDAP_KEY_SEED=[^ ]*\$'
-HITS="$(grep -nE -e "$ARGV_RE" "$HERE/../portcullis" "$HERE"/../scripts/lib/*.sh | grep -v 'secret-argv-ok' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+ARGV_RE='--from-literal|--set(-string|-json)?[ =][^ ]*(secrets/|\$\(cat|PASSWORD|SECRET|TOKEN|SEED)|--arg(json)? [A-Za-z_]+ "?\$\(cat|--arg(json)? [A-Za-z_]+ "?\$\{?[A-Za-z_]*(PASSWORD|SECRET|TOKEN|PASS|SEED)\b|--(admin-)?password[ =]"?\$|--token[ =]"?\$|(PASSWORD|SECRET|TOKEN|SEED)=[^ ]*\$\(cat |(-e|--env)[ =]"?LLDAP_KEY_SEED=|LLDAP_KEY_SEED=[^ ]*\$|K3S_TOKEN=|--new-token|--agent-token[ =]'
+HITS="$(grep -nE -e "$ARGV_RE" "$HERE/../portcullis" "$HERE"/../scripts/lib/*.sh "$HERE/../nodeadm/join.sh" | grep -v 'secret-argv-ok' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
 expect_eq "no secrets on argv in the CLI" "$HITS" ""
+# HA (Task 17): the grep covers the k3s installer (the token reaches k3s as
+# --token-file only, the mesh key through wg-quick's PostUp file).
+expect_eq "the argv grep covers scripts/lib/kube_install.sh" "$(printf '%s\n' "$HERE"/../scripts/lib/*.sh | grep -c '/kube_install\.sh$')" 1
+# HA (Task 21): and nodeadm's join script (the join code from /dev/tty or a
+# 0600 --code-file, to the nodeagent on stdin) and scripts/lib/node.sh
+# (the server token and nodeadm's bearer through --from-file).
+expect_eq "the argv grep covers nodeadm/join.sh and scripts/lib/node.sh" \
+  "$(grep -cE '^HITS=.*/nodeadm/join\.sh"' "$0"):$(printf '%s\n' "$HERE"/../scripts/lib/*.sh | grep -c '/node\.sh$')" "1:1"
+# join.sh: the code never on argv (an argument is refused), read with echo
+# off or from a root-owned 0600 file, and given to the nodeagent on stdin.
+JS="$HERE/../nodeadm/join.sh"
+expect_eq "join.sh reads the code with echo off, checks --code-file's mode/owner, pipes it to nodeagent join" \
+  "$(grep -c 'stty -echo </dev/tty' "$JS"):$(grep -c '"600 0"' "$JS"):$(grep -c 'nodeagent" join < "$work/code"' "$JS")" "1:1:1"
+OUT="$(sh "$JS" pcj2.secret 2>&1; echo "rc=$?")"
+case "$OUT" in *"the join code is a secret"*"rc=2") t_pass "join.sh refuses the code as an argument (exit 2)" ;; *) t_fail "join.sh argv: $OUT" ;; esac
+# Piped, it runs the copy it verified (review M4): fetched, checked, exec'd
+# with the code in its 0600 file; the internal --parent-work names only a
+# join work directory.
+expect_eq "join.sh piped: the verified download is what runs (exec after the sha256 check)" \
+  "$(grep -c '^  exec sh "$work/join.sh" --code-file "$work/code" --parent-work "$work"$' "$JS"):$(awk '/curl .*"\$work\/join.sh"/{c=NR} /exec sh "\$work\/join.sh"/{e=NR} /sha256sum "\$work\/join.sh"/{v=NR} END{print (c<v && v<e) ? "ordered" : "unordered"}' "$JS")" "1:ordered"
+OUT="$(sh "$JS" --parent-work /etc 2>&1; echo "rc=$?")"
+case "$OUT" in *"rc=2"|*"run it as root"*"rc=1") t_pass "join.sh: --parent-work outside a join work directory is refused (or root is asked first)" ;; *) t_fail "join.sh parent-work: $OUT" ;; esac
 # Container root is the operator under rootless Podman: an operator-owned
 # file is chowned to ct_operator_id, never $(id -u) (a subuid there).
 # Contract §6: the engine socket reaches only the two socket proxies, from
@@ -444,7 +500,7 @@ cp "$HERE/../docker-compose.yml" "$WORK/gen/"
 if python3 -c 'import yaml' 2>/dev/null; then
   python3 "$WORK/gen/scripts/gen-images-yaml.py"
   expect_eq "gen-images-yaml.py --check: a fresh file passes" "$(python3 "$WORK/gen/scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "rc=0"
-  sed -i.bak 's/postgres:18[^ ]*/postgres:17/' "$WORK/gen/charts/portcullis/images.yaml"
+  sed -i.bak 's/vault:2[^ ]*/vault:1/' "$WORK/gen/charts/portcullis/images.yaml"
   expect_eq "gen-images-yaml.py --check: a stale file → exit 1" "$(python3 "$WORK/gen/scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "charts/portcullis/images.yaml is stale: run scripts/gen-images-yaml.py
 rc=1"
   expect_eq "charts/portcullis/images.yaml is current" "$(python3 "$HERE/../scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "rc=0"
@@ -607,9 +663,14 @@ expect_eq "worker leave (agent unreachable): every listed app down, then the age
 
 # Ruling P30: --privileged only in the CI's docker:dind worker (and the
 # local runner containers, e2e-k3s-local, run-job and the builder's runner-loop), each on its line marked
-# "# reviewed exception"; never privileged: true in a compose file.
+# "# reviewed exception"; never privileged: true in a compose file. HA
+# (plan Task 24): SNR's agent template (its privileged line marked
+# reviewed exception; portcullis-fencing-pods admits only that pod) and its
+# vendored, sha256-pinned upstream copy (unedited) are the two others.
 expect_eq "--privileged only in .github/ci/e2e-servers-worker.sh (and the local runner containers), next to # reviewed exception; no privileged: true anywhere" \
-  "$(git -C "$ROOT_DIR_SOCK" grep -n -e '--privileged' -e 'privileged: *true' -- . ':!tests/test_cli.sh' ':!*.md' | grep -vE '^\.github/ci/(e2e-servers-worker|e2e-k3s-local|local/run-job|local/runner/runner-loop)\.sh:[0-9]+:.*--privileged.*# reviewed exception$' || true)" ""
+  "$(git -C "$ROOT_DIR_SOCK" grep -n -e '--privileged' -e 'privileged: *true' -- . ':!tests/test_cli.sh' ':!*.md' | grep -vE '^\.github/ci/(e2e-servers-worker|e2e-k3s-local|local/run-job|local/runner/runner-loop)\.sh:[0-9]+:.*--privileged.*# reviewed exception$' \
+     | grep -vE '^kube/ha/fencing/agent-daemonset\.yaml\.tmpl:[0-9]+: +privileged: true  # reviewed exception: SNR resets the node; portcullis-fencing-pods pins this pod$' \
+     | grep -vE '^kube/ha/fencing/upstream/self-node-remediation-deamonset\.yaml\.tmpl:[0-9]+: +privileged: true$' || true)" ""
 expect_eq "the dind worker's privileged run is there (the exception the lint above allows)" \
   "$(grep -c -- '--privileged.*# reviewed exception$' "$ROOT_DIR_SOCK/.github/ci/e2e-servers-worker.sh")" 1
 expect_eq "worker join: an install under /root (the agent can't traverse it) → refused" \
@@ -714,6 +775,10 @@ expect_eq "the rt_* lint catches a docker call in a function without the guard" 
 case "$(printf '%s\n' '  jq -n --arg p "$(cat "$f")" x' '  jq --arg pass "$LLDAP_ADMIN_PASSWORD"' '  kube_ctl create secret generic x --from-literal=a=b' '  kube_helm upgrade --set hub.secret=$(cat secrets/hub/x)' '  helm upgrade --set-string pw=$POSTGRES_PASSWORD' '  docker run -e LLDAP_KEY_SEED="$(cat "$f")" x' '  jq --arg s "$LLDAP_KEY_SEED" x' | grep -cE -e "$ARGV_RE")" in
   7) t_pass "argv secret pattern catches --arg \"\$(cat ...)\", secret variables, --from-literal, --set with a secret and LLDAP's key seed" ;; *) t_fail "argv secret pattern" ;; esac
 
+# Task 26: the backup destination's help; the credentials from stdin only.
+run backup destination --help
+expect_eq "backup destination --help exits 0" "$RC" 0
+case "$OUT" in *"STDIN ONLY"*"AWS_ACCESS_KEY_ID="*"never a key"*) t_pass "backup destination --help: credentials from stdin, show never prints a key" ;; *) t_fail "backup destination --help: $OUT" ;; esac
 # version and backup schedule work without .env (and without docker).
 run version
 expect_eq "version without .env exits 0" "$RC" 0
@@ -808,6 +873,11 @@ expect_eq "init: CONTAINER_RUNTIME=kubernetes in .env, --runtime docker → refu
 rm -f "$PORTCULLIS_ROOT/.env"
 RC=0; PATH="$WORK/kbin:$PATH" KUBE_CALLS="$WORK/kube-calls" "$CLI" init --env-only --non-interactive --domain ci.example.org --dns-provider none --runtime kubernetes --kube-context prod >/dev/null 2>"$WORK/err" </dev/null || RC=$?
 expect_eq "init --runtime kubernetes: a context that doesn't exist → refused, no .env" "$RC:$(grep -c "kube context prod doesn't exist" "$WORK/err"):$(test -e "$PORTCULLIS_ROOT/.env" && echo yes || echo no)" "1:1:no"
+# Without --kube-context, init installs k3s on this host (T17 b): the host
+# checks come first (here: not Linux → refused), nothing written.
+RC=0; PATH="$WORK/kbin:$PATH" KUBE_CALLS="$WORK/kube-calls-noctx" KUBE_INSTALL_OS=Darwin "$CLI" init --env-only --non-interactive --domain ci.example.org --dns-provider none --runtime kubernetes >/dev/null 2>"$WORK/err" </dev/null || RC=$?
+expect_eq "init --runtime kubernetes without --kube-context → the k3s install's host checks (Linux only), no .env, no cluster call" \
+  "$RC:$(grep -c 'init installs k3s on Linux only' "$WORK/err"):$(test -e "$PORTCULLIS_ROOT/.env" && echo yes || echo no):$(cat "$WORK/kube-calls-noctx" 2>/dev/null | grep -vc '^config get-contexts' || true)" "1:1:no:0"
 run init --env-only --non-interactive --domain ci.example.org --dns-provider none --runtime docker
 expect_eq "init --env-only succeeds" "$RC" 0
 ENVF="$PORTCULLIS_ROOT/.env"
@@ -1420,6 +1490,55 @@ expect_eq "init: second up is 'up hub'" \
   "$(printf '%s\n' "$calls" | tail -1 | tr -s ' ')" "up hub"
 expect_eq "init: tighten runs at the end (after the Hub's up)" "$(cat "$WORK/tighten-at" 2>/dev/null)" "$(printf '%s\n' "$calls" | wc -l | tr -d ' ')"
 
+# ── test_docker_init_unchanged (HA, Task 17): a Docker init gains no prompt,
+# step, service or .env key. Its transcript (init --env-only through the
+# CLI, then the whole init_run with the stubs above and its compose calls)
+# and its .env key set equal the fixtures committed with Task 17.
+DI="$WORK/docker-init"; rm -rf "$DI"; mkdir -p "$DI/a" "$DI/b/certs" "$DI/b/secrets"
+{
+  echo "== init --env-only --runtime docker"
+  RC=0; PORTCULLIS_ROOT="$DI/a" "$CLI" init --env-only --runtime docker --non-interactive --domain ci.example.org --dns-provider none 2>&1 </dev/null || RC=$?
+  echo "rc=$RC"
+  echo "== init_run (stubbed), runtime docker"
+  : > "$DC_CALLS"
+  (
+    export PATH="$WORK/dcbin:$PATH" LLDAP_ACCOUNT_CHANGED PORTCULLIS_ROOT="$DI/b"
+    unset CONTAINER_RUNTIME
+    # shellcheck disable=SC1091
+    . "$HERE/../scripts/lib/common.sh"
+    # shellcheck disable=SC1091
+    # LLDAP's key seed (users.sh, from main): init makes it, as the CLI
+    # does; the stubs below then replace users.sh's account / invite steps.
+    # shellcheck disable=SC1091
+    . "$HERE/../scripts/lib/users.sh"
+    # shellcheck disable=SC1091
+    . "$WORK/test-init-stub.sh"
+    # The stub engine answers every volume as present: no old users.db here.
+    lldap_key_seed_new_on_old_data() { :; }
+    # shellcheck disable=SC1091
+    . "$HERE/../scripts/lib/stack.sh"
+    # shellcheck disable=SC2034  # read by init_run
+    INIT_INTERACTIVE=false
+    init_run ci.example.org admin@ci.example.org none false true false docker "" 2>&1 </dev/null
+    echo "rc=$?"
+  )
+  echo "== compose calls"
+  cat "$DC_CALLS"
+} 2>&1 | sed "s#$WORK#<WORK>#g" > "$DI/transcript.txt"
+env_keys() { grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$1" | tr -d '=' | sort -u; }
+{ env_keys "$DI/a/.env"; echo "--"; env_keys "$DI/b/.env"; } > "$DI/env-keys.txt"
+FX="$HERE/fixtures"
+if diff -u "$FX/docker-init-transcript.txt" "$DI/transcript.txt" > "$DI/t.diff" 2>&1; then
+  t_pass "test_docker_init_unchanged: the Docker init transcript is the fixture"
+else
+  t_fail "test_docker_init_unchanged: the Docker init transcript changed: $(head -c 2000 "$DI/t.diff")"
+fi
+if diff -u "$FX/docker-env-keys.txt" "$DI/env-keys.txt" > "$DI/k.diff" 2>&1; then
+  t_pass "test_docker_init_unchanged: the Docker .env key set is the fixture"
+else
+  t_fail "test_docker_init_unchanged: the Docker .env key set changed: $(head -c 2000 "$DI/k.diff")"
+fi
+
 # Test stack_up and upgrade_run: restart hub only when lldap_service_account changed.
 # Set up VAULT_INIT_FILE
 VAULT_INIT_FILE="$PORTCULLIS_ROOT/secrets/vault-init.json"
@@ -1798,6 +1917,9 @@ pki_int/crl/rotate read
 pki_file/crl/rotate read
 pki_node/sign/node-worker update deny=alt_names,ip_sans,uri_sans,other_sans
 pki_node/sign/node-control update deny=alt_names,ip_sans,uri_sans,other_sans
+pki_node/sign/node-cluster update deny=alt_names,ip_sans,uri_sans,other_sans
+pki_node/sign/node-frontdoor update deny=alt_names,ip_sans,uri_sans,other_sans
+pki_node/sign/node-nodeadm update
 pki_node/cert/* read
 pki_node/revoke update
 pki_node/crl/rotate read
@@ -1806,9 +1928,14 @@ EOF
 expect_eq "enroll.hcl grants exactly the D21 paths (sign/client-cert, sign/browser-cert, certs list, cert read, revoke, crl/rotate on both mounts) and the pki_node ones (sign node-worker / node-control, cert read, revoke, crl/rotate), nothing else" \
   "$POLICY_GOT" "$POLICY_WANT"
 expect_eq "enroll.hcl's client certificate part has one path block per grant" \
-  "$(grep -c '^[[:space:]]*path[[:space:]]' "$POLICY_PKI")" 15
-expect_eq "enroll.hcl's client certificate part: only capabilities and denied_parameters (no allowed_parameters, no wildcard grants)" \
-  "$(grep -vE '^[[:space:]]*(#|$|path "pki_(int|file|node)/[a-z/-]+\*?" \{|capabilities = \["(update|list|read)"\]|denied_parameters = \{|"(alt_names|ip_sans|uri_sans|other_sans)" += \[\]|\})' "$POLICY_PKI")" ""
+  "$(grep -c '^[[:space:]]*path[[:space:]]' "$POLICY_PKI")" 18
+# node-nodeadm (HA, contract §17.5) alone pins its parameters' values
+# (allowed_parameters: the CN, its one SAN, exclude_cn_from_sans).
+POLICY_NA="$(sed -n '/^path "pki_node\/sign\/node-nodeadm"/,/^}/p' "$POLICY_PKI")"
+expect_eq "enroll.hcl's client certificate part: only capabilities and denied_parameters (no wildcard grants), allowed_parameters only on node-nodeadm" \
+  "$(sed '/^path "pki_node\/sign\/node-nodeadm"/,/^}/d' "$POLICY_PKI" | grep -vE '^[[:space:]]*(#|$|path "pki_(int|file|node)/[a-z/-]+\*?" \{|capabilities = \["(update|list|read)"\]|denied_parameters = \{|"(alt_names|ip_sans|uri_sans|other_sans)" += \[\]|\})')" ""
+expect_eq "enroll.hcl: node-nodeadm's allowed_parameters are exactly csr, ttl, its CN, its SAN and exclude_cn_from_sans" \
+  "$(printf '%s\n' "$POLICY_NA" | grep -vE '^[[:space:]]*(path "pki_node/sign/node-nodeadm" \{|capabilities = \["update"\]|allowed_parameters = \{|"csr" += \[\]|"ttl" += \[\]|"common_name" += \["nodeadm\.control"\]|"alt_names" += \["nodeadm\.portcullis-nodeadm\.svc"\]|"exclude_cn_from_sans" = \["true"\]|\})$')" ""
 # The SSH part (contract §18.7), comments and blank lines aside, is exactly
 # this: no role TTL above 12 h (ttl / max_ttl pinned to whole hours up to
 # 43200), no host certificates from a user role, no critical options or

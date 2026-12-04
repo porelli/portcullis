@@ -1,16 +1,54 @@
-{{- /* lldap (compose: lldap). As compose: not the image's entrypoint (it
-copies the upstream template, whose key_seed is a PUBLIC default, into
-/data/lldap_config.toml), configured by env only, the key protecting stored
-passwords derived from this install's seed: the CLI's Secret secrets-lldap
-(secrets/lldap/key-seed) through LLDAP_KEY_SEED_FILE, LLDAP_KEY_FILE empty
-(a missing / empty / unreadable seed = LLDAP refuses to start). */ -}}
+{{- /* lldap (compose: lldap). On Kubernetes LLDAP runs on Postgres (plan
+Task 23, D8: the HA shape on every install): the database lldap of the CNPG
+Cluster portcullis-pg (LLDAP_DATABASE_URL from the CLI's Secret
+portcullis-pg-lldap, never Helm), no lldap-data PVC (/data is an emptyDir:
+nothing lives there). As compose: not the image's entrypoint (it copies the
+upstream template, whose key_seed is a PUBLIC default, into
+/data/lldap_config.toml), configured by env only (--config-file /dev/null),
+the key protecting stored passwords derived from this install's seed: the
+CLI's Secret secrets-lldap (secrets/lldap/key-seed, the same on every
+replica and in the schema Job) through LLDAP_KEY_SEED_FILE, LLDAP_KEY_FILE
+empty (a missing / empty / unreadable seed = LLDAP refuses to start; a seed
+that doesn't match the database's passwords makes it refuse too). The
+schema is made or upgraded by the Job lldap-schema-<image hash> alone
+(plan Amendment 2: replicas racing on create_schema fail): it runs
+`lldap create_schema`, then records the image in portcullis_lldap_schema;
+every LLDAP pod waits for that row (init container wait-schema, psql with
+PGPASSWORD from the Secret: nothing on argv) before it starts. In HA 2
+replicas (a PDB, spread). */ -}}
+{{- $img := include "portcullis.image" (list . "lldap") -}}
+{{- $pgimg := include "portcullis.image" (list . "postgres") -}}
+{{- $pgenv := list
+  (dict "name" "PGHOST" "value" (include "portcullis.pgHost" .))
+  (dict "name" "PGPORT" "value" "5432")
+  (dict "name" "PGUSER" "value" "lldap")
+  (dict "name" "PGDATABASE" "value" "lldap")
+  (dict "name" "PGCONNECT_TIMEOUT" "value" "5")
+  (dict "name" "PGPASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" "portcullis-pg-lldap" "key" "PGPASSWORD"))) -}}
+{{- $sec := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) -}}
+{{- $small := dict "limits" (dict "memory" "64Mi") "requests" (dict "memory" "64Mi") -}}
+{{- $wait := printf "i=0; until [ \"$(psql -XtAc \"select 1 from portcullis_lldap_schema where image = '%s'\" 2>/dev/null)\" = 1 ]; do i=$((i + 1)); [ \"$i\" -lt 450 ] || { echo \"LLDAP's schema Job hasn't recorded this image after 15 min\" >&2; exit 1; }; sleep 2; done" $img -}}
+{{- /* Readiness (Task 33b ruling; contract §8.1 "The user directory
+unavailable"): a login as portcullis-readiness-none, a user that never
+exists (enroll refuses to invite it), with a fixed dummy password —
+neither is a secret, and no account, no secret and no admin credential is
+involved. LLDAP answers an unknown user 401 only after its database lookup,
+so a pod whose Postgres pool is stuck after a failover answers nothing
+within 3 s (seen live: 000 after 3 s while its database traffic was
+dropped, 401 in ms again once it came back) and leaves the Service; any
+other answer — a 5xx, 200 — is unready too. Readiness only: liveness and
+startup stay `lldap healthcheck` (no database), so a database blip never
+restarts LLDAP. Each probe logs one ERROR line ("Authentication error for
+user") and writes no row. */ -}}
+{{- $ready := "[ \"$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Content-Type: application/json' -d '{\"username\":\"portcullis-readiness-none\",\"password\":\"portcullis-readiness-none\"}' http://127.0.0.1:17170/auth/simple/login)\" = 401 ]" -}}
 {{- $s := dict
-  "name" "lldap" "uid" .Values.uids.lldap "gid" .Values.uids.lldap "fsGroup" .Values.uids.lldap
+  "name" "lldap" "uid" .Values.uids.lldap "gid" .Values.uids.lldap "pin" true "fsGroup" .Values.uids.lldap
   "memory" "256Mi" "nets" (list "portcullis") "egress" true
   "hashes" (list "portcullis-env" "secrets-lldap")
   "command" (list "tini" "--" "/app/lldap")
   "args" (list "run" "--config-file" "/dev/null")
-  "health" (dict "test" (list "/app/lldap" "healthcheck" "--config-file" "/dev/null") "interval" 5 "timeout" 3 "retries" 5)
+  "health" (dict "test" (list "/app/lldap" "healthcheck" "--config-file" "/dev/null") "interval" 5 "timeout" 3 "retries" 5
+    "ready" (dict "command" (list "sh" "-c" $ready) "period" 5 "timeout" 3 "failures" 2))
   "ports" (list (dict "name" "http" "port" 17170) (dict "name" "ldap" "port" 3890))
   "env" (list
     (dict "name" "LLDAP_JWT_SECRET" "valueFrom" (dict "secretKeyRef" (dict "name" "portcullis-env" "key" "LLDAP_JWT_SECRET")))
@@ -19,7 +57,7 @@ passwords derived from this install's seed: the CLI's Secret secrets-lldap
     (dict "name" "LLDAP_LDAP_USER_DN" "value" "admin")
     (dict "name" "LLDAP_LDAP_USER_EMAIL" "value" "admin@portcullis.local")
     (dict "name" "LLDAP_HTTP_URL" "value" (printf "https://directory.%s" (include "portcullis.domain" .)))
-    (dict "name" "LLDAP_DATABASE_URL" "value" "sqlite:///data/users.db?mode=rwc")
+    (dict "name" "LLDAP_DATABASE_URL" "valueFrom" (dict "secretKeyRef" (dict "name" "portcullis-pg-lldap" "key" "LLDAP_DATABASE_URL")))
     (dict "name" "LLDAP_KEY_SEED_FILE" "value" "/run/portcullis/lldap/key-seed")
     (dict "name" "LLDAP_KEY_FILE" "value" ""))
   "mounts" (list
@@ -27,13 +65,16 @@ passwords derived from this install's seed: the CLI's Secret secrets-lldap
     (dict "name" "tmp" "mountPath" "/tmp")
     (dict "name" "key-seed" "mountPath" "/run/portcullis/lldap" "readOnly" true))
   "volumes" (list
-    (dict "name" "data" "persistentVolumeClaim" (dict "claimName" "lldap-data"))
+    (dict "name" "data" "emptyDir" (dict "medium" "Memory" "sizeLimit" "16Mi"))
     (dict "name" "tmp" "emptyDir" (dict "medium" "Memory"))
     (dict "name" "key-seed" "secret" (dict "secretName" "secrets-lldap" "defaultMode" 288 "items" (list (dict "key" "key-seed" "path" "key-seed")))))
+  "initContainers" (list (dict "name" "wait-schema" "image" $pgimg "imagePullPolicy" "IfNotPresent"
+    "command" (list "sh" "-c" $wait) "env" $pgenv "resources" $small "securityContext" $sec))
 -}}
+{{- /* Review M6: two LLDAPs on one node are one failure from no sign-in
+(Keycloak federates to it), as Keycloak's review M2: DoNotSchedule. */ -}}
+{{- if .Values.ha.enabled }}{{ $_ := set $s "replicas" 2 }}{{ $_ = set $s "spread" "DoNotSchedule" }}{{ end }}
 {{ include "portcullis.deployment" (dict "root" . "s" $s) }}
----
-{{ include "portcullis.pvc" (list . "lldap-data" .Values.uids.lldap .Values.uids.lldap "0750") }}
 ---
 apiVersion: v1
 kind: Service
@@ -50,3 +91,118 @@ spec:
     - name: ldap
       port: 3890
       targetPort: 3890
+---
+# LLDAP's schema, made or upgraded once per LLDAP image (named after its
+# inputs: a Job's pod template is immutable, so a change is a new Job; Helm
+# removes the old one; no config-hash annotation for the same reason). Waits for Postgres,
+# runs create_schema (cwd /tmp: it writes nothing there with the seed
+# given; --config-file /dev/null, as the Deployment), then records the image.
+{{- $pin := include "portcullis.sitePin" (dict "root" . "s" (dict "pin" true)) | trim }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: lldap-schema-{{ printf "%s|%s|%s|%s|%v" $img $pgimg .Values.lldap.baseDN (include "portcullis.pgHost" .) .Values.ha.enabled | sha256sum | trunc 10 }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/managed-by: portcullis
+    portcullis.io/component: lldap-schema
+spec:
+  backoffLimit: 20
+  template:
+    metadata:
+      labels:
+        portcullis.io/component: lldap-schema
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: portcullis-core
+      {{- with $pin }}
+      affinity:
+        {{- . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.ha.enabled }}
+      tolerations:
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.uids.lldap }}
+        runAsGroup: {{ .Values.uids.lldap }}
+        fsGroup: {{ .Values.uids.lldap }}
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-postgres
+          image: {{ $pgimg }}
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "i=0; until psql -XtAc 'select 1' >/dev/null 2>&1; do i=$((i + 1)); [ \"$i\" -lt 450 ] || { echo 'Postgres (database lldap) unreachable for 15 min' >&2; exit 1; }; sleep 2; done"]
+          env: {{ toJson $pgenv }}
+          resources: {{ toJson $small }}
+          securityContext: {{ toJson $sec }}
+        - name: create-schema
+          image: {{ $img }}
+          imagePullPolicy: IfNotPresent
+          command: ["/app/lldap", "create_schema", "--config-file", "/dev/null"]
+          workingDir: /tmp
+          env:
+            - name: LLDAP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: portcullis-pg-lldap
+                  key: LLDAP_DATABASE_URL
+            - name: LLDAP_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: portcullis-env
+                  key: LLDAP_JWT_SECRET
+            - name: LLDAP_LDAP_USER_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: portcullis-env
+                  key: LLDAP_ADMIN_PASSWORD
+            - name: LLDAP_LDAP_BASE_DN
+              value: {{ .Values.lldap.baseDN | quote }}
+            - name: LLDAP_KEY_SEED_FILE
+              value: /run/portcullis/lldap/key-seed
+            - name: LLDAP_KEY_FILE
+              value: ""
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              memory: 256Mi
+          securityContext: {{ toJson $sec }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: key-seed
+              mountPath: /run/portcullis/lldap
+              readOnly: true
+      containers:
+        - name: record
+          image: {{ $pgimg }}
+          imagePullPolicy: IfNotPresent
+          command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", "create table if not exists portcullis_lldap_schema (image text primary key, at timestamptz not null default now())", "-c", {{ printf "insert into portcullis_lldap_schema (image) values ('%s') on conflict (image) do update set at = now()" $img | quote }}]
+          env: {{ toJson $pgenv }}
+          resources: {{ toJson $small }}
+          securityContext: {{ toJson $sec }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+        - name: key-seed
+          secret:
+            secretName: secrets-lldap
+            defaultMode: 288
+            items:
+              - key: key-seed
+                path: key-seed

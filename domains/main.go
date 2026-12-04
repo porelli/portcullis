@@ -9,6 +9,8 @@
 //	domains healthcheck  exit 0 if the API answers /healthz (Docker HEALTHCHECK)
 //	domains enrolled   the number of enrolled domains
 //	domains dns …      the one-shot DNS tool (tool.go)
+//	domains frontdoor  the front-door role in HA (frontdoor_main.go, §20.8)
+//	domains seal <recipient> / unseal  the front door's Secrets in a backup (seal.go)
 //	domains traefik-account-uri <acme.json>, domains report --main --json|--refresh
 package main
 
@@ -59,6 +61,9 @@ func envBool(k string, def bool) (bool, error) {
 }
 
 func main() {
+	if code, ok := runTestCommand(os.Args[1:]); ok { // the test build's (testprovider.go)
+		os.Exit(code)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "keygen":
@@ -105,6 +110,12 @@ func main() {
 			os.Exit(runMailCert(os.Args[2:], toolEnv{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, resolvers: resolvers}))
 		case "mail-tlsa":
 			os.Exit(runMailTLSA(os.Args[2:], toolEnv{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}))
+		case "frontdoor":
+			os.Exit(runFrontdoor(os.Args[2:], os.Stdout, os.Stderr))
+		case "seal":
+			os.Exit(runSeal(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case "unseal":
+			os.Exit(runUnseal(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		case "traefik-account-uri":
 			os.Exit(runTraefikAccountURI(os.Args[2:], os.Stdout, os.Stderr))
 		case "report":
@@ -115,7 +126,7 @@ func main() {
 			}
 			os.Exit(runReport(os.Args[2:], "http://127.0.0.1"+env("DOMAINS_API_ADDR", ":8080"), secret, os.Stdout, os.Stderr))
 		default:
-			fmt.Fprintf(os.Stderr, "usage: domains [keygen|healthcheck|enrolled|dns|mail-cert|mail-tlsa|traefik-account-uri|report]\n")
+			fmt.Fprintf(os.Stderr, "usage: domains [keygen|healthcheck|enrolled|dns|mail-cert|mail-tlsa|frontdoor|traefik-account-uri|report]\n")
 			os.Exit(2)
 		}
 	}
@@ -314,6 +325,23 @@ func run() error {
 		MailFrom:       strings.TrimSpace(os.Getenv("ALERT_SMTP_FROM")),
 		MailHostname:   strings.ToLower(strings.TrimSuffix(strings.TrimSpace(os.Getenv("DOMAINS_MAIL_HOSTNAME")), ".")),
 		MailOn:         strings.TrimSpace(os.Getenv("DOMAINS_MAIL")) == "on",
+	}
+	// High availability (contract §12.4): the added domains' address sets
+	// follow frontdoor-status; only public addresses outside the cluster's
+	// networks are written (FRONTDOOR_EXCLUDED_CIDRS, required: fail closed).
+	switch v := os.Getenv("PORTCULLIS_HA"); v {
+	case "on":
+		pol, err := frontdoorPolicy(os.Getenv("FRONTDOOR_EXCLUDED_CIDRS"))
+		if err != nil {
+			return err
+		}
+		cfg.HA, cfg.AddrPolicy = true, pol
+		cfg.FrontdoorStatusFile = env("DOMAINS_FRONTDOOR_STATUS", "/run/portcullis/frontdoor-status/status.json")
+		cfg.ClusterAddressesFile = env("DOMAINS_CLUSTER_ADDRESSES", "/run/portcullis/cluster-addresses/addresses.json")
+		cfg.FrontdoorCertDir = env("DOMAINS_FRONTDOOR_CERT_DIR", "/run/portcullis/frontdoor-cert")
+	case "", "off":
+	default:
+		return fmt.Errorf("PORTCULLIS_HA=%q: on or off", v)
 	}
 	if u := cfg.MainAccountURI; u != "" && !dnsplan.ValidAccountURI(u) {
 		return fmt.Errorf("DOMAINS_MAIN_ACME_ACCOUNT_URI=%q is not an ACME account URI (secrets/domains/main-domain.env)", u)

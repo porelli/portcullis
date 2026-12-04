@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Keycloak's cache configuration in HA (core Task 36 ruling R36-22b, the
+  cache-config-file option): Keycloak 26.8.1's own cache-ispn.xml (the
+  transport's lock timeout, every cache left to Keycloak's defaults) on the
+  JGroups stack portcullis-kubernetes: Infinispan's built-in kubernetes
+  stack (DNS_PING on jgroups.dns.query, the headless Service
+  keycloak-discovery; Keycloak's documented Kubernetes discovery) with only
+  the failure detection changed: FD_ALL3 heartbeats every 2 s, a silent
+  member suspected after 8 s (JGroups' default 8 s / 40 s), VERIFY_SUSPECT2
+  2 s. A lost member is dropped in about 10 s, not ~28 s (VM run
+  47308026312: sign-ins waited on a dead peer's cache writes).
+-->
+<infinispan
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="urn:infinispan:config:16.0 https://infinispan.org/schemas/infinispan-config-16.0.xsd"
+        xmlns="urn:infinispan:config:16.0">
+
+    <jgroups>
+        <stack name="portcullis-kubernetes" extends="kubernetes">
+            <FD_ALL3 interval="2s" timeout="8s" stack.combine="COMBINE"/>
+            <VERIFY_SUSPECT2 timeout="2s" stack.combine="COMBINE"/>
+        </stack>
+    </jgroups>
+
+    <cache-container name="keycloak">
+        <transport lock-timeout="60000" stack="portcullis-kubernetes"/>
+    </cache-container>
+</infinispan>

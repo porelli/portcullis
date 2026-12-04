@@ -115,6 +115,14 @@ spec:
     expression: >-
       string(cidr(params.data.serviceCIDR).ip()) + '/' + string(32 - ((32 - cidr(params.data.serviceCIDR).prefixLength()) - 4 < 4 ? 4
       : ((32 - cidr(params.data.serviceCIDR).prefixLength()) - 4 > 8 ? 8 : (32 - cidr(params.data.serviceCIDR).prefixLength()) - 4)))
+  # HA placement (contract §6 "placement"): the pod's required node
+  # affinity terms (none = []).
+  - name: requiredTerms
+    expression: >-
+      has(variables.spec.affinity) && has(variables.spec.affinity.nodeAffinity)
+      && has(variables.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution)
+      && has(variables.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms)
+      ? variables.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms : []
   validations:
   - expression: >-
       !has(object.metadata.annotations) || !('portcullis.io/params-generation' in object.metadata.annotations)
@@ -345,6 +353,67 @@ spec:
     message: >-
       a probe pod: the Hub's image running hub helper listen|idle|dial, instance portcullis-probe, no volume, no
       capability, non-root, no other portcullis.io/ label
+  # HA placement (contract §6 "placement"; vectors tagged ha). Priority:
+  # only the four app classes (portcullis-core is core's; an unset class
+  # is admitted: no class is a global default, priority 0, and the Hub's
+  # translator always names one).
+  - expression: |-
+      variables.cli || (
+        !has(variables.spec.priorityClassName) || variables.spec.priorityClassName in ['portcullis-critical', 'portcullis-high', 'portcullis-normal', 'portcullis-low']
+      )
+    message: app pods may use only portcullis-critical|high|normal|low
+  # The small taint's toleration (or a keyless Exists toleration, which
+  # tolerates every taint) only with a required node affinity that has a
+  # term on portcullis.io/class In [small] and a class expression (In or
+  # NotIn [small]) in every term: a VAP can't read Node objects (R2).
+  - expression: |-
+      variables.cli || (
+        !has(variables.spec.tolerations) || (size(variables.spec.tolerations) <= 32
+          && !variables.spec.tolerations.exists(t, !has(t.key) || t.key == '' || t.key == 'portcullis.io/small'))
+        || (size(variables.requiredTerms) > 0 && size(variables.requiredTerms) <= 32
+          && variables.requiredTerms.exists(t, has(t.matchExpressions) && size(t.matchExpressions) <= 32 && t.matchExpressions.exists(e,
+               e.key == 'portcullis.io/class' && e.operator == 'In' && has(e.values) && e.values == ['small']))
+          && variables.requiredTerms.all(t, has(t.matchExpressions) && size(t.matchExpressions) <= 32 && t.matchExpressions.exists(e,
+               e.key == 'portcullis.io/class' && e.operator in ['In', 'NotIn'] && has(e.values) && e.values == ['small'])))
+      )
+    message: the portcullis.io/small toleration needs a required node affinity on portcullis.io/class In [small]
+  # nodeName bypasses the scheduler, taints and affinity. (A scheduled
+  # pod has one: only a create is judged; the binding subresource sets it.)
+  - expression: |-
+      variables.cli || (
+        request.operation != 'CREATE' || !has(variables.spec.nodeName) || variables.spec.nodeName == ''
+      )
+    message: nodeName is refused
+  # Placement keys are node label keys of portcullis.io/* and
+  # kubernetes.io/hostname only (matchFields too); the labelSelector keys
+  # of pod affinity and spread are pod labels and aren't judged.
+  - expression: |-
+      variables.cli || (
+        (!has(variables.spec.nodeSelector) || (size(variables.spec.nodeSelector) <= 32 && variables.spec.nodeSelector.all(k, k.startsWith('portcullis.io/') || k == 'kubernetes.io/hostname')))
+        && (!has(variables.spec.topologySpreadConstraints) || (size(variables.spec.topologySpreadConstraints) <= 32
+            && variables.spec.topologySpreadConstraints.all(c, c.topologyKey.startsWith('portcullis.io/') || c.topologyKey == 'kubernetes.io/hostname')))
+        && (!has(variables.spec.affinity) || (
+          (!has(variables.spec.affinity.nodeAffinity) || (
+            (size(variables.requiredTerms) <= 32 && variables.requiredTerms.all(t,
+               (!has(t.matchExpressions) || (size(t.matchExpressions) <= 32 && t.matchExpressions.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname')))
+               && (!has(t.matchFields) || (size(t.matchFields) <= 32 && t.matchFields.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname')))))
+            && (!has(variables.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution)
+                || (size(variables.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution) <= 32
+                    && variables.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution.all(w,
+                 (!has(w.preference.matchExpressions) || (size(w.preference.matchExpressions) <= 32 && w.preference.matchExpressions.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname')))
+                 && (!has(w.preference.matchFields) || (size(w.preference.matchFields) <= 32 && w.preference.matchFields.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname'))))))))
+          && (!has(variables.spec.affinity.podAffinity) || (
+            (!has(variables.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution.all(t, t.topologyKey.startsWith('portcullis.io/') || t.topologyKey == 'kubernetes.io/hostname')))
+            && (!has(variables.spec.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution.all(w, w.podAffinityTerm.topologyKey.startsWith('portcullis.io/') || w.podAffinityTerm.topologyKey == 'kubernetes.io/hostname')))))
+          && (!has(variables.spec.affinity.podAntiAffinity) || (
+            (!has(variables.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution.all(t, t.topologyKey.startsWith('portcullis.io/') || t.topologyKey == 'kubernetes.io/hostname')))
+            && (!has(variables.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution.all(w, w.podAffinityTerm.topologyKey.startsWith('portcullis.io/') || w.podAffinityTerm.topologyKey == 'kubernetes.io/hostname')))))))
+      )
+    message: topologySpreadConstraints and affinity may use only portcullis.io/* and kubernetes.io/hostname keys
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -499,6 +568,14 @@ spec:
     expression: >-
       string(cidr(params.data.serviceCIDR).ip()) + '/' + string(32 - ((32 - cidr(params.data.serviceCIDR).prefixLength()) - 4 < 4 ? 4
       : ((32 - cidr(params.data.serviceCIDR).prefixLength()) - 4 > 8 ? 8 : (32 - cidr(params.data.serviceCIDR).prefixLength()) - 4)))
+  # HA placement (contract §6 "placement"): the pod's required node
+  # affinity terms (none = []).
+  - name: requiredTerms
+    expression: >-
+      has(variables.spec.affinity) && has(variables.spec.affinity.nodeAffinity)
+      && has(variables.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution)
+      && has(variables.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms)
+      ? variables.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms : []
   validations:
   - expression: >-
       request.operation == 'DELETE' || !has(object.metadata.annotations) || !('portcullis.io/params-generation' in object.metadata.annotations)
@@ -745,6 +822,66 @@ spec:
     message: >-
       a probe pod: the Hub's image running hub helper listen|idle|dial, instance portcullis-probe, no volume, no
       capability, non-root, no other portcullis.io/ label
+  # HA placement (contract §6 "placement"; vectors tagged ha). Priority:
+  # only the four app classes (portcullis-core is core's; an unset class
+  # is admitted: no class is a global default, priority 0, and the Hub's
+  # translator always names one).
+  - expression: |-
+      variables.skipObj || object.kind in ['Secret', 'PersistentVolumeClaim'] || (
+        !has(variables.spec.priorityClassName) || variables.spec.priorityClassName in ['portcullis-critical', 'portcullis-high', 'portcullis-normal', 'portcullis-low']
+      )
+    message: app pods may use only portcullis-critical|high|normal|low
+  # The small taint's toleration (or a keyless Exists toleration, which
+  # tolerates every taint) only with a required node affinity that has a
+  # term on portcullis.io/class In [small] and a class expression (In or
+  # NotIn [small]) in every term: a VAP can't read Node objects (R2).
+  - expression: |-
+      variables.skipObj || object.kind in ['Secret', 'PersistentVolumeClaim'] || (
+        !has(variables.spec.tolerations) || (size(variables.spec.tolerations) <= 32
+          && !variables.spec.tolerations.exists(t, !has(t.key) || t.key == '' || t.key == 'portcullis.io/small'))
+        || (size(variables.requiredTerms) > 0 && size(variables.requiredTerms) <= 32
+          && variables.requiredTerms.exists(t, has(t.matchExpressions) && size(t.matchExpressions) <= 32 && t.matchExpressions.exists(e,
+               e.key == 'portcullis.io/class' && e.operator == 'In' && has(e.values) && e.values == ['small']))
+          && variables.requiredTerms.all(t, has(t.matchExpressions) && size(t.matchExpressions) <= 32 && t.matchExpressions.exists(e,
+               e.key == 'portcullis.io/class' && e.operator in ['In', 'NotIn'] && has(e.values) && e.values == ['small'])))
+      )
+    message: the portcullis.io/small toleration needs a required node affinity on portcullis.io/class In [small]
+  # nodeName bypasses the scheduler, taints and affinity.
+  - expression: |-
+      variables.skipObj || object.kind in ['Secret', 'PersistentVolumeClaim'] || (
+        !has(variables.spec.nodeName) || variables.spec.nodeName == ''
+      )
+    message: nodeName is refused
+  # Placement keys are node label keys of portcullis.io/* and
+  # kubernetes.io/hostname only (matchFields too); the labelSelector keys
+  # of pod affinity and spread are pod labels and aren't judged.
+  - expression: |-
+      variables.skipObj || object.kind in ['Secret', 'PersistentVolumeClaim'] || (
+        (!has(variables.spec.nodeSelector) || (size(variables.spec.nodeSelector) <= 32 && variables.spec.nodeSelector.all(k, k.startsWith('portcullis.io/') || k == 'kubernetes.io/hostname')))
+        && (!has(variables.spec.topologySpreadConstraints) || (size(variables.spec.topologySpreadConstraints) <= 32
+            && variables.spec.topologySpreadConstraints.all(c, c.topologyKey.startsWith('portcullis.io/') || c.topologyKey == 'kubernetes.io/hostname')))
+        && (!has(variables.spec.affinity) || (
+          (!has(variables.spec.affinity.nodeAffinity) || (
+            (size(variables.requiredTerms) <= 32 && variables.requiredTerms.all(t,
+               (!has(t.matchExpressions) || (size(t.matchExpressions) <= 32 && t.matchExpressions.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname')))
+               && (!has(t.matchFields) || (size(t.matchFields) <= 32 && t.matchFields.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname')))))
+            && (!has(variables.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution)
+                || (size(variables.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution) <= 32
+                    && variables.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution.all(w,
+                 (!has(w.preference.matchExpressions) || (size(w.preference.matchExpressions) <= 32 && w.preference.matchExpressions.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname')))
+                 && (!has(w.preference.matchFields) || (size(w.preference.matchFields) <= 32 && w.preference.matchFields.all(e, e.key.startsWith('portcullis.io/') || e.key == 'kubernetes.io/hostname'))))))))
+          && (!has(variables.spec.affinity.podAffinity) || (
+            (!has(variables.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution.all(t, t.topologyKey.startsWith('portcullis.io/') || t.topologyKey == 'kubernetes.io/hostname')))
+            && (!has(variables.spec.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution.all(w, w.podAffinityTerm.topologyKey.startsWith('portcullis.io/') || w.podAffinityTerm.topologyKey == 'kubernetes.io/hostname')))))
+          && (!has(variables.spec.affinity.podAntiAffinity) || (
+            (!has(variables.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution.all(t, t.topologyKey.startsWith('portcullis.io/') || t.topologyKey == 'kubernetes.io/hostname')))
+            && (!has(variables.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution) || (size(variables.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution) <= 32
+                && variables.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution.all(w, w.podAffinityTerm.topologyKey.startsWith('portcullis.io/') || w.podAffinityTerm.topologyKey == 'kubernetes.io/hostname')))))))
+      )
+    message: topologySpreadConstraints and affinity may use only portcullis.io/* and kubernetes.io/hostname keys
   - expression: |-
       variables.skipObj || (
         object.kind in ['Secret', 'PersistentVolumeClaim'] || !('portcullis.io/helper' in variables.labels)
@@ -983,8 +1120,14 @@ spec:
       expression: "params.data.nodeAddresses.split(' ').filter(a, a != '')"
     - name: apiAddrs
       expression: "params.data.apiAddresses.split(' ').filter(a, a != '')"
-    - name: coreNs
+    # Each peer's own namespace (Task 19 review C1): in HA Traefik is in
+    # portcullis-ingress while mcp-gate and wg stay in the core namespace.
+    - name: traefikNs
       expression: "params.data.traefik.split(':')[0]"
+    - name: mcpNs
+      expression: "params.data.mcpGate.split(':')[0]"
+    - name: wgNs
+      expression: "params.data.wg.split(':')[0]"
     - name: traefikSel
       expression: "{params.data.traefik.split(':')[1].split('=')[0]: params.data.traefik.split(':')[1].split('=')[1]}"
     - name: mcpSel
@@ -1048,9 +1191,9 @@ spec:
             (!has(p.namespaceSelector) && !has(p.ipBlock) && has(p.podSelector) && has(p.podSelector.matchLabels)
               && 'portcullis.io/instance' in p.podSelector.matchLabels && p.podSelector.matchLabels['portcullis.io/instance'] == variables.inst)
             || (!has(p.ipBlock) && has(p.namespaceSelector) && has(p.namespaceSelector.matchLabels)
-              && p.namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': variables.coreNs}
               && has(p.podSelector) && has(p.podSelector.matchLabels)
-              && (p.podSelector.matchLabels == variables.traefikSel || p.podSelector.matchLabels == variables.mcpSel))))
+              && ((p.namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': variables.traefikNs} && p.podSelector.matchLabels == variables.traefikSel)
+                  || (p.namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': variables.mcpNs} && p.podSelector.matchLabels == variables.mcpSel)))))
         )
       message: "an ingress peer that isn't the same instance, Traefik or mcp-gate"
     - expression: |-
@@ -1063,7 +1206,7 @@ spec:
               && has(p.podSelector) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.dnsSel
               && has(r.ports) && size(r.ports) > 0 && r.ports.all(x, has(x.port) && x.port == 53 && !has(x.endPort)))
             || (!has(p.ipBlock) && has(p.namespaceSelector) && has(p.namespaceSelector.matchLabels)
-              && p.namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': variables.coreNs}
+              && p.namespaceSelector.matchLabels == {'kubernetes.io/metadata.name': variables.wgNs}
               && has(p.podSelector) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.wgSel
               && variables.slot != '' && has(r.ports) && size(r.ports) == 1 && has(r.ports[0].port) && !has(r.ports[0].endPort) && string(r.ports[0].port) == string(9001 + int(variables.slot)))
             || (has(p.ipBlock) && !has(p.namespaceSelector) && !has(p.podSelector)
@@ -1322,3 +1465,835 @@ spec:
                ? (m.name in variables.fileNames && !has(m.namespace))
                : ((!has(m.namespace) || m.namespace == variables.edge) && !(m.name in variables.coreMiddlewares) && m.name.startsWith(variables.ownName)))
       message: "a chain may name only this instance's own middlewares (never a core one) or the @file allowlist"
+---
+# portcullis-core-exec (NEW, HA; contract §6 "core exec", scan P12): the
+# Hub's core Role has pods/exec create on the core namespace, which RBAC
+# can't narrow by pod or command. On CONNECT, everyone but the CLI may run
+# only the Hub's `/portcullis-bin/hub rev <dir> <doc>` (no stdin, no tty)
+# in a reader pod (group-gate-*, keycloak-*, mcp-gate-*, wg-*): <dir>
+# /vpn-doc with vpn, or /hub-data with one of the other seven documents of
+# tests/published_docs.json (tests/k8s_hardening.py compares these
+# literals), or probe-<16 hex> (another params generation's probe: prints
+# nothing). Every other exec there (the front door's DNS credentials, Vault,
+# a shell) is refused, and so is every attach or port-forward. The probe:
+# `hub rev /hub-data probe-<generation>`. The `container` parameter isn't
+# judged: any container of a reader pod runs the same fixed command.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: portcullis-core-exec
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - CONNECT
+      resources:
+      - pods/exec
+      - pods/attach
+      - pods/portforward
+  variables:
+  - name: cli
+    expression: "params.data.cliUsername != '' && request.userInfo.username == params.data.cliUsername"
+  - name: cmd
+    expression: 'has(object.command) && type(object.command) == list ? object.command : []'
+  validations:
+  - expression: >-
+      request.subResource != 'exec'
+      || !(size(variables.cmd) == 4 && variables.cmd[0] == '/portcullis-bin/hub' && variables.cmd[1] == 'rev'
+      && variables.cmd[2] == '/hub-data' && variables.cmd[3] == 'probe-' + params.data.generation)
+    messageExpression: "'admission probe: params generation ' + params.data.generation + ' in effect'"
+  # No attach or port-forward in the core namespace (nobody but the CLI
+  # holds either right today: defense in depth).
+  - expression: "variables.cli || request.subResource == 'exec'"
+    message: only the CLI may attach to or port-forward a pod of the core namespace
+  - expression: |-
+      variables.cli || request.subResource != 'exec' || (
+        request.userInfo.username == params.data.hubServiceAccount
+        && ['group-gate-', 'keycloak-', 'mcp-gate-', 'wg-'].exists(p, request.name.startsWith(p))
+        && size(variables.cmd) == 4 && variables.cmd[0] == '/portcullis-bin/hub' && variables.cmd[1] == 'rev'
+        && ((variables.cmd[2] == '/vpn-doc' && variables.cmd[3] == 'vpn')
+          || (variables.cmd[2] == '/hub-data'
+            && (variables.cmd[3] in ['group-gate-policy', 'user-attributes', 'portal-apps', 'signin-keycloak', 'impersonation', 'mcp-gate', 'mcp-credentials']
+              || variables.cmd[3].matches('^probe-[0-9a-f]{16}$'))))
+        && !(has(object.stdin) && object.stdin) && !(has(object.tty) && object.tty)
+      )
+    message: the Hub may exec only hub rev <dir> <doc> in a reader pod of the core namespace
+---
+# portcullis-ingress-pods (NEW, HA; contract §6 "ingress pods", Amendment
+# 3): portcullis-ingress is PSA privileged (baseline forbids hostPort), so
+# this is its only pod guard, for every identity (the CLI and the DaemonSet
+# controller included): only the Traefik DaemonSet `traefik` and its pods
+# (owned by it, and created only by the DaemonSet controller or the CLI:
+# a self-declared owner reference isn't enough), the image traefikImage, no
+# command or args (the image's entrypoint; Traefik is configured by
+# environment), no exec probe but Traefik's own `traefik healthcheck --ping`
+# and no lifecycle hook but sleep (each would run a command in the pod that
+# holds the DNS credentials), environment variables only of traefikEnv's names (values
+# from the traefikSecrets only, no envFrom), ServiceAccount traefik, the
+# label app.kubernetes.io/name: traefik, one container (no init or
+# ephemeral one), volumes only emptyDir and the named ConfigMaps / Secrets
+# (projected too), the PSA restricted profile in every field (non-root, no
+# privilege escalation, drop ALL with nothing added, seccomp RuntimeDefault)
+# except hostPort 80 / 443 on that container, and no host namespaces. A dry run annotated with another
+# params generation (16 hex) is another generation's probe and is let by:
+# a dry run persists nothing.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: portcullis-ingress-pods
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - pods
+      - pods/ephemeralcontainers
+    - apiGroups:
+      - apps
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - daemonsets
+  variables:
+  - name: ds
+    expression: "object.kind == 'DaemonSet'"
+  - name: spec
+    expression: 'variables.ds ? object.spec.template.spec : object.spec'
+  - name: meta
+    expression: 'variables.ds ? object.spec.template.metadata : object.metadata'
+  - name: labels
+    expression: 'has(variables.meta.labels) ? variables.meta.labels : {}'
+  - name: annotations
+    expression: 'has(variables.meta.annotations) ? variables.meta.annotations : {}'
+  - name: volumes
+    expression: 'has(variables.spec.volumes) ? variables.spec.volumes : []'
+  - name: cli
+    expression: "params.data.cliUsername != '' && request.userInfo.username == params.data.cliUsername"
+  # Traefik's only ConfigMaps, Secrets and environment variable names
+  # (charts/portcullis/templates/traefik.yaml; tests/k8s_hardening.py holds
+  # the rendered pod to these lists). kube-root-ca.crt: the API access volume
+  # the ServiceAccount admission plugin adds. traefik-default-cert: the HA
+  # Traefik's default certificate document (Task 31 fix round 2, M3).
+  - name: traefikConfigMaps
+    expression: "['config-traefik-dynamic', 'traefik-dynamic', 'certs', 'kube-root-ca.crt']"
+  - name: traefikSecrets
+    expression: "['secrets-certs', 'secrets-domains-certs-endpoint', 'portcullis-env', 'traefik-default-cert']"
+  - name: traefikEnv
+    expression: >-
+      ['TRAEFIK_API_DASHBOARD', 'TRAEFIK_API_INSECURE', 'TRAEFIK_LOG_LEVEL', 'TRAEFIK_ACCESSLOG',
+       'TRAEFIK_ACCESSLOG_FORMAT', 'TRAEFIK_PING', 'TRAEFIK_ENTRYPOINTS_TRAEFIK_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_TRAEFIK_HTTP_ALIASHEADERSSTRATEGY', 'TRAEFIK_ENTRYPOINTS_METRICS_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_METRICS_HTTP_ALIASHEADERSSTRATEGY', 'TRAEFIK_METRICS_PROMETHEUS',
+       'TRAEFIK_METRICS_PROMETHEUS_ENTRYPOINT', 'TRAEFIK_ENTRYPOINTS_WEB_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_WEB_HTTP_ALIASHEADERSSTRATEGY',
+       'TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_ALIASHEADERSSTRATEGY', 'TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_MIDDLEWARES',
+       'TRAEFIK_ENTRYPOINTS_WEBSECURE_ASDEFAULT', 'TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO',
+       'TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME', 'TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_CERTRESOLVER',
+       'TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_DOMAINS_0_MAIN',
+       'TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_DOMAINS_0_SANS', 'TRAEFIK_ENTRYPOINTS_KCINTERNAL_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_KCINTERNAL_HTTP_ALIASHEADERSSTRATEGY', 'TRAEFIK_ENTRYPOINTS_KCINTERNAL_HTTP_MIDDLEWARES',
+       'TRAEFIK_ENTRYPOINTS_VPNSECURE_ADDRESS', 'TRAEFIK_ENTRYPOINTS_VPNSECURE_PROXYPROTOCOL_TRUSTEDIPS',
+       'TRAEFIK_ENTRYPOINTS_VPNSECURE_HTTP_ALIASHEADERSSTRATEGY', 'TRAEFIK_ENTRYPOINTS_VPNSECURE_HTTP_MIDDLEWARES',
+       'TRAEFIK_ENTRYPOINTS_VPNSECURE_HTTP_TLS_CERTRESOLVER',
+       'TRAEFIK_ENTRYPOINTS_VPNSECURE_HTTP_TLS_DOMAINS_0_MAIN',
+       'TRAEFIK_ENTRYPOINTS_VPNSECURE_HTTP_TLS_DOMAINS_0_SANS', 'TRAEFIK_ENTRYPOINTS_PARKED_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_AUTHFA_ADDRESS', 'TRAEFIK_ENTRYPOINTS_AUTHFA_FORWARDEDHEADERS_TRUSTEDIPS',
+       'TRAEFIK_ENTRYPOINTS_AUTHFA_FORWARDEDHEADERS_NOTAPPENDXFORWARDEDFOR', 'TRAEFIK_ENTRYPOINTS_AUTHEXT_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_AUTHEXT_FORWARDEDHEADERS_TRUSTEDIPS',
+       'TRAEFIK_ENTRYPOINTS_AUTHEXT_FORWARDEDHEADERS_NOTAPPENDXFORWARDEDFOR', 'TRAEFIK_ENTRYPOINTS_AUTHGATE_ADDRESS',
+       'TRAEFIK_ENTRYPOINTS_AUTHGATE_FORWARDEDHEADERS_TRUSTEDIPS',
+       'TRAEFIK_ENTRYPOINTS_AUTHGATE_FORWARDEDHEADERS_NOTAPPENDXFORWARDEDFOR',
+       'TRAEFIK_PROVIDERS_KUBERNETESCRD', 'TRAEFIK_PROVIDERS_KUBERNETESCRD_NAMESPACES',
+       'TRAEFIK_PROVIDERS_KUBERNETESCRD_ALLOWCROSSNAMESPACE',
+       'TRAEFIK_PROVIDERS_KUBERNETESCRD_ALLOWEXTERNALNAMESERVICES',
+       'TRAEFIK_PROVIDERS_KUBERNETESCRD_DISABLECLUSTERSCOPERESOURCES', 'TRAEFIK_PROVIDERS_KUBERNETESCRD_SAFENAMING',
+       'TRAEFIK_PROVIDERS_FILE_DIRECTORY', 'TRAEFIK_PROVIDERS_FILE_WATCH', 'TRAEFIK_PROVIDERS_HTTP_ENDPOINT',
+       'TRAEFIK_PROVIDERS_HTTP_POLLINTERVAL', 'TRAEFIK_PROVIDERS_HTTP_POLLTIMEOUT',
+       'TRAEFIK_PROVIDERS_HTTP_MAXRESPONSEBODYSIZE', 'TRAEFIK_PROVIDERS_HTTP_TLS_CA',
+       'TRAEFIK_PROVIDERS_HTTP_TLS_CERT', 'TRAEFIK_PROVIDERS_HTTP_TLS_KEY',
+       'TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL',
+       'TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE',
+       'TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_CASERVER',
+       'TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_DNSCHALLENGE',
+       'TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_DNSCHALLENGE_PROVIDER',
+       'TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_DNSCHALLENGE_RESOLVERS', 'CF_API_EMAIL', 'GCE_PROJECT',
+       'CF_DNS_API_TOKEN', 'PORKBUN_API_KEY', 'PORKBUN_SECRET_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+       'AWS_HOSTED_ZONE_ID', 'DO_AUTH_TOKEN', 'HETZNER_API_KEY', 'HETZNER_API_TOKEN']
+  - name: otherProbe
+    expression: >-
+      request.dryRun && has(object.metadata.annotations) && 'portcullis.io/params-generation' in object.metadata.annotations
+      && object.metadata.annotations['portcullis.io/params-generation'].matches('^[0-9a-f]{16}$')
+      && object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+  validations:
+  - expression: >-
+      !has(object.metadata.annotations) || !('portcullis.io/params-generation' in object.metadata.annotations)
+      || object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+    messageExpression: "'admission probe: params generation ' + params.data.generation + ' in effect'"
+  - expression: |-
+      variables.otherProbe || (
+        (variables.ds ? object.metadata.name == 'traefik'
+          : (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) <= 8
+             && object.metadata.ownerReferences.exists(o, o.apiVersion == 'apps/v1' && o.kind == 'DaemonSet' && o.name == 'traefik'
+               && has(o.controller) && o.controller)))
+        && 'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'traefik'
+        && has(variables.spec.serviceAccountName) && variables.spec.serviceAccountName == 'traefik'
+        && size(variables.spec.containers) == 1
+        && (!has(variables.spec.initContainers) || size(variables.spec.initContainers) == 0)
+        && (!has(variables.spec.ephemeralContainers) || size(variables.spec.ephemeralContainers) == 0)
+        && !(has(variables.spec.hostNetwork) && variables.spec.hostNetwork)
+        && !(has(variables.spec.hostPID) && variables.spec.hostPID)
+        && !(has(variables.spec.hostIPC) && variables.spec.hostIPC)
+        && !(has(variables.spec.securityContext) && has(variables.spec.securityContext.runAsUser) && variables.spec.securityContext.runAsUser == 0)
+        && !(has(variables.spec.securityContext) && has(variables.spec.securityContext.windowsOptions) && has(variables.spec.securityContext.windowsOptions.hostProcess) && variables.spec.securityContext.windowsOptions.hostProcess)
+        && !(has(variables.spec.securityContext) && has(variables.spec.securityContext.appArmorProfile) && variables.spec.securityContext.appArmorProfile.type == 'Unconfined')
+        && (!has(variables.spec.securityContext) || !has(variables.spec.securityContext.seLinuxOptions) || (!has(variables.spec.securityContext.seLinuxOptions.user) && !has(variables.spec.securityContext.seLinuxOptions.role)
+            && (!has(variables.spec.securityContext.seLinuxOptions.type) || variables.spec.securityContext.seLinuxOptions.type in ['container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'])))
+        && (!has(variables.spec.securityContext) || !has(variables.spec.securityContext.sysctls) || (size(variables.spec.securityContext.sysctls) <= 32 && variables.spec.securityContext.sysctls.all(s, s.name in ['kernel.shm_rmid_forced',
+            'net.ipv4.ip_local_port_range', 'net.ipv4.ip_unprivileged_port_start', 'net.ipv4.tcp_syncookies', 'net.ipv4.ping_group_range',
+            'net.ipv4.ip_local_reserved_ports', 'net.ipv4.tcp_keepalive_time', 'net.ipv4.tcp_fin_timeout', 'net.ipv4.tcp_keepalive_intvl',
+            'net.ipv4.tcp_keepalive_probes'])))
+        && size(variables.annotations) <= 64
+        && variables.annotations.all(k, !k.startsWith('container.apparmor.security.beta.kubernetes.io/') || variables.annotations[k] != 'unconfined')
+        && (variables.ds || request.operation != 'CREATE' || variables.cli
+            || request.userInfo.username in ['system:serviceaccount:kube-system:daemon-set-controller', 'system:kube-controller-manager'])
+        && size(variables.volumes) <= 32 && variables.volumes.all(v, has(v.emptyDir)
+            || (has(v.configMap) && v.configMap.name in variables.traefikConfigMaps)
+            || (has(v.secret) && v.secret.secretName in variables.traefikSecrets)
+            || (has(v.projected) && has(v.projected.sources) && size(v.projected.sources) <= 8 && v.projected.sources.all(src,
+                 (has(src.configMap) && src.configMap.name in variables.traefikConfigMaps)
+                 || (has(src.secret) && src.secret.name in variables.traefikSecrets)
+                 || has(src.downwardAPI) || (has(src.serviceAccountToken) && !has(src.serviceAccountToken.audience)))))
+        && variables.spec.containers.all(c, c.image == params.data.traefikImage && has(c.securityContext)
+          && (!has(c.command) || size(c.command) == 0) && (!has(c.args) || size(c.args) == 0)
+          && (!has(c.envFrom) || size(c.envFrom) == 0)
+          && (!has(c.startupProbe) || !has(c.startupProbe.exec) || (has(c.startupProbe.exec.command) && c.startupProbe.exec.command == ['traefik', 'healthcheck', '--ping']))
+          && (!has(c.livenessProbe) || !has(c.livenessProbe.exec) || (has(c.livenessProbe.exec.command) && c.livenessProbe.exec.command == ['traefik', 'healthcheck', '--ping']))
+          && (!has(c.readinessProbe) || !has(c.readinessProbe.exec) || (has(c.readinessProbe.exec.command) && c.readinessProbe.exec.command == ['traefik', 'healthcheck', '--ping']))
+          && (!has(c.lifecycle) || ((!has(c.lifecycle.postStart) || (!has(c.lifecycle.postStart.exec) && !has(c.lifecycle.postStart.httpGet) && !has(c.lifecycle.postStart.tcpSocket)))
+              && (!has(c.lifecycle.preStop) || (!has(c.lifecycle.preStop.exec) && !has(c.lifecycle.preStop.httpGet) && !has(c.lifecycle.preStop.tcpSocket)))))
+          && (!has(c.env) || (size(c.env) <= 96 && c.env.all(e, e.name in variables.traefikEnv
+              && (!has(e.valueFrom) || (has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name in variables.traefikSecrets
+                  && !has(e.valueFrom.configMapKeyRef) && !has(e.valueFrom.fieldRef) && !has(e.valueFrom.resourceFieldRef))))))
+          && !(has(c.securityContext.privileged) && c.securityContext.privileged)
+          && has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false
+          && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) && 'ALL' in c.securityContext.capabilities.drop
+          && (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)
+          && (has(c.securityContext.runAsNonRoot) ? c.securityContext.runAsNonRoot
+              : (has(variables.spec.securityContext) && has(variables.spec.securityContext.runAsNonRoot) && variables.spec.securityContext.runAsNonRoot))
+          && !(has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 0)
+          && (has(c.securityContext.seccompProfile) ? c.securityContext.seccompProfile.type == 'RuntimeDefault'
+              : (has(variables.spec.securityContext) && has(variables.spec.securityContext.seccompProfile) && variables.spec.securityContext.seccompProfile.type == 'RuntimeDefault'))
+          && (!has(c.securityContext.procMount) || c.securityContext.procMount == 'Default')
+          && !(has(c.securityContext.windowsOptions) && has(c.securityContext.windowsOptions.hostProcess) && c.securityContext.windowsOptions.hostProcess)
+          && !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')
+          && (!has(c.securityContext.seLinuxOptions) || (!has(c.securityContext.seLinuxOptions.user) && !has(c.securityContext.seLinuxOptions.role)
+              && (!has(c.securityContext.seLinuxOptions.type) || c.securityContext.seLinuxOptions.type in ['container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'])))
+          && (!has(c.ports) || (size(c.ports) <= 16 && c.ports.all(p, !has(p.hostPort) || p.hostPort in [0, 80, 443]))))
+      )
+    message: only the Traefik DaemonSet's pod shape may run in portcullis-ingress
+---
+# portcullis-node-labels (NEW, HA; ruling R-NODELABELS, contract §6, §20.11):
+# a kubelet may write labels on its own Node, and NodeRestriction leaves
+# these prefixes alone (topology.kubernetes.io/zone it even allows), so a
+# compromised node could label itself to attract main-pinned data pods. For
+# node identities (group system:nodes; matchConditions, so every other
+# identity, the CLI and nodeadm among them, is never judged here), a Node
+# CREATE or UPDATE (status included) may not add, change or remove a label
+# under portcullis.io/, topology.kubernetes.io/,
+# failure-domain.beta.kubernetes.io/, node.longhorn.io/ or
+# svccontroller.k3s.cattle.io/, nor a taint under portcullis.io/ or
+# nodeadm.portcullis/; a CREATE carrying any of those labels is refused, and
+# a CREATE must carry exactly nodeadm.portcullis/unlabelled=true:NoSchedule
+# among those taints (the join flags register it; nodeadm drops it once it
+# has labelled the Node). A node identity never deletes a Node (a delete and
+# re-register would shed nodeadm's labels). kubernetes.io/hostname (Runs on's node
+# pins and the hostname spread) must be the Node's own name and never
+# change or go (a kubelet could otherwise take another node's name and
+# attract its pinned pods). The binding's namespaceSelector is the
+# core namespace's only for the CLI's rewrite: a Node is cluster-scoped and
+# never skipped by it. The probe: a node identity's dry-run Node annotated
+# with the generation. HA (plan Task 24): the fencing and Longhorn
+# ServiceAccounts (portcullis-fencing, longhorn-system: SNR patches Nodes'
+# taints on every node it runs on) are judged as node identities: their
+# own taints (remediation.medik8s.io/self-node-remediation,
+# node.kubernetes.io/out-of-service) pass, a
+# placement label or a Portcullis taint never does; SNR's agent (its own
+# ServiceAccount) only annotates its own Node; SNR's manager only changes
+# taints. Round 3: none of these identities sets a remediation.medik8s.io/
+# label (SNR's exclude-from-remediation: an admin's), a nodeadm.portcullis/
+# annotation or spec.unschedulable — the storm guard's inputs. Round 4:
+# nor an owner reference or a finalizer (a dangling owner would have the
+# garbage collector delete the Node); SNR's manager changes nothing but
+# its own two taints, exactly as SNR v0.13.0 writes them
+# (internal/controller/selfnoderemediation_controller.go NodeNoScheduleTaint
+# remediation.medik8s.io/self-node-remediation:NoSchedule, no value;
+# OutOfServiceTaint node.kubernetes.io/out-of-service=nodeshutdown:NoExecute;
+# round 5 C1).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: portcullis-node-labels
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - nodes
+      - nodes/status
+  matchConditions:
+  - name: node-identities
+    expression: >-
+      'system:nodes' in request.userInfo.groups
+      || request.userInfo.username.startsWith('system:serviceaccount:portcullis-fencing:')
+      || request.userInfo.username.startsWith('system:serviceaccount:longhorn-system:')
+  variables:
+  - name: placed
+    expression: "['portcullis.io/', 'topology.kubernetes.io/', 'failure-domain.beta.kubernetes.io/', 'node.longhorn.io/', 'svccontroller.k3s.cattle.io/', 'remediation.medik8s.io/']"
+  # The annotations only nodeadm (or the CLI) sets or drops.
+  - name: annPrefixes
+    expression: "['nodeadm.portcullis/']"
+  - name: newAnn
+    expression: "request.operation != 'DELETE' && has(object.metadata.annotations) ? object.metadata.annotations : {}"
+  - name: oldAnn
+    expression: "request.operation == 'UPDATE' && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+  # Review round 4 M2: owners and finalizers (a dangling owner makes the
+  # garbage collector delete the Node; a finalizer stalls its removal).
+  - name: newOwners
+    expression: "request.operation != 'DELETE' && has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+  - name: oldOwners
+    expression: "request.operation == 'UPDATE' && has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []"
+  - name: newFinalizers
+    expression: "request.operation != 'DELETE' && has(object.metadata.finalizers) ? object.metadata.finalizers : []"
+  - name: oldFinalizers
+    expression: "request.operation == 'UPDATE' && has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []"
+  # SNR's manager may add / remove only its own two taints, key, value and
+  # effect as SNR v0.13.0 writes them (round 4 nit 4, round 5 C1):
+  # NodeNoScheduleTaint and OutOfServiceTaint.
+  - name: newOtherTaints
+    expression: >-
+      request.operation != 'DELETE' && has(object.spec.taints)
+      ? object.spec.taints.filter(t, !((t.key == 'remediation.medik8s.io/self-node-remediation' && t.effect == 'NoSchedule' && (!has(t.value) || t.value == ''))
+          || (t.key == 'node.kubernetes.io/out-of-service' && t.effect == 'NoExecute' && has(t.value) && t.value == 'nodeshutdown'))) : []
+  - name: oldOtherTaints
+    expression: >-
+      request.operation == 'UPDATE' && has(oldObject.spec.taints)
+      ? oldObject.spec.taints.filter(t, !((t.key == 'remediation.medik8s.io/self-node-remediation' && t.effect == 'NoSchedule' && (!has(t.value) || t.value == ''))
+          || (t.key == 'node.kubernetes.io/out-of-service' && t.effect == 'NoExecute' && has(t.value) && t.value == 'nodeshutdown'))) : []
+  - name: newUnsched
+    expression: "request.operation != 'DELETE' && has(object.spec.unschedulable) && object.spec.unschedulable"
+  - name: oldUnsched
+    expression: "request.operation == 'UPDATE' && has(oldObject.spec.unschedulable) && oldObject.spec.unschedulable"
+  # The taints only nodeadm (or the CLI) sets or drops.
+  - name: taintPrefixes
+    expression: "['portcullis.io/', 'nodeadm.portcullis/']"
+  - name: newLabels
+    expression: "request.operation != 'DELETE' && has(object.metadata.labels) ? object.metadata.labels : {}"
+  - name: oldLabels
+    expression: "request.operation == 'UPDATE' && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+  - name: newTaints
+    expression: >-
+      request.operation != 'DELETE' && has(object.spec.taints)
+      ? object.spec.taints.filter(t, variables.taintPrefixes.exists(p, t.key.startsWith(p))) : []
+  - name: oldTaints
+    expression: >-
+      request.operation == 'UPDATE' && has(oldObject.spec.taints)
+      ? oldObject.spec.taints.filter(t, variables.taintPrefixes.exists(p, t.key.startsWith(p))) : []
+  validations:
+  - expression: >-
+      request.operation == 'DELETE' || !has(object.metadata.annotations) || !('portcullis.io/params-generation' in object.metadata.annotations)
+      || object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+    messageExpression: "'admission probe: params generation ' + params.data.generation + ' in effect'"
+  - expression: |-
+      request.operation != 'DELETE' && size(variables.newLabels) <= 256 && size(variables.oldLabels) <= 256
+      && variables.newLabels.all(k, !variables.placed.exists(p, k.startsWith(p))
+           || (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k]))
+      && variables.oldLabels.all(k, !variables.placed.exists(p, k.startsWith(p)) || k in variables.newLabels)
+      && size(variables.newTaints) <= 32 && size(variables.oldTaints) <= 32
+      && (request.operation == 'CREATE'
+          ? (size(variables.newTaints) == 1 && variables.newTaints[0].key == 'nodeadm.portcullis/unlabelled'
+             && has(variables.newTaints[0].value) && variables.newTaints[0].value == 'true' && variables.newTaints[0].effect == 'NoSchedule')
+          : (variables.newTaints.all(t, t in variables.oldTaints) && variables.oldTaints.all(t, t in variables.newTaints)))
+      && (!('kubernetes.io/hostname' in variables.newLabels) || variables.newLabels['kubernetes.io/hostname'] == object.metadata.name)
+      && (!('kubernetes.io/hostname' in variables.oldLabels) || ('kubernetes.io/hostname' in variables.newLabels
+           && variables.newLabels['kubernetes.io/hostname'] == variables.oldLabels['kubernetes.io/hostname']))
+    message: nodes can't set Portcullis placement labels or taints; nodeadm sets them
+  # Plan Task 24 fix round 3 (I1): the storm guard's inputs. No node
+  # identity or fencing / Longhorn ServiceAccount adds, changes or drops a
+  # nodeadm.portcullis/ annotation, or cordons / uncordons a Node (the
+  # remediation.medik8s.io/ labels are in variables.placed).
+  - expression: >-
+      request.operation == 'DELETE' || (size(variables.newAnn) <= 256 && size(variables.oldAnn) <= 256
+        && variables.newAnn.all(k, !variables.annPrefixes.exists(p, k.startsWith(p))
+             || (k in variables.oldAnn && variables.oldAnn[k] == variables.newAnn[k]))
+        && variables.oldAnn.all(k, !variables.annPrefixes.exists(p, k.startsWith(p)) || k in variables.newAnn)
+        && variables.newUnsched == variables.oldUnsched)
+    message: nodes can't set nodeadm's annotations or cordon a Node; nodeadm and the CLI do
+  # Review round 4 M2: no matched identity adds, changes or drops an owner
+  # reference or a finalizer (none on a CREATE).
+  - expression: >-
+      request.operation == 'DELETE' || (size(variables.newOwners) <= 16 && size(variables.oldOwners) <= 16
+        && size(variables.newFinalizers) <= 16 && size(variables.oldFinalizers) <= 16
+        && size(variables.newOwners) == size(variables.oldOwners)
+        && variables.newOwners.all(o, o in variables.oldOwners) && variables.oldOwners.all(o, o in variables.newOwners)
+        && size(variables.newFinalizers) == size(variables.oldFinalizers)
+        && variables.newFinalizers.all(f, f in variables.oldFinalizers) && variables.oldFinalizers.all(f, f in variables.newFinalizers))
+    message: nodes can't set a Node's owner references or finalizers
+  # SNR's manager (round 3 I1c, round 4 M2 + nit 4, round 5): the whole Node
+  # but its taints unchanged — labels, annotations, owners, finalizers (the
+  # rule above) and every other field of v1 NodeSpec (podCIDR, podCIDRs,
+  # providerID, unschedulable, configSource, externalID; nodeadm's
+  # TestManagerRuleJudgesEveryNodeSpecField holds the list to the vendored
+  # k8s.io/api; podPreemptionPolicy, alpha and forbidden while its gate is
+  # off, isn't referenced: the 1.33 floor's schema lacks it) — and of the
+  # taints only its own
+  # remediation.medik8s.io/self-node-remediation:NoSchedule and
+  # node.kubernetes.io/out-of-service=nodeshutdown:NoExecute put or lifted.
+  - expression: >-
+      request.userInfo.username != 'system:serviceaccount:portcullis-fencing:self-node-remediation-controller-manager'
+      || (request.operation == 'UPDATE' && (has(request.subResource) ? request.subResource : '') == ''
+          && variables.newLabels == variables.oldLabels && variables.newAnn == variables.oldAnn
+          && (has(object.spec.podCIDR) ? object.spec.podCIDR : '') == (has(oldObject.spec.podCIDR) ? oldObject.spec.podCIDR : '')
+          && (has(object.spec.podCIDRs) ? object.spec.podCIDRs : []) == (has(oldObject.spec.podCIDRs) ? oldObject.spec.podCIDRs : [])
+          && (has(object.spec.providerID) ? object.spec.providerID : '') == (has(oldObject.spec.providerID) ? oldObject.spec.providerID : '')
+          && (has(object.spec.unschedulable) && object.spec.unschedulable) == (has(oldObject.spec.unschedulable) && oldObject.spec.unschedulable)
+          && !has(object.spec.configSource) && !has(object.spec.externalID)
+          && size(variables.newOtherTaints) <= 32 && size(variables.oldOtherTaints) <= 32
+          && size(variables.newOtherTaints) == size(variables.oldOtherTaints)
+          && variables.newOtherTaints.all(t, t in variables.oldOtherTaints) && variables.oldOtherTaints.all(t, t in variables.newOtherTaints))
+    message: SNR's manager may only put or lift its remediation and out-of-service taints
+  # SNR's agent (plan Task 24, security ruling: the DaemonSet runs on every
+  # node, edge and small ones too): only its own Node (the bound token's
+  # node name), only an UPDATE, and only the annotations change.
+  - expression: >-
+      request.userInfo.username != 'system:serviceaccount:portcullis-fencing:self-node-remediation-agent'
+      || (request.operation == 'UPDATE' && (has(request.subResource) ? request.subResource : '') == ''
+          && 'authentication.kubernetes.io/node-name' in request.userInfo.extra
+          && request.userInfo.extra['authentication.kubernetes.io/node-name'].exists(n, n == object.metadata.name)
+          && object.spec == oldObject.spec && variables.newLabels == variables.oldLabels)
+    message: SNR's agent may only annotate its own Node
+---
+# portcullis-frontdoor-status (NEW, HA; plan Task 28 fix round 1, contract
+# §12.4, §20.8): frontdoor-status steers every added domain's addresses
+# (the domains service follows it), so in the core namespace only the
+# front door's ServiceAccount (system:serviceaccount:<ns>:frontdoor) and
+# the CLI may write the ConfigMap frontdoor-status — not another
+# ServiceAccount, not an operator with cluster-wide ConfigMap rights
+# (Longhorn's, for one) —, the front door only by UPDATE, and only as its
+# own pod: the key leader and status.json's "leader" must both be the pod
+# name its bound token carries (authentication.kubernetes.io/pod-name), so
+# a follower knows who wrote it. The probe: a dry-run CREATE of
+# frontdoor-status annotated with the generation; another generation's
+# probe (a dry run with its 16 hex) is let by.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: portcullis-frontdoor-status
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - configmaps
+      # Only this ConfigMap reaches the binding: a binding whose params are
+      # missing denies every request it matches, so it must never match the
+      # core namespace's other ConfigMaps (the params themselves among them:
+      # the CLI could no longer repair them).
+      resourceNames:
+      - frontdoor-status
+  matchConditions:
+  - name: frontdoor-status
+    expression: "request.name == 'frontdoor-status'"
+  variables:
+  - name: cli
+    expression: "'cliUsername' in params.data && params.data.cliUsername != '' && request.userInfo.username == params.data.cliUsername"
+  - name: frontdoor
+    expression: "request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':frontdoor'"
+  - name: pod
+    expression: >-
+      has(request.userInfo.extra) && 'authentication.kubernetes.io/pod-name' in request.userInfo.extra
+      && size(request.userInfo.extra['authentication.kubernetes.io/pod-name']) == 1
+      ? request.userInfo.extra['authentication.kubernetes.io/pod-name'][0] : ''
+  # Another params generation's probe (a dry run annotated with its 16
+  # hex): let by, so that generation's own binding is the one that refuses
+  # it (every policy refuses exactly its own generation first; found in CI).
+  - name: otherProbe
+    expression: >-
+      request.dryRun && request.operation != 'DELETE' && has(object.metadata.annotations) && 'portcullis.io/params-generation' in object.metadata.annotations
+      && object.metadata.annotations['portcullis.io/params-generation'].matches('^[0-9a-f]{16}$')
+      && object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+  validations:
+  - expression: >-
+      request.operation == 'DELETE' || !has(object.metadata.annotations) || !('portcullis.io/params-generation' in object.metadata.annotations)
+      || object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+    messageExpression: "'admission probe: params generation ' + params.data.generation + ' in effect'"
+  - expression: "variables.cli || variables.otherProbe || variables.frontdoor"
+    message: only the front door (and the CLI) may write frontdoor-status
+  - expression: "variables.cli || variables.otherProbe || request.operation == 'UPDATE'"
+    message: the front door only updates frontdoor-status (the chart creates it)
+  - expression: >-
+      variables.cli || variables.otherProbe || (variables.pod != '' && has(object.data) && 'leader' in object.data && object.data['leader'] == variables.pod
+        && 'status.json' in object.data && object.data['status.json'].contains('"leader":"' + variables.pod + '"'))
+    message: the front door writes frontdoor-status only as its own pod (leader = its pod name)
+---
+# portcullis-ingress-default-cert (NEW, HA; Task 31 fix round 2, security
+# review): traefik-default-cert in the ingress namespace is the HA
+# Traefik's default certificate, projected into its watched directory as
+# default-cert/tls.crt|tls.key beside the chart's own 00-default-cert.yml.
+# Only the CLI creates or deletes it; the front door's ServiceAccount
+# (system:serviceaccount:<core ns>:frontdoor, the core namespace of
+# params hubServiceAccount) may only update it, keeping it type
+# kubernetes.io/tls with exactly tls.crt and tls.key and its labels and
+# annotations: it can replace a certificate, never add a file Traefik
+# would read as configuration (round 3: finalizers and owners kept too,
+# both halves PEM). Every other identity is refused. The probe: a dry-run CREATE of traefik-default-cert annotated with the
+# generation; another generation's probe (a dry run with its 16 hex) is let by.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: portcullis-ingress-default-cert
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - secrets
+      # Only this Secret reaches the binding (a binding whose params are
+      # missing denies every request it matches).
+      resourceNames:
+      - traefik-default-cert
+  matchConditions:
+  - name: traefik-default-cert
+    expression: "request.name == 'traefik-default-cert'"
+  variables:
+  - name: cli
+    expression: "'cliUsername' in params.data && params.data.cliUsername != '' && request.userInfo.username == params.data.cliUsername"
+  - name: frontdoor
+    expression: >-
+      'hubServiceAccount' in params.data && params.data.hubServiceAccount.endsWith(':portcullis-hub')
+      && request.userInfo.username == params.data.hubServiceAccount.replace(':portcullis-hub', ':frontdoor')
+  - name: otherProbe
+    expression: >-
+      request.dryRun && request.operation != 'DELETE' && has(object.metadata.annotations) && 'portcullis.io/params-generation' in object.metadata.annotations
+      && object.metadata.annotations['portcullis.io/params-generation'].matches('^[0-9a-f]{16}$')
+      && object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+  validations:
+  - expression: >-
+      request.operation == 'DELETE' || !has(object.metadata.annotations) || !('portcullis.io/params-generation' in object.metadata.annotations)
+      || object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+    messageExpression: "'admission probe: params generation ' + params.data.generation + ' in effect'"
+  - expression: "variables.cli || variables.otherProbe || variables.frontdoor"
+    message: only the front door (and the CLI) may write traefik-default-cert
+  - expression: "variables.cli || variables.otherProbe || request.operation == 'UPDATE'"
+    message: the front door only updates traefik-default-cert (the CLI creates it)
+  - expression: >-
+      variables.cli || variables.otherProbe || request.operation != 'UPDATE'
+      || (has(object.type) && object.type == 'kubernetes.io/tls' && has(object.data) && size(object.data) == 2
+        && 'tls.crt' in object.data && 'tls.key' in object.data
+        && (has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})
+        && (has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
+        && (has(object.metadata.finalizers) ? object.metadata.finalizers : []) == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+        && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []))
+    message: traefik-default-cert stays type kubernetes.io/tls with exactly tls.crt and tls.key, its labels, annotations, finalizers and owners unchanged
+  # Round 3: both halves are PEM. CEL sees a Secret's data values as their
+  # base64 text (no base64.decode at the 1.33 floor), and a value starts
+  # with LS0tLS1CRUdJTi exactly when it decodes to "-----BEGIN" and a byte
+  # 0x20-0x2F (the PEM line's space): non-empty and PEM-headed.
+  - expression: >-
+      variables.cli || variables.otherProbe || request.operation != 'UPDATE' || !has(object.data)
+      || (['tls.crt', 'tls.key'].all(k, k in object.data && object.data[k].startsWith('LS0tLS1CRUdJTi')))
+    message: traefik-default-cert's tls.crt and tls.key are PEM (non-empty, starting with -----BEGIN)
+---
+# portcullis-removed-nodes (NEW, HA; Task 30 fix rounds 1 and 2): a removed
+# or revoked node's kubelet client certificate (system:node:<name>, k3s's
+# client CA, about a year) still authenticates after its removal, so with
+# the API reachable it could register its Node again, file CSRs (a signed
+# self-renewal would extend its credential) and from a Node get kubelet
+# certificates and a new node-password. No node identity (group
+# system:nodes, or a system:node:* username with or without the group)
+# creates or updates a Node (nodes, nodes/status) whose name, or whose
+# identity's own name, nodeadm lists removed, nor creates a
+# CertificateSigningRequest as (or for, spec.username, which the API server
+# sets to the requester) a listed name.
+# Its params are its own (fix round 2, R-I2): the ConfigMap
+# portcullis-removed-nodes in the core namespace (binding
+# portcullis-nodes-guard-removed, a fixed name outside the CLI's params
+# generations), created empty by the CLI and updated in place by nodeadm
+# alone, which confirms each write on every API server with this policy's
+# probe BEFORE it deletes a removed node's Node (nodeadm/removedparams.go).
+# Params without removedNodes (or without data) refuse every node
+# identity's Node and CSR write (R-M2: fail closed; a missing ConfigMap is
+# the binding's parameterNotFoundAction Deny). A cooperatively removed name
+# leaves the list once a new node enrols under it (never at code issue), a
+# revoked one never. The API server exposes no client certificate serial to
+# a policy, so a re-used name can't be bound to the new node's certificate:
+# the name stays refused until that enrolment. Controllers and the CLI
+# aren't matched (a parked revoke's Node is still marked NotReady by the
+# node lifecycle controller). The probe identities (system:node:
+# portcullis-admission-*, ids nodeadm and the CLI never enrol) write only
+# in a dry run. The probe: its own annotation
+# portcullis.io/removed-nodes-generation (the probe Node of
+# portcullis-node-labels carries portcullis.io/params-generation, which
+# this policy doesn't read, so each binding refuses only its own probe),
+# on a Node otherwise admissible by both policies; the rules run in order
+# and the API server reports the first refusal, so params lacking the key
+# never confirm a probe.
+# nodeadm's own Node writes (Task 33b VM run 15, controller ruling A): its
+# ServiceAccount (the literal is params nodeadmServiceAccount =
+# KUBE_NODEADM_SA, tests/k8s_hardening.py) is matched here only for its
+# taints. It may put exactly node.kubernetes.io/out-of-service=
+# nodeshutdown:NoExecute, only on a node it lists removed (a revoked
+# node's, server or agent (Task 33b review I2), once proven cut off for
+# T_fence, so Kubernetes force-detaches its volumes:
+# nodeadm/outofservice.go), never lift it, and change no taint but its
+# own two (portcullis.io/small=true:NoSchedule,
+# nodeadm.portcullis/unlabelled=true:NoSchedule); everything else of its
+# writes (labels, annotations, cordon) isn't judged here. The node
+# identities' rules don't apply to it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: portcullis-removed-nodes
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - nodes
+      - nodes/status
+    - apiGroups:
+      - certificates.k8s.io
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      resources:
+      - certificatesigningrequests
+  matchConditions:
+  - name: node-identities
+    expression: >-
+      'system:nodes' in request.userInfo.groups || request.userInfo.username.startsWith('system:node:')
+      || request.userInfo.username == 'system:serviceaccount:portcullis-nodeadm:nodeadm'
+  variables:
+  - name: nodeadm
+    expression: "request.userInfo.username == 'system:serviceaccount:portcullis-nodeadm:nodeadm'"
+  - name: keyed
+    expression: "has(params.data) && has(params.data.removedNodes) && has(params.data.generation)"
+  - name: removed
+    expression: "variables.keyed ? params.data.removedNodes.split(' ').filter(n, n != '') : []"
+  - name: self
+    expression: "request.userInfo.username.startsWith('system:node:') ? request.userInfo.username.substring(12) : ''"
+  - name: csr
+    expression: "request.resource.group == 'certificates.k8s.io'"
+  # A Node's taints as key=value:effect (nodeadm's rule).
+  - name: newTaintKeys
+    expression: >-
+      !variables.csr && has(object.spec) && has(object.spec.taints)
+      ? object.spec.taints.map(t, t.key + '=' + (has(t.value) ? t.value : '') + ':' + t.effect) : []
+  - name: oldTaintKeys
+    expression: >-
+      !variables.csr && request.operation == 'UPDATE' && has(oldObject.spec) && has(oldObject.spec.taints)
+      ? oldObject.spec.taints.map(t, t.key + '=' + (has(t.value) ? t.value : '') + ':' + t.effect) : []
+  - name: oos
+    expression: "'node.kubernetes.io/out-of-service=nodeshutdown:NoExecute'"
+  - name: nodeadmOwn
+    expression: "['portcullis.io/small=true:NoSchedule', 'nodeadm.portcullis/unlabelled=true:NoSchedule', 'node.kubernetes.io/out-of-service=nodeshutdown:NoExecute']"
+  validations:
+  - expression: variables.nodeadm || variables.keyed
+    message: "the removed-node params (ConfigMap portcullis-removed-nodes) lack removedNodes: every node identity's Node and CSR write is refused"
+  - expression: >-
+      !has(object.metadata.annotations) || !('portcullis.io/removed-nodes-generation' in object.metadata.annotations)
+      || object.metadata.annotations['portcullis.io/removed-nodes-generation'] != params.data.generation
+    messageExpression: "'admission probe: params generation ' + params.data.generation + ' in effect'"
+  - expression: "!variables.self.startsWith('portcullis-admission-') || request.dryRun"
+    message: the admission probe identity writes only in a dry run
+  - expression: "variables.nodeadm || variables.csr || (!(object.metadata.name in variables.removed) && !(variables.self in variables.removed))"
+    messageExpression: >-
+      'node ' + (variables.self in variables.removed ? variables.self : object.metadata.name)
+      + ' was removed from the cluster: its kubelet identity can neither register nor update a Node (a removed name is freed when a new node enrols under it, a revoked one never)'
+  - expression: >-
+      variables.nodeadm || !variables.csr || (!(variables.self in variables.removed)
+        && !(has(object.spec.username) && object.spec.username.startsWith('system:node:') && object.spec.username.substring(12) in variables.removed))
+    messageExpression: >-
+      'node ' + (variables.self in variables.removed ? variables.self : object.spec.username.substring(12))
+      + ' was removed from the cluster: its kubelet identity can file no certificate signing request'
+  # nodeadm (ruling A): no taint changed but its own two, and the
+  # out-of-service taint only put (never lifted), exactly, on a Node it
+  # lists removed; a CSR or a Node create by nodeadm carries none of it.
+  - expression: >-
+      !variables.nodeadm || variables.csr
+      || (request.operation == 'UPDATE' && size(variables.newTaintKeys) <= 64 && size(variables.oldTaintKeys) <= 64
+          && variables.newTaintKeys.filter(k, !(k in variables.nodeadmOwn)).all(k, k in variables.oldTaintKeys)
+          && variables.oldTaintKeys.filter(k, !(k in variables.nodeadmOwn)).all(k, k in variables.newTaintKeys)
+          && (!(variables.oos in variables.oldTaintKeys) || variables.oos in variables.newTaintKeys)
+          && (!(variables.oos in variables.newTaintKeys) || variables.oos in variables.oldTaintKeys
+              || (variables.keyed && object.metadata.name in variables.removed)))
+    message: "nodeadm may change only its own taints (portcullis.io/small, nodeadm.portcullis/unlabelled) and put node.kubernetes.io/out-of-service=nodeshutdown:NoExecute only on a node it lists removed"
+---
+# portcullis-core-descheduler (NEW, HA; core Task 36 ruling R36-15): the
+# rebalancer's ServiceAccount `descheduler` holds create pods/eviction in
+# the core namespace, so a pod of the core namespace that runs as it (or
+# says it is the descheduler: label portcullis.io/component=descheduler)
+# must be exactly the chart's CronJob pod (charts/portcullis/templates/
+# descheduler.yaml; tests/k8s_hardening.py holds the render to it): the two
+# containers by name, image (params hubImage — the gate's binary, seeded by
+# `hub seed-self`, R36-21 — / deschedulerImage), command and no args, nothing else in them (no env,
+# envFrom, ports, probes, lifecycle hooks, working dir, stdin / tty or
+# volume devices), volumes only the policy ConfigMap descheduler-policy, the
+# emptyDirs tmp and portcullis-bin and the API access volume the ServiceAccount admission plugin
+# adds, no host namespaces, no ephemeral containers. The core namespace is
+# PSA restricted (the security context's floor). Pods that neither run as
+# it nor carry the label never reach the binding (matchConditions: a
+# binding without its params would deny them all). The probe: a dry-run
+# CREATE of such a pod annotated with the generation; another generation's
+# probe (a dry run with its 16 hex) is let by.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: portcullis-core-descheduler
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - pods
+      - pods/ephemeralcontainers
+  matchConditions:
+  - name: descheduler
+    expression: >-
+      (has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'descheduler')
+      || (has(object.spec.serviceAccount) && object.spec.serviceAccount == 'descheduler')
+      || (has(object.metadata.labels) && 'portcullis.io/component' in object.metadata.labels
+          && object.metadata.labels['portcullis.io/component'] == 'descheduler')
+  variables:
+  - name: spec
+    expression: object.spec
+  - name: labels
+    expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
+  - name: volumes
+    expression: 'has(object.spec.volumes) ? object.spec.volumes : []'
+  # The API access volume (kube-api-access-*): a projected token, the
+  # cluster CA and the namespace, as the ServiceAccount plugin writes it.
+  - name: apiVolumes
+    expression: >-
+      variables.volumes.filter(v, has(v.projected) && has(v.projected.sources) && size(v.projected.sources) <= 3
+        && v.projected.sources.all(src, (has(src.serviceAccountToken) && !has(src.serviceAccountToken.audience))
+          || (has(src.configMap) && src.configMap.name == 'kube-root-ca.crt') || has(src.downwardAPI))).map(v, v.name)
+  - name: plain
+    expression: >-
+      variables.spec.containers + (has(variables.spec.initContainers) ? variables.spec.initContainers : [])
+  - name: otherProbe
+    expression: >-
+      request.dryRun && has(object.metadata.annotations) && 'portcullis.io/params-generation' in object.metadata.annotations
+      && object.metadata.annotations['portcullis.io/params-generation'].matches('^[0-9a-f]{16}$')
+      && object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+  validations:
+  - expression: >-
+      !has(object.metadata.annotations) || !('portcullis.io/params-generation' in object.metadata.annotations)
+      || object.metadata.annotations['portcullis.io/params-generation'] != params.data.generation
+    messageExpression: "'admission probe: params generation ' + params.data.generation + ' in effect'"
+  - expression: |-
+      variables.otherProbe || (
+        (has(request.subResource) ? request.subResource : '') == ''
+        && has(variables.spec.serviceAccountName) && variables.spec.serviceAccountName == 'descheduler'
+        && 'portcullis.io/component' in variables.labels && variables.labels['portcullis.io/component'] == 'descheduler'
+        && (!has(variables.spec.ephemeralContainers) || size(variables.spec.ephemeralContainers) == 0)
+        && !(has(variables.spec.hostNetwork) && variables.spec.hostNetwork)
+        && !(has(variables.spec.hostPID) && variables.spec.hostPID)
+        && !(has(variables.spec.hostIPC) && variables.spec.hostIPC)
+        && !has(variables.spec.shareProcessNamespace)
+        && has(variables.spec.initContainers) && size(variables.spec.initContainers) == 1
+        && variables.spec.initContainers[0].name == 'portcullis-bin'
+        && variables.spec.initContainers[0].image == params.data.hubImage
+        && has(variables.spec.initContainers[0].command) && variables.spec.initContainers[0].command == ['/usr/local/bin/hub', 'seed-self', '/portcullis-bin']
+        && !has(variables.spec.initContainers[0].args)
+        && size(variables.spec.containers) == 1
+        && variables.spec.containers[0].name == 'descheduler'
+        && variables.spec.containers[0].image == params.data.deschedulerImage
+        && has(variables.spec.containers[0].command) && variables.spec.containers[0].command == ['/portcullis-bin/hub', 'descheduler-gate',
+             '--selector=portcullis.io/site=main', '--', '/bin/descheduler', '--policy-config-file=/policy/policy.yaml', '--v=2']
+        && !has(variables.spec.containers[0].args)
+        && variables.plain.all(c, !has(c.env) && !has(c.envFrom) && !has(c.ports) && !has(c.workingDir)
+          && !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe) && !has(c.lifecycle)
+          && !has(c.volumeDevices) && !(has(c.stdin) && c.stdin) && !(has(c.tty) && c.tty)
+          && (!has(c.volumeMounts) || c.volumeMounts.all(m, m.name in ['policy', 'tmp', 'portcullis-bin'] + variables.apiVolumes && !has(m.subPath) && !has(m.subPathExpr))))
+        && size(variables.volumes) <= 4 && variables.volumes.all(v,
+             (v.name == 'policy' && has(v.configMap) && v.configMap.name == 'descheduler-policy')
+             || ((v.name == 'tmp' || v.name == 'portcullis-bin') && has(v.emptyDir))
+             || v.name in variables.apiVolumes)
+      )
+    message: a pod of the descheduler (its ServiceAccount or its component label) must be exactly the chart's descheduler pod

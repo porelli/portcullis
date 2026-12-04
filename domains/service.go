@@ -12,11 +12,14 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/portcullis/domains/frontdoor"
 	"github.com/portcullis/domains/internal/dnsplan"
 	"github.com/portcullis/domains/internal/dnssec"
 )
@@ -75,6 +78,20 @@ type Config struct {
 	// read-only main plan's address set owns MAIL_HOSTNAME's A / AAAA too
 	// (the dns tool's does with mail_hostname).
 	MailOn bool
+	// HA: PORTCULLIS_HA=on (the chart, contract §20.1): the added
+	// domains' address sets follow the front door (ha.go), read from
+	// FrontdoorStatusFile; only addresses AddrPolicy admits are written.
+	HA                  bool
+	FrontdoorStatusFile string
+	// FrontdoorCertDir: the Secret frontdoor-cert mounted read-only
+	// (tls.crt, tls.key; HA only): the main domain's certificate, served
+	// when servableHA admits it (contract §12.4 "Only Portcullis names").
+	FrontdoorCertDir string
+	// ClusterAddressesFile: portcullis-cluster-addresses' addresses.json
+	// (nodeadm's, mounted read-only): every followed address must be an
+	// active node's public address.
+	ClusterAddressesFile string
+	AddrPolicy           frontdoor.AddrPolicy
 	// ACMEHTTPClient overrides lego's HTTP client (tests: Pebble's TLS).
 	ACMEHTTPClient *http.Client
 	Now            func() time.Time
@@ -107,6 +124,19 @@ type Service struct {
 	// runCtx: Run's context (guarded by mu), the parent of detached
 	// builds, so a shutdown ends them.
 	runCtx context.Context
+
+	// ha: the front door's document as judged last (HA only; guarded by
+	// mu), haRefresh; haGood the last good one, haSeen the highest
+	// generation seen per leader, haNoted the residual notices logged per
+	// domain.
+	ha      haSets
+	haGood  haSets
+	haSeen  map[string]int64
+	haNoted map[string]string
+	// certMu guards mainLast: the last servable main-domain certificate
+	// read from the front door's Secret (frontdoorCert).
+	certMu   sync.Mutex
+	mainLast *mainCert
 
 	acmeMu      sync.Mutex // serialises ACME account registration
 	lastDropped string     // last logged list of dropped certificates (guarded by mu)
@@ -147,7 +177,8 @@ func NewService(cfg Config, store *Store) (*Service, error) {
 	for _, d := range doc.Domains {
 		// An unknown IPv4 (a failed lookup) is no address change: the
 		// records set before stay and renewals go on (work).
-		if d.AppliedIPv4 == "" || d.State != StateReady || !cfg.IPv4.IsValid() {
+		// In HA the address set follows the front door instead (ha.go).
+		if cfg.HA || d.AppliedIPv4 == "" || d.State != StateReady || !cfg.IPv4.IsValid() {
 			continue
 		}
 		if d.AppliedIPv4 != addrString(cfg.IPv4) || d.AppliedIPv6 != addrString(cfg.IPv6) {
@@ -157,7 +188,7 @@ func NewService(cfg Config, store *Store) (*Service, error) {
 		}
 	}
 	return &Service{cfg: cfg, store: store, findZone: legoZoneFinder, doc: doc, busy: map[string]*job{}, kick: make(chan struct{}, 1),
-		plans: map[string]cachedPlan{}}, nil
+		plans: map[string]cachedPlan{}, haSeen: map[string]int64{}, haNoted: map[string]string{}}, nil
 }
 
 // job is one running attempt for a domain. rec (a one-slot semaphore) is
@@ -386,6 +417,23 @@ func (s *Service) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := *d
+	old.Records, old.HAAddrs, old.HAChanged = copyDomain(d).Records, maps.Clone(d.HAAddrs), maps.Clone(d.HAChanged)
+	if s.cfg.HA {
+		// New credentials (or a new provider) may reach other records: the
+		// follower's address refs are no longer proof of ownership (its
+		// records there now count as foreign, kept and named), and every
+		// name is followed again from the start (security review).
+		for z, refs := range d.Records {
+			var keep []RecordRef
+			for _, r := range refs {
+				if r.Type != "A" && r.Type != "AAAA" {
+					keep = append(keep, r)
+				}
+			}
+			d.Records[z] = keep
+		}
+		d.HAAddrs, d.HAChanged = nil, nil
+	}
 	d.Provider, d.Credentials = b.Provider, b.Credentials
 	d.Generation = s.newGenerationLocked()
 	d.State, d.LastError, d.Failures, d.NextAttempt = StatePending, "", 0, time.Time{}
@@ -457,14 +505,21 @@ func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	p, perr := buildProvider(snap)
 	if perr == nil {
-		zones := make([]string, 0, len(snap.Records))
-		for z := range snap.Records {
+		// In HA the follower's address refs go only by its ownership rule
+		// (haDeleteOwned); every other ref as before.
+		recs := snap.Records
+		var haErr error
+		if s.cfg.HA {
+			recs, haErr = s.haDeleteOwned(ctx, p, snap)
+		}
+		zones := make([]string, 0, len(recs))
+		for z := range recs {
 			zones = append(zones, z)
 		}
 		sort.Strings(zones)
-		var errs []error
+		errs := []error{haErr}
 		for _, z := range zones {
-			if err := deleteRecords(ctx, p, z, snap.Records[z]); err != nil {
+			if err := deleteRecords(ctx, p, z, recs[z]); err != nil {
 				errs = append(errs, fmt.Errorf("zone %s: %w", z, err))
 			}
 		}
@@ -486,6 +541,11 @@ func copyDomain(d *Domain) *Domain {
 		c.Credentials[k] = v
 	}
 	c.SetGens = maps.Clone(d.SetGens)
+	c.HAAddrs = make(map[string][]string, len(d.HAAddrs))
+	for n, as := range d.HAAddrs {
+		c.HAAddrs[n] = append([]string(nil), as...)
+	}
+	c.HAChanged = maps.Clone(d.HAChanged)
 	c.Records = make(map[string][]RecordRef, len(d.Records))
 	for z, refs := range d.Records {
 		c.Records[z] = append([]RecordRef(nil), refs...)
@@ -500,8 +560,12 @@ func copyDomain(d *Domain) *Domain {
 func (s *Service) CertsHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /traefik/dynamic", func(w http.ResponseWriter, _ *http.Request) {
+		var mc *mainCert
+		if s.cfg.HA {
+			mc = s.frontdoorCert()
+		}
 		s.mu.Lock()
-		doc, dropped := buildDynamic(s.doc.Domains, s.cfg.MainDomain, s.cfg.MailHostname, s.cfg.Now())
+		doc, dropped := buildDynamic(s.doc.Domains, mc, s.cfg.MainDomain, s.cfg.MailHostname, s.cfg.Now())
 		if d := strings.Join(dropped, "; "); d != s.lastDropped {
 			s.lastDropped = d
 			if d != "" {
@@ -512,6 +576,36 @@ func (s *Service) CertsHandler() http.Handler {
 		writeJSON(w, http.StatusOK, doc)
 	})
 	return mux
+}
+
+// frontdoorCert reads the main domain's certificate from the front door's
+// Secret (HA). A read that doesn't pass servableHA (the kubelet swapping
+// the volume between the two reads, a Secret still empty) keeps the last
+// good pair while it is still valid, so Traefik never loses the main
+// certificate for a poll; with none, the fresh read is returned (and
+// dropped, logged, by buildDynamic) or nil when there is nothing.
+func (s *Service) frontdoorCert() *mainCert {
+	dir := s.cfg.FrontdoorCertDir
+	c, cerr := os.ReadFile(filepath.Join(dir, frontdoor.CertChainKey))
+	k, kerr := os.ReadFile(filepath.Join(dir, frontdoor.CertKeyKey))
+	now := s.cfg.Now()
+	s.certMu.Lock()
+	defer s.certMu.Unlock()
+	if cerr == nil && kerr == nil && len(c) > 0 && len(k) > 0 {
+		fresh := &mainCert{CertPEM: string(c), KeyPEM: string(k)}
+		if servableHA(fresh.CertPEM, fresh.KeyPEM, s.cfg.MainDomain, s.cfg.MailHostname, now) == nil {
+			s.mainLast = fresh
+			return fresh
+		}
+		if s.mainLast != nil && servableHA(s.mainLast.CertPEM, s.mainLast.KeyPEM, s.cfg.MainDomain, s.cfg.MailHostname, now) == nil {
+			return s.mainLast
+		}
+		return fresh
+	}
+	if s.mainLast != nil && servableHA(s.mainLast.CertPEM, s.mainLast.KeyPEM, s.cfg.MainDomain, s.cfg.MailHostname, now) == nil {
+		return s.mainLast
+	}
+	return nil
 }
 
 // ── worker ───────────────────────────────────────────────
@@ -530,6 +624,11 @@ func (s *Service) Run(ctx context.Context) {
 	s.mu.Lock()
 	s.runCtx = ctx
 	s.mu.Unlock()
+	if s.cfg.HA {
+		s.haRefresh()
+		// Not in wg (Wait is for work): it ends with ctx.
+		go s.haWatch(ctx)
+	}
 	t := time.NewTicker(s.cfg.Tick)
 	defer t.Stop()
 	for {
@@ -558,7 +657,7 @@ func (s *Service) dueLocked(d *Domain, now time.Time) bool {
 	}
 	if d.State == StateReady {
 		return s.needsCert(d, now) || now.Sub(d.RecordsCheckedAt) >= s.cfg.RecheckEvery ||
-			s.caaDueLocked(d, s.accountURILocked()) || len(d.DueSets) > 0 || d.SignRequested
+			s.caaDueLocked(d, s.accountURILocked()) || len(d.DueSets) > 0 || d.SignRequested || s.haDueLocked(d, now)
 	}
 	return true
 }
@@ -736,12 +835,26 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 	// The server's IPv4 unknown (./portcullis up couldn't detect it) but
 	// records were set before: keep them and go on (a renewal must not
 	// stall on an address lookup); the check compares with what was set.
-	keepRecords := !s.cfg.IPv4.IsValid() && snap.AppliedIPv4 != ""
-	recordsStep := !(snap.State == StateReady && !needCert) || caaDue || len(snap.DueSets) > 0 || snap.SignRequested
+	keepRecords := !s.cfg.HA && !s.cfg.IPv4.IsValid() && snap.AppliedIPv4 != ""
+	// HA: the address set follows the front door (ha.go), one change per
+	// name per 60 s, in the records step but never through dnsplan.Apply.
+	s.mu.Lock()
+	ha := s.ha
+	haDue := s.haDueLocked(snap, now)
+	s.mu.Unlock()
+	haStep := s.cfg.HA && (haDue || snap.State != StateReady || contains(snap.DueSets, dnsplan.SetAddress))
+	// Only the follower's change is due on a ready domain: no records
+	// check after it (the resolvers keep the old set for its TTL; the
+	// hourly re-check judges them).
+	haOnly := s.cfg.HA && haDue && snap.State == StateReady && !needCert && !caaDue && len(snap.DueSets) == 0 && !snap.SignRequested &&
+		now.Sub(snap.RecordsCheckedAt) < s.cfg.RecheckEvery
+	recordsStep := !(snap.State == StateReady && !needCert) || caaDue || len(snap.DueSets) > 0 || snap.SignRequested || haDue
 	if recordsStep {
 		var sets []string
 		for _, set := range dnsplan.Sets {
 			switch {
+			case set == dnsplan.SetAddress && s.cfg.HA:
+				// haStep below.
 			case set == dnsplan.SetAddress && keepRecords:
 				s.logf("domain %s: the server's public IPv4 is unknown: keeping the records set for %s (records step skipped)", name, snap.AppliedIPv4)
 			case set == dnsplan.SetAddress:
@@ -769,9 +882,28 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 		rctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		var written, removed []RecordRef
 		var zone string
-		if len(sets) > 0 {
-			written, removed, zone, err = s.applySets(rctx, p, snap, sets, uri)
+		var har haResult
+		var haErr error
+		if haStep {
+			if zone, err = s.zoneOf(p, name); err != nil {
+				haErr = fmt.Errorf("finding the DNS zone of %s: %w", name, err)
+				zone = ""
+			} else {
+				har, haErr = s.haStep(rctx, p, snap, zone, ha, now)
+				written, removed = har.written, har.removed
+			}
+			err = nil
 		}
+		if len(sets) > 0 {
+			var w, r []RecordRef
+			var z string
+			w, r, z, err = s.applySets(rctx, p, snap, sets, uri)
+			written, removed = append(written, w...), append(removed, r...)
+			if z != "" {
+				zone = z
+			}
+		}
+		err = errors.Join(haErr, err)
 		// CAA off: the CAA entries recorded in other zones (the zone found
 		// changed) are removed there too, best effort, and dropped.
 		var otherZones []string
@@ -799,7 +931,7 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 		// The cached plan predates this step's writes (records, other
 		// zones' CAA, signing): dropped (the next read rebuilds it; a
 		// successful step caches a fresh one below).
-		if len(sets) > 0 || len(otherZones) > 0 || snap.SignRequested {
+		if len(sets) > 0 || len(otherZones) > 0 || snap.SignRequested || haStep {
 			s.mu.Lock()
 			delete(s.plans, name)
 			s.mu.Unlock()
@@ -812,6 +944,9 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 					d.Records = map[string][]RecordRef{}
 				}
 				d.Records[zone] = mergeRecords(dropRecords(d.Records[zone], removed), written)
+				for z, refs := range har.pruneOther {
+					d.Records[z] = dropRecords(d.Records[z], refs)
+				}
 				for _, z := range otherZones {
 					var keep []RecordRef
 					for _, r := range d.Records[z] {
@@ -824,9 +959,17 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 				if err == nil && contains(sets, dnsplan.SetAddress) {
 					d.AppliedIPv4, d.AppliedIPv6 = addrString(s.cfg.IPv4), addrString(s.cfg.IPv6)
 				}
+				// An early follower error (nil maps) keeps what was stored
+				// (review M1): the 60 s clock and the published set.
+				if haStep && har.addrs != nil {
+					d.HAAddrs, d.HAChanged = har.addrs, har.changed
+				}
 			})
 		}
 		j.unlock()
+		if haStep && har.addrs != nil {
+			s.haLogNotices(name)
+		}
 		if err != nil {
 			s.update(name, gen, func(d *Domain) { d.RecordsOK = false })
 			fail(err)
@@ -887,6 +1030,11 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 			return
 		}
 		s.logf("domain %s: certificate valid until %s", name, notAfter.Format(time.RFC3339))
+	}
+	if haOnly {
+		// The follower's change alone: no records check now (above).
+		s.update(name, gen, func(d *Domain) { d.State, d.LastError, d.Failures, d.NextAttempt = StateReady, "", 0, time.Time{} })
+		return
 	}
 	err = s.waitRecords(ctx, name)
 	s.update(name, gen, func(d *Domain) { d.RecordsOK, d.RecordsCheckedAt = err == nil, s.cfg.Now() })
@@ -1187,6 +1335,10 @@ var errMainUnavailable = errors.New("the main domain's DNS plan isn't ready yet:
 func (s *Service) buildMainPlan(ctx context.Context) dnsplan.Plan {
 	sp := dnsplan.Spec{Name: s.cfg.MainDomain, IPv4: s.cfg.IPv4, IPv6: s.cfg.IPv6, CAA: s.cfg.CAA, Issuer: s.cfg.CAAIssuer,
 		AccountURI: s.cfg.MainAccountURI, IODEF: s.cfg.CAAIODEF, Main: true}
+	if s.cfg.HA {
+		// The main domain's set is the front door's (it writes it).
+		sp.HA = s.haSpecAddrs(nil)
+	}
 	if s.cfg.MailOn {
 		sp.MailHost = s.cfg.MailHostname
 		if sp.MailHost == "" {
@@ -1414,8 +1566,13 @@ func (s *Service) wantAddrs(name string) (netip.Addr, netip.Addr) {
 func (s *Service) waitRecords(ctx context.Context, name string) error {
 	deadline := time.Now().Add(s.cfg.RecordsWait)
 	for {
-		v4, v6 := s.wantAddrs(name)
-		err := s.checkRecords(ctx, name, v4, v6)
+		var err error
+		if s.cfg.HA {
+			err = s.checkRecordsHA(ctx, name, s.haAllowed(name))
+		} else {
+			v4, v6 := s.wantAddrs(name)
+			err = s.checkRecords(ctx, name, v4, v6)
+		}
 		if err == nil || time.Now().Add(s.cfg.RecordsPoll).After(deadline) {
 			return err
 		}

@@ -16,7 +16,7 @@ id ghrunner >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/li
 usermod -aG docker ghrunner
 install -d -m 0755 /opt/pcci-runner /etc/pcci-runner
 install -d -o ghrunner -g ghrunner -m 0700 /var/lib/pcci-runner /var/lib/pcci-runner/tokens
-install -m 0755 "$here/runner-loop.sh" "$here/job-started-hook.sh" /opt/pcci-runner/
+install -m 0755 "$here/runner-loop.sh" "$here/job-started-hook.sh" "$here/keep-gc.sh" /opt/pcci-runner/
 ctx="$(mktemp -d)"
 cp "$local_dir/Dockerfile" "$local_dir/docker-sanitize.sh" "$ctx/"
 cp "$repo_root/tests/e2e/requirements.txt" "$ctx/"

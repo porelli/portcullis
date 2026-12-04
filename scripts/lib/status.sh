@@ -247,8 +247,13 @@ status_run() {
   local seed_problems
   seed_problems="$( { lldap_key_seed_problem; lldap_key_seed_runtime_problems; } | sed '/^$/d')"
   [ -z "$seed_problems" ] || problems=1
-  lldap="$(jq -n --arg h "$(rt_health lldap)" --arg sp "$seed_problems" \
-    '{health: $h, key_seed: {ok: ($sp == ""), problems: [$sp | split("\n")[] | select(. != "")]}}')"
+  # The readiness probe's reserved name existing in LLDAP: a warning
+  # (final review M6).
+  local lldap_reserved=""
+  if declare -F lldap_readiness_user_line >/dev/null; then lldap_reserved="$(lldap_readiness_user_line)"; fi
+  lldap="$(jq -n --arg h "$(rt_health lldap)" --arg sp "$seed_problems" --arg rw "$lldap_reserved" \
+    '{health: $h, key_seed: {ok: ($sp == ""), problems: [$sp | split("\n")[] | select(. != "")]},
+      warnings: [$rw | split("\n")[] | select(. != "")]}')"
   traefik="$(rt_health traefik)"
   case "$traefik" in healthy|running) ;; *) problems=1 ;; esac
   # A non-core container answering to a core service name on portcullis-proxy
@@ -265,6 +270,30 @@ status_run() {
     [ "$(printf '%s' "$kx" | jq -r '.crashing != null and (.crashing | length) == 0')" = true ] || problems=1
     # The cluster check the Hub reads: missing, failed or 24 h old = it refuses.
     kube_cluster_check_lines "$(printf '%s' "$kx" | jq -c '.cluster_check')" >/dev/null || problems=1
+    # The backup destination (plan Task 26, review I1 / I3): Postgres not
+    # archiving or Longhorn's target unavailable is a problem.
+    # Each helper runs first, never inside the pipe below: one that execs
+    # into a pod (Vault's kubectl exec -i reads its stdin) would eat $kx
+    # (Task 33b VM run 46183235752: status --json died "invalid JSON text
+    # passed to --argjson" in HA).
+    local kx_b; kx_b="$(kube_backup_status_json </dev/null)"
+    kx="$(printf '%s' "$kx" | jq -c --argjson b "$kx_b" '. + {backup_destination: $b}')"
+    kube_backup_status_lines "$(printf '%s' "$kx" | jq -c '.backup_destination')" >/dev/null || problems=1
+    # HA: the main domain's certificate from the front door (Task 29 fix
+    # round 1, M1): missing, unreadable or under 14 days is a problem.
+    if kube_ha_on; then
+      local kx_f kx_st kx_ap
+      kx_f="$(dns_frontdoor_cert_json </dev/null)"
+      kx="$(printf '%s' "$kx" | jq -c --argjson f "$kx_f" '. + {frontdoor_cert: $f}')"
+      # Replicas stuck on a gone server's local volume, Vault's autopilot
+      # (ha.sh; warnings, never a problem).
+      kx_st="$(kube_stuck_replicas_json </dev/null | jq -c 'if . == null then null else map(select(.local)) end')"
+      kx_ap="$(kube_vault_autopilot_json </dev/null)"
+      # Servers below 3: no fault tolerance (a warning, never a problem).
+      local kx_sv; kx_sv="$(kube_ha_server_count)"
+      kx="$(printf '%s' "$kx" | jq -c --argjson st "$kx_st" --argjson ap "$kx_ap" --argjson sv "$kx_sv" '. + {stuck_replicas: $st, vault_autopilot: $ap, ha_servers: $sv}')"
+      dns_frontdoor_cert_lines "$(printf '%s' "$kx" | jq -c '.frontdoor_cert')" >/dev/null || problems=1
+    fi
   else
     # A docker error is a problem too (fail closed), shown as one line.
     shadows="$(proxy_dns_shadows)" || shadows="(docker) the containers on portcullis-proxy can't be inspected"
@@ -418,6 +447,7 @@ status_run() {
   else
     while IFS= read -r out; do _st_line fail "lldap key seed: $out"; done <<< "$seed_problems"
   fi
+  while IFS= read -r out; do [ -z "$out" ] || _st_line warn "lldap: $out"; done < <(printf '%s' "$lldap" | jq -r '.warnings[]?')
   case "$traefik" in healthy|running) _st_line ok "traefik $traefik" ;; *) _st_line fail "traefik $traefik" ;; esac
   domains_status_lines
   local shadow cns cdep creason crest
@@ -440,6 +470,14 @@ status_run() {
       done < <(printf '%s' "$kx" | jq -r '.crashing[] | [.namespace, .deployment, .reason, (.restarts | tostring)] | @tsv')
     fi
     kube_cluster_check_lines "$(printf '%s' "$kx" | jq -c '.cluster_check')" || true
+    kube_backup_status_lines "$(printf '%s' "$kx" | jq -c '.backup_destination')" || true
+    if kube_ha_on; then
+      dns_frontdoor_cert_lines "$(printf '%s' "$kx" | jq -c '.frontdoor_cert')" || true
+      kube_stuck_replicas_lines "$(printf '%s' "$kx" | jq -c '.stuck_replicas')"
+      kube_ha_servers_line "$(printf '%s' "$kx" | jq -c '.ha_servers')"
+      [ "$(printf '%s' "$kx" | jq -r '.vault_autopilot')" != false ] \
+        || _st_line warn "vault: raft autopilot doesn't drop dead voters (cleanup_dead_servers): ./portcullis up sets it"
+    fi
   fi
   _st_dns_lines "$dns_json" "$traefik_uri" "$env_uri"
   if declare -F vpn_status_lines >/dev/null; then vpn_status_lines "$vpn_json"; fi
@@ -484,6 +522,10 @@ status_textfile() {
     "portcullis_vpn_mode_restricted \(if ((.vpn.mode // "apps") == "apps") then 0 else 1 end)",
     g("portcullis_ssh_ca_ok"; "1 if SSH access is on and enroll reports no Vault difference (mounts, caps, CAs, host role); absent while SSH access is off or the Hub does not answer."),
     (if (.ssh.enabled // false) != true then empty else "portcullis_ssh_ca_ok \(if ((.ssh.problems // []) | length) == 0 then 1 else 0 end)" end),
+    g("portcullis_kube_stuck_replicas"; "Replicas stuck Pending on a gone server'"'"'s local volume (ha repair-replicas; absent: not HA or unreadable)."),
+    (if (.stuck_replicas | type) == "array" then "portcullis_kube_stuck_replicas \(.stuck_replicas | map(.pod) | unique | length)" else empty end),
+    g("portcullis_kube_stuck_replica"; "1 for each replica stuck on a gone server'"'"'s local volume."),
+    ((.stuck_replicas // [])[] | "portcullis_kube_stuck_replica{set=\"\(.set | esc)\",pod=\"\(.pod | esc)\",node=\"\(.node | esc)\"} 1"),
     g("portcullis_dns_check"; "1 if the DNS check (address, caa, dnssec, foreign) of the name has no Warning or Problem (absent: DNS checks unavailable)."),
     (if .dns == null then empty else ([.dns.main] + [.dns.domains[]])[] | . as $d | ($d.checks | to_entries[] | "portcullis_dns_check{name=\"\($d.name | esc)\",check=\"\(.key)\"} \(.value)") end),
     g("portcullis_dnssec_state"; "1 for the current DNSSEC state of the name."),

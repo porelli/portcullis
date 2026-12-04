@@ -1,0 +1,353 @@
+{
+ "nodes": [
+  {
+   "metadata": {
+    "name": "node-1"
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "vm2"
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "vm4"
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "False"
+     }
+    ]
+   }
+  }
+ ],
+ "pods": [],
+ "pvcs": [],
+ "sets": [],
+ "removed": "",
+ "pvs": [
+  {
+   "metadata": {
+    "name": "pv-pg3",
+    "annotations": {
+     "pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"
+    }
+   },
+   "spec": {
+    "storageClassName": "portcullis-core",
+    "hostPath": {
+     "path": "/var/lib/x"
+    },
+    "nodeAffinity": {
+     "required": {
+      "nodeSelectorTerms": [
+       {
+        "matchExpressions": [
+         {
+          "key": "kubernetes.io/hostname",
+          "operator": "In",
+          "values": [
+           "vm3"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "pv-pg5",
+    "annotations": {
+     "pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"
+    }
+   },
+   "spec": {
+    "storageClassName": "portcullis-core",
+    "hostPath": {
+     "path": "/var/lib/x"
+    },
+    "nodeAffinity": {
+     "required": {
+      "nodeSelectorTerms": [
+       {
+        "matchExpressions": [
+         {
+          "key": "kubernetes.io/hostname",
+          "operator": "In",
+          "values": [
+           "vm3"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "pv-pg4",
+    "annotations": {
+     "pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"
+    }
+   },
+   "spec": {
+    "storageClassName": "portcullis-core",
+    "hostPath": {
+     "path": "/var/lib/x"
+    },
+    "nodeAffinity": {
+     "required": {
+      "nodeSelectorTerms": [
+       {
+        "matchExpressions": [
+         {
+          "key": "kubernetes.io/hostname",
+          "operator": "In",
+          "values": [
+           "vm4"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "pv-pg1",
+    "annotations": {
+     "pv.kubernetes.io/provisioned-by": "portcullis.io/local-path"
+    }
+   },
+   "spec": {
+    "storageClassName": "portcullis-core",
+    "hostPath": {
+     "path": "/var/lib/x"
+    },
+    "nodeAffinity": {
+     "required": {
+      "nodeSelectorTerms": [
+       {
+        "matchExpressions": [
+         {
+          "key": "kubernetes.io/hostname",
+          "operator": "In",
+          "values": [
+           "node-1"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ ],
+ "pg_pods": [
+  {
+   "metadata": {
+    "name": "portcullis-pg-1",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg",
+     "cnpg.io/instanceRole": "primary"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "portcullis-pg"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "portcullis-pg-2",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg",
+     "cnpg.io/instanceRole": "replica"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "portcullis-pg"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "portcullis-pg-3",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "portcullis-pg"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Pending",
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "False"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "portcullis-pg-4",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "portcullis-pg"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Pending",
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "False"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "portcullis-pg-5",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "portcullis-pg"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Pending",
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "False"
+     }
+    ]
+   }
+  }
+ ],
+ "pg_pvcs": [
+  {
+   "metadata": {
+    "name": "portcullis-pg-1",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg",
+     "cnpg.io/instanceName": "portcullis-pg-1"
+    }
+   },
+   "spec": {
+    "volumeName": "pv-pg1"
+   }
+  },
+  {
+   "metadata": {
+    "name": "portcullis-pg-3",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg",
+     "cnpg.io/instanceName": "portcullis-pg-3"
+    }
+   },
+   "spec": {
+    "volumeName": "pv-pg3"
+   }
+  },
+  {
+   "metadata": {
+    "name": "portcullis-pg-4",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg",
+     "cnpg.io/instanceName": "portcullis-pg-4"
+    }
+   },
+   "spec": {
+    "volumeName": "pv-pg4"
+   }
+  },
+  {
+   "metadata": {
+    "name": "portcullis-pg-5",
+    "labels": {
+     "cnpg.io/cluster": "portcullis-pg",
+     "cnpg.io/instanceName": "portcullis-pg-5"
+    }
+   },
+   "spec": {
+    "volumeName": "pv-pg5"
+   }
+  }
+ ],
+ "pg_cluster": {
+  "spec": {
+   "instances": 3
+  },
+  "status": {
+   "readyInstances": 2,
+   "currentPrimary": "portcullis-pg-1",
+   "targetPrimary": "portcullis-pg-1",
+   "phase": "Cluster in healthy state"
+  }
+ }
+}

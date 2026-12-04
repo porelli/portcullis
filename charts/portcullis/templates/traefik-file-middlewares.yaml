@@ -7,57 +7,126 @@ IngressRoutes live in the edge namespace, which holds no Service of
 theirs). Projected next to the synced traefik/dynamic/*.yml. The core-only
 Middlewares (portcullis-auth-console, portcullis-signout-guard, portal paths, directory-redirect) are
 CRDs of the edge namespace; hub-proxy-secret and hub-cli-proxy-secret (they carry the secrets) are applied by the CLI
-from stdin, never rendered. */ -}}
+from stdin, never rendered.
+HA (plan Amendment 2: a lost node's endpoints stay for ~40-50 s): the
+Keycloak routers end with core-retry (3 attempts), and its service fails
+fast (core-fast: a 1 s dial); its servers are its replicas by name
+(keycloak-<i>.keycloak-pods, ready pods only), so a dead one is passed
+over, and a dead replica is ejected so the retry's next attempt never picks
+it again (Task 36 ruling R36-5: two of three replicas failing fast could
+otherwise take all three attempts). Ejection (final review I2): Traefik's
+passive check (one failure: out for 10 s) counts every answer >= 500, and
+any client can make Keycloak answer 500 (a form POST with a broken
+%-escape), oauth2-proxy 500 (/oauth2/callback) and group-gate 501 (any
+method but GET), measured on the pinned images; so the passive check is
+only on the services no unauthenticated request reaches with a 5xx — the
+forwardAuth loopback's (Traefik's forwardAuth sends a GET; /oauth2/auth
+answers 401) and kcinternal's own core-keycloak-internal-8080 (the internal
+clients only) — and every browser-facing service ejects by an active check
+of the replica's own health path every 2 s (portcullis.healthPath), which
+no request can fail. Not the Hub (review M6): one replica, where a passive check would
+only answer 503 for 10 s after it is back and a retry replay its POSTs. In HA the
+ConfigMap lives in Traefik's own namespace (a pod mounts only its own).
+The gates too (Task 36 ruling R36-1, VM run 46807230105: a lost node's
+group-gate stayed an endpoint ~40 s and every other sign-in got a 504):
+with ha.gateReplicas 2 or more, group-gate's, forward-auth's and
+forward-auth-ext's services (the core routers', the apps' @file ones and
+the loopback's) name the replicas (<c>-<i>.<c>-pods, their StatefulSets'
+headless Services) with the same ejection (passive on the loopback's,
+active on the others: final review I2), and the loopback routers
+and the gates' core routers end with core-retry; a lone replica keeps its
+ClusterIP and no check (an ejected lone server would leave none). Every
+server out is Traefik's 503, which a forwardAuth middleware answers as it
+is (a denial, never the app). */ -}}
 {{- $ns := .Release.Namespace -}}
 {{- $edge := .Values.edgeNamespace -}}
 {{- $core := list (list "lldap" 17170) (list "keycloak" 8080) (list "forward-auth" 4180) (list "group-gate" 8080) (list "hub" 8888) (list "hub" 8889) (list "hub" 8891) (list "enroll" 8443) (list "mcp-gate" 8080) -}}
 {{- if .Values.monitoring.enabled }}{{- $core = append $core (list "grafana" 3000) -}}{{- end -}}
 {{- $d := include "portcullis.domain" . -}}
+{{- /* HA (Task 33b ruling (a)): the forwardAuth middlewares' own HTTP
+client (Go's DefaultTransport: 90 s idle, no response-header timeout, not
+configurable) reused keep-alive connections to a pod on a lost node, so an
+auth request hung up to 30 s after a node loss. In HA they call a loopback
+entrypoint of the same Traefik (127.0.0.1 only, in no Service, hostPort or
+NetworkPolicy; forwardedHeaders trusted from 127.0.0.1/32 only, nothing
+appended to X-Forwarded-For, the backend's own Host: the auth service sees
+exactly the request it saw before, tests/k8s_hardening.py and
+.github/ci/traefik-authloop.sh), whose router reaches the auth service with
+core-fast. Non-HA: the services directly, as before. */ -}}
+{{- $fa := printf "http://forward-auth.%s.svc.cluster.local:4180" $ns -}}
+{{- $fae := printf "http://forward-auth-ext.%s.svc.cluster.local:4180" $ns -}}
+{{- $gg := printf "http://group-gate.%s.svc.cluster.local:8080" $ns -}}
+{{- $loop := dict "fa" $fa "fae" $fae "gg" $gg -}}
+{{- if .Values.ha.enabled }}{{- $loop = dict "fa" "http://127.0.0.1:8471" "fae" "http://127.0.0.1:8472" "gg" "http://127.0.0.1:8473" }}{{- end -}}
+{{- $per := and .Values.ha.enabled (ge (int .Values.ha.gateReplicas) 2) -}}
+{{- $gates := dict "group-gate" 8080 "forward-auth" 4180 "forward-auth-ext" 4180 -}}
+{{- /* Core services' transports in HA: core-fast (1 s dial — R36-1 (b): a
+dead pod's address fails fast and core-retry's connection-error retry
+moves on —, 5 s idle, 15 s
+for the response headers — never a total timeout) for request/response
+services; core-stream (the same without the response-header timeout) for
+the Hub's listeners (op progress, backups, uploads), mcp-gate (MCP
+streams) and Grafana (live). */ -}}
+{{- $stream := list "hub" "mcp-gate" "grafana" -}}
 {{- $idh := "X-Auth-Request-User,X-Auth-Request-Email,X-Auth-Request-Groups,X-Auth-Request-Preferred-Username,X-Forwarded-User,X-Forwarded-Email,Authorization,X-Forwarded-Access-Token,X-Forwarded-Impersonator,X-Forwarded-Impersonation" | splitList "," -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: traefik-dynamic
-  namespace: {{ $ns }}
+  namespace: {{ ternary .Values.ingressNamespace $ns .Values.ha.enabled }}
   labels:
     app.kubernetes.io/managed-by: portcullis
 data:
+  {{- if .Values.ha.enabled }}
+  # HA (Task 31 fix round 2, M3): the default TLS store is the main
+  # domain's served pair, the Secret traefik-default-cert projected beside
+  # this file as default-cert/ (traefik.yaml). Chart-owned: the pair's
+  # writers (the CLI, the front door) never write configuration.
+  00-default-cert.yml: |
+    # Rendered by charts/portcullis (traefik-file-middlewares.yaml): do not edit.
+    tls:
+      stores:
+        default:
+          defaultCertificate:
+            certFile: /etc/traefik/dynamic/default-cert/tls.crt
+            keyFile: /etc/traefik/dynamic/default-cert/tls.key
+  {{- end }}
   kubernetes.yml: |
     # Rendered by charts/portcullis (traefik-file-middlewares.yaml): do not edit.
     http:
       middlewares:
         portcullis-auth:
           forwardAuth:
-            address: http://forward-auth.{{ $ns }}.svc.cluster.local:4180
+            address: {{ $loop.fa }}
             trustForwardHeader: true
             authResponseHeaders: {{ toJson $idh }}
             authResponseHeadersRegex: ^X-Forwarded-Attr-
         portcullis-auth-ext:
           forwardAuth:
-            address: http://forward-auth-ext.{{ $ns }}.svc.cluster.local:4180
+            address: {{ $loop.fae }}
             trustForwardHeader: true
             authResponseHeaders: {{ toJson $idh }}
             authResponseHeadersRegex: ^X-Forwarded-Attr-
         portcullis-groups:
           forwardAuth:
-            address: http://group-gate.{{ $ns }}.svc.cluster.local:8080
+            address: {{ $loop.gg }}
             trustForwardHeader: true
             authResponseHeaders: {{ toJson $idh }}
             authResponseHeadersRegex: ^X-Forwarded-Attr-
         portcullis-groups-vpn:
           forwardAuth:
-            address: http://group-gate.{{ $ns }}.svc.cluster.local:8080/auth/vpn
+            address: {{ $loop.gg }}/auth/vpn
             trustForwardHeader: true
             authResponseHeaders: {{ toJson $idh }}
             authResponseHeadersRegex: ^X-Forwarded-Attr-
         portcullis-public-guard:
           forwardAuth:
-            address: http://group-gate.{{ $ns }}.svc.cluster.local:8080/public-guard
+            address: {{ $loop.gg }}/public-guard
             trustForwardHeader: true
             authResponseHeadersRegex: ^X-Forwarded-Attr-
         portcullis-public-guard-vpn:
           forwardAuth:
-            address: http://group-gate.{{ $ns }}.svc.cluster.local:8080/public-guard/vpn
+            address: {{ $loop.gg }}/public-guard/vpn
             trustForwardHeader: true
             authResponseHeadersRegex: ^X-Forwarded-Attr-
         vpn-required-path:
@@ -82,24 +151,133 @@ data:
               X-Forwarded-Tls-Client-Cert-Info: ""
               Forwarded: ""
               X-Real-Ip: ""
+        {{- if .Values.ha.enabled }}
+        # Task 36 ruling R36-7: on Keycloak's browser routes (never the
+        # kcinternal back-channel), a 502–504 — every replica out (a lost
+        # node, the directory-outage 503s the passive check ejects on) —
+        # answers group-gate's sign-in-unavailable page: the status kept,
+        # Retry-After, the same text as Keycloak's own outage page; Traefik
+        # drops the failed answer's headers, so no cookie changes.
+        keycloak-unavailable:
+          errors:
+            status: ["502-504"]
+            service: core-group-gate-8080
+            query: /signin-unavailable
+        core-retry:
+          retry:
+            attempts: 3
+            initialInterval: 100ms
+            # POST / PATCH / LOCK are never replayed (Traefik 3.7's default,
+            # pinned: a replay after a response-header timeout would repeat
+            # a non-idempotent request — ruling (a), constraint 4).
+            retryNonIdempotentMethod: false
+        {{- end }}
+      {{- if .Values.ha.enabled }}
+      serversTransports:
+        core-fast:
+          forwardingTimeouts:
+            dialTimeout: 1s
+            idleConnTimeout: 5s
+            responseHeaderTimeout: 15s
+        core-stream:
+          forwardingTimeouts:
+            dialTimeout: 1s
+            idleConnTimeout: 5s
+      routers:
+        authloop-forward-auth:
+          entryPoints: [authfa]
+          middlewares: [core-retry]
+          rule: PathPrefix(`/`)
+          service: authloop-forward-auth
+        authloop-forward-auth-ext:
+          entryPoints: [authext]
+          middlewares: [core-retry]
+          rule: PathPrefix(`/`)
+          service: authloop-forward-auth-ext
+        authloop-group-gate:
+          entryPoints: [authgate]
+          middlewares: [core-retry]
+          rule: PathPrefix(`/`)
+          service: authloop-group-gate
+      {{- end }}
       services:
+        {{- if .Values.ha.enabled }}
+        authloop-forward-auth:
+          loadBalancer:
+            serversTransport: core-fast
+            passHostHeader: false
+            {{- include "portcullis.gateServers" (dict "per" $per "c" "forward-auth" "port" (index $gates "forward-auth") "ns" $ns "n" (int $.Values.ha.gateReplicas) "passive" true) | nindent 12 }}
+        authloop-forward-auth-ext:
+          loadBalancer:
+            serversTransport: core-fast
+            passHostHeader: false
+            {{- include "portcullis.gateServers" (dict "per" $per "c" "forward-auth-ext" "port" (index $gates "forward-auth-ext") "ns" $ns "n" (int $.Values.ha.gateReplicas) "passive" true) | nindent 12 }}
+        authloop-group-gate:
+          loadBalancer:
+            serversTransport: core-fast
+            passHostHeader: false
+            {{- include "portcullis.gateServers" (dict "per" $per "c" "group-gate" "port" (index $gates "group-gate") "ns" $ns "n" (int $.Values.ha.gateReplicas) "passive" true) | nindent 12 }}
+        {{- end }}
         group-gate:
           loadBalancer:
-            servers:
-              - url: http://group-gate.{{ $ns }}.svc.cluster.local:8080
+            {{- if .Values.ha.enabled }}
+            serversTransport: core-fast
+            {{- end }}
+            {{- include "portcullis.gateServers" (dict "per" $per "c" "group-gate" "port" 8080 "ns" $ns "n" (int .Values.ha.gateReplicas)) | nindent 12 }}
         forward-auth-ext:
           loadBalancer:
-            servers:
-              - url: http://forward-auth-ext.{{ $ns }}.svc.cluster.local:4180
+            {{- if .Values.ha.enabled }}
+            serversTransport: core-fast
+            {{- end }}
+            {{- include "portcullis.gateServers" (dict "per" $per "c" "forward-auth-ext" "port" 4180 "ns" $ns "n" (int .Values.ha.gateReplicas)) | nindent 12 }}
         mcp-gate:
           loadBalancer:
+            {{- if .Values.ha.enabled }}
+            serversTransport: core-stream
+            {{- end }}
             servers:
               - url: http://mcp-gate.{{ $ns }}.svc.cluster.local:8080
         {{- range $c := $core }}
+        {{- $ha := and $.Values.ha.enabled (eq (index $c 0) "keycloak") }}
         core-{{ index $c 0 }}-{{ index $c 1 }}:
           loadBalancer:
+            {{- if $.Values.ha.enabled }}
+            serversTransport: {{ ternary "core-stream" "core-fast" (has (index $c 0) $stream) }}
+            {{- end }}
+            {{- if hasKey $gates (index $c 0) }}
+            {{- include "portcullis.gateServers" (dict "per" $per "c" (index $c 0) "port" (index $c 1) "ns" $ns "n" (int $.Values.ha.gateReplicas)) | nindent 12 }}
+            {{- else }}
+            {{- if $ha }}
+            healthCheck:
+              path: {{ include "portcullis.healthPath" "keycloak" }}
+              interval: 2s
+              timeout: 1s
+            {{- end }}
             servers:
+              {{- if and $ha (eq (index $c 0) "keycloak") }}
+              {{- range $i := until (include "portcullis.keycloakReplicas" $ | int) }}
+              - url: http://keycloak-{{ $i }}.keycloak-pods.{{ $ns }}.svc.cluster.local:{{ index $c 1 }}
+              {{- end }}
+              {{- else }}
               - url: http://{{ index $c 0 }}.{{ $ns }}.svc.cluster.local:{{ index $c 1 }}
+              {{- end }}
+            {{- end }}
+        {{- end }}
+        {{- if .Values.ha.enabled }}
+        # Final review I2: kcinternal's own Keycloak service (the internal
+        # clients only: no unauthenticated request reaches it), the same
+        # replicas with the passive check; the browser routes' service
+        # above ejects by its active check instead.
+        core-keycloak-internal-8080:
+          loadBalancer:
+            serversTransport: core-fast
+            passiveHealthCheck:
+              failureWindow: 10s
+              maxFailedAttempts: 1
+            servers:
+              {{- range $i := until (include "portcullis.keycloakReplicas" $ | int) }}
+              - url: http://keycloak-{{ $i }}.keycloak-pods.{{ $ns }}.svc.cluster.local:8080
+              {{- end }}
         {{- end }}
 ---
 apiVersion: traefik.io/v1alpha1
@@ -112,7 +290,7 @@ metadata:
     portcullis.io/owner: core
 spec:
   forwardAuth:
-    address: http://forward-auth.{{ $ns }}.svc.cluster.local:4180
+    address: {{ $loop.fa }}
     trustForwardHeader: true
     authResponseHeaders: {{ toJson (without $idh "Authorization") }}
     authResponseHeadersRegex: ^X-Forwarded-Attr-
@@ -127,7 +305,7 @@ metadata:
     portcullis.io/owner: core
 spec:
   forwardAuth:
-    address: http://group-gate.{{ $ns }}.svc.cluster.local:8080/signout-guard
+    address: {{ $loop.gg }}/signout-guard
     trustForwardHeader: false
     authResponseHeaders: ["X-Auth-Request-Redirect"]
 ---
