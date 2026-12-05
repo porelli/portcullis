@@ -144,6 +144,45 @@ class SentinelSettled(unittest.TestCase):
                          [["name", "a", "flags", "slave"], ["name", "b", "flags", "slave"]])
 
 
+class SessionsSplit(unittest.TestCase):
+    """HA follow-ups 3, item A (VM run 47514399323: one Sentinel named
+    sessions-1, two sessions-0, and forward-auth wrote to a replica): the
+    store is settled only when all three Sentinels answer, all name one
+    pod, that pod says role:master and the other role:slave."""
+    S = ("sessions-sentinel-0", "sessions-sentinel-1", "sessions-sentinel-2")
+    ROLES = {"sessions-0": "master", "sessions-1": "slave"}
+
+    def named(self, *masters):
+        return dict(zip(self.S, masters))
+
+    def test_settled(self):
+        self.assertIsNone(m.sessions_split(self.named("sessions-0", "sessions-0", "sessions-0"), self.ROLES))
+
+    def test_one_sentinel_disagrees(self):  # the run's state
+        why = m.sessions_split(self.named("sessions-0", "sessions-1", "sessions-0"), self.ROLES)
+        self.assertIn("disagree", why)
+        self.assertIn("sessions-sentinel-1=sessions-1", why)
+
+    def test_a_sentinel_silent(self):
+        for named in (self.named("sessions-0", "", "sessions-0"), self.named("sessions-0", "sessions-0")):
+            self.assertIn("no answer", m.sessions_split(named, self.ROLES), named)
+
+    def test_the_named_master_not_a_master(self):
+        for roles in ({"sessions-0": "slave", "sessions-1": "master"}, {"sessions-0": "", "sessions-1": "slave"}):
+            self.assertIn("says role", m.sessions_split(self.named("sessions-0", "sessions-0", "sessions-0"), roles), roles)
+
+    def test_no_replica(self):
+        for r1 in ("master", ""):
+            why = m.sessions_split(self.named("sessions-0", "sessions-0", "sessions-0"), {"sessions-0": "master", "sessions-1": r1})
+            self.assertIn("replica", why, r1)
+
+    def test_parse_view(self):
+        self.assertEqual(m.sentinel_named("sessions-1.sessions-pods.portcullis.svc.cluster.local\n6379\n"), "sessions-1")
+        self.assertEqual(m.sentinel_named(""), "")
+        self.assertEqual(m.valkey_role("# Replication\r\nrole:slave\r\nmaster_host:x\r\n"), "slave")
+        self.assertEqual(m.valkey_role("Error: Connection refused"), "")
+
+
 class LiveRemovals(unittest.TestCase):
     """Task 36 ruling R36-4: the front door's zone change log (outside the
     cluster) shows no live node's address deleted since the cut; only the

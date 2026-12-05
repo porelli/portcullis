@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -140,7 +141,8 @@ class ScenarioSelection(unittest.TestCase):
 
     ALL = ["ha_vm_pebble_issue_sni", "ha_vm_same_site_reach", "ha_vm_partition", "ha_vm_power_off",
            "ha_vm_disk_kill", "ha_vm_disk_full", "ha_vm_lose_small", "ha_vm_rolling_upgrade",
-           "ha_vm_maintenance_reboot", "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_front_door_node",
+           "ha_vm_maintenance_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
+           "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_front_door_node",
            "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
            "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member"]
     PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}}
@@ -215,6 +217,43 @@ class ScenarioSelection(unittest.TestCase):
         for k in range(1, len(six) + 1):
             with self.subTest(k=k):
                 self.assertEqual(self.run_main(six[:k]), self.expect(six[:k]))
+
+
+class SessionsTarget(unittest.TestCase):
+    """HA follow-ups 3, item A: the reboot drills take the Valkey pod in the
+    role asked, never on the operator's node (vm1): a Sentinel failover
+    swaps the roles first when that pod is there."""
+    NODES = {"sessions-0": "node-1", "sessions-1": "vm2"}
+
+    def test_master_off_vm1(self):
+        self.assertEqual(m.sessions_target("master", "sessions-1", self.NODES, "node-1"), ("sessions-1", "vm2", False))
+
+    def test_master_on_vm1_swaps(self):
+        self.assertEqual(m.sessions_target("master", "sessions-0", self.NODES, "node-1"), ("sessions-0", "node-1", True))
+
+    def test_replica(self):
+        self.assertEqual(m.sessions_target("replica", "sessions-0", self.NODES, "node-1"), ("sessions-1", "vm2", False))
+        self.assertEqual(m.sessions_target("replica", "sessions-1", self.NODES, "node-1"), ("sessions-0", "node-1", True))
+
+
+class PacedLoop(unittest.TestCase):
+    """The reboot drills pace their 60 sign-ins (one per 3 s) so the loop
+    spans the shutdown, the failover and the boot."""
+
+    def test_paced(self):
+        calls = []
+
+        class S:
+            page = type("P", (), {"url": "https://x/"})()
+
+            def signin(self):
+                calls.append(time.time())
+                return True
+        with mock.patch.object(m.time, "sleep", lambda d: calls.append(("sleep", round(d, 1)))):
+            self.assertEqual(m.signin_loop(S(), 3, [], pace=3), 0)
+        sleeps = [c[1] for c in calls if isinstance(c, tuple)]
+        self.assertEqual(len(sleeps), 3)
+        self.assertTrue(all(2.5 <= d <= 3 for d in sleeps), sleeps)
 
 
 class SshLost(unittest.TestCase):

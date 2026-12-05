@@ -478,6 +478,9 @@ def settle(timeout: float = 600) -> None:
         why = sentinel_unsettled(sentinel_kv(sentinel("SENTINEL", "master", "portcullis-sessions")),
                                  sentinel_kvs(sentinel("SENTINEL", "replicas", "portcullis-sessions")))
         assert not why, f"the session store: {why}"
+        # HA follow-ups 3, item A: every Sentinel names the master.
+        why = sessions_split(*sessions_view())
+        assert not why, f"the session store: {why}"
         return True
     deadline = time.time() + timeout
     wait_for("the cluster settled", ok, timeout, 5)
@@ -764,6 +767,136 @@ def sentinel_unsettled(master: list[str], replicas: list[list[str]]) -> str | No
     if since < delay:
         return f"the last failover {since / 1000:.0f} s ago (Sentinel's failover delay is {delay / 1000:.0f} s)"
     return None
+
+
+SENTINEL_PODS = ("sessions-sentinel-0", "sessions-sentinel-1", "sessions-sentinel-2")
+VALKEY_PODS = ("sessions-0", "sessions-1")
+
+
+def sentinel_named(out: str) -> str:
+    """get-master-addr-by-name's answer as the pod's short name ("" = none)."""
+    return (out.split() or [""])[0].split(".")[0]
+
+
+def valkey_role(out: str) -> str:
+    """INFO replication's role ("" = no answer)."""
+    return next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("role:")), "")
+
+
+def sessions_view() -> tuple[dict, dict]:
+    """Each Sentinel's master (short name) and each Valkey pod's role, asked
+    in the pods (their own VALKEYCLI_AUTH, nothing on argv)."""
+    cli = ("valkey-cli", "--no-auth-warning", "-t", "2", "--user", "sessions-admin", "-h", "127.0.0.1")
+    named = {p: sentinel_named(K("-n", NS, "exec", p, "-c", "sessions-sentinel", "--", *cli, "-p", "26379",
+                                 "SENTINEL", "get-master-addr-by-name", "portcullis-sessions", ok=False, timeout=15))
+             for p in SENTINEL_PODS}
+    roles = {p: valkey_role(K("-n", NS, "exec", p, "-c", "sessions", "--", *cli, "info", "replication", ok=False, timeout=15))
+             for p in VALKEY_PODS}
+    return named, roles
+
+
+def sessions_split(named: dict, roles: dict) -> str | None:
+    """Why the session store isn't one consistent view, None when it is
+    (HA follow-ups 3, item A; VM run 47514399323: one Sentinel named
+    sessions-1, two sessions-0, and forward-auth wrote to a replica): all
+    three Sentinels answer and name one pod, which says role:master, and
+    the other says role:slave."""
+    silent = [p for p in SENTINEL_PODS if not named.get(p)]
+    if silent:
+        return f"Sentinels with no answer: {silent}"
+    if len(set(named.values())) != 1:
+        return "the Sentinels disagree on the master: " + " ".join(f"{p}={named[p]}" for p in SENTINEL_PODS)
+    m = named[SENTINEL_PODS[0]]
+    if roles.get(m) != "master":
+        return f"the master the Sentinels name ({m}) says role {roles.get(m) or 'unknown (no answer)'}"
+    bad = [f"{p}={roles.get(p) or 'no answer'}" for p in VALKEY_PODS if p != m and roles.get(p) != "slave"]
+    if bad:
+        return f"no replica of {m}: {bad}"
+    return None
+
+
+# Two in-pod scripts (HA follow-ups 3, item A): forget the master, then
+# monitor $1 again with the CLI's settings (the Secret's
+# sentinel-monitor.conf, mounted in the Sentinel: the password stays in the
+# pod, on valkey-cli's stdin).
+_SENTINEL_FORGET = 'echo "SENTINEL REMOVE portcullis-sessions" | valkey-cli --no-auth-warning -t 5 --user sessions-admin -h 127.0.0.1 -p 26379'
+_SENTINEL_MONITOR = ('{ echo "SENTINEL MONITOR portcullis-sessions $1 6379 2"; '
+                     "sed -n 's/^sentinel \\([a-z-]*\\) portcullis-sessions \\(.*\\)$/SENTINEL SET portcullis-sessions \\1 \\2/p' /etc/sessions-ha/sentinel-monitor.conf; } "
+                     "| valkey-cli --no-auth-warning -t 5 --user sessions-admin -h 127.0.0.1 -p 26379")
+
+
+def make_sentinel_stale(stale: str, master: str, replica: str) -> None:
+    """One Sentinel left naming the replica at the others' config epoch:
+    the state Valkey's Sentinel can't leave by itself (VM run 47514399323:
+    a hello's newer epoch adopted, the new master's name unresolvable).
+    Every Sentinel forgets the master first (all config epochs back to 0,
+    no hello can carry a newer one), then two monitor the master and
+    `stale` the replica; equal epochs, so no hello moves it."""
+    svc = "sessions-pods.portcullis.svc.cluster.local"
+    for p in SENTINEL_PODS:
+        out = K("-n", NS, "exec", p, "-c", "sessions-sentinel", "--", "sh", "-c", _SENTINEL_FORGET, timeout=20)
+        assert out.strip() == "OK", f"{p}: SENTINEL REMOVE answered {out.strip()[:120]!r}"
+    for p in SENTINEL_PODS:
+        host = f"{replica if p == stale else master}.{svc}"
+        out = K("-n", NS, "exec", p, "-c", "sessions-sentinel", "--", "sh", "-c", _SENTINEL_MONITOR, "_", host, timeout=20)
+        assert out.split() and all(x == "OK" for x in out.split()), f"{p}: re-monitoring answered {out.strip()[:160]!r}"
+
+
+def pod_ready(name: str) -> bool:
+    try:
+        return ready(Kj("-n", NS, "get", "pod", name))
+    except Exception:  # noqa: BLE001  (gone or the API moving: not ready)
+        return False
+
+
+def pod_restarts(name: str) -> int:
+    try:
+        return sum(c.get("restartCount", 0) for c in Kj("-n", NS, "get", "pod", name)["status"].get("containerStatuses", []))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def sentinel_stale(signins=None) -> None:
+    """HA follow-ups 3, item A: a Sentinel left naming the replica (equal
+    epochs: it never converges by itself) is taken out of the clients'
+    Service at once (its readiness: its master says role:slave), restarted
+    once stale for 10 s (its liveness), and its start re-reads the master:
+    within 90 s all three name the master again. `signins` (optional): a
+    callable run meanwhile, returning the failures it saw."""
+    named, roles = sessions_view()
+    why = sessions_split(named, roles)
+    assert not why, f"the session store before the drill: {why}"
+    master = named[SENTINEL_PODS[0]]
+    replica = next(p for p in VALKEY_PODS if p != master)
+    stale = SENTINEL_PODS[1]
+    r0 = pod_restarts(stale)
+    make_sentinel_stale(stale, master, replica)
+    t0 = time.time()
+    named, _ = sessions_view()
+    assert named[stale] == replica and all(named[p] == master for p in SENTINEL_PODS if p != stale), \
+        f"the stale state wasn't made: {named}"
+    note(f"ha_sentinel_stale: {stale} names the replica {replica}, the others the master {master}")
+    unready = wait_for(f"{stale} not ready (it names a replica)", lambda: (not pod_ready(stale)) and time.time() - t0, 20, 0.5)
+    failed = signins() if signins else 0
+    wait_for("every Sentinel naming the master again", lambda: not sessions_split(*sessions_view()), 90, 2)
+    d = time.time() - t0
+    assert pod_restarts(stale) > r0, f"{stale} converged without a restart: {pod_restarts(stale)} restarts (was {r0})"
+    note(f"ha_sentinel_stale: {stale} not ready after {unready:.1f} s, restarted, all three name {master} {d:.0f} s after"
+         + (f"; {failed} sign-ins failed meanwhile" if signins else ""))
+    assert failed <= 3, f"{failed} sign-ins failed with a stale Sentinel (> 3)"
+
+
+def sentinel_stale_k3d() -> None:
+    needs("session")
+    s = state["session"]
+
+    def signins() -> int:
+        bad = 0
+        for _ in range(30):
+            bad += 0 if s.signin() else 1
+            time.sleep(0.5)
+        return bad
+    sentinel_stale(signins)
 
 
 def valkey_master() -> str:
@@ -2098,6 +2231,8 @@ def main() -> int:
         check("ha_keycloak_cluster: every Keycloak replica in one cluster view (DNS_PING)", keycloak_cluster)
         check("ha_cnpg_failover: the primary pod, then its node; writes resume within 60 s, no committed row lost", cnpg_failover)
         check("ha_sentinel_promotion: the master pod deleted, a replica promoted, the session kept", sentinel_promotion)
+        check("ha_sentinel_stale: a Sentinel naming the replica leaves the clients' Service, restarts, names the master in 90 s; 30 sign-ins, ≤ 3 failed",
+              sentinel_stale_k3d)
         check("ha_vault_leader_loss: the active voter deleted, another active and issuing", vault_leader_loss)
         check("ha_hub_lease_handover: a second Hub never writes; the handover within the Lease", hub_lease_handover)
         check("ha_published_docs: a group removal reaches group-gate within 20 s", published_docs)

@@ -573,6 +573,10 @@ def settle(timeout: float = 900) -> None:
         # R36-21: the rebalancer judged by its last run's outcome.
         bad = cronjob_problems(Kj("-n", NS, "get", "cronjobs")["items"])
         assert not bad, "; ".join(bad)
+        # HA follow-ups 3, item A (VM run 47514399323): every Sentinel names
+        # the master, which says so, and the other pod replicates.
+        why = e2e_ha.sessions_split(*e2e_ha.sessions_view())
+        assert not why, f"the session store: {why}"
         c = Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG)
         st = c.get("status", {})
         if st.get("readyInstances") != c["spec"]["instances"] and not repaired:
@@ -704,20 +708,23 @@ class Session:
             pass
 
 
-def signin_loop(s: Session, total: int, actions: list) -> int:
+def signin_loop(s: Session, total: int, actions: list, pace: float = 0) -> int:
     """`total` sign-ins; actions = [(i, fn)] run at request i. Each failure
     is recorded with its time and the page it ended on (no query string).
-    Returns the number failed."""
+    pace: each round takes at least that many seconds (the reboot drills:
+    the loop spans the shutdown, the failover and the boot). Returns the
+    number failed."""
     failed, fails = 0, []
     acts = dict(actions)
     t0 = time.time()
     for i in range(total):
+        t = time.time()
         if i in acts:
             acts[i]()
         if not s.signin():
             failed += 1
             fails.append((i, round(time.time() - t0, 1), s.page.url.split("?")[0][:120]))
-        time.sleep(0.2)
+        time.sleep(max(0.2, pace - (time.time() - t)))
     note(f"  {failed} of {total} sign-ins failed in {time.time() - t0:.0f} s: {fails[:10]}")
     return failed
 
@@ -1156,6 +1163,110 @@ def ha_vm_maintenance_reboot() -> None:
     assert not mine.get("maintenance"), f"{victim}'s window still shown after off: {mine}"
     note(f"ha_vm_maintenance_reboot: {victim} rebooted in maintenance: one boot, no remediation, {failed} of 60 sign-ins failed; off → uncordoned")
     settle()
+
+
+def ha_vm_sentinel_stale() -> None:
+    """HA follow-ups 3, item A (VM run 47514399323): a Sentinel left naming
+    the replica at the others' config epoch (what a hello whose new master
+    didn't resolve leaves; it never converges by itself) is out of the
+    clients' Service at once, restarted once stale for 10 s, and names the
+    master again within 90 s; 30 sign-ins meanwhile, at most 3 failed."""
+    s: Session = state["session"]
+    e2e_ha.sentinel_stale(signins=lambda: signin_loop(s, 30, []))
+
+
+def sessions_target(role: str, master: str, nodes: dict, avoid: str) -> tuple[str, str, bool]:
+    """The Valkey pod in `role` ("master" / "replica") given the master the
+    Sentinels name and each pod's node: (pod, node, swap first) — swap when
+    it's on `avoid` (the operator's node, never rebooted): a Sentinel
+    failover puts the other pod in that role."""
+    replica = next(p for p in nodes if p != master)
+    pod = master if role == "master" else replica
+    return pod, nodes[pod], nodes[pod] == avoid
+
+
+def sessions_nodes() -> dict:
+    return {p["metadata"]["name"]: p["spec"].get("nodeName", "") for p in pods(NS, "portcullis.io/component=sessions")}
+
+
+def sessions_failover() -> str:
+    """A Sentinel failover (asked on sentinel-0, as the guard does) and the
+    store one view again; returns the new master."""
+    named, _ = e2e_ha.sessions_view()
+    m0 = named[e2e_ha.SENTINEL_PODS[0]]
+    out = K("-n", NS, "exec", e2e_ha.SENTINEL_PODS[0], "-c", "sessions-sentinel", "--", "valkey-cli", "--no-auth-warning", "-t", "5",
+            "--user", "sessions-admin", "-h", "127.0.0.1", "-p", "26379", "SENTINEL", "failover", "portcullis-sessions", timeout=20)
+    assert out.strip() == "OK", f"SENTINEL failover answered {out.strip()[:120]!r}"
+
+    def moved():
+        n, r = e2e_ha.sessions_view()
+        return not e2e_ha.sessions_split(n, r) and n[e2e_ha.SENTINEL_PODS[0]] != m0 and n[e2e_ha.SENTINEL_PODS[0]]
+    return wait_for("the session store failed over and settled", moved, 120, 2)
+
+
+def back_after_reboot(h: str, b0: str) -> str:
+    """A reboot's end (as restart_cycle): a new boot within 5 min, then no
+    SelfNodeRemediation open for its node (a non-maintenance reboot may be
+    fenced once more as it boots: by design), k3s active and the Node
+    Ready within 10 min. Returns the first new boot id."""
+    b1 = wait_for(f"{h} booted again (a new boot id)", lambda: (lambda b: b if b and b != b0 else None)(boot_id(h)), 300, 5)
+    node = VM_NODE[h]
+
+    def back():
+        try:
+            snr = Kj("-n", "portcullis-fencing", "get", "selfnoderemediations")
+        except Exception:  # noqa: BLE001  (the API moving: ask again)
+            return False
+        if any(x["metadata"]["name"] == node for x in snr.get("items", [])):
+            return False
+        return node_ready(node) and vm(h, "systemctl is-active k3s 2>/dev/null", check=False, timeout=15).strip() == "active"
+    wait_for(f"{h} back after its reboot (no remediation open, k3s active, Ready)", back, 600, 10)
+    return b1
+
+
+def sessions_reboot(role: str, tag: str) -> None:
+    """The node of the session store's master (or replica) rebooted, not in
+    maintenance, under 60 sign-ins paced one per 3 s (the shutdown, the
+    failover, the boot): at most 3 fail; then, back, the store is one view
+    again (every Sentinel names the master, which says so; the other pod
+    replicates) within 3 min and a sign-in works."""
+    s: Session = state["session"]
+    named, roles = e2e_ha.sessions_view()
+    why = e2e_ha.sessions_split(named, roles)
+    assert not why, f"the session store before the drill: {why}"
+    pod, node, swap = sessions_target(role, named[e2e_ha.SENTINEL_PODS[0]], sessions_nodes(), VM_NODE[OPERATOR_VM])
+    if swap:
+        note(f"{tag}: the {role} {pod} is on {node} (the operator's): a Sentinel failover first")
+        pod, node, swap = sessions_target(role, sessions_failover(), sessions_nodes(), VM_NODE[OPERATOR_VM])
+        assert not swap, f"the {role} {pod} still on the operator's node {node}"
+    h = node_vm(node)
+    b0 = boot_id(h)
+    assert b0, f"{h}'s boot id unreadable before its reboot: {ssh_probe(h)}"
+    note(f"{tag}: rebooting {node} ({h}), the {role} {pod}'s node, under 60 sign-ins (one per 3 s)")
+
+    def reboot() -> None:
+        last_cut[node] = time.time()
+        vm(h, "sudo systemctl reboot", check=False, timeout=30, mux=False)
+    failed = signin_loop(s, 60, [(3, reboot)], pace=3)
+    b1 = back_after_reboot(h, b0)
+    t = time.time()
+    wait_for("the session store one view again", lambda: not e2e_ha.sessions_split(*e2e_ha.sessions_view()), 180, 5)
+    named, _ = e2e_ha.sessions_view()
+    ok = s.signin()
+    note(f"{tag}: {h} back ({'one boot' if boot_id(h) == b1 else 'a second boot: fenced as it booted'}); the store one view "
+         f"{time.time() - t:.0f} s after (master {named[e2e_ha.SENTINEL_PODS[0]]}); {failed} of 60 sign-ins failed; a sign-in after: {ok}")
+    assert failed <= 3, f"{failed} of 60 sign-ins failed with the {role}'s node rebooted (> 3)"
+    assert ok, "a sign-in failed once the session store was one view again"
+
+
+def ha_vm_sessions_master_reboot() -> None:
+    """HA follow-ups 3, item A: the session store master's node rebooted."""
+    sessions_reboot("master", "ha_vm_sessions_master_reboot")
+
+
+def ha_vm_sessions_replica_reboot() -> None:
+    """HA follow-ups 3, item A: the session store replica's node rebooted."""
+    sessions_reboot("replica", "ha_vm_sessions_replica_reboot")
 
 
 def rollout_restart(name: str, ns: str = NS) -> None:
@@ -2212,6 +2323,9 @@ def main() -> int:
         check("ha_vm_lose_small: the third server lost, quorum holds, sign-in works", ha_vm_lose_small)
         check("ha_vm_rolling_upgrade: a rolling restart under the sign-in loop, ≤ 5 of 300 fail", ha_vm_rolling_upgrade)
         check("ha_vm_maintenance_reboot: a server in maintenance reboots: no fence, sign-in unaffected, off uncordons", ha_vm_maintenance_reboot)
+        check("ha_vm_sentinel_stale: a Sentinel naming the replica leaves the clients' Service, restarts, names the master in 90 s", ha_vm_sentinel_stale)
+        check("ha_vm_sessions_master_reboot: the session store master's node rebooted under 60 sign-ins, ≤ 3 fail, one view after", ha_vm_sessions_master_reboot)
+        check("ha_vm_sessions_replica_reboot: the session store replica's node rebooted under 60 sign-ins, ≤ 3 fail, one view after", ha_vm_sessions_replica_reboot)
         check("ha_vm_site_uplink_down: edge's uplink lost then main's; the other site keeps serving", ha_vm_site_uplink_down)
         check("ha_vm_site_down: edge powered off, quorum holds, its address removed but never the last", ha_vm_site_down)
         check("ha_vm_nat_relay: vm2, then vm4 too, behind a real NAT: vm2 ↔ vm4 keeps working, sign-in unaffected", ha_vm_nat_relay)

@@ -1304,6 +1304,22 @@ def sessions_problems(docs, ha):
                 or sp.get("periodSeconds", 0) * sp.get("failureThreshold", 0) < 180:
             out.append(f"{tag}sessions: the guard at every container start (sh /scripts/start.sh, no init guard, a startup probe of ≥ 180 s): "
                        f"init {[i['name'] for i in vs.get('initContainers', [])]}, {(c.get('command') or []) + (c.get('args') or [])}, startup {sp}")
+        # HA follow-ups 3, item A (VM run 47514399323): a Sentinel's start
+        # (sentinel-init, then valkey-sentinel) at every container start, no
+        # init container (a liveness restart must re-read the master); ready
+        # only while its master isn't a replica; restarted when stale, with
+        # the clocks on /data and the scripts and the Secret's parts mounted.
+        tc = ts["containers"][0]
+        mounts = {m["mountPath"]: m["name"] for m in tc.get("volumeMounts", [])}
+        cmd = lambda pr: (tc.get(pr) or {}).get("exec", {}).get("command")
+        if [i["name"] for i in ts.get("initContainers", [])] or (tc.get("command") or []) + (tc.get("args") or []) != ["sh", "/scripts/sentinel-start.sh"] \
+                or cmd("readinessProbe") != ["sh", "/scripts/sentinel-ready.sh"] or cmd("livenessProbe") != ["sh", "/scripts/sentinel-live.sh"] \
+                or (tc.get("livenessProbe") or {}).get("timeoutSeconds", 0) < 10 \
+                or mounts.get("/scripts") != "scripts" or mounts.get("/etc/sessions-ha") != "parts" or mounts.get("/data") != "data" or mounts.get("/conf") != "conf" \
+                or not all(k in (cm or {}).get("data", {}) for k in ("sentinel-start.sh", "sentinel-ready.sh", "sentinel-live.sh")):
+            out.append(f"{tag}sessions-sentinel: the start at every container start (sh /scripts/sentinel-start.sh, no init container), "
+                       f"the stale-master readiness and liveness, the scripts, parts and /data mounted: init {[i['name'] for i in ts.get('initContainers', [])]}, "
+                       f"{(tc.get('command') or []) + (tc.get('args') or [])}, ready {cmd('readinessProbe')}, live {cmd('livenessProbe')}, mounts {mounts}")
     else:
         if sent or sts or not dep or _wl(docs, "Service", "sessions-pods"):
             out.append(f"{tag}sessions: one Deployment, no Sentinel")
@@ -1421,6 +1437,14 @@ def check_sessions_vault():
         (sessions_problems, lambda d: sts(d, "sessions")["spec"]["template"]["spec"]["containers"][0].__setitem__("args", ["valkey-server", "/conf/valkey.conf"])),
         (sessions_problems, lambda d: sts(d, "sessions")["spec"]["template"]["spec"]["containers"][0].pop("startupProbe", None)),
         (sessions_problems, lambda d: sts(d, "sessions-sentinel")["spec"]["template"]["spec"]["tolerations"].remove(SMALL_TOL)),
+        # HA follow-ups 3, item A.
+        (sessions_problems, lambda d: sts(d, "sessions-sentinel")["spec"]["template"]["spec"].__setitem__("initContainers", [{"name": "sentinel-init"}])),
+        (sessions_problems, lambda d: sts(d, "sessions-sentinel")["spec"]["template"]["spec"]["containers"][0].__setitem__("args", ["valkey-sentinel", "/conf/sentinel.conf"])),
+        (sessions_problems, lambda d: sts(d, "sessions-sentinel")["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]["exec"].__setitem__(
+            "command", ["sh", "-c", "valkey-cli -p 26379 ping | grep -qx PONG"])),
+        (sessions_problems, lambda d: sts(d, "sessions-sentinel")["spec"]["template"]["spec"]["containers"][0]["livenessProbe"]["exec"].__setitem__(
+            "command", ["sh", "-c", "valkey-cli -p 26379 ping | grep -qx PONG"])),
+        (sessions_problems, lambda d: sts(d, "sessions-sentinel")["spec"]["template"]["spec"]["containers"][0]["volumeMounts"].pop()),
         (sessions_problems, lambda d: next(x for x in d if x.get("kind") == "ConfigMap" and x["metadata"]["name"].startswith("sessions-ha-scripts-"))["data"].__setitem__(
             "sentinel-init.sh", "MASTER_NAME=portcullis-sessions\necho \"sentinel monitor $MASTER_NAME $m 6379 1\"\n")),
         (sessions_problems, lambda d: _wl(d, "StatefulSet", "forward-auth")["spec"]["template"]["spec"]["containers"][0]["args"].append("--redis-sentinel-password=x")),

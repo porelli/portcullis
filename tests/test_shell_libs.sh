@@ -1907,6 +1907,87 @@ expect_eq "sentinel-init: both other Sentinels agree → their master" "$(sinit 
 expect_eq "sentinel-init: the other two disagree → a named error, and the Valkey pods' own master decides" "$(sinit "$P0" "$P1" "" "$MASTERINFO"):$(grep -c '^portcullis-sessions: the other two Sentinels disagree' "$SI/term")" "sessions-1:1"
 expect_eq "sentinel-init: exactly one other Sentinel answers and no Valkey pod can be asked → follow it (never split from the one that's up)" "$(sinit "" "$P1" "" "")" sessions-1
 expect_eq "sentinel-init: nobody answers → sessions-0 (a first start)" "$(sinit "" "" "" "")" sessions-0
+# HA follow-ups 3, item A (VM run 47514399323): two agreeing Sentinels can
+# both be stale (valkey sentinel.c: a hello's newer config is adopted before
+# the master's address changes, and a name that doesn't resolve leaves the
+# old master at the new epoch): their master must not say role:slave.
+expect_eq "sentinel-init (A): both other Sentinels name a pod that says role:slave → not trusted, the Valkey pods' own master decides (named)" \
+  "$(sinit "$P1" "$P1" "$MASTERINFO" "$(printf 'role:slave\r\nmaster_host:%s\r\n' "$P0")"):$(grep -c '^portcullis-sessions: the other two Sentinels name .* which says role:slave' "$SI/term")" "sessions-0:1"
+expect_eq "sentinel-init (A): both agree and their master is unreachable → still theirs (no evidence against them)" "$(sinit "$P1" "$P1" "$MASTERINFO" "")" sessions-1
+# A Sentinel's start (A): sentinel-init at every container start, then
+# valkey-sentinel; a fresh start clears the liveness clocks.
+SST="$WORK/sstart"; rm -rf "$SST"; mkdir -p "$SST/bin" "$SST/state"
+printf '#!/bin/sh\necho "sentinel $*" >> "$SST_DIR/calls"\n' > "$SST/bin/valkey-sentinel"
+printf '#!/bin/sh\necho init >> "$SST_DIR/calls"\n[ ! -e "$SST_DIR/init-fails" ]\n' > "$SST/init.sh"
+chmod +x "$SST/bin/valkey-sentinel"
+sstart() { rm -f "$SST/calls"; ( export PATH="$SST/bin:$PATH" SST_DIR="$SST" SENTINEL_INIT_SCRIPT="$SST/init.sh" SENTINEL_INIT_OUT="$SST/conf" SENTINEL_LIVE_STATE="$SST/state"
+  sh "$HERE/../charts/portcullis/files/sessions-ha/sentinel-start.sh" ) >/dev/null 2>&1; printf 'rc=%s' "$?"; }
+expect_eq "sentinel start (A): sentinel-init at every start, then valkey-sentinel on its config, the liveness clocks cleared" \
+  "$(touch "$SST/state/stale"; sstart; tr '\n' ' ' < "$SST/calls"; ls "$SST/state" | wc -l | tr -d ' ')" "rc=0init sentinel $SST/conf 0"
+expect_eq "sentinel start (A): a failed init never starts the Sentinel" "$(touch "$SST/init-fails"; sstart; tr '\n' ' ' < "$SST/calls"; rm -f "$SST/init-fails")" "rc=1init "
+# A Sentinel's readiness and liveness (A): stubbed valkey-cli answering from
+# $SL_DIR: ping, self (this Sentinel's master), s<n> (Sentinel n's),
+# v-<pod> (a Valkey pod's INFO replication; absent = unreachable).
+SL="$WORK/slive"; rm -rf "$SL"; mkdir -p "$SL/bin" "$SL/state"
+cat > "$SL/bin/valkey-cli" <<'SLSTUB'
+#!/bin/sh
+echo "$*" >> "$SL_DIR/calls"
+[ ! -e "$SL_DIR/slow" ] || case "$*" in *"-h 127.0.0.1 -p 26379 ping") ;; *) sleep 5 ;; esac
+case "$*" in
+  *"-h 127.0.0.1 -p 26379 ping") [ -e "$SL_DIR/dead" ] && exit 1; echo PONG ;;
+  *"-h 127.0.0.1 -p 26379 sentinel get-master-addr-by-name portcullis-sessions") [ -s "$SL_DIR/self" ] || exit 0; cat "$SL_DIR/self"; echo; echo 6379 ;;
+  *"-p 26379 sentinel get-master-addr-by-name portcullis-sessions")
+    case "$*" in *".svc.cluster.local. -p 26379"*) ;; *) echo "not fully qualified: $*" >&2; exit 1 ;; esac
+    h="$*"; h="${h#*-h sessions-sentinel-}"; f="$SL_DIR/s${h%%.*}"; [ -s "$f" ] || exit 0; cat "$f"; echo; echo 6379 ;;
+  *"-p 6379 info replication")
+    case "$*" in *".svc.cluster.local. -p 6379"*) ;; *) echo "not fully qualified: $*" >&2; exit 1 ;; esac
+    h="$*"; h="${h#*-h }"; h="${h%% *}"; f="$SL_DIR/v-${h%%.*}"; [ -e "$f" ] || exit 1; cat "$f" ;;
+esac
+SLSTUB
+chmod +x "$SL/bin/valkey-cli"
+VMASTER="$(printf 'role:master\r\nconnected_slaves:1\r\n')"
+vslave() { printf 'role:slave\r\nmaster_host:%s\r\nmaster_link_status:up\r\n' "$1"; }
+# sl <script> <self's master> <sessions-0 INFO> <sessions-1 INFO> <sentinel-0's master> <sentinel-2's master> — this is sessions-sentinel-1.
+sl() {
+  rm -f "$SL"/self "$SL"/s[012] "$SL"/v-*
+  printf '%s' "$2" > "$SL/self"; [ -z "$3" ] || printf '%s' "$3" > "$SL/v-sessions-0"; [ -z "$4" ] || printf '%s' "$4" > "$SL/v-sessions-1"
+  printf '%s' "$5" > "$SL/s0"; printf '%s' "$6" > "$SL/s2"
+  ( export PATH="$SL/bin:$PATH" SL_DIR="$SL" POD_NAMESPACE=portcullis POD_NAME=sessions-sentinel-1 SENTINEL_LIVE_STATE="$SL/state"
+    sh "$HERE/../charts/portcullis/files/sessions-ha/$1" ) >/dev/null 2>&1; echo $?
+}
+expect_eq "sentinel ready (A): its master says role:master → ready" "$(sl sentinel-ready.sh "$P0" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0")" 0
+expect_eq "sentinel ready (A): its master says role:slave → not ready (a client asking it would write to a replica: READONLY)" "$(sl sentinel-ready.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0")" 1
+expect_eq "sentinel ready (A, k3d 47544439186: pooled client connections kept the stale answer): its master says role:slave → its normal clients dropped (they ask another Sentinel)" \
+  "$(rm -f "$SL/calls"; sl sentinel-ready.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0" >/dev/null; grep -c -- '-h 127.0.0.1 -p 26379 client kill type normal' "$SL/calls")" 1
+expect_eq "sentinel ready (A): its master a master → no client dropped" \
+  "$(rm -f "$SL/calls"; sl sentinel-ready.sh "$P0" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0" >/dev/null; grep -c 'client kill' "$SL/calls")" 0
+expect_eq "sentinel ready (A): its master unreachable (a failover under way) → ready (no evidence)" "$(sl sentinel-ready.sh "$P1" "$VMASTER" "" "$P0" "$P0")" 0
+expect_eq "sentinel ready (A): no PONG → not ready" "$(touch "$SL/dead"; sl sentinel-ready.sh "$P0" "$VMASTER" "" "" ""; rm -f "$SL/dead")" 1
+expect_eq "sentinel ready (A): the check too slow for its budget → ready (out of time is never a reason: a DNS outage can't empty the client Service)" \
+  "$(touch "$SL/slow"; export SENTINEL_READY_BUDGET=1; t0=$(date +%s); r="$(sl sentinel-ready.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0")"; echo "$r$(( $(date +%s) - t0 <= 3 ))"; rm -f "$SL/slow")" 01
+OLD="$(( $(date +%s) - 11 ))"
+expect_eq "sentinel live (A): stale (its master says role:slave, the other pod is the master and another Sentinel names it): the first reading only starts the clock" \
+  "$(rm -f "$SL/state/"*; sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" ""):$(test -s "$SL/state/stale" && echo clock)" "0:clock"
+expect_eq "sentinel live (A): stale for 4 s → fails (the restart re-reads the master: sentinel-start.sh)" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "")" 1
+expect_eq "sentinel live (A): its master unreachable while the other pod is the master another Sentinel names, for 4 s → fails" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "" "" "$P0")" 1
+expect_eq "sentinel live (A): no other Sentinel names the other pod → passes (never against every other Sentinel)" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P1" "$P1")" 0
+expect_eq "sentinel live (A): the other pod isn't a master either → passes (no master to follow: the Valkey liveness's case)" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$(vslave "$P1")" "$(vslave "$P0")" "$P0" "$P0")" 0
+expect_eq "sentinel live (A): its master says role:master → passes and the clock is cleared" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P0" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0"):$(test -e "$SL/state/stale" && echo clock || echo none)" "0:none"
+expect_eq "sentinel live (A): its master says role:master while the other pod does too (two masters: Sentinel's own reconfiguration) → passes" \
+  "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P0" "$VMASTER" "$VMASTER" "$P1" "$P1")" 0
+expect_eq "sentinel live (A): the checks too slow for the budget → passes, the clock kept (out of time is never a reason)" \
+  "$(echo "$OLD" > "$SL/state/stale"; touch "$SL/slow"; export SENTINEL_LIVE_BUDGET=1; r="$(sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "")"; rm -f "$SL/slow"; echo "$r:$(cat "$SL/state/stale")")" "0:$OLD"
+expect_eq "sentinel live (A): no PONG once → passes (the clock starts)" \
+  "$(rm -f "$SL/state/"*; touch "$SL/dead"; sl sentinel-live.sh "$P0" "" "" "" ""; rm -f "$SL/dead")" 0
+expect_eq "sentinel live (A): no PONG for 50 s → fails" \
+  "$(echo "$(( $(date +%s) - 51 ))" > "$SL/state/pong"; touch "$SL/dead"; sl sentinel-live.sh "$P0" "" "" "" ""; rm -f "$SL/dead")" 1
+expect_eq "sentinel ready/live (A): every name fully qualified, the password never on valkey-cli's argv (VALKEYCLI_AUTH only)" \
+  "$(grep -c 'not fully qualified' "$SL/calls" || true):$(grep -c -E -- ' -a | --pass' "$SL/calls" || true)" "0:0"
 expect_eq "sessions guard: the password never on valkey-cli's argv (VALKEYCLI_AUTH only)" "$(grep -c -- ' -a \| --pass ' "$GD/calls" || true)" 0
 # Restart only a running store, only when its config changed, before compose up.
 : > "$STUB_DIR/sess-calls"; rm -f "$STUB_DIR/sess-running"
