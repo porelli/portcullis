@@ -270,7 +270,47 @@ class Iam(unittest.TestCase):
             for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"]):
                 self.assertTrue(a.startswith("lightsail:"), a)
                 if not a.startswith("lightsail:Get"):
-                    self.assertIn("Condition", s, f"{a} unconditioned")
+                    self.assertNotEqual(s["Resource"], "*", f"{a} on every resource")
+
+    def test_lightsail_no_tagging_and_no_bare_wildcards(self):
+        # Security review (2026-12-05, HIGH): lightsail:TagResource on request
+        # tags alone would let the role tag ANY instance portcullis-ci=ha-vm
+        # and then delete or recreate it. Tags are only passed at creation;
+        # the test VMs' tag is an admin step (aws-setup.sh --tag-ha-vms). Lightsail ARNs
+        # carry ids, not names, so every Instance/* or InstanceSnapshot/*
+        # statement needs a resource-tag condition, only in the two test
+        # regions, and static IPs are exact ARNs (filled in by aws-setup.sh).
+        for s in self.doc("policy-lightsail.json")["Statement"]:
+            acts = [s["Action"]] if isinstance(s["Action"], str) else s["Action"]
+            for a in acts:
+                self.assertNotEqual(a, "lightsail:UntagResource", s["Sid"])
+                self.assertNotIn("*", a, f"{s['Sid']}: a wildcard action")
+            if "lightsail:TagResource" in acts:
+                # Only where the resource already carries the very tag it is
+                # given (true at creation, where Lightsail checks the request's
+                # tags as the new resource's: measured 2026-12-05 — with this
+                # condition a create with tags passes and a standalone tag of
+                # an untagged instance is AccessDenied; a request-tag-only
+                # condition let it through).
+                self.assertEqual(acts, ["lightsail:TagResource"], s["Sid"])
+                c = s["Condition"]["StringEquals"]
+                self.assertIn(c.get("aws:ResourceTag/portcullis-ci"), ("ha-vm", "ha-vm-golden"), s["Sid"])
+                self.assertEqual(c["aws:ResourceTag/portcullis-ci"], c["aws:RequestTag/portcullis-ci"], s["Sid"])
+                self.assertTrue(any(k.startswith("ForAllValues:") for k in s["Condition"]), f"{s['Sid']}: tag keys unlimited")
+            res = [s["Resource"]] if isinstance(s["Resource"], str) else s["Resource"]
+            for r in res:
+                if r == "*":
+                    self.assertTrue(all(a.startswith("lightsail:Get") for a in acts), s["Sid"])
+                    continue
+                if r == "${STATIC_IP_ARNS}":
+                    self.assertEqual(acts, ["lightsail:AttachStaticIp"], s["Sid"])
+                    continue
+                self.assertNotIn("StaticIp/", r, f"{s['Sid']}: a static IP wildcard")
+                self.assertRegex(r, r"^arn:aws:lightsail:(us-west-2|us-east-2):\$\{ACCOUNT_ID\}:(Instance|InstanceSnapshot)/\*$", s["Sid"])
+                cond = json.dumps(s.get("Condition", {}))
+                creating_snapshot = r.endswith("InstanceSnapshot/*") and acts == ["lightsail:CreateInstanceSnapshot"]
+                self.assertTrue("aws:ResourceTag/portcullis-ci" in cond or (creating_snapshot and "aws:RequestTag/portcullis-ci" in cond),
+                                f"{s['Sid']}: {r} without a resource-tag condition")
 
     def test_lightsail_writes_are_tag_scoped(self):
         st = {s["Sid"]: s for s in self.doc("policy-lightsail.json")["Statement"]}
