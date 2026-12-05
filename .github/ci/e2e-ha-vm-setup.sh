@@ -357,6 +357,10 @@ EOF
 prep() {
   # shellcheck disable=SC2046  # one VM name per word
   each prep_one $(vms)
+  # prep_one added vm1's user to the docker group inside the multiplexed
+  # connection, whose session keeps its old groups (fresh VMs: "permission
+  # denied" on the docker socket): the next call opens a new session.
+  ssh -F "$D/ssh_config" -O exit vm1 >/dev/null 2>&1 || true
   fixtures
   peers_key
   echo "PASS: the VMs prepared (packages, faults, the Longhorn test disk on the servers, vm1's fixtures)"
