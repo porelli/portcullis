@@ -1,0 +1,74 @@
+name: EC2 runner reaper
+
+# Terminates every CI runner instance (EC2, tag portcullis-ci=runner) that
+# was launched more than 5 hours ago, whatever its state: a runner whose
+# run never reached ci.yml's ec2-stop (a cancelled run, a GitHub outage)
+# is gone within the hour after its 5 h. The runners' own `shutdown -h +240`
+# (bootstrap.sh) stops them at 4 h; this removes them for good. Then the
+# offline CI EC2 runner registrations older than that go too (when the
+# runner App's secrets exist).
+#
+# AWS through GitHub OIDC only: role AWS_CI_REAPER_ROLE_ARN trusts this
+# file's schedule on main and its workflow_dispatch, nothing else, and can
+# only describe and terminate portcullis-ci=runner instances.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ec2-reaper
+  cancel-in-progress: false
+
+env:
+  EC2_REGION: us-west-2
+  REAP_AFTER_HOURS: "5"
+
+jobs:
+  reap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/ci/ec2-runner/
+      - name: The reaper role is configured
+        id: cfg
+        env:
+          ROLE: ${{ secrets.AWS_CI_REAPER_ROLE_ARN }}
+          APP_ID: ${{ secrets.RUNNER_APP_ID }}
+        run: |
+          [ -n "$ROLE" ] || { echo "::error::the secret AWS_CI_REAPER_ROLE_ARN is missing (.github/ci/ec2-runner/aws-setup.sh)"; exit 1; }
+          echo "app=$([ -n "$APP_ID" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: AWS credentials (GitHub OIDC, no keys)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_REAPER_ROLE_ARN }}
+          aws-region: ${{ env.EC2_REGION }}
+          role-session-name: pc-ec2-reaper-${{ github.run_id }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+      - name: Terminate runner instances older than 5 h
+        run: AWS_REGION="$EC2_REGION" bash .github/ci/ec2-runner/reap.sh old "$REAP_AFTER_HOURS"
+      - name: A short-lived installation token of the runner App
+        id: app
+        if: steps.cfg.outputs.app == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RUNNER_APP_ID }}
+          private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
+          permission-administration: write
+      - name: Remove offline CI EC2 runner registrations
+        if: steps.cfg.outputs.app == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUNS_TOKEN: ${{ github.token }}
+        run: bash .github/ci/ec2-runner/runners.sh prune-offline

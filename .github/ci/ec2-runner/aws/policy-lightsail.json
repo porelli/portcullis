@@ -1,0 +1,66 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadInTheTestRegions",
+      "Effect": "Allow",
+      "Action": ["lightsail:GetInstance", "lightsail:GetInstances", "lightsail:GetInstanceState", "lightsail:GetInstancePortStates",
+                 "lightsail:GetInstanceSnapshot", "lightsail:GetInstanceSnapshots", "lightsail:GetStaticIp", "lightsail:GetStaticIps",
+                 "lightsail:GetOperation", "lightsail:GetOperations"],
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": ["us-west-2", "us-east-2"]}}
+    },
+    {
+      "Sid": "OperateOnlyTheTestVms",
+      "Effect": "Allow",
+      "Action": ["lightsail:StopInstance", "lightsail:StartInstance", "lightsail:DeleteInstance", "lightsail:PutInstancePublicPorts", "lightsail:AttachStaticIp"],
+      "Resource": "arn:aws:lightsail:*:${ACCOUNT_ID}:Instance/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "ha-vm", "aws:RequestedRegion": ["us-west-2", "us-east-2"]}}
+    },
+    {
+      "Sid": "AttachTheTestVmsStaticIps",
+      "Effect": "Allow",
+      "Action": "lightsail:AttachStaticIp",
+      "Resource": "arn:aws:lightsail:*:${ACCOUNT_ID}:StaticIp/*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": ["us-west-2", "us-east-2"]}}
+    },
+    {
+      "Sid": "SnapshotOnlyTheTestVmsIntoGoldenSnapshots",
+      "Effect": "Allow",
+      "Action": "lightsail:CreateInstanceSnapshot",
+      "Resource": "arn:aws:lightsail:*:${ACCOUNT_ID}:Instance/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "ha-vm", "aws:RequestTag/portcullis-ci": "ha-vm-golden"}}
+    },
+    {
+      "Sid": "TheGoldenSnapshots",
+      "Effect": "Allow",
+      "Action": "lightsail:CreateInstanceSnapshot",
+      "Resource": "arn:aws:lightsail:*:${ACCOUNT_ID}:InstanceSnapshot/*",
+      "Condition": {"StringEquals": {"aws:RequestTag/portcullis-ci": "ha-vm-golden"}}
+    },
+    {
+      "Sid": "RestoreOnlyFromGoldenSnapshotsIntoTestVms",
+      "Effect": "Allow",
+      "Action": "lightsail:CreateInstancesFromSnapshot",
+      "Resource": "arn:aws:lightsail:*:${ACCOUNT_ID}:InstanceSnapshot/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "ha-vm-golden", "aws:RequestTag/portcullis-ci": "ha-vm"}}
+    },
+    {
+      "Sid": "DeleteOnlyGoldenSnapshots",
+      "Effect": "Allow",
+      "Action": "lightsail:DeleteInstanceSnapshot",
+      "Resource": "arn:aws:lightsail:*:${ACCOUNT_ID}:InstanceSnapshot/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "ha-vm-golden"}}
+    },
+    {
+      "Sid": "TagOnCreateWithTheCiTagsOnly",
+      "Effect": "Allow",
+      "Action": "lightsail:TagResource",
+      "Resource": ["arn:aws:lightsail:*:${ACCOUNT_ID}:Instance/*", "arn:aws:lightsail:*:${ACCOUNT_ID}:InstanceSnapshot/*"],
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/portcullis-ci": ["ha-vm", "ha-vm-golden"], "aws:RequestedRegion": ["us-west-2", "us-east-2"]},
+        "ForAllValues:StringLike": {"aws:TagKeys": ["portcullis-ci", "pc-golden-*"]}
+      }
+    }
+  ]
+}

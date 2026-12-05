@@ -43,11 +43,37 @@ on:
       # registration). Only a workflow_dispatch can pick it: push,
       # pull_request and workflow_call always run on GitHub's runners.
       # e2e-podman and e2e-k3s never do (they stop Docker / install k3s).
+      #
+      # `-f runner=ec2`: e2e-ha-k3d (its scenarios sharded over parallel
+      # runners, .github/ci/e2e-ha-k3d-shards.json) and e2e-ha-k3d-sites run
+      # on on-demand EC2 runners (jobs ec2-plan → ec2-start → e2e-ha-k3d-ec2 →
+      # ec2-stop; ephemeral JIT runners started for this run and terminated
+      # at its end, labels unique to the run). Every other job runs on
+      # GitHub's runners as with `github`; e2e-ha-vm doesn't run. Only a
+      # workflow_dispatch can pick it (the AWS roles trust nothing else).
       runner:
-        description: "Where the jobs run: github (GitHub-hosted) or builder (self-hosted dev builder)"
+        description: "Where the jobs run: github (GitHub-hosted), builder (self-hosted dev builder) or ec2 (e2e-ha-k3d sharded on on-demand EC2 runners)"
         type: choice
-        options: [github, builder]
+        options: [github, builder, ec2]
         default: github
+      # runner=ec2: the instance type (the IAM role's allowlist; see
+      # docs/operations/testing.md "EC2 runners" for the measured sizes).
+      ec2_type:
+        description: "runner=ec2: the EC2 instance type of each runner"
+        type: choice
+        options: [c7i.4xlarge, c7i.2xlarge, m7i.4xlarge, c7i.8xlarge]
+        default: c7i.4xlarge
+      # e2e-ha-vm's starting point: fresh (reset + full install, as always),
+      # golden (the latest golden snapshot set restored onto the four VMs,
+      # then the keep mode's `up` of this checkout; falls back to fresh when
+      # no compatible set exists), refresh (a fresh install, then a new
+      # golden set, no drills). The final proof before a merge is always a
+      # fresh run. .github/ci/e2e-ha-vm-golden.sh.
+      vm_base:
+        description: "e2e-ha-vm: fresh (full install), golden (restore the golden snapshots, then up), refresh (full install, then a new golden set; no drills)"
+        type: choice
+        options: [fresh, golden, refresh]
+        default: fresh
       # The HA iteration mode (CLAUDE.md "HA iteration mode"; e2e-ha-k3d and
       # e2e-ha-vm, runner=builder only): keep the install between runs.
       # e2e-ha-vm reuses the VMs' healthy HA install of a compatible commit
@@ -116,6 +142,13 @@ env:
   E2E_FAIL_FAST: ${{ (inputs.fail_fast == 'true' || (inputs.fail_fast == 'auto' && inputs.keep)) && 'true' || '' }}
   # Pebble (ACME test CA) for the domains service test (also in the CI override).
   PEBBLE_IMG: ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199
+  # runner=ec2 (ec2-start): the runners' image, Ubuntu 26.04 amd64 (gp3) in
+  # EC2_REGION, pinned. Looked up with `.github/ci/ec2-runner/ami.sh`
+  # (SSM /aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id,
+  # 2026-12-05); the IAM role allows RunInstances from this image only, so a
+  # new pin needs `.github/ci/ec2-runner/aws-setup.sh` run again.
+  EC2_RUNNER_AMI: ami-0077b2c6340df2f49
+  EC2_REGION: us-west-2
 
 # Caches (images, Go, buildx layers, Playwright) are RESTORED by every run but
 # SAVED only by pushes to main (trusted code; also not by release.yml's tag
@@ -181,6 +214,18 @@ jobs:
         run: |
           [ "$RUNNER_INPUT" = builder ] || { echo "::error::keep=true needs runner=builder (a GitHub runner keeps nothing between runs)"; exit 1; }
           echo "keep: the HA iteration mode (e2e-ha-k3d / e2e-ha-vm keep their install)"
+      # vm_base golden / refresh is e2e-ha-vm's (runner=builder), never
+      # with keep=true (a kept install and a restored one are two starts).
+      - name: Check the vm_base input
+        if: github.event_name == 'workflow_dispatch' && inputs.vm_base != 'fresh'
+        env:
+          RUNNER_INPUT: ${{ inputs.runner }}
+          KEEP_INPUT: ${{ inputs.keep }}
+          VM_BASE: ${{ inputs.vm_base }}
+        run: |
+          [ "$RUNNER_INPUT" = builder ] || { echo "::error::vm_base=$VM_BASE is e2e-ha-vm's: it needs runner=builder"; exit 1; }
+          [ "$KEEP_INPUT" != true ] || { echo "::error::vm_base=$VM_BASE and keep=true don't go together (pick one starting point)"; exit 1; }
+          echo "vm_base: $VM_BASE"
 
   unit-tests:
     needs: jobs-input
@@ -194,7 +239,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
-        run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh
+        run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh .github/ci/ec2-runner/*.sh tests/e2e/ha/*.sh
       - name: ci.yml stays under GitHub's workflow size limit (lint at 450,000 bytes; GitHub refuses 500 KB)
         run: tests/lint_ci_size.sh
       - name: No compiled program is tracked (tests/lint_no_binaries.sh)
@@ -210,6 +255,8 @@ jobs:
       # e2e-ha-vm's keep=true logic against a fake ssh (no VM reached).
       - name: e2e-ha-vm keep mode, a dry run (tests/test_ha_vm_keep.sh)
         run: bash tests/test_ha_vm_keep.sh
+      - name: e2e-ha-vm golden snapshots, a dry run against a fake aws / ssh (tests/test_ha_vm_golden.sh)
+        run: bash tests/test_ha_vm_golden.sh
       - name: Dependabot auto-merge tests (fake gh + fixtures)
         run: bash .github/automerge/test.sh
       - name: realm export fits Keycloak's columns
@@ -245,6 +292,8 @@ jobs:
       # push / PR / the same dispatch supersedes, e2e-ha-vm one global queue.
       - name: ci.yml concurrency rules (tests/test_ci_concurrency.py)
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_concurrency.py
+      - name: EC2 runners and golden snapshots workflow logic (tests/test_ci_ec2.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_ec2.py
       - name: CLI argument parsing tests
         run: PATH="/tmp/k8s-venv/bin:$PATH" bash tests/test_cli.sh
       # charts/portcullis (Task 13): helm lint, kubeconform -strict (pinned
@@ -6527,9 +6576,11 @@ jobs:
   #     namespaces, and Longhorn's CRDs, only).
   e2e-ha-k3d:
     needs: jobs-input
+    # runner=ec2: e2e-ha-k3d-ec2 runs these scenarios instead (sharded).
     if: >-
-      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d ')
+      (github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d '))
+      && !(github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2')
     # GitHub's runner; -f runner=builder: the builder's runner (one k3d
     # cluster there at a time: the sites cluster is e2e-ha-k3d-sites', on a
     # GitHub runner of its own). keep=true (builder only) keeps this
@@ -6638,6 +6689,7 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d ')
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites '))
       && (github.event_name != 'workflow_dispatch' || inputs.scenarios == '' || contains(inputs.scenarios, 'ha_dns_failover_sites'))
+      && !(github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2')
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
@@ -6680,6 +6732,309 @@ jobs:
           name: e2e-ha-k3d-sites-artifacts
           path: e2e-artifacts/
           retention-days: 7
+
+  # ── runner=ec2: e2e-ha-k3d sharded over on-demand EC2 runners ──
+  #
+  # workflow_dispatch with -f runner=ec2 only (every job's `if` starts with
+  # it; push, pull_request and workflow_call never get here, and the AWS
+  # roles trust only workflow_dispatch tokens of ci.yml anyway). Selected by
+  # the same `jobs` names as the GitHub-hosted jobs (e2e-ha-k3d: every shard
+  # + sites; e2e-ha-k3d-sites: sites only), which then don't run.
+  #   ec2-plan        the legs (.github/ci/ec2-runner/plan.py): one per
+  #                   shard of .github/ci/e2e-ha-k3d-shards.json with a
+  #                   selected scenario, plus sites; each with a runner
+  #                   label unique to this run and attempt (random part)
+  #   ec2-start       per leg: a short-lived GitHub App installation token
+  #                   (RUNNER_APP_ID / RUNNER_APP_PRIVATE_KEY; Administration
+  #                   write: the JIT runner config), keyless AWS through
+  #                   GitHub OIDC (AWS_CI_EC2_ROLE_ARN), then
+  #                   machulav/ec2-github-runner: spot first, on-demand if
+  #                   that fails; IMDSv2 only (hop limit 1), no instance
+  #                   profile, the inbound-less security group, the pinned
+  #                   AMI, tags portcullis-ci=runner + this run + the leg,
+  #                   bootstrap.sh as the pre-runner script (`shutdown -h
+  #                   +240` first), a single-job JIT runner
+  #   e2e-ha-k3d-ec2  per leg on its own runner: e2e-ha-k3d's steps with
+  #                   E2E_SCENARIOS = the leg's shard (the admission vectors
+  #                   on the first one), or e2e-ha-k3d-sites' steps; plus a
+  #                   CPU / memory sampler (peaks in the step summary)
+  #   ec2-stop        always(): every instance of this run terminated (by
+  #                   tag) and its runner registrations removed
+  # ec2-reaper.yml (hourly) terminates any runner instance older than 5 h.
+  ec2-plan:
+    needs: jobs-input
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2'
+      && (inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d ')
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-ha-k3d-sites ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-ha-k3d-sites '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.plan.outputs.legs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/ci/
+            tests/e2e/
+          sparse-checkout-cone-mode: false
+      - name: The legs (shards + sites) and their runner labels
+        id: plan
+        env:
+          JOBS: ${{ inputs.jobs }}
+          SCENARIOS: ${{ inputs.scenarios }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 .github/ci/ec2-runner/plan.py
+
+  ec2-start:
+    needs: ec2-plan
+    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: true
+      matrix:
+        leg: ${{ fromJSON(needs.ec2-plan.outputs.legs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/ci/ec2-runner/
+      - name: The runner App and the AWS role are configured
+        env:
+          APP_ID: ${{ secrets.RUNNER_APP_ID }}
+          APP_KEY: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
+          ROLE: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
+          NET: ${{ secrets.EC2_RUNNER_NETWORK }}
+        run: |
+          miss=""
+          [ -n "$APP_ID" ] || miss="$miss RUNNER_APP_ID"; [ -n "$APP_KEY" ] || miss="$miss RUNNER_APP_PRIVATE_KEY"
+          [ -n "$ROLE" ] || miss="$miss AWS_CI_EC2_ROLE_ARN"; [ -n "$NET" ] || miss="$miss EC2_RUNNER_NETWORK"
+          [ -z "$miss" ] || { echo "::error::runner=ec2 needs the repository secrets:$miss (docs/operations/testing.md \"EC2 runners\")"; exit 1; }
+      - name: A short-lived installation token of the runner App (Administration write)
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RUNNER_APP_ID }}
+          private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
+          permission-administration: write
+      - name: AWS credentials (GitHub OIDC, no keys)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
+          aws-region: ${{ env.EC2_REGION }}
+          role-session-name: pc-ec2-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.leg.leg }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+      - name: The launch settings (subnets, security group, tags, the bootstrap)
+        id: cfg
+        env:
+          NET: ${{ secrets.EC2_RUNNER_NETWORK }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          LEG: ${{ matrix.leg.leg }}
+        run: |
+          sg="$(jq -er '.sg | select(test("^sg-[0-9a-f]+$"))' <<<"$NET")"
+          echo "::add-mask::$sg"
+          for s in $(jq -er '.subnets[] | select(test("^subnet-[0-9a-f]+$"))' <<<"$NET"); do echo "::add-mask::$s"; done
+          az="$(jq -c --arg ami "$EC2_RUNNER_AMI" --arg r "$EC2_REGION" '.sg as $g | [.subnets[] | {imageId: $ami, subnetId: ., securityGroupId: $g, region: $r}]' <<<"$NET")"
+          tags="$(jq -cn --arg run "$RUN" --arg leg "$LEG" '[{Key: "portcullis-ci", Value: "runner"}, {Key: "portcullis-ci-run", Value: $run},
+            {Key: "portcullis-ci-leg", Value: $leg}, {Key: "Name", Value: "pc-ci-runner-\($run)-\($leg)"}]')"
+          {
+            echo "az=$az"; echo "tags=$tags"
+            echo "bootstrap<<PC_BOOTSTRAP_EOF"; cat .github/ci/ec2-runner/bootstrap.sh; echo "PC_BOOTSTRAP_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Start the runner (spot)
+        id: spot
+        continue-on-error: true
+        uses: machulav/ec2-github-runner@343a1b2ae682e681c3cec9a235d882da17ff04ef # v2.6.1
+        with:
+          mode: start
+          github-token: ${{ steps.app.outputs.token }}
+          use-jit: true
+          label: ${{ matrix.leg.label }}
+          ec2-instance-type: ${{ inputs.ec2_type }}
+          market-type: spot
+          availability-zones-config: ${{ steps.cfg.outputs.az }}
+          aws-resource-tags: ${{ steps.cfg.outputs.tags }}
+          metadata-options: '{"HttpTokens": "required", "HttpEndpoint": "enabled", "HttpPutResponseHopLimit": 1}'
+          block-device-mappings: '[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 150, "VolumeType": "gp3", "DeleteOnTermination": true}}]'
+          pre-runner-script: ${{ steps.cfg.outputs.bootstrap }}
+          run-runner-as-user: runner
+          startup-quiet-period-seconds: 30
+          startup-retry-interval-seconds: 10
+          startup-timeout-minutes: 15
+      # A spot try that failed after its launch (registration timeout) leaves
+      # an instance and a JIT registration with this label: both go before
+      # the on-demand try reuses the label.
+      - name: Clean up the failed spot try
+        if: steps.spot.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          LEG: ${{ matrix.leg.leg }}
+          LABEL: ${{ matrix.leg.label }}
+        run: |
+          AWS_REGION="$EC2_REGION" bash .github/ci/ec2-runner/reap.sh leg "$RUN" "$LEG"
+          bash .github/ci/ec2-runner/runners.sh delete "ec2-$LABEL"
+      - name: Start the runner (on-demand, the spot try failed)
+        if: steps.spot.outcome == 'failure'
+        uses: machulav/ec2-github-runner@343a1b2ae682e681c3cec9a235d882da17ff04ef # v2.6.1
+        with:
+          mode: start
+          github-token: ${{ steps.app.outputs.token }}
+          use-jit: true
+          label: ${{ matrix.leg.label }}
+          ec2-instance-type: ${{ inputs.ec2_type }}
+          availability-zones-config: ${{ steps.cfg.outputs.az }}
+          aws-resource-tags: ${{ steps.cfg.outputs.tags }}
+          metadata-options: '{"HttpTokens": "required", "HttpEndpoint": "enabled", "HttpPutResponseHopLimit": 1}'
+          block-device-mappings: '[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 150, "VolumeType": "gp3", "DeleteOnTermination": true}}]'
+          pre-runner-script: ${{ steps.cfg.outputs.bootstrap }}
+          run-runner-as-user: runner
+          startup-quiet-period-seconds: 30
+          startup-retry-interval-seconds: 10
+          startup-timeout-minutes: 15
+      - name: The market the runner got
+        env:
+          SPOT: ${{ steps.spot.outcome }}
+          LEG: ${{ matrix.leg.leg }}
+          TYPE: ${{ inputs.ec2_type }}
+        run: |
+          echo "leg $LEG: $TYPE, $([ "$SPOT" = success ] && echo spot || echo on-demand)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  e2e-ha-k3d-ec2:
+    needs: [ec2-plan, ec2-start]
+    if: github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2'
+    runs-on: ${{ matrix.leg.label }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.ec2-plan.outputs.legs) }}
+    env:
+      E2E_DOMAIN: portcullis.local
+      E2E_ARTIFACTS: e2e-artifacts
+      ACME_STAGING: "true"
+      COMPOSE_FILE: docker-compose.yml
+      E2E_SCENARIOS: ${{ matrix.leg.scenarios }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: CPU and memory sampler (peaks in the step summary at the end)
+        run: bash .github/ci/ec2-runner/usage.sh start
+      - name: Hub image (same-named Hub branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/hub-image
+      - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/keycloak-image
+      - name: The nodeagent (Hub) and nodeadm images
+        timeout-minutes: 20
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-k3d-phases.sh images
+      - name: Install k3d (3 servers + 1 small agent)
+        if: matrix.leg.kind == 'main'
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-ha-k3d-install.sh main
+      - name: init --runtime kubernetes on k3d (nodeadm, the fake DNS provider)
+        if: matrix.leg.kind == 'main'
+        timeout-minutes: 40
+        run: bash .github/ci/e2e-ha-k3d-phases.sh init
+      - name: HA on (ha enable's volume, switch and quorum steps)
+        if: matrix.leg.kind == 'main'
+        timeout-minutes: 40
+        run: bash .github/ci/e2e-ha-k3d-phases.sh ha
+      - name: Install Playwright (pinned) and trust core's CA
+        if: matrix.leg.kind == 'main'
+        timeout-minutes: 10
+        run: |
+          python3 -m venv /tmp/e2e-venv
+          /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
+          /tmp/e2e-venv/bin/playwright install chromium
+          mkdir -p "$HOME/.pki/nssdb"
+          certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
+          certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n portcullis-root -i certs/root-ca.crt
+      - name: HA scenarios of this shard (tests/e2e/e2e_ha.py)
+        if: matrix.leg.kind == 'main'
+        timeout-minutes: 80
+        run: bash .github/ci/e2e-ha-k3d-phases.sh scenarios
+      - name: HA admission vectors (tests/ha_admission_vectors.json, live)
+        if: matrix.leg.kind == 'main' && matrix.leg.admission
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-ha-admission.sh ha
+      - name: Install k3d (5 servers over main, edge and tb)
+        if: matrix.leg.kind == 'sites'
+        timeout-minutes: 15
+        run: bash .github/ci/e2e-ha-k3d-install.sh sites
+      - name: Install the scenario runner's Python (pinned)
+        if: matrix.leg.kind == 'sites'
+        timeout-minutes: 10
+        run: |
+          python3 -m venv /tmp/e2e-venv
+          /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
+      - name: Sites (init, HA on, ha_dns_failover_sites)
+        if: matrix.leg.kind == 'sites'
+        timeout-minutes: 90
+        run: bash .github/ci/e2e-ha-k3d-phases.sh sites
+      - name: CPU and memory peaks
+        if: always()
+        env:
+          LEG: ${{ matrix.leg.leg }}
+          TYPE: ${{ inputs.ec2_type }}
+        run: bash .github/ci/ec2-runner/usage.sh report "leg $LEG ($TYPE)"
+      - name: Collect logs and events
+        if: failure()
+        run: bash .github/ci/e2e-ha-k3d-phases.sh collect
+      - name: Upload logs
+        timeout-minutes: 10
+        if: failure() && hashFiles('e2e-artifacts/REDACTED.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-ha-k3d-ec2-${{ matrix.leg.leg }}-artifacts
+          path: e2e-artifacts/
+          retention-days: 7
+
+  ec2-stop:
+    needs: [ec2-plan, ec2-start, e2e-ha-k3d-ec2]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.runner == 'ec2' && needs.ec2-plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/ci/ec2-runner/
+      - name: AWS credentials (GitHub OIDC, no keys)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
+          aws-region: ${{ env.EC2_REGION }}
+          role-session-name: pc-ec2-${{ github.run_id }}-${{ github.run_attempt }}-stop
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+      - name: Terminate every runner instance of this run
+        env:
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: AWS_REGION="$EC2_REGION" bash .github/ci/ec2-runner/reap.sh run "$RUN"
+      - name: A short-lived installation token of the runner App
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RUNNER_APP_ID }}
+          private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
+          permission-administration: write
+      - name: Remove this run's runner registrations (a JIT runner never used stays registered)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: bash .github/ci/ec2-runner/runners.sh delete-prefix "ec2-pc-ec2-$RUN-"
 
   # High availability on the real test VMs (plan Task 33 part B, D9; spec
   # §19.2). The four D9 VMs (three servers at site main, one agent at site
@@ -6743,6 +7098,10 @@ jobs:
       group: e2e-ha-vm-test-vms
       cancel-in-progress: false
     timeout-minutes: 390
+    # id-token: vm_base golden / refresh only (the Lightsail role, OIDC).
+    permissions:
+      contents: read
+      id-token: write
     env:
       E2E_DOMAIN: ha.portcullis.test
       E2E_ARTIFACTS: e2e-artifacts
@@ -6750,6 +7109,9 @@ jobs:
       COMPOSE_FILE: docker-compose.yml
       # The HA iteration mode (CLAUDE.md "HA iteration mode"; setup.sh keep-*).
       E2E_HA_VM_KEEP: ${{ inputs.keep && 'true' || '' }}
+      # The starting point (input vm_base; .github/ci/e2e-ha-vm-golden.sh).
+      E2E_HA_VM_BASE: ${{ inputs.vm_base || 'fresh' }}
+      E2E_HA_VM_LIGHTSAIL: ${{ vars.E2E_HA_VM_LIGHTSAIL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The harness directory (runner.temp isn't a job-env context)
@@ -6770,6 +7132,33 @@ jobs:
           E2E_HA_VM_SSH_KEY: ${{ secrets.E2E_HA_VM_SSH_KEY }}
           E2E_HA_VM_KNOWN_HOSTS: ${{ secrets.E2E_HA_VM_KNOWN_HOSTS }}
         run: bash .github/ci/e2e-ha-vm-setup.sh access
+      # vm_base golden / refresh: the AWS CLI and keyless AWS (GitHub OIDC,
+      # role AWS_CI_LIGHTSAIL_ROLE_ARN: the pc-ha-* instances and their
+      # golden snapshots only).
+      - name: The AWS CLI (vm_base golden / refresh)
+        if: env.E2E_HA_VM_BASE != 'fresh'
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-ha-vm-golden.sh tools
+      - name: AWS credentials for the golden snapshots (GitHub OIDC, no keys)
+        if: env.E2E_HA_VM_BASE != 'fresh'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_LIGHTSAIL_ROLE_ARN }}
+          aws-region: us-west-2
+          role-session-name: pc-ha-vm-${{ github.run_id }}-${{ github.run_attempt }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+          role-duration-seconds: 3600
+      # vm_base=golden: the newest compatible golden set restored onto the
+      # VMs (deleted and made again from their snapshots, same names, static
+      # IPs, host keys checked, the LAN shim), lit and healthy → keep-check
+      # says up. No compatible set, or not healthy: the fresh install.
+      - name: Restore the golden snapshot set (vm_base=golden)
+        if: env.E2E_HA_VM_BASE == 'golden'
+        timeout-minutes: 60
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-vm-golden.sh restore
       # keep=true: the VMs' install is reused when it is a healthy HA
       # install a keep run left (vm1's ~/e2e-ha/keep.json) for this
       # harness, base and nodeagent: mode reuse (nothing installed), up
@@ -6804,13 +7193,25 @@ jobs:
         if: steps.keep.outputs.mode == 'up'
         timeout-minutes: 40
         run: bash .github/ci/e2e-ha-vm-setup.sh keep-up
+      # vm_base=refresh: the fresh install becomes the new golden set (the
+      # VMs held, stopped, snapshotted, started and lit again: the cold
+      # start is checked healthy before the set counts), then the older
+      # sets beyond the newest two are deleted. No drills.
+      - name: A new golden snapshot set from this install (vm_base=refresh)
+        if: env.E2E_HA_VM_BASE == 'refresh'
+        timeout-minutes: 90
+        env:
+          HUB_SRC: ${{ runner.temp }}/portcullis-hub
+        run: bash .github/ci/e2e-ha-vm-golden.sh save
       - name: Install Playwright (pinned)
+        if: env.E2E_HA_VM_BASE != 'refresh'
         timeout-minutes: 10
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           /tmp/e2e-venv/bin/playwright install chromium
       - name: The HA VM drills (tests/e2e/e2e_ha_vm.py)
+        if: env.E2E_HA_VM_BASE != 'refresh'
         timeout-minutes: 270
         run: |
           # keep=true: the drills change the install, so the kept marker

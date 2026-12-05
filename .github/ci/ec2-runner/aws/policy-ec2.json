@@ -1,0 +1,69 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunTaggedRunnerInstance",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:instance/*",
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/portcullis-ci": "runner", "ec2:MetadataHttpTokens": "required"},
+        "StringEqualsIfExists": {"ec2:InstanceType": ["c7i.2xlarge", "c7i.4xlarge", "c7i.8xlarge", "m7i.4xlarge"]},
+        "NumericLessThanEquals": {"ec2:MetadataHttpPutResponseHopLimit": "1"},
+        "ForAllValues:StringEquals": {"aws:TagKeys": ["portcullis-ci", "portcullis-ci-run", "portcullis-ci-leg", "Name"]},
+        "Null": {"ec2:InstanceProfile": "true"}
+      }
+    },
+    {
+      "Sid": "RunTaggedRunnerVolume",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:volume/*",
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/portcullis-ci": "runner"},
+        "NumericLessThanEquals": {"ec2:VolumeSize": "200"}
+      }
+    },
+    {
+      "Sid": "RunFromThePinnedImageIntoTheRunnerNetwork",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:${EC2_REGION}::image/${AMI_ID}",
+        "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:security-group/${SG_ID}",
+        "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:spot-instances-request/*"
+      ]
+    },
+    {
+      "Sid": "RunInTheRunnerVpc",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:subnet/*",
+        "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:network-interface/*"
+      ],
+      "Condition": {"ArnEquals": {"ec2:Vpc": "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:vpc/${VPC_ID}"}}
+    },
+    {
+      "Sid": "TagOnlyAtLaunch",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": ["arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:instance/*", "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:volume/*", "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:spot-instances-request/*"],
+      "Condition": {"StringEquals": {"ec2:CreateAction": "RunInstances"}}
+    },
+    {
+      "Sid": "TerminateOnlyRunners",
+      "Effect": "Allow",
+      "Action": ["ec2:TerminateInstances", "ec2:GetConsoleOutput"],
+      "Resource": "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:instance/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "runner"}}
+    },
+    {
+      "Sid": "DescribeInTheRunnerRegion",
+      "Effect": "Allow",
+      "Action": ["ec2:DescribeInstances", "ec2:DescribeInstanceStatus"],
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": "${EC2_REGION}"}}
+    }
+  ]
+}
