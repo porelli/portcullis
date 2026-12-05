@@ -95,7 +95,7 @@ env:
   VAULT_ADDR: http://127.0.0.1:8200
   TRAEFIK_IP: 172.31.250.2
   # Go toolchain for the enroll, domains and mcp-gate unit tests (same as their Dockerfiles' golang image).
-  GO_VERSION: 1.27.3
+  GO_VERSION: 1.27.4
   # The domains service's records point here in CI: no public-IP detection
   # on the runners (./portcullis up uses these instead).
   PORTCULLIS_PUBLIC_IPV4: 203.0.113.10
