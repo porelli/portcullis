@@ -9462,6 +9462,26 @@ expect_eq "CA bundle: the pins are the fixtures' SHA-256" \
   "$(bash -c "source '$HERE/../scripts/lib/common.sh'; source '$HERE/../scripts/lib/config.sh'; echo \$(_cfg_sha256 '$CAB/src/letsencrypt-stg-root-x1.pem') \$(_cfg_sha256 '$CAB/src/letsencrypt-stg-root-x2.pem')")" \
   "$(bash -c "source '$HERE/../scripts/lib/common.sh'; source '$HERE/../scripts/lib/config.sh'; echo \$(_cfg_stg_root_sha x1) \$(_cfg_stg_root_sha x2)")"
 
+# ha maintenance (HA follow-ups 2, item 1): `hub ha maintenance` in the
+# Lease holder's pod with the node, on|off and --confirm; nodeadm's answer
+# printed; a refusal fails with the Hub's text (no kubectl noise).
+hm_has() { case "$2" in *"$3"*) t_pass "$1" ;; *) t_fail "$1 (got '$2')" ;; esac; }
+HM_STUBS='need_env() { :; }; _rt_is_kube() { true; }; kube_ha_on() { true; }; _node_hub_ref() { echo pod/hub-x; }'
+OUT="$(kt "$HM_STUBS; kube_ctl() { echo \"\$*\" > \"$KS/hm-argv\"; echo '{\"node\":\"n2\",\"on\":true,\"until\":\"2026-12-04T12:00:00Z\",\"storage\":\"done\"}'; }; ha_maintenance_cmd n2 on --confirm")"
+expect_eq "ha maintenance on: hub ha maintenance in the Hub's pod, --confirm passed" "$(cat "$KS/hm-argv")" "-n portcullis exec pod/hub-x -c hub -- hub ha maintenance n2 on --confirm"
+hm_has "ha maintenance on: the window's end" "$OUT" "n2: maintenance on until 2026-12-04T12:00:00Z"
+hm_has "ha maintenance on: the storage outcome" "$OUT" "  Storage: done"
+hm_has "ha maintenance on: what to do next" "$OUT" "./portcullis ha maintenance n2 off"
+OUT="$(kt "$HM_STUBS; kube_ctl() { echo \"\$*\" > \"$KS/hm-argv\"; echo 'maintenance on n2 leaves 2 servers working (confirm to go on)' >&2; echo 'command terminated with exit code 1' >&2; return 1; }; ha_maintenance_cmd n2 on")"
+hm_has "ha maintenance: a refusal fails with the Hub's text" "$OUT" "ha maintenance n2 on: maintenance on n2 leaves 2 servers working (confirm to go on)"
+expect_eq "ha maintenance: kubectl's own line dropped" "$(printf '%s' "$OUT" | grep -c 'command terminated')" 0
+hm_has "ha maintenance: the refusal exits 1" "$OUT" "rc=1"
+OUT="$(kt "$HM_STUBS; kube_ctl() { echo \"\$*\" > \"$KS/hm-argv\"; echo '{\"node\":\"n2\",\"on\":false}'; }; ha_maintenance_cmd n2 off")"
+expect_eq "ha maintenance off: no --confirm" "$(cat "$KS/hm-argv")" "-n portcullis exec pod/hub-x -c hub -- hub ha maintenance n2 off"
+hm_has "ha maintenance off" "$OUT" "n2: maintenance off"
+OUT="$(kt "need_env() { :; }; _rt_is_kube() { true; }; kube_ha_on() { false; }; ha_maintenance_cmd n2 on")"
+hm_has "ha maintenance: refused without HA" "$OUT" "high availability is off"
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

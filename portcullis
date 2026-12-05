@@ -107,6 +107,7 @@ Kubernetes:
   ha status                   High availability: the checklist, quorum, nodes and guarantee
   ha enable                   Turn high availability on (experimental; resumable)
   ha repair-replicas          Remake replicas stuck on a gone server's local volume
+  ha maintenance              A planned reboot of one node: maintenance on / off
 
 YubiKey and browser certificates:
   cert enroll                 New key + YubiKey certificate on a YubiKey

@@ -3303,8 +3303,8 @@ ha_status() {
     ((.quorum // {}) as $q | "Quorum: " + ([["etcd", "etcd"], ["vault", "Vault"], ["sentinel", "Sentinel"]] | map(.[1] + " " + (($q[.[0]] // {healthy: 0, voters: 0}) | "\(.healthy)/\(.voters)")) | join(", "))),
     (if .enabled then "Front door: " + (if (.frontdoor.state // "") != "" then .frontdoor.state else "unknown (" + (.frontdoor.error // "?") + ")" end) else empty end),
     "\nNodes:",
-    "  NODE                 ROLE    CLASS  SITE     READY  FENCING  N-1",
-    (.nodes[]? | "  " + (.name + "                    ")[0:20] + " " + (.role + "        ")[0:7] + " " + ((.class // "-") + "       ")[0:6] + " " + ((.site // "-") + "         ")[0:8] + " " + (if .ready then "yes  " else "no   " end) + "  " + (if .fencing then "yes    " else "no     " end) + "  " + .n_minus_1),
+    "  NODE                 ROLE    CLASS  SITE     READY  FENCING  N-1     MAINTENANCE",
+    (.nodes[]? | "  " + (.name + "                    ")[0:20] + " " + (.role + "        ")[0:7] + " " + ((.class // "-") + "       ")[0:6] + " " + ((.site // "-") + "         ")[0:8] + " " + (if .ready then "yes  " else "no   " end) + "  " + (if .fencing then "yes    " else "no     " end) + "  " + ((.n_minus_1 // "-") + "       ")[0:7] + (if .maintenance then " until " + .maintenance.until else "" end)),
     (if (.warnings // []) | length > 0 then "\nWarnings:", (.warnings[] | "  " + .) else empty end),
     (([.nodes[]? | select(.role == "server")] | length) as $all | ([.nodes[]? | select(.role == "server" and .ready)] | length) as $n
       | if .enabled and $n < 3 then "\nServers: \($n) Ready" + (if $all > $n then " (of \($all))" else "" end) + ": " + $few else empty end)' --arg few "$HA_FEW_SERVERS_TEXT" <<<"$view"
@@ -3973,6 +3973,7 @@ Usage: portcullis ha <subcommand>
   status            High availability: the checklist, quorum, nodes and guarantee
   enable            Turn high availability on (experimental; resumable)
   repair-replicas   Remake replicas stuck on a gone server's local volume
+  maintenance       A planned reboot of one node: maintenance on / off
 
 Kubernetes only. Run 'portcullis ha <subcommand> --help' for details.
 HELP
@@ -4029,6 +4030,30 @@ Options:
 HELP
 }
 
+help_ha_maintenance() {
+  cat <<'HELP'
+Usage: portcullis ha maintenance <node> on|off [--confirm]
+
+Kubernetes, high availability. A planned reboot of one node, through the
+Hub (audited ha.maintenance; the HA page does the same). On: the node is
+cordoned, the Postgres primary moved off it, its pods drained under their
+disruption budgets, and its Longhorn copies evicted when every one of them
+has another storage node to go to (else the volumes run on their other
+copies while it is away). While it holds, nodeadm never fences the node:
+reboot it, wait until it is Ready, then turn maintenance off (uncordoned,
+the eviction lifted). It ends on its own 2 hours after it started (audited
+ha.maintenance.expired), so a forgotten one can't keep fencing off.
+
+Refused for a server when the Ready servers left would lose etcd's
+majority (the last server included); below 3 servers left only with
+--confirm (one more failure meanwhile stops the cluster). `ha status`
+shows each node's window.
+
+Options:
+  --confirm   go on although fewer than 3 servers are left working
+HELP
+}
+
 help_ha_repair_replicas() {
   cat <<'HELP'
 Usage: portcullis ha repair-replicas [--yes]
@@ -4079,6 +4104,7 @@ cmd_ha() {
   case "$sub" in
     ""|-h|--help|help) help_ha; [ -n "$sub" ] || exit 2; return 0 ;;
     status|enable|repair-replicas) ;;
+    maintenance) ha_maintenance_cmd "$@"; return ;;
     *) usage_error ha "unknown subcommand: $sub" ;;
   esac
   while [ $# -gt 0 ]; do
@@ -4103,4 +4129,47 @@ cmd_ha() {
       kube_ha_on || fail "high availability is off: no replica can be stuck on another server"
       ha_repair_replicas "$yes" ;;
   esac
+}
+
+# ha_maintenance_cmd <node> on|off [--confirm] — `hub ha maintenance` in
+# the Hub's pod (the Lease holder), nodeadm's answer printed.
+ha_maintenance_cmd() {
+  local node="" mode="" confirm=false a
+  for a in "$@"; do
+    case "$a" in
+      -h|--help) help_ha_maintenance; return 0 ;;
+    esac
+  done
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --confirm) confirm=true ;;
+      -*) usage_error "ha maintenance" "unknown option: $1" ;;
+      *) if [ -z "$node" ]; then node="$1"; elif [ -z "$mode" ]; then mode="$1"; else usage_error "ha maintenance" "unexpected argument: $1"; fi ;;
+    esac
+    shift
+  done
+  case "$mode" in on|off) ;; *) usage_error "ha maintenance" "expected <node> on|off" ;; esac
+  [[ "$node" =~ $NODE_ID_RE ]] || usage_error "ha maintenance" "invalid node id: $node (^[a-z][a-z0-9-]{0,30}\$)"
+  [ "$confirm" = false ] || [ "$mode" = on ] || usage_error "ha maintenance" "--confirm goes with on"
+  need_env
+  _rt_is_kube || fail "$HA_TEXT_NEEDS_KUBE (CONTAINER_RUNTIME is $(runtime_name)): Docker and Podman installs don't change"
+  kube_ha_on || fail "high availability is off: maintenance mode is for a cluster's nodes"
+  local args=(hub ha maintenance "$node" "$mode") out errf rc=0
+  [ "$confirm" = false ] || args+=(--confirm)
+  [ "$mode" = off ] || info "Maintenance on $node: cordon, Postgres switchover, drain, storage (this can take minutes)..."
+  errf="$(mktemp)"
+  out="$(kube_ctl -n "$(kube_ns)" exec "$(_node_hub_ref)" -c hub -- "${args[@]}" </dev/null 2>"$errf")" || rc=$?
+  if [ "$rc" != 0 ]; then
+    local msg; msg="$(grep -v '^command terminated with exit code' "$errf")"; rm -f "$errf"
+    fail "ha maintenance $node $mode: ${msg:-no answer from the Hub}"
+  fi
+  rm -f "$errf"
+  if [ "$mode" = off ]; then
+    ok "$node: maintenance off (uncordoned; fenced again if it fails)"
+    return 0
+  fi
+  jq -r '"\(.node): maintenance on until \(.until) (never fenced meanwhile; ends on its own then)",
+    (if (.postgres // "") != "" then "  Postgres: " + .postgres else empty end),
+    (if (.storage // "") != "" then "  Storage: " + .storage else empty end),
+    "  Reboot it, wait until it is Ready (ha status), then: ./portcullis ha maintenance \(.node) off"' <<<"$out"
 }
