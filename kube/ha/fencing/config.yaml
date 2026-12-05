@@ -28,6 +28,12 @@ spec:
   # 1). Peers vouch for a node whose own API checks fail.
   peerUpdateInterval: 30s
   isSoftwareRebootEnabled: true
+  # Pinned (HA follow-ups 2, coordinator): with fewer peers found than this,
+  # an agent that lost the API never asks a peer and doesn't remediate
+  # itself; at 1 (SNR v0.13.0's CRD default) a server-only cluster's agent
+  # can find no worker peer and so never fences itself (fail open). 0: no
+  # peer is required, a node cut off resets itself.
+  minPeersForRemediation: 0
   customDsTolerations:
     - {key: portcullis.io/small, operator: Exists, effect: NoSchedule}
     - {key: nodeadm.portcullis/unlabelled, operator: Exists, effect: NoSchedule}
