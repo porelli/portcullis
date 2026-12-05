@@ -1772,7 +1772,10 @@ def main() -> int:
                     first = str(e).splitlines()[0]
                     if "net::ERR_BAD_SSL_CLIENT_AUTH_CERT" in str(e):
                         pass
-                    elif "net::ERR_HTTP2_PROTOCOL_ERROR" in str(e):
+                    elif "net::ERR_HTTP2_PROTOCOL_ERROR" in str(e) or "net::ERR_CONNECTION_CLOSED" in str(e):
+                        # (Playwright 1.65's proxy closes the browser's
+                        # connection when the server's alert arrives: the
+                        # same refusal, the same control below.)
                         # A new page: the failed one still navigates to its
                         # chrome-error page and would interrupt this goto.
                         ctl = ctx.new_page()
