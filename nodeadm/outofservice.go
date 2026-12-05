@@ -111,6 +111,20 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 	// driver runs it (driveOp's running map); the proof reads live state
 	// on every poll, and a survivor another op restarts meanwhile is
 	// missing evidence (the clock starts again): never a weaker proof.
+	// M3-b (the second security review of the M3 change): the last check
+	// before the taint is optimistic. Without the lock: the name confirmed
+	// in force (admission lets the taint only on a listed removed name;
+	// once listed, a revoked name stays listed), the evidence's versions
+	// recorded (cutOffEvidence: the op, the Node's and its Lease's
+	// resourceVersions, nodeadm's own mesh-cut generation), then one more
+	// full cut-off check with every survivor asked in parallel under one
+	// total deadline (Timing.FinalCheck, 5 s; a survivor that doesn't
+	// answer in time is not clean). Under the lock: only those cheap reads
+	// again; anything changed since is cutoff_pending (polled again), and
+	// the taint Patch carries the recorded Node resourceVersion, so a Node
+	// changed in between fails it (cutoff_pending too). Never a taint on
+	// evidence older than the lock, and never survivor I/O under it.
+	var ev0 cutEvidence
 	if err := s.withoutOpLock(func() error {
 		if err := s.waitCutOff(ctx, op); err != nil {
 			return err
@@ -118,57 +132,132 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 		if s.afterProof != nil {
 			s.afterProof()
 		}
+		if err := s.removedInForce(ctx, id); err != nil {
+			return err
+		}
+		var err error
+		if ev0, err = s.cutOffEvidence(ctx, op); err != nil {
+			return err
+		}
+		if why := s.cutOffWhyWithin(ctx, op, s.finalCheckWait()); len(why) > 0 {
+			return pendingAgain(id, why)
+		}
+		if s.afterFinalCheck != nil {
+			s.afterFinalCheck()
+		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	// The proof's last clean poll was taken without the lock (security
-	// review of the M3 change): the evidence is checked once more now that
-	// the lock is held again, and the taint below goes on this check alone,
-	// with the lock held throughout. Anything not clean is cutoff_pending
-	// (the proof is polled again on the next drive): never a taint on old
-	// evidence.
-	if why := s.cutOffWhy(ctx, op); len(why) > 0 {
-		return errKind(http.StatusConflict, kindCutoffPending, "waiting for %s to be cut off: %s (seen again just before the out-of-service taint); nodeadm finishes the revoke once it is proven cut off: power the machine off (or cut its network) if it still runs (retried: ./portcullis node revoke %s)", id, strings.Join(why, "; "), id)
+	ev1, err := s.cutOffEvidence(ctx, op)
+	if err != nil {
+		return err
 	}
-	for try := 0; ; try++ {
-		n, err := s.kube.CoreV1().Nodes().Get(ctx, id, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			// Gone during the proof: not tainted.
-			s.log.Warn("revocation: the Node went during the cut-off proof: no taint", "node", id)
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("reading node %s: %w", id, err)
-		}
-		if hasTaint(n, isOutOfService) {
-			break
-		}
-		// Its name must be refused (in force) first: admission lets the taint
-		// only on a node listed removed.
-		if err := s.removedInForce(ctx, id); err != nil {
-			return err
-		}
-		taints := append(append([]corev1.Taint{}, n.Spec.Taints...), corev1.Taint{Key: taintOutOfService, Value: oosValue, Effect: corev1.TaintEffectNoExecute})
-		b, _ := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": n.ResourceVersion}, "spec": map[string]any{"taints": taints}})
-		_, err = s.kube.CoreV1().Nodes().Patch(ctx, id, types.MergePatchType, b, metav1.PatchOptions{})
-		if err == nil {
-			s.log.Info("revocation: node put out of service (its pods deleted, its volumes force-detached)", "node", id)
-			break
-		}
-		if !apierrors.IsConflict(err) || try >= 5 {
+	if ev1.gone {
+		// Gone during the proof: not tainted.
+		s.log.Warn("revocation: the Node went during the cut-off proof: no taint", "node", id)
+		return nil
+	}
+	if ev1.key() != ev0.key() {
+		return pendingAgain(id, []string{"the evidence changed since the last check (" + ev0.diff(ev1) + ")"})
+	}
+	if ev0.nodeRV == "" {
+		// No version to precondition the taint on (fail closed).
+		return pendingAgain(id, []string{"its Node has no resourceVersion"})
+	}
+	if !hasTaint(ev1.node, isOutOfService) {
+		taints := append(append([]corev1.Taint{}, ev1.node.Spec.Taints...), corev1.Taint{Key: taintOutOfService, Value: oosValue, Effect: corev1.TaintEffectNoExecute})
+		b, _ := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": ev0.nodeRV}, "spec": map[string]any{"taints": taints}})
+		if _, err := s.kube.CoreV1().Nodes().Patch(ctx, id, types.MergePatchType, b, metav1.PatchOptions{}); err != nil {
+			if apierrors.IsConflict(err) {
+				return pendingAgain(id, []string{"its Node changed just before the out-of-service taint"})
+			}
 			return fmt.Errorf("putting node %s out of service: %s", id, redact(err.Error()))
 		}
+		s.log.Info("revocation: node put out of service (its pods deleted, its volumes force-detached)", "node", id)
 	}
 	return s.waitDetached(ctx, id)
 }
 
-// cutOffWhy: why the node isn't proven cut off now (nil: it is).
+// cutOffWhy: why the node isn't proven cut off now (nil: it is); each
+// poll of the proof asks the survivors in parallel within 10 s.
 func (s *Server) cutOffWhy(ctx context.Context, op *revokeOp) []string {
+	return s.cutOffWhyWithin(ctx, op, 10*time.Second)
+}
+
+func (s *Server) cutOffWhyWithin(ctx context.Context, op *revokeOp, total time.Duration) []string {
 	if s.cutOffCheck != nil {
 		return s.cutOffCheck(ctx, op)
 	}
-	return s.cutOffReasons(ctx, op)
+	return s.cutOffReasonsWithin(ctx, op, total)
+}
+
+func (s *Server) finalCheckWait() time.Duration {
+	if s.timing.FinalCheck > 0 {
+		return s.timing.FinalCheck
+	}
+	return 5 * time.Second
+}
+
+func pendingAgain(id string, why []string) error {
+	return errKind(http.StatusConflict, kindCutoffPending, "waiting for %s to be cut off: %s (seen just before the out-of-service taint); nodeadm finishes the revoke once it is proven cut off: power the machine off (or cut its network) if it still runs (retried: ./portcullis node revoke %s)", id, strings.Join(why, "; "), id)
+}
+
+// cutEvidence: the versions the last cut-off check stood on (M3-b), all
+// cheap reads: the op's record, the Node's and its Lease's
+// resourceVersions and nodeadm's own mesh-cut generation.
+type cutEvidence struct {
+	op, nodeRV, leaseRV string
+	meshGen             uint64
+	gone                bool
+	node                *corev1.Node
+}
+
+func (e cutEvidence) key() [5]string {
+	return [5]string{e.op, e.nodeRV, e.leaseRV, fmt.Sprint(e.meshGen), fmt.Sprint(e.gone)}
+}
+
+func (e cutEvidence) diff(o cutEvidence) string {
+	var d []string
+	if e.op != o.op {
+		d = append(d, "the op")
+	}
+	if e.nodeRV != o.nodeRV || e.gone != o.gone {
+		d = append(d, "its Node")
+	}
+	if e.leaseRV != o.leaseRV {
+		d = append(d, "its Node lease")
+	}
+	if e.meshGen != o.meshGen {
+		d = append(d, "nodeadm's mesh cuts")
+	}
+	return strings.Join(d, ", ")
+}
+
+func (s *Server) cutOffEvidence(ctx context.Context, op *revokeOp) (cutEvidence, error) {
+	var e cutEvidence
+	e.meshGen = s.meshGen.Load()
+	st, err := s.load(ctx)
+	if err != nil {
+		return e, err
+	}
+	b, _ := json.Marshal(st.Ops[op.Node])
+	e.op = string(b)
+	n, err := s.kube.CoreV1().Nodes().Get(ctx, op.Node, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		e.gone = true
+	case err != nil:
+		return e, fmt.Errorf("reading node %s: %w", op.Node, err)
+	default:
+		e.nodeRV, e.node = n.ResourceVersion, n
+	}
+	if l, err := s.kube.CoordinationV1().Leases("kube-node-lease").Get(ctx, op.Node, metav1.GetOptions{}); err == nil {
+		e.leaseRV = l.ResourceVersion
+	} else if !apierrors.IsNotFound(err) {
+		return e, fmt.Errorf("reading node %s's lease: %w", op.Node, err)
+	}
+	return e, nil
 }
 
 // withoutOpLock runs fn with opMu released and takes it back before
@@ -333,6 +422,7 @@ func (s *Server) ensureMeshCut(ctx context.Context, op *revokeOp) error {
 // cutMesh sends POST /v1/mesh/revoke for op.Node to each of ts (in
 // parallel, 10 s each); the names that didn't take it, sorted.
 func (s *Server) cutMesh(ctx context.Context, op *revokeOp, ts []clusterNode) []string {
+	s.meshGen.Add(1) // M3-b: a cut changes what the survivors report
 	q, ok, _ := s.cutTarget(ctx, op)
 	if !ok {
 		// Nothing safe to cut by: the proof says why (not proven).
@@ -586,6 +676,13 @@ type devPeer struct {
 // live, VM run 46266654615; a node's pod network never). "Since the revoke" is judged
 // against each survivor's own clock (its health's time, review M4).
 func (s *Server) cutOffReasons(ctx context.Context, op *revokeOp) []string {
+	return s.cutOffReasonsWithin(ctx, op, 10*time.Second)
+}
+
+// cutOffReasonsWithin is cutOffReasons with every survivor's /v1/health
+// asked in parallel under one total deadline (M3-b): one that doesn't
+// answer in time doesn't answer (not proven).
+func (s *Server) cutOffReasonsWithin(ctx context.Context, op *revokeOp, total time.Duration) []string {
 	id := op.Node
 	var why []string
 	n, err := s.kube.CoreV1().Nodes().Get(ctx, id, metav1.GetOptions{})
@@ -683,14 +780,35 @@ func (s *Server) cutOffReasons(ctx context.Context, op *revokeOp) []string {
 		return append(why, "the nodes are unreadable")
 	}
 	base := op.Started.Truncate(time.Second).Add(-handshakeSkew)
-	for _, c := range asked {
+	type answer struct {
+		h   *AgentHealth
+		err error
+	}
+	answers := make([]answer, len(asked))
+	hc, cancel := context.WithTimeout(ctx, total)
+	var wg sync.WaitGroup
+	for i, c := range asked {
+		if c.Mesh == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h, err := s.agents.Health(hc, c.Name, c.Mesh)
+			if err == nil && hc.Err() != nil {
+				err = hc.Err() // answered after the deadline: not in time
+			}
+			answers[i] = answer{h, err}
+		}()
+	}
+	wg.Wait()
+	cancel()
+	for i, c := range asked {
 		if c.Mesh == "" {
 			why = append(why, c.Name+" has no mesh address to ask")
 			continue
 		}
-		hc, cancel := context.WithTimeout(ctx, 10*time.Second)
-		h, err := s.agents.Health(hc, c.Name, c.Mesh)
-		cancel()
+		h, err := answers[i].h, answers[i].err
 		if err != nil {
 			why = append(why, c.Name+"'s nodeagent doesn't answer (the node is Ready: repair its nodeagent, or revoke it)")
 			continue

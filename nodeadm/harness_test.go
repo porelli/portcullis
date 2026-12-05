@@ -118,6 +118,10 @@ type fakeAgents struct {
 	// cutClears: a MeshRevoke clears that survivor's peers / device_peers /
 	// flannel_peers overrides (the nodeagent dropped them).
 	cutClears bool
+	// hang: that survivor's /v1/health never answers (until its context
+	// ends); onHealth runs first on every call (outside mu).
+	hang     map[string]bool
+	onHealth func(id string)
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {
@@ -148,7 +152,17 @@ func (f *fakeAgents) revokesSent() []string {
 	return append([]string{}, f.meshRevs...)
 }
 
-func (f *fakeAgents) Health(_ context.Context, id, meshIP string) (*AgentHealth, error) {
+func (f *fakeAgents) Health(ctx context.Context, id, meshIP string) (*AgentHealth, error) {
+	f.mu.Lock()
+	probe, hang := f.onHealth, f.hang[id]
+	f.mu.Unlock()
+	if probe != nil {
+		probe(id)
+	}
+	if hang {
+		<-ctx.Done()
+		return nil, errors.New("nodeagent " + id + " /v1/health: " + ctx.Err().Error())
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.down[id] {
@@ -347,7 +361,7 @@ func mkNode(n nodeSpec) *corev1.Node {
 	}
 	ann, _ := json.Marshal(map[string][]string{"lan": nonNil(n.lan), "public": nonNil(n.public)})
 	last := n.mesh[strings.LastIndex(n.mesh, ".")+1:]
-	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.name, Labels: labels, Annotations: map[string]string{annAddresses: string(ann),
+	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.name, ResourceVersion: "1", Labels: labels, Annotations: map[string]string{annAddresses: string(ann),
 		"flannel.alpha.coreos.com/backend-data": `{"PublicKey":"` + flannelTestKey(n.name) + `"}`}},
 		Spec: corev1.NodeSpec{PodCIDR: "10.42." + last + ".0/24"},
 		Status: corev1.NodeStatus{

@@ -15,8 +15,10 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -1093,12 +1095,31 @@ func TestProofReleasesOpLock(t *testing.T) {
 	}
 }
 
-// TestProofRecheckedUnderOpLock (security review of the M3 change): the
-// proof runs without the op lock, so the evidence can change between its
-// last clean poll and the taint. Once the lock is taken back, one last
-// check runs right before the taint, under the lock: a node that comes
-// back in that gap is never tainted (cutoff_pending, polled again).
-func TestProofRecheckedUnderOpLock(t *testing.T) {
+// M3-b (the second security review of the M3 change): the last check
+// before the taint runs without the op lock, every survivor asked in
+// parallel under one deadline, and records the versions it stood on;
+// under the lock only those cheap reads are repeated, any change is
+// cutoff_pending, and the taint Patch carries the recorded Node
+// resourceVersion.
+
+// opLockProbe fails the test when a survivor is asked while opMu is held.
+func opLockProbe(t *testing.T, h *harness) *atomic.Int32 {
+	var held atomic.Int32
+	h.agents.mu.Lock()
+	h.agents.onHealth = func(string) {
+		if h.s.opMu.TryLock() {
+			h.s.opMu.Unlock()
+		} else {
+			held.Add(1)
+		}
+	}
+	h.agents.mu.Unlock()
+	return &held
+}
+
+// TestProofRecheckedUnlocked: the node's links come back after the proof
+// passed: the last (unlocked) check sees it, no taint.
+func TestProofRecheckedUnlocked(t *testing.T) {
 	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
 	attachVolume(t, h, "n2", "pvc-hub-state")
 	ev := watchOutOfService(t, h, true)
@@ -1109,17 +1130,14 @@ func TestProofRecheckedUnderOpLock(t *testing.T) {
 		}
 		return nil
 	}
-	// The node's links come back after the last clean poll, while the lock
-	// is still released.
 	h.s.afterProof = func() { back.Store(true) }
 	w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
 	if w.Code != 409 || !strings.Contains(w.Body.String(), kindCutoffPending) || !strings.Contains(w.Body.String(), "its Node is Ready") {
 		t.Fatalf("revoke: %d %s; want 409 cutoff_pending naming the fresh reason", w.Code, w.Body)
 	}
 	if got := ev.list(); got != "" {
-		t.Fatalf("events %q: tainted on evidence older than the lock", got)
+		t.Fatalf("events %q: tainted on old evidence", got)
 	}
-	// Cut off again: the next drive proves it and taints.
 	back.Store(false)
 	h.s.afterProof = nil
 	if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
@@ -1127,5 +1145,117 @@ func TestProofRecheckedUnderOpLock(t *testing.T) {
 	}
 	if got := ev.list(); got != "oos:n2 delete:n2" {
 		t.Fatalf("events %q", got)
+	}
+}
+
+// TestProofEvidenceChangedBeforeLock: a change between the last check and
+// the lock — the Node, its lease, or one of nodeadm's own mesh cuts — is
+// cutoff_pending, never a taint; with nothing changed, the taint goes.
+func TestProofEvidenceChangedBeforeLock(t *testing.T) {
+	for _, c := range []struct {
+		name, why string
+		change    func(t *testing.T, h *harness)
+	}{
+		{"its Node", "its Node", func(t *testing.T, h *harness) {
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n2", metav1.GetOptions{})
+			n.Labels["e2e-touch"] = "1"
+			n.ResourceVersion = "77"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"its lease", "its Node lease", func(t *testing.T, h *harness) {
+			l, _ := h.kube.CoordinationV1().Leases("kube-node-lease").Get(context.Background(), "n2", metav1.GetOptions{})
+			l.ResourceVersion = "78"
+			if _, err := h.kube.CoordinationV1().Leases("kube-node-lease").Update(context.Background(), l, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a mesh cut", "nodeadm's mesh cuts", func(t *testing.T, h *harness) { h.s.meshGen.Add(1) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+			ev := watchOutOfService(t, h, true)
+			h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+			once := sync.Once{}
+			h.s.afterFinalCheck = func() { once.Do(func() { c.change(t, h) }) }
+			w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+			if w.Code != 409 || !strings.Contains(w.Body.String(), kindCutoffPending) || !strings.Contains(w.Body.String(), "the evidence changed since the last check ("+c.why) {
+				t.Fatalf("revoke: %d %s; want cutoff_pending naming %q", w.Code, w.Body, c.why)
+			}
+			if got := ev.list(); got != "" {
+				t.Fatalf("events %q: tainted although the evidence changed", got)
+			}
+			// Nothing changes the next time: proven, tainted.
+			if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+				t.Fatalf("revoke again: %d %s", w.Code, w.Body)
+			}
+			if got := ev.list(); got != "oos:n2 delete:n2" {
+				t.Fatalf("events %q", got)
+			}
+		})
+	}
+}
+
+// TestProofTaintPreconditioned: the taint Patch carries the Node's
+// resourceVersion from the last check: a Node changed after the lock's
+// reads (here: answered as a conflict) isn't tainted.
+func TestProofTaintPreconditioned(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+	var rv atomic.Value
+	h.s.afterFinalCheck = func() {
+		n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n2", metav1.GetOptions{})
+		rv.Store(n.ResourceVersion)
+	}
+	var seen atomic.Value
+	h.kube.PrependReactor("patch", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		p := string(a.(k8stesting.PatchAction).GetPatch())
+		if strings.Contains(p, taintOutOfService) {
+			seen.Store(p)
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, "n2", errors.New("changed"))
+		}
+		return false, nil, nil
+	})
+	w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "its Node changed just before the out-of-service taint") {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body)
+	}
+	p, _ := seen.Load().(string)
+	if want, _ := rv.Load().(string); want == "" || !strings.Contains(p, `"resourceVersion":"`+want+`"`) {
+		t.Fatalf("the taint patch %q doesn't carry the checked resourceVersion %q", p, want)
+	}
+}
+
+// TestProofHangingSurvivor: a survivor that never answers can't stall the
+// last check past its deadline, isn't proof, and nobody holds the op lock
+// while it is asked.
+func TestProofHangingSurvivor(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	h.s.timing.FinalCheck = 300 * time.Millisecond
+	ev := watchOutOfService(t, h, true)
+	held := opLockProbe(t, h)
+	// The proof itself is the hook's; the last check is the real one, with
+	// n3 hanging.
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+	h.s.afterProof = func() {
+		h.s.cutOffCheck = nil
+		h.agents.mu.Lock()
+		h.agents.hang = map[string]bool{"n3": true}
+		h.agents.mu.Unlock()
+	}
+	start := time.Now()
+	w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "n3's nodeagent doesn't answer") {
+		t.Fatalf("revoke: %d %s; want cutoff_pending naming the silent n3", w.Code, w.Body)
+	}
+	if got := ev.list(); got != "" {
+		t.Fatalf("events %q: tainted with a survivor silent", got)
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("the revoke took %v: the last check's deadline didn't hold", el)
+	}
+	if n := held.Load(); n != 0 {
+		t.Fatalf("a survivor was asked %d time(s) with the op lock held", n)
 	}
 }
