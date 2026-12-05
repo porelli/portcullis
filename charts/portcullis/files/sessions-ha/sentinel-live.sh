@@ -10,8 +10,9 @@
 #     handler and sentinelResetPrimaryAndChangeAddress): every later hello
 #     has an equal epoch, so it never converges, alone it can't reach the
 #     quorum to fail over, and it hands the clients a replica forever.
-#     Stale for SENTINEL_STALE_AFTER (10 s: a hello every 2 s carries a
-#     real failover's config) fails; the restart re-reads the master from the
+#     Stale for SENTINEL_STALE_AFTER (4 s: a hello every 2 s carries a
+#     real failover's config; a restart while merely lagging only re-reads
+#     the master) fails; the restart re-reads the master from the
 #     other Sentinels and the pods (sentinel-start.sh, sentinel-init.sh).
 #     Never against every other Sentinel: one naming X is never stale, so
 #     at least one always stays.
@@ -42,7 +43,7 @@ if [ -z "${LIVE_INNER:-}" ]; then
   LIVE_INNER=1 timeout "${SENTINEL_LIVE_BUDGET:-8}" sh "$0"
   case "$?" in
     0) rm -f "$STATE/stale"; exit 0 ;;
-    3) if since stale "${SENTINEL_STALE_AFTER:-10}"; then echo "stale for ${SENTINEL_STALE_AFTER:-10} s: restarting (the start re-reads the master)"; exit 1; fi; exit 0 ;;
+    3) if since stale "${SENTINEL_STALE_AFTER:-4}"; then echo "stale for ${SENTINEL_STALE_AFTER:-4} s: restarting (the start re-reads the master)"; exit 1; fi; exit 0 ;;
   esac
   echo "the checks ran out of time: not a reason"
   exit 0

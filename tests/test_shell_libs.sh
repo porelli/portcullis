@@ -1957,6 +1957,10 @@ sl() {
 }
 expect_eq "sentinel ready (A): its master says role:master → ready" "$(sl sentinel-ready.sh "$P0" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0")" 0
 expect_eq "sentinel ready (A): its master says role:slave → not ready (a client asking it would write to a replica: READONLY)" "$(sl sentinel-ready.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0")" 1
+expect_eq "sentinel ready (A, k3d 47544439186: pooled client connections kept the stale answer): its master says role:slave → its normal clients dropped (they ask another Sentinel)" \
+  "$(rm -f "$SL/calls"; sl sentinel-ready.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0" >/dev/null; grep -c -- '-h 127.0.0.1 -p 26379 client kill type normal' "$SL/calls")" 1
+expect_eq "sentinel ready (A): its master a master → no client dropped" \
+  "$(rm -f "$SL/calls"; sl sentinel-ready.sh "$P0" "$VMASTER" "$(vslave "$P0")" "$P0" "$P0" >/dev/null; grep -c 'client kill' "$SL/calls")" 0
 expect_eq "sentinel ready (A): its master unreachable (a failover under way) → ready (no evidence)" "$(sl sentinel-ready.sh "$P1" "$VMASTER" "" "$P0" "$P0")" 0
 expect_eq "sentinel ready (A): no PONG → not ready" "$(touch "$SL/dead"; sl sentinel-ready.sh "$P0" "$VMASTER" "" "" ""; rm -f "$SL/dead")" 1
 expect_eq "sentinel ready (A): the check too slow for its budget → ready (out of time is never a reason: a DNS outage can't empty the client Service)" \
@@ -1964,9 +1968,9 @@ expect_eq "sentinel ready (A): the check too slow for its budget → ready (out 
 OLD="$(( $(date +%s) - 11 ))"
 expect_eq "sentinel live (A): stale (its master says role:slave, the other pod is the master and another Sentinel names it): the first reading only starts the clock" \
   "$(rm -f "$SL/state/"*; sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" ""):$(test -s "$SL/state/stale" && echo clock)" "0:clock"
-expect_eq "sentinel live (A): stale for 10 s → fails (the restart re-reads the master: sentinel-start.sh)" \
+expect_eq "sentinel live (A): stale for 4 s → fails (the restart re-reads the master: sentinel-start.sh)" \
   "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P0" "")" 1
-expect_eq "sentinel live (A): its master unreachable while the other pod is the master another Sentinel names, for 10 s → fails" \
+expect_eq "sentinel live (A): its master unreachable while the other pod is the master another Sentinel names, for 4 s → fails" \
   "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "" "" "$P0")" 1
 expect_eq "sentinel live (A): no other Sentinel names the other pod → passes (never against every other Sentinel)" \
   "$(echo "$OLD" > "$SL/state/stale"; sl sentinel-live.sh "$P1" "$VMASTER" "$(vslave "$P0")" "$P1" "$P1")" 0

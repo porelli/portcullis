@@ -93,7 +93,7 @@ start (sentinel-start.sh: sentinel-init, then valkey-sentinel) at every
 container start, no init container; ready only while the master it names
 isn't a replica (sentinel-ready.sh: the clients never get a replica from
 it); restarted when stale (sentinel-live.sh: it names a master that isn't
-one while the other pod is the master another Sentinel names, 10 s), so the
+one while the other pod is the master another Sentinel names, 4 s), so the
 start re-reads the master. */}}
 {{- $t := dict
   "name" "sessions-sentinel" "image" "sessions" "uid" .Values.uids.sessions "gid" .Values.uids.sessionsGroup "pin" true
@@ -104,7 +104,7 @@ start re-reads the master. */}}
   "env" $env
   "probes" (dict
     "readinessProbe" (dict "exec" (dict "command" (list "sh" "/scripts/sentinel-ready.sh")) "periodSeconds" 2 "timeoutSeconds" 5 "failureThreshold" 2)
-    "livenessProbe" (dict "exec" (dict "command" (list "sh" "/scripts/sentinel-live.sh")) "periodSeconds" 5 "timeoutSeconds" 10 "failureThreshold" 2))
+    "livenessProbe" (dict "exec" (dict "command" (list "sh" "/scripts/sentinel-live.sh")) "periodSeconds" 2 "timeoutSeconds" 10 "failureThreshold" 2))
   "mounts" (list $confMnt (dict "name" "data" "mountPath" "/data") $scriptsMnt (dict "name" "parts" "mountPath" "/etc/sessions-ha" "readOnly" true))
   "volumes" (list
     (dict "name" "conf" "emptyDir" (dict "medium" "Memory" "sizeLimit" "1Mi"))
