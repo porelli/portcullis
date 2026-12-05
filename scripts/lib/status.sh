@@ -291,7 +291,10 @@ status_run() {
       kx_ap="$(kube_vault_autopilot_json </dev/null)"
       # Servers below 3: no fault tolerance (a warning, never a problem).
       local kx_sv; kx_sv="$(kube_ha_server_count)"
-      kx="$(printf '%s' "$kx" | jq -c --argjson st "$kx_st" --argjson ap "$kx_ap" --argjson sv "$kx_sv" '. + {stuck_replicas: $st, vault_autopilot: $ap, ha_servers: $sv}')"
+      # Two members of a set with their local volumes on one server
+      # (made before the free-server rule; a warning, never a problem).
+      local kx_co; kx_co="$(kube_colocated_volumes_json </dev/null)"
+      kx="$(printf '%s' "$kx" | jq -c --argjson st "$kx_st" --argjson ap "$kx_ap" --argjson sv "$kx_sv" --argjson co "$kx_co" '. + {stuck_replicas: $st, vault_autopilot: $ap, ha_servers: $sv, colocated_volumes: $co}')"
       dns_frontdoor_cert_lines "$(printf '%s' "$kx" | jq -c '.frontdoor_cert')" >/dev/null || problems=1
     fi
   else
@@ -475,6 +478,7 @@ status_run() {
       dns_frontdoor_cert_lines "$(printf '%s' "$kx" | jq -c '.frontdoor_cert')" || true
       kube_stuck_replicas_lines "$(printf '%s' "$kx" | jq -c '.stuck_replicas')"
       kube_ha_servers_line "$(printf '%s' "$kx" | jq -c '.ha_servers')"
+      kube_colocated_lines "$(printf '%s' "$kx" | jq -c '.colocated_volumes')"
       [ "$(printf '%s' "$kx" | jq -r '.vault_autopilot')" != false ] \
         || _st_line warn "vault: raft autopilot doesn't drop dead voters (cleanup_dead_servers): ./portcullis up sets it"
     fi
