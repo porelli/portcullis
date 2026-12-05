@@ -4,8 +4,8 @@
 # /nodeagent-linux-arm64), pinned by digest once the Hub publishes it (plan
 # Task 36, ruling P20); before that CI passes a directory built from the
 # sibling Hub checkout (`--build-context nodeagent=<dir>`).
-# golang:1.27.3-alpine3.24
-FROM docker.io/library/golang:1.27.3-alpine3.24@sha256:fa4881266890ef051f0ce63afdfaccb69bbe8186084387f4fafd60d7ecbabc71 AS builder
+# golang:1.27.4-alpine3.24
+FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify

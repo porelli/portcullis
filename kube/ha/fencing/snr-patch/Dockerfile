@@ -9,8 +9,8 @@
 # alpine 3.24.3 (a rebuild with a newer revision fails, never drifts).
 # Built and cosign-signed by .github/workflows/snr.yml; the labels record
 # the upstream tag, commit and the patch's sha256.
-# golang:1.27.3-alpine3.24
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.3-alpine3.24@sha256:fa4881266890ef051f0ce63afdfaccb69bbe8186084387f4fafd60d7ecbabc71 AS builder
+# golang:1.27.4-alpine3.24
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ARG TARGETARCH
 ARG SNR_TAG=v0.13.0
 ARG SNR_COMMIT=79fb792830c6db78b0dab45c45f5b79591118c76
