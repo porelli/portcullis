@@ -92,6 +92,9 @@ snapshot() {
   done
   kv 'K="sudo k3s kubectl -n portcullis"; for i in 0 1 2; do echo "sessions-sentinel-$i: $($K exec sessions-sentinel-$i -c sessions-sentinel -- valkey-cli --no-auth-warning -t 2 --user sessions-admin -p 26379 sentinel get-master-addr-by-name portcullis-sessions 2>&1 | head -n1)"; done
     for p in sessions-0 sessions-1; do echo "$p: $($K exec $p -c sessions -- valkey-cli --no-auth-warning -t 2 --user sessions-admin -h 127.0.0.1 info replication 2>&1 | tr -d "\r" | grep -E "^(role|master_host|master_link_status|connected_slaves):" | paste -sd" ")"; done' > "$out/vm-sessions-replication.txt" 2>&1 || true
+  # Each Sentinel's view of its master (HA follow-ups 3, item A: a split
+  # at equal config epochs): flags, config-epoch, the peers it knows.
+  kv 'K="sudo k3s kubectl -n portcullis"; for i in 0 1 2; do echo "sessions-sentinel-$i: $($K exec sessions-sentinel-$i -c sessions-sentinel -- valkey-cli --no-auth-warning -t 2 --user sessions-admin -p 26379 sentinel master portcullis-sessions 2>&1 | paste - - | grep -E "^(name|ip|flags|config-epoch|num-slaves|num-other-sentinels)[[:space:]]" | tr "\t\n" "= ")"; done' >> "$out/vm-sessions-replication.txt" 2>&1 || true
   redact_files "$out"
 }
 

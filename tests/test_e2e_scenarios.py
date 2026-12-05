@@ -131,7 +131,7 @@ class Cli(unittest.TestCase):
         names = scenarios.known([HERE / "e2e" / "e2e_ha.py"])["e2e_ha.py"]
         for n in ("ha_cnpg_failover", "ha_signin_continuity", "ha_sentinel_promotion", "ha_vault_leader_loss",
                   "ha_hub_lease_handover", "ha_dns_failover", "ha_n_minus_1", "ha_published_docs",
-                  "ha_dns_failover_sites", "ha_coredns_node_kill", "ha_dns_failover_nodeadm_node", "ha_rebalance", "ha_sentinel_node_cut", "ha_keycloak_cluster"):
+                  "ha_dns_failover_sites", "ha_coredns_node_kill", "ha_dns_failover_nodeadm_node", "ha_rebalance", "ha_sentinel_node_cut", "ha_keycloak_cluster", "ha_sentinel_stale"):
             self.assertIn(n, names)
         ok = cli("check", "--jobs", "e2e-ha-k3d", "--scenarios", "ha_cnpg_failover")
         self.assertEqual(ok.returncode, 0, ok.stderr)
@@ -145,7 +145,8 @@ class Cli(unittest.TestCase):
         self.assertIn(HERE / "e2e" / "e2e_ha_vm.py", per_job.get("e2e-ha-vm", []))
         names = scenarios.known([HERE / "e2e" / "e2e_ha_vm.py"])["e2e_ha_vm.py"]
         for n in ("ha_vm_partition", "ha_vm_power_off", "ha_vm_disk_kill", "ha_vm_disk_full",
-                  "ha_vm_lose_small", "ha_vm_rolling_upgrade", "ha_vm_maintenance_reboot", "ha_vm_site_uplink_down", "ha_vm_site_down",
+                  "ha_vm_lose_small", "ha_vm_rolling_upgrade", "ha_vm_maintenance_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot",
+                  "ha_vm_sessions_replica_reboot", "ha_vm_site_uplink_down", "ha_vm_site_down",
                   "ha_vm_nat_relay", "ha_vm_revoke_restarts", "ha_vm_pebble_issue_sni",
                   "ha_vm_cert_renew_leader_move", "ha_vm_same_site_reach", "ha_vm_etcd_remove_member",
                   "ha_vm_interrupted_removal", "ha_vm_front_door_node", "ha_vm_front_door_nodeadm_one_node"):

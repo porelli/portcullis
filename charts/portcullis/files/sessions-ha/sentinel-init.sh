@@ -1,13 +1,14 @@
 #!/bin/sh
-# A Sentinel's start in HA (plan Task 25): writes /conf/sentinel.conf (an
-# emptyDir: Sentinel rewrites its own config) from the CLI's parts
+# A Sentinel's start in HA (plan Task 25; run by sentinel-start.sh at every
+# container start since HA follow-ups 3, item A): writes /conf/sentinel.conf
+# (an emptyDir: Sentinel rewrites its own config) from the CLI's parts
 # (secrets-sessions-ha: sentinel.conf — ACL users, the peers' user — and
 # sentinel-monitor.conf — auth and timings, after the monitor line) with
 # this pod's announced name and the master to monitor: the one both other
-# Sentinels name; else the Valkey pod that is a master with replicas (or a
-# master at all); else sessions-0 (a first start). Only the two Valkey pods'
-# names are ever monitored. Passwords only in the Secret's files and
-# VALKEYCLI_AUTH, never argv.
+# Sentinels name, unless it says role:slave itself; else the Valkey pod that
+# is a master with replicas (or a master at all); else sessions-0 (a first
+# start). Only the two Valkey pods' names are ever monitored. Passwords only
+# in the Secret's files and VALKEYCLI_AUTH, never argv.
 set -u
 NS="${POD_NAMESPACE:?}" ME="${POD_NAME:?}"
 MASTER_NAME=portcullis-sessions
@@ -32,6 +33,14 @@ for i in 0 1 2; do
   [ -z "$seen" ] || differ="$seen / $a"
   seen="$a"
 done
+# HA follow-ups 3, item A (VM run 47514399323): both can be stale (a
+# Sentinel keeps the old master at a newer epoch when the new one's name
+# didn't resolve; sentinel-live.sh): their master must not say role:slave
+# (asked directly; unreachable is no evidence).
+if [ -n "$m" ] && [ "$(cli -h "$m" -p 6379 info replication 2>/dev/null | tr -d '\r' | sed -n 's/^role://p')" = slave ]; then
+  named "the other two Sentinels name $m, which says role:slave: not trusted, monitoring the Valkey pods' own master"
+  m=""
+fi
 [ -z "$differ" ] || named "the other two Sentinels disagree on the master ($differ): monitoring the Valkey pods' own master; if this persists delete the three Sentinel pods together (docs: HA, the session store)"
 if [ -z "$m" ]; then
   cand="" reached=0

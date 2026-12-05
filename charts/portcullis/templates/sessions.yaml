@@ -50,17 +50,12 @@ spec:
       port: 6379
       targetPort: 6379
 {{- else }}
-{{- $img := include "portcullis.image" (list . "sessions") }}
-{{- $pull := ternary "Never" "IfNotPresent" (hasPrefix "localhost/" $img) }}
-{{- $files := dict "start.sh" (.Files.Get "files/sessions-ha/start.sh") "guard.sh" (.Files.Get "files/sessions-ha/guard.sh") "ready.sh" (.Files.Get "files/sessions-ha/ready.sh") "live.sh" (.Files.Get "files/sessions-ha/live.sh") "sentinel-init.sh" (.Files.Get "files/sessions-ha/sentinel-init.sh") }}
+{{- $files := dict "start.sh" (.Files.Get "files/sessions-ha/start.sh") "guard.sh" (.Files.Get "files/sessions-ha/guard.sh") "ready.sh" (.Files.Get "files/sessions-ha/ready.sh") "live.sh" (.Files.Get "files/sessions-ha/live.sh") "sentinel-init.sh" (.Files.Get "files/sessions-ha/sentinel-init.sh") "sentinel-start.sh" (.Files.Get "files/sessions-ha/sentinel-start.sh") "sentinel-ready.sh" (.Files.Get "files/sessions-ha/sentinel-ready.sh") "sentinel-live.sh" (.Files.Get "files/sessions-ha/sentinel-live.sh") }}
 {{- $cm := printf "sessions-ha-scripts-%s" (toJson $files | sha256sum | trunc 10) }}
 {{- $env := list
   (dict "name" "POD_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.name")))
   (dict "name" "POD_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace")))
   (dict "name" "VALKEYCLI_AUTH" "valueFrom" (dict "secretKeyRef" (dict "name" "secrets-sessions-ha" "key" "internal"))) }}
-{{- $init := dict "image" $img "imagePullPolicy" $pull "env" $env
-  "resources" (dict "limits" (dict "memory" "32Mi") "requests" (dict "memory" "32Mi"))
-  "securityContext" (dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL"))) }}
 {{- $scriptsVol := dict "name" "scripts" "configMap" (dict "name" $cm "defaultMode" 365) }}
 {{- $scriptsMnt := dict "name" "scripts" "mountPath" "/scripts" "readOnly" true }}
 {{- $confMnt := dict "name" "conf" "mountPath" "/conf" }}
@@ -93,21 +88,24 @@ spec:
 -}}
 {{ include "portcullis.deployment" (dict "root" . "s" $s) }}
 ---
-{{- /* The Sentinels. */}}
-{{- $sinit := merge (dict "name" "sentinel-init" "command" (list "sh" "/scripts/sentinel-init.sh")
-  "volumeMounts" (list $scriptsMnt $confMnt (dict "name" "parts" "mountPath" "/etc/sessions-ha" "readOnly" true))) (deepCopy $init) }}
+{{- /* The Sentinels (HA follow-ups 3, item A; VM run 47514399323): the
+start (sentinel-start.sh: sentinel-init, then valkey-sentinel) at every
+container start, no init container; ready only while the master it names
+isn't a replica (sentinel-ready.sh: the clients never get a replica from
+it); restarted when stale (sentinel-live.sh: it names a master that isn't
+one while the other pod is the master another Sentinel names, 10 s), so the
+start re-reads the master. */}}
 {{- $t := dict
   "name" "sessions-sentinel" "image" "sessions" "uid" .Values.uids.sessions "gid" .Values.uids.sessionsGroup "pin" true
   "memory" "64Mi" "nets" (list "portcullis-sessions")
   "hashes" (list "secrets-sessions-ha")
-  "args" (list "valkey-sentinel" "/conf/sentinel.conf")
+  "args" (list "sh" "/scripts/sentinel-start.sh")
   "ports" (list (dict "name" "sentinel" "port" 26379))
   "env" $env
-  "initContainers" (list $sinit)
   "probes" (dict
-    "readinessProbe" (dict "exec" (dict "command" (list "sh" "-c" "valkey-cli --no-auth-warning -t 2 --user sessions-admin -h 127.0.0.1 -p 26379 ping | grep -qx PONG")) "periodSeconds" 5 "timeoutSeconds" 3 "failureThreshold" 3)
-    "livenessProbe" (dict "exec" (dict "command" (list "sh" "-c" "valkey-cli --no-auth-warning -t 2 --user sessions-admin -h 127.0.0.1 -p 26379 ping | grep -qx PONG")) "periodSeconds" 5 "timeoutSeconds" 3 "failureThreshold" 12))
-  "mounts" (list $confMnt (dict "name" "data" "mountPath" "/data"))
+    "readinessProbe" (dict "exec" (dict "command" (list "sh" "/scripts/sentinel-ready.sh")) "periodSeconds" 2 "timeoutSeconds" 5 "failureThreshold" 2)
+    "livenessProbe" (dict "exec" (dict "command" (list "sh" "/scripts/sentinel-live.sh")) "periodSeconds" 5 "timeoutSeconds" 10 "failureThreshold" 2))
+  "mounts" (list $confMnt (dict "name" "data" "mountPath" "/data") $scriptsMnt (dict "name" "parts" "mountPath" "/etc/sessions-ha" "readOnly" true))
   "volumes" (list
     (dict "name" "conf" "emptyDir" (dict "medium" "Memory" "sizeLimit" "1Mi"))
     (dict "name" "data" "emptyDir" (dict "medium" "Memory" "sizeLimit" "1Mi"))
