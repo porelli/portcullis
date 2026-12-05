@@ -124,7 +124,6 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 	// the taint Patch carries the recorded Node resourceVersion, so a Node
 	// changed in between fails it (cutoff_pending too). Never a taint on
 	// evidence older than the lock, and never survivor I/O under it.
-	var ev0 cutEvidence
 	if err := s.withoutOpLock(func() error {
 		if err := s.waitCutOff(ctx, op); err != nil {
 			return err
@@ -132,39 +131,56 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 		if s.afterProof != nil {
 			s.afterProof()
 		}
-		if err := s.removedInForce(ctx, id); err != nil {
-			return err
-		}
-		var err error
-		if ev0, err = s.cutOffEvidence(ctx, op); err != nil {
-			return err
-		}
-		if ev0.busy {
-			// A survivor mid-restart (or mid-upgrade) looks quiet: never
-			// judged now (M3-d).
-			return pendingAgain(id, []string{"another nodeadm step is changing a survivor"})
-		}
-		if why := s.cutOffWhyWithin(ctx, op, s.finalCheckWait()); len(why) > 0 {
-			return pendingAgain(id, why)
-		}
-		if s.afterFinalCheck != nil {
-			s.afterFinalCheck()
-		}
-		return nil
+		return s.removedInForce(ctx, id)
 	}); err != nil {
 		return err
 	}
-	ev1, err := s.cutOffEvidence(ctx, op)
-	if err != nil {
-		return err
-	}
-	if ev1.gone {
-		// Gone during the proof: not tainted.
-		s.log.Warn("revocation: the Node went during the cut-off proof: no taint", "node", id)
-		return nil
-	}
-	if ev1.key() != ev0.key() || ev1.busy {
-		return pendingAgain(id, []string{"the evidence changed since the last check (" + ev0.diff(ev1) + ")"})
+	// The last check, repeated (not the T_fence proof) when only versions
+	// moved between it and the lock (VM run 47498932655: a survivor's Node
+	// updated in that window, and restarting the whole proof outran the
+	// CLI's wait), at most finalCheckTries times; each try is a full,
+	// fresh check with fresh versions.
+	var ev0, ev1 cutEvidence
+	for try := 1; ; try++ {
+		if err := s.withoutOpLock(func() error {
+			var err error
+			if ev0, err = s.cutOffEvidence(ctx, op); err != nil {
+				return err
+			}
+			if ev0.busy {
+				// A survivor mid-restart (or mid-upgrade) looks quiet: never
+				// judged now (M3-d).
+				return pendingAgain(id, []string{"another nodeadm step is changing a survivor"})
+			}
+			if why := s.cutOffWhyWithin(ctx, op, s.finalCheckWait()); len(why) > 0 {
+				return pendingAgain(id, why)
+			}
+			if s.afterFinalCheck != nil {
+				s.afterFinalCheck()
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		var err error
+		if ev1, err = s.cutOffEvidence(ctx, op); err != nil {
+			return err
+		}
+		if ev1.gone {
+			// Gone during the proof: not tainted.
+			s.log.Warn("revocation: the Node went during the cut-off proof: no taint", "node", id)
+			return nil
+		}
+		if ev1.key() == ev0.key() && !ev1.busy {
+			break
+		}
+		if try >= finalCheckTries {
+			return pendingAgain(id, []string{"the evidence changed since the last check (" + ev0.diff(ev1) + ")"})
+		}
+		s.log.Info("revocation: the evidence changed since the last check: checking again", "node", id, "what", ev0.diff(ev1), "try", try)
+		if err := s.withoutOpLock(func() error { return sleepCtx(ctx, s.timing.Poll) }); err != nil {
+			return err
+		}
 	}
 	if ev0.nodeRV == "" {
 		// No version to precondition the taint on (fail closed).
@@ -196,6 +212,10 @@ func (s *Server) cutOffWhyWithin(ctx context.Context, op *revokeOp, total time.D
 	}
 	return s.cutOffReasonsWithin(ctx, op, total)
 }
+
+// finalCheckTries: how many times the last check runs when only the
+// versions it stood on moved before the lock.
+const finalCheckTries = 5
 
 func (s *Server) finalCheckWait() time.Duration {
 	if s.timing.FinalCheck > 0 {

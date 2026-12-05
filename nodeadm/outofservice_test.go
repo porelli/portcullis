@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -1197,25 +1198,30 @@ func TestProofEvidenceChangedBeforeLock(t *testing.T) {
 			ev := watchOutOfService(t, h, true)
 			h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
 			once := sync.Once{}
-			h.s.afterFinalCheck = func() { once.Do(func() { c.change(t, h) }) }
+			var checks atomic.Int32
+			h.s.afterFinalCheck = func() { checks.Add(1); once.Do(func() { c.change(t, h) }) }
 			w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
-			if w.Code != 409 || !strings.Contains(w.Body.String(), kindCutoffPending) || !strings.Contains(w.Body.String(), "the evidence changed since the last check ("+c.why) {
-				t.Fatalf("revoke: %d %s; want cutoff_pending naming %q", w.Code, w.Body, c.why)
-			}
-			if got := ev.list(); got != "" {
-				t.Fatalf("events %q: tainted although the evidence changed", got)
-			}
 			if running != nil {
-				// Still running at the next try: never a taint meanwhile.
-				if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 409 || ev.list() != "" {
+				// A survivor step still running: never judged, never tainted
+				// meanwhile, on any try.
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "another nodeadm step is changing a survivor") || ev.list() != "" {
 					t.Fatalf("revoke with a survivor step running: %d %s, events %q", w.Code, w.Body, ev.list())
 				}
 				running()
 				running = nil
-			}
-			// Nothing changes the next time: proven, tainted.
-			if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
-				t.Fatalf("revoke again: %d %s", w.Code, w.Body)
+				if w = h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+					t.Fatalf("revoke once the step ended: %d %s", w.Code, w.Body)
+				}
+			} else {
+				// The change is seen under the lock, so the taint waits for a
+				// fresh last check (finalCheckTries): never on the evidence
+				// the change made old.
+				if w.Code != 204 || checks.Load() != 2 {
+					t.Fatalf("revoke: %d %s, %d last checks: want the taint only after a second, fresh check (%s changed)", w.Code, w.Body, checks.Load(), c.why)
+				}
+				if !strings.Contains(h.logs.String(), "the evidence changed since the last check: checking again") || !strings.Contains(h.logs.String(), c.why) {
+					t.Fatalf("the retry isn't logged naming %q", c.why)
+				}
 			}
 			if got := ev.list(); got != "oos:n2 delete:n2" {
 				t.Fatalf("events %q", got)
@@ -1345,4 +1351,58 @@ func TestSurvivorStepUpgradeUntilBack(t *testing.T) {
 	if idle.Load() != 0 || h.s.inflight.Load() != 0 {
 		t.Fatalf("the upgrade's step ended before the agent was back (idle polls %d, in flight %d)", idle.Load(), h.s.inflight.Load())
 	}
+}
+
+// TestFinalCheckRetried (VM run 47498932655: a survivor's Node changed
+// during the last check — a status update after the token apply's restarts
+// — and the whole T_fence proof started again, past the CLI's wait): a
+// version change between the last check and the lock repeats only the last
+// check (fresh evidence, fresh versions), at most finalCheckTries times;
+// the T_fence proof isn't repeated. A change on every try never taints.
+func TestFinalCheckRetried(t *testing.T) {
+	bump := func(t *testing.T, h *harness) {
+		n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+		n.ResourceVersion = fmt.Sprint(time.Now().UnixNano())
+		if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("once: retried, tainted, one proof", func(t *testing.T) {
+		h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+		ev := watchOutOfService(t, h, true)
+		h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+		var proofs, checks atomic.Int32
+		h.s.afterProof = func() { proofs.Add(1) }
+		h.s.afterFinalCheck = func() {
+			if checks.Add(1) == 1 {
+				bump(t, h)
+			}
+		}
+		if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+			t.Fatalf("revoke: %d %s", w.Code, w.Body)
+		}
+		if got := ev.list(); got != "oos:n2 delete:n2" {
+			t.Fatalf("events %q", got)
+		}
+		if proofs.Load() != 1 || checks.Load() != 2 {
+			t.Fatalf("%d proofs, %d last checks: want the last check repeated, not the proof", proofs.Load(), checks.Load())
+		}
+	})
+	t.Run("every try: never tainted", func(t *testing.T) {
+		h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+		ev := watchOutOfService(t, h, true)
+		h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+		var checks atomic.Int32
+		h.s.afterFinalCheck = func() { checks.Add(1); bump(t, h) }
+		w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "the evidence changed since the last check (the survivors)") {
+			t.Fatalf("revoke: %d %s", w.Code, w.Body)
+		}
+		if got := ev.list(); got != "" {
+			t.Fatalf("events %q: tainted although the evidence kept changing", got)
+		}
+		if checks.Load() != finalCheckTries {
+			t.Fatalf("%d last checks, want finalCheckTries (%d)", checks.Load(), finalCheckTries)
+		}
+	})
 }
