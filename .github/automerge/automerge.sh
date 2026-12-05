@@ -39,6 +39,8 @@
 #     succeeded on the head SHA (`gh pr merge --squash --match-head-commit`);
 #   - majors (and anything whose type can't be derived) are labelled
 #     `major-update` and left open;
+#   - so are minors of the dependencies named in MANUAL_MINOR_DEPS (a repo's
+#     workflow lists upstreams whose minors may break: AdGuard Home 1.x);
 #   - red: the PR stays open and one issue per app + version jump (label
 #     `update-failed`) gets the failing jobs and run links;
 #   - a merge that fails although CI passed: only GitHub's "Base branch was
@@ -52,6 +54,9 @@
 # Env: REPO (owner/name), BASE_BRANCH (default main), and
 #   decide:   RUN_ID (triggering workflow run) or PR (number);
 #             REQUIRED_WORKFLOWS (workflow file paths, space/newline separated)
+#             MANUAL_MINOR_DEPS (optional; dependency names, space separated:
+#             their minor updates are left open like a major, their patches
+#             still merge)
 #   pr/issue/dispatch: DECISION (decide's JSON)
 #   dispatch: POST_MERGE_WORKFLOWS (lines "file.yml [input=value ...]"; the
 #             value {apps} becomes the PR's top-level dirs, the input is
@@ -276,8 +281,11 @@ decide() {
   # ── Decision ──
   local d
   d=$(jq -nc --argjson pr "$pr_json" --arg sha "$sha" --arg branch "$branch" --arg app "$app" \
-    --argjson deps "$deps" --argjson ci "$ci" --argjson failures "$failures" "$JQ_LIB"'
+    --argjson deps "$deps" --argjson ci "$ci" --argjson failures "$failures" \
+    --arg manual "${MANUAL_MINOR_DEPS:-}" "$JQ_LIB"'
     ($deps | map(.type|rank) | max | unrank) as $type
+    | ([$manual | splits("[ \n]+") | select(length > 0)]) as $manual
+    | [$deps[] | select(.type == "minor" and (.name as $n | $manual | index($n))) | .name] as $held
     | ($ci.status) as $st
     | ($deps | map("\(.name) \(.from // "?") → \(.to // "?")") | join(", ")) as $jump
     | {pr: $pr.number, sha: $sha, branch: $branch, title: $pr.title, url: $pr.html_url,
@@ -287,6 +295,9 @@ decide() {
     | if any($deps[]; .prerelease) then
         .action = "prerelease" | .issue = "none"
         | .reason = "pre-release (\([$deps[] | select(.prerelease) | .to] | join(", "))): closed, Portcullis tracks stable releases only"
+      elif ($type == "minor" and ($held | length) > 0) then
+        .action = "major" | .issue = (if $st == "red" then "open" else "none" end)
+        | .reason = "minor update of \($held | join(", ")) (MANUAL_MINOR_DEPS: its minors wait for a manual merge): labelled `major-update`, left open; CI \($st)"
       elif ($type | IN("major","unknown")) then
         .action = "major" | .issue = (if $st == "red" then "open" else "none" end)
         | .reason = (if $type == "major" then "major update" else "update type unknown" end) + ": labelled `major-update`, left open; CI \($st)"

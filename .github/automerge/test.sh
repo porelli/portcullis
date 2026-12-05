@@ -243,6 +243,32 @@ MSG=${MSG/  dependency-type: direct:production/  dependency-type: direct:product
 setup; decide
 expect "max(metadata, derived) = major" '.action == "major" and .update_type == "major"'
 
+echo "# MANUAL_MINOR_DEPS: a listed dependency's minors wait for a human (left open like a major); its patches and other dependencies' minors still merge"
+defaults
+MSG='templates: bump adguard/adguardhome from v1.0.0 to v1.1.0 in /adguard
+
+Bumps adguard/adguardhome from v1.0.0 to v1.1.0.
+
+---
+updated-dependencies:
+- dependency-name: adguard/adguardhome
+  dependency-version: v1.1.0
+  dependency-type: direct:production
+...'
+FILES='["adguard/compose.yml"]'
+setup
+OUT=$(MANUAL_MINOR_DEPS="foo/bar adguard/adguardhome" RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "listed minor: held, not merged" '.action == "major" and .update_type == "minor" and (.reason | test("manual merge"))'
+OUT=$(RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "unlisted (no MANUAL_MINOR_DEPS): the same minor merges" '.action == "merge"'
+MSG=${MSG//v1.1.0/v1.0.1}
+setup
+OUT=$(MANUAL_MINOR_DEPS="adguard/adguardhome" RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "listed patch: merges" '.action == "merge" and .update_type == "patch"'
+defaults; setup
+OUT=$(MANUAL_MINOR_DEPS="adguard/adguardhome" RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "another dependency's update: merges" '.action == "merge"'
+
 echo "# major -> label major-update + comment, never merged; red major also gets an issue"
 defaults
 MSG='templates: bump postgres from 17.6 to 18.1 in /gitea
