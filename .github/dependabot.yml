@@ -1,11 +1,12 @@
 # Dependency updates, weekly, grouped: per ecosystem ONE entry over every
-# directory it covers, so a week brings at most two PRs per ecosystem — the
-# majors (group `<ecosystem>-major`, matched first: a group takes the
-# dependencies of the first group they match) and everything else (patch,
-# minor, digest-only: `<ecosystem>`). The split keeps auto-merge working:
+# directory it covers and one group for its patch and minor updates, so a
+# week brings one PR per ecosystem. Majors arrive as their own PRs (a
+# dependency the group's patterns match but its update-types don't is
+# updated on its own; seen 2026-12-05 with a `<x>-major` group listed first:
+# then nothing was grouped). That keeps auto-merge working:
 # .github/workflows/dependabot-automerge.yml merges a PR once CI passes when
-# its biggest jump is patch, minor or digest-only, labels it `major-update`
-# otherwise (so one major in a group would hold every other update back);
+# its biggest jump is patch, minor or digest-only and labels it
+# `major-update` otherwise, so a major never holds the group back;
 # pre-releases are closed; red CI opens an `update-failed` issue. pip, Go and
 # Actions skip pre-releases by default; docker needs the ranges below.
 # Not covered (update by hand, CI's pin check keeps them tag@sha256): the
@@ -23,10 +24,8 @@ updates:
     schedule:
       interval: weekly
     groups:
-      compose-images-major:
-        update-types: ["major"]
-        patterns: ["*"]
       compose-images:
+        update-types: ["minor", "patch"]
         patterns: ["*"]
     ignore:
       # A Postgres major needs its data upgraded (pg_upgrade or dump and
@@ -52,10 +51,8 @@ updates:
     schedule:
       interval: weekly
     groups:
-      dockerfile-images-major:
-        update-types: ["major"]
-        patterns: ["*"]
       dockerfile-images:
+        update-types: ["minor", "patch"]
         patterns: ["*"]
     # No pre-releases: Dependabot's own filter let python 3.16.0a1 through
     # (PR #1). Docker `versions` use Ruby Gem requirement syntax:
@@ -89,10 +86,8 @@ updates:
     schedule:
       interval: weekly
     groups:
-      go-major:
-        update-types: ["major"]
-        patterns: ["*"]
       go:
+        update-types: ["minor", "patch"]
         patterns: ["*"]
 
   # Actions are pinned by commit SHA with a `# vX.Y.Z` comment; Dependabot
@@ -116,8 +111,6 @@ updates:
     schedule:
       interval: weekly
     groups:
-      python-major:
-        update-types: ["major"]
-        patterns: ["*"]
       python:
+        update-types: ["minor", "patch"]
         patterns: ["*"]
