@@ -171,8 +171,11 @@ type Server struct {
 	// cutOffCheck replaces cutOffReasons (tests of other steps only: the
 	// harness proves every revoked node cut off unless a test uses the real one).
 	cutOffCheck func(context.Context, *revokeOp) []string
-	upMu        sync.Mutex
-	upgraded    map[string]string
+	// afterProof runs once the unlocked cut-off proof passed, before the op
+	// lock is taken back (tests: the evidence changing in that gap).
+	afterProof func()
+	upMu       sync.Mutex
+	upgraded   map[string]string
 	// probe confirms the removed-node params (removedparams.go);
 	// removedMu serialises their writes, removedProven is the last
 	// generation/resourceVersion every API server confirmed.

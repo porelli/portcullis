@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1089,5 +1090,42 @@ func TestProofReleasesOpLock(t *testing.T) {
 	// The lock is the op's again after the proof: a second drain still works.
 	if w := h.internal(clientHub, "POST", "/v1/nodes/n4/drain", map[string]any{}); w.Code != 204 {
 		t.Fatalf("drain after the proof: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestProofRecheckedUnderOpLock (security review of the M3 change): the
+// proof runs without the op lock, so the evidence can change between its
+// last clean poll and the taint. Once the lock is taken back, one last
+// check runs right before the taint, under the lock: a node that comes
+// back in that gap is never tainted (cutoff_pending, polled again).
+func TestProofRecheckedUnderOpLock(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	attachVolume(t, h, "n2", "pvc-hub-state")
+	ev := watchOutOfService(t, h, true)
+	var back atomic.Bool
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string {
+		if back.Load() {
+			return []string{"its Node is Ready"}
+		}
+		return nil
+	}
+	// The node's links come back after the last clean poll, while the lock
+	// is still released.
+	h.s.afterProof = func() { back.Store(true) }
+	w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), kindCutoffPending) || !strings.Contains(w.Body.String(), "its Node is Ready") {
+		t.Fatalf("revoke: %d %s; want 409 cutoff_pending naming the fresh reason", w.Code, w.Body)
+	}
+	if got := ev.list(); got != "" {
+		t.Fatalf("events %q: tainted on evidence older than the lock", got)
+	}
+	// Cut off again: the next drive proves it and taints.
+	back.Store(false)
+	h.s.afterProof = nil
+	if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+		t.Fatalf("revoke once cut off: %d %s", w.Code, w.Body)
+	}
+	if got := ev.list(); got != "oos:n2 delete:n2" {
+		t.Fatalf("events %q", got)
 	}
 }

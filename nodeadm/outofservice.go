@@ -111,8 +111,25 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 	// driver runs it (driveOp's running map); the proof reads live state
 	// on every poll, and a survivor another op restarts meanwhile is
 	// missing evidence (the clock starts again): never a weaker proof.
-	if err := s.withoutOpLock(func() error { return s.waitCutOff(ctx, op) }); err != nil {
+	if err := s.withoutOpLock(func() error {
+		if err := s.waitCutOff(ctx, op); err != nil {
+			return err
+		}
+		if s.afterProof != nil {
+			s.afterProof()
+		}
+		return nil
+	}); err != nil {
 		return err
+	}
+	// The proof's last clean poll was taken without the lock (security
+	// review of the M3 change): the evidence is checked once more now that
+	// the lock is held again, and the taint below goes on this check alone,
+	// with the lock held throughout. Anything not clean is cutoff_pending
+	// (the proof is polled again on the next drive): never a taint on old
+	// evidence.
+	if why := s.cutOffWhy(ctx, op); len(why) > 0 {
+		return errKind(http.StatusConflict, kindCutoffPending, "waiting for %s to be cut off: %s (seen again just before the out-of-service taint); nodeadm finishes the revoke once it is proven cut off: power the machine off (or cut its network) if it still runs (retried: ./portcullis node revoke %s)", id, strings.Join(why, "; "), id)
 	}
 	for try := 0; ; try++ {
 		n, err := s.kube.CoreV1().Nodes().Get(ctx, id, metav1.GetOptions{})
@@ -144,6 +161,14 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 		}
 	}
 	return s.waitDetached(ctx, id)
+}
+
+// cutOffWhy: why the node isn't proven cut off now (nil: it is).
+func (s *Server) cutOffWhy(ctx context.Context, op *revokeOp) []string {
+	if s.cutOffCheck != nil {
+		return s.cutOffCheck(ctx, op)
+	}
+	return s.cutOffReasons(ctx, op)
 }
 
 // withoutOpLock runs fn with opMu released and takes it back before
@@ -518,11 +543,7 @@ func (s *Server) waitCutOff(ctx context.Context, op *revokeOp) error {
 		if ts, err := s.proofSurvivors(ctx, id); err == nil {
 			s.cutMesh(ctx, op, ts)
 		}
-		if s.cutOffCheck != nil {
-			why = s.cutOffCheck(ctx, op)
-		} else {
-			why = s.cutOffReasons(ctx, op)
-		}
+		why = s.cutOffWhy(ctx, op)
 		now := time.Now()
 		if len(why) > 0 {
 			since = time.Time{}
