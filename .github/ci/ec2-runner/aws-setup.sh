@@ -16,7 +16,12 @@
 #     output only on portcullis-ci=runner instances; describe;
 #   - role portcullis-ci-lightsail (policy-lightsail.json): the golden
 #     snapshots of the HA test VMs (Lightsail instances tagged
-#     portcullis-ci=ha-vm, snapshots tagged portcullis-ci=ha-vm-golden);
+#     portcullis-ci=ha-vm, snapshots tagged portcullis-ci=ha-vm-golden, in
+#     the two test regions; tags only ever passed at creation — NO
+#     lightsail:TagResource, which could tag any other instance into scope;
+#     AttachStaticIp only on the test VMs' static IPs by exact ARN, filled
+#     in here; Lightsail ARNs hold ids, not names, so no name pattern can
+#     be written — the tag is set by an admin only: --tag-ha-vms);
 #   - role portcullis-ci-reaper (policy-reaper.json): describe + terminate
 #     portcullis-ci=runner instances, for ec2-reaper.yml;
 #   - security group portcullis-ci-runner (default VPC): no inbound rule at
@@ -91,10 +96,28 @@ if ! q aws iam get-role --role-name AWSServiceRoleForEC2Spot >/dev/null; then
   say "EC2 Spot service-linked role created"
 fi
 
-render() { # render <template> — the placeholders filled (stdout)
-  ACCOUNT_ID="$ACCOUNT_ID" EC2_REGION="$EC2_REGION" AMI_ID="$AMI_ID" SG_ID="$SG_ID" VPC_ID="$VPC_ID" \
-    jq 'walk(if type == "string" then gsub("\\$\\{(?<v>[A-Z_]+)\\}"; env[.v]) else . end)' "$1"
+render() { # render <template> — the placeholders filled, every one (stdout)
+  local out
+  out="$(sed -e "s/\${ACCOUNT_ID}/$ACCOUNT_ID/g" -e "s/\${EC2_REGION}/$EC2_REGION/g" -e "s/\${AMI_ID}/$AMI_ID/g" \
+    -e "s/\${SG_ID}/$SG_ID/g" -e "s/\${VPC_ID}/$VPC_ID/g" "$1")"
+  # The static IPs of the HA test VMs (exact ARNs: Lightsail ARNs carry an
+  # id, never a name, so a name pattern can't be written; none yet = no
+  # AttachStaticIp at all).
+  out="$(jq -c --argjson ips "$STATIC_IP_ARNS" '.Statement |= (map(
+      if .Resource == "${STATIC_IP_ARNS}" then (if ($ips | length) > 0 then .Resource = $ips else empty end)
+      elif .Sid == "AttachStaticIpsOnlyToTheTestVms" and ($ips | length) == 0 then empty else . end))' <<<"$out")"
+  ! grep -q '\${' <<<"$out" || { echo "aws-setup: $1 has a placeholder left" >&2; exit 1; }
+  jq -c . <<<"$out"
 }
+# The HA test VMs' static IPs (<instance>-ip, made by e2e-ha-vm-golden.sh
+# static-ips), as exact ARNs.
+STATIC_IP_ARNS='[]'
+if map="$(gh variable get E2E_HA_VM_LIGHTSAIL -R "$REPO" 2>/dev/null)" && [ -n "$map" ]; then
+  STATIC_IP_ARNS="$(jq -r 'to_entries[] | "\(.value.region) \(.value.instance)"' <<<"$map" | while read -r r n; do
+    q aws lightsail get-static-ip --region "$r" --static-ip-name "$n-ip" --query staticIp.arn --output text || true
+  done | jq -R 'select(test("^arn:aws:lightsail:"))' | jq -sc .)"
+fi
+say "static IPs of the test VMs: $(jq length <<<"$STATIC_IP_ARNS") (AttachStaticIp only on those)"
 role() { # role <name> <trust template> <policy template>
   local t p
   t="$(render "$2")"; p="$(render "$3")"
