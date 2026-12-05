@@ -174,7 +174,11 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 		if ev1.key() == ev0.key() && !ev1.busy {
 			break
 		}
-		if try >= finalCheckTries {
+		// Only a survivor's Node version alone gets a fresh last check
+		// (security review of 1c32a24): the revoked node's own Node or
+		// Lease, the op record, the global generation or a running step is
+		// cutoff_pending, and the full T_fence proof runs again.
+		if !ev0.survivorsOnly(ev1) || try >= finalCheckTries {
 			return pendingAgain(id, []string{"the evidence changed since the last check (" + ev0.diff(ev1) + ")"})
 		}
 		s.log.Info("revocation: the evidence changed since the last check: checking again", "node", id, "what", ev0.diff(ev1), "try", try)
@@ -245,6 +249,12 @@ type cutEvidence struct {
 
 func (e cutEvidence) key() [7]string {
 	return [7]string{e.op, e.nodeRV, e.leaseRV, fmt.Sprint(e.gen), fmt.Sprint(e.busy), e.survivors, fmt.Sprint(e.gone)}
+}
+
+// survivorsOnly: e and o differ in the survivors' Node versions alone.
+func (e cutEvidence) survivorsOnly(o cutEvidence) bool {
+	return e.op == o.op && e.nodeRV == o.nodeRV && e.leaseRV == o.leaseRV && e.gen == o.gen &&
+		!e.busy && !o.busy && e.gone == o.gone && e.survivors != o.survivors
 }
 
 func (e cutEvidence) diff(o cutEvidence) string {

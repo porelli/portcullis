@@ -1150,9 +1150,11 @@ func TestProofRecheckedUnlocked(t *testing.T) {
 }
 
 // TestProofEvidenceChangedBeforeLock: a change between the last check and
-// the lock — the Node, its lease, another op's state change or survivor
-// step (M3-c: nodeadm's global generation), a survivor's Node — is
-// cutoff_pending, never a taint; with nothing changed, the taint goes.
+// the lock — the revoked node's Node or Lease, another op's state change
+// (nodeadm's global generation, M3-c), a survivor step running — is
+// cutoff_pending, never a taint, and the full proof runs again; only a
+// survivor's Node version alone gets a fresh last check (1c32a24, narrowed
+// by its security review).
 func TestProofEvidenceChangedBeforeLock(t *testing.T) {
 	var running func()
 	for _, c := range []struct {
@@ -1171,6 +1173,50 @@ func TestProofEvidenceChangedBeforeLock(t *testing.T) {
 			l, _ := h.kube.CoordinationV1().Leases("kube-node-lease").Get(context.Background(), "n2", metav1.GetOptions{})
 			l.ResourceVersion = "78"
 			if _, err := h.kube.CoordinationV1().Leases("kube-node-lease").Update(context.Background(), l, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// Its Node and a survivor's together: still the revoked node's
+		// change, never a survivors-only re-check (security review of 1c32a24).
+		{"its Node and a survivor's", "its Node", func(t *testing.T, h *harness) {
+			for name, rv := range map[string]string{"n2": "81", "n1": "82"} {
+				n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), name, metav1.GetOptions{})
+				n.ResourceVersion = rv
+				if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{"its lease and a survivor's Node", "its Node lease", func(t *testing.T, h *harness) {
+			l, _ := h.kube.CoordinationV1().Leases("kube-node-lease").Get(context.Background(), "n2", metav1.GetOptions{})
+			l.ResourceVersion = "83"
+			if _, err := h.kube.CoordinationV1().Leases("kube-node-lease").Update(context.Background(), l, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+			n.ResourceVersion = "84"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"another op's mutation and a survivor's Node", "another nodeadm step", func(t *testing.T, h *harness) {
+			if err := h.s.mutate(context.Background(), func(st *nodeadmState) error { st.Remediations["n4"] = vecNow; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+			n.ResourceVersion = "85"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The op record itself (security review of 1c32a24).
+		{"the op record", "the op", func(t *testing.T, h *harness) {
+			if err := h.s.mutate(context.Background(), func(st *nodeadmState) error {
+				if o := st.Ops["n2"]; o != nil {
+					o.LastError = "changed in the gap"
+				}
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -1204,7 +1250,7 @@ func TestProofEvidenceChangedBeforeLock(t *testing.T) {
 			if running != nil {
 				// A survivor step still running: never judged, never tainted
 				// meanwhile, on any try.
-				if w.Code != 409 || !strings.Contains(w.Body.String(), "another nodeadm step is changing a survivor") || ev.list() != "" {
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "another nodeadm step") || ev.list() != "" {
 					t.Fatalf("revoke with a survivor step running: %d %s, events %q", w.Code, w.Body, ev.list())
 				}
 				running()
@@ -1212,15 +1258,32 @@ func TestProofEvidenceChangedBeforeLock(t *testing.T) {
 				if w = h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
 					t.Fatalf("revoke once the step ended: %d %s", w.Code, w.Body)
 				}
-			} else {
-				// The change is seen under the lock, so the taint waits for a
-				// fresh last check (finalCheckTries): never on the evidence
-				// the change made old.
+			} else if c.why == "the survivors" {
+				// Only the survivors' Node versions moved: the last check is
+				// repeated (finalCheckTries), fresh, and the taint goes on it.
 				if w.Code != 204 || checks.Load() != 2 {
-					t.Fatalf("revoke: %d %s, %d last checks: want the taint only after a second, fresh check (%s changed)", w.Code, w.Body, checks.Load(), c.why)
+					t.Fatalf("revoke: %d %s, %d last checks: want the taint only after a second, fresh check", w.Code, w.Body, checks.Load())
 				}
-				if !strings.Contains(h.logs.String(), "the evidence changed since the last check: checking again") || !strings.Contains(h.logs.String(), c.why) {
-					t.Fatalf("the retry isn't logged naming %q", c.why)
+				if !strings.Contains(h.logs.String(), "the evidence changed since the last check: checking again") {
+					t.Fatal("the re-check isn't logged")
+				}
+			} else {
+				// The revoked node's own Node or Lease, the op record or the
+				// global generation (security review of 1c32a24): never a
+				// re-check, cutoff_pending, no taint; the full T_fence proof
+				// runs again on the next try.
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "the evidence changed since the last check ("+c.why) || checks.Load() != 1 {
+					t.Fatalf("revoke: %d %s, %d last checks; want cutoff_pending naming %q after one check", w.Code, w.Body, checks.Load(), c.why)
+				}
+				if got := ev.list(); got != "" {
+					t.Fatalf("events %q: tainted although %s changed", got, c.why)
+				}
+				proofs := strings.Count(h.logs.String(), "waiting for the node to be cut off before the out-of-service taint")
+				if w = h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+					t.Fatalf("revoke again: %d %s", w.Code, w.Body)
+				}
+				if again := strings.Count(h.logs.String(), "waiting for the node to be cut off before the out-of-service taint"); again != proofs+1 {
+					t.Fatalf("the proof ran %d more times, want 1 (the full T_fence proof again)", again-proofs)
 				}
 			}
 			if got := ev.list(); got != "oos:n2 delete:n2" {
