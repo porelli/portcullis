@@ -105,7 +105,13 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 			return nil
 		})
 	}
-	if err := s.waitCutOff(ctx, op); err != nil {
+	// The proof waits up to T_fence + 1 min: without the op lock (Task 33b
+	// review M3), so a drain, a removal or another revoke's steps don't
+	// queue behind a parked revoke on every resume. Only this op's own
+	// driver runs it (driveOp's running map); the proof reads live state
+	// on every poll, and a survivor another op restarts meanwhile is
+	// missing evidence (the clock starts again): never a weaker proof.
+	if err := s.withoutOpLock(func() error { return s.waitCutOff(ctx, op) }); err != nil {
 		return err
 	}
 	for try := 0; ; try++ {
@@ -138,6 +144,15 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 		}
 	}
 	return s.waitDetached(ctx, id)
+}
+
+// withoutOpLock runs fn with opMu released and takes it back before
+// returning. Only for a step that runs under driveOp's lock (the caller
+// holds opMu).
+func (s *Server) withoutOpLock(fn func() error) error {
+	s.opMu.Unlock()
+	defer s.opMu.Lock()
+	return fn()
 }
 
 // waitDetached: no VolumeAttachment names node id (≤ Timing.Detach); else

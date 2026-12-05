@@ -1056,3 +1056,38 @@ func TestRevokeMeshCutWhileQuorumParked(t *testing.T) {
 		t.Fatalf("mesh_cut %v", snap.MeshCut)
 	}
 }
+
+// TestProofReleasesOpLock (Task 33b review M3): the cut-off proof waits up
+// to T_fence + 1 min, and it runs without nodeadm's op lock: a drain (or a
+// removal, or another revoke's steps) during a parked revoke's proof goes
+// on at once instead of queueing behind it.
+func TestProofReleasesOpLock(t *testing.T) {
+	h := revokeHarness(t, 2*time.Second, 2*time.Second)
+	inProof := make(chan struct{})
+	var once sync.Once
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string {
+		once.Do(func() { close(inProof) })
+		return []string{"its Node is Ready"}
+	}
+	done := make(chan int, 1)
+	go func() { done <- h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil).Code }()
+	select {
+	case <-inProof:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the revoke never reached its cut-off proof")
+	}
+	start := time.Now()
+	if w := h.internal(clientHub, "POST", "/v1/nodes/n4/drain", map[string]any{}); w.Code != 204 {
+		t.Fatalf("drain n4 during the proof: %d %s", w.Code, w.Body)
+	}
+	if el := time.Since(start); el > time.Second {
+		t.Fatalf("the drain waited %v behind the revoke's cut-off proof (the op lock held through it)", el)
+	}
+	if code := <-done; code != 409 {
+		t.Fatalf("revoke: %d, want 409 cutoff_pending (never proven)", code)
+	}
+	// The lock is the op's again after the proof: a second drain still works.
+	if w := h.internal(clientHub, "POST", "/v1/nodes/n4/drain", map[string]any{}); w.Code != 204 {
+		t.Fatalf("drain after the proof: %d %s", w.Code, w.Body)
+	}
+}
