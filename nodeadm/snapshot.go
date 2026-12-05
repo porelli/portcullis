@@ -147,6 +147,9 @@ func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
 			Allocatable: Resources{CPUm: n.Status.Allocatable.Cpu().MilliValue(), MemBytes: n.Status.Allocatable.Memory().Value()},
 			Labels:      map[string]string{}, Taints: []Taint{}, Addresses: c.Addresses,
 			TraefikReady: traefik[c.Name], FencingReady: fencing[c.Name], EtcdMember: c.Role == "server"}
+		if w := st.Windows[c.Name]; w != nil && st.Maintenance[c.Name] && now.Before(w.Until) {
+			sn.Maintenance = &SnapMaint{Since: rfc3339(w.Since), Until: rfc3339(w.Until)}
+		}
 		if !c.Ready {
 			for _, cond := range n.Status.Conditions {
 				if cond.Type == corev1.NodeReady && !cond.LastTransitionTime.IsZero() {
@@ -184,6 +187,9 @@ func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
 		snap.Nodes = append(snap.Nodes, sn)
 	}
 	snap.Errors = append(snap.Errors, s.remediationErrors()...)
+	if len(st.MaintExpired) > 0 {
+		snap.MaintenanceExpired = append([]MaintEvent{}, st.MaintExpired...)
+	}
 	ids := make([]string, 0, len(st.Nodes))
 	for id := range st.Nodes {
 		ids = append(ids, id)

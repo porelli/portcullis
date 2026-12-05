@@ -118,6 +118,11 @@ type fakeAgents struct {
 	// cutClears: a MeshRevoke clears that survivor's peers / device_peers /
 	// flannel_peers overrides (the nodeagent dropped them).
 	cutClears bool
+	// hang: that survivor's /v1/health never answers (until its context
+	// ends); onHealth runs first on every call (outside mu).
+	hang      map[string]bool
+	onHealth  func(id string)
+	onUpgrade func() // after an UpgradeAgent took effect (with mu held: no f.mu inside)
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {
@@ -148,7 +153,17 @@ func (f *fakeAgents) revokesSent() []string {
 	return append([]string{}, f.meshRevs...)
 }
 
-func (f *fakeAgents) Health(_ context.Context, id, meshIP string) (*AgentHealth, error) {
+func (f *fakeAgents) Health(ctx context.Context, id, meshIP string) (*AgentHealth, error) {
+	f.mu.Lock()
+	probe, hang := f.onHealth, f.hang[id]
+	f.mu.Unlock()
+	if probe != nil {
+		probe(id)
+	}
+	if hang {
+		<-ctx.Done()
+		return nil, errors.New("nodeagent " + id + " /v1/health: " + ctx.Err().Error())
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.down[id] {
@@ -217,6 +232,9 @@ func (f *fakeAgents) UpgradeAgent(_ context.Context, id, _ string, sums map[stri
 		return "", err
 	}
 	f.upgrades = append(f.upgrades, id+":"+sums["amd64"][:4]+":"+sums["arm64"][:4])
+	if f.onUpgrade != nil {
+		f.onUpgrade()
+	}
 	return "upgraded", nil
 }
 
@@ -237,6 +255,9 @@ func (f *fakeAgents) EtcdRemoveMember(_ context.Context, via, _, node, mesh stri
 type fakeBoot struct {
 	mu      sync.Mutex
 	current string
+	// onReady runs on every readyz check (outside mu): a test's probe of
+	// the restart wait.
+	onReady func()
 }
 
 func (f *fakeBoot) AgentStatus(_ context.Context, _, token string) (int, error) {
@@ -253,6 +274,12 @@ func (f *fakeBoot) AgentStatus(_ context.Context, _, token string) (int, error) 
 }
 
 func (f *fakeBoot) Ready(ctx context.Context, ip, token string) (int, error) {
+	f.mu.Lock()
+	probe := f.onReady
+	f.mu.Unlock()
+	if probe != nil {
+		probe()
+	}
 	return f.AgentStatus(ctx, ip, nodeCredential(token))
 }
 
@@ -347,7 +374,7 @@ func mkNode(n nodeSpec) *corev1.Node {
 	}
 	ann, _ := json.Marshal(map[string][]string{"lan": nonNil(n.lan), "public": nonNil(n.public)})
 	last := n.mesh[strings.LastIndex(n.mesh, ".")+1:]
-	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.name, Labels: labels, Annotations: map[string]string{annAddresses: string(ann),
+	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.name, ResourceVersion: "1", Labels: labels, Annotations: map[string]string{annAddresses: string(ann),
 		"flannel.alpha.coreos.com/backend-data": `{"PublicKey":"` + flannelTestKey(n.name) + `"}`}},
 		Spec: corev1.NodeSpec{PodCIDR: "10.42." + last + ".0/24"},
 		Status: corev1.NodeStatus{
@@ -585,7 +612,7 @@ func (h *harness) syncParams(t testing.TB) {
 func (h *harness) withDynamic(objs ...runtime.Object) *dynfake.FakeDynamicClient {
 	sch := runtime.NewScheme()
 	kinds := map[schema.GroupVersionResource]string{
-		gvrCNPGCluster: "ClusterList", gvrLonghornNode: "NodeList", gvrLonghornReplica: "ReplicaList", gvrLonghornVolume: "VolumeList"}
+		gvrCNPGCluster: "ClusterList", gvrLonghornNode: "NodeList", gvrLonghornReplica: "ReplicaList", gvrLonghornVolume: "VolumeList", gvrSNR: "SelfNodeRemediationList"}
 	d := dynfake.NewSimpleDynamicClientWithCustomListKinds(sch, kinds, objs...)
 	h.s.dyn = d
 	return d

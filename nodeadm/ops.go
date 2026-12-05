@@ -684,6 +684,10 @@ func (s *Server) rotateOne(ctx context.Context, op *revokeOp) error {
 		return errors.New("no supervisor check")
 	}
 	if cur != newTok {
+		// A survivor-affecting step (M3-c/d) from the rotate until its k3s
+		// is seen back on the new token (or the wait gives up).
+		done := s.survivorStep()
+		defer done()
 		if st, err := s.bootstrap.Status(ctx, rot.Mesh, newTok); err != nil || st != http.StatusOK {
 			// Not in effect yet: rotate (the nodeagent authenticates with its
 			// own token file, the old one).
@@ -775,19 +779,25 @@ func (s *Server) applyTokens(ctx context.Context, op *revokeOp, final bool, appl
 		if err := s.waitQuorum(ctx, "restarting "+n.Name+"'s k3s", gate, s.quorumBudget(op)); err != nil {
 			return err
 		}
-		if err := s.agents.TokenRotate(ctx, n.Name, n.Mesh, srv, "apply"); err != nil {
-			return fmt.Errorf("token apply on %s: %w", n.Name, redactErr(err, srv, nodeCredential(srv)))
-		}
 		// Restarted before the next one (found live, agent-token fix): the
 		// nodeagent restarts k3s --no-block and the Node stays Ready for a
 		// while, so Ready alone let every server restart at once (the API
 		// and etcd's quorum gone for a minute). k3s's readyz answering the
 		// new token's node credential proves the restart is done (its old
-		// process accepts only the token it started with), then Ready.
-		if err := s.waitToken(ctx, n, srv); err != nil {
-			return err
-		}
-		if err := s.waitReady(ctx, n.Name); err != nil {
+		// process accepts only the token it started with), then Ready. The
+		// whole of it is one survivor-affecting step (M3-c/d): in flight
+		// until the node is seen back, or the waits give up.
+		if err := func() error {
+			done := s.survivorStep()
+			defer done()
+			if err := s.agents.TokenRotate(ctx, n.Name, n.Mesh, srv, "apply"); err != nil {
+				return fmt.Errorf("token apply on %s: %w", n.Name, redactErr(err, srv, nodeCredential(srv)))
+			}
+			if err := s.waitToken(ctx, n, srv); err != nil {
+				return err
+			}
+			return s.waitReady(ctx, n.Name)
+		}(); err != nil {
 			return err
 		}
 		*applied = append(*applied, n.Name)

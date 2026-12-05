@@ -204,6 +204,7 @@ func (s *Server) InternalHandler() http.Handler {
 	mux.HandleFunc("POST /v1/nodes/{id}/cordon", s.internal(true, false, s.handleCordon(true)))
 	mux.HandleFunc("POST /v1/nodes/{id}/uncordon", s.internal(true, false, s.handleCordon(false)))
 	mux.HandleFunc("POST /v1/nodes/{id}/drain", s.internal(true, false, s.handleDrain))
+	mux.HandleFunc("POST /v1/nodes/{id}/maintenance", s.internal(true, false, s.handleMaintenance))
 	mux.HandleFunc("DELETE /v1/nodes/{id}", s.internal(true, false, s.handleRemove))
 	return mux
 }

@@ -92,6 +92,9 @@ type SnapNode struct {
 	TraefikReady  bool              `json:"traefik_ready"`
 	FencingReady  bool              `json:"fencing_ready"`
 	EtcdMember    bool              `json:"etcd_member"`
+	// Maintenance: its maintenance window while one holds (omitted
+	// otherwise).
+	Maintenance *SnapMaint `json:"maintenance,omitempty"`
 }
 
 type SnapEnrolling struct {
@@ -172,12 +175,16 @@ type Snapshot struct {
 	// op past the token apply, or RevokeMeshMax after it started, or
 	// finished), sorted: the Hub plans none of them again and marks their
 	// peers removed (Task 33b review C1).
-	MeshCut  []string  `json:"mesh_cut"`
-	Pods     []SnapPod `json:"pods"`
-	Quorum   Quorum    `json:"quorum"`
-	Postgres Postgres  `json:"postgres"`
-	Volumes  []Volume  `json:"volumes"`
-	Errors   []string  `json:"errors"`
+	MeshCut []string `json:"mesh_cut"`
+	// MaintenanceExpired: the maintenance windows that ended on their own
+	// (the last 32, Seq increasing; omitted when none): the Hub audits each
+	// once.
+	MaintenanceExpired []MaintEvent `json:"maintenance_expired,omitempty"`
+	Pods               []SnapPod    `json:"pods"`
+	Quorum             Quorum       `json:"quorum"`
+	Postgres           Postgres     `json:"postgres"`
+	Volumes            []Volume     `json:"volumes"`
+	Errors             []string     `json:"errors"`
 	// pressure: node → condition (pressureConditions) → True; metrics only.
 	pressure map[string]map[string]bool
 }

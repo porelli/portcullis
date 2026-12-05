@@ -250,7 +250,7 @@ func (s *Server) remediationInputs(ctx context.Context) ([]remediationNode, []re
 		}
 		rn := remediationNode{Name: c.Name, Site: c.Site, Class: c.Class, Ready: c.Ready, Replicated: replicated[c.Name]}
 		rn.ExcludeLabel = c.Node.Labels[labelExclude] == "true"
-		rn.Excluded = (c.Node.Spec.Unschedulable && st.Maintenance[c.Name]) || rn.ExcludeLabel ||
+		rn.Excluded = (c.Node.Spec.Unschedulable && st.maintained(c.Name, s.now())) || rn.ExcludeLabel ||
 			st.Ops[c.Name] != nil || (rec != nil && rec.Removed)
 		rn.LastRemediated = st.Remediations[c.Name]
 		for _, cond := range c.Node.Status.Conditions {
@@ -302,6 +302,9 @@ func (s *Server) remediate(ctx context.Context) {
 	if !s.leader.Leading() || s.dyn == nil || s.cfg.FencingNS == "" {
 		return
 	}
+	// A maintenance window past its end gives the node back to fencing
+	// first (maintenance.go).
+	s.expireMaintenance(ctx)
 	nodes, crs, unknown, err := s.remediationInputs(ctx)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {

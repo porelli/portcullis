@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/client-go/dynamic"
@@ -121,12 +122,15 @@ type Timing struct {
 	// revoke's k3s restart or its mesh cut (3 min; never past
 	// revokeMeshMax before the cut; Task 33b ruling A).
 	Quorum time.Duration
+	// FinalCheck: the total deadline of the last cut-off check before the
+	// taint, every survivor asked in parallel (5 s; M3-b).
+	FinalCheck time.Duration
 }
 
 func defaultTiming() Timing {
 	return Timing{Poll: 2 * time.Second, PDBRefusal: 120 * time.Second, DrainMax: 10 * time.Minute,
 		NodeReady: 5 * time.Minute, LonghornEvict: 10 * time.Minute, NodeGone: 5 * time.Minute, RemovedConfirm: 90 * time.Second,
-		Fence: fenceTime, Detach: 5 * time.Minute, Cutoff: time.Minute, Quorum: 3 * time.Minute}
+		Fence: fenceTime, Detach: 5 * time.Minute, Cutoff: time.Minute, Quorum: 3 * time.Minute, FinalCheck: 5 * time.Second}
 }
 
 // Server is nodeadm.
@@ -171,8 +175,21 @@ type Server struct {
 	// cutOffCheck replaces cutOffReasons (tests of other steps only: the
 	// harness proves every revoked node cut off unless a test uses the real one).
 	cutOffCheck func(context.Context, *revokeOp) []string
-	upMu        sync.Mutex
-	upgraded    map[string]string
+	// afterProof runs once the unlocked cut-off proof passed, before the op
+	// lock is taken back (tests: the evidence changing in that gap).
+	afterProof func()
+	// afterFinalCheck runs after the unlocked last check, before the lock is
+	// taken back (tests: a change in that gap).
+	afterFinalCheck func()
+	// opGen: nodeadm's global generation (M3-c), bumped by every change
+	// of its state (any op's) and around every survivor-affecting step
+	// (survivorStep: a token rotate / apply and its k3s restart, an etcd
+	// member removal, a nodeagent upgrade, a mesh cut, a Node delete);
+	// inflight counts those steps running. Both are cut-off evidence.
+	opGen    atomic.Uint64
+	inflight atomic.Int64
+	upMu     sync.Mutex
+	upgraded map[string]string
 	// probe confirms the removed-node params (removedparams.go);
 	// removedMu serialises their writes, removedProven is the last
 	// generation/resourceVersion every API server confirmed.

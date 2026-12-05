@@ -46,6 +46,7 @@ run at another site's server and write DNS when main's uplink is down
     (dict "name" "HTTP2_PING_TIMEOUT_SECONDS" "value" "2")
     (dict "name" "POD_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.name")))
     (dict "name" "POD_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace")))
+    (dict "name" "HOST_IP" "valueFrom" (dict "fieldRef" (dict "fieldPath" "status.hostIP")))
     (dict "name" "FRONTDOOR_NODEADM_URL" "value" (printf "https://nodeadm.%s.svc:8443" .Values.ha.nodeadmNamespace))
     (dict "name" "FRONTDOOR_CREDENTIALS_FILE" "value" "/run/portcullis/frontdoor/credentials.json")
     (dict "name" "FRONTDOOR_TLS_DIR" "value" "/run/portcullis/frontdoor-tls")

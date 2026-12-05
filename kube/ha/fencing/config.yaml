@@ -28,6 +28,11 @@ spec:
   # 1). Peers vouch for a node whose own API checks fail.
   peerUpdateInterval: 30s
   isSoftwareRebootEnabled: true
+  # Pinned (ruling R-FU2-SNR): SNR v0.13.0's CRD default, the value every
+  # passing VM drill ran with (partition, power_off, lose_small, revoke);
+  # pinned so an SNR default change can't move it. 0 vs 1 on server-only
+  # clusters is a follow-up that needs its own VM drill.
+  minPeersForRemediation: 1
   customDsTolerations:
     - {key: portcullis.io/small, operator: Exists, effect: NoSchedule}
     - {key: nodeadm.portcullis/unlabelled, operator: Exists, effect: NoSchedule}

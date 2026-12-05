@@ -1097,6 +1097,67 @@ def ha_vm_lose_small() -> None:
     wait_for(f"{small} Ready again", lambda: node_ready(small), 300, 5)
 
 
+def ha_vm_maintenance_reboot() -> None:
+    """HA follow-ups 2, item 1: a planned reboot in maintenance mode. A
+    main server (never vm1) put in maintenance (`ha maintenance <n> on
+    --confirm`: 3 servers leave 2) is cordoned and drained, the HA view
+    shows its window; it reboots under 60 sign-ins (at most 3 fail): no
+    SelfNodeRemediation for it at any time and exactly one new boot (no
+    fence), back Ready; `off` uncordons it and the window is gone."""
+    victim = fresh_victim(need_fence=False)
+    h = node_vm(victim)
+    s: Session = state["session"]
+    out = pc("ha", "maintenance", victim, "on", "--confirm", timeout=1200)
+    assert f"{victim}: maintenance on until" in out, f"maintenance on: {out[-400:]}"
+    note(f"ha_vm_maintenance_reboot: {victim} ({h}) in maintenance: {out.strip().splitlines()[0][:200]}")
+    try:
+        n = Kj("get", "node", victim)
+        assert n["spec"].get("unschedulable"), f"{victim} isn't cordoned in maintenance"
+        view = json.loads(pc("ha", "status", "--json", timeout=180)).get("hub") or {}
+        mine = next((x for x in view.get("nodes", []) if x.get("name") == victim), {})
+        assert (mine.get("maintenance") or {}).get("until"), f"the HA view doesn't show {victim}'s window: {mine}"
+        snr_seen: list[str] = []
+
+        def no_snr() -> None:
+            try:
+                items = Kj("-n", "portcullis-fencing", "get", "selfnoderemediations").get("items", [])
+            except Exception:  # noqa: BLE001  (the API moving: next look)
+                return
+            if any(x["metadata"]["name"] == victim for x in items):
+                snr_seen.append(time.strftime("%H:%M:%S"))
+        b0 = boot_id(h)
+        assert b0, f"{h}'s boot id unreadable before its reboot: {ssh_probe(h)}"
+
+        def reboot() -> None:
+            vm(h, "sudo systemctl reboot", check=False, timeout=30, mux=False)
+        acts = [(5, reboot)] + [(i, no_snr) for i in range(6, 60, 3)]
+        failed = signin_loop(s, 60, acts)
+        b1 = wait_for(f"{h} booted again", lambda: (lambda b: b if b and b != b0 else None)(boot_id(h)), 300, 5)
+
+        def back() -> bool:
+            no_snr()
+            return node_ready(victim) and vm(h, "systemctl is-active k3s 2>/dev/null", check=False, timeout=15).strip() == "active"
+        wait_for(f"{victim} back Ready after its reboot", back, 600, 10)
+        # A fence would reset it once more as it boots: watch a while longer.
+        t_end = time.time() + 120
+        while time.time() < t_end:
+            no_snr()
+            time.sleep(10)
+        assert not snr_seen, f"{victim} got a SelfNodeRemediation while in maintenance (at {snr_seen})"
+        assert boot_id(h) == b1, f"{h} booted a second time after its reboot (fenced while in maintenance)"
+        assert failed <= 3, f"{failed} of 60 sign-ins failed during the maintenance reboot (> 3)"
+    finally:
+        off = pc("ha", "maintenance", victim, "off", timeout=300, check=False)
+    assert f"{victim}: maintenance off" in off, f"maintenance off: {off[-300:]}"
+    n = Kj("get", "node", victim)
+    assert not n["spec"].get("unschedulable"), f"{victim} still cordoned after maintenance off"
+    view = json.loads(pc("ha", "status", "--json", timeout=180)).get("hub") or {}
+    mine = next((x for x in view.get("nodes", []) if x.get("name") == victim), {})
+    assert not mine.get("maintenance"), f"{victim}'s window still shown after off: {mine}"
+    note(f"ha_vm_maintenance_reboot: {victim} rebooted in maintenance: one boot, no remediation, {failed} of 60 sign-ins failed; off → uncordoned")
+    settle()
+
+
 def rollout_restart(name: str, ns: str = NS) -> None:
     K("-n", ns, "rollout", "restart", f"{workload_kind(name, ns)}/{name}")
 
@@ -2150,6 +2211,7 @@ def main() -> int:
         check("ha_vm_disk_full: a storage node's disk filled, Longhorn reports it, volumes healthy", ha_vm_disk_full)
         check("ha_vm_lose_small: the third server lost, quorum holds, sign-in works", ha_vm_lose_small)
         check("ha_vm_rolling_upgrade: a rolling restart under the sign-in loop, ≤ 5 of 300 fail", ha_vm_rolling_upgrade)
+        check("ha_vm_maintenance_reboot: a server in maintenance reboots: no fence, sign-in unaffected, off uncordons", ha_vm_maintenance_reboot)
         check("ha_vm_site_uplink_down: edge's uplink lost then main's; the other site keeps serving", ha_vm_site_uplink_down)
         check("ha_vm_site_down: edge powered off, quorum holds, its address removed but never the last", ha_vm_site_down)
         check("ha_vm_nat_relay: vm2, then vm4 too, behind a real NAT: vm2 ↔ vm4 keeps working, sign-in unaffected", ha_vm_nat_relay)

@@ -4,18 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -1055,4 +1059,413 @@ func TestRevokeMeshCutWhileQuorumParked(t *testing.T) {
 	if snap, _ := h.s.takeSnapshot(context.Background()); !slices.Equal(snap.MeshCut, []string{"n2"}) {
 		t.Fatalf("mesh_cut %v", snap.MeshCut)
 	}
+}
+
+// TestProofReleasesOpLock (Task 33b review M3): the cut-off proof waits up
+// to T_fence + 1 min, and it runs without nodeadm's op lock: a drain (or a
+// removal, or another revoke's steps) during a parked revoke's proof goes
+// on at once instead of queueing behind it.
+func TestProofReleasesOpLock(t *testing.T) {
+	h := revokeHarness(t, 2*time.Second, 2*time.Second)
+	inProof := make(chan struct{})
+	var once sync.Once
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string {
+		once.Do(func() { close(inProof) })
+		return []string{"its Node is Ready"}
+	}
+	done := make(chan int, 1)
+	go func() { done <- h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil).Code }()
+	select {
+	case <-inProof:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the revoke never reached its cut-off proof")
+	}
+	start := time.Now()
+	if w := h.internal(clientHub, "POST", "/v1/nodes/n4/drain", map[string]any{}); w.Code != 204 {
+		t.Fatalf("drain n4 during the proof: %d %s", w.Code, w.Body)
+	}
+	if el := time.Since(start); el > time.Second {
+		t.Fatalf("the drain waited %v behind the revoke's cut-off proof (the op lock held through it)", el)
+	}
+	if code := <-done; code != 409 {
+		t.Fatalf("revoke: %d, want 409 cutoff_pending (never proven)", code)
+	}
+	// The lock is the op's again after the proof: a second drain still works.
+	if w := h.internal(clientHub, "POST", "/v1/nodes/n4/drain", map[string]any{}); w.Code != 204 {
+		t.Fatalf("drain after the proof: %d %s", w.Code, w.Body)
+	}
+}
+
+// M3-b (the second security review of the M3 change): the last check
+// before the taint runs without the op lock, every survivor asked in
+// parallel under one deadline, and records the versions it stood on;
+// under the lock only those cheap reads are repeated, any change is
+// cutoff_pending, and the taint Patch carries the recorded Node
+// resourceVersion.
+
+// opLockProbe fails the test when a survivor is asked while opMu is held.
+func opLockProbe(t *testing.T, h *harness) *atomic.Int32 {
+	var held atomic.Int32
+	h.agents.mu.Lock()
+	h.agents.onHealth = func(string) {
+		if h.s.opMu.TryLock() {
+			h.s.opMu.Unlock()
+		} else {
+			held.Add(1)
+		}
+	}
+	h.agents.mu.Unlock()
+	return &held
+}
+
+// TestProofRecheckedUnlocked: the node's links come back after the proof
+// passed: the last (unlocked) check sees it, no taint.
+func TestProofRecheckedUnlocked(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	attachVolume(t, h, "n2", "pvc-hub-state")
+	ev := watchOutOfService(t, h, true)
+	var back atomic.Bool
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string {
+		if back.Load() {
+			return []string{"its Node is Ready"}
+		}
+		return nil
+	}
+	h.s.afterProof = func() { back.Store(true) }
+	w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), kindCutoffPending) || !strings.Contains(w.Body.String(), "its Node is Ready") {
+		t.Fatalf("revoke: %d %s; want 409 cutoff_pending naming the fresh reason", w.Code, w.Body)
+	}
+	if got := ev.list(); got != "" {
+		t.Fatalf("events %q: tainted on old evidence", got)
+	}
+	back.Store(false)
+	h.s.afterProof = nil
+	if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+		t.Fatalf("revoke once cut off: %d %s", w.Code, w.Body)
+	}
+	if got := ev.list(); got != "oos:n2 delete:n2" {
+		t.Fatalf("events %q", got)
+	}
+}
+
+// TestProofEvidenceChangedBeforeLock: a change between the last check and
+// the lock — the revoked node's Node or Lease, another op's state change
+// (nodeadm's global generation, M3-c), a survivor step running — is
+// cutoff_pending, never a taint, and the full proof runs again; only a
+// survivor's Node version alone gets a fresh last check (1c32a24, narrowed
+// by its security review).
+func TestProofEvidenceChangedBeforeLock(t *testing.T) {
+	var running func()
+	for _, c := range []struct {
+		name, why string
+		change    func(t *testing.T, h *harness)
+	}{
+		{"its Node", "its Node", func(t *testing.T, h *harness) {
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n2", metav1.GetOptions{})
+			n.Labels["e2e-touch"] = "1"
+			n.ResourceVersion = "77"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"its lease", "its Node lease", func(t *testing.T, h *harness) {
+			l, _ := h.kube.CoordinationV1().Leases("kube-node-lease").Get(context.Background(), "n2", metav1.GetOptions{})
+			l.ResourceVersion = "78"
+			if _, err := h.kube.CoordinationV1().Leases("kube-node-lease").Update(context.Background(), l, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// Its Node and a survivor's together: still the revoked node's
+		// change, never a survivors-only re-check (security review of 1c32a24).
+		{"its Node and a survivor's", "its Node", func(t *testing.T, h *harness) {
+			for name, rv := range map[string]string{"n2": "81", "n1": "82"} {
+				n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), name, metav1.GetOptions{})
+				n.ResourceVersion = rv
+				if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{"its lease and a survivor's Node", "its Node lease", func(t *testing.T, h *harness) {
+			l, _ := h.kube.CoordinationV1().Leases("kube-node-lease").Get(context.Background(), "n2", metav1.GetOptions{})
+			l.ResourceVersion = "83"
+			if _, err := h.kube.CoordinationV1().Leases("kube-node-lease").Update(context.Background(), l, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+			n.ResourceVersion = "84"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"another op's mutation and a survivor's Node", "another nodeadm step", func(t *testing.T, h *harness) {
+			if err := h.s.mutate(context.Background(), func(st *nodeadmState) error { st.Remediations["n4"] = vecNow; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+			n.ResourceVersion = "85"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The op record itself (security review of 1c32a24).
+		{"the op record", "the op", func(t *testing.T, h *harness) {
+			if err := h.s.mutate(context.Background(), func(st *nodeadmState) error {
+				if o := st.Ops["n2"]; o != nil {
+					o.LastError = "changed in the gap"
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// M3-c: another op's state change (not this op's record).
+		{"another op's mutation", "another nodeadm step", func(t *testing.T, h *harness) {
+			if err := h.s.mutate(context.Background(), func(st *nodeadmState) error { st.Remediations["n4"] = vecNow; return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// M3-c: a survivor-affecting step running in the gap (a token apply).
+		{"a survivor step running", "another nodeadm step", func(t *testing.T, h *harness) {
+			running = h.s.survivorStep()
+		}},
+		// M3-c: a survivor's Node changed (its resourceVersion).
+		{"a survivor's Node", "the survivors", func(t *testing.T, h *harness) {
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+			n.ResourceVersion = "91"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+			ev := watchOutOfService(t, h, true)
+			h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+			once := sync.Once{}
+			var checks atomic.Int32
+			h.s.afterFinalCheck = func() { checks.Add(1); once.Do(func() { c.change(t, h) }) }
+			w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+			if running != nil {
+				// A survivor step still running: never judged, never tainted
+				// meanwhile, on any try.
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "another nodeadm step") || ev.list() != "" {
+					t.Fatalf("revoke with a survivor step running: %d %s, events %q", w.Code, w.Body, ev.list())
+				}
+				running()
+				running = nil
+				if w = h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+					t.Fatalf("revoke once the step ended: %d %s", w.Code, w.Body)
+				}
+			} else if c.why == "the survivors" {
+				// Only the survivors' Node versions moved: the last check is
+				// repeated (finalCheckTries), fresh, and the taint goes on it.
+				if w.Code != 204 || checks.Load() != 2 {
+					t.Fatalf("revoke: %d %s, %d last checks: want the taint only after a second, fresh check", w.Code, w.Body, checks.Load())
+				}
+				if !strings.Contains(h.logs.String(), "the evidence changed since the last check: checking again") {
+					t.Fatal("the re-check isn't logged")
+				}
+			} else {
+				// The revoked node's own Node or Lease, the op record or the
+				// global generation (security review of 1c32a24): never a
+				// re-check, cutoff_pending, no taint; the full T_fence proof
+				// runs again on the next try.
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "the evidence changed since the last check ("+c.why) || checks.Load() != 1 {
+					t.Fatalf("revoke: %d %s, %d last checks; want cutoff_pending naming %q after one check", w.Code, w.Body, checks.Load(), c.why)
+				}
+				if got := ev.list(); got != "" {
+					t.Fatalf("events %q: tainted although %s changed", got, c.why)
+				}
+				proofs := strings.Count(h.logs.String(), "waiting for the node to be cut off before the out-of-service taint")
+				if w = h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+					t.Fatalf("revoke again: %d %s", w.Code, w.Body)
+				}
+				if again := strings.Count(h.logs.String(), "waiting for the node to be cut off before the out-of-service taint"); again != proofs+1 {
+					t.Fatalf("the proof ran %d more times, want 1 (the full T_fence proof again)", again-proofs)
+				}
+			}
+			if got := ev.list(); got != "oos:n2 delete:n2" {
+				t.Fatalf("events %q", got)
+			}
+		})
+	}
+}
+
+// TestProofTaintPreconditioned: the taint Patch carries the Node's
+// resourceVersion from the last check: a Node changed after the lock's
+// reads (here: answered as a conflict) isn't tainted.
+func TestProofTaintPreconditioned(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+	var rv atomic.Value
+	h.s.afterFinalCheck = func() {
+		n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n2", metav1.GetOptions{})
+		rv.Store(n.ResourceVersion)
+	}
+	var seen atomic.Value
+	h.kube.PrependReactor("patch", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		p := string(a.(k8stesting.PatchAction).GetPatch())
+		if strings.Contains(p, taintOutOfService) {
+			seen.Store(p)
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, "n2", errors.New("changed"))
+		}
+		return false, nil, nil
+	})
+	w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "its Node changed just before the out-of-service taint") {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body)
+	}
+	p, _ := seen.Load().(string)
+	if want, _ := rv.Load().(string); want == "" || !strings.Contains(p, `"resourceVersion":"`+want+`"`) {
+		t.Fatalf("the taint patch %q doesn't carry the checked resourceVersion %q", p, want)
+	}
+}
+
+// TestProofHangingSurvivor: a survivor that never answers can't stall the
+// last check past its deadline, isn't proof, and nobody holds the op lock
+// while it is asked.
+func TestProofHangingSurvivor(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	h.s.timing.FinalCheck = 300 * time.Millisecond
+	ev := watchOutOfService(t, h, true)
+	held := opLockProbe(t, h)
+	// The proof itself is the hook's; the last check is the real one, with
+	// n3 hanging.
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+	h.s.afterProof = func() {
+		h.s.cutOffCheck = nil
+		h.agents.mu.Lock()
+		h.agents.hang = map[string]bool{"n3": true}
+		h.agents.mu.Unlock()
+	}
+	start := time.Now()
+	w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "n3's nodeagent doesn't answer") {
+		t.Fatalf("revoke: %d %s; want cutoff_pending naming the silent n3", w.Code, w.Body)
+	}
+	if got := ev.list(); got != "" {
+		t.Fatalf("events %q: tainted with a survivor silent", got)
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("the revoke took %v: the last check's deadline didn't hold", el)
+	}
+	if n := held.Load(); n != 0 {
+		t.Fatalf("a survivor was asked %d time(s) with the op lock held", n)
+	}
+}
+
+// TestSurvivorStepUntilBack (review of the M3-c counter): a token rotate
+// or apply is in flight until its k3s answers on the new token (the
+// restart wait), an agent upgrade until the agent answers again: every
+// poll of those waits sees a survivor step running, and a cut-off check
+// meanwhile is never clean.
+func TestSurvivorStepUntilBack(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+	var polls, idle atomic.Int32
+	h.boot.mu.Lock()
+	h.boot.onReady = func() {
+		polls.Add(1)
+		if h.s.inflight.Load() == 0 {
+			idle.Add(1)
+		}
+		if ev, err := h.s.cutOffEvidence(context.Background(), &revokeOp{Node: "n2"}); err == nil && !ev.busy {
+			idle.Add(1)
+		}
+	}
+	h.boot.mu.Unlock()
+	if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body)
+	}
+	if polls.Load() == 0 {
+		t.Fatal("no restart wait was polled")
+	}
+	if n := idle.Load(); n != 0 {
+		t.Fatalf("%d restart-wait poll(s) saw no survivor step in flight (the step ended before the survivor was back)", n)
+	}
+	if h.s.inflight.Load() != 0 {
+		t.Fatal("a survivor step is still counted after the revoke")
+	}
+}
+
+func TestSurvivorStepUpgradeUntilBack(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	var seen, idle atomic.Int32
+	upgraded := atomic.Bool{}
+	h.agents.mu.Lock()
+	h.agents.onHealth = func(string) {
+		if upgraded.Load() {
+			seen.Add(1)
+			if h.s.inflight.Load() == 0 {
+				idle.Add(1)
+			}
+		}
+	}
+	h.agents.mu.Unlock()
+	h.agents.onUpgrade = func() { upgraded.Store(true) }
+	if _, err := h.s.upgradeAgent(context.Background(), clusterNode{Name: "n3", Mesh: "10.215.0.3"}, map[string]string{"amd64": strings.Repeat("b", 64), "arm64": strings.Repeat("c", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Load() == 0 {
+		t.Fatal("the upgraded agent wasn't asked again before the step ended")
+	}
+	if idle.Load() != 0 || h.s.inflight.Load() != 0 {
+		t.Fatalf("the upgrade's step ended before the agent was back (idle polls %d, in flight %d)", idle.Load(), h.s.inflight.Load())
+	}
+}
+
+// TestFinalCheckRetried (VM run 47498932655: a survivor's Node changed
+// during the last check — a status update after the token apply's restarts
+// — and the whole T_fence proof started again, past the CLI's wait): a
+// version change between the last check and the lock repeats only the last
+// check (fresh evidence, fresh versions), at most finalCheckTries times;
+// the T_fence proof isn't repeated. A change on every try never taints.
+func TestFinalCheckRetried(t *testing.T) {
+	bump := func(t *testing.T, h *harness) {
+		n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+		n.ResourceVersion = fmt.Sprint(time.Now().UnixNano())
+		if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("once: retried, tainted, one proof", func(t *testing.T) {
+		h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+		ev := watchOutOfService(t, h, true)
+		h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+		var proofs, checks atomic.Int32
+		h.s.afterProof = func() { proofs.Add(1) }
+		h.s.afterFinalCheck = func() {
+			if checks.Add(1) == 1 {
+				bump(t, h)
+			}
+		}
+		if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+			t.Fatalf("revoke: %d %s", w.Code, w.Body)
+		}
+		if got := ev.list(); got != "oos:n2 delete:n2" {
+			t.Fatalf("events %q", got)
+		}
+		if proofs.Load() != 1 || checks.Load() != 2 {
+			t.Fatalf("%d proofs, %d last checks: want the last check repeated, not the proof", proofs.Load(), checks.Load())
+		}
+	})
+	t.Run("every try: never tainted", func(t *testing.T) {
+		h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+		ev := watchOutOfService(t, h, true)
+		h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+		var checks atomic.Int32
+		h.s.afterFinalCheck = func() { checks.Add(1); bump(t, h) }
+		w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil)
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "the evidence changed since the last check (the survivors)") {
+			t.Fatalf("revoke: %d %s", w.Code, w.Body)
+		}
+		if got := ev.list(); got != "" {
+			t.Fatalf("events %q: tainted although the evidence kept changing", got)
+		}
+		if checks.Load() != finalCheckTries {
+			t.Fatalf("%d last checks, want finalCheckTries (%d)", checks.Load(), finalCheckTries)
+		}
+	})
 }

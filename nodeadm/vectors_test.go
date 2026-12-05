@@ -84,12 +84,13 @@ type apiVectors struct {
 // Every route of §20.2 and every wire kind.
 var apiRoutes = []string{
 	"POST /v1/codes", "GET /v1/cluster", "PUT /v1/nodes/{id}/labels", "POST /v1/nodes/{id}/cordon", "POST /v1/nodes/{id}/uncordon",
-	"POST /v1/nodes/{id}/drain", "DELETE /v1/nodes/{id}?mode=cooperative", "DELETE /v1/nodes/{id}?mode=revoke",
+	"POST /v1/nodes/{id}/drain", "POST /v1/nodes/{id}/maintenance", "DELETE /v1/nodes/{id}?mode=cooperative", "DELETE /v1/nodes/{id}?mode=revoke",
 	"GET /node/join.sh", "GET /node/nodeagent-{arch}", "POST /node/v1/nonce", "POST /node/v1/enrol", "POST /node/v1/join",
 	"POST /node/v1/renew", "POST /node/v1/renew/confirm",
 }
 
-var apiKinds = map[string]int{"quorum_minimum": 409, "replica_minimum": 409, "unknown_node": 404, "proof_invalid": 403, "mesh_pending": 409, "waiting_admission": 409, "not_leader": 503}
+var apiKinds = map[string]int{"quorum_minimum": 409, "replica_minimum": 409, "unknown_node": 404, "proof_invalid": 403, "mesh_pending": 409, "waiting_admission": 409, "not_leader": 503,
+	"confirm_needed": 409, "quorum_lost": 409}
 
 var k10 = regexp.MustCompile(`^K10[0-9a-f]{64}::.+$`)
 
@@ -257,11 +258,12 @@ var routeBodies = map[string][2]func() any{
 			ExpiresAt string `json:"expires_at"`
 		}{}
 	}},
-	"GET /v1/cluster":              {nil, func() any { return &snapshotBody{} }},
-	"PUT /v1/nodes/{id}/labels":    {func() any { return &labelsRequest{} }, nil},
-	"POST /v1/nodes/{id}/cordon":   {func() any { return &empty{} }, nil},
-	"POST /v1/nodes/{id}/uncordon": {func() any { return &empty{} }, nil},
-	"POST /v1/nodes/{id}/drain":    {func() any { return &empty{} }, nil},
+	"GET /v1/cluster":                 {nil, func() any { return &snapshotBody{} }},
+	"PUT /v1/nodes/{id}/labels":       {func() any { return &labelsRequest{} }, nil},
+	"POST /v1/nodes/{id}/cordon":      {func() any { return &empty{} }, nil},
+	"POST /v1/nodes/{id}/uncordon":    {func() any { return &empty{} }, nil},
+	"POST /v1/nodes/{id}/drain":       {func() any { return &empty{} }, nil},
+	"POST /v1/nodes/{id}/maintenance": {func() any { return &MaintenanceReq{} }, func() any { return &MaintenanceAnswer{} }},
 	"POST /node/v1/nonce": {func() any {
 		return &struct {
 			ServerID string `json:"server_id"`
