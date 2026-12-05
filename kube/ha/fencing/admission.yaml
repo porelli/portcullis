@@ -98,7 +98,7 @@ spec:
         {'WATCHDOG_PATH': '/dev/watchdog', 'PEER_API_SERVER_TIMEOUT': '5000000000', 'API_CHECK_INTERVAL': '10000000000',
          'PEER_UPDATE_INTERVAL': '30000000000', 'API_SERVER_TIMEOUT': '5000000000', 'PEER_DIAL_TIMEOUT': '5000000000',
          'PEER_REQUEST_TIMEOUT': '7000000000', 'MAX_API_ERROR_THRESHOLD': '2', 'IS_SOFTWARE_REBOOT_ENABLED': 'true',
-         'END_POINT_HEALTH_CHECK_URL': '', 'HOST_PORT': '30001', 'MIN_PEERS_FOR_REMEDIATION': '0'}
+         'END_POINT_HEALTH_CHECK_URL': '', 'HOST_PORT': '30001', 'MIN_PEERS_FOR_REMEDIATION': '1'}
     - name: agent
       expression: >-
         variables.sub == '' && variables.sa == 'self-node-remediation-agent' && variables.one && variables.plain

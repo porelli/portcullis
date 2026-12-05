@@ -2615,13 +2615,13 @@ def check_ha_infra():
     if (snrc.get("watchdogFilePath"), snrc.get("safeTimeToAssumeNodeRebootedSeconds")) != ("/dev/watchdog", 150) \
             or not any(t.get("key") == "portcullis.io/small" for t in snrc.get("customDsTolerations", [])):
         F.add(f"fencing config: {snrc} (watchdog /dev/watchdog, safe time 150, small tolerated: S3)")
-    # Pinned 0 (HA follow-ups 2): an SNR default change can't move it, and 1
-    # fails open on a server-only cluster (an isolated agent finds no peer
-    # and never fences itself). The agent policy pins the same value.
-    if snrc.get("minPeersForRemediation") != 0 or type(snrc.get("minPeersForRemediation")) is not int:
-        F.add(f"fencing config: minPeersForRemediation is {snrc.get('minPeersForRemediation')!r} (pinned 0: 1 fails open on server-only clusters)")
-    if "'MIN_PEERS_FOR_REMEDIATION': '0'" not in (fdir / "admission.yaml").read_text():
-        F.add("fencing admission: the agent's MIN_PEERS_FOR_REMEDIATION isn't pinned '0' (config.yaml's value)")
+    # Pinned 1 (ruling R-FU2-SNR): the value every passing VM drill ran with
+    # (SNR v0.13.0's CRD default); an SNR default change can't move it. The
+    # agent policy pins the same value.
+    if snrc.get("minPeersForRemediation") != 1 or type(snrc.get("minPeersForRemediation")) is not int:
+        F.add(f"fencing config: minPeersForRemediation is {snrc.get('minPeersForRemediation')!r} (pinned 1, R-FU2-SNR)")
+    if "'MIN_PEERS_FOR_REMEDIATION': '1'" not in (fdir / "admission.yaml").read_text():
+        F.add("fencing admission: the agent's MIN_PEERS_FOR_REMEDIATION isn't pinned '1' (config.yaml's value)")
     if [d["kind"] for d in cfg] != ["SelfNodeRemediationConfig"]:
         F.add(f"fencing config.yaml: {[d['kind'] for d in cfg]} (only the SelfNodeRemediationConfig: nodeadm creates the remediations)")
     # The pod policies' admission vectors (fix round 1, security review):
