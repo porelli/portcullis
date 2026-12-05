@@ -3311,6 +3311,7 @@ ha_status() {
   if kube_ha_on; then
     local sp; sp="$(_ha_spread_lines)"
     if [ -n "$sp" ]; then printf '\nNot spread:\n'; printf '%s\n' "$sp" | sed 's/^/  /'; fi
+    _ha_colocated_section
   fi
 }
 
@@ -3570,6 +3571,86 @@ kube_stuck_replicas_lines() {
   done < <(printf '%s' "$j" | jq -r '.[] | select(.local) | [.set, .pod, .claim, .node, (.reason // "stuck")] | @tsv')
 }
 
+# ── two members of a StatefulSet with their local volumes on one server
+# (follow-up of Task 33b ruling B) ──
+# Made before ruling A (ha repair-replicas re-makes a member only on a
+# free server): a repair that ran while fewer servers lived than members
+# could put a member's new local volume next to a sibling's. Losing that
+# server loses both copies, and its next reboot can leave one member
+# unschedulable for good (the spread refuses a second member there: VM run
+# 46578880082). Detection only (no back-compat before a release): `status`
+# and `ha status` warn; nothing is moved or deleted. Entries: set, node,
+# pods, claims, for every set with two or more members whose
+# portcullis-core local-path volume is pinned to the same single server.
+_HA_COLOCATED_JQ='
+  ($pvcs | map({key: .metadata.name, value: .}) | from_entries) as $c
+  | ($pvs | map({key: .metadata.name, value: .}) | from_entries) as $v
+  | [ $pods[] | select(.metadata.deletionTimestamp == null)
+      | ((.metadata.ownerReferences // []) | map(select(.kind == "StatefulSet")) | .[0].name // null) as $set
+      | select($set != null)
+      | .metadata.name as $pod
+      | [.spec.volumes[]? | .persistentVolumeClaim.claimName // empty][] as $cn
+      | ($c[$cn] // null) as $pvc
+      | select($pvc != null and ($pvc.spec.volumeName // "") != "")
+      | ($v[$pvc.spec.volumeName] // null) as $pv
+      | select($pv != null
+          and ($pv.metadata.annotations["pv.kubernetes.io/provisioned-by"] // "") == "portcullis.io/local-path"
+          and $pv.spec.hostPath != null and ($pv.spec.storageClassName // "") == "portcullis-core")
+      | ([($pv.spec.nodeAffinity.required.nodeSelectorTerms // [])[] | (.matchExpressions // [])[]
+          | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] | unique) as $hosts
+      | select(($hosts | length) == 1)
+      | {set: $set, pod: $pod, claim: $cn, node: $hosts[0]} ]
+  | group_by([.set, .node]) | map(select((map(.pod) | unique | length) >= 2))
+  | map({set: .[0].set, node: .[0].node, pods: (map(.pod) | unique), claims: (map(.claim) | unique)})'
+
+# kube_colocated_volumes_json — the entries above in the core namespace;
+# null when any list can't be read (fail closed: unknown, never "none").
+kube_colocated_volumes_json() {
+  local ns d out
+  ns="$(kube_ns)"
+  d="$(mktemp -d)" || { echo null; return 0; }
+  if kube_ctl -n "$ns" get pods -o json > "$d/pods" 2>/dev/null \
+    && kube_ctl -n "$ns" get pvc -o json > "$d/pvcs" 2>/dev/null \
+    && kube_ctl get pv -o json > "$d/pvs" 2>/dev/null; then
+    out="$(jq -nc --slurpfile P "$d/pods" --slurpfile C "$d/pvcs" --slurpfile V "$d/pvs" \
+      '($P[0].items) as $pods | ($C[0].items) as $pvcs | ($V[0].items) as $pvs
+        | if ([$pods, $pvcs, $pvs] | all(type == "array")) then '"$_HA_COLOCATED_JQ"' else null end' 2>/dev/null)" || out=null
+  else
+    out=null
+  fi
+  rm -rf "$d"
+  printf '%s\n' "${out:-null}"
+}
+
+# _ha_colocated_text <json> — one plain line per entry (a line saying it
+# couldn't be checked for null); nothing for none.
+_ha_colocated_text() {
+  case "${1:-null}" in
+    null|'') echo "couldn't check whether two members of a StatefulSet share a server (the pods, claims or volumes unreadable)"; return 0 ;;
+  esac
+  printf '%s' "$1" | jq -r '.[] | (.pods | if length > 2 then (.[:-1] | join(", ")) + " and " + .[-1] else join(" and ") end) as $who
+    | "\(.set)'"'"'s \($who) keep their local volumes on one server, \(.node) (made before the free-server rule): losing \(.node) loses \(if (.pods | length) > 2 then "all their copies" else "both copies" end), and its next reboot can leave one unschedulable; detection only: see the high-availability docs, \"Two members on one server\""' 2>/dev/null
+}
+
+# kube_colocated_lines <json> — status' warnings (never a problem).
+kube_colocated_lines() {
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] && _st_line warn "kubernetes: $line"
+  done < <(_ha_colocated_text "$1")
+  return 0
+}
+
+# _ha_colocated_section — ha status' "Sharing a server:" block (nothing
+# when none).
+_ha_colocated_section() {
+  local t
+  t="$(_ha_colocated_text "$(kube_colocated_volumes_json </dev/null)")"
+  [ -n "$t" ] || return 0
+  printf '\nSharing a server:\n'
+  printf '%s\n' "$t" | sed 's/^/  /'
+}
+
 # ── fewer than three servers (Task 33b ruling A after VM run 46194242002) ──
 # Below three servers etcd has no fault tolerance: while one server is
 # down (a restart or a reboot too) the API has no quorum, and the other
@@ -3599,9 +3680,23 @@ kube_ha_servers_line() {
   esac
 }
 
+# HA_REPAIR_REFUSED_RC: `ha repair-replicas`' exit when nothing failed
+# but a member was refused for want of a free server (every live,
+# schedulable server holds a member of its set): not an error, the
+# operator adds a server first (Task 33b ruling A). 1 stays a failure, 2
+# a usage error.
+HA_REPAIR_REFUSED_RC=3
+
+# _ha_repair_refused_exit <members> — the free-server refusal said as
+# such (no ERROR), exit $HA_REPAIR_REFUSED_RC.
+_ha_repair_refused_exit() {
+  printf 'refused: add a server first, then repair: %s (no free server for it: every live, schedulable server holds a member of its set; nothing of it deleted; recorded in %s)\n' "$1" "$HA_REPAIR_RECORD_REL" >&2
+  exit "$HA_REPAIR_REFUSED_RC"
+}
+
 # ha_repair_replicas <yes> — `ha repair-replicas`.
 ha_repair_replicas() {
-  local yes="$1" j plan refused n reply ns line
+  local yes="$1" j plan refused n reply ns line nofree
   ns="$(kube_ns)"
   j="$(kube_stuck_replicas_json)"
   [ "$j" != null ] || fail "can't read the pods, claims, volumes or nodes: nothing deleted"
@@ -3625,8 +3720,12 @@ ha_repair_replicas() {
   while IFS=$'\t' read -r set pod claim vol node; do
     [ -n "$pod" ] && _ha_repair_record "$set" "$pod" "$claim" "$vol" "$node" "refused: no free server (add a server first, then repair)"
   done < <(printf '%s' "$refused" | jq -r '.[] | select(.kind != "cnpg" and .local and .set_ready >= 1 and ((.free // []) | length) == 0) | [.set, .pod, .claim, .volume, .node] | @tsv')
+  # The members refused only for want of a free server (exit 3, not an
+  # error, when nothing else fails).
+  nofree="$(printf '%s' "$refused" | jq -r '[.[] | select(.kind != "cnpg" and .local and .set_ready >= 1 and ((.free // []) | length) == 0) | "\(.set)/\(.pod)"] | join(", ")')"
   n="$(printf '%s' "$plan" | jq length)"
   if [ "$n" = 0 ]; then
+    [ -z "$nofree" ] || _ha_repair_refused_exit "$nofree"
     if [ "$(printf '%s' "$refused" | jq length)" != 0 ]; then fail "nothing to repair that is allowed (see the refusals above)"; fi
     ok "No replica is stuck on a gone server's local volume."
     return 0
@@ -3637,7 +3736,7 @@ ha_repair_replicas() {
     read -rp 'Type "repair" to continue: ' reply || reply=""
     [ "$reply" = repair ] || { echo "Cancelled: nothing deleted."; return 1; }
   fi
-  local set pod claim vol node rc=0 res
+  local set pod claim vol node rc=0 res done=0
   local kind
   while IFS=$'\t' read -r kind set pod claim vol node; do
     res=ok
@@ -3645,14 +3744,20 @@ ha_repair_replicas() {
       _ha_repair_pg_one "$pod" "$claim" "$vol" "$node" || { res=failed; rc=1; }
     else
       _ha_repair_one "$ns" "$set" "$pod" "$claim" "$vol" "$node" || {
-        case $? in 2) res="refused: no free server (add a server first, then repair)" ;; *) res=failed ;; esac; rc=1; }
+        case $? in
+          # Re-checked right before acting: no free server any more.
+          2) res="refused: no free server (add a server first, then repair)"; nofree="${nofree:+$nofree, }$set/$pod" ;;
+          *) res=failed; rc=1 ;;
+        esac; }
     fi
+    [ "$res" != ok ] || done=$((done + 1))
     _ha_repair_record "$set" "$pod" "$claim" "$vol" "$node" "$res"
     # One Postgres instance at a time: a failed one stops the rest.
     [ "$kind:$res" != cnpg:failed ] || break
   done < <(printf '%s' "$plan" | jq -r '.[] | [(.kind // "set"), .set, .pod, .claim, .volume, .node] | @tsv')
   [ "$rc" = 0 ] || fail "a repair failed (see above; recorded in $HA_REPAIR_RECORD_REL): run ./portcullis ha repair-replicas again"
-  ok "Repaired $n replica(s) (recorded in $HA_REPAIR_RECORD_REL)."
+  [ "$done" = 0 ] || ok "Repaired $done replica(s) (recorded in $HA_REPAIR_RECORD_REL)."
+  [ -z "$nofree" ] || _ha_repair_refused_exit "$nofree"
 }
 
 # _ha_repair_one <ns> <set> <pod> <claim> <volume> <node> — re-checked
@@ -3950,8 +4055,21 @@ from the primary. Never the primary (re-checked right before acting),
 only while the primary is Ready and at least two instances are, one at a
 time: each new instance ready (up to 10 min) before the next.
 
+A member is re-made only while a live, schedulable server holds no member
+of its set (checked again right before acting): two members' local
+volumes on one server would lose both with it. Without one, the member is
+refused ("refused: add a server first, then repair"), nothing of it
+deleted; add a server (./portcullis node add), then run this again.
+
 Options:
   --yes   don't ask (scripts); without a terminal --yes is required
+
+Exit status:
+  0   every allowed member repaired (or nothing stuck)
+  1   a repair failed, or nothing allowed to repair (see the refusals)
+  2   usage error
+  3   refused: add a server first (no failure; at least one member had
+      no free server; the others were repaired)
 HELP
 }
 

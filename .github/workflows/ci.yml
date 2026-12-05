@@ -205,6 +205,8 @@ jobs:
       # runner's hook on every job, one hard 6 h TTL, e2e-ha-k3d only.
       - name: The builder's kept cluster can't outlive its TTL (tests/lint_builder_keep.sh)
         run: bash tests/lint_builder_keep.sh
+      - name: The builder's job image has the tools the tests call (tests/lint_runner_image.sh)
+        run: bash tests/lint_runner_image.sh
       # e2e-ha-vm's keep=true logic against a fake ssh (no VM reached).
       - name: e2e-ha-vm keep mode, a dry run (tests/test_ha_vm_keep.sh)
         run: bash tests/test_ha_vm_keep.sh

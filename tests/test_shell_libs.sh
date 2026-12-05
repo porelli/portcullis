@@ -9188,6 +9188,11 @@ rr_variant() { jq "$1" "$RRFX" > "$RR/variant.json"; printf '%s' "$rr_setup" | s
 rr_full='.pods += [{"metadata": {"name": "vault-1", "ownerReferences": [{"kind": "StatefulSet", "name": "vault"}]}, "spec": {"nodeName": "vm2"}, "status": {"phase": "Running"}}]'
 rm -f "$RR/order" "$HE/root/secrets/kube/ha-repair.jsonl"; hacli "" "$(rr_variant "$rr_full")" repair-replicas --yes
 case "$OUT$ERR" in *"refused: vault/vault-2: no free server for it (every live, schedulable server holds a member of vault): add a server first, then repair"*) t_pass "ha repair-replicas: no free server for vault-2 → refused, named, the message says to add a server" ;; *) t_fail "no free server: $RC $OUT $ERR" ;; esac
+# Only a free-server refusal left (mcp-gate-1 repaired): no ERROR, no "a
+# repair failed", the refusal said as such, exit 3 (follow-up ha-followups-1).
+case "$RC:$ERR" in *"ERROR"*|*"a repair failed"*) t_fail "no free server only: an ERROR / 'a repair failed': $RC $ERR" ;;
+  "3:"*"refused: add a server first, then repair: vault/vault-2"*) t_pass "ha repair-replicas: only a free-server refusal → 'refused: add a server first', exit 3, no ERROR" ;;
+  *) t_fail "no free server only: $RC $OUT $ERR" ;; esac
 expect_eq "ha repair-replicas no free server: vault-2 untouched, mcp-gate-1 (a free server for it) repaired" \
   "$(tr '\n' ' ' < "$RR/order" 2>/dev/null)" "delete pvc data-mcp-gate-1 delete pod mcp-gate-1 delete pv pv-m1 "
 expect_eq "ha repair-replicas no free server: the refusal in the record" \
@@ -9204,9 +9209,66 @@ rr_act="$(rr_variant '.')"'
       if [ "$n" -ge 3 ]; then jq "{items: (.nodes | map(if .metadata.name == \"vm2\" then .status.conditions = [{type: \"Ready\", status: \"False\"}] else . end))}" "'"$RR"'/variant.json"; return; fi; fi
     _rr_kube_ctl "$@"; }'
 rm -f "$RR/order" "$RR/nreads" "$HE/root/secrets/kube/ha-repair.jsonl"; hacli "" "$rr_act" repair-replicas --yes
-case "$RC:$OUT$ERR" in "1:"*"vault/vault-2: no free server for it any more (re-checked): add a server first, then repair: nothing of it deleted"*) t_pass "ha repair-replicas: the free server re-checked right before acting" ;; *) t_fail "act recheck: $RC $OUT $ERR" ;; esac
+case "$RC:$OUT$ERR" in "3:"*"vault/vault-2: no free server for it any more (re-checked): add a server first, then repair: nothing of it deleted"*) t_pass "ha repair-replicas: the free server re-checked right before acting" ;; *) t_fail "act recheck: $RC $OUT $ERR" ;; esac
+case "$ERR" in *"ERROR"*|*"a repair failed"*) t_fail "act recheck: a re-check refusal printed as a failure: $ERR" ;;
+  *"refused: add a server first, then repair: vault/vault-2"*) t_pass "ha repair-replicas: a re-check refusal → 'refused: add a server first', no ERROR" ;; *) t_fail "act recheck wording: $ERR" ;; esac
 expect_eq "ha repair-replicas act recheck: nothing of vault-2 deleted, the refusal recorded" \
   "$(grep -c 'vault-2' "$RR/order" 2>/dev/null || true) $(jq -r 'select(.pod == "vault-2") | .result' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null)" "0 refused: no free server (add a server first, then repair)"
+# Nothing allowed but free-server refusals (mcp-gate has a member on every
+# live server too; lh-1's replicated volume refused as ever): exit 3, the
+# refusal, no ERROR; nothing deleted.
+rr_mcpfull="$rr_full"' | .pods += [{"metadata": {"name": "mcp-gate-0", "ownerReferences": [{"kind": "StatefulSet", "name": "mcp-gate"}]}, "spec": {"nodeName": "node-1"}, "status": {"phase": "Running"}}, {"metadata": {"name": "mcp-gate-2", "ownerReferences": [{"kind": "StatefulSet", "name": "mcp-gate"}]}, "spec": {"nodeName": "vm2"}, "status": {"phase": "Running"}}]'
+rm -f "$RR/order" "$HE/root/secrets/kube/ha-repair.jsonl"; hacli "" "$(rr_variant "$rr_mcpfull")" repair-replicas --yes
+case "$RC:$ERR" in *"ERROR"*|*"nothing to repair that is allowed"*) t_fail "only free-server refusals: printed as a failure: $RC $ERR" ;;
+  "3:"*"refused: add a server first, then repair: "*"vault/vault-2"*"mcp-gate/mcp-gate-1"*) t_pass "ha repair-replicas: nothing allowed but free-server refusals → exit 3, both named, no ERROR" ;;
+  *) t_fail "only free-server refusals: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas only free-server refusals: nothing deleted" "$(cat "$RR/order" 2>/dev/null)" ""
+# A real failure next to a free-server refusal: still the failure (exit 1,
+# "a repair failed"): vault-2's peers unreadable, mcp-gate-1 no free server.
+rr_failmix="$(rr_variant "$rr_mcpfull"' | .pods |= map(select(.metadata.name != "vault-1"))')"'
+  vexec() { return 1; }'
+rm -f "$RR/order"; hacli "" "$rr_failmix" repair-replicas --yes
+case "$RC:$ERR" in "1:"*"a repair failed"*) t_pass "ha repair-replicas: a real failure with a free-server refusal → exit 1, a repair failed" ;; *) t_fail "fail + refusal: $RC $OUT $ERR" ;; esac
+# ── Two members of a StatefulSet with their local volumes on one server
+# (follow-up ha-followups-1, Task 33b ruling B: made before the
+# free-server rule; detection only). vault-0 (node-1) and a vault-1 whose
+# local volume is on node-1 too: named; mcp-gate-0 / mcp-gate-3 on node-1
+# by Longhorn (replicated: never flagged); a set spread over two servers
+# and a single member: not flagged.
+rr_coloc='.pods += [
+    {"metadata": {"name": "vault-1", "ownerReferences": [{"kind": "StatefulSet", "name": "vault"}]}, "spec": {"nodeName": "node-1", "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "data-vault-1"}}]}, "status": {"phase": "Running"}},
+    {"metadata": {"name": "lh-0", "ownerReferences": [{"kind": "StatefulSet", "name": "lh"}]}, "spec": {"nodeName": "vm3", "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "data-lh-0"}}]}, "status": {"phase": "Running"}},
+    {"metadata": {"name": "live-0", "ownerReferences": [{"kind": "StatefulSet", "name": "live"}]}, "spec": {"nodeName": "node-1", "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "data-live-0"}}]}, "status": {"phase": "Running"}}]
+  | .pvcs += [{"metadata": {"name": "data-vault-1"}, "spec": {"volumeName": "pv-v1"}}, {"metadata": {"name": "data-lh-0"}, "spec": {"volumeName": "pv-lh0"}}, {"metadata": {"name": "data-live-0"}, "spec": {"volumeName": "pv-live0"}}]
+  | .pvs += [(.pvs[] | select(.metadata.name == "pv-v0") | .metadata.name = "pv-v1"),
+             (.pvs[] | select(.metadata.name == "pv-lh") | .metadata.name = "pv-lh0"),
+             (.pvs[] | select(.metadata.name == "pv-v0") | .metadata.name = "pv-live0")]'
+rr_libs="for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$(rr_variant "$rr_coloc")" 'kube_colocated_volumes_json')")"
+expect_eq "co-located: vault-0 and vault-1 on node-1 named; the replicated, spread and single ones not" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.set, .node, .pods, .claims]]')" \
+  '[["vault","node-1",["vault-0","vault-1"],["data-vault-0","data-vault-1"]]]'
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rr_setup" 'kube_colocated_volumes_json')")"
+expect_eq "co-located: none in the plain fixture" "$(printf '%s' "$OUT" | sed '$d')" '[]'
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rr_setup" 'touch '"$RR"'/unreadable; kube_colocated_volumes_json')")"
+expect_eq "co-located: an unreadable list is null (unknown, never 'none')" "$(printf '%s' "$OUT" | sed '$d')" null
+rm -f "$RR/unreadable"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$(rr_variant "$rr_coloc")" 'kube_colocated_lines "$(kube_colocated_volumes_json)"; kube_colocated_lines "[]"; kube_colocated_lines null')")"
+case "$OUT" in *"kubernetes: vault's vault-0 and vault-1 keep their local volumes on one server, node-1"*"losing node-1 loses both"*"couldn't check whether two members of a StatefulSet share a server"*) t_pass "co-located lines: a warning naming the set, members and server; unreadable said" ;; *) t_fail "co-located lines: $OUT" ;; esac
+case "$OUT" in *"repair-replicas"*|*"delete pvc"*) t_fail "co-located lines: detection only, no fix offered: $OUT" ;; *) t_pass "co-located lines: detection only (no command that deletes)" ;; esac
+expect_eq "co-located lines: nothing for none" "$(kt "$(printf '%s\n' "$rr_libs" 'kube_colocated_lines "[]"')" | sed '$d')" ""
+# ha status names them under "Sharing a server:" (HA on), nothing without.
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$(rr_variant "$rr_coloc")" '_ha_colocated_section')")"
+case "$OUT" in *"Sharing a server:"*"  vault's vault-0 and vault-1 keep their local volumes on one server, node-1"*) t_pass "ha status: co-located members under Sharing a server" ;; *) t_fail "ha status co-located: $OUT" ;; esac
+expect_eq "ha status: no co-located section when none" "$(kt "$(printf '%s\n' "$rr_libs" "$rr_setup" '_ha_colocated_section')" | sed '$d')" ""
+# Wired: ha status prints the section (HA on), status' kube block warns
+# and carries colocated_volumes in --json.
+printf '%s' "$he_green" | jq -c '.enabled = true' > "$HE/view.json"
+hacli "" "export PORTCULLIS_HA=on; need_env; _ha_spread_lines() { :; }; kube_colocated_volumes_json() { echo '[{\"set\":\"vault\",\"node\":\"node-1\",\"pods\":[\"vault-0\",\"vault-1\"],\"claims\":[]}]'; }; ha_status" status
+case "$OUT" in *"Sharing a server:"*"  vault's vault-0 and vault-1 keep their local volumes on one server, node-1"*) t_pass "ha status: wired to the co-located check" ;; *) t_fail "ha status co-located wiring: $OUT" ;; esac
+rm -f "$HE/view.json"
+expect_eq "status: the co-located check in the kube block, its lines and --json key" \
+  "$(grep -c 'kx_co="$(kube_colocated_volumes_json </dev/null)"' "$HERE/../scripts/lib/status.sh") $(grep -c "kube_colocated_lines \"\$(printf '%s' \"\$kx\" | jq -c '.colocated_volumes')\"" "$HERE/../scripts/lib/status.sh") $(grep -c 'colocated_volumes: \$co' "$HERE/../scripts/lib/status.sh")" "1 1 1"
 # ── Postgres instances stuck on a gone server's local volume (Task 33b
 # ruling, VM run 46541152232). Fixture tests/fixtures/ha-stuck-pg.json:
 # pg-1 the Ready primary, pg-2 a Ready replica, pg-3 and pg-5 Pending on
