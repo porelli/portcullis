@@ -1561,6 +1561,64 @@ def ha_vm_etcd_remove_member() -> None:
     note(f"ha_vm_etcd_remove_member: {ev['before']} → {ev['after']} → {state['etcd_rejoin']}")
 
 
+# Item C: one node's files made as if it missed a revoke (python3 on the
+# node, as root): the revoked key out of its revoked list, its peer back in
+# the stored plan (an unused mesh address: the key is what counts).
+_UNREVOKE = r"""
+import json, sys
+d = "/var/lib/portcullis/nodeagent/"
+r = json.load(open(d + "revoked-peers.json"))
+k = sys.argv[1]
+assert k in r["keys"], "not revoked here"
+r["keys"] = [x for x in r["keys"] if x != k]
+json.dump(r, open(d + "revoked-peers.json", "w"))
+p = json.load(open(d + "plan.json"))
+p["peers"] = [q for q in p["peers"] if q["pub"] != k] + [{"id": sys.argv[2], "pub": k, "endpoint": None,
+                                                         "allowed_ips": ["10.215.0.250/32"], "keepalive": 25}]
+json.dump(p, open(d + "plan.json", "w"))
+"""
+
+
+def cut_list_restart(h: str) -> None:
+    """On h: a revoked key nodeadm's cut list names, given back to its
+    stored plan and pcmesh and taken off its revoked list (as a node
+    offline during that revoke would hold it); its nodeagent restarted:
+    within 2 min the peer is gone from pcmesh, the key revoked again, and
+    its log says the cut list removed it (not a Hub push: that path logs
+    nothing of the kind, and would leave the cut list nothing to remove)."""
+    keys = json.loads(vm(h, "sudo cat /var/lib/portcullis/nodeagent/revoked-peers.json", timeout=20)).get("keys") or []
+    assert keys, f"{h} holds no revoked key (revoke_restarts' revokes)"
+    k = keys[-1]
+    t0 = vm(h, "date -u +%Y-%m-%dT%H:%M:%SZ", timeout=15).strip()
+    vm(h, "sudo systemctl stop portcullis-nodeagent.service", timeout=60)
+    try:
+        vm(h, "sudo python3 -I - '%s' e2e-missed-revoke" % k, inp=_UNREVOKE, timeout=30)
+        vm(h, f"sudo wg set pcmesh peer '{k}' allowed-ips 10.215.0.250/32 persistent-keepalive 25", timeout=20)
+    finally:
+        vm(h, "sudo systemctl start portcullis-nodeagent.service", timeout=60)
+
+    def gone() -> bool:
+        peers = vm(h, "sudo wg show pcmesh peers", check=False, timeout=20).split()
+        rv = vm(h, "sudo cat /var/lib/portcullis/nodeagent/revoked-peers.json", check=False, timeout=20)
+        return k not in peers and k in rv
+    wait_for(f"{h} dropping the missed revoke's peer at its start", gone, 120, 5)
+    log = vm(h, f"sudo journalctl -u portcullis-nodeagent.service --since '{t0}' --no-pager -o cat", check=False, timeout=30)
+    assert "the cut list removed revoked peers" in log and "cut list applied" in log, \
+        f"{h}'s nodeagent log since its restart doesn't show the cut list removing the peer: {redact(log)[-600:]}"
+    note(f"  {h}: the missed revoke's peer dropped at its nodeagent's start by nodeadm's signed cut list")
+
+
+def ha_vm_cut_list_at_start() -> None:
+    """HA follow-ups 3, item C: a node that missed a revoke drops the
+    revoked peer at its nodeagent's next start, from nodeadm's signed cut
+    list, without a Hub push: the first node vm1 (adopted: its endpoint
+    from the CLI) and the server vm2 (enrolled), each made to hold a key
+    revoke_restarts revoked."""
+    needs("etcd_revoke")
+    for h in ("vm1", "vm2"):
+        cut_list_restart(h)
+
+
 def ha_vm_interrupted_removal() -> None:
     """A removal interrupted and resumed (redesign, controller ruling: a
     server removal below 3 servers is refused by design, so the agent):
@@ -2405,6 +2463,7 @@ def main() -> int:
         check("ha_vm_interrupted_removal: a removal interrupted by a Hub restart resumes cleanly (the agent)", ha_vm_interrupted_removal)
         check("ha_vm_revoke_restarts: revoke an agent then a server; restarts, reboots and credentials all healthy", ha_vm_revoke_restarts)
         check("ha_vm_etcd_remove_member: the revoked server's etcd member removed (the real member list)", ha_vm_etcd_remove_member)
+        check("ha_vm_cut_list_at_start: a node that missed a revoke drops the peer at its start, from nodeadm's signed cut list", ha_vm_cut_list_at_start)
 
         if "session" in state:
             state["session"].close()
