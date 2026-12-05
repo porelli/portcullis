@@ -100,6 +100,8 @@ each() { # each <fn> <vm>…: fn on every VM in parallel, every failure named
 # (sha256-checked; the drills reach the API through an SSH tunnel).
 KUBECTL_VERSION=v1.37.2
 KUBECTL_SHA256_AMD64=c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4
+HELM_VERSION=v4.3.1
+HELM_SHA256_AMD64=0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
 tools() {
   local missing="" t
   for t in ssh:openssh-client jq:jq openssl:openssl curl:curl; do command -v "${t%%:*}" >/dev/null 2>&1 || missing="$missing ${t#*:}"; done
@@ -211,8 +213,12 @@ reset() { each reset_one $(vms); echo "PASS: the four VMs reset and rebooted"; }
 prep_one() {
   local h="$1" pk="jq git wireguard-tools open-iscsi nfs-common curl iptables dmsetup e2fsprogs"
   [ "$h" != vm1 ] || pk="$pk docker.io docker-buildx python3"
-  # shellcheck disable=SC2029  # the package list and $h are expanded here
-  vm "$h" "sudo bash -s $h $pk" <<'EOF'
+  local tools=""
+  # The servers run helm / kubectl (init on vm1, the joins): fresh VMs have
+  # neither (the 2026-12-04 rebuild); the pins of e2e-k3s-install.sh.
+  [ "$(field "$h" role)" = agent ] || tools="$HELM_VERSION:$HELM_SHA256_AMD64:$KUBECTL_VERSION:$KUBECTL_SHA256_AMD64"
+  # shellcheck disable=SC2029  # the package list, $h and the pins are expanded here
+  vm "$h" "sudo E2E_TOOLS='$tools' bash -s $h $pk" <<'EOF'
 set -euo pipefail
 h="$1"; shift
 export DEBIAN_FRONTEND=noninteractive
@@ -233,6 +239,22 @@ missing=""
 for p in "$@"; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done
 if [ -n "$missing" ]; then apt-get -o DPkg::Lock::Timeout=600 update -qq; apt-get -o DPkg::Lock::Timeout=600 install -y -qq $missing >/dev/null; fi
 [ "$h" != vm1 ] || usermod -aG docker "${SUDO_USER:-ubuntu}"
+if [ -n "$E2E_TOOLS" ]; then
+  IFS=: read -r hv hs kv ks <<< "$E2E_TOOLS"
+  [ "$(uname -m)" = x86_64 ] || { echo "no pinned helm / kubectl for $(uname -m)" >&2; exit 1; }
+  t="$(mktemp -d)"
+  if ! helm version --short 2>/dev/null | grep -q "^$hv"; then
+    curl -fsSL --retry 3 -o "$t/helm.tgz" "https://get.helm.sh/helm-$hv-linux-amd64.tar.gz"
+    echo "$hs  $t/helm.tgz" | sha256sum -c --quiet -
+    tar -xzf "$t/helm.tgz" -C "$t" --strip-components=1 linux-amd64/helm && install -m 0755 "$t/helm" /usr/local/bin/helm
+  fi
+  if ! kubectl version --client 2>/dev/null | grep -q "$kv"; then
+    curl -fsSL --retry 3 -o "$t/kubectl" "https://dl.k8s.io/release/$kv/bin/linux/amd64/kubectl"
+    echo "$ks  $t/kubectl" | sha256sum -c --quiet -
+    install -m 0755 "$t/kubectl" /usr/local/bin/kubectl
+  fi
+  rm -rf "$t"
+fi
 printf 'softdog\niscsi_tcp\ndm_mod\n' > /etc/modules-load.d/e2e-ha.conf
 # The host keys are pinned (E2E_HA_VM_KNOWN_HOSTS): cloud-init never
 # deletes or regenerates them, even on a boot it takes for a new instance.
