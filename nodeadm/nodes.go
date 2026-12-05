@@ -886,7 +886,10 @@ func (s *Server) removeEtcdMember(ctx context.Context, n clusterNode) error {
 	}
 	for _, c := range cl {
 		if c.Role == "server" && c.Ready && c.Name != n.Name && c.Mesh != "" {
-			if err := s.agents.EtcdRemoveMember(ctx, c.Name, c.Mesh, n.Name, n.Mesh); err != nil {
+			done := s.survivorStep()
+			err := s.agents.EtcdRemoveMember(ctx, c.Name, c.Mesh, n.Name, n.Mesh)
+			done()
+			if err != nil {
 				return fmt.Errorf("removing %s's etcd member through %s: %w", n.Name, c.Name, err)
 			}
 			s.log.Info("etcd member removed", "node", n.Name, "through", c.Name)

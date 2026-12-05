@@ -687,7 +687,10 @@ func (s *Server) rotateOne(ctx context.Context, op *revokeOp) error {
 		if st, err := s.bootstrap.Status(ctx, rot.Mesh, newTok); err != nil || st != http.StatusOK {
 			// Not in effect yet: rotate (the nodeagent authenticates with its
 			// own token file, the old one).
-			if err := s.agents.TokenRotate(ctx, rot.Name, rot.Mesh, newTok, "rotate"); err != nil {
+			done := s.survivorStep()
+			err := s.agents.TokenRotate(ctx, rot.Name, rot.Mesh, newTok, "rotate")
+			done()
+			if err != nil {
 				return fmt.Errorf("token rotate on %s: %w", rot.Name, redactErr(err, secrets...))
 			}
 		}
@@ -775,7 +778,10 @@ func (s *Server) applyTokens(ctx context.Context, op *revokeOp, final bool, appl
 		if err := s.waitQuorum(ctx, "restarting "+n.Name+"'s k3s", gate, s.quorumBudget(op)); err != nil {
 			return err
 		}
-		if err := s.agents.TokenRotate(ctx, n.Name, n.Mesh, srv, "apply"); err != nil {
+		done := s.survivorStep()
+		err := s.agents.TokenRotate(ctx, n.Name, n.Mesh, srv, "apply")
+		done()
+		if err != nil {
 			return fmt.Errorf("token apply on %s: %w", n.Name, redactErr(err, srv, nodeCredential(srv)))
 		}
 		// Restarted before the next one (found live, agent-token fix): the

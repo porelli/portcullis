@@ -1149,9 +1149,11 @@ func TestProofRecheckedUnlocked(t *testing.T) {
 }
 
 // TestProofEvidenceChangedBeforeLock: a change between the last check and
-// the lock — the Node, its lease, or one of nodeadm's own mesh cuts — is
+// the lock — the Node, its lease, another op's state change or survivor
+// step (M3-c: nodeadm's global generation), a survivor's Node — is
 // cutoff_pending, never a taint; with nothing changed, the taint goes.
 func TestProofEvidenceChangedBeforeLock(t *testing.T) {
+	var running func()
 	for _, c := range []struct {
 		name, why string
 		change    func(t *testing.T, h *harness)
@@ -1171,7 +1173,24 @@ func TestProofEvidenceChangedBeforeLock(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"a mesh cut", "nodeadm's mesh cuts", func(t *testing.T, h *harness) { h.s.meshGen.Add(1) }},
+		// M3-c: another op's state change (not this op's record).
+		{"another op's mutation", "another nodeadm step", func(t *testing.T, h *harness) {
+			if err := h.s.mutate(context.Background(), func(st *nodeadmState) error { st.Remediations["n4"] = vecNow; return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// M3-c: a survivor-affecting step running in the gap (a token apply).
+		{"a survivor step running", "another nodeadm step", func(t *testing.T, h *harness) {
+			running = h.s.survivorStep()
+		}},
+		// M3-c: a survivor's Node changed (its resourceVersion).
+		{"a survivor's Node", "the survivors", func(t *testing.T, h *harness) {
+			n, _ := h.kube.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+			n.ResourceVersion = "91"
+			if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
@@ -1185,6 +1204,14 @@ func TestProofEvidenceChangedBeforeLock(t *testing.T) {
 			}
 			if got := ev.list(); got != "" {
 				t.Fatalf("events %q: tainted although the evidence changed", got)
+			}
+			if running != nil {
+				// Still running at the next try: never a taint meanwhile.
+				if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 409 || ev.list() != "" {
+					t.Fatalf("revoke with a survivor step running: %d %s, events %q", w.Code, w.Body, ev.list())
+				}
+				running()
+				running = nil
 			}
 			// Nothing changes the next time: proven, tainted.
 			if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {

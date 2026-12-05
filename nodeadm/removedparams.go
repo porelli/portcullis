@@ -246,7 +246,10 @@ func (s *Server) deleteRemovedNode(ctx context.Context, id string) error {
 	if err := s.removedInForce(ctx, id); err != nil {
 		return err
 	}
-	if err := s.kube.CoreV1().Nodes().Delete(ctx, id, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	done := s.survivorStep()
+	err := s.kube.CoreV1().Nodes().Delete(ctx, id, metav1.DeleteOptions{})
+	done()
+	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("deleting node %s: %w", id, err)
 	}
 	return nil

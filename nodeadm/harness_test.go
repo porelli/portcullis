@@ -599,7 +599,7 @@ func (h *harness) syncParams(t testing.TB) {
 func (h *harness) withDynamic(objs ...runtime.Object) *dynfake.FakeDynamicClient {
 	sch := runtime.NewScheme()
 	kinds := map[schema.GroupVersionResource]string{
-		gvrCNPGCluster: "ClusterList", gvrLonghornNode: "NodeList", gvrLonghornReplica: "ReplicaList", gvrLonghornVolume: "VolumeList"}
+		gvrCNPGCluster: "ClusterList", gvrLonghornNode: "NodeList", gvrLonghornReplica: "ReplicaList", gvrLonghornVolume: "VolumeList", gvrSNR: "SelfNodeRemediationList"}
 	d := dynfake.NewSimpleDynamicClientWithCustomListKinds(sch, kinds, objs...)
 	h.s.dyn = d
 	return d

@@ -361,6 +361,7 @@ func (s *Server) mutate(ctx context.Context, fn func(st *nodeadmState) error) er
 		if err != nil {
 			return err
 		}
+		before, _ := json.Marshal(st)
 		if err := fn(st); err != nil {
 			return err
 		}
@@ -369,6 +370,9 @@ func (s *Server) mutate(ctx context.Context, fn func(st *nodeadmState) error) er
 				continue
 			}
 			return err
+		}
+		if after, _ := json.Marshal(st); !bytes.Equal(before, after) {
+			s.opGen.Add(1) // the cut-off evidence's generation (M3-c)
 		}
 		return nil
 	}

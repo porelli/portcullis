@@ -158,7 +158,7 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 		s.log.Warn("revocation: the Node went during the cut-off proof: no taint", "node", id)
 		return nil
 	}
-	if ev1.key() != ev0.key() {
+	if ev1.key() != ev0.key() || ev1.busy {
 		return pendingAgain(id, []string{"the evidence changed since the last check (" + ev0.diff(ev1) + ")"})
 	}
 	if ev0.nodeRV == "" {
@@ -208,13 +208,18 @@ func pendingAgain(id string, why []string) error {
 // resourceVersions and nodeadm's own mesh-cut generation.
 type cutEvidence struct {
 	op, nodeRV, leaseRV string
-	meshGen             uint64
-	gone                bool
-	node                *corev1.Node
+	// gen, busy: nodeadm's global generation and whether a survivor-
+	// affecting step was running (M3-c); survivors: the survivor set with
+	// each one's Node resourceVersion.
+	gen       uint64
+	busy      bool
+	survivors string
+	gone      bool
+	node      *corev1.Node
 }
 
-func (e cutEvidence) key() [5]string {
-	return [5]string{e.op, e.nodeRV, e.leaseRV, fmt.Sprint(e.meshGen), fmt.Sprint(e.gone)}
+func (e cutEvidence) key() [7]string {
+	return [7]string{e.op, e.nodeRV, e.leaseRV, fmt.Sprint(e.gen), fmt.Sprint(e.busy), e.survivors, fmt.Sprint(e.gone)}
 }
 
 func (e cutEvidence) diff(o cutEvidence) string {
@@ -228,15 +233,18 @@ func (e cutEvidence) diff(o cutEvidence) string {
 	if e.leaseRV != o.leaseRV {
 		d = append(d, "its Node lease")
 	}
-	if e.meshGen != o.meshGen {
-		d = append(d, "nodeadm's mesh cuts")
+	if e.gen != o.gen || e.busy || o.busy {
+		d = append(d, "another nodeadm step")
+	}
+	if e.survivors != o.survivors {
+		d = append(d, "the survivors")
 	}
 	return strings.Join(d, ", ")
 }
 
 func (s *Server) cutOffEvidence(ctx context.Context, op *revokeOp) (cutEvidence, error) {
 	var e cutEvidence
-	e.meshGen = s.meshGen.Load()
+	e.gen, e.busy = s.opGen.Load(), s.inflight.Load() > 0
 	st, err := s.load(ctx)
 	if err != nil {
 		return e, err
@@ -252,12 +260,38 @@ func (s *Server) cutOffEvidence(ctx context.Context, op *revokeOp) (cutEvidence,
 	default:
 		e.nodeRV, e.node = n.ResourceVersion, n
 	}
+	ts, err := s.proofSurvivors(ctx, op.Node)
+	if err != nil {
+		return e, err
+	}
+	var sv []string
+	for _, c := range ts {
+		rv := ""
+		if c.Node != nil {
+			rv = c.Node.ResourceVersion
+		}
+		sv = append(sv, c.Name+"="+rv)
+	}
+	sort.Strings(sv)
+	e.survivors = strings.Join(sv, ",")
 	if l, err := s.kube.CoordinationV1().Leases("kube-node-lease").Get(ctx, op.Node, metav1.GetOptions{}); err == nil {
 		e.leaseRV = l.ResourceVersion
 	} else if !apierrors.IsNotFound(err) {
 		return e, fmt.Errorf("reading node %s's lease: %w", op.Node, err)
 	}
 	return e, nil
+}
+
+// survivorStep marks a step that changes what a survivor runs or reports
+// (M3-c): the generation is bumped as it starts and as it ends, and it
+// counts as running between. Call the returned func when it is done.
+func (s *Server) survivorStep() func() {
+	s.opGen.Add(1)
+	s.inflight.Add(1)
+	return func() {
+		s.inflight.Add(-1)
+		s.opGen.Add(1)
+	}
 }
 
 // withoutOpLock runs fn with opMu released and takes it back before
@@ -422,7 +456,6 @@ func (s *Server) ensureMeshCut(ctx context.Context, op *revokeOp) error {
 // cutMesh sends POST /v1/mesh/revoke for op.Node to each of ts (in
 // parallel, 10 s each); the names that didn't take it, sorted.
 func (s *Server) cutMesh(ctx context.Context, op *revokeOp, ts []clusterNode) []string {
-	s.meshGen.Add(1) // M3-b: a cut changes what the survivors report
 	q, ok, _ := s.cutTarget(ctx, op)
 	if !ok {
 		// Nothing safe to cut by: the proof says why (not proven).
@@ -445,7 +478,10 @@ func (s *Server) cutMesh(ctx context.Context, op *revokeOp, ts []clusterNode) []
 			defer wg.Done()
 			cc, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			if err := s.agents.MeshRevoke(cc, c.Name, c.Mesh, q); err != nil {
+			done := s.survivorStep()
+			err := s.agents.MeshRevoke(cc, c.Name, c.Mesh, q)
+			done()
+			if err != nil {
 				mu.Lock()
 				failed = append(failed, c.Name)
 				mu.Unlock()

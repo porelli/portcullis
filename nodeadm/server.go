@@ -181,8 +181,13 @@ type Server struct {
 	// afterFinalCheck runs after the unlocked last check, before the lock is
 	// taken back (tests: a change in that gap).
 	afterFinalCheck func()
-	// meshGen counts nodeadm's own mesh cuts (cutMesh): the M3-b evidence.
-	meshGen  atomic.Uint64
+	// opGen: nodeadm's global generation (M3-c), bumped by every change
+	// of its state (any op's) and around every survivor-affecting step
+	// (survivorStep: a token rotate / apply and its k3s restart, an etcd
+	// member removal, a nodeagent upgrade, a mesh cut, a Node delete);
+	// inflight counts those steps running. Both are cut-off evidence.
+	opGen    atomic.Uint64
+	inflight atomic.Int64
 	upMu     sync.Mutex
 	upgraded map[string]string
 	// probe confirms the removed-node params (removedparams.go);

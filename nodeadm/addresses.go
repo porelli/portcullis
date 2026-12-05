@@ -319,7 +319,9 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 			continue
 		}
 		uctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		fin := s.survivorStep()
 		state, err := s.agents.UpgradeAgent(uctx, c.Name, c.Mesh, sums)
+		fin()
 		cancel()
 		if err != nil {
 			s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
