@@ -29,7 +29,9 @@
 #            ha enable --yes and its last step's N−1 result recorded
 #   status   ha status (and --json into the artifacts)
 #   keep-*   keep=true, the HA iteration mode (below: keep-check, keep-up,
-#            keep-save, keep-invalidate)
+#            keep-save, keep-invalidate); keep-check also takes vm_base=golden
+#            (e2e-ha-vm-golden.sh restore's marker → up)
+#   healthy  exit 0 when the install is a healthy HA install (keep_healthy)
 #
 # Harness-only patches of the copy on vm1 (never of this checkout, never
 # shipped): config.sh takes E2E_HA_VM_ACME_CA as the ACME CA (Pebble; the
@@ -716,6 +718,15 @@ keep_out() { # keep_out <mode> <why>
 }
 
 keep_check() {
+  # vm_base=golden: e2e-ha-vm-golden.sh restore brought a healthy golden
+  # install back and wrote $D/golden-restored (its set and commit): this
+  # checkout goes up onto it (the keep mode's up). A restore that didn't
+  # end healthy (or found no compatible set) wrote no marker: full.
+  if [ "${E2E_HA_VM_BASE:-fresh}" = golden ]; then
+    if [ -s "$D/golden-restored" ]; then keep_out up "vm_base=golden: the restored golden set $(cat "$D/golden-restored"), this checkout up onto it"
+    else keep_out full "vm_base=golden: no golden install restored (see the restore step): the normal reset and install"; fi
+    return 0
+  fi
   if [ "${E2E_HA_VM_KEEP:-}" != true ]; then keep_out full "keep=false: the normal reset and install"; return 0; fi
   local mine kept mode why
   mine="$(keep_stamp)"
@@ -811,5 +822,6 @@ case "${1:-}" in
   keep-invalidate) keep_invalidate ;;
   keep-stamp) keep_stamp ;;
   keep-decide) keep_decide "${2:?kept stamp}" "${3:?this stamp}" ;;
-  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|keep-stamp|keep-decide" >&2; exit 2 ;;
+  healthy) keep_healthy ;;
+  *) echo "usage: $0 tools|access|reset|prep|images|install|init|cluster|status|cleanup|keep-check|keep-up|keep-save|keep-invalidate|keep-stamp|keep-decide|healthy" >&2; exit 2 ;;
 esac

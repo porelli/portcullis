@@ -48,7 +48,9 @@ def _lex(src):
 
 def evaluate(src, ctx):
     """A GitHub expression (the subset: strings, context paths, ==, !=, !,
-    &&, ||, parentheses, format(), true/false) under ctx."""
+    &&, ||, parentheses, format(), contains(), always() / success() /
+    failure() / cancelled() (ctx["_status"], default success), true/false)
+    under ctx (tests/test_ci_ec2.py evaluates the jobs' `if`s with it)."""
     toks = _lex(src)
     pos = [0]
 
@@ -91,11 +93,17 @@ def evaluate(src, ctx):
                 return False
             if peek()[1] == "(":
                 take("(")
-                args = [orx()]
+                args = [] if peek()[1] == ")" else [orx()]
                 while peek()[1] == ",":
                     take(",")
                     args.append(orx())
                 take(")")
+                if v == "contains":
+                    return str(args[1] or "").lower() in str(args[0] or "").lower()
+                if v == "always":
+                    return True
+                if v in ("success", "failure", "cancelled"):
+                    return ctx.get("_status", "success") == v
                 assert v == "format", v
                 return re.sub(r"\{(\d+)\}", lambda m: str(args[1 + int(m.group(1))] if args[1 + int(m.group(1))] is not None else ""), args[0])
             cur = ctx
