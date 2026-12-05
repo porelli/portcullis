@@ -172,6 +172,12 @@ ir '.spec.parentRefs = [{name: "e2e-app"}]' | refused "a parentRef to its own In
 ir '.spec.ingressClassName = "traefik"' | refused "an ingressClassName" "${C[@]}"
 ir '.spec.routes[0].syntax = "v2"' | refused "route syntax v2" "${C[@]}"
 ir '.spec.routes[0].syntax = "v3"' | admitted "route syntax v3" "${C[@]}"
+# Key allowlists (a route, a route's service): fields the pinned Traefik CRDs
+# know, so the API server keeps them for the policy to see (an unknown key
+# is pruned by the structural schema before admission).
+ir '.spec.routes[0].observability = {accessLogs: false}' | refused "a route with observability (not on the route key allowlist)" "${C[@]}"
+ir '.spec.routes[0].services[0].serversTransport = "insecure"' | refused "a route's service with serversTransport (not on the service key allowlist)" "${C[@]}"
+ir '.spec.routes[0].services[0].passHostHeader = false' | refused "a route's service with passHostHeader" "${C[@]}"
 ir '.spec.tls.domains = [{main: "e2e.example.org"}]' | refused "tls.domains (its own host)" "${C[@]}"
 ir ".spec.tls.domains = [{main: \"$APEX\", sans: [\"*.$APEX\"]}]" | refused "tls.domains: the apex and a wildcard" "${C[@]}"
 # A Middleware is named after its own instance (final review M7).
