@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,9 @@ func agentServer(t *testing.T, h *harness, id string) (*httptest.Server, *x509.C
 		mu.Lock()
 		*seen = append(*seen, seenCall{r.Method, r.URL.Path, string(b), cn})
 		mu.Unlock()
+		if r.URL.Path == "/v1/mesh/probe" {
+			w.Write([]byte(`{"answer":"the-answer"}`))
+		}
 		if r.URL.Path == "/v1/agent/upgrade" {
 			w.Write([]byte(`{"state":"current"}`))
 		}
@@ -70,6 +74,7 @@ func TestNodeagentCallVectors(t *testing.T) {
 			Name, Call, Via, ViaMesh, Node, NodeMesh, Token, Step, Method, Path, Body string
 			AMD64, ARM64                                                              string
 			MeshPub, PodCIDR                                                          string
+			Target, Challenge                                                         string
 		} `json:"calls"`
 	}
 	dec := json.NewDecoder(strings.NewReader(strings.NewReplacer(`"via_mesh"`, `"viamesh"`, `"node_mesh"`, `"nodemesh"`,
@@ -98,6 +103,12 @@ func TestNodeagentCallVectors(t *testing.T) {
 					return a.MeshRevoke(ctx, c.Via, c.ViaMesh, MeshRevoke{Node: c.Node, MeshIP: c.NodeMesh, MeshPub: c.MeshPub, PodCIDR: &pc})
 				case "agent_upgrade":
 					_, err := a.UpgradeAgent(ctx, c.Via, c.ViaMesh, map[string]string{"amd64": c.AMD64, "arm64": c.ARM64})
+					return err
+				case "mesh_probe":
+					ans, err := a.MeshProbe(ctx, c.Via, c.ViaMesh, MeshProbe{Target: c.Target, Challenge: c.Challenge})
+					if err == nil && ans != "the-answer" {
+						return fmt.Errorf("answer %q", ans)
+					}
 					return err
 				default:
 					_, err := a.Health(ctx, c.Via, c.ViaMesh)

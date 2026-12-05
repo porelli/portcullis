@@ -331,6 +331,16 @@ func (a agentClient) MeshRevoke(ctx context.Context, id, meshIP string, q MeshRe
 	return a.do(ctx, id, meshIP, http.MethodPost, "/v1/mesh/revoke", q, nil)
 }
 
+func (a agentClient) MeshProbe(ctx context.Context, id, meshIP string, q MeshProbe) (string, error) {
+	var out struct {
+		Answer string `json:"answer"`
+	}
+	if err := a.do(ctx, id, meshIP, http.MethodPost, "/v1/mesh/probe", q, &out); err != nil {
+		return "", err
+	}
+	return out.Answer, nil
+}
+
 func (a agentClient) TokenRotate(ctx context.Context, id, meshIP, newToken, step string) error {
 	// The error never carries the body (the token).
 	return a.do(ctx, id, meshIP, http.MethodPost, "/v1/k3s/token-rotate", map[string]string{"new_token": newToken, "step": step}, nil)

@@ -66,7 +66,11 @@ func (h *harness) issue(t testing.TB, id, role, class, site, mesh string) *joine
 	}
 	var ans struct{ Code string }
 	json.Unmarshal(w.Body.Bytes(), &ans)
-	j := &joiner{id: id, code: ans.Code, jc: decodeCode(t, ans.Code)}
+	return h.issueJoiner(t, id, ans.Code)
+}
+
+func (h *harness) issueJoiner(t testing.TB, id, code string) *joiner {
+	j := &joiner{id: id, code: code, jc: decodeCode(t, code)}
 	j.key, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: id + "." + clusterDomain}}, j.key)
 	j.csrPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))

@@ -1606,7 +1606,77 @@ def ha_vm_interrupted_removal() -> None:
     time.sleep(75)
     b1 = ssh_ready(EDGE_VM, "the reset check after its removal")
     assert b1 == state["removal_boot"], f"{EDGE_VM} reset after its removal (boot {state['removal_boot']} → {b1}): the watchdog SNR's agent armed"
-    rejoin(EDGE_VM, "agent", VMS[EDGE_VM]["site"], f"--public-endpoint {VMS[EDGE_VM]['public']}:51830")
+    # HA follow-ups 3, item B: edge has no node now, and vm4 (a 1:1-NAT
+    # cloud server) joins again without --public-endpoint: its address is
+    # checked at its enrolment (refused while UDP 51830 is dropped on it,
+    # the code kept; verified once open, and planned at it).
+    rejoin_probed(EDGE_VM, "agent", VMS[EDGE_VM]["site"])
+
+
+def planned_endpoint(plan: dict, mesh_ip: str) -> str:
+    """The endpoint a nodeagent's stored plan (plan.json) gives the peer
+    whose allowed IPs are exactly mesh_ip/32 ("" = none or no such peer)."""
+    for p in plan.get("peers") or []:
+        if p.get("allowed_ips") == [f"{mesh_ip}/32"]:
+            return p.get("endpoint") or ""
+    return ""
+
+
+JOIN_CMD = ("curl -fsSL https://{d}/node/join.sh -o /tmp/join.sh && sudo sh /tmp/join.sh --code-file /root/e2e-join-code > /tmp/e2e-join.log 2>&1; "
+            "rc=$?; tail -n 5 /tmp/e2e-join.log; rm -f /tmp/e2e-join.log; echo rc=$rc")
+
+
+def rejoin_probed(vmn: str, role: str, site: str) -> str:
+    """Item B's drill: vmn, the first node of its site, joins without
+    --public-endpoint. With UDP 51830 dropped on it the enrolment is
+    refused with R36-14's text (its endpoint unverified; nothing released,
+    the code unused); open again, the same code joins, and main's nodes
+    plan it at its public address (each one's stored plan)."""
+    new_id = fresh_id(vmn)
+    ssh_ready(vmn, "its wipe")
+    wipe_node(vmn)
+    out = pc("node", "add", new_id, "--role", role, "--class", "cloud", "--site", site, timeout=120)
+    codes = [ln.strip() for ln in out.splitlines() if ln.startswith("pcj")]
+    assert codes, f"node add {new_id} (no --public-endpoint, a new site's first node) printed no join code: {redact(out)[-300:]}"
+    mask(codes[0])
+    ssh_ready(vmn, "its join code")
+    vm(vmn, "sudo install -m 0600 -o root -g root /dev/stdin /root/e2e-join-code", inp=codes[0] + "\n")
+    del out, codes
+    try:
+        vm(vmn, "sudo iptables -I INPUT -p udp --dport 51830 -j DROP")
+        first = vm(vmn, JOIN_CMD.format(d=DOMAIN), timeout=600, check=False)
+    finally:
+        vm(vmn, "sudo iptables -D INPUT -p udp --dport 51830 -j DROP", check=False)
+    assert "rc=0" not in first and "has no node reachable on UDP 51830" in first and "--public-endpoint" in first, \
+        f"the join with UDP 51830 dropped wasn't refused with R36-14's text: {redact(first)[-500:]}"
+    assert not any(n["metadata"]["name"] == new_id for n in Kj("get", "nodes")["items"]), f"{new_id} registered while unverified"
+    note(f"  {vmn} without --public-endpoint, UDP 51830 dropped: refused ({redact(first).strip().splitlines()[-2][:200]})")
+    second = vm(vmn, JOIN_CMD.format(d=DOMAIN) + "; sudo rm -f /root/e2e-join-code", timeout=600, check=False)
+    assert "rc=0" in second, f"the join once UDP 51830 is open: {redact(second)[-500:]}"
+    wait_for(f"{new_id} Ready", lambda: node_ready(new_id), 450, 5)
+    vm(OPERATOR_VM, "sudo bash -c 'refs=$(/usr/local/bin/k3s ctr -n k8s.io images ls -q | grep -E \"^localhost/portcullis-\" | sort -u); "
+                    "t=$(mktemp /var/tmp/e2e-imp.XXXXXX); /usr/local/bin/k3s ctr -n k8s.io images export --platform linux/amd64 $t $refs && "
+                    f"ssh -F /etc/e2e-ha/ssh_config {vmn} sudo k3s ctr -n k8s.io images import - < $t >/dev/null; rm -f $t; "
+                    f"grep -qx {vmn} /etc/e2e-ha/peers || echo {vmn} >> /etc/e2e-ha/peers'", timeout=600)
+    ann = json.dumps({"lan": [VMS[vmn]["private"]], "public": [VMS[vmn]["public"]]})
+    K("annotate", "node", new_id, "--overwrite", f"portcullis.io/addresses={ann}")
+    rename_node(vmn, new_id)
+    want = f"{VMS[vmn]['public']}:51830"
+    mesh_ip = next(a["address"] for a in Kj("get", "node", new_id)["status"]["addresses"] if a["type"] == "InternalIP")
+
+    def planned() -> bool:
+        for h in ("vm1", "vm2", "vm3"):
+            raw = vm(h, "sudo cat /var/lib/portcullis/nodeagent/plan.json 2>/dev/null", check=False, timeout=20)
+            try:
+                if planned_endpoint(json.loads(raw), mesh_ip) != want:
+                    return False
+            except ValueError:
+                return False
+        return True
+    wait_for(f"main's nodes planning {new_id} at its verified endpoint", planned, 300, 10)
+    assert mesh_ping("vm1", mesh_ip), f"vm1 can't reach {new_id} over the mesh"
+    note(f"  {vmn} joined again as {new_id} without --public-endpoint: its endpoint {want} verified, main plans it there")
+    return new_id
 
 
 SINGLETONS = {"frontdoor": (NS, "portcullis.io/component=frontdoor"),
