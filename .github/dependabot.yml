@@ -1,6 +1,11 @@
-# Dependency updates, weekly, one grouped PR per ecosystem.
-# Merged by .github/workflows/dependabot-automerge.yml once CI passes (patch,
-# minor, digest-only); majors get `major-update` and wait for a manual merge;
+# Dependency updates, weekly, grouped: per ecosystem ONE entry over every
+# directory it covers, so a week brings at most two PRs per ecosystem — the
+# majors (group `<ecosystem>-major`, matched first: a group takes the
+# dependencies of the first group they match) and everything else (patch,
+# minor, digest-only: `<ecosystem>`). The split keeps auto-merge working:
+# .github/workflows/dependabot-automerge.yml merges a PR once CI passes when
+# its biggest jump is patch, minor or digest-only, labels it `major-update`
+# otherwise (so one major in a group would hold every other update back);
 # pre-releases are closed; red CI opens an `update-failed` issue. pip, Go and
 # Actions skip pre-releases by default; docker needs the ranges below.
 # Not covered (update by hand, CI's pin check keeps them tag@sha256): the
@@ -11,170 +16,83 @@
 # Keycloak version itself is bumped in porelli/portcullis-keycloak.
 version: 2
 updates:
-  # docker-compose.yml (all profiles), docker-compose.apps.yml, docker-compose.test.yml:
-  # tag@digest pins are updated together.
+  # docker-compose.yml (all profiles), docker-compose.apps.yml,
+  # docker-compose.worker.yml, docker-compose.test.yml: tag@digest pins.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
     groups:
+      compose-images-major:
+        update-types: ["major"]
+        patterns: ["*"]
       compose-images:
         patterns: ["*"]
-
-  # enroll/Dockerfile base images (golang, alpine).
-  - package-ecosystem: docker
-    directory: /enroll
-    schedule:
-      interval: weekly
-    groups:
-      enroll-images:
-        patterns: ["*"]
-    # No pre-releases (golang 1.28rc1 = Gem 1.28.rc.1; see the python note).
     ignore:
-      - dependency-name: "golang"
-        versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
+      # A Postgres major needs its data upgraded (pg_upgrade or dump and
+      # restore); there is no migration code until a public release.
+      - dependency-name: "*postgres"
+        update-types: ["version-update:semver-major"]
 
-  # domains/Dockerfile base images (golang, alpine).
-  - package-ecosystem: docker
-    directory: /domains
-    schedule:
-      interval: weekly
-    groups:
-      domains-images:
-        patterns: ["*"]
-    # No pre-releases (golang 1.28rc1 = Gem 1.28.rc.1; see the python note).
-    ignore:
-      - dependency-name: "golang"
-        versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
-
-  # mcp-gate/Dockerfile base images (golang, alpine).
-  - package-ecosystem: docker
-    directory: /mcp-gate
-    schedule:
-      interval: weekly
-    groups:
-      mcp-gate-images:
-        patterns: ["*"]
-    ignore:
-      - dependency-name: "golang"
-        versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
-
-  # wg/ and forwarder/ Dockerfile base images (golang, alpine; the same
-  # builder as mcp-gate's, which CI's "one golang builder" check enforces).
+  # Every Dockerfile's base images (golang, alpine, python). One PR for all
+  # of them: CI's "one golang builder" check refuses a golang bump in one Go
+  # Dockerfile alone (unit-tests).
   - package-ecosystem: docker
     directories:
+      - /enroll
+      - /domains
+      - /mcp-gate
       - /wg
       - /forwarder
+      - /mailctl
+      - /nodeadm
+      - /group-gate
+      - /tests/e2e/mail-fake
+      - /kube/ha/fencing/snr-patch
     schedule:
       interval: weekly
     groups:
-      vpn-images:
+      dockerfile-images-major:
+        update-types: ["major"]
         patterns: ["*"]
-    ignore:
-      - dependency-name: "golang"
-        versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
-
-  # mailctl/Dockerfile base images (golang, alpine; the same builder as
-  # every Go service). The Stalwart and Unbound pins are compose images.
-  - package-ecosystem: docker
-    directory: /mailctl
-    schedule:
-      interval: weekly
-    groups:
-      mailctl-images:
-        patterns: ["*"]
-    ignore:
-      - dependency-name: "golang"
-        versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
-
-  # group-gate/Dockerfile base image (python).
-  - package-ecosystem: docker
-    directory: /group-gate
-    schedule:
-      interval: weekly
-    groups:
-      group-gate-images:
+      dockerfile-images:
         patterns: ["*"]
     # No pre-releases: Dependabot's own filter let python 3.16.0a1 through
     # (PR #1). Docker `versions` use Ruby Gem requirement syntax:
-    # ">= X.Y.0.a, < X.Y.0" is exactly X.Y.0's alphas, betas and rcs. Add the
-    # next minor when its pre-releases start; .github/automerge closes any
-    # pre-release PR that still gets through.
+    # ">= X.Y.0.a, < X.Y.0" is exactly X.Y.0's alphas, betas and rcs
+    # (golang 1.28rc1 = Gem 1.28.rc.1). Add the next minor when its
+    # pre-releases start; .github/automerge closes any pre-release PR that
+    # still gets through.
     ignore:
+      - dependency-name: "golang"
+        versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
       - dependency-name: "python"
         versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
 
-  # group-gate/requirements.txt (cryptography, PyJWT + deps; pins with hashes).
-  - package-ecosystem: pip
-    directory: /group-gate
-    schedule:
-      interval: weekly
-    groups:
-      group-gate-python:
-        patterns: ["*"]
-
-  - package-ecosystem: gomod
-    directory: /enroll
-    schedule:
-      interval: weekly
-    groups:
-      enroll-go:
-        patterns: ["*"]
-
-  # domains/go.mod (lego, libdns providers, age; Pebble for the tests).
-  - package-ecosystem: gomod
-    directory: /domains
-    schedule:
-      interval: weekly
-    groups:
-      domains-go:
-        patterns: ["*"]
-
-  # mcp-gate/go.mod (MCP go-sdk, go-oidc, go-jose, age) and the e2e-ai
-  # job's MCP client (tests/e2e/mcpclient), which pins the same go-sdk:
-  # one group, so both move together.
+  # Every Go module. mcp-gate and the e2e-ai job's MCP client
+  # (tests/e2e/mcpclient) pin the same go-sdk; wg, the forwarder and the
+  # e2e-vpn job's client (tests/e2e/vpn-client) the same wireguard-go /
+  # gVisor netstack (pseudo-versions that can break on a new Go release: the
+  # wg unit tests and e2e-vpn gate the merge): one group moves them together.
   - package-ecosystem: gomod
     directories:
+      - /enroll
+      - /domains
       - /mcp-gate
       - /tests/e2e/mcpclient
-    schedule:
-      interval: weekly
-    groups:
-      mcp-gate-go:
-        patterns: ["*"]
-
-  # wg/go.mod (wireguard-go + gVisor netstack pseudo-versions, go-proxyproto,
-  # miekg/dns, Prometheus, qrterminal), the forwarder and the e2e-vpn job's
-  # client (tests/e2e/vpn-client, the same wireguard-go): one group, so the
-  # tunnel stack moves together. gVisor pseudo-versions can break on a new
-  # Go release: the wg unit tests (and e2e-vpn) gate the merge.
-  - package-ecosystem: gomod
-    directories:
       - /wg
       - /forwarder
       - /tests/e2e/vpn-client
+      - /mailctl
+      - /nodeadm
+      - /tests/e2e/mail-fake
     schedule:
       interval: weekly
     groups:
-      vpn-go:
+      go-major:
+        update-types: ["major"]
         patterns: ["*"]
-
-  # mailctl/go.mod (Prometheus client; miekg/dns, go-msgauth, go-imap later).
-  - package-ecosystem: gomod
-    directory: /mailctl
-    schedule:
-      interval: weekly
-    groups:
-      mailctl-go:
-        patterns: ["*"]
-
-  # nodeadm/go.mod (the HA node administrator; no dependencies yet).
-  - package-ecosystem: gomod
-    directory: /nodeadm
-    schedule:
-      interval: weekly
-    groups:
-      nodeadm-go:
+      go:
         patterns: ["*"]
 
   # Actions are pinned by commit SHA with a `# vX.Y.Z` comment; Dependabot
@@ -189,11 +107,17 @@ updates:
       actions:
         patterns: ["*"]
 
-  # tests/e2e/requirements.txt (Playwright, used by the CI e2e job).
+  # group-gate/requirements.txt (cryptography, PyJWT + deps; pins with
+  # hashes) and tests/e2e/requirements*.txt (Playwright, pyotp, PyFxA).
   - package-ecosystem: pip
-    directory: /tests/e2e
+    directories:
+      - /group-gate
+      - /tests/e2e
     schedule:
       interval: weekly
     groups:
-      e2e-python:
+      python-major:
+        update-types: ["major"]
+        patterns: ["*"]
+      python:
         patterns: ["*"]
