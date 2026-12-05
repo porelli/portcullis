@@ -122,6 +122,9 @@ func (s *Server) handleCodes(w http.ResponseWriter, r *http.Request) error {
 	if err := checkMeshPlan(req.Mesh); err != nil {
 		return errPlain(400, "the mesh plan is invalid: %v", err)
 	}
+	if req.ProbePublic && req.PublicEndpoint != "" {
+		return errPlain(400, "probe_public and public_endpoint exclude each other")
+	}
 	if req.PublicEndpoint != "" {
 		ap, err := netip.ParseAddrPort(req.PublicEndpoint)
 		if err != nil || ap.Port() == 0 || !ap.Addr().Is4() {
@@ -222,7 +225,7 @@ func (s *Server) handleCodes(w http.ResponseWriter, r *http.Request) error {
 		// A new code for the id voids the older one.
 		st.Codes[req.ServerID] = &codeRecord{KeySHA256: hex.EncodeToString(key[:]), Role: req.Role, Class: req.Class,
 			Site: req.Site, MeshIP: req.MeshIP, Ingress: req.Ingress, Storage: req.Storage, Mesh: req.Mesh, Forward: req.PublicEndpoint,
-			IssuedAt: now, ExpiresAt: now.Add(codeTTL)}
+			ProbePublic: req.ProbePublic, IssuedAt: now, ExpiresAt: now.Add(codeTTL)}
 		return nil
 	})
 	if err != nil {
@@ -316,6 +319,9 @@ type enrolReq struct {
 	Proof    string     `json:"proof"`
 	CSR      string     `json:"csr"`
 	Mesh     MeshReport `json:"mesh"`
+	// ProbeKey: 32 random bytes (base64url) the joiner answers UDP probes
+	// with while it enrols (item B; used only for a probe_public code).
+	ProbeKey string `json:"probe_key,omitempty"`
 }
 
 // refuseEnrol logs why (the kind of nodeadm's own log, never the secret,
@@ -439,6 +445,14 @@ func (s *Server) handleEnrol(w http.ResponseWriter, r *http.Request) error {
 		s.log.Warn("enrolment refused: its report", "server_id", req.ServerID, "why", err.Error())
 		return errPlain(http.StatusBadRequest, "the enrolment report is refused: %v", err)
 	}
+	// Item B: a probe_public code's forward is its observed address, once
+	// verified; else refused before anything is spent (a retry may follow).
+	forward := c.Forward
+	if c.ProbePublic {
+		if forward, err = s.verifyPublic(r.Context(), r, c, req.ProbeKey, cl, st); err != nil {
+			return err
+		}
+	}
 	var code codeRecord
 	err = s.mutate(r.Context(), func(st *nodeadmState) error {
 		cur := st.Codes[req.ServerID]
@@ -454,10 +468,17 @@ func (s *Server) handleEnrol(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 		}
+		if cur.ProbePublic {
+			// The verified endpoint again, against this state (another node
+			// may have taken it meanwhile).
+			if id := forwardHolder(st, forward, req.ServerID); id != "" {
+				return errPlain(http.StatusConflict, "%s: its observed endpoint %s is already node %s's", refusalNoGateway(cur.Site), forward, id)
+			}
+		}
 		cur.Used, cur.KeySHA256 = true, ""
 		code = *cur
 		st.Nodes[req.ServerID] = &nodeRecord{Role: cur.Role, Class: cur.Class, Site: cur.Site, MeshIP: cur.MeshIP,
-			Ingress: cur.Ingress, Storage: cur.Storage, Mesh: req.Mesh, Forward: cur.Forward, EnrolledAt: now, JoinState: joinEnrolled}
+			Ingress: cur.Ingress, Storage: cur.Storage, Mesh: req.Mesh, Forward: forward, EnrolledAt: now, JoinState: joinEnrolled}
 		delete(st.NodeNet, req.ServerID) // a new identity: recorded again at its first Ready
 		return nil
 	})
@@ -571,6 +592,13 @@ func canonicalBytes(c signedCanon) []byte {
 // A fault of the request is errUnsigned (403, no k3s material); nodeadm
 // unable to judge (its CA not loaded) is errUnavailable (503).
 func (s *Server) verifySigned(r *http.Request, body []byte, st *nodeadmState) (string, error) {
+	return s.verifySignedAs(r, body, st, false)
+}
+
+// verifySignedAs: verifySigned; firstNode also admits the first node (the
+// CLI adopted it: no nodeadm record) by a serial its ConfigMap lists
+// (item C's cut list only).
+func (s *Server) verifySignedAs(r *http.Request, body []byte, st *nodeadmState, firstNode bool) (string, error) {
 	h := r.Header
 	certB64, tm, nonce, sigB64 := h.Get("Portcullis-Node-Cert"), h.Get("Portcullis-Node-Time"), h.Get("Portcullis-Node-Nonce"), h.Get("Portcullis-Node-Signature")
 	if certB64 == "" || tm == "" || nonce == "" || sigB64 == "" {
@@ -612,7 +640,20 @@ func (s *Server) verifySigned(r *http.Request, body []byte, st *nodeadmState) (s
 	rec := st.Nodes[id]
 	// The recorded serial, or a pending renewal's (both valid until the
 	// node confirms the new one).
-	if rec == nil || rec.Removed || !rec.serialOK(certSerial(cert)) {
+	switch {
+	case rec != nil:
+		if rec.Removed || !rec.serialOK(certSerial(cert)) {
+			return "", errUnsigned
+		}
+	case firstNode:
+		serials, err := s.firstNodeSerials(r.Context(), id)
+		if err != nil {
+			return "", errUnavailable
+		}
+		if !slices.Contains(serials, certSerial(cert)) {
+			return "", errUnsigned
+		}
+	default:
 		return "", errUnsigned
 	}
 	t, err := time.Parse(time.RFC3339, tm)

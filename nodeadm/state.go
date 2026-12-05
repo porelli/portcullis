@@ -44,10 +44,13 @@ type codeRecord struct {
 	Storage   bool     `json:"storage"`
 	Mesh      MeshPlan `json:"mesh"`
 	// Forward: the code's forwarded public endpoint (CodeReq.PublicEndpoint).
-	Forward   string    `json:"forward,omitempty"`
-	IssuedAt  time.Time `json:"issued_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Used      bool      `json:"used"`
+	Forward string `json:"forward,omitempty"`
+	// ProbePublic: the enrolment verifies the joiner's observed address
+	// and makes it Forward (CodeReq.ProbePublic, publicprobe.go).
+	ProbePublic bool      `json:"probe_public,omitempty"`
+	IssuedAt    time.Time `json:"issued_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Used        bool      `json:"used"`
 }
 
 type nodeRecord struct {
@@ -135,6 +138,9 @@ type nodeadmState struct {
 	// code for it is refused: the old kubelet certificate would pass as the
 	// new node).
 	RemovedNames map[string]*removedName `json:"removed_names,omitempty"`
+	// CutGen: the cut list's generation (cutlist.go), bumped whenever an
+	// entry is added; a nodeagent refuses an older one.
+	CutGen uint64 `json:"cut_gen,omitempty"`
 	// NodeNet: each node's pod network, recorded once,
 	// the first time nodeadm sees it Ready after its enrolment (never
 	// updated from its Node afterwards: the Node is the node's own to
@@ -152,6 +158,13 @@ type nodeNet struct {
 type removedName struct {
 	At      time.Time `json:"at"`
 	Revoked bool      `json:"revoked,omitempty"`
+	// MeshPub / MeshIP / PodCIDR: what a revoke's mesh cut cut it by (its
+	// enrolled pcmesh key, its mesh address, its pod network), recorded
+	// with the cut: the signed cut list (cutlist.go, item C) names them
+	// after its node record is gone.
+	MeshPub string `json:"mesh_pub,omitempty"`
+	MeshIP  string `json:"mesh_ip,omitempty"`
+	PodCIDR string `json:"pod_cidr,omitempty"`
 }
 
 type renewal struct {
