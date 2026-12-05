@@ -167,7 +167,12 @@ func runFrontdoor(args []string, stdout, stderr io.Writer) int {
 		logger.Printf("refusing to start: the kube API: %v", err)
 		return exitFailure
 	}
-	kc, err := kubernetes.NewForConfig(frontdoor.BoundKube(cfg))
+	// This node's own API server first (HA follow-ups 2, item 3).
+	local := frontdoor.LocalAPIAddr(os.Getenv("HOST_IP"), os.Getenv("FRONTDOOR_LOCAL_API_PORT"))
+	if local == "" {
+		logger.Printf("no HOST_IP: the API server through the kubernetes Service only")
+	}
+	kc, err := kubernetes.NewForConfig(frontdoor.BoundKubeLocal(cfg, local))
 	if err != nil {
 		logger.Printf("refusing to start: the kube API: %v", err)
 		return exitFailure
