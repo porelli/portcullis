@@ -139,6 +139,11 @@ func (s *Server) outOfService(ctx context.Context, op *revokeOp) error {
 		if ev0, err = s.cutOffEvidence(ctx, op); err != nil {
 			return err
 		}
+		if ev0.busy {
+			// A survivor mid-restart (or mid-upgrade) looks quiet: never
+			// judged now (M3-d).
+			return pendingAgain(id, []string{"another nodeadm step is changing a survivor"})
+		}
 		if why := s.cutOffWhyWithin(ctx, op, s.finalCheckWait()); len(why) > 0 {
 			return pendingAgain(id, why)
 		}

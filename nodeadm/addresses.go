@@ -319,9 +319,7 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 			continue
 		}
 		uctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		fin := s.survivorStep()
-		state, err := s.agents.UpgradeAgent(uctx, c.Name, c.Mesh, sums)
-		fin()
+		state, err := s.upgradeAgent(uctx, c, sums)
 		cancel()
 		if err != nil {
 			s.log.Warn("the node's nodeagent isn't upgraded (retried)", "node", c.Name, "err", err.Error())
@@ -335,6 +333,35 @@ func (s *Server) upgradeAgents(ctx context.Context, nodes []clusterNode, st *nod
 		s.upMu.Unlock()
 		if state == "upgraded" {
 			s.log.Info("node's nodeagent upgraded", "node", c.Name)
+		}
+	}
+}
+
+// upgradeAgent asks one nodeagent to upgrade itself. A survivor-affecting
+// step (M3-c/d) until the agent is seen back: its /v1/health answering
+// with another version than before when it upgraded, answering at all when
+// it was current; bounded by ctx.
+func (s *Server) upgradeAgent(ctx context.Context, c clusterNode, sums map[string]string) (string, error) {
+	done := s.survivorStep()
+	defer done()
+	before := ""
+	if h, err := s.agents.Health(ctx, c.Name, c.Mesh); err == nil {
+		before = h.Version
+	}
+	state, err := s.agents.UpgradeAgent(ctx, c.Name, c.Mesh, sums)
+	if err != nil {
+		return state, err
+	}
+	for {
+		hc, cancel := context.WithTimeout(ctx, 10*time.Second)
+		h, herr := s.agents.Health(hc, c.Name, c.Mesh)
+		cancel()
+		if herr == nil && (state != "upgraded" || before == "" || h.Version != before) {
+			return state, nil
+		}
+		if sleepCtx(ctx, s.timing.Poll) != nil {
+			s.log.Warn("the upgraded nodeagent wasn't seen back in time", "node", c.Name)
+			return state, nil
 		}
 	}
 }

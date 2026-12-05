@@ -1286,3 +1286,63 @@ func TestProofHangingSurvivor(t *testing.T) {
 		t.Fatalf("a survivor was asked %d time(s) with the op lock held", n)
 	}
 }
+
+// TestSurvivorStepUntilBack (review of the M3-c counter): a token rotate
+// or apply is in flight until its k3s answers on the new token (the
+// restart wait), an agent upgrade until the agent answers again: every
+// poll of those waits sees a survivor step running, and a cut-off check
+// meanwhile is never clean.
+func TestSurvivorStepUntilBack(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	h.s.cutOffCheck = func(context.Context, *revokeOp) []string { return nil }
+	var polls, idle atomic.Int32
+	h.boot.mu.Lock()
+	h.boot.onReady = func() {
+		polls.Add(1)
+		if h.s.inflight.Load() == 0 {
+			idle.Add(1)
+		}
+		if ev, err := h.s.cutOffEvidence(context.Background(), &revokeOp{Node: "n2"}); err == nil && !ev.busy {
+			idle.Add(1)
+		}
+	}
+	h.boot.mu.Unlock()
+	if w := h.internal(clientHub, "DELETE", "/v1/nodes/n2?mode=revoke", nil); w.Code != 204 {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body)
+	}
+	if polls.Load() == 0 {
+		t.Fatal("no restart wait was polled")
+	}
+	if n := idle.Load(); n != 0 {
+		t.Fatalf("%d restart-wait poll(s) saw no survivor step in flight (the step ended before the survivor was back)", n)
+	}
+	if h.s.inflight.Load() != 0 {
+		t.Fatal("a survivor step is still counted after the revoke")
+	}
+}
+
+func TestSurvivorStepUpgradeUntilBack(t *testing.T) {
+	h := revokeHarness(t, 50*time.Millisecond, 2*time.Second)
+	var seen, idle atomic.Int32
+	upgraded := atomic.Bool{}
+	h.agents.mu.Lock()
+	h.agents.onHealth = func(string) {
+		if upgraded.Load() {
+			seen.Add(1)
+			if h.s.inflight.Load() == 0 {
+				idle.Add(1)
+			}
+		}
+	}
+	h.agents.mu.Unlock()
+	h.agents.onUpgrade = func() { upgraded.Store(true) }
+	if _, err := h.s.upgradeAgent(context.Background(), clusterNode{Name: "n3", Mesh: "10.215.0.3"}, map[string]string{"amd64": strings.Repeat("b", 64), "arm64": strings.Repeat("c", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Load() == 0 {
+		t.Fatal("the upgraded agent wasn't asked again before the step ended")
+	}
+	if idle.Load() != 0 || h.s.inflight.Load() != 0 {
+		t.Fatalf("the upgrade's step ended before the agent was back (idle polls %d, in flight %d)", idle.Load(), h.s.inflight.Load())
+	}
+}

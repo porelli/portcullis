@@ -120,8 +120,9 @@ type fakeAgents struct {
 	cutClears bool
 	// hang: that survivor's /v1/health never answers (until its context
 	// ends); onHealth runs first on every call (outside mu).
-	hang     map[string]bool
-	onHealth func(id string)
+	hang      map[string]bool
+	onHealth  func(id string)
+	onUpgrade func() // after an UpgradeAgent took effect (with mu held: no f.mu inside)
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {
@@ -231,6 +232,9 @@ func (f *fakeAgents) UpgradeAgent(_ context.Context, id, _ string, sums map[stri
 		return "", err
 	}
 	f.upgrades = append(f.upgrades, id+":"+sums["amd64"][:4]+":"+sums["arm64"][:4])
+	if f.onUpgrade != nil {
+		f.onUpgrade()
+	}
 	return "upgraded", nil
 }
 
@@ -251,6 +255,9 @@ func (f *fakeAgents) EtcdRemoveMember(_ context.Context, via, _, node, mesh stri
 type fakeBoot struct {
 	mu      sync.Mutex
 	current string
+	// onReady runs on every readyz check (outside mu): a test's probe of
+	// the restart wait.
+	onReady func()
 }
 
 func (f *fakeBoot) AgentStatus(_ context.Context, _, token string) (int, error) {
@@ -267,6 +274,12 @@ func (f *fakeBoot) AgentStatus(_ context.Context, _, token string) (int, error) 
 }
 
 func (f *fakeBoot) Ready(ctx context.Context, ip, token string) (int, error) {
+	f.mu.Lock()
+	probe := f.onReady
+	f.mu.Unlock()
+	if probe != nil {
+		probe()
+	}
 	return f.AgentStatus(ctx, ip, nodeCredential(token))
 }
 
