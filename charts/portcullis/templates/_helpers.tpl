@@ -682,7 +682,7 @@ public nodeadm paths exactly (contract §20.2's GET / POST /node/… routes;
 nodeadm answers 404 for any other /node/<file> anyway).
 */}}
 {{- define "portcullis.nodeRule" -}}
-{{- $paths := list "/node/join.sh" "/node/nodeagent-amd64" "/node/nodeagent-arm64" "/node/v1/nonce" "/node/v1/enrol" "/node/v1/join" "/node/v1/renew" "/node/v1/renew/confirm" -}}
+{{- $paths := list "/node/join.sh" "/node/nodeagent-amd64" "/node/nodeagent-arm64" "/node/v1/nonce" "/node/v1/enrol" "/node/v1/join" "/node/v1/renew" "/node/v1/renew/confirm" "/node/v1/cut-list" -}}
 {{- $p := list -}}{{- range $paths }}{{- $p = append $p (printf "Path(`%s`)" .) -}}{{- end -}}
 Host(`{{ include "portcullis.domain" . }}`) && ({{ join " || " $p }})
 {{- end }}

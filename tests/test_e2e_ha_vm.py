@@ -144,8 +144,8 @@ class ScenarioSelection(unittest.TestCase):
            "ha_vm_maintenance_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
            "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_front_door_node",
            "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
-           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member"]
-    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}}
+           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start"]
+    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"}}
 
     def run_main(self, subset):
         import contextlib

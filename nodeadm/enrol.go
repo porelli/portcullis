@@ -592,6 +592,13 @@ func canonicalBytes(c signedCanon) []byte {
 // A fault of the request is errUnsigned (403, no k3s material); nodeadm
 // unable to judge (its CA not loaded) is errUnavailable (503).
 func (s *Server) verifySigned(r *http.Request, body []byte, st *nodeadmState) (string, error) {
+	return s.verifySignedAs(r, body, st, false)
+}
+
+// verifySignedAs: verifySigned; firstNode also admits the first node (the
+// CLI adopted it: no nodeadm record) by a serial its ConfigMap lists
+// (item C's cut list only).
+func (s *Server) verifySignedAs(r *http.Request, body []byte, st *nodeadmState, firstNode bool) (string, error) {
 	h := r.Header
 	certB64, tm, nonce, sigB64 := h.Get("Portcullis-Node-Cert"), h.Get("Portcullis-Node-Time"), h.Get("Portcullis-Node-Nonce"), h.Get("Portcullis-Node-Signature")
 	if certB64 == "" || tm == "" || nonce == "" || sigB64 == "" {
@@ -633,7 +640,20 @@ func (s *Server) verifySigned(r *http.Request, body []byte, st *nodeadmState) (s
 	rec := st.Nodes[id]
 	// The recorded serial, or a pending renewal's (both valid until the
 	// node confirms the new one).
-	if rec == nil || rec.Removed || !rec.serialOK(certSerial(cert)) {
+	switch {
+	case rec != nil:
+		if rec.Removed || !rec.serialOK(certSerial(cert)) {
+			return "", errUnsigned
+		}
+	case firstNode:
+		serials, err := s.firstNodeSerials(r.Context(), id)
+		if err != nil {
+			return "", errUnavailable
+		}
+		if !slices.Contains(serials, certSerial(cert)) {
+			return "", errUnsigned
+		}
+	default:
 		return "", errUnsigned
 	}
 	t, err := time.Parse(time.RFC3339, tm)

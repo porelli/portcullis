@@ -469,12 +469,19 @@ func (s *Server) ensureMeshCut(ctx context.Context, op *revokeOp) error {
 			"node", op.Node, "not_ready", strings.Join(qe.notReady, "; "))
 	}
 	failed := s.cutMesh(ctx, op, ts)
+	q, keyed, _ := s.cutTarget(ctx, op)
 	if err := s.mutate(ctx, func(st *nodeadmState) error {
 		if o := st.Ops[op.Node]; o != nil {
 			o.MeshCut = true
 			if forced != "" {
 				o.MeshCutForced = forced
 			}
+		}
+		// Item C: what it was cut by, for the signed cut list (a node
+		// offline now takes it at its next start).
+		if rn := st.RemovedNames[op.Node]; rn != nil && rn.Revoked && keyed && rn.MeshPub != q.MeshPub {
+			rn.MeshPub, rn.MeshIP, rn.PodCIDR = q.MeshPub, q.MeshIP, op.PodCIDR
+			st.CutGen++
 		}
 		return nil
 	}); err != nil {

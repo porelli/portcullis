@@ -8400,7 +8400,7 @@ fnode() {
   # shellcheck disable=SC2163  # "$@": the caller's KEY=value overrides
   ( export PATH="$FN/bin:$PATH" PORTCULLIS_ROOT="$FN/root" KUBE_INSTALL_PREFIX="$FP" KUBE_INSTALL_ARCH=amd64 FN_P="$FP" FN_DIR="$FN" FN_CALLS="$FN/calls" \
       PORTCULLIS_KUBE_CONTEXT=ci PORTCULLIS_K3S_VERSION=v1.37.2+k3s1 VAULT_ADDR=http://127.0.0.1:18200 \
-      PORTCULLIS_NODEADM_IMAGE="$FN_IMG" "$@"
+      PORTCULLIS_NODEADM_IMAGE="$FN_IMG" PORTCULLIS_DOMAIN=example.org "$@"
     unset VAULT_TOKEN
     bash -c 'for l in $(sed -n "s/^for _lib in \(.*\); do\$/\1/p" "$1/portcullis"); do . "$1/scripts/lib/$l.sh"; done; kube_first_nodeagent; echo "rc=$?"' _ "$HERE/.." ) 2>&1
 }
@@ -8409,6 +8409,8 @@ OUT="$(fnode)"
 case "$OUT" in *"First node node-1: its nodeagent runs"*"rc=0") t_pass "first node: adopted (the nodeagent from nodeadm's pinned image, Vault's certificate, adopt)" ;; *) t_fail "first node adopt: $OUT" ;; esac
 expect_eq "first node: the adoption request (id, mesh ip, site, class from the Node; the node CA)" \
   "$(jq -c '[.id, .mesh_ip, .site, .class, (.ca == $ca)]' --rawfile ca "$FN/root/certs/node-ca.crt" "$FN/adopt.json" 2>/dev/null)" '["node-1","10.215.0.1","main","home",true]'
+expect_eq "first node: the adoption names nodeadm's public endpoint (HA follow-ups 3, item C: the cut list at its start)" \
+  "$(jq -r .endpoint "$FN/adopt.json" 2>/dev/null)" "https://example.org/node"
 expect_eq "first node: the certificate is node-1.cluster.portcullis.internal from the node CA" \
   "$(jq -r .certificate "$FN/adopt.json" | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null)" "subject=CN=node-1.cluster.portcullis.internal"
 expect_eq "first node: the binary installed 0755, the pinned image's copy" \
