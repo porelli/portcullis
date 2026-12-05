@@ -123,6 +123,7 @@ type fakeAgents struct {
 	hang      map[string]bool
 	onHealth  func(id string)
 	onUpgrade func() // after an UpgradeAgent took effect (with mu held: no f.mu inside)
+	prober    *fakeProber
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {

@@ -44,10 +44,13 @@ type codeRecord struct {
 	Storage   bool     `json:"storage"`
 	Mesh      MeshPlan `json:"mesh"`
 	// Forward: the code's forwarded public endpoint (CodeReq.PublicEndpoint).
-	Forward   string    `json:"forward,omitempty"`
-	IssuedAt  time.Time `json:"issued_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Used      bool      `json:"used"`
+	Forward string `json:"forward,omitempty"`
+	// ProbePublic: the enrolment verifies the joiner's observed address
+	// and makes it Forward (CodeReq.ProbePublic, publicprobe.go).
+	ProbePublic bool      `json:"probe_public,omitempty"`
+	IssuedAt    time.Time `json:"issued_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Used        bool      `json:"used"`
 }
 
 type nodeRecord struct {

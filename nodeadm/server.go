@@ -40,8 +40,8 @@ type Enroll interface {
 
 // Agents is nodeadm's nodeagent client (nodeadm.control, §20.4): only
 // GET /v1/health, PUT /v1/probes/targets, POST /v1/k3s/token-rotate,
-// POST /v1/etcd/remove-member, POST /v1/agent/upgrade and POST
-// /v1/mesh/revoke.
+// POST /v1/etcd/remove-member, POST /v1/agent/upgrade, POST
+// /v1/mesh/revoke and POST /v1/mesh/probe.
 type Agents interface {
 	Health(ctx context.Context, id, meshIP string) (*AgentHealth, error)
 	PutProbeTargets(ctx context.Context, id, meshIP string, t ProbeTargets) error
@@ -56,6 +56,9 @@ type Agents interface {
 	// MeshRevoke has node id drop a revoked node's pcmesh and flannel-wg
 	// peers (and keep its pcmesh key refused).
 	MeshRevoke(ctx context.Context, id, meshIP string, q MeshRevoke) error
+	// MeshProbe has node id send a joiner's challenge to its observed
+	// address and answers what came back (item B, publicprobe.go).
+	MeshProbe(ctx context.Context, id, meshIP string, q MeshProbe) (string, error)
 }
 
 // K3sBootstrap answers the status of GET https://<server>:6443/v1-k3s/

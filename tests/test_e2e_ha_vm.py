@@ -236,6 +236,22 @@ class SessionsTarget(unittest.TestCase):
         self.assertEqual(m.sessions_target("replica", "sessions-1", self.NODES, "node-1"), ("sessions-0", "node-1", True))
 
 
+class PlannedEndpoint(unittest.TestCase):
+    """Item B's drill reads each main node's stored plan: the peer whose
+    allowed IPs are exactly the joiner's /32 (a gateway carrying it too
+    isn't it)."""
+    PLAN = {"peers": [{"id": "vm2", "endpoint": "10.0.0.2:51830", "allowed_ips": ["10.215.0.2/32", "10.215.0.4/32"]},
+                      {"id": "vm4-2", "endpoint": "198.51.100.4:51830", "allowed_ips": ["10.215.0.4/32"]}]}
+
+    def test_direct_peer(self):
+        self.assertEqual(m.planned_endpoint(self.PLAN, "10.215.0.4"), "198.51.100.4:51830")
+
+    def test_none(self):
+        self.assertEqual(m.planned_endpoint({"peers": [{"id": "x", "endpoint": None, "allowed_ips": ["10.215.0.4/32"]}]}, "10.215.0.4"), "")
+        self.assertEqual(m.planned_endpoint({"peers": []}, "10.215.0.4"), "")
+        self.assertEqual(m.planned_endpoint({}, "10.215.0.4"), "")
+
+
 class PacedLoop(unittest.TestCase):
     """The reboot drills pace their 60 sign-ins (one per 3 s) so the loop
     spans the shutdown, the failover and the boot."""
