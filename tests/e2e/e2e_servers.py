@@ -182,30 +182,51 @@ def goto(page: Page, url: str) -> None:
 
 def fresh_proof(page: Page, label: str) -> dict:
     """The Hub's fresh sign-in (prompt=login, max_age=0, PKCE S256) as the
-    Servers page's popup runs it: the proof a † route takes."""
+    Servers page's popup runs it: the proof a † route takes.
+
+    A flow that lands on Chromium's error page (an instance's network
+    created or removed on the runner — a move — aborts the in-flight
+    redirect: net::ERR_NETWORK_CHANGED) is started once more from scratch,
+    with a new state, nonce and PKCE pair, and the retry is printed. Only
+    that error page is retried, and only once: a second one, or any other
+    stuck page, still fails."""
     fa = get("/api/servers")["fresh_auth"]
     redirect = fa["redirect_uri"]
     seen: list[str] = []
     page.on("request", lambda r: seen.append(r.url) if r.url.startswith(redirect + "?") else None)
-    verifier, nonce = secrets.token_urlsafe(48), secrets.token_urlsafe(16)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    q = {"client_id": fa["client_id"], "response_type": "code", "scope": "openid", "redirect_uri": redirect,
-         "state": secrets.token_urlsafe(12), "nonce": nonce, "code_challenge": challenge,
-         "code_challenge_method": "S256", "prompt": "login", "max_age": "0"}
-    if fa.get("pc_method"):
-        q["pc_method"] = fa["pc_method"]
-    goto(page, fa["authorize_url"] + "?" + urllib.parse.urlencode(q))
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        for u in seen:
-            code = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get("code")
-            if code:
-                return {"code": code[0], "code_verifier": verifier, "nonce": nonce}
-        if page.url.startswith(AUTH) and page.locator("#authenticateWebAuthnButton").is_visible():
-            page.click("#authenticateWebAuthnButton")
-        page.wait_for_timeout(700)
+    for attempt in (1, 2):
+        seen.clear()
+        verifier, nonce = secrets.token_urlsafe(48), secrets.token_urlsafe(16)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        q = {"client_id": fa["client_id"], "response_type": "code", "scope": "openid", "redirect_uri": redirect,
+             "state": secrets.token_urlsafe(12), "nonce": nonce, "code_challenge": challenge,
+             "code_challenge_method": "S256", "prompt": "login", "max_age": "0"}
+        if fa.get("pc_method"):
+            q["pc_method"] = fa["pc_method"]
+        goto(page, fa["authorize_url"] + "?" + urllib.parse.urlencode(q))
+        deadline = time.time() + 60
+        chrome_error = False
+        while time.time() < deadline:
+            for u in seen:
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)
+                # Only this attempt's callback (a late one of the first
+                # attempt carries its state and wouldn't redeem).
+                if qs.get("code") and qs.get("state") == [q["state"]]:
+                    return {"code": qs["code"][0], "code_verifier": verifier, "nonce": nonce}
+            if page.url.startswith("chrome-error://"):
+                chrome_error = True
+                break
+            if page.url.startswith(AUTH) and page.locator("#authenticateWebAuthnButton").is_visible():
+                page.click("#authenticateWebAuthnButton")
+            page.wait_for_timeout(700)
+        if chrome_error and attempt == 1:
+            base.shot(page, f"{label}-fresh-chrome-error")
+            print(f"    RETRY {label}: the fresh sign-in landed on Chromium's error page; starting it once more", flush=True)
+            continue
+        break
     base.shot(page, f"{label}-fresh-timeout")
-    raise AssertionError(f"{label}: no fresh-auth code (stuck at {page.url.split('?')[0]})")
+    raise AssertionError(f"{label}: no fresh-auth code (stuck at {page.url.split('?')[0]}"
+                         + (", after one retry" if attempt == 2 else "") + ")")
 
 
 def add_server(sid: str) -> dict:
