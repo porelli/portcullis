@@ -95,7 +95,7 @@ env:
   VAULT_ADDR: http://127.0.0.1:8200
   TRAEFIK_IP: 172.31.250.2
   # Go toolchain for the enroll, domains and mcp-gate unit tests (same as their Dockerfiles' golang image).
-  GO_VERSION: 1.27.3
+  GO_VERSION: 1.27.4
   # The domains service's records point here in CI: no public-IP detection
   # on the runners (./portcullis up uses these instead).
   PORTCULLIS_PUBLIC_IPV4: 203.0.113.10
@@ -4883,8 +4883,11 @@ jobs:
           go mod verify
           go vet ./...
           test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          grep -qx 'require github.com/modelcontextprotocol/go-sdk v1.8.0' go.mod \
-            || { echo "FAIL: mcpclient must pin go-sdk v1.8.0 like mcp-gate"; exit 1; }
+          # The same go-sdk as mcp-gate (Dependabot moves both in one group).
+          gate="$(awk '$1 == "github.com/modelcontextprotocol/go-sdk" { print $2 }' ../../../mcp-gate/go.mod)"
+          if [ -z "$gate" ] || ! grep -qx "require github.com/modelcontextprotocol/go-sdk $gate" go.mod; then
+            echo "FAIL: mcpclient must pin mcp-gate's go-sdk (${gate:-none found in mcp-gate/go.mod})"; exit 1
+          fi
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/mcpclient" .
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

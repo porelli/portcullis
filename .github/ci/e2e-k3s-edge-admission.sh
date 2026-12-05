@@ -172,6 +172,15 @@ ir '.spec.parentRefs = [{name: "e2e-app"}]' | refused "a parentRef to its own In
 ir '.spec.ingressClassName = "traefik"' | refused "an ingressClassName" "${C[@]}"
 ir '.spec.routes[0].syntax = "v2"' | refused "route syntax v2" "${C[@]}"
 ir '.spec.routes[0].syntax = "v3"' | admitted "route syntax v3" "${C[@]}"
+# Key allowlists (a route, a route's service): fields the pinned Traefik CRDs
+# know, so the API server keeps them for the policy to see (an unknown key
+# is pruned by the structural schema before admission).
+ir '.spec.routes[0].observability = {accessLogs: false}' | refused "a route with observability (not on the route key allowlist)" "${C[@]}"
+ir '.spec.routes[0].services[0].serversTransport = "insecure"' | refused "a route's service with serversTransport (not on the service key allowlist)" "${C[@]}"
+ir '.spec.routes[0].services[0].passHostHeader = false' | refused "a route's service with passHostHeader" "${C[@]}"
+# Traefik 3.8 (the pinned CRD bundle keeps these): a router's own
+# responding timeouts (0 lifts the entrypoint's), buffering's switches.
+ir '.spec.routes[0].respondingTimeouts = {readTimeout: 0, writeTimeout: 0}' | refused "a route with respondingTimeouts (Traefik 3.8)" "${C[@]}"
 ir '.spec.tls.domains = [{main: "e2e.example.org"}]' | refused "tls.domains (its own host)" "${C[@]}"
 ir ".spec.tls.domains = [{main: \"$APEX\", sans: [\"*.$APEX\"]}]" | refused "tls.domains: the apex and a wildcard" "${C[@]}"
 # A Middleware is named after its own instance (final review M7).
@@ -187,6 +196,9 @@ mw '{"basicAuth": {"secret": "portcullis-env"}}' | refused "a basicAuth Middlewa
 mw '{"passTLSClientCert": {"pem": true}}' | refused "a passTLSClientCert Middleware" "${C[@]}"
 mw '{"stripPrefix": {"prefixes": ["/x"]}, "compress": {}}' | refused "two types in one Middleware" "${C[@]}"
 mw '{"rateLimit": {"average": 10, "redis": {"endpoints": ["sessions.portcullis:6379"]}}}' | refused "a rateLimit with redis" "${C[@]}"
+mw '{"buffering": {"maxRequestBodyBytes": 1048576}}' | admitted "a buffering Middleware with a body limit" "${C[@]}"
+mw '{"buffering": {"disableRequestBuffer": true}}' | refused "a buffering Middleware with disableRequestBuffer (Traefik 3.8)" "${C[@]}"
+mw '{"buffering": {"disableResponseBuffer": true}}' | refused "a buffering Middleware with disableResponseBuffer (Traefik 3.8)" "${C[@]}"
 mw '{"headers": {"customRequestHeaders": {"X-Portcullis-Proxy-Secret": "x"}}}' | refused "an X-Portcullis-* header" "${C[@]}"
 mw '{"chain": {"middlewares": [{"name": "hub-proxy-secret"}]}}' | refused "a chain with a core middleware" "${C[@]}"
 mw '{"chain": {"middlewares": [{"name": "x", "namespace": "portcullis-apps"}]}}' | refused "a chain into the apps namespace" "${C[@]}"

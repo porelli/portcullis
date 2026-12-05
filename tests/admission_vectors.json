@@ -1291,6 +1291,413 @@
   "reason_contains": ""
  },
  {
+  "name": "a route with priority and syntax v3 (every allowlisted key)",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "IngressRoute",
+   "metadata": {
+    "name": "okr-0",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "routes": [
+     {
+      "match": "Host(`a.example.org`)",
+      "kind": "Rule",
+      "middlewares": [
+       {
+        "name": "portcullis-auth@file"
+       },
+       {
+        "name": "app--m-x",
+        "namespace": "portcullis-edge"
+       }
+      ],
+      "services": [
+       {
+        "name": "app--web",
+        "port": 80,
+        "kind": "Service"
+       }
+      ],
+      "priority": 100,
+      "syntax": "v3"
+     }
+    ],
+    "tls": {}
+   }
+  },
+  "as": "hub",
+  "want": "allow",
+  "reason_contains": ""
+ },
+ {
+  "name": "a route with respondingTimeouts (Traefik 3.8: lifts the entrypoint's timeouts)",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "IngressRoute",
+   "metadata": {
+    "name": "okr-1",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "routes": [
+     {
+      "match": "Host(`a.example.org`)",
+      "kind": "Rule",
+      "middlewares": [
+       {
+        "name": "portcullis-auth@file"
+       },
+       {
+        "name": "app--m-x",
+        "namespace": "portcullis-edge"
+       }
+      ],
+      "services": [
+       {
+        "name": "app--web",
+        "port": 80,
+        "kind": "Service"
+       }
+      ],
+      "respondingTimeouts": {
+       "readTimeout": 0,
+       "writeTimeout": 0
+      }
+     }
+    ],
+    "tls": {}
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a route may set only kind, match, middlewares, priority, services and syntax"
+ },
+ {
+  "name": "a route with observability (not in the Hub's shape)",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "IngressRoute",
+   "metadata": {
+    "name": "okr-2",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "routes": [
+     {
+      "match": "Host(`a.example.org`)",
+      "kind": "Rule",
+      "middlewares": [
+       {
+        "name": "portcullis-auth@file"
+       },
+       {
+        "name": "app--m-x",
+        "namespace": "portcullis-edge"
+       }
+      ],
+      "services": [
+       {
+        "name": "app--web",
+        "port": 80,
+        "kind": "Service"
+       }
+      ],
+      "observability": {
+       "accessLogs": false
+      }
+     }
+    ],
+    "tls": {}
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a route may set only kind, match, middlewares, priority, services and syntax"
+ },
+ {
+  "name": "a route with a key no CRD has yet",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "IngressRoute",
+   "metadata": {
+    "name": "okr-3",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "routes": [
+     {
+      "match": "Host(`a.example.org`)",
+      "kind": "Rule",
+      "middlewares": [
+       {
+        "name": "portcullis-auth@file"
+       },
+       {
+        "name": "app--m-x",
+        "namespace": "portcullis-edge"
+       }
+      ],
+      "services": [
+       {
+        "name": "app--web",
+        "port": 80,
+        "kind": "Service"
+       }
+      ],
+      "futureField": {
+       "x": 1
+      }
+     }
+    ],
+    "tls": {}
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a route may set only kind, match, middlewares, priority, services and syntax"
+ },
+ {
+  "name": "a route's service with serversTransport",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "IngressRoute",
+   "metadata": {
+    "name": "okr-4",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "routes": [
+     {
+      "match": "Host(`a.example.org`)",
+      "kind": "Rule",
+      "middlewares": [
+       {
+        "name": "portcullis-auth@file"
+       },
+       {
+        "name": "app--m-x",
+        "namespace": "portcullis-edge"
+       }
+      ],
+      "services": [
+       {
+        "name": "app--web",
+        "port": 80,
+        "kind": "Service",
+        "serversTransport": "insecure"
+       }
+      ]
+     }
+    ],
+    "tls": {}
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a route's service may set only kind, name and port"
+ },
+ {
+  "name": "a route's service with a key no CRD has yet",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "IngressRoute",
+   "metadata": {
+    "name": "okr-5",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "routes": [
+     {
+      "match": "Host(`a.example.org`)",
+      "kind": "Rule",
+      "middlewares": [
+       {
+        "name": "portcullis-auth@file"
+       },
+       {
+        "name": "app--m-x",
+        "namespace": "portcullis-edge"
+       }
+      ],
+      "services": [
+       {
+        "name": "app--web",
+        "port": 80,
+        "kind": "Service",
+        "futureField": 1
+       }
+      ]
+     }
+    ],
+    "tls": {}
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a route's service may set only kind, name and port"
+ },
+ {
+  "name": "a route's TraefikService with weight",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "IngressRoute",
+   "metadata": {
+    "name": "okr-6",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "routes": [
+     {
+      "match": "Host(`a.example.org`)",
+      "kind": "Rule",
+      "middlewares": [
+       {
+        "name": "portcullis-auth@file"
+       },
+       {
+        "name": "app--m-x",
+        "namespace": "portcullis-edge"
+       }
+      ],
+      "services": [
+       {
+        "name": "group-gate@file",
+        "kind": "TraefikService",
+        "weight": 1
+       }
+      ]
+     }
+    ],
+    "tls": {}
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a route's service may set only kind, name and port"
+ },
+ {
+  "name": "a buffering Middleware with body limits",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "Middleware",
+   "metadata": {
+    "name": "app--m-buf",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "buffering": {
+     "maxRequestBodyBytes": 1048576,
+     "memRequestBodyBytes": 65536
+    }
+   }
+  },
+  "as": "hub",
+  "want": "allow",
+  "reason_contains": ""
+ },
+ {
+  "name": "a buffering Middleware with disableRequestBuffer (Traefik 3.8)",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "Middleware",
+   "metadata": {
+    "name": "app--m-bufrq",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "buffering": {
+     "disableRequestBuffer": true
+    }
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a buffering Middleware may not set disableRequestBuffer or disableResponseBuffer"
+ },
+ {
+  "name": "a buffering Middleware with disableResponseBuffer (Traefik 3.8)",
+  "object": {
+   "apiVersion": "traefik.io/v1alpha1",
+   "kind": "Middleware",
+   "metadata": {
+    "name": "app--m-bufrs",
+    "namespace": "portcullis-edge",
+    "labels": {
+     "portcullis.io/instance": "app",
+     "portcullis.io/owner": "hub"
+    }
+   },
+   "spec": {
+    "buffering": {
+     "maxRequestBodyBytes": 1048576,
+     "disableResponseBuffer": true
+    }
+   }
+  },
+  "as": "hub",
+  "want": "deny",
+  "reason_contains": "a buffering Middleware may not set disableRequestBuffer or disableResponseBuffer"
+ },
+ {
   "name": "a core-namespace middleware",
   "object": {
    "apiVersion": "traefik.io/v1alpha1",

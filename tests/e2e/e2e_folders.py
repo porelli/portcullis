@@ -470,8 +470,12 @@ def main() -> int:
         def svc(*files: str) -> dict:
             argv = ["compose"] + [x for f in files for x in ("-f", f)] + ["--project-directory", ".", "config", "--format", "json"]
             return json.loads(docker(*argv).stdout)["services"]["socket-proxy-hub"]
+        # The image pin aside: a socket-proxy bump (Dependabot's compose
+        # group) changes it on main's terms, never the service's shape.
         main_svc = svc("/tmp/main-docker-compose.yml")
         here = svc("docker-compose.yml", "docker-compose.ci.yml")
+        main_svc.pop("image", None)
+        here.pop("image", None)
         assert here == main_svc, f"socket-proxy-hub differs from main's:\n{json.dumps(here)}\n{json.dumps(main_svc)}"
         hub_c = docker("compose", "ps", "-q", "hub").stdout.strip()
         info = json.loads(docker("inspect", hub_c).stdout)[0]

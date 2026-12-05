@@ -1251,7 +1251,10 @@ spec:
 #                 (internal/templates middlewareAttrRe) — never forwardAuth,
 #                 errors, plugin, basicAuth, digestAuth, passTLSClientCert;
 #                 no redis address; no X-Portcullis-* header; a chain only of
-#                 this namespace's (never core) or allowlisted @file names
+#                 this namespace's (never core) or allowlisted @file names;
+#                 buffering without disableRequestBuffer / disableResponseBuffer
+#   Key allowlists  a route only kind, match, middlewares, priority,
+#                 services, syntax; a route's service only kind, name, port
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -1465,6 +1468,24 @@ spec:
                ? (m.name in variables.fileNames && !has(m.namespace))
                : ((!has(m.namespace) || m.namespace == variables.edge) && !(m.name in variables.coreMiddlewares) && m.name.startsWith(variables.ownName)))
       message: "a chain may name only this instance's own middlewares (never a core one) or the @file allowlist"
+    # Key allowlists, not denylists: a field a later Traefik CRD adds is
+    # refused until it is reviewed here (Traefik 3.8's respondingTimeouts,
+    # where 0 lifts the entrypoint's read / write timeouts for the router,
+    # was the first). The keys are those the Hub renders (internal/runtime/
+    # kube ingress.go) plus syntax (v3 only, above).
+    - expression: >-
+        variables.exempt || variables.routes.all(r, r.all(k, k in ['kind', 'match', 'middlewares', 'priority', 'services', 'syntax']))
+      message: "a route may set only kind, match, middlewares, priority, services and syntax"
+    - expression: >-
+        variables.exempt || variables.routes.all(r, !has(r.services) || r.services.all(s, s.all(k, k in ['kind', 'name', 'port'])))
+      message: "a route's service may set only kind, name and port"
+    # Traefik 3.8's buffering switches would stream an app's bodies past the
+    # buffering limits; no app template needs them (core's own routes are the
+    # CLI's, exempt).
+    - expression: >-
+        variables.exempt || variables.del || object.kind != 'Middleware' || !has(object.spec.buffering)
+        || (!has(object.spec.buffering.disableRequestBuffer) && !has(object.spec.buffering.disableResponseBuffer))
+      message: "a buffering Middleware may not set disableRequestBuffer or disableResponseBuffer"
 ---
 # portcullis-core-exec (NEW, HA; contract §6 "core exec", scan P12): the
 # Hub's core Role has pods/exec create on the core namespace, which RBAC
