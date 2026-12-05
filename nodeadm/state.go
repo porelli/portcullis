@@ -115,6 +115,16 @@ type nodeadmState struct {
 	// Maintenance: nodes cordoned through nodeadm's cordon API (an admin's
 	// mark: the storm guard skips a cordoned node only with it).
 	Maintenance map[string]bool `json:"maintenance,omitempty"`
+	// Windows: maintenance mode (maintenance.go), by node: when it started
+	// and when it ends on its own (maintMax), and whether nodeadm asked
+	// Longhorn to evict the node (lifted again at the end). A node with a
+	// window has its Maintenance mark too; an ended window drops both.
+	Windows map[string]*maintWindow `json:"maint_windows,omitempty"`
+	// MaintExpired: the last maintExpiredKeep windows that ended on their
+	// own (oldest first, Seq increasing): the snapshot's
+	// maintenance_expired, which the Hub audits once each.
+	MaintExpired []MaintEvent `json:"maint_expired,omitempty"`
+	MaintSeq     int64        `json:"maint_seq,omitempty"`
 	// RemovedNames: every node name nodeadm removed (Task 30 fix round 1),
 	// published as the cluster addresses' removed_names → params
 	// removedNodes: portcullis-removed-nodes refuses that name's kubelet
@@ -164,7 +174,7 @@ type pendingRevoke struct {
 func newState() *nodeadmState {
 	return &nodeadmState{V: 1, Codes: map[string]*codeRecord{}, Nodes: map[string]*nodeRecord{}, Ops: map[string]*revokeOp{},
 		PendingRevokes: map[string]*pendingRevoke{}, Remediations: map[string]time.Time{}, Maintenance: map[string]bool{},
-		RemovedNames: map[string]*removedName{}}
+		Windows: map[string]*maintWindow{}, RemovedNames: map[string]*removedName{}}
 }
 
 func (st *nodeadmState) clone() *nodeadmState {
@@ -191,6 +201,9 @@ func (st *nodeadmState) clone() *nodeadmState {
 	}
 	if out.RemovedNames == nil {
 		out.RemovedNames = map[string]*removedName{}
+	}
+	if out.Windows == nil {
+		out.Windows = map[string]*maintWindow{}
 	}
 	return out
 }

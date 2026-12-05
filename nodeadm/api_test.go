@@ -164,6 +164,12 @@ func setupCase(t *testing.T, vs *apiVectors, c apiCase) (*harness, []byte, map[s
 	}
 	h := newHarness(t, nodes...)
 	h.leader.on.Store(c.Leader)
+	if strings.Contains(st, "n3 in maintenance") {
+		h.putState(t, func(s *nodeadmState) {
+			s.Maintenance["n3"] = true
+			s.Windows["n3"] = &maintWindow{Since: vecNow, Until: vecNow.Add(maintMax)}
+		})
+	}
 	if strings.HasSuffix(c.Request.Path, "?mode=revoke") && strings.HasPrefix(c.Request.Path, "/v1/nodes/n3") {
 		// n3 as nodeadm enrolled it: a revoke takes its mesh address from
 		// the record only, never its Node.

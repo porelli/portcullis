@@ -1317,6 +1317,180 @@
    }
   },
   {
+   "name": "maintenance on, confirmed (3 servers)",
+   "route": "POST /v1/nodes/{id}/maintenance",
+   "client": "hub.control",
+   "leader": true,
+   "state": "",
+   "request": {
+    "method": "POST",
+    "path": "/v1/nodes/n2/maintenance",
+    "headers": {},
+    "body": {
+     "on": true,
+     "confirm": true
+    },
+    "body_text": null
+   },
+   "response": {
+    "status": 200,
+    "headers": {},
+    "body": {
+     "node": "n2",
+     "on": true,
+     "until": "2026-11-18T12:00:00Z"
+    }
+   }
+  },
+  {
+   "name": "maintenance on: 3 servers, not confirmed",
+   "route": "POST /v1/nodes/{id}/maintenance",
+   "client": "hub.control",
+   "leader": true,
+   "state": "",
+   "request": {
+    "method": "POST",
+    "path": "/v1/nodes/n2/maintenance",
+    "headers": {},
+    "body": {
+     "on": true,
+     "confirm": false
+    },
+    "body_text": null
+   },
+   "response": {
+    "status": 409,
+    "headers": {},
+    "body": {
+     "error": "maintenance on n2 leaves 2 servers working: one more failure meanwhile stops the cluster (confirm to go on)",
+     "kind": "confirm_needed"
+    }
+   }
+  },
+  {
+   "name": "maintenance off",
+   "route": "POST /v1/nodes/{id}/maintenance",
+   "client": "hub.control",
+   "leader": true,
+   "state": "",
+   "request": {
+    "method": "POST",
+    "path": "/v1/nodes/n2/maintenance",
+    "headers": {},
+    "body": {
+     "on": false,
+     "confirm": false
+    },
+    "body_text": null
+   },
+   "response": {
+    "status": 200,
+    "headers": {},
+    "body": {
+     "node": "n2",
+     "on": false
+    }
+   }
+  },
+  {
+   "name": "maintenance: an unknown node",
+   "route": "POST /v1/nodes/{id}/maintenance",
+   "client": "hub.control",
+   "leader": true,
+   "state": "",
+   "request": {
+    "method": "POST",
+    "path": "/v1/nodes/n9/maintenance",
+    "headers": {},
+    "body": {
+     "on": true,
+     "confirm": true
+    },
+    "body_text": null
+   },
+   "response": {
+    "status": 404,
+    "headers": {},
+    "body": {
+     "error": "unknown node n9",
+     "kind": "unknown_node"
+    }
+   }
+  },
+  {
+   "name": "maintenance: a body without confirm",
+   "route": "POST /v1/nodes/{id}/maintenance",
+   "client": "hub.control",
+   "leader": true,
+   "state": "",
+   "request": {
+    "method": "POST",
+    "path": "/v1/nodes/n2/maintenance",
+    "headers": {},
+    "body": {
+     "on": true
+    },
+    "body_text": null
+   },
+   "response": {
+    "status": 400,
+    "headers": {},
+    "body": {
+     "error": "the request body is malformed"
+    }
+   }
+  },
+  {
+   "name": "maintenance: not the leader",
+   "route": "POST /v1/nodes/{id}/maintenance",
+   "client": "hub.control",
+   "leader": false,
+   "state": "",
+   "request": {
+    "method": "POST",
+    "path": "/v1/nodes/n2/maintenance",
+    "headers": {},
+    "body": {
+     "on": true,
+     "confirm": true
+    },
+    "body_text": null
+   },
+   "response": {
+    "status": 503,
+    "headers": {},
+    "body": {
+     "error": "this nodeadm isn't the leader: retry",
+     "kind": "not_leader"
+    }
+   }
+  },
+  {
+   "name": "maintenance on: another server already in maintenance",
+   "route": "POST /v1/nodes/{id}/maintenance",
+   "client": "hub.control",
+   "leader": true,
+   "state": "n3 in maintenance",
+   "request": {
+    "method": "POST",
+    "path": "/v1/nodes/n2/maintenance",
+    "headers": {},
+    "body": {
+     "on": true,
+     "confirm": true
+    },
+    "body_text": null
+   },
+   "response": {
+    "status": 409,
+    "headers": {},
+    "body": {
+     "error": "maintenance on n2 would leave 1 of 3 servers working: etcd would lose its majority",
+     "kind": "quorum_lost"
+    }
+   }
+  },
+  {
    "name": "remove cooperatively",
    "route": "DELETE /v1/nodes/{id}?mode=cooperative",
    "client": "hub.control",
