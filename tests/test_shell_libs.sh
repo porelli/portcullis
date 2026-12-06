@@ -1767,7 +1767,10 @@ case "$*" in
     if [ -e "$GD_DIR/role-$h" ]; then [ -s "$GD_DIR/role-$h" ] || exit 1; printf 'role:%s\r\nmaster_repl_offset:7\r\n' "$(cat "$GD_DIR/role-$h")"; exit 0; fi
     if [ -e "$GD_DIR/failed-over" ] && [ "$h" = "$(sed 's/\..*//' "$GD_DIR/after")" ]; then printf 'role:master\r\nmaster_repl_offset:7\r\n'; exit 0; fi
     [ -s "$GD_DIR/peer" ] || exit 1; cat "$GD_DIR/peer" ;;
-  *"sentinel failover portcullis-sessions") [ -e "$GD_DIR/no-failover" ] || touch "$GD_DIR/failed-over"; echo OK ;;
+  *"sentinel failover portcullis-sessions")
+    # abort-first: the first FAILOVER starts and aborts (no good replica yet).
+    if [ -e "$GD_DIR/abort-first" ] && [ ! -e "$GD_DIR/aborted" ]; then touch "$GD_DIR/aborted"; echo OK; exit 0; fi
+    [ -e "$GD_DIR/no-failover" ] || touch "$GD_DIR/failed-over"; echo OK ;;
 esac
 GSTUB
 printf '#!/bin/sh\nexit 0\n' > "$GD/bin/sleep"
@@ -1775,7 +1778,7 @@ chmod +x "$GD/bin/valkey-cli" "$GD/bin/sleep"
 guard() { # guard <master answer> <the other pod's INFO replication ("" = unreachable)> [after-failover master]
   rm -f "$GD/calls" "$GD/failed-over" "$GD/conf"; printf '%s' "$1" > "$GD/master"; printf '%s' "$2" > "$GD/peer"; printf '%s\n' "${3:-}" > "$GD/after"
   rm -f "$GD/term"
-  ( export PATH="$GD/bin:$PATH" GD_DIR="$GD" POD_NAMESPACE=portcullis POD_NAME=sessions-1 GUARD_WAIT=3 GUARD_CONF="$GD/conf" GUARD_TERMLOG="$GD/term"
+  ( export PATH="$GD/bin:$PATH" GD_DIR="$GD" POD_NAMESPACE=portcullis POD_NAME=sessions-1 GUARD_WAIT=3 GUARD_CONF="$GD/conf" GUARD_TERMLOG="$GD/term" GUARD_FAILOVER_EVERY="${GUARD_FAILOVER_EVERY:-5}"
     sh "$HERE/../charts/portcullis/files/sessions-ha/guard.sh" ) >/dev/null 2>&1; echo "rc=$?"
 }
 P0=sessions-0.sessions-pods.portcullis.svc.cluster.local P1=sessions-1.sessions-pods.portcullis.svc.cluster.local
@@ -1789,6 +1792,11 @@ expect_eq "sessions guard: the named master unreachable → never replicated fro
   "$(: > "$GD/role-sessions-0"; guard "$P0" ""; rm -f "$GD/role-sessions-0")$(test -e "$GD/conf" && echo conf || echo noconf)$(grep -c 'unknown (unreachable)' "$GD/term")" "rc=1noconf1"
 expect_eq "sessions guard: named itself (a fast restart, empty), the other pod a replica holding data (asked directly; its link down) → SENTINEL FAILOVER first, then a replica of the new master" \
   "$(guard "$P1" "$REP0" "$P0")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls")$(grep -c "^replicaof $P0 6379$" "$GD/conf")" "rc=011"
+# HA follow-ups 4 (k3d run 47636803588): the first FAILOVER aborted (the
+# Sentinels still re-pointing the replica) → asked again, then a replica of
+# the new master, the sessions kept.
+expect_eq "sessions guard: the first FAILOVER aborts → asked again within the wait, then a replica of the new master" \
+  "$(touch "$GD/abort-first"; rm -f "$GD/aborted"; GUARD_FAILOVER_EVERY=1 guard "$P1" "$REP0" "$P0"; rm -f "$GD/abort-first" "$GD/aborted")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls" | awk '{print ($1 >= 2)}')$(grep -c "^replicaof $P0 6379$" "$GD/conf")" "rc=011"
 expect_eq "sessions guard: named itself, the Sentinels never fail over (a replica they refuse) → asked first, then the master after the wait (sign-in over the sessions)" \
   "$(touch "$GD/no-failover"; guard "$P1" "$REP0" "$P0"; rm -f "$GD/no-failover")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls")$(grep -c '^replicaof' "$GD/conf")$(grep -c '^include ' "$GD/conf")" "rc=0101"
 expect_eq "sessions guard: named itself, the other pod unreachable or never replicated → the master (nothing to lose)" \
