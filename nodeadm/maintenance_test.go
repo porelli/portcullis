@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -471,5 +472,43 @@ func TestDrainNodeadmOwnNode(t *testing.T) {
 			t.Fatalf("nodeadm never left the drained node: %v", evicted())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// HA follow-ups 4 (VM run 47611206565): Longhorn's instance manager on the
+// node refuses its eviction (its PDB) while a pod there still uses a
+// volume; the drain evicts that pod first, waits for it, then the
+// instance manager: maintenance on succeeds.
+func TestMaintenanceDrainsLonghornLast(t *testing.T) {
+	h := fourNodes(t)
+	ctx := context.Background()
+	app := agentPod("hub-abc-xyz", coreNS, "n4", "hub-abc", "ReplicaSet", nil)
+	im := agentPod("instance-manager-0240", "longhorn-system", "n4", "instance-manager-0240", "InstanceManager", nil)
+	for _, p := range []*corev1.Pod{im, app} { // the list order the API answered in the VM run
+		if _, err := h.kube.CoreV1().Pods(p.Namespace).Create(ctx, p, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		ca, ok := a.(k8stesting.CreateAction)
+		if !ok || ca.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		name := ca.GetObject().(interface{ GetName() string }).GetName()
+		if name == im.Name {
+			if _, err := h.kube.Tracker().Get(schema.GroupVersionResource{Version: "v1", Resource: "pods"}, coreNS, app.Name); err == nil {
+				return true, nil, apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 1)
+			}
+		}
+		_ = h.kube.Tracker().Delete(schema.GroupVersionResource{Version: "v1", Resource: "pods"}, a.GetNamespace(), name)
+		return true, nil, nil
+	})
+	if code, body := maintOn(h, "n4", false); code != 200 {
+		t.Fatalf("on with a Longhorn instance manager there: %d %s", code, body)
+	}
+	for _, p := range []*corev1.Pod{app, im} {
+		if _, err := h.kube.CoreV1().Pods(p.Namespace).Get(ctx, p.Name, metav1.GetOptions{}); err == nil {
+			t.Fatalf("%s/%s not drained", p.Namespace, p.Name)
+		}
 	}
 }

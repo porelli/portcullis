@@ -452,7 +452,13 @@ func (s *Server) drainPods(ctx context.Context, id string, keepSelf bool) (self 
 	if err != nil {
 		return false, fmt.Errorf("listing %s's pods: %w", id, err)
 	}
-	var evicted []corev1.Pod
+	// Two waves (HA follow-ups 4, VM run 47611206565: Longhorn's instance
+	// manager came first in the list, its PodDisruptionBudget refuses while
+	// it runs an engine of a volume attached there, and the pods using
+	// those volumes hadn't been evicted yet: replica_minimum after 120 s):
+	// every other pod first, gone (their volumes detach), then Longhorn's
+	// own pods, whose budgets Longhorn lifts once nothing there needs them.
+	var first, last []corev1.Pod
 	for _, p := range pods.Items {
 		if p.Spec.NodeName != id || isDaemonSetPod(&p) || p.Annotations[corev1.MirrorPodAnnotationKey] != "" ||
 			p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
@@ -462,6 +468,30 @@ func (s *Server) drainPods(ctx context.Context, id string, keepSelf bool) (self 
 			self = true
 			continue
 		}
+		if s.cfg.LonghornNS != "" && p.Namespace == s.cfg.LonghornNS {
+			last = append(last, p)
+		} else {
+			first = append(first, p)
+		}
+	}
+	n1, err := s.evictWave(ctx, id, first, start)
+	if err != nil {
+		return false, err
+	}
+	n2, err := s.evictWave(ctx, id, last, start)
+	if err != nil {
+		return false, err
+	}
+	s.log.Info("node drained", "node", id, "evicted", n1+n2, "nodeadm_here", self)
+	return self, nil
+}
+
+// evictWave evicts pods (each under its PodDisruptionBudget: a refusal
+// for PDBRefusal is replica_minimum) and waits until they are gone (never
+// a force-delete), all within DrainMax of start.
+func (s *Server) evictWave(ctx context.Context, id string, pods []corev1.Pod, start time.Time) (int, error) {
+	var evicted []corev1.Pod
+	for _, p := range pods {
 		var refusedSince time.Time
 		for {
 			err := s.kube.PolicyV1().Evictions(p.Namespace).Evict(ctx, &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace}})
@@ -469,7 +499,7 @@ func (s *Server) drainPods(ctx context.Context, id string, keepSelf bool) (self 
 				break
 			}
 			if !apierrors.IsTooManyRequests(err) {
-				return false, fmt.Errorf("evicting %s/%s: %w", p.Namespace, p.Name, err)
+				return 0, fmt.Errorf("evicting %s/%s: %w", p.Namespace, p.Name, err)
 			}
 			now := time.Now()
 			if refusedSince.IsZero() {
@@ -477,18 +507,17 @@ func (s *Server) drainPods(ctx context.Context, id string, keepSelf bool) (self 
 			}
 			if now.Sub(refusedSince) >= s.timing.PDBRefusal {
 				s.log.Warn("drain refused by a PodDisruptionBudget", "node", id, "pod", p.Namespace+"/"+p.Name)
-				return false, errKind(http.StatusConflict, "replica_minimum", "draining %s would take %s below its minimum", id, podSetName(&p))
+				return 0, errKind(http.StatusConflict, "replica_minimum", "draining %s would take %s below its minimum", id, podSetName(&p))
 			}
 			if now.Sub(start) >= s.timing.DrainMax {
-				return false, fmt.Errorf("draining %s took longer than %s", id, s.timing.DrainMax)
+				return 0, fmt.Errorf("draining %s took longer than %s", id, s.timing.DrainMax)
 			}
 			if err := sleepCtx(ctx, s.timing.Poll); err != nil {
-				return false, err
+				return 0, err
 			}
 		}
 		evicted = append(evicted, p)
 	}
-	// Wait for the evicted pods to be gone (never a force-delete).
 	for {
 		left := 0
 		for _, p := range evicted {
@@ -498,14 +527,13 @@ func (s *Server) drainPods(ctx context.Context, id string, keepSelf bool) (self 
 			}
 		}
 		if left == 0 {
-			s.log.Info("node drained", "node", id, "evicted", len(evicted), "nodeadm_here", self)
-			return self, nil
+			return len(evicted), nil
 		}
 		if time.Now().Sub(start) >= s.timing.DrainMax {
-			return false, fmt.Errorf("draining %s: %d pods still there after %s", id, left, s.timing.DrainMax)
+			return 0, fmt.Errorf("draining %s: %d pods still there after %s", id, left, s.timing.DrainMax)
 		}
 		if err := sleepCtx(ctx, s.timing.Poll); err != nil {
-			return false, err
+			return 0, err
 		}
 	}
 }
