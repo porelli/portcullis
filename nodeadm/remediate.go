@@ -61,6 +61,11 @@ const (
 	labelExclude = "remediation.medik8s.io/exclude-from-remediation"
 	// phaseFencingStarted: SNR's first phase (an unset phase is it too).
 	phaseFencingStarted = "Fencing-Started"
+	// phaseRebootCompleted: SNR assumed the node rebooted (its safe time
+	// passed) and put the out-of-service taint; it then waits for the
+	// node's pods and attachments to go before it lifts the taint and
+	// reports Succeeded.
+	phaseRebootCompleted = "Reboot-Completed"
 )
 
 // remediationNode is one node as the guard sees it.
@@ -109,8 +114,10 @@ type remediationPlan struct {
 
 // planRemediation is the storm guard (pure, unit-tested):
 //   - a node Ready again whose remediation Succeeded (or is
-//     remediationStale old Ready) → its CR is removed (SNR then lifts its
-//     taints); a node gone → its CR removed after remediationStale;
+//     remediationStale old Ready, or Ready remediateAfter in SNR's
+//     Reboot-Completed phase: SNR assumed it rebooted and is only waiting
+//     for its pods to go) → its CR is removed (SNR then lifts its taints);
+//     a node gone → its CR removed after remediationStale;
 //   - a fenced remediation of a node still down — Succeeded AND fenceTime
 //     since its creation AND the node NotReady — is KEPT (removing it
 //     would make SNR recover the node) but no longer counts as in progress
@@ -147,6 +154,16 @@ func planRemediation(nodes []remediationNode, crs []remediationCR, primary strin
 		n, known := byName[c.Name]
 		switch {
 		case known && n.Ready && (c.Succeeded || now.Sub(n.Since) >= remediationStale):
+			p.Delete = append(p.Delete, c.Name)
+		case known && n.Ready && c.Phase == phaseRebootCompleted && now.Sub(n.Since) >= remediateAfter:
+			// HA follow-ups 4 (VM run 47611206565): the node came back from a
+			// slow reboot after SNR's safe time: SNR had assumed it rebooted
+			// and tainted it out of service, which evicted the node's own SNR
+			// agent too, and it then waited for the pods to go from a node
+			// that is up again: never Succeeded, the node unusable for
+			// remediationStale. SNR is done with it (the safe time passed, the
+			// workloads were forced off), so its CR goes once the node has
+			// been Ready remediateAfter, and SNR lifts its taints.
 			p.Delete = append(p.Delete, c.Name)
 		case !known && now.Sub(c.Created) >= remediationStale:
 			// The node is gone (removed): its remediation with it.
