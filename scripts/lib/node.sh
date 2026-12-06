@@ -845,9 +845,11 @@ kube_first_nodeagent() {
   _ki_sudo rm -f "$bin.old"
   if _ki_sudo test -e "$bin"; then _ki_sudo cp -p "$bin" "$bin.old" || { _ki_sudo rm -f "$new"; rm -rf "$tmp"; warn "first node: could not keep the old $KUBE_NODEAGENT_BIN"; return 1; }; fi
   _ki_sudo mv -f "$new" "$bin" || { _ki_sudo rm -f "$new" "$bin.old"; rm -rf "$tmp"; warn "first node: could not install $KUBE_NODEAGENT_BIN"; return 1; }
+  # endpoint (HA follow-ups 3, item C): nodeadm's public paths, where the
+  # nodeagent fetches the signed cut list at its start.
   if ! jq -n --arg id "$id" --arg ip "$KUBE_MESH_IP" --arg site "$site" --arg class "$class" \
-        --rawfile cert "$tmp/crt" --rawfile ca "$PORTCULLIS_ROOT/certs/node-ca.crt" \
-        '{id: $id, mesh_ip: $ip, site: $site, class: $class, certificate: $cert, ca: $ca}' \
+        --rawfile cert "$tmp/crt" --rawfile ca "$PORTCULLIS_ROOT/certs/node-ca.crt" --arg ep "https://${PORTCULLIS_DOMAIN:?}/node" \
+        '{id: $id, mesh_ip: $ip, site: $site, class: $class, certificate: $cert, ca: $ca, endpoint: $ep}' \
       | _ki_sudo "$bin" adopt > /dev/null 2> "$tmp/err"; then
     warn "first node: nodeagent adopt: $(head -c 300 "$tmp/err")"
     if _ki_sudo test -e "$bin.old"; then _ki_sudo mv -f "$bin.old" "$bin" || warn "first node: the old $KUBE_NODEAGENT_BIN couldn't be put back"; else _ki_sudo rm -f "$bin"; fi

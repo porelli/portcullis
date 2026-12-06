@@ -149,7 +149,7 @@ class Cli(unittest.TestCase):
                   "ha_vm_sessions_replica_reboot", "ha_vm_site_uplink_down", "ha_vm_site_down",
                   "ha_vm_nat_relay", "ha_vm_revoke_restarts", "ha_vm_pebble_issue_sni",
                   "ha_vm_cert_renew_leader_move", "ha_vm_same_site_reach", "ha_vm_etcd_remove_member",
-                  "ha_vm_interrupted_removal", "ha_vm_front_door_node", "ha_vm_front_door_nodeadm_one_node"):
+                  "ha_vm_interrupted_removal", "ha_vm_front_door_node", "ha_vm_front_door_nodeadm_one_node", "ha_vm_cut_list_at_start"):
             self.assertIn(n, names)
         ok = cli("check", "--jobs", "e2e-ha-vm", "--scenarios", "ha_vm_partition")
         self.assertEqual(ok.returncode, 0, ok.stderr)

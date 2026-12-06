@@ -47,6 +47,11 @@ type CodeReq struct {
 	// ("<ip:port>", optional; Task 30 fix round 1): a NATed node reports
 	// none, so this is what makes it its site's gateway (siteGateway).
 	PublicEndpoint string `json:"public_endpoint,omitempty"`
+	// ProbePublic (HA follow-ups 3, item B): a new site's first node with
+	// no forwarded endpoint: its enrolment verifies its observed source
+	// address on UDP 51830 (publicprobe.go) and records that as its
+	// forward; unverified, it is refused. Never with PublicEndpoint.
+	ProbePublic bool `json:"probe_public,omitempty"`
 }
 
 // LabelsReq is PUT /v1/nodes/{id}/labels (a full replacement).
@@ -105,6 +110,9 @@ type SnapEnrolling struct {
 	MeshIP     string     `json:"mesh_ip"`
 	Mesh       MeshReport `json:"mesh"`
 	EnrolledAt string     `json:"enrolled_at"`
+	// Forward: its forwarded public UDP endpoint (its code's, or the one
+	// its enrolment verified: item B), empty for none.
+	Forward string `json:"forward,omitempty"`
 }
 
 type Toleration struct {
@@ -276,6 +284,16 @@ type AgentHealth struct {
 // VM run 46266654615), while a node's pod network never changes. nodeadm
 // finishes a revoke's mesh cut itself, with or without a live Hub (Task
 // 33b review C1).
+// MeshProbe is POST /v1/mesh/probe (keys in this order; HA follow-ups 3,
+// item B): an established node sends "PCPROBE1 <challenge>" to target (a
+// joining node's observed public address, port 51830) from an ephemeral
+// UDP port, three tries in 3 s, and answers what came back from target
+// (the joiner's HMAC; the prober never holds its key).
+type MeshProbe struct {
+	Target    string `json:"target"`
+	Challenge string `json:"challenge"`
+}
+
 type MeshRevoke struct {
 	Node    string  `json:"node"`
 	MeshIP  string  `json:"mesh_ip"`

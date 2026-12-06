@@ -216,7 +216,7 @@ func (s *Server) takeSnapshot(ctx context.Context) (*Snapshot, error) {
 			continue
 		}
 		snap.Enrolling = append(snap.Enrolling, SnapEnrolling{ID: id, Role: rec.Role, Class: rec.Class, Site: rec.Site,
-			MeshIP: rec.MeshIP, Mesh: rec.Mesh, EnrolledAt: rfc3339(rec.EnrolledAt)})
+			MeshIP: rec.MeshIP, Mesh: rec.Mesh, EnrolledAt: rfc3339(rec.EnrolledAt), Forward: rec.Forward})
 	}
 	sort.Strings(snap.ReservedMeshIPs)
 	snap.MeshCut = meshCutNames(st)

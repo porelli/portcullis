@@ -123,6 +123,7 @@ type fakeAgents struct {
 	hang      map[string]bool
 	onHealth  func(id string)
 	onUpgrade func() // after an UpgradeAgent took effect (with mu held: no f.mu inside)
+	prober    *fakeProber
 }
 
 func (f *fakeAgents) MeshRevoke(_ context.Context, id, meshIP string, q MeshRevoke) error {
@@ -543,12 +544,16 @@ func loadVectors(t testing.TB) *apiVectors {
 
 // signedHeaders signs a join request as the node (key k, certificate c).
 func signedHeaders(c *x509.Certificate, k *ecdsa.PrivateKey, id, path string, body []byte, at time.Time) map[string]string {
+	return signedHeadersM(c, k, id, "POST", path, body, at)
+}
+
+func signedHeadersM(c *x509.Certificate, k *ecdsa.PrivateKey, id, method, path string, body []byte, at time.Time) map[string]string {
 	nb := make([]byte, 16)
 	rand.Read(nb)
 	nonce := base64.RawURLEncoding.EncodeToString(nb)
 	tm := rfc3339(at)
 	sum := sha256.Sum256(body)
-	digest := sha256.Sum256(canonicalBytes(signedCanon{id, "POST", path, tm, nonce, hex.EncodeToString(sum[:])}))
+	digest := sha256.Sum256(canonicalBytes(signedCanon{id, method, path, tm, nonce, hex.EncodeToString(sum[:])}))
 	sig, _ := ecdsa.SignASN1(rand.Reader, k, digest[:])
 	return map[string]string{"Portcullis-Node-Cert": base64.StdEncoding.EncodeToString(c.Raw), "Portcullis-Node-Time": tm,
 		"Portcullis-Node-Nonce": nonce, "Portcullis-Node-Signature": base64.RawURLEncoding.EncodeToString(sig)}

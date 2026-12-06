@@ -144,8 +144,8 @@ class ScenarioSelection(unittest.TestCase):
            "ha_vm_maintenance_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
            "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_front_door_node",
            "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
-           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member"]
-    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}}
+           "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start"]
+    PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"}}
 
     def run_main(self, subset):
         import contextlib
@@ -234,6 +234,22 @@ class SessionsTarget(unittest.TestCase):
     def test_replica(self):
         self.assertEqual(m.sessions_target("replica", "sessions-0", self.NODES, "node-1"), ("sessions-1", "vm2", False))
         self.assertEqual(m.sessions_target("replica", "sessions-1", self.NODES, "node-1"), ("sessions-0", "node-1", True))
+
+
+class PlannedEndpoint(unittest.TestCase):
+    """Item B's drill reads each main node's stored plan: the peer whose
+    allowed IPs are exactly the joiner's /32 (a gateway carrying it too
+    isn't it)."""
+    PLAN = {"peers": [{"id": "vm2", "endpoint": "10.0.0.2:51830", "allowed_ips": ["10.215.0.2/32", "10.215.0.4/32"]},
+                      {"id": "vm4-2", "endpoint": "198.51.100.4:51830", "allowed_ips": ["10.215.0.4/32"]}]}
+
+    def test_direct_peer(self):
+        self.assertEqual(m.planned_endpoint(self.PLAN, "10.215.0.4"), "198.51.100.4:51830")
+
+    def test_none(self):
+        self.assertEqual(m.planned_endpoint({"peers": [{"id": "x", "endpoint": None, "allowed_ips": ["10.215.0.4/32"]}]}, "10.215.0.4"), "")
+        self.assertEqual(m.planned_endpoint({"peers": []}, "10.215.0.4"), "")
+        self.assertEqual(m.planned_endpoint({}, "10.215.0.4"), "")
 
 
 class PacedLoop(unittest.TestCase):
