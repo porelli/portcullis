@@ -122,7 +122,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	rc = boundKube(rc)
+	rc = boundKubeLocal(rc, localAPIAddr(os.Getenv("HOST_IP"), os.Getenv("NODEADM_LOCAL_API_PORT")))
 	kube, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		return err
