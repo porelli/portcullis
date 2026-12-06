@@ -1767,7 +1767,10 @@ case "$*" in
     if [ -e "$GD_DIR/role-$h" ]; then [ -s "$GD_DIR/role-$h" ] || exit 1; printf 'role:%s\r\nmaster_repl_offset:7\r\n' "$(cat "$GD_DIR/role-$h")"; exit 0; fi
     if [ -e "$GD_DIR/failed-over" ] && [ "$h" = "$(sed 's/\..*//' "$GD_DIR/after")" ]; then printf 'role:master\r\nmaster_repl_offset:7\r\n'; exit 0; fi
     [ -s "$GD_DIR/peer" ] || exit 1; cat "$GD_DIR/peer" ;;
-  *"sentinel failover portcullis-sessions") [ -e "$GD_DIR/no-failover" ] || touch "$GD_DIR/failed-over"; echo OK ;;
+  *"sentinel failover portcullis-sessions")
+    # abort-first: the first FAILOVER starts and aborts (no good replica yet).
+    if [ -e "$GD_DIR/abort-first" ] && [ ! -e "$GD_DIR/aborted" ]; then touch "$GD_DIR/aborted"; echo OK; exit 0; fi
+    [ -e "$GD_DIR/no-failover" ] || touch "$GD_DIR/failed-over"; echo OK ;;
 esac
 GSTUB
 printf '#!/bin/sh\nexit 0\n' > "$GD/bin/sleep"
@@ -1775,7 +1778,7 @@ chmod +x "$GD/bin/valkey-cli" "$GD/bin/sleep"
 guard() { # guard <master answer> <the other pod's INFO replication ("" = unreachable)> [after-failover master]
   rm -f "$GD/calls" "$GD/failed-over" "$GD/conf"; printf '%s' "$1" > "$GD/master"; printf '%s' "$2" > "$GD/peer"; printf '%s\n' "${3:-}" > "$GD/after"
   rm -f "$GD/term"
-  ( export PATH="$GD/bin:$PATH" GD_DIR="$GD" POD_NAMESPACE=portcullis POD_NAME=sessions-1 GUARD_WAIT=3 GUARD_CONF="$GD/conf" GUARD_TERMLOG="$GD/term"
+  ( export PATH="$GD/bin:$PATH" GD_DIR="$GD" POD_NAMESPACE=portcullis POD_NAME=sessions-1 GUARD_WAIT=3 GUARD_CONF="$GD/conf" GUARD_TERMLOG="$GD/term" GUARD_FAILOVER_EVERY="${GUARD_FAILOVER_EVERY:-5}"
     sh "$HERE/../charts/portcullis/files/sessions-ha/guard.sh" ) >/dev/null 2>&1; echo "rc=$?"
 }
 P0=sessions-0.sessions-pods.portcullis.svc.cluster.local P1=sessions-1.sessions-pods.portcullis.svc.cluster.local
@@ -1789,6 +1792,11 @@ expect_eq "sessions guard: the named master unreachable → never replicated fro
   "$(: > "$GD/role-sessions-0"; guard "$P0" ""; rm -f "$GD/role-sessions-0")$(test -e "$GD/conf" && echo conf || echo noconf)$(grep -c 'unknown (unreachable)' "$GD/term")" "rc=1noconf1"
 expect_eq "sessions guard: named itself (a fast restart, empty), the other pod a replica holding data (asked directly; its link down) → SENTINEL FAILOVER first, then a replica of the new master" \
   "$(guard "$P1" "$REP0" "$P0")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls")$(grep -c "^replicaof $P0 6379$" "$GD/conf")" "rc=011"
+# HA follow-ups 4 (k3d run 47636803588): the first FAILOVER aborted (the
+# Sentinels still re-pointing the replica) → asked again, then a replica of
+# the new master, the sessions kept.
+expect_eq "sessions guard: the first FAILOVER aborts → asked again within the wait, then a replica of the new master" \
+  "$(touch "$GD/abort-first"; rm -f "$GD/aborted"; GUARD_FAILOVER_EVERY=1 guard "$P1" "$REP0" "$P0"; rm -f "$GD/abort-first" "$GD/aborted")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls" | awk '{print ($1 >= 2)}')$(grep -c "^replicaof $P0 6379$" "$GD/conf")" "rc=011"
 expect_eq "sessions guard: named itself, the Sentinels never fail over (a replica they refuse) → asked first, then the master after the wait (sign-in over the sessions)" \
   "$(touch "$GD/no-failover"; guard "$P1" "$REP0" "$P0"; rm -f "$GD/no-failover")$(grep -c 'sentinel failover portcullis-sessions' "$GD/calls")$(grep -c '^replicaof' "$GD/conf")$(grep -c '^include ' "$GD/conf")" "rc=0101"
 expect_eq "sessions guard: named itself, the other pod unreachable or never replicated → the master (nothing to lose)" \
@@ -7208,6 +7216,37 @@ OUT="$(kt "kube_ctl() { return 1; }; kube_apiserver_sources && echo GOT; echo \"
 expect_eq "kube_apiserver_sources: the nodes unreadable → nothing and exit 1, never the endpoints alone (re-review M-c)" "$(printf '%s\n' "$OUT" | grep -c 'GOT'):$(printf '%s\n' "$OUT" | grep -c '^\[\]$')" "0:1"
 OUT="$(kt "PORTCULLIS_KUBE_API_ENDPOINTS=; kube_ctl() { return 1; }; kube_apiserver_sources; echo \"[\$(kube_apiserver_sources)]\"")"
 expect_eq "kube_apiserver_sources: nothing readable → empty (kube_render_values then refuses)" "$(printf '%s\n' "$OUT" | grep -c '^\[\]$')" 1
+# HA follow-ups 4, item 3 (VM run 47544097788: after vm3's re-join as
+# vm3-2, with a new pod range, Longhorn's webhook refused every call from
+# vm3-2's API server and a volume never rebuilt): ha_refresh_sources makes
+# the operators' source-carrying policies again from the nodes as they
+# are now — Longhorn's (webhook + instance managers), CNPG's and
+# cert-manager's webhooks — and changes nothing when the nodes can't be
+# read; ha repair-replicas and every `up` with HA on run it.
+rs_setup='kube_ctl() { case "$*" in
+    "get nodes -l node-role.kubernetes.io/control-plane -o json") echo "{\"items\":[{\"spec\":{\"podCIDR\":\"10.42.0.0/24\"}},{\"spec\":{\"podCIDR\":\"10.42.2.0/24\"}}]}" ;;
+    "get nodes -o json") echo "{\"items\":[{\"status\":{\"addresses\":[{\"type\":\"InternalIP\",\"address\":\"10.215.0.1\"}]},\"spec\":{\"podCIDR\":\"10.42.0.0/24\"}},{\"status\":{\"addresses\":[{\"type\":\"InternalIP\",\"address\":\"10.215.0.3\"}]},\"spec\":{\"podCIDR\":\"10.42.2.0/24\"}}]}" ;;
+    "get namespace "*" -o name") [ -e "'"$WORK"'/rs-no-$3" ] && return 1; echo "namespace/$3" ;;
+    *) echo "unexpected kubectl $*" >&2; return 98 ;; esac; }
+  ha_longhorn_source_policies() { echo "LONGHORN [$1] [$2]"; }
+  _ha_apply() { cat >> "'"$WORK"'/rs-applied"; }'
+rm -f "$WORK/rs-applied" "$WORK"/rs-no-*
+OUT="$(kt "$rs_setup; ha_refresh_sources")"
+expect_eq "ha_refresh_sources: Longhorn's with today's API sources (vm3-2's pod range 10.42.2.0/.1 included) and host sources" \
+  "$(grep -c '^LONGHORN \[10.1.0.4 10.42.0.0 10.42.0.1 10.42.2.0 10.42.2.1\] \[10.215.0.1 10.42.0.0 10.42.0.1 10.215.0.3 10.42.2.0 10.42.2.1\]$' "$WORK/rs-applied" 2>/dev/null):$(printf '%s\n' "$OUT" | tail -n1)" "1:rc=0"
+expect_eq "ha_refresh_sources: the CNPG webhook's and cert-manager's webhook's ingress name the same sources" \
+  "$(grep -v '^LONGHORN' "$WORK/rs-applied" | jq -sc '[.[].items[] | select(.metadata.name == "cnpg-operator" or .metadata.name == "webhook") | [.metadata.namespace, ([.spec.ingress[0].from[].ipBlock.cidr] | join(" "))]]')" \
+  '[["cnpg-system","10.1.0.4/32 10.42.0.0/32 10.42.0.1/32 10.42.2.0/32 10.42.2.1/32"],["cert-manager","10.1.0.4/32 10.42.0.0/32 10.42.0.1/32 10.42.2.0/32 10.42.2.1/32"]]'
+rm -f "$WORK/rs-applied"; touch "$WORK/rs-no-longhorn-system" "$WORK/rs-no-cert-manager"
+OUT="$(kt "$rs_setup; ha_refresh_sources")"
+expect_eq "ha_refresh_sources: a namespace not installed is skipped (only cnpg-system here)" \
+  "$(grep -c '^LONGHORN' "$WORK/rs-applied"):$(jq -sc '[.[].items[0].metadata.namespace] | unique' "$WORK/rs-applied" 2>/dev/null):$(printf '%s\n' "$OUT" | tail -n1)" '0:["cnpg-system"]:rc=0'
+rm -f "$WORK/rs-applied" "$WORK"/rs-no-*
+OUT="$(kt "$rs_setup; kube_ctl() { case \"\$*\" in \"get namespace \"*) echo ns ;; *) return 1 ;; esac; }; ha_refresh_sources")"
+case "$OUT" in *"can't read the nodes' addresses: the webhooks' allowed sources are left as they are"*"rc=1") t_pass "ha_refresh_sources: nodes unreadable → nothing applied, said, exit 1" ;; *) t_fail "ha_refresh_sources unreadable: $OUT" ;; esac
+expect_eq "ha_refresh_sources unreadable: nothing applied" "$(cat "$WORK/rs-applied" 2>/dev/null)" ""
+expect_eq "ha_refresh_sources: run by repair-replicas before its plan and by every up's ha_install_cnpg with HA on" \
+  "$(sed -n '/^ha_repair_replicas() {/,/kube_stuck_replicas_json)"/p' "$HERE/../scripts/lib/ha.sh" | grep -c '^  ha_refresh_sources || true$') $(sed -n '/^ha_install_cnpg() {/,/^}/p' "$HERE/../scripts/lib/ha.sh" | grep -c '^  if kube_ha_on; then ha_refresh_sources || true; fi$')" "1 1"
 k_fixtures; k15_root; rm -f "$KS/order"
 OUT="$(kt "$K15_ENV LLDAP_PG_PASSWORD=LLPG-SECRET-888; kube_pg_sync_secrets" </dev/null)"
 expect_eq "kube_pg_sync_secrets: the roles' basic-auth Secrets in cnpg-system and LLDAP's URL Secret in the core namespace, built --from-file" \
@@ -9369,18 +9408,22 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
       | if (\$m | startswith(\"phase:\")) and \$n >= 3 then .status.phase = (\$m | ltrimstr(\"phase:\")) else . end
       | if (\$m | startswith(\"allphase:\")) then .status.phase = (\$m | ltrimstr(\"allphase:\")) else . end
       | if \$m == \"moving\" and \$n >= 3 then .status.targetPrimary = \"portcullis-pg-2\" else . end
-      | if \$m == \"lowready\" or (\$m == \"degrade\" and \$n >= 3) then .status.readyInstances = 1 else . end
+      | if \$m == \"lowready\" or (\$m | startswith(\"starved\")) or (\$m == \"degrade\" and \$n >= 3) then .status.readyInstances = 1 else . end
       | if \$m != \"slow\" and \$m != \"lowready\" and \$m != \"degrade\" and \$d > 0 then .status.readyInstances = 3 else . end" "'"$RPFX"'"; }
   kube_ctl() { local a="$*" f="'"$RPFX"'" o="'"$RP"'/order" m; m="$(cat "'"$RP"'/mode" 2>/dev/null)"
     case "$a" in
       "-n portcullis get pods -o json") jq "{items: .pods}" "$f" ;;
       "-n portcullis get pvc -o json") jq "{items: .pvcs}" "$f" ;;
-      "get pv -o json") jq "{items: .pvs}" "$f" ;;
-      "get nodes -o json") jq "{items: .nodes}" "$f" ;;
+      "get pv -o json") if [ "${m#starved}" != "$m" ]; then jq "{items: (.pvs + [{metadata: {name: \"pv-pg6\", annotations: {\"pv.kubernetes.io/provisioned-by\": \"portcullis.io/local-path\"}}, spec: {storageClassName: \"portcullis-core\", hostPath: {path: \"/x\"}, nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: \"kubernetes.io/hostname\", operator: \"In\", values: [\"vm2\"]}]}]}}}}])}" "$f"; else jq "{items: .pvs}" "$f"; fi ;;
+      "get nodes -o json") if [ "$m" = starved-free ]; then jq "{items: (.nodes + [.nodes[0] | .metadata.name = \"vm5\"])}" "$f"; else jq "{items: .nodes}" "$f"; fi ;;
       "-n portcullis get statefulsets -o json") jq "{items: .sets}" "$f" ;;
       "-n portcullis get configmap portcullis-removed-nodes -o json") jq "{data: {removedNodes: .removed}}" "$f" ;;
-      "-n cnpg-system get pods -l cnpg.io/cluster=portcullis-pg -o json") jq "{items: .pg_pods}" "$f" ;;
-      "-n cnpg-system get pvc -l cnpg.io/cluster=portcullis-pg -o json") jq "{items: .pg_pvcs}" "$f" ;;
+      "-n cnpg-system get pods -l cnpg.io/cluster=portcullis-pg -o json")
+        pr=$(( $(cat "'"$RP"'/podreads" 2>/dev/null || echo 0) + 1 )); echo "$pr" > "'"$RP"'/podreads"
+        if [ "$m" = nofree ] || { [ "$m" = nofree-act ] && [ "$pr" -ge 2 ]; }; then
+          jq "{items: [.pg_pods[] | if .metadata.name == \"portcullis-pg-1\" then .spec.nodeName = \"node-1\" elif .metadata.name == \"portcullis-pg-2\" then .spec.nodeName = \"vm2\" else . end]}" "$f"
+        else jq "{items: .pg_pods}" "$f"; fi ;;
+      "-n cnpg-system get pvc -l cnpg.io/cluster=portcullis-pg -o json") if [ "${m#starved}" != "$m" ]; then jq "{items: (.pg_pvcs + [{metadata: {name: \"portcullis-pg-6\", labels: {\"cnpg.io/instanceName\": \"portcullis-pg-6\"}}, spec: {volumeName: \"pv-pg6\"}}])}" "$f"; else jq "{items: .pg_pvcs}" "$f"; fi ;;
       "-n cnpg-system get cluster.postgresql.cnpg.io portcullis-pg -o json") _rp_cluster ;;
       "get node vm3 -o name") if [ "$m" = listed ]; then echo node/vm3; else echo "Error from server (NotFound): nodes \"vm3\" not found" >&2; return 1; fi ;;
       "get node "*" -o name") echo "node/$3" ;;
@@ -9391,7 +9434,7 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
       "delete pv "*) echo "delete pv $3" >> "$o" ;;
       *) echo "unexpected kubectl $a" >&2; return 98 ;;
     esac; }'
-rp_run() { rm -f "$RP/order" "$RP/reads" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rp_setup" repair-replicas --yes; }
+rp_run() { rm -f "$RP/order" "$RP/reads" "$RP/podreads" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rp_setup" repair-replicas --yes; }
 OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rp_setup" 'kube_stuck_pg_json')")"
 expect_eq "stuck postgres: only the instances whose volume's node is gone from the API (vm3; never the listed, NotReady vm4)" \
   "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .claim, .volume, .node, .local, .primary]]')" \
@@ -9442,6 +9485,44 @@ rp_run slow
 case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-3: deleted; Postgres not back to every instance ready"*) t_pass "ha repair-replicas postgres: a new instance not ready → the run stops there" ;; *) t_fail "postgres slow: $RC $OUT $ERR" ;; esac
 expect_eq "ha repair-replicas postgres slow: one instance at a time (pg-5 untouched while pg-3's replacement isn't ready)" \
   "$(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 "
+# HA follow-ups 4, item 4 (VM run 47544097788: right after a server's
+# revoke, repair-replicas deleted portcullis-pg-3, waited 10 min for an
+# instance with no server to run on and said ERROR): a Postgres instance
+# on a gone server whose every live server already holds an instance is a
+# free-server refusal, named, nothing deleted, exit 3 and no ERROR; the
+# free server is re-checked right before acting, as a member's.
+rp_run nofree
+case "$RC:$OUT$ERR" in "3:"*"refused: postgres/portcullis-pg-3: no free server for it (every live, schedulable server Postgres may run on holds one of its instances): add a server first, then repair"*"refused: add a server first, then repair: postgres/portcullis-pg-3, postgres/portcullis-pg-5"*) t_pass "ha repair-replicas postgres: no free server → refused, named, exit 3" ;; *) t_fail "postgres no free server: $RC $OUT $ERR" ;; esac
+case "$OUT$ERR" in *ERROR*) t_fail "ha repair-replicas postgres no free server: an ERROR line: $OUT $ERR" ;; *) t_pass "ha repair-replicas postgres no free server: no ERROR" ;; esac
+expect_eq "ha repair-replicas postgres no free server: nothing deleted" "$(cat "$RP/order" 2>/dev/null)" ""
+expect_eq "ha repair-replicas postgres no free server: the refusals in the record" \
+  "$(jq -c '[.set, .pod, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" \
+  '["postgres","portcullis-pg-3","refused: no free server (add a server first, then repair)"] ["postgres","portcullis-pg-5","refused: no free server (add a server first, then repair)"] '
+rp_run nofree-act
+case "$RC:$OUT$ERR" in "3:"*"postgres/portcullis-pg-3: no free server for it any more (re-checked): add a server first, then repair: nothing of it deleted"*) t_pass "ha repair-replicas postgres: the free server re-checked right before acting → exit 3" ;; *) t_fail "postgres nofree act: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres nofree act: nothing deleted" "$(cat "$RP/order" 2>/dev/null)" ""
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rp_setup" 'printf nofree > "'"$RP"'/mode"; rm -f "'"$RP"'/podreads"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: free servers are the Ready ones holding no instance (vm4 NotReady, node-1 and vm2 hold pg-1 / pg-2)" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .free]]')" '[["portcullis-pg-3",[]],["portcullis-pg-5",[]]]'
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rp_setup" 'printf "" > "'"$RP"'/mode"; rm -f "'"$RP"'/podreads"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: with no instance's pod placed, vm2 is free (node-1 holds pg-1's volume)" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .free, .starved]]')" '[["portcullis-pg-3",["vm2"],[]],["portcullis-pg-5",["vm2"],[]]]'
+# VM run 47622651080: CNPG makes one instance at a time and kept trying
+# the gone server's one, so another instance whose volume is on a live
+# server (pg-6 on vm2, no pod) never came back: starved. Its server is no
+# free server either (its volume is pinned there). With only the primary
+# ready the gone one is still repaired then, once a free server exists.
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rp_setup" 'printf starved > "'"$RP"'/mode"; rm -f "'"$RP"'/podreads"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: pg-6 (its volume on the live vm2, no pod) starved; vm2 not free" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .free, .starved]]')" '[["portcullis-pg-3",[],["portcullis-pg-6"]],["portcullis-pg-5",[],["portcullis-pg-6"]]]'
+rp_run starved
+case "$RC:$OUT$ERR" in "3:"*"refused: postgres/portcullis-pg-3: no free server for it"*) t_pass "ha repair-replicas postgres starved, no free server: the free-server refusal, exit 3" ;; *) t_fail "postgres starved: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres starved, no free server: nothing deleted" "$(cat "$RP/order" 2>/dev/null)" ""
+rp_run starved-free
+expect_eq "ha repair-replicas postgres starved with a free server (vm5): repaired with only the primary ready" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 delete pvc portcullis-pg-5 delete pod portcullis-pg-5 delete pv pv-pg5 "
+rp_run lowready
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-3: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas postgres: one ready and nothing starved → still refused" ;; *) t_fail "postgres lowready (starved rule): $RC $OUT $ERR" ;; esac
 # ── A Postgres replica crash-looping on a live node (core Task 36 ruling
 # R36-19, VM run 47215407597: portcullis-pg-2 restored a timeline-3
 # segment its history doesn't have and failed "could not locate a valid
@@ -9564,6 +9645,41 @@ expect_eq "ha maintenance off: no --confirm" "$(cat "$KS/hm-argv")" "-n portcull
 hm_has "ha maintenance off" "$OUT" "n2: maintenance off"
 OUT="$(kt "need_env() { :; }; _rt_is_kube() { true; }; kube_ha_on() { false; }; ha_maintenance_cmd n2 on")"
 hm_has "ha maintenance: refused without HA" "$OUT" "high availability is off"
+# HA follow-ups 4, item 1: the exec cut (the Hub's pod drained with the
+# node) or not answered (hub exit 3) → asked again of the Hub that answers
+# now; kubectl's own error is no refusal; a refusal or usage error is
+# never asked again; nodeadm's move confirmed by its window in the view.
+HM_SEQ="$KS/hm-seq"
+hm_exec='kube_ctl() { local n; n=$(( $(cat "'"$HM_SEQ"'" 2>/dev/null || echo 0) + 1 )); echo "$n" > "'"$HM_SEQ"'"; echo "$*" >> "'"$KS"'/hm-argv"
+  case "$*" in *"hub ha checklist"*) [ "$n" -ge "${HM_VIEW_AT:-1}" ] && echo "{\"nodes\":[{\"name\":\"n2\",\"maintenance\":{\"until\":\"2026-12-04T12:00:00Z\"}}]}" || echo "{\"nodes\":[{\"name\":\"n2\"}]}"; return 0 ;;
+    *"get pods -l portcullis.io/component=nodeadm"*) [ "$n" -ge "${HM_MOVED_AT:-1}" ] && w=n3 || w=n2
+      echo "{\"items\":[{\"metadata\":{},\"spec\":{\"nodeName\":\"$w\"},\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"True\"}]}}]}"; return 0 ;; esac
+  case "$n" in
+    1) echo "error: unable to upgrade connection: container not found (\"hub\")" >&2; return 1 ;;
+    2) echo "the Hub'"'"'s answer was cut: EOF" >&2; echo "command terminated with exit code 3" >&2; return 3 ;;
+    *) echo "{\"node\":\"n2\",\"on\":true,\"until\":\"2026-12-04T12:00:00Z\",\"nodeadm_moves\":true}" ;;
+  esac; }'
+rm -f "$HM_SEQ" "$KS/hm-argv"
+OUT="$(kt "$HM_STUBS; HA_MAINT_RETRY_WAIT=0; sleep() { :; }; $hm_exec; ha_maintenance_cmd n2 on --confirm")"
+expect_eq "ha maintenance: a cut exec and an unanswered call asked again (3 calls), then the view checked" \
+  "$(grep -c 'hub ha maintenance n2 on --confirm' "$KS/hm-argv"):$(grep -c 'hub ha checklist' "$KS/hm-argv")" "3:1"
+hm_has "ha maintenance: the retries said" "$OUT" "no answer (error: unable to upgrade connection"
+hm_has "ha maintenance: the answer printed after the retries" "$OUT" "n2: maintenance on until 2026-12-04T12:00:00Z"
+hm_has "ha maintenance: nodeadm's move confirmed by the window in the view" "$OUT" "nodeadm ran on n2: it moved to another server, which shows the window"
+hm_has "ha maintenance: done after the retries" "$OUT" "rc=0"
+rm -f "$HM_SEQ" "$KS/hm-argv"
+OUT="$(kt "$HM_STUBS; HA_MAINT_RETRY_WAIT=0; HM_VIEW_AT=8; sleep() { :; }; $hm_exec; ha_maintenance_cmd n2 on --confirm")"
+expect_eq "ha maintenance: the view asked until it shows the window" "$(grep -c 'hub ha checklist' "$KS/hm-argv")" 3
+rm -f "$HM_SEQ" "$KS/hm-argv"
+OUT="$(kt "$HM_STUBS; HA_MAINT_RETRY_WAIT=0; HM_MOVED_AT=7; sleep() { :; }; $hm_exec; ha_maintenance_cmd n2 on --confirm")"
+expect_eq "ha maintenance: confirmed only once nodeadm's pod is off the node (3 looks on n2, then n3 and the view)" \
+  "$(grep -c 'component=nodeadm' "$KS/hm-argv"):$(grep -c 'hub ha checklist' "$KS/hm-argv")" "4:1"
+rm -f "$HM_SEQ" "$KS/hm-argv"
+OUT="$(kt "$HM_STUBS; HA_MAINT_RETRY_WAIT=0; sleep() { :; }; kube_ctl() { echo \"\$*\" >> \"$KS/hm-argv\"; echo 'maintenance on n2 leaves 2 servers working (confirm to go on)' >&2; return 1; }; ha_maintenance_cmd n2 on")"
+expect_eq "ha maintenance: a refusal is asked once" "$(grep -c 'hub ha maintenance' "$KS/hm-argv"):$(printf '%s' "$OUT" | tail -n1)" "1:rc=1"
+rm -f "$KS/hm-argv"
+OUT="$(kt "$HM_STUBS; HA_MAINT_RETRY_WAIT=0; HA_MAINT_RETRY_FOR=0; sleep() { :; }; kube_ctl() { echo \"\$*\" >> \"$KS/hm-argv\"; echo 'command terminated with exit code 137' >&2; return 137; }; ha_maintenance_cmd n2 on")"
+expect_eq "ha maintenance: no answer past the bound → fails" "$(grep -c 'hub ha maintenance' "$KS/hm-argv"):$(printf '%s' "$OUT" | tail -n1)" "1:rc=1"
 
 echo ""
 echo "$PASS passed, $FAIL failed"

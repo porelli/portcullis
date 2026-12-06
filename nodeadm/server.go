@@ -128,12 +128,20 @@ type Timing struct {
 	// FinalCheck: the total deadline of the last cut-off check before the
 	// taint, every survivor asked in parallel (5 s; M3-b).
 	FinalCheck time.Duration
+	// SelfMove: after an answer that moves nodeadm off its own node (a
+	// maintenance window or a drain there), how long before its own pod's
+	// eviction (the answer delivered first, 1 s); SelfHold: how long the
+	// op lock is kept meanwhile at most (no other op starts on a nodeadm
+	// that is leaving, 2 min; HA follow-ups 4, item 1).
+	SelfMove time.Duration
+	SelfHold time.Duration
 }
 
 func defaultTiming() Timing {
 	return Timing{Poll: 2 * time.Second, PDBRefusal: 120 * time.Second, DrainMax: 10 * time.Minute,
 		NodeReady: 5 * time.Minute, LonghornEvict: 10 * time.Minute, NodeGone: 5 * time.Minute, RemovedConfirm: 90 * time.Second,
-		Fence: fenceTime, Detach: 5 * time.Minute, Cutoff: time.Minute, Quorum: 3 * time.Minute, FinalCheck: 5 * time.Second}
+		Fence: fenceTime, Detach: 5 * time.Minute, Cutoff: time.Minute, Quorum: 3 * time.Minute, FinalCheck: 5 * time.Second,
+		SelfMove: time.Second, SelfHold: 2 * time.Minute}
 }
 
 // Server is nodeadm.

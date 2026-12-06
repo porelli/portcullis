@@ -47,8 +47,18 @@ dimg="$(lib 'kube_pinned_image descheduler')"
 # live params' hubImage), so its descheduler pods pass these params too;
 # the vectors carry a fixed one, rewritten to it below (as the SNR image).
 hvec="$(jq -r '.[] | select(.name == "descheduler: the chart'"'"'s pod") | .pod.spec.initContainers[0].image' tests/ha_admission_vectors.json)"
-himg="$(kubectl --context "$ctx" -n portcullis get configmap -l portcullis.io/params-generation -o json 2>/dev/null \
-  | jq -r '[.items[] | .data.hubImage // empty][0] // empty')"
+# Exactly the params the install's own descheduler binding names (HA
+# follow-ups 4, item 5: the first labelled params ConfigMap was taken, and
+# an older generation's — kept KUBE_PARAMS_GRACE after an `up` changed the
+# Hub image — failed "the chart's pod" under the live binding, now and
+# then, as the names sorted).
+himg=""
+for pr in $(kubectl --context "$ctx" get validatingadmissionpolicybinding -l portcullis.io/binding -o json 2>/dev/null \
+  | jq -r '.items[] | select(.spec.policyName == "portcullis-core-descheduler" and (.metadata.name | startswith("portcullis-core-guard-descheduler-"))) | .spec.paramRef.name'); do
+  h="$(kubectl --context "$ctx" -n portcullis get configmap "$pr" -o jsonpath='{.data.hubImage}' 2>/dev/null)"
+  [ -z "$himg" ] || [ "$himg" = "$h" ] || { echo "FAIL - two descheduler bindings in force with different Hub images ($himg, $h)"; exit 1; }
+  himg="$h"
+done
 [ -n "$himg" ] || himg="$hvec"
 kubectl --context "$ctx" -n portcullis create configmap portcullis-admission-params --from-literal=generation=e2e00000000000aa --from-literal=cliUsername="$cli" \
   --from-literal=deschedulerImage="$dimg" --from-literal=hubImage="$himg" --dry-run=client -o json \

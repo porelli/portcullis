@@ -145,7 +145,7 @@ class Cli(unittest.TestCase):
         self.assertIn(HERE / "e2e" / "e2e_ha_vm.py", per_job.get("e2e-ha-vm", []))
         names = scenarios.known([HERE / "e2e" / "e2e_ha_vm.py"])["e2e_ha_vm.py"]
         for n in ("ha_vm_partition", "ha_vm_power_off", "ha_vm_disk_kill", "ha_vm_disk_full",
-                  "ha_vm_lose_small", "ha_vm_rolling_upgrade", "ha_vm_maintenance_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot",
+                  "ha_vm_lose_small", "ha_vm_rolling_upgrade", "ha_vm_maintenance_nodeadm_node", "ha_vm_maintenance_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot",
                   "ha_vm_sessions_replica_reboot", "ha_vm_site_uplink_down", "ha_vm_site_down",
                   "ha_vm_nat_relay", "ha_vm_revoke_restarts", "ha_vm_pebble_issue_sni",
                   "ha_vm_cert_renew_leader_move", "ha_vm_same_site_reach", "ha_vm_etcd_remove_member",

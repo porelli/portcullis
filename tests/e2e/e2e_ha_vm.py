@@ -1104,6 +1104,58 @@ def ha_vm_lose_small() -> None:
     wait_for(f"{small} Ready again", lambda: node_ready(small), 300, 5)
 
 
+def ha_vm_maintenance_nodeadm_node() -> None:
+    """HA follow-ups 4, item 1 (VM run 47544097788: `ha maintenance vm2 on`
+    drained nodeadm off vm2 mid-request: unexpected EOF). nodeadm placed on
+    a main server (never vm1), maintenance on there: one answer with the
+    window, the node cordoned and drained (only DaemonSet pods left), nodeadm
+    Ready on another server, the window in the HA view; on again: the same
+    window (idempotent, since unchanged); off: uncordoned, the window gone.
+    No reboot (ha_vm_maintenance_reboot reboots)."""
+    victim = fresh_victim(need_fence=False)
+    place(victim, ["nodeadm"])
+    out = pc("ha", "maintenance", victim, "on", "--confirm", timeout=1500)
+    assert f"{victim}: maintenance on until" in out, f"maintenance on nodeadm's node: {out[-400:]}"
+    # The CLI says nodeadm moved when the answer it got was the first one
+    # (nodeadm_moves); when the Hub's own pod was drained there too, the
+    # answer it gets is the new nodeadm's after a retry (VM run
+    # 47622651080). Either way the state is checked below.
+    note(f"ha_vm_maintenance_nodeadm_node: nodeadm's move {'confirmed by the CLI' if 'it moved to another server' in out else 'answered after a retry'}")
+    try:
+        assert Kj("get", "node", victim)["spec"].get("unschedulable"), f"{victim} isn't cordoned in maintenance"
+        # The CLI confirmed it already; the pods of the drain may still be
+        # going (their grace period).
+        na = wait_for(f"nodeadm Ready off {victim}", lambda: (lambda p: p if p and p["spec"].get("nodeName") != victim else None)(singleton("nodeadm")), 120, 5)
+
+        def left():
+            return [f"{p['metadata']['namespace']}/{p['metadata']['name']}" for p in
+                    Kj("get", "pods", "-A", "--field-selector", f"spec.nodeName={victim}")["items"]
+                    if p["status"].get("phase") in ("Pending", "Running")
+                    and not any(o.get("kind") == "DaemonSet" for o in p["metadata"].get("ownerReferences", []))
+                    and not p["metadata"].get("annotations", {}).get("kubernetes.io/config.mirror")]
+        try:
+            wait_for(f"{victim} drained (DaemonSet pods only)", lambda: not left(), 120, 5)
+        except AssertionError:
+            raise AssertionError(f"{victim} not drained: {left()}") from None
+
+        def window():
+            view = json.loads(pc("ha", "status", "--json", timeout=180)).get("hub") or {}
+            return next((x for x in view.get("nodes", []) if x.get("name") == victim), {}).get("maintenance") or {}
+        w1 = window()
+        assert w1.get("until"), f"the HA view doesn't show {victim}'s window"
+        again = pc("ha", "maintenance", victim, "on", "--confirm", timeout=900)
+        assert f"{victim}: maintenance on until" in again and "moved to another server" not in again, f"on again: {again[-400:]}"
+        w2 = window()
+        assert w2.get("since") == w1.get("since"), f"on again changed the window: {w1} → {w2}"
+        note(f"ha_vm_maintenance_nodeadm_node: {victim} in maintenance with nodeadm on it: one answer, nodeadm now on "
+             f"{na['spec'].get('nodeName')}, drained, on again idempotent (since {w1.get('since')})")
+    finally:
+        off = pc("ha", "maintenance", victim, "off", timeout=300, check=False)
+    assert f"{victim}: maintenance off" in off, f"maintenance off: {off[-300:]}"
+    assert not Kj("get", "node", victim)["spec"].get("unschedulable"), f"{victim} still cordoned after maintenance off"
+    settle()
+
+
 def ha_vm_maintenance_reboot() -> None:
     """HA follow-ups 2, item 1: a planned reboot in maintenance mode. A
     main server (never vm1) put in maintenance (`ha maintenance <n> on
@@ -2149,23 +2201,30 @@ def ha_vm_revoke_restarts() -> None:
     st = wait_for("status names the replicas stuck on the revoked server's local volumes", stuck, 300, 15)
     assert all(x["node"] == srv_id for x in st), f"stuck replicas on other nodes than {srv_id}: {st}"
     note(f"  status: stuck on {srv_id}'s local volumes: {sorted(x['pod'] for x in st)}")
-    # check=False: the Postgres instance on the revoked server is replaced
-    # here too, but its new instance has no host until the re-join (one per
-    # server), so the command's wait for it runs out; the re-join's call
-    # below must see every instance ready (Task 33b ruling).
-    out = pc("ha", "repair-replicas", "--yes", "2>&1", timeout=900, check=False)  # its refusals are warnings, on stderr (VM run 46603409224)
+    # check=False: it exits 3 when members are refused for want of a free
+    # server; its refusals are warnings, on stderr (VM run 46603409224).
+    out = pc("ha", "repair-replicas", "--yes", "2>&1", timeout=900, check=False)
     note(f"  ha repair-replicas: {redact(out).strip().splitlines()[-1][:200] if out.strip() else '(no output)'}")
-    # Two servers left: a StatefulSet member with one per server (Vault's)
-    # has no free server and is refused (Task 33b ruling A: never a second
-    # member's local volume on one server); the others are repaired.
-    no_free = sorted(x["pod"] for x in st if x.get("kind") != "cnpg" and x["set"] == "vault")
+    # Two servers left: a member with one per server — Vault's, and (HA
+    # follow-ups 4, item 4: it was deleted and waited for 10 min, then
+    # ERROR) the Postgres instance, CNPG's one per server — has no free
+    # server and is refused (Task 33b ruling A: never a second member's
+    # local volume on one server); the others are repaired. No ERROR.
+    assert "ERROR" not in out, f"repair-replicas right after the revoke said ERROR (want only refusals): {redact(out)[-500:]}"
+    no_free = sorted(f"{x['set']}/{x['pod']}" for x in st if x["set"] == "vault")
     assert no_free, f"no Vault member stuck on the revoked server: {st}"
-    for pod in no_free:
+    for who in no_free:
         # The refusal itself, one line naming that member (VM run
         # 46603409224's was vault-1) with the way out, never just some warning.
-        line = next((ln for ln in out.splitlines() if f"refused: vault/{pod}: no free server for it" in ln), "")
+        line = next((ln for ln in out.splitlines() if f"refused: {who}: no free server for it" in ln), "")
         assert "add a server first, then repair" in line, \
-            f"repair-replicas right after the revoke didn't refuse {pod} naming it with 'add a server first, then repair': {redact(out)[-400:]}"
+            f"repair-replicas right after the revoke didn't refuse {who} naming it with 'add a server first, then repair': {redact(out)[-400:]}"
+    # Postgres's instance there is refused too (no free server, or only the
+    # primary ready: VM run 47622651080), named, nothing of it deleted.
+    for x in st:
+        if x.get("kind") == "cnpg":
+            assert f"refused: postgres/{x['pod']}:" in out, f"repair-replicas deleted or didn't name postgres/{x['pod']}: {redact(out)[-400:]}"
+    no_free = [n.split("/", 1)[1] for n in no_free]
     note(f"  refused, no free server until the re-join: {no_free}")
 
     def only_refused():
@@ -2173,7 +2232,9 @@ def ha_vm_revoke_restarts() -> None:
         if "{" not in o:
             return False
         left = json.loads(o[o.index("{"):]).get("stuck_replicas")
-        return left is not None and all(x.get("kind") != "cnpg" and not x.get("free") for x in left)
+        # Left: only refused members (no free server, or a Postgres instance
+        # refused while only the primary is ready).
+        return left is not None and all(not x.get("free") or (x.get("kind") == "cnpg" and x.get("set_ready", 0) < 2) for x in left)
     wait_for("only the members with no free server stuck after the repair", only_refused, 300, 15)
     assert s.signin(), "sign-in failed after the server revoke"
     note(f"ha_vm_revoke_restarts: server {srv_id} revoked, two rotations, etcd {before} → {after}; the survivors serve")
@@ -2450,6 +2511,7 @@ def main() -> int:
         check("ha_vm_disk_full: a storage node's disk filled, Longhorn reports it, volumes healthy", ha_vm_disk_full)
         check("ha_vm_lose_small: the third server lost, quorum holds, sign-in works", ha_vm_lose_small)
         check("ha_vm_rolling_upgrade: a rolling restart under the sign-in loop, ≤ 5 of 300 fail", ha_vm_rolling_upgrade)
+        check("ha_vm_maintenance_nodeadm_node: maintenance on nodeadm's own node: one answer, nodeadm moves after it, idempotent", ha_vm_maintenance_nodeadm_node)
         check("ha_vm_maintenance_reboot: a server in maintenance reboots: no fence, sign-in unaffected, off uncordons", ha_vm_maintenance_reboot)
         check("ha_vm_sentinel_stale: a Sentinel naming the replica leaves the clients' Service, restarts, names the master in 90 s", ha_vm_sentinel_stale)
         check("ha_vm_sessions_master_reboot: the session store master's node rebooted under 60 sign-ins, ≤ 3 fail, one view after", ha_vm_sessions_master_reboot)

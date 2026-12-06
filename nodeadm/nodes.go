@@ -340,16 +340,28 @@ func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	ctx, cancel := s.fenced(r.Context())
+	moving := false
+	defer func() {
+		if !moving {
+			s.opMu.Unlock()
+		}
+	}()
+	// Detached from the caller (HA follow-ups 4, item 1): a caller gone
+	// mid-way never leaves a node half drained; the leader fence still ends it.
+	ctx, cancel := s.fenced(context.WithoutCancel(r.Context()))
 	defer cancel()
 	if err := s.quorumMinimum(ctx, n); err != nil {
 		return err
 	}
-	if err := s.drain(ctx, id); err != nil {
+	self, err := s.drainKeepSelf(ctx, id)
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
+	if self {
+		moving = true
+		go s.leaveNode(id)
+	}
 	return nil
 }
 
@@ -409,25 +421,77 @@ func isDaemonSetPod(p *corev1.Pod) bool {
 // pods through the eviction API; a PDB that keeps refusing a pod for
 // Timing.PDBRefusal is replica_minimum; at most Timing.DrainMax overall.
 func (s *Server) drain(ctx context.Context, id string) error {
+	_, err := s.drainPods(ctx, id, false)
+	return err
+}
+
+// drainKeepSelf drains id but leaves nodeadm's own pod there (HA
+// follow-ups 4, item 1: `ha maintenance vm2 on` evicted nodeadm off vm2
+// mid-request, unexpected EOF): self says it is there, for the caller to
+// move it once its answer is out (leaveNode).
+func (s *Server) drainKeepSelf(ctx context.Context, id string) (self bool, err error) {
+	return s.drainPods(ctx, id, true)
+}
+
+// isSelf: p is this nodeadm's own pod.
+func (s *Server) isSelf(p *corev1.Pod) bool {
+	return s.cfg.PodName != "" && p.Name == s.cfg.PodName && p.Namespace == s.cfg.NodeadmNS
+}
+
+func (s *Server) drainPods(ctx context.Context, id string, keepSelf bool) (self bool, err error) {
 	// Planned maintenance (remediate.go): a drained node isn't fenced.
 	n, err := s.getNode(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := s.markAndCordon(ctx, id, n); err != nil {
-		return err
+		return false, err
 	}
 	start := time.Now()
 	pods, err := s.kube.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: fields.OneTermEqualSelector("spec.nodeName", id).String()})
 	if err != nil {
-		return fmt.Errorf("listing %s's pods: %w", id, err)
+		return false, fmt.Errorf("listing %s's pods: %w", id, err)
 	}
-	var evicted []corev1.Pod
+	// Two waves (HA follow-ups 4, VM run 47611206565: Longhorn's instance
+	// manager came first in the list, its PodDisruptionBudget refuses while
+	// it runs an engine of a volume attached there, and the pods using
+	// those volumes hadn't been evicted yet: replica_minimum after 120 s):
+	// every other pod first, gone (their volumes detach), then Longhorn's
+	// own pods, whose budgets Longhorn lifts once nothing there needs them.
+	var first, last []corev1.Pod
 	for _, p := range pods.Items {
 		if p.Spec.NodeName != id || isDaemonSetPod(&p) || p.Annotations[corev1.MirrorPodAnnotationKey] != "" ||
 			p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		if keepSelf && s.isSelf(&p) {
+			self = true
+			continue
+		}
+		if s.cfg.LonghornNS != "" && p.Namespace == s.cfg.LonghornNS {
+			last = append(last, p)
+		} else {
+			first = append(first, p)
+		}
+	}
+	n1, err := s.evictWave(ctx, id, first, start)
+	if err != nil {
+		return false, err
+	}
+	n2, err := s.evictWave(ctx, id, last, start)
+	if err != nil {
+		return false, err
+	}
+	s.log.Info("node drained", "node", id, "evicted", n1+n2, "nodeadm_here", self)
+	return self, nil
+}
+
+// evictWave evicts pods (each under its PodDisruptionBudget: a refusal
+// for PDBRefusal is replica_minimum) and waits until they are gone (never
+// a force-delete), all within DrainMax of start.
+func (s *Server) evictWave(ctx context.Context, id string, pods []corev1.Pod, start time.Time) (int, error) {
+	var evicted []corev1.Pod
+	for _, p := range pods {
 		var refusedSince time.Time
 		for {
 			err := s.kube.PolicyV1().Evictions(p.Namespace).Evict(ctx, &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace}})
@@ -435,7 +499,7 @@ func (s *Server) drain(ctx context.Context, id string) error {
 				break
 			}
 			if !apierrors.IsTooManyRequests(err) {
-				return fmt.Errorf("evicting %s/%s: %w", p.Namespace, p.Name, err)
+				return 0, fmt.Errorf("evicting %s/%s: %w", p.Namespace, p.Name, err)
 			}
 			now := time.Now()
 			if refusedSince.IsZero() {
@@ -443,18 +507,17 @@ func (s *Server) drain(ctx context.Context, id string) error {
 			}
 			if now.Sub(refusedSince) >= s.timing.PDBRefusal {
 				s.log.Warn("drain refused by a PodDisruptionBudget", "node", id, "pod", p.Namespace+"/"+p.Name)
-				return errKind(http.StatusConflict, "replica_minimum", "draining %s would take %s below its minimum", id, podSetName(&p))
+				return 0, errKind(http.StatusConflict, "replica_minimum", "draining %s would take %s below its minimum", id, podSetName(&p))
 			}
 			if now.Sub(start) >= s.timing.DrainMax {
-				return fmt.Errorf("draining %s took longer than %s", id, s.timing.DrainMax)
+				return 0, fmt.Errorf("draining %s took longer than %s", id, s.timing.DrainMax)
 			}
 			if err := sleepCtx(ctx, s.timing.Poll); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		evicted = append(evicted, p)
 	}
-	// Wait for the evicted pods to be gone (never a force-delete).
 	for {
 		left := 0
 		for _, p := range evicted {
@@ -464,15 +527,39 @@ func (s *Server) drain(ctx context.Context, id string) error {
 			}
 		}
 		if left == 0 {
-			s.log.Info("node drained", "node", id, "evicted", len(evicted))
-			return nil
+			return len(evicted), nil
 		}
 		if time.Now().Sub(start) >= s.timing.DrainMax {
-			return fmt.Errorf("draining %s: %d pods still there after %s", id, left, s.timing.DrainMax)
+			return 0, fmt.Errorf("draining %s: %d pods still there after %s", id, left, s.timing.DrainMax)
 		}
 		if err := sleepCtx(ctx, s.timing.Poll); err != nil {
-			return err
+			return 0, err
 		}
+	}
+}
+
+// leaveNode moves this nodeadm off node id once its answer is out (HA
+// follow-ups 4, item 1): it holds the op lock handed over by the handler
+// (no other op starts on a nodeadm that is leaving), waits SelfMove,
+// evicts its own pod (the Eviction API: PDBs respected; the Deployment
+// makes the new one on another server, id being cordoned), then keeps the
+// lock until it stops leading or SelfHold passes. A refused or failed
+// eviction is logged and the lock released: nodeadm then goes with the
+// node's reboot and comes back elsewhere (its 30 s tolerations).
+func (s *Server) leaveNode(id string) {
+	defer s.opMu.Unlock()
+	time.Sleep(s.timing.SelfMove)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := s.kube.PolicyV1().Evictions(s.cfg.NodeadmNS).Evict(ctx, &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Name: s.cfg.PodName, Namespace: s.cfg.NodeadmNS}})
+	if err != nil && !apierrors.IsNotFound(err) {
+		s.log.Warn("couldn't move nodeadm off the node it drained (it goes with the node's reboot)", "node", id, "err", redact(err.Error()))
+		return
+	}
+	s.log.Info("nodeadm leaving the node it drained: its own pod evicted", "node", id)
+	end := time.Now().Add(s.timing.SelfHold)
+	for time.Now().Before(end) && s.leader.Leading() {
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 

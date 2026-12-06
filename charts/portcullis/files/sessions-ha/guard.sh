@@ -90,11 +90,19 @@ if [ "$m" = "$me" ]; then
   fi
   if [ "$peer" = replica ]; then
     log "the Sentinels still name this pod the master and a replica is healthy: failing over first"
-    for s in $sentinels; do [ "$(cli -h "$s" -p 26379 sentinel failover "$MASTER_NAME" 2>/dev/null)" = OK ] && break; done
+    failover() { for s in $sentinels; do [ "$(cli -h "$s" -p 26379 sentinel failover "$MASTER_NAME" 2>/dev/null)" = OK ] && break; done; }
+    failover
     # Until two Sentinels name another master. No answer is no reason to
     # start (review I1: a failed query used to end the wait with this pod
     # starting as the master): only the explicit timeout below does that.
-    start="$(date +%s)" last=""
+    # Asked again every $EVERY s while they still name this pod (HA
+    # follow-ups 4, k3d run 47636803588: the first FAILOVER came while the
+    # Sentinels were re-pointing the replica, +fix-slave-config, and
+    # aborted with no good replica; their own next try waited the failover
+    # delay, 2 min, and the wait ran out with the sessions lost). A manual
+    # FAILOVER isn't held by that delay; one in progress answers INPROG.
+    EVERY="${GUARD_FAILOVER_EVERY:-5}"
+    start="$(date +%s)" last="" asked=0
     while :; do
       if n="$(ask_master)"; then last="$n"; [ "$n" = "$me" ] || { m="$n"; break; }; else last=""; fi
       # One reading of the clock per round (found under load: two readings
@@ -106,6 +114,9 @@ if [ "$m" = "$me" ]; then
       if [ "$t" -ge "$WAIT" ] && [ -z "$last" ]; then
         named "no two Sentinels answer after the failover: refusing to start (never a master on silence)"
         exit 1
+      fi
+      if [ "$last" = "$me" ] && [ "$t" -lt "$WAIT" ] && [ $((t - asked)) -ge "$EVERY" ]; then
+        asked="$t"; failover
       fi
       if [ "$t" -ge "$WAIT" ]; then
         # The Sentinels refuse a replica whose link was down longer than 10

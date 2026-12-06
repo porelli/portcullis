@@ -2282,6 +2282,16 @@ def ha_render(c):
     return [d for d in yaml.safe_load_all(out) if d]
 
 
+def ha_render_source_policies():
+    """ha.sh's ha_longhorn_source_policies (ha_refresh_sources' render)."""
+    env = dict(os.environ)
+    tools = pathlib.Path(env.get("RUNNER_TEMP", "/tmp")) / "k8s-tools"
+    env["PATH"] = os.pathsep.join(p for p in (str(pathlib.Path(env["HELM"]).parent) if env.get("HELM") else "", str(tools), env["PATH"]) if p)
+    out = subprocess.run(["bash", "-c", 'source "$1/scripts/lib/common.sh"; ha_longhorn_source_policies "$2" "$3"', "_", str(K.ROOT), HA_API_SOURCES, HA_INITIATORS],
+                         check=True, capture_output=True, text=True, env=env).stdout
+    return [d for d in yaml.safe_load_all(out) if d]
+
+
 def strings_of(o):
     if isinstance(o, str):
         yield o
@@ -2472,6 +2482,13 @@ def check_ha_infra():
         F.add("longhorn: instance-manager's ingress (iSCSI 3260) open to every source: the initiators' sources are missing")
     if any(not r.get("from") for r in pols.get("longhorn-webhook", {}).get("spec", {}).get("ingress", [{}])):
         F.add("longhorn: the webhook's ingress open to every source")
+    # HA follow-ups 4, item 3: ha_refresh_sources applies only the policies
+    # that carry the sources, rendered alone; they must be exactly the full
+    # render's (no policy of the sources missed, none changed or added).
+    src_pols = {n: d for n, d in pols.items() if any(ip in json.dumps(d) for ip in ("10.1.0.4/32", "10.215.0.1/32"))}
+    alone = {d["metadata"]["name"]: d for d in ha_render_source_policies() if d.get("kind") == "NetworkPolicy"}
+    if not src_pols or alone != src_pols:
+        F.add(f"longhorn: ha_longhorn_source_policies renders {sorted(alone)}, the full render's policies with the sources are {sorted(src_pols)} (or they differ)")
     # Snapshotter: its Lease only by name; the Deployment portcullis-core.
     sn = renders["snapshotter"]
     for role, r in rules_of(sn, "Role"):

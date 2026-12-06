@@ -16,7 +16,10 @@ package main
 //   - the Postgres primary moved off it (pgSwitchoverOff, bounded; the
 //     revoke's switchover);
 //   - the drain under the PDBs (a refusal ends the window again and
-//     answers it: never a node left half in maintenance);
+//     answers it: never a node left half in maintenance), nodeadm's own
+//     pod left for last: when nodeadm runs there it moves to another
+//     server only after its answer (nodeadm_moves; leaveNode), and the
+//     operation runs to its end even when the caller goes away;
 //   - Longhorn's eviction only when every copy there has another storage
 //     node to go to (else the volumes run on their other copies while it
 //     reboots, and Longhorn rebuilds after).
@@ -83,6 +86,10 @@ type MaintenanceAnswer struct {
 	Until    string `json:"until,omitempty"`
 	Postgres string `json:"postgres,omitempty"`
 	Storage  string `json:"storage,omitempty"`
+	// NodeadmMoves: nodeadm runs on this node; it moves to another server
+	// right after this answer (HA follow-ups 4, item 1). Its next answer
+	// comes from the new one, after its Lease (about 30 s).
+	NodeadmMoves bool `json:"nodeadm_moves,omitempty"`
 }
 
 // maintained: node has a Maintenance mark that still counts (a window past
@@ -113,8 +120,17 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	ctx, cancel := s.fenced(r.Context())
+	moving := false
+	defer func() {
+		if !moving {
+			s.opMu.Unlock()
+		}
+	}()
+	// Detached from the caller (HA follow-ups 4, item 1): a Hub that goes
+	// away mid-way (its own pod drained, nodeadm's answer cut) never leaves
+	// the node half in maintenance; the leader fence still ends it. The
+	// operation is idempotent: the caller's retry gets the same state.
+	ctx, cancel := s.fenced(context.WithoutCancel(r.Context()))
 	defer cancel()
 	var ans *MaintenanceAnswer
 	if req.On {
@@ -126,6 +142,12 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	writeJSON(w, http.StatusOK, ans)
+	if ans.NodeadmMoves {
+		// The window, the cordon, the switchover, the drain and the storage
+		// are done and recorded: only now does nodeadm leave the node.
+		moving = true
+		go s.leaveNode(id)
+	}
 	return nil
 }
 
@@ -167,10 +189,12 @@ func (s *Server) maintenanceOn(ctx context.Context, id string, confirm bool) (*M
 	if s.dyn != nil {
 		ans.Postgres = s.pgSwitchoverOff(ctx, id, pgSwitchoverWait)
 	}
-	if err := s.drain(ctx, id); err != nil {
+	self, err := s.drainKeepSelf(ctx, id)
+	if err != nil {
 		s.rollbackMaint(ctx, id)
 		return nil, err
 	}
+	ans.NodeadmMoves = self
 	if why := s.lhCantMove(ctx, id); why != "" {
 		ans.Storage = "kept: " + why + "; the volumes run on their other copies while it is away"
 	} else if s.dyn != nil {

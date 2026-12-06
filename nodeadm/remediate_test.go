@@ -96,6 +96,14 @@ func TestPlanRemediationGuard(t *testing.T) {
 			[]remediationNode{rn("m1", "main", "cloud", false, 900, true), rn("m2", "main", "home", false, 60, true), rn("m3", "main", "cloud", true, 3600, true), rn("m4", "main", "cloud", true, 3600, true), rn("m5", "main", "cloud", true, 3600, true)},
 			[]remediationCR{{Name: "m1", Created: ago(8)}}, remediationPlan{Create: "m2", Stuck: []string{"m1: not fenced 7m0s after it started"}}},
 		{"6 min, not Succeeded: still in progress", main3(rn("m2", "main", "home", false, 400, true)), []remediationCR{{Name: "m2", Created: ago(6)}}, remediationPlan{}},
+		// HA follow-ups 4 (VM run 47611206565): back Ready after SNR's safe
+		// time, in Reboot-Completed (out of service, its agent evicted): removed.
+		{"Ready 60 s in Reboot-Completed (a slow reboot past the safe time): removed",
+			main3(rn("m2", "main", "home", true, 60, true)), []remediationCR{{Name: "m2", Created: ago(5), Phase: "Reboot-Completed"}}, remediationPlan{Delete: []string{"m2"}}},
+		{"Ready 10 s in Reboot-Completed: not yet (Ready remediateAfter first)",
+			main3(rn("m2", "main", "home", true, 10, true)), []remediationCR{{Name: "m2", Created: ago(5), Phase: "Reboot-Completed"}}, remediationPlan{}},
+		{"Ready 60 s in Pre-Reboot-Completed (SNR's agent still resets it): kept",
+			main3(rn("m2", "main", "home", true, 60, true)), []remediationCR{{Name: "m2", Created: ago(2), Phase: "Pre-Reboot-Completed"}}, remediationPlan{}},
 		{"a back-off record in the future (beyond the skew) is ignored: remediated", main3(with(rn("m2", "main", "home", false, 60, true), func(n *remediationNode) { n.LastRemediated = remNow.Add(48 * time.Hour) })), nil, remediationPlan{Create: "m2"}},
 		{"a back-off record 30 s ahead (clock skew) still holds", main3(with(rn("m2", "main", "home", false, 60, true), func(n *remediationNode) { n.LastRemediated = remNow.Add(30 * time.Second) })), nil,
 			remediationPlan{Hold: "nothing to remediate: m2: remediated less than 20m0s ago (back-off)"}},
