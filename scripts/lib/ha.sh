@@ -4275,7 +4275,7 @@ ha_maintenance_cmd() {
       rm -f "$errf"
       fail "ha maintenance $node $mode: ${msg:-no answer from the Hub}"
     fi
-    warn "ha maintenance $node $mode: no answer (${msg:-the Hub's pod went away}): asking again in ${HA_MAINT_RETRY_WAIT:-10} s"
+    warn "ha maintenance $node $mode: no answer (${msg:-the Hub pod went away}): asking again in ${HA_MAINT_RETRY_WAIT:-10} s"
     sleep "${HA_MAINT_RETRY_WAIT:-10}"
   done
   rm -f "$errf"
