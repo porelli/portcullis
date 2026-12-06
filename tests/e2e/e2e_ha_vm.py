@@ -1108,8 +1108,7 @@ def ha_vm_maintenance_nodeadm_node() -> None:
     """HA follow-ups 4, item 1 (VM run 47544097788: `ha maintenance vm2 on`
     drained nodeadm off vm2 mid-request: unexpected EOF). nodeadm placed on
     a main server (never vm1), maintenance on there: one answer with the
-    window, nodeadm's move confirmed (the CLI saw the window through its new
-    copy), the node cordoned and drained (only DaemonSet pods left), nodeadm
+    window, the node cordoned and drained (only DaemonSet pods left), nodeadm
     Ready on another server, the window in the HA view; on again: the same
     window (idempotent, since unchanged); off: uncordoned, the window gone.
     No reboot (ha_vm_maintenance_reboot reboots)."""
@@ -1117,7 +1116,11 @@ def ha_vm_maintenance_nodeadm_node() -> None:
     place(victim, ["nodeadm"])
     out = pc("ha", "maintenance", victim, "on", "--confirm", timeout=1500)
     assert f"{victim}: maintenance on until" in out, f"maintenance on nodeadm's node: {out[-400:]}"
-    assert "it moved to another server, which shows the window" in out, f"nodeadm's move not confirmed: {out[-400:]}"
+    # The CLI says nodeadm moved when the answer it got was the first one
+    # (nodeadm_moves); when the Hub's own pod was drained there too, the
+    # answer it gets is the new nodeadm's after a retry (VM run
+    # 47622651080). Either way the state is checked below.
+    note(f"ha_vm_maintenance_nodeadm_node: nodeadm's move {'confirmed by the CLI' if 'it moved to another server' in out else 'answered after a retry'}")
     try:
         assert Kj("get", "node", victim)["spec"].get("unschedulable"), f"{victim} isn't cordoned in maintenance"
         # The CLI confirmed it already; the pods of the drain may still be
@@ -2207,15 +2210,20 @@ def ha_vm_revoke_restarts() -> None:
     # ERROR) the Postgres instance, CNPG's one per server — has no free
     # server and is refused (Task 33b ruling A: never a second member's
     # local volume on one server); the others are repaired. No ERROR.
-    assert "ERROR" not in out, f"repair-replicas right after the revoke said ERROR (want only the free-server refusals): {redact(out)[-500:]}"
-    no_free = sorted(f"{x['set']}/{x['pod']}" for x in st if x["set"] in ("vault", "postgres"))
-    assert any(n.startswith("vault/") for n in no_free), f"no Vault member stuck on the revoked server: {st}"
+    assert "ERROR" not in out, f"repair-replicas right after the revoke said ERROR (want only refusals): {redact(out)[-500:]}"
+    no_free = sorted(f"{x['set']}/{x['pod']}" for x in st if x["set"] == "vault")
+    assert no_free, f"no Vault member stuck on the revoked server: {st}"
     for who in no_free:
         # The refusal itself, one line naming that member (VM run
         # 46603409224's was vault-1) with the way out, never just some warning.
         line = next((ln for ln in out.splitlines() if f"refused: {who}: no free server for it" in ln), "")
         assert "add a server first, then repair" in line, \
             f"repair-replicas right after the revoke didn't refuse {who} naming it with 'add a server first, then repair': {redact(out)[-400:]}"
+    # Postgres's instance there is refused too (no free server, or only the
+    # primary ready: VM run 47622651080), named, nothing of it deleted.
+    for x in st:
+        if x.get("kind") == "cnpg":
+            assert f"refused: postgres/{x['pod']}:" in out, f"repair-replicas deleted or didn't name postgres/{x['pod']}: {redact(out)[-400:]}"
     no_free = [n.split("/", 1)[1] for n in no_free]
     note(f"  refused, no free server until the re-join: {no_free}")
 
@@ -2224,7 +2232,9 @@ def ha_vm_revoke_restarts() -> None:
         if "{" not in o:
             return False
         left = json.loads(o[o.index("{"):]).get("stuck_replicas")
-        return left is not None and all(not x.get("free") for x in left)
+        # Left: only refused members (no free server, or a Postgres instance
+        # refused while only the primary is ready).
+        return left is not None and all(not x.get("free") or (x.get("kind") == "cnpg" and x.get("set_ready", 0) < 2) for x in left)
     wait_for("only the members with no free server stuck after the repair", only_refused, 300, 15)
     assert s.signin(), "sign-in failed after the server revoke"
     note(f"ha_vm_revoke_restarts: server {srv_id} revoked, two rotations, etcd {before} → {after}; the survivors serve")

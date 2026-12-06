@@ -9400,14 +9400,14 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
       | if (\$m | startswith(\"phase:\")) and \$n >= 3 then .status.phase = (\$m | ltrimstr(\"phase:\")) else . end
       | if (\$m | startswith(\"allphase:\")) then .status.phase = (\$m | ltrimstr(\"allphase:\")) else . end
       | if \$m == \"moving\" and \$n >= 3 then .status.targetPrimary = \"portcullis-pg-2\" else . end
-      | if \$m == \"lowready\" or (\$m == \"degrade\" and \$n >= 3) then .status.readyInstances = 1 else . end
+      | if \$m == \"lowready\" or (\$m | startswith(\"starved\")) or (\$m == \"degrade\" and \$n >= 3) then .status.readyInstances = 1 else . end
       | if \$m != \"slow\" and \$m != \"lowready\" and \$m != \"degrade\" and \$d > 0 then .status.readyInstances = 3 else . end" "'"$RPFX"'"; }
   kube_ctl() { local a="$*" f="'"$RPFX"'" o="'"$RP"'/order" m; m="$(cat "'"$RP"'/mode" 2>/dev/null)"
     case "$a" in
       "-n portcullis get pods -o json") jq "{items: .pods}" "$f" ;;
       "-n portcullis get pvc -o json") jq "{items: .pvcs}" "$f" ;;
-      "get pv -o json") jq "{items: .pvs}" "$f" ;;
-      "get nodes -o json") jq "{items: .nodes}" "$f" ;;
+      "get pv -o json") if [ "${m#starved}" != "$m" ]; then jq "{items: (.pvs + [{metadata: {name: \"pv-pg6\", annotations: {\"pv.kubernetes.io/provisioned-by\": \"portcullis.io/local-path\"}}, spec: {storageClassName: \"portcullis-core\", hostPath: {path: \"/x\"}, nodeAffinity: {required: {nodeSelectorTerms: [{matchExpressions: [{key: \"kubernetes.io/hostname\", operator: \"In\", values: [\"vm2\"]}]}]}}}}])}" "$f"; else jq "{items: .pvs}" "$f"; fi ;;
+      "get nodes -o json") if [ "$m" = starved-free ]; then jq "{items: (.nodes + [.nodes[0] | .metadata.name = \"vm5\"])}" "$f"; else jq "{items: .nodes}" "$f"; fi ;;
       "-n portcullis get statefulsets -o json") jq "{items: .sets}" "$f" ;;
       "-n portcullis get configmap portcullis-removed-nodes -o json") jq "{data: {removedNodes: .removed}}" "$f" ;;
       "-n cnpg-system get pods -l cnpg.io/cluster=portcullis-pg -o json")
@@ -9415,7 +9415,7 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
         if [ "$m" = nofree ] || { [ "$m" = nofree-act ] && [ "$pr" -ge 2 ]; }; then
           jq "{items: [.pg_pods[] | if .metadata.name == \"portcullis-pg-1\" then .spec.nodeName = \"node-1\" elif .metadata.name == \"portcullis-pg-2\" then .spec.nodeName = \"vm2\" else . end]}" "$f"
         else jq "{items: .pg_pods}" "$f"; fi ;;
-      "-n cnpg-system get pvc -l cnpg.io/cluster=portcullis-pg -o json") jq "{items: .pg_pvcs}" "$f" ;;
+      "-n cnpg-system get pvc -l cnpg.io/cluster=portcullis-pg -o json") if [ "${m#starved}" != "$m" ]; then jq "{items: (.pg_pvcs + [{metadata: {name: \"portcullis-pg-6\", labels: {\"cnpg.io/instanceName\": \"portcullis-pg-6\"}}, spec: {volumeName: \"pv-pg6\"}}])}" "$f"; else jq "{items: .pg_pvcs}" "$f"; fi ;;
       "-n cnpg-system get cluster.postgresql.cnpg.io portcullis-pg -o json") _rp_cluster ;;
       "get node vm3 -o name") if [ "$m" = listed ]; then echo node/vm3; else echo "Error from server (NotFound): nodes \"vm3\" not found" >&2; return 1; fi ;;
       "get node "*" -o name") echo "node/$3" ;;
@@ -9497,8 +9497,24 @@ OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\
 expect_eq "stuck postgres: free servers are the Ready ones holding no instance (vm4 NotReady, node-1 and vm2 hold pg-1 / pg-2)" \
   "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .free]]')" '[["portcullis-pg-3",[]],["portcullis-pg-5",[]]]'
 OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rp_setup" 'printf "" > "'"$RP"'/mode"; rm -f "'"$RP"'/podreads"; kube_stuck_pg_json')")"
-expect_eq "stuck postgres: with no instance placed, node-1 and vm2 are free" \
-  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .free]]')" '[["portcullis-pg-3",["node-1","vm2"]],["portcullis-pg-5",["node-1","vm2"]]]'
+expect_eq "stuck postgres: with no instance's pod placed, vm2 is free (node-1 holds pg-1's volume)" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .free, .starved]]')" '[["portcullis-pg-3",["vm2"],[]],["portcullis-pg-5",["vm2"],[]]]'
+# VM run 47622651080: CNPG makes one instance at a time and kept trying
+# the gone server's one, so another instance whose volume is on a live
+# server (pg-6 on vm2, no pod) never came back: starved. Its server is no
+# free server either (its volume is pinned there). With only the primary
+# ready the gone one is still repaired then, once a free server exists.
+OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rp_setup" 'printf starved > "'"$RP"'/mode"; rm -f "'"$RP"'/podreads"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: pg-6 (its volume on the live vm2, no pod) starved; vm2 not free" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .free, .starved]]')" '[["portcullis-pg-3",[],["portcullis-pg-6"]],["portcullis-pg-5",[],["portcullis-pg-6"]]]'
+rp_run starved
+case "$RC:$OUT$ERR" in "3:"*"refused: postgres/portcullis-pg-3: no free server for it"*) t_pass "ha repair-replicas postgres starved, no free server: the free-server refusal, exit 3" ;; *) t_fail "postgres starved: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas postgres starved, no free server: nothing deleted" "$(cat "$RP/order" 2>/dev/null)" ""
+rp_run starved-free
+expect_eq "ha repair-replicas postgres starved with a free server (vm5): repaired with only the primary ready" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 delete pvc portcullis-pg-5 delete pod portcullis-pg-5 delete pv pv-pg5 "
+rp_run lowready
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-3: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas postgres: one ready and nothing starved → still refused" ;; *) t_fail "postgres lowready (starved rule): $RC $OUT $ERR" ;; esac
 # ── A Postgres replica crash-looping on a live node (core Task 36 ruling
 # R36-19, VM run 47215407597: portcullis-pg-2 restored a timeline-3
 # segment its history doesn't have and failed "could not locate a valid

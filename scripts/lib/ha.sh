@@ -3554,7 +3554,25 @@ _HA_STUCK_PG_JQ='
       # every NoSchedule / NoExecute taint tolerated, and holding no other
       # instance (CNPG'"'"'s required anti-affinity: one per server).
       | ($cluster.spec.affinity // {}) as $aff
-      | ([$pods[] | select(.metadata.name != $inst and (.spec.nodeName // "") != "") | .spec.nodeName] | unique) as $occupied
+      # Another instance holds a server with its pod there, or with its
+      # local volume pinned there (its pod not made yet: CNPG makes it there).
+      | ([$pvcs[] | (.metadata.labels["cnpg.io/instanceName"] // "") as $o | select($o != "" and $o != $inst)
+          | ($v[.spec.volumeName // ""] // null) | select(. != null)
+          | (.spec.nodeAffinity.required.nodeSelectorTerms // [])[].matchExpressions[]?
+          | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] | unique) as $pinned
+      | ([$pods[] | select(.metadata.name != $inst and (.spec.nodeName // "") != "") | .spec.nodeName] + $pinned | unique) as $occupied
+      # Starved (HA follow-ups 4, VM run 47622651080): another instance
+      # whose local volume is on a live, Ready server has no pod: CNPG makes
+      # one instance at a time and keeps trying this one, whose server is
+      # gone, so that other never comes back and Postgres stays below its
+      # instances for good unless this one is repaired.
+      | ([$pvcs[] | (.metadata.labels["cnpg.io/instanceName"] // "") as $o | select($o != "" and $o != $inst)
+          | select(([$pods[] | .metadata.name] | index($o)) == null)
+          | ($v[.spec.volumeName // ""] // null) | select(. != null)
+          | [(.spec.nodeAffinity.required.nodeSelectorTerms // [])[].matchExpressions[]?
+             | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] as $h
+          | select(($h | length) > 0 and ($h | all(. as $x | $nodes | any(.metadata.name == $x
+              and any(.status.conditions[]?; .type == "Ready" and .status == "True"))))) | $o] | unique) as $starved
       | [ $nodes[]
           | select(any(.status.conditions[]?; .type == "Ready" and .status == "True") and (.spec.unschedulable // false | not))
           | .metadata.name as $n | select(($occupied | index($n)) == null)
@@ -3572,7 +3590,7 @@ _HA_STUCK_PG_JQ='
                   and ((.effect // "") == "" or .effect == $x.effect))))
           | $n ] as $free
       | {set: "postgres", kind: "cnpg", pod: $inst, claim: $cn, volume: $pv.metadata.name, node: ($hosts | unique | join(",")),
-         node_state: "absent", free: $free,
+         node_state: "absent", free: $free, starved: $starved,
          local: (($pv.metadata.annotations["pv.kubernetes.io/provisioned-by"] // "") == "portcullis.io/local-path"
                  and $pv.spec.hostPath != null and ($pv.spec.storageClassName // "") == "portcullis-core"),
          set_ready: ($st.readyInstances // 0), instances: ($cluster.spec.instances // 0),
@@ -3768,7 +3786,7 @@ kube_ha_servers_line() {
 # already holding one (its required anti-affinity), with the primary and
 # one more ready; never the primary itself, never a crash-looping one
 # (it is re-made on its own, live server).
-_HA_NOFREE_JQ='.local and ((.free // []) | length) == 0 and (if .kind == "cnpg" then (.reason // "") != "crashloop" and .pod != .primary and .pod != .target_primary and .set_ready >= 2 else .set_ready >= 1 end)'
+_HA_NOFREE_JQ='.local and ((.free // []) | length) == 0 and (if .kind == "cnpg" then (.reason // "") != "crashloop" and .pod != .primary and .pod != .target_primary and (.set_ready >= 2 or (.set_ready >= 1 and ((.starved // []) | length) > 0)) else .set_ready >= 1 end)'
 
 # HA_REPAIR_REFUSED_RC: `ha repair-replicas`' exit when nothing failed
 # but a member was refused for want of a free server (every live,
@@ -3799,14 +3817,14 @@ ha_repair_replicas() {
   # A Postgres instance (kind cnpg) also never the primary (current or
   # target), and only with the primary and one more instance ready.
   refused="$(printf '%s' "$j" | jq -c '[.[] | select((.local | not) or .set_ready < 1
-    or (.kind == "cnpg" and (.pod == .primary or .pod == .target_primary or .set_ready < 2))
+    or (.kind == "cnpg" and (.pod == .primary or .pod == .target_primary or .set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0)))
     or ((.kind != "cnpg" or (.reason // "") != "crashloop") and ((.free // []) | length) == 0))]')"
   plan="$(printf '%s' "$j" | jq -c --argjson r "$refused" '[.[] | select(.local and .set_ready >= 1)] | map(select(.pod as $p | $r | map(.pod) | index($p) | not))')"
   while IFS= read -r line; do
     [ -n "$line" ] && warn "refused: $line"
   done < <(printf '%s' "$refused" | jq -r '.[] | if (.local | not) then "\(.set)/\(.pod): \(.claim) isn'"'"'t a local-path volume (a replicated volume is never deleted)"
     elif .kind == "cnpg" and (.pod == .primary or .pod == .target_primary) then "\(.set)/\(.pod): it is Postgres'"'"'s primary (never repaired: CNPG fails it over first)"
-    elif .kind == "cnpg" and .set_ready < 2 then "\(.set)/\(.pod): Postgres has \(.set_ready) ready instance(s): a repair needs the primary and one more ready"
+    elif .kind == "cnpg" and (.set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0)) then "\(.set)/\(.pod): Postgres has \(.set_ready) ready instance(s): a repair needs the primary and one more ready"
     elif .kind == "cnpg" then "\(.set)/\(.pod): no free server for it (every live, schedulable server Postgres may run on holds one of its instances): add a server first, then repair"
     elif .set_ready >= 1 and ((.free // []) | length) == 0 then "\(.set)/\(.pod): no free server for it (every live, schedulable server holds a member of \(.set)): add a server first, then repair"
     else "\(.set)/\(.pod): the set has no Ready member (its data would have no other copy)" end')
@@ -3924,7 +3942,7 @@ HA_PG_REPAIR_WAIT="${HA_PG_REPAIR_WAIT:-600}"
 # or "Waiting for the instances to become active", targetPrimary ==
 # currentPrimary) and with at least two ready instances.
 _ha_pg_safe() {
-  local inst="$1" cl prim phase tgt
+  local inst="$1" min="${2:-2}" cl prim phase tgt
   cl="$(kube_ctl -n "$KUBE_CNPG_NS" get cluster.postgresql.cnpg.io "$KUBE_PG_CLUSTER" -o json </dev/null 2>/dev/null)" || { warn "postgres/$inst: the Cluster unreadable: nothing of it deleted"; return 1; }
   prim="$(printf '%s' "$cl" | jq -r '.status.currentPrimary // ""')"
   if [ -z "$prim" ] || [ "$prim" = "$inst" ] || [ "$(printf '%s' "$cl" | jq -r '.status.targetPrimary // ""')" = "$inst" ]; then
@@ -3943,7 +3961,7 @@ _ha_pg_safe() {
   tgt="$(printf '%s' "$cl" | jq -r '.status.targetPrimary // ""')"
   [ "$tgt" = "$prim" ] \
     || { warn "postgres/$inst: CNPG is moving the primary ($prim → ${tgt:-none}): nothing of it deleted"; return 1; }
-  [ "$(printf '%s' "$cl" | jq -r '(.status.readyInstances // 0) >= 2')" = true ] \
+  [ "$(printf '%s' "$cl" | jq -r --argjson m "$min" '(.status.readyInstances // 0) >= $m')" = true ] \
     || { warn "postgres/$inst: fewer than two ready instances: nothing of it deleted"; return 1; }
   [ "$(kube_ctl -n "$KUBE_CNPG_NS" get pod "$prim" -o json </dev/null 2>/dev/null \
        | jq -r --arg i "$prim" '(.metadata.name == $i) and (.metadata.labels["cnpg.io/instanceRole"] // .metadata.labels.role // "") == "primary"
@@ -3984,7 +4002,11 @@ _ha_repair_pg_one() {
       _ha_node_gone "$h" || { warn "postgres/$inst: its volume's node $h is still listed by the API (gone only when absent): nothing of it deleted"; return 1; }
     done
   fi
-  _ha_pg_safe "$inst" || return 1
+  # Only the primary ready is enough when CNPG starves another instance
+  # for this one (it can't come back until this one is repaired).
+  local minready=2
+  [ "$why" = crashloop ] || [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0].starved // [] | length')" = 0 ] || minready=1
+  _ha_pg_safe "$inst" "$minready" || return 1
   info "postgres/$inst: deleting claim $claim and the pod (CNPG makes a new instance from the primary), then volume $vol..."
   uid="$(kube_ctl -n "$KUBE_CNPG_NS" get pvc "$claim" -o jsonpath='{.metadata.uid}' </dev/null 2>/dev/null)" && [ -n "$uid" ] \
     || { warn "couldn't read claim $claim"; return 1; }
