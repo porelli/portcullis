@@ -28,11 +28,7 @@ const (
 	k3sFlannelConf = "/etc/rancher/k3s/flannel-net-conf.json"
 	meshIface      = "pcmesh"
 	primarySite    = "main"
-	// shutdownGrace / shutdownGraceCritical: the kubelet's graceful node
-	// shutdown (ruling R4-PG; kube_install.sh's KUBE_SHUTDOWN_GRACE*).
-	shutdownGrace         = "90s"
-	shutdownGraceCritical = "30s"
-	smallTaint            = "portcullis.io/small=true:NoSchedule"
+	smallTaint     = "portcullis.io/small=true:NoSchedule"
 	// unlabelledTaint: a joining node's registration taint (its key outside
 	// the prefixes kubelets may not set), removed when nodeadm labels it.
 	taintUnlabelled = "nodeadm.portcullis/unlabelled"
@@ -76,10 +72,6 @@ func joinFlags(rec *nodeRecord, id, serverURL, clusterCIDR string) []string {
 		"--bind-address=" + ip,
 		"--kubelet-arg=pod-max-pids=1024",
 		"--kubelet-arg=sync-frequency=10s",
-		// Ruling R4-PG: the kubelet's graceful node shutdown (init's flags;
-		// the nodeagent raises logind's delay inhibitor to match).
-		"--kubelet-arg=shutdown-grace-period=" + shutdownGrace,
-		"--kubelet-arg=shutdown-grace-period-critical-pods=" + shutdownGraceCritical,
 		"--flannel-conf=" + k3sFlannelConf,
 		"--flannel-iface=" + meshIface,
 	}

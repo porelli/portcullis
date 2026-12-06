@@ -5630,13 +5630,19 @@ expect_eq "kube_install_k3s: flannel's net-conf = tests/fixtures/k3s-flannel-net
   "$(diff "$KI/root/etc/rancher/k3s/flannel-net-conf.json" "$HERE/fixtures/k3s-flannel-net-conf.json" >/dev/null && echo same):$(jq -r '.Backend.ListenPort' "$KI/root/etc/rancher/k3s/flannel-net-conf.json")" "same:51840"
 expect_eq "kube_install_k3s: k3s starts after pcmesh (a 10-pcmesh.conf drop-in)" \
   "$(grep -cxE '\[Unit\]|After=wg-quick@pcmesh\.service|Requires=wg-quick@pcmesh\.service' "$KI/root/etc/systemd/system/k3s.service.d/10-pcmesh.conf")" 3
-# Ruling R4-PG: the kubelet's graceful node shutdown on every node (init's
-# flags, nodeadm's join flags for both roles), logind's delay inhibitor
-# raised to match before k3s starts, logind reloaded.
-expect_eq "kube_install_k3s: graceful node shutdown 90 s, 30 s of it for critical pods (init's argv; nodeadm's join flags, both roles)" \
-  "$(grep -cxE -- '--kubelet-arg=shutdown-grace-period=90s|--kubelet-arg=shutdown-grace-period-critical-pods=30s' "$KI/argv"):$(grep -cE '"--kubelet-arg=shutdown-grace-period(-critical-pods)?=" \+ shutdownGrace(Critical)?,' "$HERE/../nodeadm/flags.go"):$(grep -cE '^\s+shutdownGrace\s+= "90s"$|^\s+shutdownGraceCritical = "30s"$' "$HERE/../nodeadm/flags.go"):$(jq '[.vectors[] | select((.flags | index("--kubelet-arg=shutdown-grace-period=90s")) and (.flags | index("--kubelet-arg=shutdown-grace-period-critical-pods=30s")))] | length' "$HERE/../nodeadm/testdata/join_flags_vectors.json")" "2:2:2:4"
-expect_eq "kube_install_k3s: logind's delay inhibitor = the shutdown grace (InhibitDelayMaxSec=90, a 0644 drop-in), logind reloaded before the installer" \
-  "$(cat "$KI/root/etc/systemd/logind.conf.d/90-portcullis-kubelet.conf" | tr '\n' ' '):$(file_mode "$KI/root/etc/systemd/logind.conf.d/90-portcullis-kubelet.conf"):$(grep -cx 'kill -s HUP systemd-logind.service' "$KI/systemctl-calls")" "[Login] InhibitDelayMaxSec=90 :644:1"
+# Ruling R4-PG: the kubelet's graceful node shutdown (a drop-in in k3s's
+# kubelet config directory: the kubelet has no flag for it), logind's delay
+# inhibitor raised to match under a name sorting after Ubuntu's
+# unattended-upgrades drop-in, logind reloaded.
+KD="$KI/root/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-portcullis-shutdown.conf"
+expect_eq "kube_install_k3s: the kubelet's drop-in = graceful node shutdown 90 s, 30 s of it for critical pods (0600, k3s's directories 0700)" \
+  "$(tr '\n' ' ' < "$KD"):$(file_mode "$KD"):$(file_mode "$(dirname "$KD")"):$(file_mode "$KI/root/var/lib/rancher/k3s/agent")" \
+  "apiVersion: kubelet.config.k8s.io/v1beta1 kind: KubeletConfiguration shutdownGracePeriod: 90s shutdownGracePeriodCriticalPods: 30s :600:700:700"
+LD="$KI/root/etc/systemd/logind.conf.d/zz-portcullis-kubelet.conf"
+expect_eq "kube_install_k3s: logind's delay inhibitor = the shutdown grace (InhibitDelayMaxSec=90, 0644), named after unattended-upgrades-logind-maxdelay.conf and the kubelet's 99-kubelet.conf, logind reloaded" \
+  "$(tr '\n' ' ' < "$LD"):$(file_mode "$LD"):$(printf '%s\n' 99-kubelet.conf unattended-upgrades-logind-maxdelay.conf "$(basename "$LD")" | LC_ALL=C sort | tail -n1):$(grep -cx 'kill -s HUP systemd-logind.service' "$KI/systemctl-calls")" \
+  "[Login] InhibitDelayMaxSec=90 :644:zz-portcullis-kubelet.conf:1"
+expect_eq "kube_install_k3s: no shutdown flag on k3s's argv (the kubelet has none: k3s would crash-loop, VM run 47696342248)" "$(grep -c 'shutdown-grace' "$KI/argv" || true)" 0
 expect_eq "kube_install_k3s: the pinned binary installed 0755" "$(cat "$KI/root/usr/local/bin/k3s"):$(file_mode "$KI/root/usr/local/bin/k3s")" "K3S-BINARY:755"
 KCF="$PORTCULLIS_ROOT/secrets/kube/kubeconfig"
 expect_eq "kube_install_k3s: the kubeconfig at secrets/kube/kubeconfig (0600), context portcullis, server https://10.215.0.1:6443" \

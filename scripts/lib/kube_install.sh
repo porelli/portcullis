@@ -136,25 +136,41 @@ KUBE_UNLABELLED_TAINT="nodeadm.portcullis/unlabelled=true:NoSchedule"
 # Ruling R4-PG (VM run 47674307784: a clean reboot of the Postgres
 # primary's node cost a minute of sign-ins, CNPG failing over only once the
 # node went NotReady): the kubelet's graceful node shutdown on every node
-# (init's and nodeadm's join flags), so a clean reboot stops the pods first
-# (CNPG's primary shuts down and a replica is promoted, Valkey's master
-# leaves) before the node goes. 90 s in all, the last 30 s for critical
-# pods; a clean reboot can take up to that much longer. systemd-logind's
-# delay inhibitor must allow it (the kubelet takes one): the drop-in below.
-KUBE_SHUTDOWN_GRACE=90s
-KUBE_SHUTDOWN_GRACE_CRITICAL=30s
-KUBE_LOGIND_DROPIN=/etc/systemd/logind.conf.d/90-portcullis-kubelet.conf
+# (here and in the nodeagent's install), so a clean reboot stops the pods
+# first (CNPG's primary shuts down and a replica is promoted, Valkey's
+# master leaves) before the node goes. 90 s in all, the last 30 s for
+# critical pods; a clean reboot can take up to that much longer.
+# - The kubelet has no flag for it (v1.37: config only): a drop-in in the
+#   config directory k3s gives the kubelet (--config-dir; k3s writes only
+#   its 00-k3s-defaults.conf there, shutdownGracePeriod 0s).
+# - systemd-logind's delay inhibitor, which the kubelet takes, must allow
+#   it (InhibitDelayMaxSec): drop-ins apply in file-name order across
+#   /etc, /run and /usr/lib, and Ubuntu's
+#   /usr/lib/systemd/logind.conf.d/unattended-upgrades-logind-maxdelay.conf
+#   (30 s) outranks a 90-/99- name (the kubelet's own 99-kubelet.conf
+#   included: its shutdown manager then never starts), so ours sorts last.
+KUBE_SHUTDOWN_GRACE=90
+KUBE_SHUTDOWN_GRACE_CRITICAL=30
+KUBE_KUBELET_DROPIN=/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-portcullis-shutdown.conf
+KUBE_LOGIND_DROPIN=/etc/systemd/logind.conf.d/zz-portcullis-kubelet.conf
 
-# kube_logind_dropin — logind's delay inhibitor raised to the kubelet's
-# shutdown grace (InhibitDelayMaxSec, default 5 s), then logind reloaded
-# (SIGHUP re-reads its configuration; no session is touched). A host
-# without logind (a container) is told, not refused: the kubelet then only
-# gets logind's default delay.
-kube_logind_dropin() {
-  printf '[Login]\nInhibitDelayMaxSec=%s\n' "${KUBE_SHUTDOWN_GRACE%s}" \
+# kube_shutdown_dropins — the kubelet's drop-in (k3s's directories as k3s
+# makes them: agent/ and below 0700, the file 0600) and logind's, then
+# logind reloaded (SIGHUP re-reads its configuration; no session is
+# touched). A logind that doesn't reload is told, not refused: the kubelet
+# then gets the old delay until the next boot.
+kube_shutdown_dropins() {
+  local d
+  for d in /var/lib/rancher /var/lib/rancher/k3s; do _ki_sudo install -d -m 0755 "$(_ki_p "$d")" || fail "could not create $d"; done
+  for d in /var/lib/rancher/k3s/agent /var/lib/rancher/k3s/agent/etc "$(dirname "$KUBE_KUBELET_DROPIN")"; do
+    _ki_sudo install -d -m 0700 "$(_ki_p "$d")" || fail "could not create $d"
+  done
+  printf 'apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nshutdownGracePeriod: %ss\nshutdownGracePeriodCriticalPods: %ss\n' \
+    "$KUBE_SHUTDOWN_GRACE" "$KUBE_SHUTDOWN_GRACE_CRITICAL" | _ki_write "$(_ki_p "$KUBE_KUBELET_DROPIN")" 600 || fail "could not write $KUBE_KUBELET_DROPIN"
+  printf '[Login]\nInhibitDelayMaxSec=%s\n' "$KUBE_SHUTDOWN_GRACE" \
     | _ki_write "$(_ki_p "$KUBE_LOGIND_DROPIN")" 644 || fail "could not write $KUBE_LOGIND_DROPIN"
   _ki_sudo systemctl kill -s HUP systemd-logind.service >/dev/null 2>&1 \
-    || warn "systemd-logind didn't reload: the kubelet's graceful shutdown gets logind's default delay until the next boot"
+    || warn "systemd-logind didn't reload: the kubelet's graceful shutdown gets logind's old delay until the next boot"
 }
 
 # kube_k3s_server_flags — the first server's flags, one per line (the
@@ -181,8 +197,6 @@ kube_k3s_server_flags() {
 --token-file=$KUBE_K3S_TOKEN_FILE
 --kubelet-arg=pod-max-pids=1024
 --kubelet-arg=sync-frequency=10s
---kubelet-arg=shutdown-grace-period=$KUBE_SHUTDOWN_GRACE
---kubelet-arg=shutdown-grace-period-critical-pods=$KUBE_SHUTDOWN_GRACE_CRITICAL
 --kubelet-arg=address=$ip
 --flannel-backend=wireguard-native
 --flannel-conf=$KUBE_FLANNEL_CONF
@@ -537,7 +551,7 @@ kube_install_k3s() {
   # k3s binds the mesh address: start it after pcmesh (install.sh reloads systemd).
   printf '[Unit]\nAfter=wg-quick@%s.service\nRequires=wg-quick@%s.service\n' "$KUBE_MESH_IF" "$KUBE_MESH_IF" \
     | _ki_write "$(_ki_p /etc/systemd/system/k3s.service.d/10-pcmesh.conf)" 644 || { rm -rf "$tmp"; fail "could not write k3s's pcmesh ordering"; }
-  kube_logind_dropin
+  kube_shutdown_dropins
   info "Installing k3s $KUBE_K3S_VERSION (embedded etcd on $KUBE_MESH_IF $KUBE_MESH_IP)..."
   _ki_sudo env INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION="$KUBE_K3S_VERSION" \
     sh "$tmp/install.sh" server "${flags[@]}" ${1+"$@"} >&2 || { rm -rf "$tmp"; _ki_journal_tail k3s 30; fail "the k3s install script failed (k3s's last journal lines are above)"; }
