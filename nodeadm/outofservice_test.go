@@ -1106,8 +1106,14 @@ func TestProofReleasesOpLock(t *testing.T) {
 // opLockProbe fails the test when a survivor is asked while opMu is held.
 func opLockProbe(t *testing.T, h *harness) *atomic.Int32 {
 	var held atomic.Int32
+	// The probes one at a time (HA follow-ups 4, item 5: CI run
+	// 47544439186 counted 1): the survivors are asked in parallel, and one
+	// probe's own TryLock, held for an instant, made the other's fail.
+	var probe sync.Mutex
 	h.agents.mu.Lock()
 	h.agents.onHealth = func(string) {
+		probe.Lock()
+		defer probe.Unlock()
 		if h.s.opMu.TryLock() {
 			h.s.opMu.Unlock()
 		} else {

@@ -2506,7 +2506,13 @@ class SigninPart2Test(GateTest):
                 self.assertEqual(gg.forwarded_leaf(raw), leaf)
         # Only the leaf (the first entry) is read.
         self.assertEqual(gg.forwarded_leaf(pem_header(ca, leaf)), ca)
-        for bad in ("", "x", "%%%", "QUJD", urllib.parse.quote_plus(pem_header(leaf)),  # escaped twice
+        # Escaped twice: from a header that has something to escape — the
+        # leaf and the CA joined by "," always do (HA follow-ups 4, item 5:
+        # the leaf's base64 alone has no "+" or "/" about 1 run in 400, then
+        # escaping it twice changes nothing and it is a valid header).
+        twice = urllib.parse.quote_plus(pem_header(leaf, ca))
+        self.assertIn("%252C", twice)
+        for bad in ("", "x", "%%%", "QUJD", twice,
                     "A" * (gg.CERT_PEM_MAX + 1), TRAEFIK_INFO_FIXTURE):
             with self.subTest(bad=bad[:40]):
                 self.assertIsNone(gg.forwarded_leaf(bad))

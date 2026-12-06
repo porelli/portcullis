@@ -1,14 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -288,5 +296,180 @@ func TestMaintenanceRefusesBeingRemoved(t *testing.T) {
 	}
 	if code, body := maintOn(h, "n9", false); code != 404 {
 		t.Fatalf("unknown: %d %s", code, body)
+	}
+}
+
+// HA follow-ups 4, item 1 (VM run 47544097788: `ha maintenance vm2 on`
+// drained nodeadm off vm2 mid-request, unexpected EOF): on nodeadm's own
+// node every other pod is drained, the state completed and answered
+// (nodeadm_moves), and only then does nodeadm evict its own pod, holding
+// the op lock meanwhile; a caller gone mid-way never leaves the node half
+// in maintenance; `on` again is the same state.
+
+// evictLog records the evictions in order and deletes the pods (as the
+// API would, once their grace ends).
+func evictLog(h *harness) func() []string {
+	var mu sync.Mutex
+	var got []string
+	h.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		ca, ok := a.(k8stesting.CreateAction)
+		if !ok || ca.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		name := ca.GetObject().(interface{ GetName() string }).GetName()
+		mu.Lock()
+		got = append(got, a.GetNamespace()+"/"+name)
+		mu.Unlock()
+		_ = h.kube.Tracker().Delete(schema.GroupVersionResource{Version: "v1", Resource: "pods"}, a.GetNamespace(), name)
+		return true, nil, nil
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string{}, got...)
+	}
+}
+
+func nodeadmOn(t *testing.T, h *harness, node string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, p := range []*corev1.Pod{
+		agentPod("nodeadm-0", "portcullis-nodeadm", node, "nodeadm-abc", "ReplicaSet", nil),
+		agentPod("keycloak-abc-xyz", coreNS, node, "keycloak-abc", "ReplicaSet", nil),
+	} {
+		if _, err := h.kube.CoreV1().Pods(p.Namespace).Create(ctx, p, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMaintenanceNodeadmOwnNode(t *testing.T) {
+	h := fourNodes(t)
+	h.s.timing.SelfMove, h.s.timing.SelfHold = 50*time.Millisecond, 300*time.Millisecond
+	nodeadmOn(t, h, "n2")
+	evicted := evictLog(h)
+	code, body := maintOn(h, "n2", true)
+	if code != 200 || !strings.Contains(body, `"nodeadm_moves":true`) {
+		t.Fatalf("on nodeadm's node: %d %s", code, body)
+	}
+	// Answered: everything else drained and recorded, nodeadm still there.
+	if got := evicted(); len(got) != 1 || got[0] != coreNS+"/keycloak-abc-xyz" {
+		t.Fatalf("evictions at the answer %v: want only keycloak (nodeadm after its answer)", got)
+	}
+	if st := h.state(t); st.Windows["n2"] == nil || !st.Maintenance["n2"] || !unschedulable(t, h, "n2") {
+		t.Fatal("the answer came before the window, the mark or the cordon")
+	}
+	if h.s.opMu.TryLock() {
+		h.s.opMu.Unlock()
+		t.Fatal("the op lock is free while nodeadm is leaving: another op could start on it")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Contains(evicted(), "portcullis-nodeadm/nodeadm-0") {
+		if time.Now().After(deadline) {
+			t.Fatalf("nodeadm's own pod never evicted after its answer: %v", evicted())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for !h.s.opMu.TryLock() {
+		if time.Now().After(deadline) {
+			t.Fatal("the op lock never released after SelfHold")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.s.opMu.Unlock()
+	if !strings.Contains(h.logs.String(), "nodeadm leaving the node it drained") {
+		t.Fatal("the move isn't logged")
+	}
+	// Idempotent: on again (the new nodeadm, a retry) is the same state.
+	w0 := *h.state(t).Windows["n2"]
+	code, body = maintOn(h, "n2", true)
+	if code != 200 || strings.Contains(body, "nodeadm_moves") || !strings.Contains(body, `"on":true`) {
+		t.Fatalf("on again: %d %s", code, body)
+	}
+	if st := h.state(t); st.Windows["n2"] == nil || st.Windows["n2"].Since != w0.Since || !st.Maintenance["n2"] || !unschedulable(t, h, "n2") {
+		t.Fatalf("on again changed the window or the mark: %+v", st.Windows["n2"])
+	}
+}
+
+func TestMaintenanceOtherNodeNoMove(t *testing.T) {
+	h := fourNodes(t)
+	nodeadmOn(t, h, "n3")
+	evicted := evictLog(h)
+	code, body := maintOn(h, "n4", false)
+	if code != 200 || strings.Contains(body, "nodeadm_moves") {
+		t.Fatalf("on another node: %d %s", code, body)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if slices.Contains(evicted(), "portcullis-nodeadm/nodeadm-0") {
+		t.Fatal("nodeadm evicted itself for another node's maintenance")
+	}
+}
+
+func TestMaintenanceCallerGone(t *testing.T) {
+	h := fourNodes(t)
+	h.s.timing.SelfMove = time.Hour // never within the test: only the state matters here
+	nodeadmOn(t, h, "n2")
+	ctx, cancel := context.WithCancel(context.Background())
+	// The caller goes away at the first eviction (its own pod drained); the
+	// pod goes a moment later, so the drain is still waiting for it.
+	var mu sync.Mutex
+	var evictedNames []string
+	h.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		ca, ok := a.(k8stesting.CreateAction)
+		if !ok || ca.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		cancel()
+		ns, name := a.GetNamespace(), ca.GetObject().(interface{ GetName() string }).GetName()
+		mu.Lock()
+		evictedNames = append(evictedNames, ns+"/"+name)
+		mu.Unlock()
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			_ = h.kube.Tracker().Delete(schema.GroupVersionResource{Version: "v1", Resource: "pods"}, ns, name)
+		}()
+		return true, nil, nil
+	})
+	evicted := func() []string { mu.Lock(); defer mu.Unlock(); return append([]string{}, evictedNames...) }
+	b, _ := json.Marshal(map[string]any{"on": true, "confirm": true})
+	req := httptest.NewRequest("POST", "/v1/nodes/n2/maintenance", bytes.NewReader(b)).WithContext(ctx)
+	c := h.clients[clientHub]
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{c}}
+	w := httptest.NewRecorder()
+	h.s.InternalHandler().ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("the caller gone mid-drain: %d %s (the operation must finish)", w.Code, w.Body.String())
+	}
+	if st := h.state(t); st.Windows["n2"] == nil || !st.Maintenance["n2"] || !unschedulable(t, h, "n2") {
+		t.Fatal("the node is half in maintenance after its caller went away")
+	}
+	if got := evicted(); !slices.Contains(got, coreNS+"/keycloak-abc-xyz") {
+		t.Fatalf("the drain stopped with its caller: %v", got)
+	}
+}
+
+// The drain route on nodeadm's own node: the same order (204 first, then
+// nodeadm's own pod).
+func TestDrainNodeadmOwnNode(t *testing.T) {
+	n4 := nodeSpec{"n4", "server", "home", "main", "10.215.0.4", nil, nil, true, false}
+	n5 := nodeSpec{"n5", "server", "home", "main", "10.215.0.5", nil, nil, true, false}
+	h := newHarness(t, baseNodes[0], baseNodes[1], baseNodes[2], n4, n5)
+	h.withDynamic()
+	h.s.timing.SelfMove = 20 * time.Millisecond
+	nodeadmOn(t, h, "n2")
+	evicted := evictLog(h)
+	w := h.internal(clientHub, "POST", "/v1/nodes/n2/drain", struct{}{})
+	if w.Code != 204 {
+		t.Fatalf("drain: %d %s", w.Code, w.Body.String())
+	}
+	if got := evicted(); len(got) != 1 || got[0] != coreNS+"/keycloak-abc-xyz" {
+		t.Fatalf("evictions at the answer %v: want only keycloak", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Contains(evicted(), "portcullis-nodeadm/nodeadm-0") {
+		if time.Now().After(deadline) {
+			t.Fatalf("nodeadm never left the drained node: %v", evicted())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

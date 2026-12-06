@@ -1479,8 +1479,11 @@ def main() -> int:
         def choose_password(page: Page) -> None:
             page.wait_for_selector("#authenticateWebAuthnButton", state="visible")
             assert page.locator("#try-another-way").count() == 1, "no \"Try another way\" with password on"
-            page.click("#try-another-way")
-            page.wait_for_load_state("domcontentloaded")
+            # The click submits a form: wait for that navigation itself (HA follow-ups
+            # 4, item 5: wait_for_load_state returned at once on the current page, and
+            # the next goto was interrupted by the still-pending one).
+            with page.expect_navigation(wait_until="domcontentloaded"):
+                page.click("#try-another-way")
             page.get_by_text("Password", exact=True).first.click()
             page.wait_for_selector("#password", state="visible")
 

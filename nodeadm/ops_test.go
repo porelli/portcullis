@@ -53,6 +53,25 @@ func (h *harness) healAgents() {
 	h.agents.fail, h.agents.effect = nil, nil
 }
 
+// waitNotRunning: no run of id's op is going on (one the reconcile
+// started in the background has ended).
+func (h *harness) waitNotRunning(t *testing.T, id string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.s.runMu.Lock()
+		_, running := h.s.running[id]
+		h.s.runMu.Unlock()
+		if !running {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s's op still running after 5 s", id)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // resume: what the Lease holder's loop does after a restart.
 func (h *harness) resume(t *testing.T, id string) {
 	t.Helper()
@@ -505,7 +524,9 @@ func (h *harness) setReady(t *testing.T, id string, ready bool) {
 			n.Status.Conditions[i].Status = st
 		}
 	}
-	h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{})
+	if _, err := h.kube.CoreV1().Nodes().Update(context.Background(), n, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("setReady %s: %v", id, err)
+	}
 }
 
 // TestRevokeQuorumLive (review N2): a live server's revoke while another
@@ -716,6 +737,11 @@ func TestRevokeParksSecurityDone(t *testing.T) {
 		t.Fatalf("the snapshot doesn't say it: %s", snap)
 	}
 	// Quorum back: resumed to the end, the deferred survivors applied.
+	// The joins above ran the leader's reconcile, which resumes parked ops
+	// in the background (HA follow-ups 4, item 5: that run, still judging
+	// n2 and n3 NotReady, was the one the resume below joined, 1 in ~100):
+	// it ends first.
+	h.waitNotRunning(t, "n5")
 	h.setReady(t, "n2", true)
 	h.setReady(t, "n3", true)
 	h.resume(t, "n5")

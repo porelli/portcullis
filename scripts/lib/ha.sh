@@ -103,6 +103,10 @@ ha_install_cnpg() {
     -f "$PORTCULLIS_HOME/$KUBE_CNPG_VALUES" --history-max 3 --wait --timeout 5m >/dev/null \
     || fail "the CloudNativePG operator didn't install (see above)"
   _kube_applied_set cluster.cnpg "$KUBE_CNPG_CHART_SHA256"
+  # Every `up` (kube_cluster_setup): with HA on, the other operators'
+  # webhook and initiator sources follow the servers too (a server that
+  # joined or re-joined since HA was turned on; ha_refresh_sources).
+  if kube_ha_on; then ha_refresh_sources || true; fi
 }
 
 # kube_apiserver_sources — the addresses the API server's webhook calls
@@ -557,13 +561,67 @@ ha_render() {
       [ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "ha_render longhorn: the webhook's and the iSCSI initiators' sources are required" >&2; return 1; }
       t="$(mktemp -d)"
       cp "$d/longhorn/kustomization.yaml" "$d/longhorn/rbac.yaml" "$t/"
-      A="$2" I="$3" jq -n 'def cidrs: split(" ") | map(select(. != "") | . + "/32");
-        {networkPolicies: {kubeAPIServerSourceCIDRs: (env.A | cidrs), v1DataEngineInitiatorSourceCIDRs: (env.I | cidrs)}}' > "$t/sources.json"
+      _ha_longhorn_sources "$2" "$3" > "$t/sources.json"
       { helm template longhorn "$d/longhorn/upstream/longhorn-1.13.0.tgz" -n "$KUBE_LONGHORN_NS" --no-hooks \
           -f "$d/longhorn/values.yaml" -f "$t/sources.json" > "$t/rendered.yaml" && kubectl kustomize "$t"; } || rc=1
       rm -rf "$t"; return "$rc" ;;
     *) echo "ha_render: unknown component $c" >&2; return 1 ;;
   esac
+}
+
+# _ha_longhorn_sources <API server sources> <iSCSI initiator sources> —
+# the chart's values file that names them (space-separated IPv4s → /32s).
+_ha_longhorn_sources() {
+  A="$1" I="$2" jq -n 'def cidrs: split(" ") | map(select(. != "") | . + "/32");
+    {networkPolicies: {kubeAPIServerSourceCIDRs: (env.A | cidrs), v1DataEngineInitiatorSourceCIDRs: (env.I | cidrs)}}'
+}
+
+# ha_longhorn_source_policies <API server sources> <iSCSI initiator
+# sources> — only Longhorn's two NetworkPolicies that carry the sources
+# (the webhook's, the instance managers'), rendered as ha_render longhorn
+# renders them (the overlay neither removes nor changes them). Both
+# required: the chart's policies admit anyone without them.
+ha_longhorn_source_policies() {
+  local d="$PORTCULLIS_HOME/$HA_DIR" t rc=0
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || { echo "ha_longhorn_source_policies: the webhook's and the iSCSI initiators' sources are required" >&2; return 1; }
+  t="$(mktemp -d)"
+  _ha_longhorn_sources "$1" "$2" > "$t/sources.json" \
+    && helm template longhorn "$d/longhorn/upstream/longhorn-1.13.0.tgz" -n "$KUBE_LONGHORN_NS" --no-hooks \
+      -f "$d/longhorn/values.yaml" -f "$t/sources.json" \
+      -s templates/network-policies/webhook-network-policy.yaml -s templates/network-policies/instance-manager-networking.yaml || rc=1
+  rm -rf "$t"; return "$rc"
+}
+
+# ha_refresh_sources — the operators' NetworkPolicies that name the API
+# server's and the nodes' host addresses (Longhorn's webhook and instance
+# managers, the CNPG and cert-manager webhooks) made again from the nodes
+# as they are now. They are computed when HA is turned on; a server that
+# joins later, or comes back with a new pod range (a revoked one re-joined
+# under a new name), calls those webhooks from its pod range's addresses,
+# which the old lists refuse (HA follow-ups 4, item 3, VM run 47544097788:
+# after vm3's re-join as vm3-2 every update of a Longhorn volume through
+# vm3-2's API server was refused by the webhook, so the volume never
+# rebuilt its third copy). Run by `ha repair-replicas` and every `up` with
+# HA on. Fail closed: unreadable nodes change nothing (the old, narrower
+# lists stay); a namespace not installed is skipped. 0 done, 1 not.
+ha_refresh_sources() {
+  local api init rc=0
+  api="$(kube_apiserver_sources)" || api=""
+  init="$(kube_node_host_sources)" || init=""
+  if [ -z "$api" ] || [ -z "$init" ]; then
+    warn "can't read the nodes' addresses: the webhooks' allowed sources are left as they are"
+    return 1
+  fi
+  if kube_ctl get namespace "$KUBE_LONGHORN_NS" -o name >/dev/null 2>&1; then
+    ha_longhorn_source_policies "$api" "$init" | _ha_apply || { warn "couldn't update Longhorn's webhook and instance-manager sources"; rc=1; }
+  fi
+  if kube_ctl get namespace "$KUBE_CNPG_NS" -o name >/dev/null 2>&1; then
+    ha_cnpg_policies "${PORTCULLIS_KUBE_API_ENDPOINTS:-}" "$api" | _ha_apply || { warn "couldn't update the CloudNativePG webhook's sources"; rc=1; }
+  fi
+  if kube_ctl get namespace "$KUBE_CERTMANAGER_NS" -o name >/dev/null 2>&1; then
+    ha_ns_policies "$KUBE_CERTMANAGER_NS" "${PORTCULLIS_KUBE_API_ENDPOINTS:-}" "$api" | _ha_apply || { warn "couldn't update cert-manager's webhook sources"; rc=1; }
+  fi
+  return "$rc"
 }
 
 # kube_node_host_sources — the addresses a node's own host traffic to a pod
@@ -3491,8 +3549,30 @@ _HA_STUCK_PG_JQ='
       | select(($terms | length) > 0 and ($terms | all((.matchExpressions // []) | any(.key == "kubernetes.io/hostname" and .operator == "In"))))
       | [$terms[].matchExpressions[] | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] as $hosts
       | select(($hosts | length) > 0 and ([$hosts[] | . as $h | ($live | index($h)) == null] | all))
+      # Free servers (HA follow-ups 4, item 4; as a StatefulSet member'"'"'s):
+      # Ready, not cordoned, matching the Cluster'"'"'s required node affinity,
+      # every NoSchedule / NoExecute taint tolerated, and holding no other
+      # instance (CNPG'"'"'s required anti-affinity: one per server).
+      | ($cluster.spec.affinity // {}) as $aff
+      | ([$pods[] | select(.metadata.name != $inst and (.spec.nodeName // "") != "") | .spec.nodeName] | unique) as $occupied
+      | [ $nodes[]
+          | select(any(.status.conditions[]?; .type == "Ready" and .status == "True") and (.spec.unschedulable // false | not))
+          | .metadata.name as $n | select(($occupied | index($n)) == null)
+          | (.metadata.labels // {}) as $l
+          | select(($aff.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // null) as $terms
+              | $terms == null or ($terms | any((.matchExpressions // []) | all(
+                  if .operator == "In" then (($l[.key] // null) as $v | $v != null and (.values | index($v)) != null)
+                  elif .operator == "NotIn" then (($l[.key] // null) as $v | $v == null or (.values | index($v)) == null)
+                  elif .operator == "Exists" then $l[.key] != null
+                  elif .operator == "DoesNotExist" then $l[.key] == null
+                  else false end))))
+          | select([(.spec.taints // [])[] | select(.effect == "NoSchedule" or .effect == "NoExecute")] | all(. as $x
+              | ($aff.tolerations // []) | any((.key == $x.key or ((.key // "") == "" and .operator == "Exists"))
+                  and ((.operator // "Equal") == "Exists" or (.value // "") == ($x.value // ""))
+                  and ((.effect // "") == "" or .effect == $x.effect))))
+          | $n ] as $free
       | {set: "postgres", kind: "cnpg", pod: $inst, claim: $cn, volume: $pv.metadata.name, node: ($hosts | unique | join(",")),
-         node_state: "absent",
+         node_state: "absent", free: $free,
          local: (($pv.metadata.annotations["pv.kubernetes.io/provisioned-by"] // "") == "portcullis.io/local-path"
                  and $pv.spec.hostPath != null and ($pv.spec.storageClassName // "") == "portcullis-core"),
          set_ready: ($st.readyInstances // 0), instances: ($cluster.spec.instances // 0),
@@ -3680,6 +3760,16 @@ kube_ha_servers_line() {
   esac
 }
 
+# _HA_NOFREE_JQ: a refusal only for want of a free server — a StatefulSet
+# member with a Ready sibling, or (HA follow-ups 4, item 4: the revoke's
+# first repair-replicas deleted portcullis-pg-3, waited 10 min for an
+# instance that had no server to run on and said ERROR) a Postgres
+# instance on a gone server that CNPG could only re-make on a server
+# already holding one (its required anti-affinity), with the primary and
+# one more ready; never the primary itself, never a crash-looping one
+# (it is re-made on its own, live server).
+_HA_NOFREE_JQ='.local and ((.free // []) | length) == 0 and (if .kind == "cnpg" then (.reason // "") != "crashloop" and .pod != .primary and .pod != .target_primary and .set_ready >= 2 else .set_ready >= 1 end)'
+
 # HA_REPAIR_REFUSED_RC: `ha repair-replicas`' exit when nothing failed
 # but a member was refused for want of a free server (every live,
 # schedulable server holds a member of its set): not an error, the
@@ -3698,6 +3788,9 @@ _ha_repair_refused_exit() {
 ha_repair_replicas() {
   local yes="$1" j plan refused n reply ns line nofree
   ns="$(kube_ns)"
+  # First the webhooks' sources (a re-joined server's API server must
+  # reach Longhorn's webhook, or a volume never rebuilds its copy there).
+  ha_refresh_sources || true
   j="$(kube_stuck_replicas_json)"
   [ "$j" != null ] || fail "can't read the pods, claims, volumes or nodes: nothing deleted"
   # Refusals (each named, nothing of that pod deleted): not a local-path
@@ -3707,22 +3800,23 @@ ha_repair_replicas() {
   # target), and only with the primary and one more instance ready.
   refused="$(printf '%s' "$j" | jq -c '[.[] | select((.local | not) or .set_ready < 1
     or (.kind == "cnpg" and (.pod == .primary or .pod == .target_primary or .set_ready < 2))
-    or (.kind != "cnpg" and ((.free // []) | length) == 0))]')"
+    or ((.kind != "cnpg" or (.reason // "") != "crashloop") and ((.free // []) | length) == 0))]')"
   plan="$(printf '%s' "$j" | jq -c --argjson r "$refused" '[.[] | select(.local and .set_ready >= 1)] | map(select(.pod as $p | $r | map(.pod) | index($p) | not))')"
   while IFS= read -r line; do
     [ -n "$line" ] && warn "refused: $line"
   done < <(printf '%s' "$refused" | jq -r '.[] | if (.local | not) then "\(.set)/\(.pod): \(.claim) isn'"'"'t a local-path volume (a replicated volume is never deleted)"
     elif .kind == "cnpg" and (.pod == .primary or .pod == .target_primary) then "\(.set)/\(.pod): it is Postgres'"'"'s primary (never repaired: CNPG fails it over first)"
-    elif .kind == "cnpg" then "\(.set)/\(.pod): Postgres has \(.set_ready) ready instance(s): a repair needs the primary and one more ready"
+    elif .kind == "cnpg" and .set_ready < 2 then "\(.set)/\(.pod): Postgres has \(.set_ready) ready instance(s): a repair needs the primary and one more ready"
+    elif .kind == "cnpg" then "\(.set)/\(.pod): no free server for it (every live, schedulable server Postgres may run on holds one of its instances): add a server first, then repair"
     elif .set_ready >= 1 and ((.free // []) | length) == 0 then "\(.set)/\(.pod): no free server for it (every live, schedulable server holds a member of \(.set)): add a server first, then repair"
     else "\(.set)/\(.pod): the set has no Ready member (its data would have no other copy)" end')
   # The no-free-server refusals into the record too (Task 33b ruling A).
   while IFS=$'\t' read -r set pod claim vol node; do
     [ -n "$pod" ] && _ha_repair_record "$set" "$pod" "$claim" "$vol" "$node" "refused: no free server (add a server first, then repair)"
-  done < <(printf '%s' "$refused" | jq -r '.[] | select(.kind != "cnpg" and .local and .set_ready >= 1 and ((.free // []) | length) == 0) | [.set, .pod, .claim, .volume, .node] | @tsv')
+  done < <(printf '%s' "$refused" | jq -r ".[] | select($_HA_NOFREE_JQ) | [.set, .pod, .claim, .volume, .node] | @tsv")
   # The members refused only for want of a free server (exit 3, not an
   # error, when nothing else fails).
-  nofree="$(printf '%s' "$refused" | jq -r '[.[] | select(.kind != "cnpg" and .local and .set_ready >= 1 and ((.free // []) | length) == 0) | "\(.set)/\(.pod)"] | join(", ")')"
+  nofree="$(printf '%s' "$refused" | jq -r "[.[] | select($_HA_NOFREE_JQ) | \"\\(.set)/\\(.pod)\"] | join(\", \")")"
   n="$(printf '%s' "$plan" | jq length)"
   if [ "$n" = 0 ]; then
     [ -z "$nofree" ] || _ha_repair_refused_exit "$nofree"
@@ -3741,7 +3835,11 @@ ha_repair_replicas() {
   while IFS=$'\t' read -r kind set pod claim vol node; do
     res=ok
     if [ "$kind" = cnpg ]; then
-      _ha_repair_pg_one "$pod" "$claim" "$vol" "$node" || { res=failed; rc=1; }
+      _ha_repair_pg_one "$pod" "$claim" "$vol" "$node" || {
+        case $? in
+          2) res="refused: no free server (add a server first, then repair)"; nofree="${nofree:+$nofree, }$set/$pod" ;;
+          *) res=failed; rc=1 ;;
+        esac; }
     else
       _ha_repair_one "$ns" "$set" "$pod" "$claim" "$vol" "$node" || {
         case $? in
@@ -3879,6 +3977,9 @@ _ha_repair_pg_one() {
   # A gone server's instance: its node must be absent from the API; a
   # crash-looping one (R36-19) runs on a listed, live node by definition.
   if [ "$why" != crashloop ]; then
+    # Right before acting (as a StatefulSet member): a free server for it, still.
+    [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0].free // [] | length')" -gt 0 ] \
+      || { warn "postgres/$inst: no free server for it any more (re-checked): add a server first, then repair: nothing of it deleted"; return 2; }
     for h in ${node//,/ }; do
       _ha_node_gone "$h" || { warn "postgres/$inst: its volume's node $h is still listed by the API (gone only when absent): nothing of it deleted"; return 1; }
     done
@@ -4154,15 +4255,29 @@ ha_maintenance_cmd() {
   need_env
   _rt_is_kube || fail "$HA_TEXT_NEEDS_KUBE (CONTAINER_RUNTIME is $(runtime_name)): Docker and Podman installs don't change"
   kube_ha_on || fail "high availability is off: maintenance mode is for a cluster's nodes"
-  local args=(hub ha maintenance "$node" "$mode") out errf rc=0
+  local args=(hub ha maintenance "$node" "$mode") out errf rc msg end
   [ "$confirm" = false ] || args+=(--confirm)
   [ "$mode" = off ] || info "Maintenance on $node: cordon, Postgres switchover, drain, storage (this can take minutes)..."
+  # HA follow-ups 4, item 1: the Hub's own pod can be on that node (drained
+  # with it) and nodeadm moves off it: an exec cut or not answered (not
+  # hub's 1 = refused, 2 = usage; kubectl's own errors are no refusal) is
+  # asked again of the Hub that answers now. Both directions are
+  # idempotent and nodeadm finishes what its caller left, so the retry's
+  # answer is the state.
+  end=$((SECONDS + ${HA_MAINT_RETRY_FOR:-600}))
   errf="$(mktemp)"
-  out="$(kube_ctl -n "$(kube_ns)" exec "$(_node_hub_ref)" -c hub -- "${args[@]}" </dev/null 2>"$errf")" || rc=$?
-  if [ "$rc" != 0 ]; then
-    local msg; msg="$(grep -v '^command terminated with exit code' "$errf")"; rm -f "$errf"
-    fail "ha maintenance $node $mode: ${msg:-no answer from the Hub}"
-  fi
+  while :; do
+    rc=0
+    out="$(kube_ctl -n "$(kube_ns)" exec "$(_node_hub_ref)" -c hub -- "${args[@]}" </dev/null 2>"$errf")" || rc=$?
+    [ "$rc" != 0 ] || break
+    msg="$(grep -v '^command terminated with exit code' "$errf")"
+    if [ "$rc" = 2 ] || { [ "$rc" = 1 ] && ! printf '%s\n' "$msg" | grep -Eq '^(error: |Error from server|Unable to |unable to )'; } || [ "$SECONDS" -ge "$end" ]; then
+      rm -f "$errf"
+      fail "ha maintenance $node $mode: ${msg:-no answer from the Hub}"
+    fi
+    warn "ha maintenance $node $mode: no answer (${msg:-the Hub's pod went away}): asking again in ${HA_MAINT_RETRY_WAIT:-10} s"
+    sleep "${HA_MAINT_RETRY_WAIT:-10}"
+  done
   rm -f "$errf"
   if [ "$mode" = off ]; then
     ok "$node: maintenance off (uncordoned; fenced again if it fails)"
@@ -4172,4 +4287,23 @@ ha_maintenance_cmd() {
     (if (.postgres // "") != "" then "  Postgres: " + .postgres else empty end),
     (if (.storage // "") != "" then "  Storage: " + .storage else empty end),
     "  Reboot it, wait until it is Ready (ha status), then: ./portcullis ha maintenance \(.node) off"' <<<"$out"
+  # nodeadm ran there and moved off after its answer: confirmed once its
+  # pod is Ready on another server (none left on this one) and it shows the
+  # window (through the Hub's HA view).
+  if [ "$(jq -r '.nodeadm_moves // false' <<<"$out")" = true ]; then
+    end=$((SECONDS + ${HA_MAINT_CONFIRM_FOR:-300}))
+    while :; do
+      if kube_ctl -n "$KUBE_NODEADM_NS" get pods -l portcullis.io/component=nodeadm -o json </dev/null 2>/dev/null \
+          | jq -e --arg n "$node" '[.items[] | select(.metadata.deletionTimestamp == null)] as $p
+              | ($p | map(select(.spec.nodeName == $n)) | length) == 0
+              and ($p | any(.spec.nodeName != $n and any(.status.conditions[]?; .type == "Ready" and .status == "True")))' >/dev/null 2>&1 \
+        && kube_ctl -n "$(kube_ns)" exec "$(_node_hub_ref)" -c hub -- hub ha checklist </dev/null 2>/dev/null \
+          | jq -e --arg n "$node" '[.nodes[]? | select(.name == $n) | .maintenance.until // empty] | length == 1' >/dev/null 2>&1; then
+        ok "nodeadm ran on $node: it moved to another server, which shows the window"
+        return 0
+      fi
+      [ "$SECONDS" -lt "$end" ] || { warn "nodeadm ran on $node and moved off it; its new copy doesn't show the window yet (check: ./portcullis ha status)"; return 0; }
+      sleep "${HA_MAINT_RETRY_WAIT:-10}"
+    done
+  fi
 }
