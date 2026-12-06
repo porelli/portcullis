@@ -5630,6 +5630,13 @@ expect_eq "kube_install_k3s: flannel's net-conf = tests/fixtures/k3s-flannel-net
   "$(diff "$KI/root/etc/rancher/k3s/flannel-net-conf.json" "$HERE/fixtures/k3s-flannel-net-conf.json" >/dev/null && echo same):$(jq -r '.Backend.ListenPort' "$KI/root/etc/rancher/k3s/flannel-net-conf.json")" "same:51840"
 expect_eq "kube_install_k3s: k3s starts after pcmesh (a 10-pcmesh.conf drop-in)" \
   "$(grep -cxE '\[Unit\]|After=wg-quick@pcmesh\.service|Requires=wg-quick@pcmesh\.service' "$KI/root/etc/systemd/system/k3s.service.d/10-pcmesh.conf")" 3
+# Ruling R4-PG: the kubelet's graceful node shutdown on every node (init's
+# flags, nodeadm's join flags for both roles), logind's delay inhibitor
+# raised to match before k3s starts, logind reloaded.
+expect_eq "kube_install_k3s: graceful node shutdown 90 s, 30 s of it for critical pods (init's argv; nodeadm's join flags, both roles)" \
+  "$(grep -cxE -- '--kubelet-arg=shutdown-grace-period=90s|--kubelet-arg=shutdown-grace-period-critical-pods=30s' "$KI/argv"):$(grep -cE '"--kubelet-arg=shutdown-grace-period(-critical-pods)?=" \+ shutdownGrace(Critical)?,' "$HERE/../nodeadm/flags.go"):$(grep -cE '^\s+shutdownGrace\s+= "90s"$|^\s+shutdownGraceCritical = "30s"$' "$HERE/../nodeadm/flags.go"):$(jq '[.vectors[] | select((.flags | index("--kubelet-arg=shutdown-grace-period=90s")) and (.flags | index("--kubelet-arg=shutdown-grace-period-critical-pods=30s")))] | length' "$HERE/../nodeadm/testdata/join_flags_vectors.json")" "2:2:2:4"
+expect_eq "kube_install_k3s: logind's delay inhibitor = the shutdown grace (InhibitDelayMaxSec=90, a 0644 drop-in), logind reloaded before the installer" \
+  "$(cat "$KI/root/etc/systemd/logind.conf.d/90-portcullis-kubelet.conf" | tr '\n' ' '):$(file_mode "$KI/root/etc/systemd/logind.conf.d/90-portcullis-kubelet.conf"):$(grep -cx 'kill -s HUP systemd-logind.service' "$KI/systemctl-calls")" "[Login] InhibitDelayMaxSec=90 :644:1"
 expect_eq "kube_install_k3s: the pinned binary installed 0755" "$(cat "$KI/root/usr/local/bin/k3s"):$(file_mode "$KI/root/usr/local/bin/k3s")" "K3S-BINARY:755"
 KCF="$PORTCULLIS_ROOT/secrets/kube/kubeconfig"
 expect_eq "kube_install_k3s: the kubeconfig at secrets/kube/kubeconfig (0600), context portcullis, server https://10.215.0.1:6443" \
