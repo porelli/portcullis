@@ -71,7 +71,26 @@ spec:
       portcullis.io/gid: "26"
       portcullis.io/mode: "0700"
   {{- if ge $n 2 }}
+  {{- /* WAL for the standbys (HA follow-ups 6, VM run 47758397454):
+  CNPG's HA replication slots (one per standby on the primary, kept in
+  step on the standbys) so a standby that was away for a reboot streams
+  what it missed; bounded by max_slot_wal_keep_size (40% of the volume,
+  which the WAL shares) so a dead standby's slot can't fill the primary's
+  disk: past it the slot is dropped and that standby restores from the
+  archive or is re-cloned (ha repair-replicas). wal_keep_size is CNPG's
+  512MB, pinned: a reboot's WAL even without a slot. */}}
+  {{- $sz := .Values.cnpg.storageSize | toString -}}
+  {{- if not (regexMatch "^[0-9]+Gi$" $sz) }}{{ fail (printf "cnpg.storageSize %s: want whole Gi (the standbys' slot bound is 40%% of it)" $sz) }}{{ end -}}
+  {{- $cap := div (mul (trimSuffix "Gi" $sz | int) 1024 40) 100 -}}
+  {{- if le (int $cap) 512 }}{{ fail (printf "cnpg.storageSize %s: too small for standbys (the slot bound, 40%% of it, must exceed wal_keep_size 512MB: 2Gi or more)" $sz) }}{{ end }}
+  replicationSlots:
+    highAvailability:
+      enabled: true
+    updateInterval: 30
   postgresql:
+    parameters:
+      max_slot_wal_keep_size: {{ printf "%dMB" (int $cap) | quote }}
+      wal_keep_size: "512MB"
     synchronous:
       method: any
       number: 1
