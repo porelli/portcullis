@@ -9421,7 +9421,7 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
       | if (\$m | startswith(\"phase:\")) and \$n >= 3 then .status.phase = (\$m | ltrimstr(\"phase:\")) else . end
       | if (\$m | startswith(\"allphase:\")) then .status.phase = (\$m | ltrimstr(\"allphase:\")) else . end
       | if \$m == \"moving\" and \$n >= 3 then .status.targetPrimary = \"portcullis-pg-2\" else . end
-      | if \$m == \"lowready\" or (\$m | startswith(\"starved\")) or (\$m == \"degrade\" and \$n >= 3) then .status.readyInstances = 1 else . end
+      | if \$m == \"lowready\" or (\$m | startswith(\"primaryonly\")) or (\$m | startswith(\"starved\")) or (\$m == \"degrade\" and \$n >= 3) then .status.readyInstances = 1 else . end
       | if \$m != \"slow\" and \$m != \"lowready\" and \$m != \"degrade\" and \$d > 0 then .status.readyInstances = 3 else . end" "'"$RPFX"'"; }
   kube_ctl() { local a="$*" f="'"$RPFX"'" o="'"$RP"'/order" m; m="$(cat "'"$RP"'/mode" 2>/dev/null)"
     case "$a" in
@@ -9442,6 +9442,10 @@ rp_setup='kube_ha_on() { true; }; HA_PG_REPAIR_WAIT=20; sleep() { :; }
       "get node "*" -o name") echo "node/$3" ;;
       "-n cnpg-system get pod portcullis-pg-1 -o json") jq --arg m "$m" ".pg_pods[0] | if \$m == \"primary-down\" then .status.conditions[0].status = \"False\" else . end" "$f" ;;
       "-n cnpg-system get pvc "*" -o jsonpath={.metadata.uid}") if grep -qx "delete pvc $5" "$o" 2>/dev/null; then echo "new-$5"; else echo "old-$5"; fi ;;
+      "-n cnpg-system logs "*" -c postgres --previous --tail="*)
+        if [ "$m" = primaryonly-vanish ] && [ -f "'"$RP"'/logread" ]; then echo "no previous container" >&2; return 1; fi
+        touch "'"$RP"'/logread"
+        if [ -f "'"$RP"'/log-$4" ]; then cat "'"$RP"'/log-$4"; else echo "previous terminated container \"postgres\" in pod \"$4\" not found" >&2; return 1; fi ;;
       "-n cnpg-system delete pvc "*) echo "delete pvc $5" >> "$o" ;;
       "-n cnpg-system delete pod "*) echo "delete pod $5" >> "$o" ;;
       "delete pv "*) echo "delete pv $3" >> "$o" ;;
@@ -9563,7 +9567,7 @@ OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\
 expect_eq "crash-looping postgres: a replica in CrashLoopBackOff 5+ times on a live node, with its claim (never one restarted fewer times)" \
   "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .claim, .volume, .node, .node_state, .reason, .local]]')" \
   '[["portcullis-pg-6","portcullis-pg-6","pv-pg6","vm2","live","crashloop",true]]'
-rpc_run() { rm -f "$RP/order" "$RP/reads" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rpc_setup" repair-replicas --yes; }
+rpc_run() { rm -f "$RP/order" "$RP/reads" "$RP/logread" "$HE/root/secrets/kube/ha-repair.jsonl"; : > "$RP/order"; printf '%s' "$1" > "$RP/mode"; hacli "" "$rpc_setup" repair-replicas --yes; }
 rpc_run ""
 expect_eq "ha repair-replicas postgres crash loop: re-cloned through CNPG's path (claim, pod, volume), its live node never 'gone'" \
   "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
@@ -9582,6 +9586,94 @@ expect_eq "ha repair-replicas postgres crash loop primary: no delete" "$(cat "$R
 jq '.pg_cluster.status.currentPrimary = "portcullis-pg-1" | .pg_cluster.status.targetPrimary = "portcullis-pg-1"' "$RPC" > "$RP/x.json" && mv "$RP/x.json" "$RPC"
 OUT="$(kt "$(printf '%s\n' "for l in \$(sed -n 's/^for _lib in \\(.*\\); do\$/\\1/p' '$HERE/../portcullis'); do . '$HERE/../scripts/lib/'\$l.sh; done" "$rpc_setup" 'kube_stuck_replicas_lines "$(kube_stuck_replicas_json)"')")"
 case "$OUT" in *"postgres's portcullis-pg-6 is crash-looping on vm2"*"./portcullis ha repair-replicas"*) t_pass "status: a crash-looping Postgres replica warned, naming the repair" ;; *) t_fail "crash loop status: $OUT" ;; esac
+# ── HA follow-ups 6 (VM run 47758397454): a replica crash-looping after a
+# failed recovery, with only the primary ready. portcullis-pg-3 on vm2 had
+# replayed its own timeline 6 (promoted 07:46:25, cut off a minute later
+# before its history reached the archive); pg-2 was promoted onto a second
+# timeline 6; pg-3, a standby again, restored the archive's (pg-2's)
+# segment at its next start: "could not locate a valid checkpoint record"
+# at every start, while pg-2 sat Pending on the revoked vm3 — CNPG at 1/3.
+# Re-cloning it needs no second ready instance when, from its last run's
+# own log, it was a standby ("shut down in recovery" / "in archive
+# recovery": no writes of its own to lose) whose startup process failed
+# (PANIC / FATAL), on its own (volume's) Ready node. Anything else keeps
+# the old refusal.
+rfl() { printf '%s\n' \
+  '{"level":"info","ts":"t","logger":"pg_controldata","msg":"pg_control version number:            1800\nDatabase cluster state:               '"$1"'\nLatest checkpoint location:           0/22000028\n"}' \
+  '{"level":"info","ts":"t","logger":"postgres","msg":"record","record":{"error_severity":"LOG","message":"database system was shut down in recovery","backend_type":"startup"}}' \
+  '{"level":"info","ts":"t","logger":"postgres","msg":"record","record":{"error_severity":"FATAL","message":"the database system is starting up","backend_type":"client backend"}}' \
+  '{"level":"info","ts":"t","logger":"postgres","msg":"record","record":{"error_severity":"'"$2"'","message":"could not locate a valid checkpoint record at 0/22000028","backend_type":"'"${3:-startup}"'"}}'; }
+for c in "shut down in recovery|PANIC|startup|true" "in archive recovery|FATAL|startup|true" "in production|PANIC|startup|false" "shut down|PANIC|startup|false" \
+         "shut down in recovery|LOG|startup|false" "shut down in recovery|PANIC|client backend|false"; do
+  IFS='|' read -r st sev bt want <<< "$c"
+  rfl "$st" "$sev" "$bt" > "$RP/case.log"
+  OUT="$(kt "$rr_libs"'
+_ha_pg_recovery_failed < '"$RP/case.log")"
+  expect_eq "failed recovery? state '$st', $sev from $bt" "$(printf '%s' "$OUT" | sed '$d')" "$want"
+done
+rfl "shut down in recovery" PANIC | sed 's/^/2026-12-07T09:25:47.137064351Z /' > "$RP/ts.log"
+expect_eq "failed recovery: kubectl's --timestamps prefix tolerated" "$(kt "$rr_libs"'
+_ha_pg_recovery_failed < '"$RP/ts.log" | sed '$d')" true
+expect_eq "failed recovery: no log (or not JSON) is false" "$(kt "$rr_libs"'
+printf "garbage\n" | _ha_pg_recovery_failed; _ha_pg_recovery_failed < /dev/null' | sed '$d' | tr '\n' ' ')" "false false "
+rfl "shut down in recovery" PANIC > "$RP/log-portcullis-pg-6"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpc_setup" 'printf primaryonly > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "crash-looping postgres: recovery_failed and own_live_node from its previous log and its volume's Ready node" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, .recovery_failed, .own_live_node, .set_ready]]')" '[["portcullis-pg-6",true,true,1]]'
+rpc_run primaryonly
+expect_eq "ha repair-replicas: a standby crash-looping after a failed recovery is re-cloned with only the primary ready" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
+expect_eq "ha repair-replicas primary-only re-clone: audited" \
+  "$(jq -c '[.action, .set, .pod, .node, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" '["repair-replicas","postgres","portcullis-pg-6","vm2","ok"] '
+case "$OUT" in *"postgres/portcullis-pg-6"*"failed recovery"*) t_pass "ha repair-replicas primary-only re-clone: the plan says why" ;; *) t_fail "primary-only plan: $OUT" ;; esac
+rpc_run primaryonly-vanish
+case "$RC:$OUT$ERR" in "1:"*"postgres/portcullis-pg-6: fewer than two ready instances: nothing of it deleted"*) t_pass "ha repair-replicas primary-only: the failed recovery re-checked right before acting (its log unreadable then → the old rule)" ;; *) t_fail "primary-only vanish: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas primary-only vanish: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+for v in "in production|PANIC|a former primary's data" "shut down in recovery|LOG|no startup failure"; do
+  IFS='|' read -r st sev why <<< "$v"
+  rfl "$st" "$sev" > "$RP/log-portcullis-pg-6"
+  rpc_run primaryonly
+  case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-6: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas primary-only: $why → still refused" ;; *) t_fail "primary-only $why: $RC $OUT $ERR" ;; esac
+  expect_eq "ha repair-replicas primary-only $why: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+done
+rfl "shut down in recovery" PANIC > "$RP/log-portcullis-pg-6"
+cp "$RPC" "$RP/crashloop.keep.json"
+jq '.nodes |= map(if .metadata.name == "vm2" then .status.conditions = [{type: "Ready", status: "False"}] else . end)' "$RP/crashloop.keep.json" > "$RPC"
+rpc_run primaryonly
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-6: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas primary-only: its node NotReady → still refused" ;; *) t_fail "primary-only notready: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas primary-only notready: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+jq '.pg_cluster.status.currentPrimary = "portcullis-pg-6" | .pg_cluster.status.targetPrimary = "portcullis-pg-6"' "$RP/crashloop.keep.json" > "$RPC"
+rpc_run primaryonly
+case "$RC:$OUT$ERR" in *"refused: postgres/portcullis-pg-6: it is Postgres's primary"*) t_pass "ha repair-replicas primary-only: never the primary" ;; *) t_fail "primary-only primary: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas primary-only primary: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+# The live state: the crash-looping standby AND an instance Pending on the
+# revoked server. CNPG adds an instance only while every instance answers
+# (reconcileMissingInstance), so neither comes back alone: the gone one is
+# starved by the crash-looping one, repaired first without the wait, then
+# the re-clone, then the wait for every instance.
+jq --slurpfile F "$RPFX" '.pg_pods += [$F[0].pg_pods[] | select(.metadata.name == "portcullis-pg-3")]
+    | .nodes += [.nodes[0] | .metadata.name = "vm5"]' "$RP/crashloop.keep.json" > "$RPC"
+OUT="$(kt "$(printf '%s\n' "$rr_libs" "$rpc_setup" 'printf primaryonly > "'"$RP"'/mode"; kube_stuck_pg_json')")"
+expect_eq "stuck postgres: the gone server's pg-3 starved by the crash-looping pg-6" \
+  "$(printf '%s' "$OUT" | sed '$d' | jq -c '[.[] | [.pod, (.reason // "stuck"), .free, .starved]]')" '[["portcullis-pg-3","stuck",["vm5"],["portcullis-pg-6"]],["portcullis-pg-6","crashloop",null,null]]'
+rpc_run primaryonly
+expect_eq "ha repair-replicas: the gone one, then the re-clone, with only the primary ready" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
+case "$OUT" in *"postgres/portcullis-pg-3: deleted; CNPG makes its replacement once portcullis-pg-6 is repaired too"*) t_pass "ha repair-replicas: the deferred wait said" ;; *) t_fail "deferred wait: $OUT" ;; esac
+# No free server for the gone one (no vm5): the re-clone still runs, says
+# what CNPG waits for, no 10-min wait, no ERROR, exit 3 (the refusal).
+jq '.nodes |= map(select(.metadata.name != "vm5"))' "$RPC" > "$RP/x.json" && cp "$RPC" "$RP/combined.json" && mv "$RP/x.json" "$RPC"
+rpc_run primaryonly
+expect_eq "ha repair-replicas: the re-clone with the gone one refused (no free server)" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "3 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
+case "$OUT$ERR" in *"postgres/portcullis-pg-6: deleted; CNPG makes its replacement once portcullis-pg-3 is repaired too"*"refused: add a server first, then repair: postgres/portcullis-pg-3"*) t_pass "ha repair-replicas: the blocked wait said, the refusal named" ;; *) t_fail "blocked wait: $OUT $ERR" ;; esac
+case "$OUT$ERR" in *ERROR*) t_fail "re-clone + no free server: ERROR: $OUT $ERR" ;; *) t_pass "re-clone + no free server: no ERROR" ;; esac
+cp "$RP/combined.json" "$RPC"
+rm -f "$RP/log-portcullis-pg-6"
+rpc_run primaryonly
+case "$RC:$OUT$ERR" in "1:"*"refused: postgres/portcullis-pg-3: Postgres has 1 ready instance(s)"*"refused: postgres/portcullis-pg-6: Postgres has 1 ready instance(s)"*) t_pass "ha repair-replicas: without a failed recovery both still refused" ;; *) t_fail "both refused: $RC $OUT $ERR" ;; esac
+expect_eq "ha repair-replicas both refused: no delete" "$(cat "$RP/order" 2>/dev/null)" ""
+cp "$RP/crashloop.keep.json" "$RPC"
 expect_eq "ha repair-replicas runs under cli_lock (Task 33b ruling: the existing op lock)" \
   "$(sed -n '/^cli_lock() {/,/^}/p' "$HERE/../scripts/lib/common.sh" | grep -c 'ha) case "$sub" in enable|repair-replicas) ;; \*) return 0 ;; esac ;;')" 1
 # Vault's autopilot (dead-server cleanup): ours only with all three values;

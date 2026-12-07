@@ -2222,7 +2222,10 @@ def ha_vm_revoke_restarts() -> None:
     # Postgres's instance there is refused too (no free server, or only the
     # primary ready: VM run 47622651080), named, nothing of it deleted.
     for x in st:
-        if x.get("kind") == "cnpg":
+        # HA follow-ups 6: a standby crash-looping after a failed recovery
+        # on its own Ready node is re-cloned even then (only the primary
+        # ready), by design.
+        if x.get("kind") == "cnpg" and not (x.get("reason") == "crashloop" and x.get("recovery_failed") and x.get("own_live_node")):
             assert f"refused: postgres/{x['pod']}:" in out, f"repair-replicas deleted or didn't name postgres/{x['pod']}: {redact(out)[-400:]}"
     no_free = [n.split("/", 1)[1] for n in no_free]
     note(f"  refused, no free server until the re-join: {no_free}")

@@ -1145,6 +1145,22 @@ def pg_problems(docs, vals):
     want_sync = None if want_n == 1 else {"method": "any", "number": 1, "dataDurability": "preferred"}
     if sync != want_sync:
         out.append(f"Cluster synchronous {sync} (want {want_sync})")
+    # HA follow-ups 6 (VM run 47758397454): with standbys, CNPG's HA
+    # replication slots on (a standby that was briefly away streams what it
+    # missed from the primary) and bounded, so a dead standby's slot can't
+    # fill the primary's volume (max_slot_wal_keep_size = 40% of
+    # cnpg.storageSize; WAL shares that volume); wal_keep_size pinned at
+    # CNPG's 512MB (a reboot's WAL even without a slot), below the bound.
+    params = (s.get("postgresql") or {}).get("parameters") or {}
+    slots = s.get("replicationSlots") or {}
+    size = str((vals.get("cnpg") or {}).get("storageSize") or "5Gi")
+    cap = f"{int(size[:-2]) * 1024 * 40 // 100}MB" if size.endswith("Gi") else None
+    want_slots = None if want_n == 1 else {"highAvailability": {"enabled": True}, "updateInterval": 30}
+    want_params = {} if want_n == 1 else {"max_slot_wal_keep_size": cap, "wal_keep_size": "512MB"}
+    if (slots or None) != want_slots:
+        out.append(f"Cluster replicationSlots {slots} (want {want_slots})")
+    if {k: params.get(k) for k in ("max_slot_wal_keep_size", "wal_keep_size") if k in params or want_params} != want_params:
+        out.append(f"Cluster WAL retention {params} (want {want_params})")
     a = s.get("affinity") or {}
     if (a.get("enablePodAntiAffinity"), a.get("topologyKey"), a.get("podAntiAffinityType")) != (True, "kubernetes.io/hostname", "required"):
         out.append(f"Cluster affinity {a}: required anti-affinity on kubernetes.io/hostname")
@@ -1206,9 +1222,19 @@ def check_postgres():
                         ("postgres (ha, 1 node)", dict(ha_vals, cnpg={"nodesAtPrimary": 1})),
                         # Review I1: never below the live Cluster's instances.
                         ("postgres (ha, 1 node, 3 live)", dict(ha_vals, cnpg={"nodesAtPrimary": 1, "minInstances": 3})),
-                        ("postgres (no ha, 2 live)", {"cnpg": {"minInstances": 2}})):
+                        ("postgres (no ha, 2 live)", {"cnpg": {"minInstances": 2}}),
+                        ("postgres (ha, 3 nodes, 10Gi)", dict(ha_vals, cnpg={"nodesAtPrimary": 3, "storageSize": "10Gi"}))):
         for p in pg_problems(K.render(vals), vals):
             F.add(f"{label}: {p}")
+    # The slot bound must leave room above wal_keep_size: a volume under 2Gi
+    # (or not in Gi) with standbys is refused at render time.
+    for sz in ("1Gi", "5000Mi"):
+        try:
+            K.render(dict(ha_vals, cnpg={"nodesAtPrimary": 3, "storageSize": sz}))
+            F.add(f"postgres: cnpg.storageSize {sz} with standbys renders (want refused: the slot bound)")
+        except subprocess.CalledProcessError as e:
+            if "cnpg.storageSize" not in e.stderr:
+                F.add(f"postgres: storageSize {sz} refused without naming it: {e.stderr.strip()[-200:]}")
     docs = K.render(ha_vals)
     # The CLI's digest-only ref: the tag comes back from images.json; another
     # digest is refused at render time.
@@ -1224,6 +1250,11 @@ def check_postgres():
         if "the CNPG Cluster needs its tag" not in e.stderr:
             F.add(f"postgres: another digest refused without naming the tag: {e.stderr.strip()[-200:]}")
     for mutate in (lambda c: c["spec"].__setitem__("instances", 3), lambda c: c["spec"]["postgresql"]["synchronous"].__setitem__("dataDurability", "required"),
+                   lambda c: c["spec"]["replicationSlots"]["highAvailability"].__setitem__("enabled", False),
+                   lambda c: c["spec"].pop("replicationSlots"),
+                   lambda c: c["spec"]["postgresql"]["parameters"].pop("max_slot_wal_keep_size"),
+                   lambda c: c["spec"]["postgresql"]["parameters"].__setitem__("max_slot_wal_keep_size", "-1"),
+                   lambda c: c["spec"]["postgresql"]["parameters"].__setitem__("wal_keep_size", "64MB"),
                    lambda c: c["spec"].__setitem__("enableSuperuserAccess", True), lambda c: c["spec"]["storage"].__setitem__("storageClass", "portcullis-core-replicated")):
         bad = [json.loads(json.dumps(d)) for d in docs]
         mutate(K.cnpg_cluster(bad))

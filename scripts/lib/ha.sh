@@ -3621,12 +3621,69 @@ _HA_CRASHLOOP_PG_JQ='
       | .metadata.name as $cn
       | ($v[.spec.volumeName] // null) as $pv
       | select($pv != null)
+      # Its own live node (HA follow-ups 6): the node its local volume is
+      # pinned to, Ready now.
+      | ([($pv.spec.nodeAffinity.required.nodeSelectorTerms // [])[] | (.matchExpressions // [])[]
+          | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] | unique) as $hosts
       | {set: "postgres", kind: "cnpg", reason: "crashloop", pod: $inst, claim: $cn, volume: $pv.metadata.name, node: $node,
          node_state: "live",
+         own_live_node: ($hosts == [$node] and ($nodes | any(.metadata.name == $node
+           and any(.status.conditions[]?; .type == "Ready" and .status == "True")))),
          local: (($pv.metadata.annotations["pv.kubernetes.io/provisioned-by"] // "") == "portcullis.io/local-path"
                  and $pv.spec.hostPath != null and ($pv.spec.storageClassName // "") == "portcullis-core"),
          set_ready: ($st.readyInstances // 0), instances: ($cluster.spec.instances // 0),
          primary: ($st.currentPrimary // ""), target_primary: ($st.targetPrimary // "")} ]'
+
+# A crash-looping replica after a failed recovery (HA follow-ups 6, VM run
+# 47758397454): portcullis-pg-3 had replayed its own timeline 6 — promoted
+# by a switchover, cut off a minute later before its history file reached
+# the archive — while pg-2 was promoted onto a second timeline 6; a
+# standby again, pg-3 restored the archive's (pg-2's) segment at its next
+# start and stopped there: "could not locate a valid checkpoint record".
+# With pg-2 Pending on the revoked server only the primary was ready.
+# _ha_pg_recovery_failed reads the instance's previous postgres container
+# log (stdin; kubectl's --timestamps prefix tolerated) and prints true only
+# when its pg_controldata says it was a standby ("shut down in recovery" /
+# "in archive recovery": no writes of its own to lose) and its startup
+# process failed (PANIC or FATAL); anything else, unreadable included, false.
+HA_PG_RECOVERY_LOG_LINES="${HA_PG_RECOVERY_LOG_LINES:-2000}"
+_ha_pg_recovery_failed() {
+  jq -R -s -r '
+    [split("\n")[] | (index("{")) as $i | select($i != null) | .[$i:] | (try fromjson catch null) | select(type == "object")] as $r
+    | ([$r[] | select(.logger == "pg_controldata") | (.msg // "") | (capture("Database cluster state: +(?<s>[^\n]+)").s // empty)] | first) as $state
+    | (($state == "shut down in recovery" or $state == "in archive recovery")
+       and any($r[]; ((.record // {}) | type) == "object" and (.record.backend_type // "") == "startup"
+                     and ((.record.error_severity // "") == "PANIC" or (.record.error_severity // "") == "FATAL")))' 2>/dev/null \
+    || echo false
+}
+
+# _HA_PG_PRIMARY_ONLY_JQ: an instance re-cloned with only the primary
+# ready (HA follow-ups 6): crash-looping on its own Ready node after a
+# failed recovery as a standby. Every other rule (never the primary or the
+# target, a Ready primary, a settled Cluster, one at a time, the lock, the
+# audit, the typed confirmation) still applies.
+_HA_PG_PRIMARY_ONLY_JQ='((.reason // "") == "crashloop" and .recovery_failed == true and .own_live_node == true)'
+
+# _ha_pg_crashloop_annotate <json> — each crash-looping entry gets
+# recovery_failed (its previous container's log, read now); an instance on
+# a gone server is starved by each such one too: CNPG adds an instance only
+# while every instance answers, so neither comes back until both are
+# repaired.
+_ha_pg_crashloop_annotate() {
+  local out="$1" p rf log
+  log="$(mktemp)" || { printf '%s\n' "$out"; return 0; }
+  for p in $(printf '%s' "$out" | jq -r '.[] | select(.reason == "crashloop") | .pod'); do
+    rf=false
+    if kube_ctl -n "$KUBE_CNPG_NS" logs "$p" -c postgres --previous --tail="$HA_PG_RECOVERY_LOG_LINES" </dev/null > "$log" 2>/dev/null; then
+      rf="$(_ha_pg_recovery_failed < "$log")"
+      [ "$rf" = true ] || rf=false
+    fi
+    out="$(printf '%s' "$out" | jq -c --arg p "$p" --argjson rf "$rf" 'map(if .pod == $p and .reason == "crashloop" then .recovery_failed = $rf else . end)')"
+  done
+  rm -f "$log"
+  printf '%s' "$out" | jq -c '([.[] | select('"$_HA_PG_PRIMARY_ONLY_JQ"') | .pod]) as $cl
+    | map(if (.reason // "") != "crashloop" then .starved = (((.starved // []) + $cl) | unique) else . end)'
+}
 
 # kube_stuck_pg_json — the stuck Postgres instances; null when the
 # instances, their claims, the volumes, the nodes or the Cluster can't be
@@ -3648,6 +3705,7 @@ kube_stuck_pg_json() {
     out=null
   fi
   rm -rf "$d"
+  if [ "${out:-null}" != null ]; then out="$(_ha_pg_crashloop_annotate "$out")" || out=null; fi
   printf '%s\n' "${out:-null}"
 }
 
@@ -3817,14 +3875,14 @@ ha_repair_replicas() {
   # A Postgres instance (kind cnpg) also never the primary (current or
   # target), and only with the primary and one more instance ready.
   refused="$(printf '%s' "$j" | jq -c '[.[] | select((.local | not) or .set_ready < 1
-    or (.kind == "cnpg" and (.pod == .primary or .pod == .target_primary or .set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0)))
+    or (.kind == "cnpg" and (.pod == .primary or .pod == .target_primary or .set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0 and ('"$_HA_PG_PRIMARY_ONLY_JQ"' | not))))
     or ((.kind != "cnpg" or (.reason // "") != "crashloop") and ((.free // []) | length) == 0))]')"
   plan="$(printf '%s' "$j" | jq -c --argjson r "$refused" '[.[] | select(.local and .set_ready >= 1)] | map(select(.pod as $p | $r | map(.pod) | index($p) | not))')"
   while IFS= read -r line; do
     [ -n "$line" ] && warn "refused: $line"
   done < <(printf '%s' "$refused" | jq -r '.[] | if (.local | not) then "\(.set)/\(.pod): \(.claim) isn'"'"'t a local-path volume (a replicated volume is never deleted)"
     elif .kind == "cnpg" and (.pod == .primary or .pod == .target_primary) then "\(.set)/\(.pod): it is Postgres'"'"'s primary (never repaired: CNPG fails it over first)"
-    elif .kind == "cnpg" and (.set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0)) then "\(.set)/\(.pod): Postgres has \(.set_ready) ready instance(s): a repair needs the primary and one more ready"
+    elif .kind == "cnpg" and (.set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0 and ('"$_HA_PG_PRIMARY_ONLY_JQ"' | not))) then "\(.set)/\(.pod): Postgres has \(.set_ready) ready instance(s): a repair needs the primary and one more ready"
     elif .kind == "cnpg" then "\(.set)/\(.pod): no free server for it (every live, schedulable server Postgres may run on holds one of its instances): add a server first, then repair"
     elif .set_ready >= 1 and ((.free // []) | length) == 0 then "\(.set)/\(.pod): no free server for it (every live, schedulable server holds a member of \(.set)): add a server first, then repair"
     else "\(.set)/\(.pod): the set has no Ready member (its data would have no other copy)" end')
@@ -3843,17 +3901,21 @@ ha_repair_replicas() {
     return 0
   fi
   echo "These replicas are stuck on a server that's gone; this deletes their claims and volumes, then the pods (the StatefulSet makes them again on a live node; that member's own copy of its data is lost, the set re-syncs):"
-  printf '%s' "$plan" | jq -r '.[] | "  \(.set)/\(.pod): claim \(.claim), volume \(.volume) on \(.node) (\(.node_state))" + (if .set == "vault" then "; Vault raft peer \(.pod) removed first" elif .kind == "cnpg" and .reason == "crashloop" then "; crash-looping on a live node: CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" then "; CNPG makes a new instance, which re-syncs from the primary; one at a time" else "" end)'
+  printf '%s' "$plan" | jq -r '.[] | "  \(.set)/\(.pod): claim \(.claim), volume \(.volume) on \(.node) (\(.node_state))" + (if .set == "vault" then "; Vault raft peer \(.pod) removed first" elif .kind == "cnpg" and .reason == "crashloop" and .recovery_failed == true then "; crash-looping on its own live node after a failed recovery as a standby: CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" and .reason == "crashloop" then "; crash-looping on a live node: CNPG re-clones it from the primary; one at a time" elif .kind == "cnpg" then "; CNPG makes a new instance, which re-syncs from the primary; one at a time" else "" end)'
   if [ "$yes" != true ]; then
     read -rp 'Type "repair" to continue: ' reply || reply=""
     [ "$reply" = repair ] || { echo "Cancelled: nothing deleted."; return 1; }
   fi
   local set pod claim vol node rc=0 res done=0
-  local kind
-  while IFS=$'\t' read -r kind set pod claim vol node; do
+  local kind nextpg
+  # Postgres instances refused here that CNPG would wait for (HA follow-ups
+  # 6): a re-clone with only the primary ready doesn't wait for every
+  # instance while one of them is still stuck.
+  _HA_PG_BLOCKED="$(printf '%s' "$refused" | jq -r '[.[] | select(.kind == "cnpg" and .pod != .primary and .pod != .target_primary) | .pod] | join(", ")')"
+  while IFS=$'\t' read -r kind set pod claim vol node nextpg; do
     res=ok
     if [ "$kind" = cnpg ]; then
-      _ha_repair_pg_one "$pod" "$claim" "$vol" "$node" || {
+      _ha_repair_pg_one "$pod" "$claim" "$vol" "$node" "$nextpg" || {
         case $? in
           2) res="refused: no free server (add a server first, then repair)"; nofree="${nofree:+$nofree, }$set/$pod" ;;
           *) res=failed; rc=1 ;;
@@ -3870,7 +3932,8 @@ ha_repair_replicas() {
     _ha_repair_record "$set" "$pod" "$claim" "$vol" "$node" "$res"
     # One Postgres instance at a time: a failed one stops the rest.
     [ "$kind:$res" != cnpg:failed ] || break
-  done < <(printf '%s' "$plan" | jq -r '.[] | [(.kind // "set"), .set, .pod, .claim, .volume, .node] | @tsv')
+  done < <(printf '%s' "$plan" | jq -r '. as $p | range(length) as $i | $p[$i]
+    | [(.kind // "set"), .set, .pod, .claim, .volume, .node, ([$p[$i + 1:][] | select(.kind == "cnpg") | .pod] | first // "-")] | @tsv')
   [ "$rc" = 0 ] || fail "a repair failed (see above; recorded in $HA_REPAIR_RECORD_REL): run ./portcullis ha repair-replicas again"
   [ "$done" = 0 ] || ok "Repaired $done replica(s) (recorded in $HA_REPAIR_RECORD_REL)."
   [ -z "$nofree" ] || _ha_repair_refused_exit "$nofree"
@@ -3986,7 +4049,7 @@ _ha_node_gone() {
 # instance, which re-syncs from the primary), the volume after; then
 # waits up to HA_PG_REPAIR_WAIT for every instance ready (one at a time).
 _ha_repair_pg_one() {
-  local inst="$1" claim="$2" vol="$3" node="$4" again i h uid why
+  local inst="$1" claim="$2" vol="$3" node="$4" next="${5:--}" again i h uid why
   again="$(kube_stuck_pg_json)"
   [ "$again" != null ] || { warn "postgres/$inst: can't re-check it (the lists unreadable): nothing of it deleted"; return 1; }
   [ "$(printf '%s' "$again" | jq -c --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c and .local)] | length')" = 1 ] \
@@ -4006,6 +4069,9 @@ _ha_repair_pg_one() {
   # for this one (it can't come back until this one is repaired).
   local minready=2
   [ "$why" = crashloop ] || [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0].starved // [] | length')" = 0 ] || minready=1
+  # HA follow-ups 6: a standby crash-looping after a failed recovery on its
+  # own Ready node, re-checked now.
+  [ "$why" != crashloop ] || [ "$(printf '%s' "$again" | jq -r --arg p "$inst" --arg c "$claim" '[.[] | select(.pod == $p and .claim == $c)][0] | '"$_HA_PG_PRIMARY_ONLY_JQ")" != true ] || minready=1
   _ha_pg_safe "$inst" "$minready" || return 1
   info "postgres/$inst: deleting claim $claim and the pod (CNPG makes a new instance from the primary), then volume $vol..."
   uid="$(kube_ctl -n "$KUBE_CNPG_NS" get pvc "$claim" -o jsonpath='{.metadata.uid}' </dev/null 2>/dev/null)" && [ -n "$uid" ] \
@@ -4018,6 +4084,15 @@ _ha_repair_pg_one() {
     sleep 2
   done
   kube_ctl delete pv "$vol" --ignore-not-found --wait=false </dev/null >/dev/null || { warn "couldn't delete volume $vol"; return 1; }
+  # With only the primary ready and another instance of the plan next, CNPG
+  # makes no instance until that one is repaired too (it adds one only while
+  # every instance answers): no wait here, the next one's ends the run.
+  if [ "$minready" = 1 ] && [ "$next" != - ]; then
+    ok "postgres/$inst: deleted; CNPG makes its replacement once $next is repaired too (next)"; return 0
+  fi
+  if [ "$minready" = 1 ] && [ -n "${_HA_PG_BLOCKED:-}" ]; then
+    ok "postgres/$inst: deleted; CNPG makes its replacement once $_HA_PG_BLOCKED is repaired too (refused above)"; return 0
+  fi
   for i in $(seq 1 $(( HA_PG_REPAIR_WAIT / 10 ))); do
     if [ "$(kube_ctl -n "$KUBE_CNPG_NS" get cluster.postgresql.cnpg.io "$KUBE_PG_CLUSTER" -o json </dev/null 2>/dev/null \
           | jq -r '(.spec.instances // 0) > 0 and (.status.readyInstances // 0) >= (.spec.instances // 0)' 2>/dev/null)" = true ]; then
