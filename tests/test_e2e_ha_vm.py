@@ -697,6 +697,78 @@ class RebuildRoom(unittest.TestCase):
         self.assertEqual(m.rebuild_room(["node-1", "vm2", "vm3"], ["vm2", "vm3"], "vm3"), ["node-1"])
 
 
+class RevokeStuckSplit(unittest.TestCase):
+    """HA follow-ups 6 (VM run 47818025633): after a server's revoke a CNPG
+    standby crash-looping after a failed recovery on its own live node is
+    repair-replicas' to re-clone, never a "stuck elsewhere" failure; any
+    other entry off the revoked server still is."""
+
+    def test_split(self):
+        gone = {"set": "vault", "pod": "vault-1", "node": "vm3"}
+        pg_gone = {"set": "postgres", "kind": "cnpg", "pod": "pg-3", "node": "vm3"}
+        rc = {"set": "postgres", "kind": "cnpg", "reason": "crashloop", "pod": "pg-2", "node": "vm2",
+              "recovery_failed": True, "own_live_node": True}
+        self.assertEqual(m.revoke_stuck_split([gone, pg_gone, rc], "vm3"), ([gone, pg_gone], [rc], []))
+
+    def test_not_a_failed_recovery_or_not_its_node_is_other(self):
+        for k, v in (("recovery_failed", False), ("own_live_node", False), ("reason", None)):
+            x = {"set": "postgres", "kind": "cnpg", "reason": "crashloop", "pod": "pg-2", "node": "vm2",
+                 "recovery_failed": True, "own_live_node": True}
+            x[k] = v
+            self.assertEqual(m.revoke_stuck_split([x], "vm3"), ([], [], [x]), k)
+
+    def test_a_member_elsewhere_is_other(self):
+        x = {"set": "group-gate", "pod": "group-gate-1", "node": "vm2"}
+        self.assertEqual(m.revoke_stuck_split([x], "vm3"), ([], [], [x]))
+
+
+class PlaceKeepsThePrimary(unittest.TestCase):
+    """HA follow-ups 6: place() never cordons (CNPG switches its primary off
+    a cordoned node onto the one about to be cut) and, when the primary is
+    on the target, switches it first to a Ready replica on another node."""
+
+    def pod(self, name, node, rdy=True):
+        return {"metadata": {"name": name}, "spec": {"nodeName": node},
+                "status": {"phase": "Running", "containerStatuses": [{"name": "postgres", "ready": rdy}]}}
+
+    def cl(self, prim):
+        return {"status": {"currentPrimary": prim, "targetPrimary": prim}}
+
+    def test_primary_elsewhere_no_switch(self):
+        ps = [self.pod("pg-1", "node-1"), self.pod("pg-2", "vm2"), self.pod("pg-3", "vm3")]
+        self.assertIsNone(m.pg_switch_candidate(ps, self.cl("pg-1"), "vm2"))
+
+    def test_primary_on_target_a_ready_replica_elsewhere(self):
+        ps = [self.pod("pg-1", "node-1", rdy=False), self.pod("pg-2", "vm2"), self.pod("pg-3", "vm3")]
+        self.assertEqual(m.pg_switch_candidate(ps, self.cl("pg-2"), "vm2"), "pg-3")
+
+    def test_none_ready_elsewhere(self):
+        ps = [self.pod("pg-1", "node-1", rdy=False), self.pod("pg-2", "vm2")]
+        self.assertEqual(m.pg_switch_candidate(ps, self.cl("pg-2"), "vm2"), "")
+
+    def test_place_never_cordons(self):
+        import inspect
+        src = inspect.getsource(m.place)
+        self.assertNotIn('"cordon"', src)
+        self.assertIn("pg_primary_off(target)", src)
+        self.assertIn("PLACING_TAINT", src)
+        self.assertNotIn("node.kubernetes.io/unschedulable", m.PLACING_TAINT)
+
+    def test_place_taints_switches_first_and_untaints(self):
+        calls = []
+        with mock.patch.object(m, "K", lambda *a, **k: calls.append(a) or ""), \
+                mock.patch.object(m, "pg_primary_off", lambda t: calls.append(("pg_primary_off", t))), \
+                mock.patch.object(m, "singleton", side_effect=[self.pod("fd", "node-1"), self.pod("fd", "vm2")]), \
+                mock.patch.object(m, "wait_for", lambda what, fn, *a, **k: fn()), \
+                mock.patch.object(m, "SERVERS", ["node-1", "vm2", "vm3"]):
+            m.place("vm2", ["frontdoor"])
+        self.assertEqual(calls[0], ("pg_primary_off", "vm2"))
+        taints = [c for c in calls if c[:1] == ("taint",)]
+        self.assertEqual([c[2] for c in taints], ["node-1", "vm3", "node-1", "vm3"])
+        self.assertTrue(all(c[3].startswith(m.PLACING_TAINT) for c in taints))
+        self.assertFalse(any(c[:1] == ("cordon",) for c in calls))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -3844,7 +3844,7 @@ kube_ha_servers_line() {
 # already holding one (its required anti-affinity), with the primary and
 # one more ready; never the primary itself, never a crash-looping one
 # (it is re-made on its own, live server).
-_HA_NOFREE_JQ='.local and ((.free // []) | length) == 0 and (if .kind == "cnpg" then (.reason // "") != "crashloop" and .pod != .primary and .pod != .target_primary and (.set_ready >= 2 or (.set_ready >= 1 and ((.starved // []) | length) > 0)) else .set_ready >= 1 end)'
+_HA_NOFREE_JQ='(.waits != null) or .local and ((.free // []) | length) == 0 and (if .kind == "cnpg" then (.reason // "") != "crashloop" and .pod != .primary and .pod != .target_primary and (.set_ready >= 2 or (.set_ready >= 1 and ((.starved // []) | length) > 0)) else .set_ready >= 1 end)'
 
 # HA_REPAIR_REFUSED_RC: `ha repair-replicas`' exit when nothing failed
 # but a member was refused for want of a free server (every live,
@@ -3877,19 +3877,31 @@ ha_repair_replicas() {
   refused="$(printf '%s' "$j" | jq -c '[.[] | select((.local | not) or .set_ready < 1
     or (.kind == "cnpg" and (.pod == .primary or .pod == .target_primary or .set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0 and ('"$_HA_PG_PRIMARY_ONLY_JQ"' | not))))
     or ((.kind != "cnpg" or (.reason // "") != "crashloop") and ((.free // []) | length) == 0))]')"
+  # HA follow-ups 6 (VM run 47818025633): a re-clone with only the primary
+  # ready while another instance is refused (on a gone server with no free
+  # one) waits too: CNPG makes no instance while that one can't answer, so
+  # deleting it now would leave Postgres a member short with nothing to
+  # come back; once a server is added, one run repairs both.
+  refused="$(printf '%s' "$j" | jq -c --argjson r "$refused" '
+    ([$r[] | select(.kind == "cnpg" and .pod != .primary and .pod != .target_primary) | .pod]) as $b
+    | $r + (if ($b | length) > 0 then [.[] | select(.kind == "cnpg" and .set_ready < 2 and ('"$_HA_PG_PRIMARY_ONLY_JQ"')
+        and (.pod as $p | $r | map(.pod) | index($p) | not)) | .waits = ($b | join(", "))] else [] end)')"
   plan="$(printf '%s' "$j" | jq -c --argjson r "$refused" '[.[] | select(.local and .set_ready >= 1)] | map(select(.pod as $p | $r | map(.pod) | index($p) | not))')"
   while IFS= read -r line; do
     [ -n "$line" ] && warn "refused: $line"
-  done < <(printf '%s' "$refused" | jq -r '.[] | if (.local | not) then "\(.set)/\(.pod): \(.claim) isn'"'"'t a local-path volume (a replicated volume is never deleted)"
+  done < <(printf '%s' "$refused" | jq -r '.[] | if .waits != null then "\(.set)/\(.pod): crash-looping after a failed recovery, re-cloned once \(.waits) can be repaired too (CNPG makes no new instance before): add a server first, then repair"
+    elif (.local | not) then "\(.set)/\(.pod): \(.claim) isn'"'"'t a local-path volume (a replicated volume is never deleted)"
     elif .kind == "cnpg" and (.pod == .primary or .pod == .target_primary) then "\(.set)/\(.pod): it is Postgres'"'"'s primary (never repaired: CNPG fails it over first)"
     elif .kind == "cnpg" and (.set_ready < 1 or (.set_ready < 2 and ((.starved // []) | length) == 0 and ('"$_HA_PG_PRIMARY_ONLY_JQ"' | not))) then "\(.set)/\(.pod): Postgres has \(.set_ready) ready instance(s): a repair needs the primary and one more ready"
     elif .kind == "cnpg" then "\(.set)/\(.pod): no free server for it (every live, schedulable server Postgres may run on holds one of its instances): add a server first, then repair"
     elif .set_ready >= 1 and ((.free // []) | length) == 0 then "\(.set)/\(.pod): no free server for it (every live, schedulable server holds a member of \(.set)): add a server first, then repair"
     else "\(.set)/\(.pod): the set has no Ready member (its data would have no other copy)" end')
   # The no-free-server refusals into the record too (Task 33b ruling A).
-  while IFS=$'\t' read -r set pod claim vol node; do
-    [ -n "$pod" ] && _ha_repair_record "$set" "$pod" "$claim" "$vol" "$node" "refused: no free server (add a server first, then repair)"
-  done < <(printf '%s' "$refused" | jq -r ".[] | select($_HA_NOFREE_JQ) | [.set, .pod, .claim, .volume, .node] | @tsv")
+  local why
+  while IFS=$'\t' read -r set pod claim vol node why; do
+    [ -n "$pod" ] && _ha_repair_record "$set" "$pod" "$claim" "$vol" "$node" "$why"
+  done < <(printf '%s' "$refused" | jq -r ".[] | select($_HA_NOFREE_JQ) | [.set, .pod, .claim, .volume, .node,
+    (if .waits != null then \"refused: waits for \(.waits) (add a server first, then repair)\" else \"refused: no free server (add a server first, then repair)\" end)] | @tsv")
   # The members refused only for want of a free server (exit 3, not an
   # error, when nothing else fails).
   nofree="$(printf '%s' "$refused" | jq -r "[.[] | select($_HA_NOFREE_JQ) | \"\\(.set)/\\(.pod)\"] | join(\", \")")"
@@ -3908,10 +3920,6 @@ ha_repair_replicas() {
   fi
   local set pod claim vol node rc=0 res done=0
   local kind nextpg
-  # Postgres instances refused here that CNPG would wait for (HA follow-ups
-  # 6): a re-clone with only the primary ready doesn't wait for every
-  # instance while one of them is still stuck.
-  _HA_PG_BLOCKED="$(printf '%s' "$refused" | jq -r '[.[] | select(.kind == "cnpg" and .pod != .primary and .pod != .target_primary) | .pod] | join(", ")')"
   while IFS=$'\t' read -r kind set pod claim vol node nextpg; do
     res=ok
     if [ "$kind" = cnpg ]; then
@@ -4089,9 +4097,6 @@ _ha_repair_pg_one() {
   # every instance answers): no wait here, the next one's ends the run.
   if [ "$minready" = 1 ] && [ "$next" != - ]; then
     ok "postgres/$inst: deleted; CNPG makes its replacement once $next is repaired too (next)"; return 0
-  fi
-  if [ "$minready" = 1 ] && [ -n "${_HA_PG_BLOCKED:-}" ]; then
-    ok "postgres/$inst: deleted; CNPG makes its replacement once $_HA_PG_BLOCKED is repaired too (refused above)"; return 0
   fi
   for i in $(seq 1 $(( HA_PG_REPAIR_WAIT / 10 ))); do
     if [ "$(kube_ctl -n "$KUBE_CNPG_NS" get cluster.postgresql.cnpg.io "$KUBE_PG_CLUSTER" -o json </dev/null 2>/dev/null \

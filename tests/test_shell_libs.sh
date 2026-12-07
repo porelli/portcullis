@@ -9660,14 +9660,19 @@ rpc_run primaryonly
 expect_eq "ha repair-replicas: the gone one, then the re-clone, with only the primary ready" \
   "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "0 delete pvc portcullis-pg-3 delete pod portcullis-pg-3 delete pv pv-pg3 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
 case "$OUT" in *"postgres/portcullis-pg-3: deleted; CNPG makes its replacement once portcullis-pg-6 is repaired too"*) t_pass "ha repair-replicas: the deferred wait said" ;; *) t_fail "deferred wait: $OUT" ;; esac
-# No free server for the gone one (no vm5): the re-clone still runs, says
-# what CNPG waits for, no 10-min wait, no ERROR, exit 3 (the refusal).
+# No free server for the gone one (no vm5; VM run 47818025633): the
+# re-clone waits too — CNPG makes no instance while pg-3 can't answer, so
+# deleting pg-6 now would leave Postgres a member short with nothing to come
+# back. Nothing deleted, both named, exit 3 (no ERROR), both recorded.
 jq '.nodes |= map(select(.metadata.name != "vm5"))' "$RPC" > "$RP/x.json" && cp "$RPC" "$RP/combined.json" && mv "$RP/x.json" "$RPC"
 rpc_run primaryonly
-expect_eq "ha repair-replicas: the re-clone with the gone one refused (no free server)" \
-  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "3 delete pvc portcullis-pg-6 delete pod portcullis-pg-6 delete pv pv-pg6 "
-case "$OUT$ERR" in *"postgres/portcullis-pg-6: deleted; CNPG makes its replacement once portcullis-pg-3 is repaired too"*"refused: add a server first, then repair: postgres/portcullis-pg-3"*) t_pass "ha repair-replicas: the blocked wait said, the refusal named" ;; *) t_fail "blocked wait: $OUT $ERR" ;; esac
-case "$OUT$ERR" in *ERROR*) t_fail "re-clone + no free server: ERROR: $OUT $ERR" ;; *) t_pass "re-clone + no free server: no ERROR" ;; esac
+expect_eq "ha repair-replicas: the re-clone waits while the gone one is refused (no free server): nothing deleted, exit 3" \
+  "$RC $(tr '\n' ' ' < "$RP/order" 2>/dev/null)" "3 "
+case "$OUT$ERR" in *"refused: postgres/portcullis-pg-6: crash-looping after a failed recovery, re-cloned once portcullis-pg-3 can be repaired too"*"refused: add a server first, then repair: "*"postgres/portcullis-pg-3"*"postgres/portcullis-pg-6"*) t_pass "ha repair-replicas: the waiting re-clone named, with the way out" ;; *) t_fail "waiting re-clone: $OUT $ERR" ;; esac
+case "$OUT$ERR" in *ERROR*) t_fail "waiting re-clone: ERROR: $OUT $ERR" ;; *) t_pass "waiting re-clone: no ERROR" ;; esac
+expect_eq "ha repair-replicas waiting re-clone: both refusals recorded" \
+  "$(jq -c '[.pod, .result]' "$HE/root/secrets/kube/ha-repair.jsonl" 2>/dev/null | tr '\n' ' ')" \
+  '["portcullis-pg-3","refused: no free server (add a server first, then repair)"] ["portcullis-pg-6","refused: waits for portcullis-pg-3 (add a server first, then repair)"] '
 cp "$RP/combined.json" "$RPC"
 rm -f "$RP/log-portcullis-pg-6"
 rpc_run primaryonly

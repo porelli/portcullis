@@ -539,6 +539,17 @@ def crashlooping_pg(pods: list, cluster: dict, min_restarts: int = 5) -> list[st
     return sorted(out)
 
 
+def revoke_stuck_split(st: list, srv: str) -> tuple[list, list, list]:
+    """ha_vm_revoke_restarts' stuck replicas after a server's revoke: (on
+    the revoked server, a CNPG standby crash-looping after a failed recovery
+    on its own live node — HA follow-ups 6: repair-replicas re-clones it —,
+    anything else: a failure)."""
+    reclone = [x for x in st if x.get("kind") == "cnpg" and x.get("reason") == "crashloop"
+               and x.get("recovery_failed") is True and x.get("own_live_node") is True]
+    gone = [x for x in st if x not in reclone and x.get("node") == srv]
+    return gone, reclone, [x for x in st if x not in reclone and x not in gone]
+
+
 def settle(timeout: float = 900) -> None:
     """Between scenarios: every cut healed, the API reachable, every node
     Ready and schedulable, core workloads at their replicas and spread
@@ -560,6 +571,8 @@ def settle(timeout: float = 900) -> None:
         for n in nodes:
             if n["spec"].get("unschedulable"):
                 K("uncordon", n["metadata"]["name"])
+            if any(t.get("key") == PLACING_TAINT for t in n["spec"].get("taints") or []):
+                K("taint", "node", n["metadata"]["name"], f"{PLACING_TAINT}:NoSchedule-", ok=False)
         for kind in ("deployments", "statefulsets"):
             for w in Kj("-n", NS, "get", kind)["items"]:
                 want = w["spec"].get("replicas", 1)
@@ -1799,16 +1812,57 @@ def singleton(kind: str) -> dict | None:
     return next((p for p in pods(ns, sel) if ready(p)), None)
 
 
+# HA follow-ups 6 (VM runs 47758397454, 47818025633): place() used to
+# cordon the other servers, and CNPG switches its primary off a cordoned
+# node — onto the one schedulable server, the node the drill then cut, a
+# minute after the promotion, before the new timeline's history reached the
+# archive: the failover reused that timeline number and the cut-off
+# instance crash-looped later. So the other servers get a NoSchedule taint
+# of the harness's own (none of the singletons tolerates it; it isn't one
+# of CNPG's drain taints, so the primary stays), and a primary on the
+# target is switched to an instance on a node that stays first.
+PLACING_TAINT = "e2e.portcullis.io/placing"
+
+
+def pg_switch_candidate(pg_pods: list, cluster: dict, target: str) -> str | None:
+    """The instance to switch the Postgres primary to before `target` is
+    cut: None when the primary isn't on target; else a Ready replica on
+    another node (sorted, the first), "" when there is none."""
+    prim = cluster.get("status", {}).get("currentPrimary")
+    node = {p["metadata"]["name"]: p["spec"].get("nodeName") for p in pg_pods}
+    if node.get(prim) != target:
+        return None
+    return next((n for n in sorted(node) if n != prim and node[n] and node[n] != target
+                 and ready(next(p for p in pg_pods if p["metadata"]["name"] == n))), "")
+
+
+def pg_primary_off(target: str) -> None:
+    """The Postgres primary on a node other than `target` (a switchover by
+    CNPG's targetPrimary, as e2e_ha's ldap_node_cut does), settled."""
+    c = Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG)
+    other = pg_switch_candidate(pods(PG_NS, f"cnpg.io/cluster={PG}"), c, target)
+    if other is None:
+        return
+    assert other, f"the Postgres primary is on {target} and no Ready replica runs elsewhere to switch to"
+    K("-n", PG_NS, "patch", "cluster.postgresql.cnpg.io", PG, "--subresource=status", "--type=merge",
+      "-p", json.dumps({"status": {"targetPrimary": other}}))
+    note(f"  place: the Postgres primary switched to {other} first (it was on {target}, about to be cut)")
+    wait_for("CNPG settled on the new primary", lambda: not e2e_ha.cnpg_unsettled(Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG))
+             and pg_primary() == other, 300, 5)
+
+
 def place(target: str, kinds: list[str]) -> None:
     """Each singleton of `kinds` Ready on `target` (the other servers
-    cordoned while its pod is deleted, then uncordoned)."""
+    tainted NoSchedule with PLACING_TAINT while its pod is deleted, then
+    untainted; never cordoned), the Postgres primary off `target` first."""
     others = [n for n in SERVERS if n != target]
+    pg_primary_off(target)
     for kind in kinds:
         cur = singleton(kind)
         if cur and cur["spec"].get("nodeName") == target:
             continue
         for n in others:
-            K("cordon", n)
+            K("taint", "node", n, f"{PLACING_TAINT}=true:NoSchedule", "--overwrite")
         try:
             ns, sel = SINGLETONS[kind]
             if cur:
@@ -1816,7 +1870,7 @@ def place(target: str, kinds: list[str]) -> None:
             wait_for(f"{kind} Ready on {target}", lambda kind=kind: (lambda p: p and p["spec"].get("nodeName") == target)(singleton(kind)), 300, 5)
         finally:
             for n in others:
-                K("uncordon", n)
+                K("taint", "node", n, f"{PLACING_TAINT}:NoSchedule-", ok=False)
 
 
 def away(node: str, kinds: list[str]) -> None:
@@ -2199,8 +2253,10 @@ def ha_vm_revoke_restarts() -> None:
         st = j.get("stuck_replicas")
         return st if st else None
     st = wait_for("status names the replicas stuck on the revoked server's local volumes", stuck, 300, 15)
-    assert all(x["node"] == srv_id for x in st), f"stuck replicas on other nodes than {srv_id}: {st}"
-    note(f"  status: stuck on {srv_id}'s local volumes: {sorted(x['pod'] for x in st)}")
+    gone, reclone, other = revoke_stuck_split(st, srv_id)
+    assert not other, f"stuck replicas on other nodes than {srv_id}: {other}"
+    note(f"  status: stuck on {srv_id}'s local volumes: {sorted(x['pod'] for x in gone)}"
+         + (f"; crash-looping after a failed recovery (repair-replicas re-clones them): {sorted(x['pod'] for x in reclone)}" if reclone else ""))
     # check=False: it exits 3 when members are refused for want of a free
     # server; its refusals are warnings, on stderr (VM run 46603409224).
     out = pc("ha", "repair-replicas", "--yes", "2>&1", timeout=900, check=False)
@@ -2221,12 +2277,16 @@ def ha_vm_revoke_restarts() -> None:
             f"repair-replicas right after the revoke didn't refuse {who} naming it with 'add a server first, then repair': {redact(out)[-400:]}"
     # Postgres's instance there is refused too (no free server, or only the
     # primary ready: VM run 47622651080), named, nothing of it deleted.
-    for x in st:
-        # HA follow-ups 6: a standby crash-looping after a failed recovery
-        # on its own Ready node is re-cloned even then (only the primary
-        # ready), by design.
-        if x.get("kind") == "cnpg" and not (x.get("reason") == "crashloop" and x.get("recovery_failed") and x.get("own_live_node")):
+    for x in gone:
+        if x.get("kind") == "cnpg":
             assert f"refused: postgres/{x['pod']}:" in out, f"repair-replicas deleted or didn't name postgres/{x['pod']}: {redact(out)[-400:]}"
+    for x in reclone:
+        # HA follow-ups 6: re-cloned now, or (another instance refused on
+        # the gone server: CNPG makes no instance before it) named as
+        # waiting for it, re-cloned by the re-join's repair below.
+        assert (f"postgres/{x['pod']}: replaced" in out
+                or f"refused: postgres/{x['pod']}: crash-looping after a failed recovery, re-cloned once" in out), \
+            f"repair-replicas neither re-cloned nor named the crash-looping postgres/{x['pod']}: {redact(out)[-400:]}"
     no_free = [n.split("/", 1)[1] for n in no_free]
     note(f"  refused, no free server until the re-join: {no_free}")
 
