@@ -3882,6 +3882,7 @@ jobs:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
       E2E_FAMILY: /srv/e2e-family
+      E2E_BACKUPS: /srv/e2e-backups
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
       # Ubuntu 24.04's Samba 4.19.5 (any security update of it).
       SMBCLIENT_VERSION: "2:4.19.5+dfsg-4ubuntu9*"
@@ -3904,11 +3905,12 @@ jobs:
           fi
           git clone --quiet --depth=1 --branch "$ref" "$url" "$RUNNER_TEMP/templates"
           echo "Templates: portcullis-templates@$ref ($(git -C "$RUNNER_TEMP/templates" rev-parse --short HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Fail closed: the scenarios need both file-sharing templates.
-          for t in samba timemachine; do
-            grep -q '^      type: person_secret' "$RUNNER_TEMP/templates/$t/manifest.yaml" \
-              || { echo "FAIL: $t has no person_secret option on portcullis-templates@$ref"; exit 1; }
-          done
+          # Fail closed: the scenarios need Samba's file-share password and
+          # its shares as records (contract §13.19).
+          grep -q '^      type: person_secret' "$RUNNER_TEMP/templates/samba/manifest.yaml" \
+            || { echo "FAIL: samba has no person_secret option on portcullis-templates@$ref"; exit 1; }
+          grep -q '^      type: records' "$RUNNER_TEMP/templates/samba/manifest.yaml" \
+            || { echo "FAIL: samba has no records option (shares) on portcullis-templates@$ref"; exit 1; }
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider, auth on portcullis-proxy)
         run: |
@@ -3982,7 +3984,7 @@ jobs:
         run: |
           set -o pipefail
           grep -ohE '[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' \
-            "$RUNNER_TEMP"/templates/{samba,timemachine}/compose.yml | sort -u > "$RUNNER_TEMP/app-images.txt"
+            "$RUNNER_TEMP"/templates/samba/compose.yml | sort -u > "$RUNNER_TEMP/app-images.txt"
           cat "$RUNNER_TEMP/app-images.txt"
           while read -r img; do
             for i in 1 2 3 4; do docker pull -q "$img" >/dev/null && break; [ "$i" = 4 ] && { echo "FAIL: pull $img"; exit 1; }; sleep $((i * 15)); done
@@ -4050,8 +4052,8 @@ jobs:
           v="$(smbclient --version)"; echo "smbclient: $v ($(dpkg-query -W -f='${Version}' smbclient))" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ "$v" == "Version 4.19.5"* ]] || { echo "FAIL: smbclient $v is not the pinned 4.19.5"; exit 1; }
           fs="$(findmnt -no FSTYPE --target /srv)"; [ "$fs" = ext4 ] || { echo "FAIL: /srv is $fs, not ext4"; exit 1; }
-          sudo rm -rf "$E2E_FAMILY"
-          sudo install -d -o 0 -g 0 -m 0755 "$E2E_FAMILY"
+          sudo rm -rf "$E2E_FAMILY" "$E2E_BACKUPS"
+          sudo install -d -o 0 -g 0 -m 0755 "$E2E_FAMILY" "$E2E_BACKUPS"
           echo "family photos" | sudo tee "$E2E_FAMILY/readme.txt" >/dev/null
 
       - name: Start the whole stack (Hub with the CI template source)
@@ -4064,12 +4066,12 @@ jobs:
           ./portcullis pki setup --with-server-cert
           ./portcullis config apply --bundle-only
           printf 'tls:\n  certificates:\n    - certFile: /certs/server.crt\n      keyFile: /certs/server.key\n' > traefik/dynamic/ci-certs.yml
-          # The Hub's only template source: samba and timemachine from the
+          # The Hub's only template source: samba from the
           # templates checkout, as a local source (path, no URL).
           docker volume create --label com.docker.compose.project=portcullis --label com.docker.compose.volume=hub_data portcullis_hub_data >/dev/null
           docker run --rm -v portcullis_hub_data:/data -v "$RUNNER_TEMP/templates:/tpl:ro" "$ALPINE" sh -c '
             mkdir -p /data/repos/ci &&
-            cp -r /tpl/samba /tpl/timemachine /data/repos/ci/ &&
+            cp -r /tpl/samba /data/repos/ci/ &&
             printf "sources:\n  - name: ci\n    url: \"\"\n    path: /data/repos/ci\n" > /data/state.yaml &&
             chown -R 10001:10001 /data && chmod 600 /data/state.yaml'
           # shellcheck disable=SC2046
@@ -4094,11 +4096,11 @@ jobs:
           SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$SECRET"
           for i in $(seq 1 30); do
             curl -s -H @<(printf 'X-Portcullis-Proxy-Secret: %s\nX-Forwarded-User: admin\n' "$SECRET") "http://$HUB_IP:8888/api/templates" \
-              | jq -e '[.[].id] as $ids | ["samba", "timemachine"] - $ids == []' >/dev/null 2>&1 && break
-            [ "$i" -eq 30 ] && { echo "FAIL: the Hub did not load samba and timemachine"; docker compose logs --tail=60 hub; exit 1; }
+              | jq -e '[.[].id] as $ids | ["samba"] - $ids == []' >/dev/null 2>&1 && break
+            [ "$i" -eq 30 ] && { echo "FAIL: the Hub did not load samba"; docker compose logs --tail=60 hub; exit 1; }
             sleep 2
           done
-          echo "PASS: the Hub loaded samba and timemachine"
+          echo "PASS: the Hub loaded samba"
           echo "127.0.0.1 portcullis.local auth.portcullis.local enroll.portcullis.local hub.portcullis.local people.portcullis.local" | sudo tee -a /etc/hosts
 
       - name: The runner image (Playwright cache key)
@@ -4148,8 +4150,7 @@ jobs:
             case "$name" in portcullis-*-*) docker logs "$c" > "e2e-artifacts/apps/$name.log" 2>&1 || true ;; esac
           done
           # Metadata only (never a hash or password): credentials views, ops, settings panels, the audit.
-          for p in /api/instances/samba/credentials /api/instances/timemachine/credentials /api/instances/samba/op \
-                   /api/instances/timemachine/op /api/instances/samba/settings /api/instances/timemachine/settings \
+          for p in /api/instances/samba/credentials /api/instances/samba/op /api/instances/samba/settings \
                    /api/folders /api/doctor /api/directory/audit; do
             curl -s -H @<(printf 'X-Portcullis-Proxy-Secret: %s\nX-Forwarded-User: admin\n' "$SECRET") \
               "http://$HUB_IP:8888$p" > "e2e-artifacts/api$(echo "$p" | tr / _).json" 2>&1 || true
@@ -4171,7 +4172,7 @@ jobs:
             docker compose -p "$p" down -v 2>/dev/null || true
           done
           docker compose down -v
-          sudo rm -rf "$E2E_FAMILY"
+          sudo rm -rf "$E2E_FAMILY" "$E2E_BACKUPS"
 
   # Mail end to end (contract §19; mail provider plan Task 27): the whole
   # stack + the Hub (same-named Hub branch) + domains (Pebble, the fake

@@ -394,10 +394,10 @@ class GateTest(unittest.TestCase):
     def test_portal_entry_without_url_or_note(self):
         """A portal entry with urls: [] and no note should render with the fallback text 'No web page.', escaped."""
         doc = {"version": 1, "apps": [
-            {"id": "tm", "name": "Time Machine", "description": "Backups", "icon": "⏰",
-             "urls": [], "access_group": "users_timemachine"}]}
-        body = self.portal("users_timemachine", doc)
-        self.assertIn("Time Machine", body)
+            {"id": "scans", "name": "Scanned Letters", "description": "Scans", "icon": "⏰",
+             "urls": [], "access_group": "users_scans"}]}
+        body = self.portal("users_scans", doc)
+        self.assertIn("Scanned Letters", body)
         self.assertIn("No web page.", body)
         # No <a> tag in the card
         card_content = body.split("</h3>")[1].split("</li>")[0]

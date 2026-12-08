@@ -4,23 +4,30 @@
 
 Runs in CI (job `e2e-filesharing` in .github/workflows/ci.yml) against the
 whole core stack and the Hub (built from the same-named Hub branch), with
-one template source holding the templates repo's samba and timemachine
-(same-named templates branch). smbclient is the runner's (apt, pinned);
-it connects to each instance's container address on its compose network,
-so Samba sees the bridge gateway (inside the default Local networks).
+one template source holding the templates repo's samba (same-named
+templates branch). smbclient is the runner's (apt, pinned); it connects to
+the instance's container address on its compose network, so Samba sees
+the bridge gateway (inside the default Local networks).
+
+Samba's shares are records (contract §13.17, §13.19): each one added
+through the Hub's one-step add, saved with the whole order, its folder
+assigned by its setting address, served at /shares/<id>.
 
 Scenarios:
   setup        LLDAP users alice, bob, carol (GraphQL); the groups
-               users_timemachine, office_milan, users_samba and the
-               memberships through the Hub (alice: users_timemachine +
-               office_milan; bob: users_samba; carol: users_samba +
-               office_milan); before enabling (F55): each instance's
-               connect_address and SMB port (127.0.0.1; Time Machine on
-               10445), Time Machine size_limit default 500GiB with
-               office_milan 10GiB, Samba slot 1 = shared folder `family`
-               (/srv/e2e-family, POST /api/folders, assign preview + apply)
-               named Family, readers office_milan, writers users_samba;
-               then both enabled through the Hub.
+               office_milan and users_samba and the memberships through
+               the Hub (alice, bob, carol: users_samba; alice and carol:
+               office_milan); before enabling (F55): connect_address, the
+               SMB port on 127.0.0.1, the shared folders `family`
+               (/srv/e2e-family) and `backups` (/srv/e2e-backups), four
+               shares added one step each and saved: Family (readers
+               office_milan, writers users_samba), Archive (family's
+               folder, read-only), Backups (Time Machine, 10 GiB per
+               person, its own folder) and Lan (allowed networks
+               10.77.0.0/24); the folders assigned by address; enabled.
+               testparm: each share at /shares/<id> (Backups at
+               /shares/<id>/%u, fruit:time machine max size = 10240M),
+               Lan's hosts allow; Archive's mount is read-only.
   fresh_auth   alice (signed in with her passkey) opens My apps and clicks
                Create password: the popup goes to Keycloak with
                prompt=login, max_age=0 (no ACR request: the pc_fresh claim), asks for the
@@ -32,15 +39,26 @@ Scenarios:
                POST with the same code is 403; once the dialog is closed
                the password is nowhere in the page, storage or the API.
   smb          smbclient -m SMB3 (encryption required) with alice's password
-               lists //…/TimeMachine-alice; testparm in the container shows
-               fruit:time machine max size = 10240M (office_milan); every
-               person id is in 20000–59999. bob and carol create their
-               Samba passwords the same way (one assertion each); Home and
-               Family work for both, carol (writer) writes to Family.
-  revoke_hub   alice holds an open session; she is removed from
-               users_timemachine through the Hub: within 10 s her session
-               is gone and a new login fails; audit credential.revoke_leave.
-  demote       carol holds an open Family session; share1_writers is
+               lists Backups (Time Machine): her own subfolder, made as
+               <her uid>:<folder gid> mode 0700; her uid is in
+               20000–59999. bob and carol create their passwords the same
+               way (one assertion each); Home and Family work for both,
+               carol (writer) writes to Family as <uid>:<folder gid>.
+  per_share    Archive (read-only) lists for carol but refuses her write;
+               Lan refuses everyone (the gateway isn't in 10.77.0.0/24);
+               bob's Backups is his own subfolder (alice's file isn't
+               there).
+  ip_filter    Lan's allowed networks set to 172.16.0.0/12 (the gateway's):
+               carol lists it; with her session open a delivery reports
+               share_filter_ineffective (the doctor's "not a security
+               boundary" warning).
+  policy_cut   carol holds a Lan session; its allowed networks narrowed to
+               10.77.0.0/24 through the Hub: her session is ended and a new
+               connect is refused (a reduced policy ends open sessions).
+  revoke_hub   alice holds a Backups session; she is removed from
+               users_samba through the Hub: within 10 s her session is gone
+               and a new login fails; audit credential.revoke_leave.
+  demote       carol holds an open Family session; Family's writers are
                emptied through the Hub (carol stays a reader through
                office_milan): her session is ended, a new login lists
                Family, a write is refused.
@@ -59,15 +77,18 @@ Scenarios:
                accepted once the default is a password-only template; the
                audit names the template; his share works. Default,
                template and password switch restored.
+  remove_share Archive removed through the Hub (its id in `remove`):
+               audited settings.record_remove, gone from testparm and
+               unmounted; no file of the folder is deleted.
   secrets      the instance archives (hub_data /data/backups/samba/*.tar),
                the core backup (every file, nested archives opened) and
                the whole hub_data volume contain none of the hashes the
                test read from the secrets volume during the run.
-  visible      docker inspect of both containers, the Hub's and the apps'
+  visible      docker inspect of the container, the Hub's and the app's
                logs contain no hash.
-  restore_core ./portcullis backup → ./portcullis restore with both apps
-               running: the restore takes them down first (volumes kept),
-               reports them and leaves them down; every credential voided
+  restore_core ./portcullis backup → ./portcullis restore with Samba
+               running: the restore takes it down first (volumes kept),
+               reports it and leaves it down; every credential voided
                (epoch missing), the volume holds no hash file; Samba
                restarted from the Hub: carol's password fails.
 
@@ -76,6 +97,7 @@ summary.
 
 Environment: E2E_DOMAIN, E2E_HUB_SECRET (the proxy secret; never printed,
 never on argv), LLDAP_ADMIN_PASSWORD, ALPINE, E2E_FAMILY (/srv/e2e-family),
+E2E_BACKUPS (/srv/e2e-backups),
 E2E_ARTIFACTS. Passwords and hashes are masked (::add-mask::) as soon as
 they are known and never printed; smbclient gets them through PASSWD.
 Chromium trusts core's CA (NSS db). No traces: a DOM snapshot would carry
@@ -117,15 +139,18 @@ ART = os.environ.get("E2E_ARTIFACTS", "e2e-artifacts")
 SECRET = os.environ["E2E_HUB_SECRET"]
 ALPINE = os.environ["ALPINE"]
 FAMILY = os.environ.get("E2E_FAMILY", "/srv/e2e-family")
+BACKUPS = os.environ.get("E2E_BACKUPS", "/srv/e2e-backups")
 TIMEOUT_MS = 30_000
 PORTAL = f"https://{DOMAIN}/"
 PEOPLE = f"https://people.{DOMAIN}"
 AUTH = f"https://auth.{DOMAIN}"
 LLDAP = "http://127.0.0.1:17170"
 SECRETS_VOLUME = "portcullis_hub_secrets"
-TM, SMB = "timemachine", "samba"
+SMB = "samba"
 KEY = "share_password"
-FOLDER = "family"
+FOLDER, TM_FOLDER = "family", "backups"
+SHARES = "shares"           # Samba's records option (contract §13.19)
+LAN_OUT, LAN_IN = "10.77.0.0/24", "172.16.0.0/12"  # the gateway outside / inside
 PW_RE = re.compile(r"^(?:[2-9A-HJ-NP-Ya-hjkmnp-z]{4}-){5}[2-9A-HJ-NP-Ya-hjkmnp-z]{4}$")
 SMB_OPTS = ["--use-kerberos=disabled", "-m", "SMB3", "--option=client min protocol=SMB3",
             "--option=client smb encrypt=required"]
@@ -289,6 +314,59 @@ def uid_of(instance: str, user: str) -> int:
 def audit() -> list[dict]:
     out = hub_ok("GET", "/api/directory/audit")
     return out if isinstance(out, list) else []
+
+
+# ── Samba's shares (records, contract §13.19) ──
+
+def shares_view() -> dict:
+    """The panel's shares: {rev, items: [{id, position, title, values, …}]}."""
+    return hub_ok("GET", f"/api/instances/{SMB}/settings")["records"][SHARES]
+
+
+def add_share() -> str:
+    """The one-step add: the Hub stores an empty share and answers its id."""
+    out = hub_ok("POST", f"/api/instances/{SMB}/settings/records/{SHARES}", {"rev": shares_view()["rev"]})
+    assert re.fullmatch(r"[a-z2-7]{8}", out["id"]), out
+    return out["id"]
+
+
+def save_shares(changes: dict | None = None, remove: tuple[str, ...] = ()) -> dict:
+    """Saves the whole order: every stored share with its values (a folder
+    value is never sent: an assignment sets it), changes[id] merged in (a
+    None value clears the field), the ids in remove removed."""
+    v = shares_view()
+    items = []
+    for it in v["items"]:
+        if it["id"] in remove:
+            continue
+        vals = {k: x for k, x in (it.get("values") or {}).items() if not (isinstance(x, str) and x.startswith("folder:"))}
+        for k, x in ((changes or {}).get(it["id"]) or {}).items():
+            if x is None:
+                vals.pop(k, None)
+            else:
+                vals[k] = x
+        items.append({"id": it["id"], "values": vals})
+    body = {"records": {SHARES: {"rev": v["rev"], "items": items, **({"remove": list(remove)} if remove else {})}}}
+    return hub_ok("PUT", f"/api/instances/{SMB}/settings", body)
+
+
+def share_id(name: str) -> str:
+    return state[f"share_{name}"]
+
+
+def section(tp: str, name: str) -> str:
+    """testparm's [name] section ('' when absent)."""
+    parts = tp.split(f"\n[{name}]\n", 1)
+    return parts[1].split("\n[", 1)[0] if len(parts) == 2 else ""
+
+
+def mount_opts(cid: str, target: str) -> str:
+    """The mount options of target inside the container ('' = not a mount)."""
+    return docker("exec", cid, "awk", "-v", f"t={target}", "$5 == t { print $6 }", "/proc/self/mountinfo").strip()
+
+
+def testparm(cid: str) -> str:
+    return docker("exec", cid, "testparm", "-s")
 
 
 # ── LLDAP (GraphQL as its admin: the change the Hub doesn't make) ──
@@ -656,52 +734,79 @@ def create_password(page: Page, auth, instance: str, who: str, replay: bool = Tr
 def setup() -> None:
     for u in ("alice", "bob", "carol"):
         gql(f'mutation {{ createUser(user: {{id: "{u}", email: "{u}@{DOMAIN}"}}) {{ id }} }}')
-    for g in ("users_timemachine", "office_milan", "users_samba"):
+    for g in ("office_milan", "users_samba"):
         hub_ok("POST", "/api/directory/groups", {"name": g})
-    for m in ("alice:users_timemachine", "alice:office_milan", "bob:users_samba",
+    for m in ("alice:users_samba", "alice:office_milan", "bob:users_samba",
               "carol:users_samba", "carol:office_milan"):
         member("add", m.split(":")[1], m.split(":")[0])
-    # Before enabling (F55): addresses, ports, the Time Machine limits and
-    # Samba's slot 1.
-    out = hub_ok("PUT", f"/api/instances/{TM}/settings", {
-        "values": {"connect_address": f"nas.{DOMAIN}"},
-        "person": {"size_limit": {"default": "500GiB", "resolve": "max",
-                                  "rows": [{"group": "office_milan", "value": "10GiB"}]}},
-        "ports": {"TM_SMB": "10445", "TM_SMB_BIND": "127.0.0.1"}})
-    print(f"    saved {TM}: {json.dumps({k: out.get(k) for k in ('effect', 'changed', 'warnings')})[:400]}", flush=True)
+    # Before enabling (F55): the address, the port and the shares.
     out = hub_ok("PUT", f"/api/instances/{SMB}/settings", {
-        "values": {"connect_address": f"nas.{DOMAIN}", "share1_name": "Family",
-                   "share1_readers": ["office_milan"], "share1_writers": ["users_samba"]},
+        "values": {"connect_address": f"nas.{DOMAIN}"},
         "ports": {"SAMBA_SMB": "445", "SAMBA_SMB_BIND": "127.0.0.1"}})
     print(f"    saved {SMB}: {json.dumps({k: out.get(k) for k in ('effect', 'changed', 'warnings')})[:400]}", flush=True)
     out = hub_ok("POST", "/api/folders", {"id": FOLDER, "name": "Family", "path": FAMILY,
                                           "description": "e2e-filesharing", "create": False}, want=201)
     state["gid"] = out["folder"]["gid"]
-    uses = [{"instance": SMB, "key": "share1_folder"}]
-    plan = hub_ok("POST", f"/api/folders/{FOLDER}/assign/preview", {"uses": uses})
-    save("assign-preview.json", plan)
-    run_op("POST", f"/api/folders/{FOLDER}/assign/apply", {"plan_hash": plan["plan_hash"], "uses": uses})
-    panel = json.dumps(hub_ok("GET", f"/api/instances/{SMB}/settings"))
-    assert f'"folder:{FOLDER}"' in panel, "share1_folder isn't folder:family after the assignment"
-    for inst in (TM, SMB):
-        t0 = time.time()
-        out = run_op("POST", "/api/templates/enable", {"id": inst}, timeout=1500)
-        print(f"    enabled {inst} in {time.time() - t0:.0f} s: {json.dumps(out.get('warnings'))[:300]}", flush=True)
-    for inst in (TM, SMB):
-        cid = until(f"{inst} running", lambda i=inst: app(i), 120)
-        until(f"{inst} healthy", lambda c=cid: docker("inspect", "-f", "{{.State.Health.Status}}", c).strip() == "healthy",
-              180, every=5)
-        state[f"{inst}_cid"], state[f"{inst}_ip"] = cid, ip_of(cid)
-    tp = docker("exec", state[f"{SMB}_cid"], "testparm", "-s")
+    out = hub_ok("POST", "/api/folders", {"id": TM_FOLDER, "name": "Backups", "path": BACKUPS,
+                                          "description": "e2e-filesharing Time Machine", "create": False}, want=201)
+    state["tm_gid"] = out["folder"]["gid"]
+    # Four shares, each added in one step (stored at once, empty: not
+    # served), then saved with the whole order.
+    for name in ("Family", "Archive", "Backups", "Lan"):
+        state[f"share_{name}"] = add_share()
+    v = shares_view()
+    assert [i["id"] for i in v["items"]] == [share_id(n) for n in ("Family", "Archive", "Backups", "Lan")], v
+    assert not any(i["served"] for i in v["items"]), "an empty share is served"
+    out = save_shares({
+        share_id("Family"): {"name": "Family", "readers": ["office_milan"], "writers": ["users_samba"]},
+        share_id("Archive"): {"name": "Archive", "readers": ["users_samba"], "writers": ["users_samba"], "read_only": True},
+        share_id("Backups"): {"name": "Backups", "writers": ["users_samba"], "time_machine": True,
+                              "time_machine_limit": "10GiB"},
+        share_id("Lan"): {"name": "Lan", "readers": ["users_samba"], "allow_from": [LAN_OUT]},
+    })
+    print(f"    saved the shares: {json.dumps({k: out.get(k) for k in ('effect', 'changed', 'warnings')})[:600]}", flush=True)
+    # The folders, assigned by the shares' setting addresses.
+    for folder, names in ((FOLDER, ("Family", "Archive", "Lan")), (TM_FOLDER, ("Backups",))):
+        uses = [{"instance": SMB, "key": f"{SHARES}/{share_id(n)}/folder"} for n in names]
+        plan = hub_ok("POST", f"/api/folders/{folder}/assign/preview", {"uses": uses})
+        save(f"assign-preview-{folder}.json", plan)
+        run_op("POST", f"/api/folders/{folder}/assign/apply", {"plan_hash": plan["plan_hash"], "uses": uses})
+    v = shares_view()
+    folders = {i["id"]: (i.get("values") or {}).get("folder") for i in v["items"]}
+    assert folders == {share_id("Family"): f"folder:{FOLDER}", share_id("Archive"): f"folder:{FOLDER}",
+                       share_id("Backups"): f"folder:{TM_FOLDER}", share_id("Lan"): f"folder:{FOLDER}"}, folders
+    assert all(i["served"] for i in v["items"]), [(i["id"], i.get("why")) for i in v["items"]]
+    t0 = time.time()
+    out = run_op("POST", "/api/templates/enable", {"id": SMB}, timeout=1500)
+    print(f"    enabled {SMB} in {time.time() - t0:.0f} s: {json.dumps(out.get('warnings'))[:300]}", flush=True)
+    cid = until(f"{SMB} running", lambda: app(SMB), 120)
+    until(f"{SMB} healthy", lambda: docker("inspect", "-f", "{{.State.Health.Status}}", cid).strip() == "healthy",
+          180, every=5)
+    state[f"{SMB}_cid"], state[f"{SMB}_ip"] = cid, ip_of(cid)
+    tp = testparm(cid)
+    save("testparm-setup.txt", tp)
     assert "server smb encrypt = required" in tp and "hosts allow = 10.0.0.0/8 172.16.0.0/12" in tp, tp[:1500]
+    # Each share at its own mount; Time Machine per person; the filter.
+    for name in ("Family", "Archive", "Lan"):
+        sect = section(tp, name)
+        assert re.search(rf"^\s*path = /shares/{share_id(name)}$", sect, re.M), f"[{name}]: {sect}"
+        assert mount_opts(cid, f"/shares/{share_id(name)}"), f"/shares/{share_id(name)} isn't a mount"
+    tm = section(tp, "Backups")
+    assert re.search(rf"^\s*path = /shares/{share_id('Backups')}/%u$", tm, re.M), tm
+    assert re.search(r"fruit:time machine = [Yy]es", tm) and re.search(r"fruit:time machine max size = 10240M\b", tm), tm
+    assert re.search(rf"^\s*hosts allow = {re.escape(LAN_OUT)}$", section(tp, "Lan"), re.M), section(tp, "Lan")
+    ro = mount_opts(cid, f"/shares/{share_id('Archive')}")
+    assert ro.split(",")[0] == "ro", f"Archive's mount: {ro}"
+    assert mount_opts(cid, f"/shares/{share_id('Family')}").split(",")[0] == "rw"
     state["setup"] = True
 
 
 def main() -> int:
     os.makedirs(ART, exist_ok=True)
     state["hub_ip"] = hub_ip()
-    check("setup: users, groups, settings, slot 1 = shared folder family (assigned), both enabled before any password",
-          setup)
+    check("setup: users, groups, settings, four shares added one step each and saved, their folders assigned by "
+          "address, Samba enabled before any password; each share at /shares/<id>, Archive read-only, Backups Time "
+          "Machine, Lan filtered", setup)
     if "setup" not in state:
         return report()
 
@@ -719,29 +824,27 @@ def main() -> int:
         # ── 2. fresh auth, shown once ──
         def fresh_auth():
             _, page, auth = ses["alice"]
-            state["alice_tm"] = create_password(page, auth, TM, "alice")
+            state["alice_smb"] = create_password(page, auth, SMB, "alice")
             state["n_hashes"] = record_hashes()
         check("fresh_auth: Create password → popup (prompt=login, max_age=0, pc_fresh) → exactly one more "
               "assertion → the password shown once; the same code again 403; gone after the dialog", fresh_auth)
 
         # ── 3. SMB ──
         def smb_tm():
-            needs("alice_tm")
-            cid, cip = state[f"{TM}_cid"], state[f"{TM}_ip"]
-            ok, out = until("alice lists TimeMachine-alice",
-                            lambda: (r := smb(cip, "TimeMachine-alice", "alice", state["alice_tm"]))[0] and r, 60, every=3)
+            needs("alice_smb")
+            cip = state[f"{SMB}_ip"]
+            ok, out = until("alice lists Backups (Time Machine)",
+                            lambda: (r := smb(cip, "Backups", "alice", state["alice_smb"]))[0] and r, 60, every=3)
             assert "blocks of size" in out or "blocks available" in out, out[-400:]
-            tp = docker("exec", cid, "testparm", "-s")
-            sect = tp.split("[TimeMachine-alice]", 1)
-            assert len(sect) == 2, f"no [TimeMachine-alice] in testparm: {tp[:1500]}"
-            body = sect[1].split("\n[", 1)[0]
-            assert re.search(r"fruit:time machine max size\s*=\s*10240M\b", body), body
-            uid = uid_of(TM, "alice")
+            uid = uid_of(SMB, "alice")
             assert 20000 <= uid <= 59999, f"alice's uid {uid} outside 20000–59999"
             state["alice_uid"] = uid
-            print(f"    alice: uid {uid}, max size 10240M", flush=True)
-        check("smb: smbclient -m SMB3 (encrypted) lists //…/TimeMachine-alice; testparm: fruit:time machine max "
-              "size = 10240M; uid in 20000–59999", smb_tm)
+            st = subprocess.run(["sudo", "stat", "-c", "%u:%g %a", os.path.join(BACKUPS, "alice")],
+                                capture_output=True, text=True).stdout.strip()
+            assert st == f"{uid}:{state['tm_gid']} 700", f"alice's Time Machine folder: {st!r}"
+            print(f"    alice: uid {uid}, her Backups folder {st}", flush=True)
+        check("smb: smbclient -m SMB3 (encrypted) lists Backups (Time Machine) as alice: her own subfolder "
+              "<uid>:<folder gid> 0700; uid in 20000–59999", smb_tm)
 
         def samba_passwords():
             for who in ("bob", "carol"):
@@ -769,20 +872,82 @@ def main() -> int:
         check("smb: bob and carol create Samba passwords (one assertion each); Home and Family list; carol "
               "(writer) writes to Family as <her uid>:<folder gid>", samba_passwords)
 
+        def per_share():
+            needs("carol_smb", "bob_smb", "alice_smb", "local_file")
+            cip = state[f"{SMB}_ip"]
+            ok, out = smb(cip, "Archive", "carol", state["carol_smb"])
+            assert ok and "carol-writer.txt" in out, f"carol can't list Archive (family's folder): {out[-400:]}"
+            ok, out = smb(cip, "Archive", "carol", state["carol_smb"], f"put {state['local_file']} carol-archive.txt")
+            assert not ok and re.search(r"NT_STATUS_(ACCESS_DENIED|MEDIA_WRITE_PROTECTED)", out), \
+                f"carol (a writer) wrote to the read-only Archive: {out[-400:]}"
+            assert not os.path.exists(os.path.join(FAMILY, "carol-archive.txt"))
+            ok, out = smb(cip, "Lan", "carol", state["carol_smb"])
+            assert not ok, f"Lan ({LAN_OUT}) let the gateway's client in: {out[-400:]}"
+            print(f"    Lan from the gateway: {(re.search(r'NT_STATUS_[A-Z_]+', out) or re.search('.*', out)).group(0)}", flush=True)
+            ok, out = smb(cip, "Backups", "alice", state["alice_smb"], f"put {state['local_file']} alice-backup.txt")
+            assert ok, f"alice can't write to her Backups folder: {out[-400:]}"
+            ok, out = until("bob lists Backups", lambda: (r := smb(cip, "Backups", "bob", state["bob_smb"]))[0] and r,
+                            30, every=2)
+            assert "alice-backup.txt" not in out, "bob sees alice's Time Machine files"
+            st = subprocess.run(["sudo", "stat", "-c", "%u:%g %a", os.path.join(BACKUPS, "bob")],
+                                capture_output=True, text=True).stdout.strip()
+            assert st == f"{state['bob_uid']}:{state['tm_gid']} 700", f"bob's Time Machine folder: {st!r}"
+        check("per_share: Archive is read-only (carol, a writer, can't write); Lan refuses the gateway's client; "
+              "bob's Backups is his own subfolder (alice's file isn't there)", per_share)
+
+        def ip_filter():
+            needs("carol_smb")
+            cid, cip = state[f"{SMB}_cid"], state[f"{SMB}_ip"]
+            save_shares({share_id("Lan"): {"allow_from": [LAN_IN]}})
+            until("carol lists Lan", lambda: smb(cip, "Lan", "carol", state["carol_smb"])[0], 60, every=2)
+            s = Session(cip, "Lan", "carol", state["carol_smb"])
+            try:
+                until("carol's Lan session open", lambda: sessions_of(cid, state["carol_uid"]), 30, every=1)
+                hub_ok("POST", f"/api/instances/{SMB}/settings/retry", {})
+
+                def warned():
+                    d = json.dumps(hub_get("/api/doctor"))
+                    return "share_filter_ineffective" in d and d
+                d = until("the doctor's share_filter_ineffective", warned, 90, every=5)
+                save("doctor-filter.json", d)
+            finally:
+                s.close()
+        check("ip_filter: Lan narrowed to the gateway's network lists for carol; with her session open the hook "
+              "reports share_filter_ineffective (the IP filter is not a security boundary)", ip_filter)
+
+        def policy_cut():
+            needs("carol_smb")
+            cid, cip = state[f"{SMB}_cid"], state[f"{SMB}_ip"]
+            assert smb(cip, "Lan", "carol", state["carol_smb"])[0], "carol can't list Lan before the cut"
+            s = Session(cip, "Lan", "carol", state["carol_smb"])
+            try:
+                until("carol's Lan session open", lambda: sessions_of(cid, state["carol_uid"]), 30, every=1)
+                t0 = time.time()
+                save_shares({share_id("Lan"): {"allow_from": [LAN_OUT]}})
+                until("carol's Lan session ended", lambda: sessions_gone(cid, state["carol_uid"]), 30, every=0.5)
+                summary(f"LATENCY allowed networks narrowed (carol, Lan): session ended after {time.time() - t0:.1f} s")
+            finally:
+                s.close()
+            ok, out = smb(cip, "Lan", "carol", state["carol_smb"])
+            assert not ok, f"carol connects to Lan after the cut: {out[-400:]}"
+            assert smb(cip, "Family", "carol", state["carol_smb"])[0], "carol lost Family too"
+        check("policy_cut: carol holds a Lan session; its allowed networks narrowed through the Hub: the session is "
+              "ended and a new connect refused (a reduced policy ends open sessions)", policy_cut)
+
         # ── 4. removal through the Hub ──
         def revoke_hub():
             needs("alice_uid")
             t_audit = time.time()
-            measure_revocation("hub-made removal (alice, users_timemachine)", state[f"{TM}_cid"], state[f"{TM}_ip"],
-                               "TimeMachine-alice", "alice", state["alice_tm"], state["alice_uid"],
-                               lambda: member("remove", "users_timemachine", "alice"), HUB_SLA_S)
+            measure_revocation("hub-made removal (alice, users_samba)", state[f"{SMB}_cid"], state[f"{SMB}_ip"],
+                               "Backups", "alice", state["alice_smb"], state["alice_uid"],
+                               lambda: member("remove", "users_samba", "alice"), HUB_SLA_S)
             ents = [e for e in audit() if e.get("action") == "credential.revoke_leave" and "alice" in json.dumps(e)
-                    and TM in json.dumps(e)]
+                    and SMB in json.dumps(e)]
             assert ents, f"no credential.revoke_leave for alice: {[e.get('action') for e in audit()][:30]}"
-            assert creds(TM)["alice"]["status"] == "revoked", creds(TM)["alice"]
+            assert creds(SMB)["alice"]["status"] == "revoked", creds(SMB)["alice"]
             print(f"    audit: {json.dumps(ents[0])[:300]} ({time.time() - t_audit:.0f} s)", flush=True)
-        check(f"revoke_hub: alice removed from users_timemachine through the Hub: session dropped and a new login "
-              f"refused within {HUB_SLA_S} s; audit credential.revoke_leave", revoke_hub)
+        check(f"revoke_hub: alice removed from users_samba through the Hub: her Backups session dropped and a new "
+              f"login refused within {HUB_SLA_S} s; audit credential.revoke_leave", revoke_hub)
 
         def demote():
             needs("carol_uid")
@@ -791,7 +956,7 @@ def main() -> int:
             try:
                 until("carol's Family session open", lambda: sessions_of(cid, state["carol_uid"]), 30, every=1)
                 t0 = time.time()
-                saved = hub_ok("PUT", f"/api/instances/{SMB}/settings", {"values": {"share1_writers": []}})
+                saved = save_shares({share_id("Family"): {"writers": None}})
                 try:
                     until("carol's write session ended", lambda: sessions_gone(cid, state["carol_uid"]), 30, every=0.5)
                 except AssertionError as e:
@@ -799,8 +964,7 @@ def main() -> int:
                     units = {u.get("unit"): {k: u.get(k) for k in ("ok", "skipped", "message", "error")}
                              for u in ((saved.get("deliveries") or {}).get("units") or {}).values()} \
                         if isinstance((saved.get("deliveries") or {}).get("units"), dict) else saved.get("deliveries")
-                    tp = docker("exec", cid, "testparm", "-s")
-                    fam = tp.split("[Family]", 1)[1].split("\n[", 1)[0] if "[Family]" in tp else "(no [Family])"
+                    fam = section(testparm(cid), "Family") or "(no [Family])"
                     raise AssertionError(f"{e}; the save's deliveries: {json.dumps(units)[:1200]}; "
                                          f"[Family] now: {' | '.join(ln.strip() for ln in fam.splitlines() if ln.strip())}")
                 took = time.time() - t0
@@ -813,7 +977,7 @@ def main() -> int:
             assert not ok and re.search(r"NT_STATUS_(ACCESS_DENIED|MEDIA_WRITE_PROTECTED)", out), \
                 f"carol (reader) could write to Family: {out[-400:]}"
             print(f"    carol as a reader: {re.search(r'NT_STATUS_[A-Z_]+', out).group(0)}", flush=True)
-        check("demote: share1_writers emptied through the Hub (carol stays a reader): her session is ended; a new "
+        check("demote: Family's writers emptied through the Hub (carol stays a reader): her session is ended; a new "
               "login lists Family; Samba refuses her write", demote)
 
         # ── 5. removal directly in LLDAP ──
@@ -969,6 +1133,26 @@ def main() -> int:
                 hub("DELETE", "/api/signin/templates/e2e-pw", {})
             hub("PUT", "/api/signin/methods/password", {"on": False})
 
+        def remove_share():
+            needs("setup")
+            before = time.time()
+            save_shares(remove=(share_id("Archive"),))
+            assert share_id("Archive") not in [i["id"] for i in shares_view()["items"]]
+            ents = [e for e in audit() if e.get("action") == "settings.record_remove" and share_id("Archive") in json.dumps(e)]
+            assert ents, f"no settings.record_remove for Archive: {[e.get('action') for e in audit()][:30]}"
+            cid = until("samba running after the removal", lambda: app(SMB), 300, every=3)
+            until("samba healthy", lambda: docker("inspect", "-f", "{{.State.Health.Status}}", app(SMB)).strip() == "healthy",
+                  300, every=5)
+            cid = app(SMB)
+            until("[Archive] gone", lambda: not section(testparm(cid), "Archive"), 120, every=3)
+            assert not mount_opts(cid, f"/shares/{share_id('Archive')}"), "Archive is still mounted"
+            assert section(testparm(cid), "Family"), "Family went with Archive"
+            assert os.path.exists(os.path.join(FAMILY, "readme.txt")), "a file of the folder was deleted"
+            state[f"{SMB}_cid"], state[f"{SMB}_ip"] = cid, ip_of(cid)
+            print(f"    Archive removed in {time.time() - before:.0f} s: {json.dumps(ents[0])[:300]}", flush=True)
+        check("remove_share: Archive removed through the Hub: audited settings.record_remove, gone from testparm and "
+              "unmounted, Family kept, no file deleted", remove_share)
+
         for who, (ctx, _, _) in ses.items():
             ctx.close()
         browser.close()
@@ -993,7 +1177,7 @@ def main() -> int:
     def visible():
         assert HASHES, "no hash recorded"
         hits = []
-        for inst in (TM, SMB):
+        for inst in (SMB,):
             cid = app(inst)
             hits += hash_hits(docker("inspect", cid).encode(), f"docker inspect {inst}")
             p = subprocess.run(["docker", "logs", cid], capture_output=True, timeout=60)
@@ -1006,7 +1190,7 @@ def main() -> int:
                       "tar", "cf", "-", "-C", "/d", ".", binary=True, timeout=300)
         hits += hash_hits(data, "hub_data")
         assert not hits, f"hash found in: {hits}"
-    check("visible: docker inspect of both containers and the Hub, the Hub's and the apps' logs, the whole "
+    check("visible: docker inspect of the app and the Hub, the Hub's and the apps' logs, the whole "
           "hub_data volume (state, audit, ops, archives): no hash", visible)
 
     # ── 7. core backup / restore voids every credential ──
@@ -1017,14 +1201,14 @@ def main() -> int:
         needs(pw_key)
         assert creds(SMB)["carol"]["status"] == "active", creds(SMB)["carol"]
         state["carol_active"] = state[pw_key]
-        # The apps hold hub_secrets (read-only subpath mounts) and keep
-        # running: ./portcullis restore must take them down itself.
+        # The app holds hub_secrets (a read-only subpath mount) and keeps
+        # running: ./portcullis restore must take it down itself.
         def holders():
             users = docker("ps", "--filter", f"volume={SECRETS_VOLUME}", "--format", "{{.Names}}").split()
-            apps = [n for n in users if n.startswith(("portcullis-samba", "portcullis-timemachine"))]
-            return len(apps) == 2 and users
-        # Both running (a restart the Hub queued earlier may still be on its way).
-        users = until(f"both apps running and mounting {SECRETS_VOLUME}", holders, 300, every=5)
+            apps = [n for n in users if n.startswith("portcullis-samba")]
+            return len(apps) == 1 and users
+        # Running (a restart the Hub queued earlier may still be on its way).
+        users = until(f"samba running and mounting {SECRETS_VOLUME}", holders, 300, every=5)
         until("samba healthy", lambda: docker("inspect", "-f", "{{.State.Health.Status}}", app(SMB)).strip() == "healthy",
               180, every=5)
         OBS.append(f"containers mounting {SECRETS_VOLUME} before the core restore: {sorted(users)}")
@@ -1048,14 +1232,13 @@ def main() -> int:
         out = scrub(p.stdout + p.stderr)
         print("\n".join("    restore: " + ln for ln in out.splitlines()[-25:]), flush=True)
         assert p.returncode == 0, f"./portcullis restore with the apps running: rc {p.returncode}"
-        for proj in (f"portcullis-{SMB}", f"portcullis-{TM}"):
+        for proj in (f"portcullis-{SMB}",):
             assert re.search(rf"Taken down for the restore and NOT started again:.*\b{re.escape(proj)}\b", out), \
                 f"the restore didn't report {proj} as taken down"
             left = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={proj}").split()
             assert not left, f"{proj} has containers after the restore (it must stay down): {left}"
         vols = docker("volume", "ls", "-q").split()
-        assert "portcullis_samba-homes" in vols and "portcullis_timemachine-data" in vols, \
-            f"the apps' volumes were not kept: {vols}"
+        assert "portcullis_samba-homes" in vols, f"the app's volumes were not kept: {vols}"
         try:
             state["hub_ip"] = until("the Hub after the restore", lambda: hub_ip(), 180, every=5)
             until("the Hub answers", lambda: hub("GET", "/api/directory")[0] == 200, 300, every=5)
@@ -1081,8 +1264,8 @@ def main() -> int:
         assert "NT_STATUS_LOGON_FAILURE" in out, f"NT_STATUS_LOGON_FAILURE not in smbclient output: {out[:500]}"
         p = subprocess.run(["docker", "logs", container("portcullis", "hub")], capture_output=True, timeout=60)
         assert not hash_hits(p.stdout + p.stderr, "hub logs"), "a hash in the Hub's logs after the restore"
-    check("restore_core: ./portcullis backup (no hash in it) → ./portcullis restore with both apps running: it takes "
-          "them down (volumes kept, reported, not restarted), voids every credential (epoch missing), no hash file "
+    check("restore_core: ./portcullis backup (no hash in it) → ./portcullis restore with Samba running: it takes "
+          "it down (volumes kept, reported, not restarted), voids every credential (epoch missing), no hash file "
           "left; carol's password fails after Samba is restarted from the Hub", restore_core)
 
     for k, v in LATENCY.items():

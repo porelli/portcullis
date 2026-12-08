@@ -2433,7 +2433,7 @@ rs_setup() {
   rm -rf "$WORK/rs-root" "$WORK/rs-backup"; mkdir -p "$WORK/rs-root/backups" "$WORK/rs-backup"
   echo 'CURRENT=1' > "$WORK/rs-root/.env"; echo 'RESTORED=1' > "$WORK/rs-backup/.env"
   printf '{"created":"x","domain":"d"}' > "$WORK/rs-backup/MANIFEST.json"
-  printf 'c1 portcullis\nc2 portcullis-samba\nc3 portcullis-timemachine\nc4 portcullis-samba\n' > "$STUB_DIR/rs-ctr"
+  printf 'c1 portcullis\nc2 portcullis-samba\nc3 portcullis-samba-b\nc4 portcullis-samba\n' > "$STUB_DIR/rs-ctr"
   rm -f "$STUB_DIR"/rs-fail-*; : > "$STUB_DIR/calls"
 }
 line_of() { grep -n -m1 -e "$1" "$STUB_DIR/calls" | cut -d: -f1; }
@@ -2442,15 +2442,15 @@ rs_setup
 rs_restore; rc=$?
 stop_hub=$(line_of "^compose --project-directory .* stop hub$")
 down_samba=$(line_of '^compose -p portcullis-samba down$')
-down_tm=$(line_of '^compose -p portcullis-timemachine down$')
+down_sb=$(line_of '^compose -p portcullis-samba-b down$')
 down_core=$(line_of "^compose --project-directory .* down$")
 rm_pg=$(line_of '^volume rm -f portcullis_postgres_data')
-if [ "$rc" = 3 ] && [ -n "$stop_hub" ] && [ -n "$down_samba" ] && [ -n "$down_tm" ] && [ -n "$down_core" ] && [ -n "$rm_pg" ] \
-   && [ "$stop_hub" -lt "$down_samba" ] && [ "$stop_hub" -lt "$down_tm" ] \
-   && [ "$down_samba" -lt "$down_core" ] && [ "$down_tm" -lt "$down_core" ] && [ "$down_core" -lt "$rm_pg" ]; then
+if [ "$rc" = 3 ] && [ -n "$stop_hub" ] && [ -n "$down_samba" ] && [ -n "$down_sb" ] && [ -n "$down_core" ] && [ -n "$rm_pg" ] \
+   && [ "$stop_hub" -lt "$down_samba" ] && [ "$stop_hub" -lt "$down_sb" ] \
+   && [ "$down_samba" -lt "$down_core" ] && [ "$down_sb" -lt "$down_core" ] && [ "$down_core" -lt "$rm_pg" ]; then
   t_pass "restore: Hub stopped, then apps taken down, then core down, then volumes touched (correct order)"
 else
-  t_fail "restore: order wrong (rc=$rc stop_hub=$stop_hub samba=$down_samba tm=$down_tm core=$down_core rm_pg=$rm_pg): $(tr '\n' '|' < "$STUB_DIR/calls")"
+  t_fail "restore: order wrong (rc=$rc stop_hub=$stop_hub samba=$down_samba samba_b=$down_sb core=$down_core rm_pg=$rm_pg): $(tr '\n' '|' < "$STUB_DIR/calls")"
 fi
 expect_eq "restore's last line (T24): authenticator apps and passkeys removed since the backup work again" \
   "$(bash -c "source '$HERE/../scripts/lib/common.sh'; source '$HERE/../scripts/lib/backup.sh'; _restore_lost_devices_note" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')" \
@@ -2520,7 +2520,7 @@ STUB
 chmod +x "$WORK/bin/docker"
 
 rs_setup
-touch "$STUB_DIR/rs-fail-portcullis-timemachine"
+touch "$STUB_DIR/rs-fail-portcullis-samba-b"
 rs_restore; rc=$?
 if [ "$rc" != 0 ] && [ "$rc" != 3 ] && ! grep -q -e '--project-directory .* down$' -e '^volume rm' -e '^run ' "$STUB_DIR/calls" \
    && [ "$(cat "$WORK/rs-root/.env")" = "CURRENT=1" ] && [ -z "$(ls "$WORK/rs-root/backups")" ] \
