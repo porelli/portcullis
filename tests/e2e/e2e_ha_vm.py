@@ -1685,13 +1685,23 @@ def pg_loss_drill(tag: str, how: str) -> dict:
             else:
                 vm(h, "sudo systemctl reboot", check=False, timeout=30, mux=False)
         fails: list = []
+        others: set[str] = set()  # another node NotReady meanwhile (a flap)
         t_loop = time.time()
         for i in range(90):
             ti = time.time()
             if i == 3:
                 act()
-            if "t" in times and "nr" not in times and not node_ready(node):
-                times["nr"] = time.time()
+            if "t" in times:
+                try:
+                    for n in Kj("get", "nodes")["items"]:
+                        nm = n["metadata"]["name"]
+                        up = any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])
+                        if nm == node and not up and "nr" not in times:
+                            times["nr"] = time.time()
+                        elif nm != node and not up:
+                            others.add(nm)
+                except Exception:  # noqa: BLE001  (the API moving: next round)
+                    pass
             if not s.signin():
                 fails.append((i, time.time() - times.get("t", ti)))
             time.sleep(max(0.2, 2 - (time.time() - ti)))
@@ -1700,7 +1710,8 @@ def pg_loss_drill(tag: str, how: str) -> dict:
         prim = pg_primary()
         res = {"notready_s": round(times.get("nr", 0) - t, 1) if "nr" in times else None, "writes_gap_s": round(gap, 1),
                "signin_fails": len(fails), "signin_window_s": round(fails[-1][1] - fails[0][1] + 2, 1) if fails else 0.0,
-               "first_fail_s": round(fails[0][1], 1) if fails else None, "new_primary": prim, "loop_s": round(time.time() - t_loop)}
+               "first_fail_s": round(fails[0][1], 1) if fails else None, "new_primary": prim, "loop_s": round(time.time() - t_loop),
+               "others_notready": sorted(others)}
         note(f"{tag}: {node} lost → NotReady {res['notready_s']} s, writes resumed {res['writes_gap_s']} s after, "
              f"{outage(fails, 0)} ({res['signin_window_s']} s window), primary {p0} → {prim}")
     finally:
@@ -1717,8 +1728,9 @@ def pg_loss_drill(tag: str, how: str) -> dict:
     got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;").split()}
     lost = sorted(want - got)
     res["committed"], res["lost"] = len(want), len(lost)
-    note(f"{tag}: {len(want)} commits acknowledged, {len(lost)} lost")
+    note(f"{tag}: {len(want)} commits acknowledged, {len(lost)} lost; other nodes NotReady meanwhile: {res['others_notready'] or 'none'}")
     assert not lost, f"committed rows lost: {lost[:20]}"
+    assert not res["others_notready"], f"other nodes went NotReady while {node} was lost: {res['others_notready']}"
     psql(pg_primary(), "DROP TABLE e2e_ha_rows;")
     save(f"{tag}.json", json.dumps(res))
     return res
