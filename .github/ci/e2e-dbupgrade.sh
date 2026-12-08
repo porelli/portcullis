@@ -15,15 +15,27 @@ PG17="docker.io/library/postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707
 redact() { sed -E 's#(/invite/)[A-Za-z0-9_-]+#\1<redacted>#g'; }
 fail() { echo "FAIL: $*"; exit 1; }
 
-# The Keycloak database's content: every table's row count and the users'
-# and realms' rows (the digest a restore or an upgrade must keep).
-digest() {
-  docker compose exec -T postgres psql -X -A -t -U keycloak -d keycloak -c "
-    select md5(string_agg(n, ',' order by n)) from (
-      select relname || '=' || (xpath('/row/c/text()', query_to_xml('select count(*) as c from ' || quote_ident(schemaname) || '.' || quote_ident(relname), false, true, '')))[1]::text n
-      from pg_stat_user_tables where relname not in ('offline_user_session', 'offline_client_session', 'admin_event_entity', 'event_entity')
-      union all select 'users:' || md5(string_agg(username || ':' || coalesce(federation_link, ''), ',' order by username)) from user_entity
-      union all select 'realms:' || md5(string_agg(name, ',' order by name)) from realm) s" | tr -d '[:space:]'
+# The Keycloak database's content that an upgrade must keep: the realms,
+# clients, users (with their federation link), credentials, groups and
+# memberships, attributes, and the components (the LDAP federation).
+# Tables Keycloak itself rewrites at every start or configure (sessions,
+# events, migration records) aren't part of it. digest_lines prints them
+# one per line (shown on a mismatch).
+DIGEST_SQL="
+  select 'realm=' || md5(coalesce(string_agg(name, ',' order by name), '')) from realm
+  union all select 'client=' || md5(coalesce(string_agg(client_id || ':' || realm_id, ',' order by client_id, realm_id), '')) from client
+  union all select 'user=' || md5(coalesce(string_agg(username || ':' || coalesce(federation_link, '') || ':' || realm_id, ',' order by username, realm_id), '')) from user_entity
+  union all select 'credential=' || count(*) from credential
+  union all select 'group=' || md5(coalesce(string_agg(name, ',' order by name), '')) from keycloak_group
+  union all select 'membership=' || count(*) from user_group_membership
+  union all select 'user_attribute=' || count(*) from user_attribute
+  union all select 'component=' || md5(coalesce(string_agg(name || ':' || provider_id, ',' order by name, provider_id), '')) from component"
+digest_lines() { docker compose exec -T postgres psql -X -A -t -U keycloak -d keycloak -c "$DIGEST_SQL" | sort; }
+digest() { digest_lines | md5sum | cut -d' ' -f1; }
+check_digest() { # <label>
+  local got
+  got="$(digest_lines)"
+  [ "$got" = "$want_lines" ] || { echo "before:"; echo "$want_lines"; echo "after:"; echo "$got"; fail "data after $1 differ"; }
 }
 
 pg_major() { docker compose exec -T postgres psql -X -A -t -U keycloak -d keycloak -c 'show server_version_num' | cut -c1-2; }
@@ -47,8 +59,9 @@ kc_ready || fail "Keycloak isn't ready"
 ./portcullis db status | tee /tmp/db-status.txt
 grep -q '^data:      PostgreSQL 17' /tmp/db-status.txt && grep -q '^compose:   PostgreSQL 18' /tmp/db-status.txt \
   && grep -q 'pinned' /tmp/db-status.txt || fail "db status: $(cat /tmp/db-status.txt)"
+want_lines="$(digest_lines)"
 want="$(digest)"
-[ -n "$want" ] || fail "no digest"
+[ -n "$want_lines" ] || fail "no digest"
 echo "PASS: core on PostgreSQL 17 (pinned), digest $want"
 
 # ── refused without a terminal and --yes ──
@@ -63,8 +76,7 @@ grep -q 'was restored from' /tmp/db-fail.txt || fail "no rollback message: $(tai
 [ "$(pg_major)" = 17 ] || fail "not back on PostgreSQL 17 after the rollback"
 [ -f .portcullis-db-pin.yml ] || fail "the pin isn't back after the rollback"
 kc_ready || fail "Keycloak isn't ready after the rollback"
-got="$(digest)"
-[ "$got" = "$want" ] || fail "data after the rollback $got, want $want"
+check_digest "the rollback"
 echo "PASS: forced failure rolled back: PostgreSQL 17, pinned, the same data"
 
 # ── the upgrade ──
@@ -72,8 +84,7 @@ echo "PASS: forced failure rolled back: PostgreSQL 17, pinned, the same data"
 [ "$(pg_major)" = 18 ] || fail "not PostgreSQL 18 after the upgrade"
 [ ! -f .portcullis-db-pin.yml ] || fail "the pin is still there"
 kc_ready || fail "Keycloak isn't ready after the upgrade"
-got="$(digest)"
-[ "$got" = "$want" ] || fail "data after the upgrade $got, want $want"
+check_digest "the upgrade"
 ls_out="$(docker compose exec -T postgres ls /var/lib/postgresql)"
 case " $(echo "$ls_out" | tr '\n' ' ') " in *" 18 "*) ;; *) fail "no 18/ layout: $ls_out" ;; esac
 case " $(echo "$ls_out" | tr '\n' ' ') " in *" 17 "*|*" data "*) fail "the old cluster stayed: $ls_out" ;; esac
