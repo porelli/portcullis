@@ -97,6 +97,17 @@ h="$1"; shift; cmd="$*"
 printf '%s: %s\n' "$h" "$cmd" >> "$F/log"
 case "$cmd" in
   *"roots/0"*|*"pebble/ca.crt"*|*"ca-chain.crt"*) cat "$F/cert.pem"; exit 0 ;;
+  *":8054/"*) # the fake zone's API: get / append ($F/zone: the live records)
+    req="$(cat)"; printf '%s\n' "$req" >> "$F/zone-calls"
+    case "$(jq -r .op <<<"$req")" in
+      get) jq -c '{records: .}' "$F/zone" 2>/dev/null || echo '{"records": []}' ;;
+      append) jq -c .records <<<"$req" > "$F/zone"; echo '{"records": []}' ;;
+    esac; exit 0 ;;
+  *"cat > ~/e2e-ha/golden-zone.json"*) cat > "$F/golden-zone.json"; exit 0 ;;
+  *"cat ~/e2e-ha/golden-zone.json"*) cat "$F/golden-zone.json" 2>/dev/null; exit 0 ;;
+  *"get secret frontdoor-acme"*) exit 0 ;;
+  *"golden-flip.sh && chmod"*) cat > "$F/golden-flip.sh"; exit 0 ;;
+  *"~/e2e-ha/golden-flip.sh"*) echo "flip: done"; exit "${FAKE_FLIP_RC:-0}" ;;
   *"ha status --json"*) cat "$F/status.json"; exit 0 ;;
   *"get deployments,statefulsets -o json"*) echo '{"items": [{"spec": {"replicas": 1}, "status": {"readyReplicas": 1}}]}'; exit 0 ;;
   *) [ -t 0 ] || cat >/dev/null; exit 0 ;;
@@ -112,8 +123,10 @@ echo '{"ha": true, "enable": {"done": [{"step": "status"}]}, "hub": {"checklist"
 export PATH="$W/bin:$PATH" FAKE_AWS="$W/aws" FAKE_VM="$W/vm" E2E_HA_VM_DIR="$W/d" HUB_SRC="$W/no-hub" RUNNER_TEMP="$W" FAKE_HOSTKEY="$KEY"
 unset GITHUB_STEP_SUMMARY GITHUB_ENV HUB_LOCAL KEYCLOAK_LOCAL
 
-reset_world() { # the four instances, no snapshots
-  rm -rf "$W/aws/inst" "$W/aws/snaps" "$W/aws/log" "$W/vm/log" "$W/d"/golden-*
+reset_world() { # the four instances, no snapshots; the live zone holds records, the saved one too
+  rm -rf "$W/aws/inst" "$W/aws/snaps" "$W/aws/log" "$W/vm/log" "$W/d"/golden-* "$W/vm/zone-calls" "$W/vm/golden-flip.sh"
+  echo '[{"name": "@", "type": "A", "ttl": 60, "data": "192.0.2.1"}, {"name": "*", "type": "A", "ttl": 60, "data": "192.0.2.1"}]' > "$W/vm/zone"
+  jq -c '{records: .}' "$W/vm/zone" > "$W/vm/golden-zone.json"
   mkdir -p "$W/aws/inst" "$W/aws/snaps"
   mk_inst vm1 us-west-2; mk_inst vm2 us-west-2; mk_inst vm3 us-west-2; mk_inst vm4 us-east-2
 }
@@ -177,6 +190,7 @@ expect_not_in "restore: vm2 never replaced" "$(cat "$W/aws/log")" "i-0fakevm2"
 
 # 4. restore: every VM's root volume replaced in place from its snapshot of the set, the marker.
 reset_world
+rm -f "$W/vm/zone"   # the fake zone after the restore's boot: empty
 mk_inst vm3 us-west-2 stopped
 add_set 20261201T000000Z-aaaaaaa "$INFRA"
 add_set 20261202T000000Z-bbbbbbb "$INFRA"
@@ -195,6 +209,11 @@ expect_not_in "restore: no snapshot deleted" "$log" "delete-snapshot"
 expect_not_in "restore: no tagging call" "$log" "create-tags"
 expect_in "restore: the marker" "$(cat "$W/d/golden-restored" 2>/dev/null)" "20261202T000000Z-bbbbbbb of 0123456789ab"
 expect_in "restore: every VM lit" "$(cat "$W/vm/log")" "vm4: sudo e2e-ha-host light"
+expect_rc "restore: the fake zone's records put back" "$(jq -c . "$W/vm/zone" 2>/dev/null)" "$(jq -c .records "$W/vm/golden-zone.json")"
+expect_in "restore: the zone loaded before any VM was lit" "$(grep -n -E 'e2e-ha-host light|8054' "$W/vm/log" | head -1)" "8054"
+expect_in "restore: the stale Pebble account dropped (its exact key)" "$(cat "$W/vm/log")" "/data/frontdoor-10.0.0.1-14443-$(printf '%s' https://10.0.0.1:14443/dir | sha256sum | cut -c1-8)"
+expect_in "restore: the CLI's own flip" "$(cat "$W/vm/golden-flip.sh" 2>/dev/null)" 'dns_flip_main_account "$uri"'
+expect_in "restore: the flip ran" "$(cat "$W/vm/log")" "vm1: ~/e2e-ha/golden-flip.sh"
 expect_rc "restore: no instance or snapshot id in the output" "$(noids <<<"$out" | wc -l | tr -d ' ')" 0
 expect_in "restore: keep-check then says up" "$(E2E_HA_VM_BASE=golden bash .github/ci/e2e-ha-vm-setup.sh keep-check 2>&1)" "keep: up (vm_base=golden"
 
@@ -205,6 +224,16 @@ out="$(FAKE_RRV_STATE=failed bash "$G" restore 2>&1)"; rc=$?
 expect_rc "restore: a failed replacement → fails" "$rc" 1
 expect_in "restore: says the replacement failed" "$out" "the root volume replacement failed"
 [ ! -s "$W/d/golden-restored" ] && ok "restore: no marker after a failed replacement" || bad "restore: a marker after a failed replacement"
+
+# 4c. a zone the front door already wrote is left alone; a failed flip fails the restore (no marker).
+reset_world
+add_set 20261202T000000Z-bbbbbbb "$INFRA"
+out="$(FAKE_FLIP_RC=3 bash "$G" restore 2>&1)"; rc=$?
+expect_in "restore: a zone with records is left as it is" "$out" "the fake zone already holds records: left as it is"
+expect_not_in "restore: no append over a written zone" "$(cat "$W/vm/zone-calls")" '"op":"append"'
+expect_rc "restore: a failed flip → fails" "$rc" 1
+expect_in "restore: says the flip failed" "$out" "CAA account flip after the restore failed (3)"
+[ ! -s "$W/d/golden-restored" ] && ok "restore: no marker after a failed flip" || bad "restore: a marker after a failed flip"
 
 # 5. host keys that aren't the pinned ones: refused.
 reset_world
@@ -249,6 +278,8 @@ out="$(bash "$G" save 2>&1)"; rc=$?
 expect_rc "save: exit 0" "$rc" 0
 log="$(cat "$W/aws/log")"
 expect_in "save: every VM held" "$(cat "$W/vm/log")" "vm3: sudo e2e-ha-host hold"
+expect_rc "save: the fake zone saved on vm1" "$(jq -c .records "$W/vm/golden-zone.json")" "$(jq -c . "$W/vm/zone")"
+expect_in "save: the zone saved before the holds" "$(grep -n -E 'e2e-ha-host hold|golden-zone' "$W/vm/log" | head -1)" "golden-zone"
 expect_in "save: vm4 snapshotted in its region" "$log" "--region us-east-2 --output json create-snapshots --instance-specification InstanceId=i-0fakevm4000000,ExcludeBootVolume=false"
 expect_in "save: tagged at creation" "$log" '"Key":"portcullis-ci","Value":"ha-vm-golden"'
 expect_in "save: the set's VM tag" "$log" '"Key":"pc-golden-vm","Value":"vm2"'

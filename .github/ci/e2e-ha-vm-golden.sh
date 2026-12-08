@@ -12,7 +12,8 @@
 #
 #   tools      the AWS CLI (pip, hashed: .github/ci/ec2-runner/requirements-awscli.txt)
 #   save       (vm_base=refresh, after a fresh install) a new golden set:
-#              the install healthy; every VM's next boot held dark
+#              the install healthy; the fake zone's records saved on vm1
+#              (it keeps them in memory); every VM's next boot held dark
 #              (e2e-ha-host hold: nothing starts, the node cut); the four
 #              stopped together (a clean shutdown); one EBS snapshot of each
 #              root volume (CreateSnapshots of the instance), tagged with the
@@ -29,7 +30,9 @@
 #              volume deleted): the same instance, private address, Elastic
 #              IP and host keys, so the inventory and the pinned known_hosts
 #              stay valid; the host keys checked anyway (a mismatch fails);
-#              every VM lit; healthy within 25 min → $D/golden-restored (then
+#              the fake zone's records put back, every VM lit; healthy
+#              within 25 min; the front door's ACME account made again at
+#              the restarted Pebble (below) → $D/golden-restored (then
 #              keep-check says `up`: this checkout's images and code go up
 #              onto it)
 #   prune      keep the newest complete set and the one before; delete
@@ -39,6 +42,17 @@
 #              address, no id (tests/test_ha_vm_golden.sh runs it against
 #              a fake aws)
 #   sets       the sets (JSON)
+#
+# vm1's fixtures keep their state in memory, and a restore boots vm1: the
+# fake zone comes back empty (its records are saved with the set and put
+# back before anything starts) and Pebble forgets every account, with new,
+# random account URLs on a new registration. The front door's stored
+# account then gets accountDoesNotExist, and a certificate of another
+# account is never renewed on its own (it waits for the CAA flip). So the
+# restore drops the stale Pebble account from frontdoor-acme and runs the
+# CLI's own flip (dns_frontdoor_account_uri registers the new account,
+# dns_flip_main_account relaxes, settles, orders and re-pins), as ha
+# enable's step 9 does on a fresh install.
 #
 # Nothing here prints an address, an instance's or a snapshot's id or the
 # account: VM names and the set id only.
@@ -142,6 +156,70 @@ pick() {
 
 this_stamp() { bash "$SETUP" keep-stamp; }
 
+
+# ── vm1's fixtures (the fake zone, Pebble) ──
+zone_api() { # zone_api <json on stdin> — the fake zone's API on vm1 (its JSON answer)
+  # shellcheck disable=SC2029  # the address is expanded here
+  vm vm1 "curl -fsS --max-time 20 -X POST -H 'Content-Type: application/json' --data-binary @- http://$(field vm1 private):8054/"
+}
+zone_save() {
+  local out
+  out="$(jq -cn --arg z "$(inv .domain)." '{op: "get", zone: $z, token: "e2e-golden"}' | zone_api)" || fail "the fake zone on vm1 doesn't answer"
+  jq -e '(.records | length) > 0 and (.error // "") == ""' <<<"$out" >/dev/null || fail "the fake zone holds no record of the domain: nothing to save"
+  printf '%s\n' "$out" | vm vm1 'umask 077; cat > ~/e2e-ha/golden-zone.json'
+  echo "golden: the fake zone's $(jq '.records | length' <<<"$out") records saved"
+}
+zone_back() {
+  local i out="" saved
+  saved="$(vm vm1 'cat ~/e2e-ha/golden-zone.json 2>/dev/null')" || true
+  jq -e '(.records | length) > 0' <<<"$saved" >/dev/null 2>&1 || fail "the set holds no saved fake zone (~/e2e-ha/golden-zone.json on vm1)"
+  for i in $(seq 1 36); do
+    out="$(jq -cn --arg z "$(inv .domain)." '{op: "get", zone: $z, token: "e2e-golden"}' | zone_api 2>/dev/null)" && break
+    sleep 5
+  done
+  [ -n "$out" ] || fail "the fake zone on vm1 doesn't answer after the restore"
+  if [ "$(jq '.records | length' <<<"$out")" != 0 ]; then note "the fake zone already holds records: left as it is"; return 0; fi
+  out="$(jq -c --arg z "$(inv .domain)." '{op: "append", zone: $z, token: "e2e-golden", records: .records}' <<<"$saved" | zone_api)" \
+    || fail "the fake zone's records couldn't be put back"
+  jq -e '(.error // "") == ""' <<<"$out" >/dev/null || fail "the fake zone refused its records: $(jq -r .error <<<"$out")"
+  note "the fake zone's $(jq '.records | length' <<<"$saved") records put back"
+}
+pebble_account_again() {
+  # The stale account (AccountKeyFor: frontdoor-<host:port, : as ->-<8 hex
+  # of sha256 of the CA URL>) out of frontdoor-acme, then the CLI's flip.
+  local priv ca key rc=0 i
+  priv="$(field vm1 private)"; ca="https://$priv:14443/dir"
+  key="frontdoor-$priv-14443-$(printf '%s' "$ca" | sha256sum | cut -c1-8)"
+  # shellcheck disable=SC2029  # the key is expanded here
+  vm vm1 "sudo k3s kubectl -n portcullis get secret frontdoor-acme -o json | jq -e --arg k '$key' '.data | has(\$k)' >/dev/null \
+    && sudo k3s kubectl -n portcullis patch secret frontdoor-acme --type=json -p '[{\"op\": \"remove\", \"path\": \"/data/$key\"}]' >/dev/null" \
+    || fail "the front door's Pebble account isn't in frontdoor-acme"
+  vm vm1 'cat > ~/e2e-ha/golden-flip.sh && chmod 700 ~/e2e-ha/golden-flip.sh' <<'EOF'
+#!/bin/bash
+# e2e-ha-vm golden restore: the CLI's own CAA account flip (ha enable step 9's), run from its libraries.
+set -euo pipefail
+set -a; . ~/e2e-ha/env; set +a
+cd ~/portcullis
+PORTCULLIS_HOME="$PWD" PORTCULLIS_LIB="$PWD/scripts/lib" PORTCULLIS_ROOT="$PWD" PORTCULLIS_CALLER_PWD="$PWD"
+libs="$(sed -n 's/^for _lib in \(.*\); do$/\1/p' portcullis)"
+[ -n "$libs" ] || { echo "the CLI's library list wasn't found" >&2; exit 3; }
+for _lib in $libs; do . "$PORTCULLIS_LIB/$_lib.sh"; done
+need_env
+uri="$(dns_frontdoor_account_uri)"
+dns_flip_main_account "$uri"
+EOF
+  for i in 1 2; do
+    rc=0
+    # shellcheck disable=SC2088  # the remote shell expands ~
+    vm vm1 '~/e2e-ha/golden-flip.sh' > "$D/golden-flip.log" 2>&1 || rc=$?
+    sed -E 's#https?://[^ ]*/my-account/[0-9a-f]+#<account>#g' "$D/golden-flip.log" | tail -8
+    [ "$rc" = 1 ] || break
+    echo "golden: the flip isn't settled yet: once more"
+  done
+  [ "$rc" = 0 ] || fail "the front door's CAA account flip after the restore failed ($rc)"
+  note "the front door's ACME account made again at the restarted Pebble, its certificate ordered and the CAA re-pinned"
+}
+
 # ── save ──
 save_hold() { vm "$1" 'sudo e2e-ha-host hold'; }
 save_stop() { E "$(region "$1")" stop-instances --instance-ids "$(iid "$1")" >/dev/null; wait_state "$1" stopped 60; }
@@ -203,6 +281,7 @@ save() {
   # The tracked files of this commit (keep-up removes the ones a later
   # commit no longer tracks from the restored tree).
   git ls-files | vm vm1 'cat > ~/e2e-ha/files.txt'
+  zone_save
   local t0; t0=$(date +%s)
   # shellcheck disable=SC2046
   each save_hold $(vms) || fail "a VM's next boot couldn't be held"
@@ -303,6 +382,7 @@ restore() {
   # shellcheck disable=SC2046
   each ssh_back $(vms) || fail "a restored VM doesn't answer over SSH with its pinned host key"
   for v in $(vms); do hostkeys "$v"; done
+  zone_back
   # shellcheck disable=SC2046
   each light $(vms) || fail "a restored VM couldn't be lit"
   if ! wait_healthy 25; then
@@ -310,6 +390,7 @@ restore() {
     return 0
   fi
   trust_again
+  pebble_account_again
   jq -r '"\(.set) of \(.commit[0:12])"' <<<"$PICK" > "$D/golden-restored"
   note "golden set $(jq -r .set <<<"$PICK"): restored and healthy after $(( $(date +%s) - t0 )) s"
 }
