@@ -45,6 +45,18 @@ Scenarios (brief Task 33):
   ha_vm_nat_relay         vm2's inbound mesh port (UDP 51830) closed to the
                           other sites: vm2 ↔ vm4 keeps working through vm1,
                           and sign-in is unaffected.
+  ha_vm_snr_without_workers  (HA follow-ups 7) no node carries SNR's worker
+                          label: vm4 isolated never resets; with vm4 off a
+                          partitioned server self-fences within T_fence.
+  ha_vm_pg_primary_crash / ha_vm_pg_primary_reboot  (HA follow-ups 7) the
+                          Postgres primary's node crashed / rebooted cleanly
+                          under a writer and sign-ins: measured, no commit
+                          lost.
+  ha_vm_relay_silent_pair (HA follow-ups 7, relay B) vm2 ↔ vm4's direct path
+                          silenced: relayed through a main server, direct
+                          again at the retry.
+  ha_vm_wan_no_flap       (HA follow-ups 7) the RTT limits plus a 12 s
+                          blackout: no node goes NotReady.
   ha_vm_revoke_restarts   the agent-token fix (2026-11-22): revoke the agent
                           then a server; after each, every surviving server
                           restarts (alone, together, a reboot) and comes back
@@ -81,6 +93,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1482,6 +1495,302 @@ def ha_vm_nat_relay() -> None:
     settle()
 
 
+# ── HA follow-ups 7: relay B, SNR without workers, unclean / clean loss ──
+
+RELAY_TAG = "e2e-relay-b"
+
+
+def mesh_pub(h: str) -> str:
+    return vm(h, "sudo wg show pcmesh public-key", timeout=20).strip()
+
+
+def wg_endpoint_ip(src_vm: str, peer_pub: str) -> str:
+    """The address src_vm's pcmesh uses for the peer with key peer_pub ("" none)."""
+    for ln in vm(src_vm, "sudo wg show pcmesh endpoints", timeout=20).splitlines():
+        parts = ln.split()
+        if len(parts) == 2 and parts[0] == peer_pub and parts[1] != "(none)":
+            return parts[1].rsplit(":", 1)[0]
+    return ""
+
+
+def silence_pair(a: str, b: str, on: bool) -> list[str]:
+    """Drop every pcmesh packet between VMs a and b (UDP 51830, both ways,
+    on both ends, by the addresses each end's device uses for the other and
+    their inventory addresses), tagged so the drill alone removes them. The
+    rest of the mesh is untouched."""
+    done = []
+    for here, there in ((a, b), (b, a)):
+        if on:
+            ips = {wg_endpoint_ip(here, mesh_pub(there))} | {VMS[there].get(k, "") for k in ("public", "private")}
+            for ip in sorted(i for i in ips if re.fullmatch(r"[0-9.]+", i or "")):
+                for rule in (f"INPUT -p udp -s {ip} --sport 51830", f"OUTPUT -p udp -d {ip} --dport 51830"):
+                    vm(here, f"sudo iptables -I {rule} -m comment --comment {RELAY_TAG} -j DROP", timeout=20)
+                done.append(f"{here}×{ip}")
+        else:
+            out = vm(here, f"sudo iptables -S | grep -- '--comment {RELAY_TAG}' || true", timeout=20, check=False)
+            for ln in out.splitlines():
+                if ln.startswith("-A "):
+                    vm(here, "sudo iptables -D " + ln[3:], timeout=20, check=False)
+            left = vm(here, f"sudo iptables -S | grep -c -- '--comment {RELAY_TAG}' || true", timeout=20, check=False).strip()
+            assert left in ("", "0"), f"{here}: relay-drill rules left: {left}"
+    return done
+
+
+def ha_vm_relay_silent_pair() -> None:
+    """HA follow-ups 7, item 1 (relay B): vm2 ↔ vm4's direct path silenced
+    (every UDP 51830 packet between them dropped on both ends; both still
+    reach the rest of the mesh). Within 12 min the Hub plans the pair, both
+    ways, through one common reachable main server; vm2 ↔ vm4 pings work
+    through it; sign-in and the portal work throughout. Then the path is
+    let through again: at the retry (30 min after the relay) the pair goes
+    direct again, both ways."""
+    s: Session = state["session"]
+    a, b = "vm2", "vm4"
+    assert wg_route(b, MESH[a]) == MESH[a] and wg_route(a, MESH[b]) == MESH[b], \
+        f"{a} ↔ {b} isn't direct before the drill ({wg_route(b, MESH[a])}, {wg_route(a, MESH[b])})"
+    fails: list[str] = []
+
+    def probe(tag: str) -> None:
+        if not (s.signin() and s.portal_ok()):
+            fails.append(f"{tag} {time.strftime('%H:%M:%S')}")
+    t0 = time.time()
+    try:
+        cut_rules = silence_pair(a, b, True)
+        note(f"ha_vm_relay_silent_pair: {a} ↔ {b} silenced ({', '.join(cut_rules)})")
+        relays = {MESH[v] for v in ("vm1", "vm3")}
+
+        def relayed() -> str | None:
+            probe("silent")
+            r1, r2 = wg_route(b, MESH[a]), wg_route(a, MESH[b])
+            return r1 if r1 == r2 and r1 in relays else None
+        via = wait_for(f"{a} ↔ {b} relayed through a main server", relayed, 12 * 60, 30)
+        t_relay = time.time()
+        assert mesh_ping(a, MESH[b]) and mesh_ping(b, MESH[a]), f"{a} ↔ {b} don't ping through {via}"
+        note(f"ha_vm_relay_silent_pair: relayed through {via} {t_relay - t0:.0f} s after the cut; pings both ways")
+        for _ in range(4):
+            probe("relayed")
+            time.sleep(15)
+    finally:
+        silence_pair(a, b, False)
+    t_open = time.time()
+    note("ha_vm_relay_silent_pair: the direct path let through again; the retry is due 30 min after the relay")
+
+    def direct() -> bool:
+        probe("retry")
+        return wg_route(b, MESH[a]) == MESH[a] and wg_route(a, MESH[b]) == MESH[b]
+    wait_for(f"{a} ↔ {b} direct again at the retry", direct, 30 * 60 - (t_open - t_relay) + 6 * 60, 60)
+    t_direct = time.time()
+    assert mesh_ping(a, MESH[b]) and mesh_ping(b, MESH[a]), f"{a} ↔ {b} don't ping directly again"
+    note(f"ha_vm_relay_silent_pair: direct again {t_direct - t_relay:.0f} s after the relay; sign-in/portal failures: {fails}")
+    assert not fails, f"sign-in or the portal failed during the drill: {fails}"
+
+
+def worker_labelled() -> list[str]:
+    return sorted(n["metadata"]["name"] for n in Kj("get", "nodes")["items"]
+                  if "node-role.kubernetes.io/worker" in (n["metadata"].get("labels") or {}))
+
+
+def ha_vm_snr_without_workers() -> None:
+    """HA follow-ups 7, item 2 (minPeersForRemediation 0 vs 1). SNR v0.13.0
+    counts as worker peers only nodes labelled node-role.kubernetes.io/
+    worker, which no Portcullis node carries: to SNR every cluster is
+    server-only. Its agent never reads minPeersForRemediation (main.go
+    leaves apicheck's MinPeersForRemediation at 0, whatever the config's 1),
+    so an isolated node with no worker peer is "isolated". (a) The agent vm4
+    partitioned: it resets itself within T_fence (the worker rule). (b) vm4
+    powered off (no agent running) and a main server partitioned: it
+    self-fences within T_fence (the control-plane rule: no other server
+    answers). An SNR whose agent starts honouring the pinned 1 would leave
+    (a) unfenced: this drill fails then (ruling R-FU7-SNR)."""
+    assert not worker_labelled(), f"nodes labelled node-role.kubernetes.io/worker: {worker_labelled()}"
+    agent = VM_NODE[EDGE_VM]
+    b0 = boot_id(EDGE_VM)
+    t = partition(agent)
+    try:
+        tf = self_fenced(EDGE_VM, b0, 240)
+    finally:
+        heal(agent)
+    note(f"ha_vm_snr_without_workers: the agent {agent} self-fenced {tf - t:.0f} s after its partition (no worker peer)")
+    assert tf - t <= 150 + 10, f"the agent self-fenced {tf - t:.0f} s after the partition (T_fence 150 s)"
+    wait_for(f"{agent} Ready again", lambda: node_ready(agent), 600, 10)
+    settle()
+    victim = fresh_victim()
+    h = node_vm(victim)
+    power_off(agent)
+    try:
+        wait_for(f"{agent} NotReady (no agent running)", lambda: not node_ready(agent), 180, 5)
+        b0 = boot_id(h)
+        note(f"ha_vm_snr_without_workers: {agent} off; partitioning the server {victim} ({h})")
+        t = partition(victim)
+        try:
+            tf = self_fenced(h, b0, 240)
+        finally:
+            heal(victim)
+        note(f"ha_vm_snr_without_workers: {victim} self-fenced {tf - t:.0f} s after the partition with no agent running")
+        assert tf - t <= 150 + 10, f"self-fenced {tf - t:.0f} s after the partition (T_fence 150 s)"
+    finally:
+        heal(agent)
+
+
+def primary_off_operator() -> str:
+    """The Postgres primary on a main server other than vm1 (switched there
+    when it is on vm1); returns its node."""
+    pg_primary_off(VM_NODE[OPERATOR_VM])
+    return Kj("-n", PG_NS, "get", "pod", pg_primary())["spec"]["nodeName"]
+
+
+def outage(fails: list, total_s: float) -> str:
+    if not fails:
+        return "no sign-in failed"
+    return f"{len(fails)} failed, from {fails[0][1]:.0f} s to {fails[-1][1]:.0f} s"
+
+
+def pg_loss_drill(tag: str, how: str) -> dict:
+    """The Postgres primary's node lost (`dark`: a crash, held down; or
+    `reboot`: a clean systemctl reboot) under a Postgres writer (one
+    commit a second, synchronous to a standby) and sign-ins one per 2 s for
+    3 min. Measures the node's NotReady, the writes' gap, the sign-in
+    failures' window; every committed row must be there afterwards."""
+    s: Session = state["session"]
+    node = primary_off_operator()
+    h = node_vm(node)
+    p0 = pg_primary()
+    psql(p0, "DROP TABLE IF EXISTS e2e_ha_rows; CREATE TABLE e2e_ha_rows (n int PRIMARY KEY, at timestamptz DEFAULT now());")
+    w = Writer()
+    w.start()
+    times: dict = {}
+    b0 = boot_id(h)
+    try:
+        wait_for("the Postgres writer's first rows", lambda: len(w.committed) >= 5, 60, 1)
+        note(f"{tag}: {'crashing' if how == 'dark' else 'rebooting'} {node} ({h}), the primary {p0}'s node")
+
+        retarget_api(avoid={node})
+        crash = threading.Thread(target=power_off, args=(node,), daemon=True)
+
+        def act() -> None:
+            last_cut[node] = time.time()
+            times["t"] = time.time()
+            if how == "dark":
+                crash.start()  # it waits for the dark boot: the loop goes on
+            else:
+                vm(h, "sudo systemctl reboot", check=False, timeout=30, mux=False)
+        fails: list = []
+        others: set[str] = set()  # another node NotReady meanwhile (a flap)
+        t_loop = time.time()
+        for i in range(90):
+            ti = time.time()
+            if i == 3:
+                act()
+            if "t" in times:
+                try:
+                    for n in Kj("get", "nodes")["items"]:
+                        nm = n["metadata"]["name"]
+                        up = any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])
+                        if nm == node and not up and "nr" not in times:
+                            times["nr"] = time.time()
+                        elif nm != node and not up:
+                            others.add(nm)
+                except Exception:  # noqa: BLE001  (the API moving: next round)
+                    pass
+            if not s.signin():
+                fails.append((i, time.time() - times.get("t", ti)))
+            time.sleep(max(0.2, 2 - (time.time() - ti)))
+        t = times["t"]
+        # The writes' gap: the longest pause between two commits from the
+        # loss on (the first one after it may still be the old primary's).
+        ats = [at for _, at in w.committed if at >= t - 2]
+        gap = max((b - a for a, b in zip(ats, ats[1:])), default=-1)
+        prim = pg_primary()
+        res = {"notready_s": round(times.get("nr", 0) - t, 1) if "nr" in times else None, "writes_gap_s": round(gap, 1),
+               "signin_fails": len(fails), "signin_window_s": round(fails[-1][1] - fails[0][1] + 2, 1) if fails else 0.0,
+               "first_fail_s": round(fails[0][1], 1) if fails else None, "new_primary": prim, "loop_s": round(time.time() - t_loop),
+               "others_notready": sorted(others)}
+        note(f"{tag}: {node} lost → NotReady {res['notready_s']} s, the writes' longest gap {res['writes_gap_s']} s, "
+             f"{outage(fails, 0)} ({res['signin_window_s']} s window), primary {p0} → {prim}")
+    finally:
+        w.stop.set()
+        w.join(15)
+        if how == "dark":
+            if crash.is_alive():
+                crash.join(150)
+            heal(node)
+        else:
+            back_after_reboot(h, b0)
+    settle()
+    want = {n for n, _ in w.committed}
+    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;").split()}
+    lost = sorted(want - got)
+    res["committed"], res["lost"] = len(want), len(lost)
+    note(f"{tag}: {len(want)} commits acknowledged, {len(lost)} lost; other nodes NotReady meanwhile: {res['others_notready'] or 'none'}")
+    assert not lost, f"committed rows lost: {lost[:20]}"
+    assert not res["others_notready"], f"other nodes went NotReady while {node} was lost: {res['others_notready']}"
+    psql(pg_primary(), "DROP TABLE e2e_ha_rows;")
+    save(f"{tag}.json", json.dumps(res))
+    return res
+
+
+def ha_vm_pg_primary_crash() -> None:
+    """HA follow-ups 7, item 3: the Postgres primary's node crashes (no
+    shutdown). Measured: NotReady, the writes' gap, sign-in's window; no
+    acknowledged commit lost; at most 90 s of sign-in failures (114 s
+    before the 20 s lease and the 40 s grace: VM run 47967563771)."""
+    r = pg_loss_drill("ha_vm_pg_primary_crash", "dark")
+    assert r["signin_window_s"] <= 90, f"sign-in failed for {r['signin_window_s']} s after the primary's node crashed (> 90)"
+
+
+def ha_vm_pg_primary_reboot() -> None:
+    """HA follow-ups 7, item 4: the Postgres primary's node rebooted cleanly
+    (not in maintenance: the kubelet's graceful shutdown stops CNPG's
+    primary, smartShutdownTimeout then fast). Measured as the crash; no
+    acknowledged commit lost; at most 30 s of sign-in failures."""
+    r = pg_loss_drill("ha_vm_pg_primary_reboot", "reboot")
+    assert r["signin_window_s"] <= 30, f"sign-in failed for {r['signin_window_s']} s across the primary's clean reboot (> 30)"
+
+
+def ha_vm_wan_no_flap() -> None:
+    """HA follow-ups 7, item 3 (the node-monitor timing across sites): vm4
+    (the edge agent) behind 250 ms of round trip (netem 125 ms each way on
+    its uplink, the agents' RTT limit) and vm3 (a server) behind 100 ms
+    (the servers' limit) for 5 min, then vm4's link blacked out for 12 s:
+    no node ever goes NotReady."""
+    seen: list[str] = []
+    gap = {"max": 0.0}
+    dev = {}
+    for h, ms in (("vm4", 125), ("vm3", 50)):
+        dev[h] = vm(h, "ip route show default | awk '{print $5; exit}'", timeout=20).strip()
+        assert re.fullmatch(r"[a-z0-9.@-]+", dev[h]), f"{h}'s uplink device {dev[h]!r}"
+        vm(h, f"sudo tc qdisc replace dev {dev[h]} root netem delay {ms}ms", timeout=20)
+    try:
+        def watch(span: float) -> None:
+            end = time.time() + span
+            while time.time() < end:
+                try:
+                    for n in Kj("get", "nodes")["items"]:
+                        if not any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"]):
+                            seen.append(f"{n['metadata']['name']} {time.strftime('%H:%M:%S')}")
+                    # How long vm4's kubelet went without renewing its lease
+                    # (what node-monitor-grace-period must outlast).
+                    lease = Kj("-n", "kube-node-lease", "get", "lease", VM_NODE["vm4"])
+                    rt = e2e_ha.lease_time((lease.get("spec") or {}).get("renewTime") or "")
+                    if rt:
+                        gap["max"] = max(gap["max"], time.time() - rt)
+                except Exception:  # noqa: BLE001  (the API moving: next look)
+                    pass
+                time.sleep(3)
+        watch(300)
+        host("vm4", "net set partition")
+        cut[VM_NODE["vm4"]] = "partition"
+        time.sleep(12)
+        heal(VM_NODE["vm4"])
+        watch(90)
+    finally:
+        for h in dev:
+            vm(h, f"sudo tc qdisc del dev {dev[h]} root", timeout=20, check=False)
+    note(f"ha_vm_wan_no_flap: 250 ms / 100 ms round trips for 5 min, a 12 s blackout of vm4: its lease's longest gap "
+         f"{gap['max']:.0f} s; NotReady seen {len(seen)} times, from {seen[0] if seen else '-'} to {seen[-1] if seen else '-'}")
+    assert not seen, f"nodes flapped NotReady: {seen[:10]}"
+
+
 # ── carries: Pebble, probes, etcd, removal, front-door node ──
 
 def served_pair() -> str:
@@ -2569,19 +2878,24 @@ def main() -> int:
         check("ha_vm_pebble_issue_sni: the front door issues from Pebble; every ingress node serves it by SNI", ha_vm_pebble_issue_sni)
         check("ha_vm_same_site_reach: same-site probes don't count; cross-site probers do", ha_vm_same_site_reach)
         check("ha_vm_partition: the minority self-fences, a writer on it fails, checksums equal the majority's", ha_vm_partition)
+        check("ha_vm_snr_without_workers: no worker-labelled peers: an isolated agent never resets; with no agent running an isolated server self-fences", ha_vm_snr_without_workers)
         check("ha_vm_power_off: the stateful app runs elsewhere within 5 min of the crash", ha_vm_power_off)
+        check("ha_vm_pg_primary_crash: the Postgres primary's node crashes: measured, no commit lost, ≤ 90 s of sign-in failures", ha_vm_pg_primary_crash)
         check("ha_vm_disk_kill: a storage node's disk killed, volumes rebuild, data intact", ha_vm_disk_kill)
         check("ha_vm_disk_full: a storage node's disk filled, Longhorn reports it, volumes healthy", ha_vm_disk_full)
         check("ha_vm_lose_small: the third server lost, quorum holds, sign-in works", ha_vm_lose_small)
         check("ha_vm_rolling_upgrade: a rolling restart under the sign-in loop, ≤ 5 of 300 fail", ha_vm_rolling_upgrade)
         check("ha_vm_maintenance_nodeadm_node: maintenance on nodeadm's own node: one answer, nodeadm moves after it, idempotent", ha_vm_maintenance_nodeadm_node)
         check("ha_vm_maintenance_reboot: a server in maintenance reboots: no fence, sign-in unaffected, off uncordons", ha_vm_maintenance_reboot)
+        check("ha_vm_pg_primary_reboot: the Postgres primary's node rebooted cleanly: measured, no commit lost, ≤ 30 s of sign-in failures", ha_vm_pg_primary_reboot)
         check("ha_vm_sentinel_stale: a Sentinel naming the replica leaves the clients' Service, restarts, names the master in 90 s", ha_vm_sentinel_stale)
         check("ha_vm_sessions_master_reboot: the session store master's node rebooted under 60 sign-ins, ≤ 3 fail, one view after", ha_vm_sessions_master_reboot)
         check("ha_vm_sessions_replica_reboot: the session store replica's node rebooted under 60 sign-ins, ≤ 3 fail, one view after", ha_vm_sessions_replica_reboot)
         check("ha_vm_site_uplink_down: edge's uplink lost then main's; the other site keeps serving", ha_vm_site_uplink_down)
         check("ha_vm_site_down: edge powered off, quorum holds, its address removed but never the last", ha_vm_site_down)
         check("ha_vm_nat_relay: vm2, then vm4 too, behind a real NAT: vm2 ↔ vm4 keeps working, sign-in unaffected", ha_vm_nat_relay)
+        check("ha_vm_relay_silent_pair: vm2 ↔ vm4's direct path silenced: relayed through a main server, sign-in unaffected, direct again at the retry", ha_vm_relay_silent_pair)
+        check("ha_vm_wan_no_flap: the RTT limits plus a 12 s blackout: no node goes NotReady", ha_vm_wan_no_flap)
         check("ha_vm_front_door_node: the front door's own node cut, a new front door leads, failover recovers", ha_vm_front_door_node)
         check("ha_vm_front_door_nodeadm_one_node: the front door and nodeadm on one node, cut", ha_vm_front_door_nodeadm_one_node)
         check("ha_vm_cert_renew_leader_move: the front door's certificate renewed across a Lease move", ha_vm_cert_renew_leader_move)

@@ -5635,9 +5635,9 @@ expect_eq "kube_install_k3s: k3s starts after pcmesh (a 10-pcmesh.conf drop-in)"
 # inhibitor raised to match under a name sorting after Ubuntu's
 # unattended-upgrades drop-in, logind reloaded.
 KD="$KI/root/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-portcullis-shutdown.conf"
-expect_eq "kube_install_k3s: the kubelet's drop-in = graceful node shutdown 90 s, 30 s of it for critical pods (0600, k3s's directories 0700)" \
+expect_eq "kube_install_k3s: the kubelet's drop-in = graceful node shutdown 90 s, 30 s of it for critical pods, and a 20 s node lease (renewed every 5 s; HA follow-ups 7) (0600, k3s's directories 0700)" \
   "$(tr '\n' ' ' < "$KD"):$(file_mode "$KD"):$(file_mode "$(dirname "$KD")"):$(file_mode "$KI/root/var/lib/rancher/k3s/agent")" \
-  "apiVersion: kubelet.config.k8s.io/v1beta1 kind: KubeletConfiguration shutdownGracePeriod: 90s shutdownGracePeriodCriticalPods: 30s :600:700:700"
+  "apiVersion: kubelet.config.k8s.io/v1beta1 kind: KubeletConfiguration shutdownGracePeriod: 90s shutdownGracePeriodCriticalPods: 30s nodeLeaseDurationSeconds: 20 :600:700:700"
 LD="$KI/root/etc/systemd/logind.conf.d/zz-portcullis-kubelet.conf"
 expect_eq "kube_install_k3s: logind's delay inhibitor = the shutdown grace (InhibitDelayMaxSec=90, 0644), named after unattended-upgrades-logind-maxdelay.conf and the kubelet's 99-kubelet.conf, logind reloaded" \
   "$(tr '\n' ' ' < "$LD"):$(file_mode "$LD"):$(printf '%s\n' 99-kubelet.conf unattended-upgrades-logind-maxdelay.conf "$(basename "$LD")" | LC_ALL=C sort | tail -n1):$(grep -cx 'kill -s HUP systemd-logind.service' "$KI/systemctl-calls")" \
@@ -7651,6 +7651,11 @@ case "$OUT" in *"can't read SNR's agents: fencing unconfirmed"*"rc=1") t_pass "h
 # Fail closed (Global Constraints [24]): no volume leaves an unfenced node by timeout.
 expect_eq "fencing unconfirmed → no stateful failover: every server's kube-controller-manager never force-detaches (init flags, nodeadm's join flags)" \
   "$(grep -c '^--kube-controller-manager-arg=disable-force-detach-on-timeout=true$' "$HERE/fixtures/k3s-server-flags.txt"):$(grep -c '"--kube-controller-manager-arg=disable-force-detach-on-timeout=true"' "$HERE/../nodeadm/flags.go")" "1:1"
+# HA follow-ups 7, item 3: a lost node is NotReady 40 s after its last
+# lease renewal (the node lease 20 s, renewed every 5 s), in init's
+# flags and nodeadm's join flags alike.
+expect_eq "node monitor: every server's kube-controller-manager marks a node NotReady after 40 s (init flags, nodeadm's join flags)" \
+  "$(grep -c '^--kube-controller-manager-arg=node-monitor-grace-period=40s$' "$HERE/fixtures/k3s-server-flags.txt"):$(grep -c '"--kube-controller-manager-arg=node-monitor-grace-period=40s"' "$HERE/../nodeadm/flags.go")" "1:1"
 # The bundled settings (static; tests/k8s_hardening.py checks the render).
 LHV="$HERE/../kube/ha/longhorn/values.yaml"
 expect_eq "longhorn settings: node-down-pod-deletion-policy do-nothing, no soft anti-affinity, disks only on labelled nodes, system pods at main" \

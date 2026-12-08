@@ -58,11 +58,15 @@ spec:
   priorityClassName: portcullis-core
   enableSuperuserAccess: false
   enablePDB: {{ gt $n 1 }}
-  {{- /* A restart's smart shutdown gives up after 15 s, then a fast one
+  {{- /* A restart's smart shutdown gives up after 5 s, then a fast one
   (crash-safe; WAL not yet archived stays .ready and is archived after the
   restart): the default 180 s held Postgres down while an archive command
-  failed (Task 31, found live). stopDelay keeps its 1800 s default. */}}
-  smartShutdownTimeout: 15
+  failed (Task 31, found live); 15 s cost a clean reboot of the primary's
+  node ~21 s of sign-ins (HA follow-ups 7, item 4: a fast shutdown still
+  sends the standbys every WAL record first, and commits are synchronous to
+  a standby, so none acknowledged is lost). stopDelay keeps its 1800 s
+  default. */}}
+  smartShutdownTimeout: 5
   inheritedMetadata:
     labels:
       app.kubernetes.io/managed-by: portcullis

@@ -139,10 +139,10 @@ class ScenarioSelection(unittest.TestCase):
     their needs() pull in. main() runs with the cluster, the browser and
     check() stubbed: check() records what would run."""
 
-    ALL = ["ha_vm_pebble_issue_sni", "ha_vm_same_site_reach", "ha_vm_partition", "ha_vm_power_off",
-           "ha_vm_disk_kill", "ha_vm_disk_full", "ha_vm_lose_small", "ha_vm_rolling_upgrade",
-           "ha_vm_maintenance_nodeadm_node", "ha_vm_maintenance_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
-           "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_front_door_node",
+    ALL = ["ha_vm_pebble_issue_sni", "ha_vm_same_site_reach", "ha_vm_partition", "ha_vm_snr_without_workers", "ha_vm_power_off",
+           "ha_vm_pg_primary_crash", "ha_vm_disk_kill", "ha_vm_disk_full", "ha_vm_lose_small", "ha_vm_rolling_upgrade",
+           "ha_vm_maintenance_nodeadm_node", "ha_vm_maintenance_reboot", "ha_vm_pg_primary_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
+           "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_relay_silent_pair", "ha_vm_wan_no_flap", "ha_vm_front_door_node",
            "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
            "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start"]
     PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"}}
@@ -769,6 +769,46 @@ class PlaceKeepsThePrimary(unittest.TestCase):
         self.assertFalse(any(c[:1] == ("cordon",) for c in calls))
 
 
+class RelayDrillHelpers(unittest.TestCase):
+    """HA follow-ups 7: the relay-B drill's path cut (its own tagged rules
+    only, both ends, both directions; all of them removed after)."""
+
+    def test_wg_endpoint_ip(self):
+        out = "AAA=\t198.51.100.7:51830\nBBB=\t(none)\n"
+        with mock.patch.object(m, "vm", return_value=out):
+            self.assertEqual(m.wg_endpoint_ip("vm4", "AAA="), "198.51.100.7")
+            self.assertEqual(m.wg_endpoint_ip("vm4", "BBB="), "")
+            self.assertEqual(m.wg_endpoint_ip("vm4", "CCC="), "")
+
+    def test_silence_pair(self):
+        cmds = []
+        rules = {"vm2": [], "vm4": []}
+
+        def fake_vm(h, cmd, **kw):
+            cmds.append((h, cmd))
+            if cmd.startswith("sudo iptables -I "):
+                rules[h].append("-A " + cmd[len("sudo iptables -I "):])
+            elif cmd.startswith("sudo iptables -D "):
+                rules[h].remove("-A " + cmd[len("sudo iptables -D "):])
+            elif "grep -c" in cmd:
+                return str(len(rules[h]))
+            elif "iptables -S" in cmd:  # the grep: only the drill's own rules
+                return "\n".join(r for r in rules[h] if m.RELAY_TAG in r)
+            return ""
+        vms = {"vm2": {"public": "198.51.100.2", "private": "10.0.0.2"}, "vm4": {"public": "198.51.100.4", "private": "10.0.0.4"}}
+        with mock.patch.object(m, "vm", side_effect=fake_vm), mock.patch.object(m, "VMS", vms), \
+                mock.patch.object(m, "mesh_pub", side_effect=lambda h: h.upper()), \
+                mock.patch.object(m, "wg_endpoint_ip", side_effect=lambda h, pub: {"vm2": "203.0.113.4", "vm4": "203.0.113.2"}[h]):
+            m.silence_pair("vm2", "vm4", True)
+            for h, ips in (("vm2", ["10.0.0.4", "198.51.100.4", "203.0.113.4"]), ("vm4", ["10.0.0.2", "198.51.100.2", "203.0.113.2"])):
+                for ip in ips:
+                    for rule in (f"-A INPUT -p udp -s {ip} --sport 51830 -m comment --comment {m.RELAY_TAG} -j DROP",
+                                 f"-A OUTPUT -p udp -d {ip} --dport 51830 -m comment --comment {m.RELAY_TAG} -j DROP"):
+                        self.assertIn(rule, rules[h])
+                self.assertEqual(len(rules[h]), 2 * len(ips))
+            m.silence_pair("vm2", "vm4", False)
+            self.assertEqual(rules, {"vm2": [], "vm4": []})
+
+
 if __name__ == "__main__":
     unittest.main()
-
