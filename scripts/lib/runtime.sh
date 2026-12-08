@@ -169,7 +169,8 @@ runtime_export() {
     COMPOSE_FILE="$(worker_compose_files)"
     return 0
   fi
-  _rt_is_podman || return 0
+  # The database upgrades' pin (db.sh) on Docker; Podman adds it below.
+  _rt_is_podman || { db_compose_export; return 0; }
   add=("$PORTCULLIS_HOME/docker-compose.podman.yml")
   if _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.podman-selinux.yml"); fi
   files="${COMPOSE_FILE:-}"
@@ -181,6 +182,7 @@ runtime_export() {
     case ":$files:" in *":$f:"*|*":${f##*/}:"*) ;; *) files="$files:$f" ;; esac
   done
   export COMPOSE_FILE="$files"
+  db_compose_export
 }
 
 # runtime_check — once per run: CONTAINER_RUNTIME is valid, runtime_export,

@@ -55,3 +55,4 @@ __pycache__/
 /enroll/enroll
 # A local `go build` in nodeadm/.
 /nodeadm/nodeadm
+/.portcullis-db-pin.yml

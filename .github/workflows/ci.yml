@@ -5113,6 +5113,63 @@ jobs:
   # (user@<uid>.service restarted, podman-restart.service brings everything
   # back), and the Docker → Podman restore of the Docker phase's backup.
   # Failure artifacts: logs and API views only, never .env or secrets/.
+  e2e-dbupgrade:
+    needs: jobs-input
+    # Runs unless a workflow_dispatch named other jobs (input `jobs`: `all`, or
+    # names separated by commas and/or spaces; exact names, so `e2e` is not `e2e-ai`).
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',e2e-dbupgrade,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-dbupgrade ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-dbupgrade,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-dbupgrade ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    env:
+      E2E_DOMAIN: portcullis.local
+      ACME_STAGING: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Core's PostgreSQL major upgrade (contract §13.19 "Core databases"):
+      # init on 17 through the CLI's pin, a forced failure rolled back from
+      # the dump, then 17 → 18 by `./portcullis db upgrade` through the
+      # Hub's pinned helper (the same-named Hub branch's).
+      - name: .env and the CI override
+        run: |
+          ./portcullis init --env-only --runtime docker --non-interactive --domain portcullis.local \
+            --email ci@portcullis.local --dns-provider none
+          cat > docker-compose.ci.yml <<'YML'
+          services:
+            keycloak:
+              ports:
+                - "127.0.0.1:9000:9000"
+            lldap:
+              ports:
+                - "127.0.0.1:17170:17170"
+          YML
+          sed -i 's/^          //' docker-compose.ci.yml
+          printf 'tls:\n  certificates:\n    - certFile: /certs/server.crt\n      keyFile: /certs/server.key\n' > traefik/dynamic/ci-certs.yml
+          docker compose config -q
+      - name: Hub image (same-named Hub branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/hub-image
+      - name: Keycloak image (same-named portcullis-keycloak branch → built here, else the published one)
+        timeout-minutes: 20
+        uses: ./.github/actions/keycloak-image
+      - name: PostgreSQL 17 → 18, a forced failure rolled back
+        timeout-minutes: 30
+        run: bash .github/ci/e2e-dbupgrade.sh
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p e2e-artifacts
+          docker compose ps -a > e2e-artifacts/ps.txt 2>&1 || true
+          for s in postgres keycloak hub lldap; do docker compose logs --no-color --tail=300 "$s" > "e2e-artifacts/$s.log" 2>&1 || true; done
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-dbupgrade-artifacts
+          path: e2e-artifacts
+          retention-days: 7
+
   e2e-podman:
     needs: jobs-input
     # Runs unless a workflow_dispatch named other jobs (input `jobs`: `all`, or
