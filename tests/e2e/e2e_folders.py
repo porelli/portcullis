@@ -20,12 +20,15 @@ and docker.
 Scenarios:
   tree       the tree is as the workflow made it (50 files, 6 dirs,
              1000:1000, 0640 / 0750, no ACL), before anything runs.
-  enable     jellyfin and folder-writer enabled through the Hub; the
-             writer can't write anywhere yet (no folder).
+  enable     a jellyfin library "Movies" added (the one-step add of its
+             `libraries` records, contract §13.20, then named), jellyfin
+             and folder-writer enabled through the Hub; the writer can't
+             write anywhere yet (no folder).
   check      POST /api/folders/check: exists · ext4 · ACLs and xattrs
              supported · 50 files (owners 1000:1000).
   create     folder media → gid 60000 (the first of the range).
-  preview    jellyfin movies_path (read) + folder-writer shared (write):
+  preview    jellyfin's library folder libraries/<id>/folder (read) +
+             folder-writer shared (write):
              the lines name gid 60000, "Group 1000 keeps …" and the
              restarts of both instances; nothing changed on disk.
   apply      op ok (56 entries); on the host every entry has gid 60000,
@@ -33,8 +36,8 @@ Scenarios:
              group 1000 there, contract §14.2), access ACL group:1000:r-x
              on dirs and group:1000:r-- on files; the writer's new file is
              gid 60000 and group-writable (umask 022); inside jellyfin
-             `id -G` has 60000, /data/movies lists the files and
-             `touch /data/movies/x` fails read-only.
+             `id -G` has 60000, /data/libraries/<id> lists the files and
+             `touch /data/libraries/<id>/x` fails read-only.
   drift      a disk check finds no folder_owner; after `sudo chgrp 1000`
              of one file (the writer's, so every use can still reach it)
              a disk check gives a folder_owner Warning (undo offered).
@@ -75,7 +78,20 @@ FOLDER = "media"
 GID = 60000
 WRITER = "folder-writer"
 JELLYFIN = "jellyfin"
-USES = [{"instance": JELLYFIN, "key": "movies_path"}, {"instance": WRITER, "key": "shared"}]
+LIBS = "libraries"  # jellyfin's records option (contract §13.20)
+
+
+def lib_key() -> str:
+    """The Movies library's folder field, by its setting address."""
+    return f"{LIBS}/{state['lib']}/folder"
+
+
+def lib_mount() -> str:
+    return f"/data/libraries/{state['lib']}"
+
+
+def assign_uses() -> list[dict]:
+    return [{"instance": JELLYFIN, "key": lib_key()}, {"instance": WRITER, "key": "shared"}]
 N_FILES, N_DIRS = 50, 6
 OP_S = 900  # an apply / undo with two restarts (Jellyfin's start included)
 
@@ -254,6 +270,14 @@ def main() -> int:
 
     # ── enable both apps ──
     def enable():
+        # Jellyfin's libraries are records: add one (stored at once, not
+        # served until its folder is set), then name it.
+        rev = hub_ok("GET", f"/api/instances/{JELLYFIN}/settings")["records"][LIBS]["rev"]
+        lib = hub_ok("POST", f"/api/instances/{JELLYFIN}/settings/records/{LIBS}", {"rev": rev})["id"]
+        state["lib"] = lib
+        rev = hub_ok("GET", f"/api/instances/{JELLYFIN}/settings")["records"][LIBS]["rev"]
+        hub_ok("PUT", f"/api/instances/{JELLYFIN}/settings",
+               {"records": {LIBS: {"rev": rev, "items": [{"id": lib, "values": {"name": "Movies"}}]}}})
         for inst in (JELLYFIN, WRITER):
             t0 = time.time()
             out = run_op("POST", "/api/templates/enable", {"id": inst}, timeout=1500)
@@ -292,7 +316,7 @@ def main() -> int:
     # ── assignment preview ──
     def preview():
         needs("enabled", "folder")
-        pl = hub_ok("POST", f"/api/folders/{FOLDER}/assign/preview", {"uses": USES})
+        pl = hub_ok("POST", f"/api/folders/{FOLDER}/assign/preview", {"uses": assign_uses()})
         save("assign-preview.json", pl)
         lines = pl.get("lines") or []
         text = "\n".join(lines)
@@ -305,8 +329,8 @@ def main() -> int:
         assert any("stopped for" in ln and "Jellyfin" in ln and "Folder Writer" in ln and ln.endswith("then started.")
                    for ln in lines), text
         uses = {(u["instance"], u["key"]): u for u in pl.get("uses") or []}
-        assert uses.keys() == {(JELLYFIN, "movies_path"), (WRITER, "shared")}, uses.keys()
-        assert (uses[(JELLYFIN, "movies_path")]["access"], uses[(JELLYFIN, "movies_path")]["read_only"]) == ("read", True), uses
+        assert uses.keys() == {(JELLYFIN, lib_key()), (WRITER, "shared")}, uses.keys()
+        assert (uses[(JELLYFIN, lib_key())]["access"], uses[(JELLYFIN, lib_key())]["read_only"]) == ("read", True), uses
         assert (uses[(WRITER, "shared")]["access"], uses[(WRITER, "shared")]["read_only"]) == ("write", False), uses
         assert all(u["change"] == "add" for u in uses.values()), uses
         d = pl.get("disk") or {}
@@ -314,14 +338,14 @@ def main() -> int:
         assert pl.get("plan_hash"), pl
         assert tree() == state["before"], "the preview changed the tree"
         state["plan"] = pl
-    check(f"preview: jellyfin movies_path (read) + folder-writer shared (write): gid {GID}, "
+    check(f"preview: jellyfin's library folder (read) + folder-writer shared (write): gid {GID}, "
           "group 1000 keeps its access, both restart; nothing changes", preview)
 
     # ── apply and verify on the host ──
     def apply():
         needs("plan")
         rec = run_op("POST", f"/api/folders/{FOLDER}/assign/apply",
-                     {"plan_hash": state["plan"]["plan_hash"], "uses": USES})
+                     {"plan_hash": state["plan"]["plan_hash"], "uses": assign_uses()})
         res = rec.get("result") or {}
         assert res.get("entries") == str(N_FILES + N_DIRS) and res.get("snapshot"), rec
         assert (res.get("add"), res.get("remove")) == ("2", "0"), rec
@@ -377,12 +401,12 @@ def main() -> int:
         cid = container(JELLYFIN, "jellyfin")
         groups = docker("exec", cid, "id", "-G").stdout.split()
         assert str(GID) in groups, f"jellyfin id -G: {groups}"
-        listed = docker("exec", cid, "ls", "/data/movies").stdout.split()
-        assert {"d1", "d2", "d3", "d4", "d5"} <= set(listed), f"jellyfin /data/movies: {listed}"
-        t = docker("exec", cid, "touch", "/data/movies/x", check_rc=False)
+        listed = docker("exec", cid, "ls", lib_mount()).stdout.split()
+        assert {"d1", "d2", "d3", "d4", "d5"} <= set(listed), f"jellyfin {lib_mount()}: {listed}"
+        t = docker("exec", cid, "touch", lib_mount() + "/x", check_rc=False)
         assert t.returncode != 0 and "Read-only file system" in t.stderr, f"touch: rc {t.returncode}: {t.stderr}"
-        assert "x" not in tree(), "jellyfin created /data/movies/x"
-    check(f"apply: inside jellyfin id -G has {GID}, /data/movies lists the folder, touch /data/movies/x fails read-only",
+        assert "x" not in tree(), f"jellyfin created {lib_mount()}/x"
+    check(f"apply: inside jellyfin id -G has {GID}, its library mount lists the folder, a touch there fails read-only",
           verify_jellyfin)
 
     # ── doctor: drift ──

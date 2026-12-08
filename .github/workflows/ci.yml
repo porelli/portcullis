@@ -3599,9 +3599,11 @@ jobs:
           fi
           git clone --quiet --depth=1 --branch "$ref" "$url" "$RUNNER_TEMP/templates"
           echo "Templates: portcullis-templates@$ref ($(git -C "$RUNNER_TEMP/templates" rev-parse --short HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Fail closed: the scenarios need jellyfin's folder block.
-          grep -q '^      folder:' "$RUNNER_TEMP/templates/jellyfin/manifest.yaml" \
-            || { echo "FAIL: jellyfin has no folder block on portcullis-templates@$ref"; exit 1; }
+          # Fail closed: the scenarios need jellyfin's libraries (records
+          # whose folder field has a folder block, contract §13.20).
+          grep -q '^    - key: libraries$' "$RUNNER_TEMP/templates/jellyfin/manifest.yaml" \
+            && grep -q '^            folder:' "$RUNNER_TEMP/templates/jellyfin/manifest.yaml" \
+            || { echo "FAIL: jellyfin has no libraries records with a folder block on portcullis-templates@$ref"; exit 1; }
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider, auth on portcullis-proxy)
         run: |
