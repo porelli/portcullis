@@ -7651,11 +7651,11 @@ case "$OUT" in *"can't read SNR's agents: fencing unconfirmed"*"rc=1") t_pass "h
 # Fail closed (Global Constraints [24]): no volume leaves an unfenced node by timeout.
 expect_eq "fencing unconfirmed → no stateful failover: every server's kube-controller-manager never force-detaches (init flags, nodeadm's join flags)" \
   "$(grep -c '^--kube-controller-manager-arg=disable-force-detach-on-timeout=true$' "$HERE/fixtures/k3s-server-flags.txt"):$(grep -c '"--kube-controller-manager-arg=disable-force-detach-on-timeout=true"' "$HERE/../nodeadm/flags.go")" "1:1"
-# HA follow-ups 7, item 3: a lost node is NotReady after 20 s (the node
-# lease 20 s, renewed every 5 s: three renewals may fail first), in init's
+# HA follow-ups 7, item 3: a lost node is NotReady 40 s after its last
+# lease renewal (the node lease 20 s, renewed every 5 s), in init's
 # flags and nodeadm's join flags alike.
-expect_eq "node monitor: every server's kube-controller-manager marks a node NotReady after 20 s (init flags, nodeadm's join flags)" \
-  "$(grep -c '^--kube-controller-manager-arg=node-monitor-grace-period=20s$' "$HERE/fixtures/k3s-server-flags.txt"):$(grep -c '"--kube-controller-manager-arg=node-monitor-grace-period=20s"' "$HERE/../nodeadm/flags.go")" "1:1"
+expect_eq "node monitor: every server's kube-controller-manager marks a node NotReady after 40 s (init flags, nodeadm's join flags)" \
+  "$(grep -c '^--kube-controller-manager-arg=node-monitor-grace-period=40s$' "$HERE/fixtures/k3s-server-flags.txt"):$(grep -c '"--kube-controller-manager-arg=node-monitor-grace-period=40s"' "$HERE/../nodeadm/flags.go")" "1:1"
 # The bundled settings (static; tests/k8s_hardening.py checks the render).
 LHV="$HERE/../kube/ha/longhorn/values.yaml"
 expect_eq "longhorn settings: node-down-pod-deletion-policy do-nothing, no soft anti-affinity, disks only on labelled nodes, system pods at main" \

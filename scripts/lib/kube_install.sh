@@ -152,14 +152,14 @@ KUBE_UNLABELLED_TAINT="nodeadm.portcullis/unlabelled=true:NoSchedule"
 KUBE_SHUTDOWN_GRACE=90
 KUBE_SHUTDOWN_GRACE_CRITICAL=30
 # HA follow-ups 7, item 3 (a crash of the Postgres primary's node cost ~60 s
-# of sign-ins, ~40 s of them until NotReady): the node lease 20 s, renewed
-# every 5 s (a quarter of it), with the kube-controller-manager's
-# node-monitor-grace-period 20 s (kube_k3s_server_flags): a lost node is
-# NotReady after three missed renewals. Checked against the RTT limits (a
-# renewal is one request: 250 ms round trips are far inside 5 s) and a 12 s
-# blackout (ha_vm_wan_no_flap); a link down longer than ~15-20 s now marks
-# the node NotReady (was ~40 s). The fencing proofs are unchanged (T_fence
-# of evidence; SNR's own timing).
+# of sign-ins, ~60 s of them until NotReady on the VMs): the node lease 20 s,
+# renewed every 5 s (a quarter of it), with the kube-controller-manager's
+# node-monitor-grace-period 40 s (kube_k3s_server_flags): a lost node is
+# NotReady ~40 s after its last renewal. 20 s was measured too tight: after
+# a 12 s blackout at 250 ms round trips (ha_vm_wan_no_flap) the edge
+# agent's kubelet went more than 20 s without a renewal (its connection to
+# the API stalls past the blackout) and flapped NotReady. The fencing proofs
+# are unchanged (T_fence of evidence; SNR's own timing).
 KUBE_NODE_LEASE=20
 KUBE_KUBELET_DROPIN=/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-portcullis-shutdown.conf
 KUBE_LOGIND_DROPIN=/etc/systemd/logind.conf.d/zz-portcullis-kubelet.conf
@@ -219,7 +219,7 @@ kube_k3s_server_flags() {
 --etcd-arg=heartbeat-interval=200
 --etcd-arg=election-timeout=2000
 --kube-controller-manager-arg=disable-force-detach-on-timeout=true
---kube-controller-manager-arg=node-monitor-grace-period=20s
+--kube-controller-manager-arg=node-monitor-grace-period=40s
 --node-taint=$KUBE_UNLABELLED_TAINT
 EOF
 }
