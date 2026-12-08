@@ -91,13 +91,6 @@ type remediationNode struct {
 	// LastRemediated: its last remediation's start from nodeadm's own
 	// state (zero = never).
 	LastRemediated time.Time
-	// Agent: not a server (no control-plane label). Ruling R-FU7-SNR: SNR
-	// v0.13.0 judges a worker by its worker peers — nodes labelled
-	// node-role.kubernetes.io/worker, which no Portcullis node carries —
-	// and with minPeersForRemediation 1 and none an isolated agent counts
-	// itself healthy and never resets, so its safe time proves nothing: an
-	// agent is never remediated (revoke has its own proof).
-	Agent bool
 }
 
 // remediationCR is one existing SelfNodeRemediation.
@@ -135,8 +128,6 @@ type remediationPlan struct {
 //     are unhealthy (a partition's minority, or a site-wide outage, never
 //     fences the majority: the old NHC minHealthy 51 %), or with no node
 //     at the primary site;
-//   - never an agent (ruling R-FU7-SNR: its SNR never resets an
-//     isolated agent, see remediationNode.Agent);
 //   - only primary-site nodes are ever remediated (review M2: an edge
 //     site's PVCs are node-local, fencing it moves nothing, and a WAN loss
 //     must not fence a live site), a small one only with a replicated
@@ -220,8 +211,6 @@ func planRemediation(nodes []remediationNode, crs []remediationCR, primary strin
 		switch {
 		case n.Site != primary:
 			held = append(held, n.Name+": not at the primary site (nothing there to fail over)")
-		case n.Agent:
-			held = append(held, n.Name+": an agent (SNR can't tell an agent isolated, so it never resets itself: revoke it, or bring it back)")
 		case n.Class == "small" && !n.Replicated:
 			held = append(held, n.Name+": a small node holding no replicated volume")
 		case n.Excluded:
@@ -276,7 +265,7 @@ func (s *Server) remediationInputs(ctx context.Context) ([]remediationNode, []re
 			unknown = append(unknown, c.Name)
 			continue
 		}
-		rn := remediationNode{Name: c.Name, Site: c.Site, Class: c.Class, Ready: c.Ready, Replicated: replicated[c.Name], Agent: !isServer(c.Node)}
+		rn := remediationNode{Name: c.Name, Site: c.Site, Class: c.Class, Ready: c.Ready, Replicated: replicated[c.Name]}
 		rn.ExcludeLabel = c.Node.Labels[labelExclude] == "true"
 		rn.Excluded = (c.Node.Spec.Unschedulable && st.maintained(c.Name, s.now())) || rn.ExcludeLabel ||
 			st.Ops[c.Name] != nil || (rec != nil && rec.Removed)

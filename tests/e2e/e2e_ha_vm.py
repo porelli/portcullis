@@ -1590,39 +1590,29 @@ def worker_labelled() -> list[str]:
                   if "node-role.kubernetes.io/worker" in (n["metadata"].get("labels") or {}))
 
 
-def snr_agent_log(node: str, since_s: int) -> str:
-    for p in pods("portcullis-fencing", "app.kubernetes.io/component=agent"):
-        if p["spec"].get("nodeName") == node:
-            return K("-n", "portcullis-fencing", "logs", p["metadata"]["name"], f"--since={since_s}s", ok=False, timeout=60)
-    return ""
-
-
 def ha_vm_snr_without_workers() -> None:
     """HA follow-ups 7, item 2 (minPeersForRemediation 0 vs 1). SNR v0.13.0
     counts as worker peers only nodes labelled node-role.kubernetes.io/
-    worker; no Portcullis node carries it, so to SNR every cluster is
-    server-only. (a) The agent vm4 partitioned 4 min: at 1 it has no peers,
-    counts itself healthy and never resets (its SNR log says so) — why
-    nodeadm never remediates an agent (R-FU7-SNR). (b) vm4 powered off (no
-    agent running at all) and a main server partitioned: it self-fences
-    within T_fence at 1 (no worker peers → control-plane rule: it reaches
-    no other server)."""
+    worker, which no Portcullis node carries: to SNR every cluster is
+    server-only. Its agent never reads minPeersForRemediation (main.go
+    leaves apicheck's MinPeersForRemediation at 0, whatever the config's 1),
+    so an isolated node with no worker peer is "isolated". (a) The agent vm4
+    partitioned: it resets itself within T_fence (the worker rule). (b) vm4
+    powered off (no agent running) and a main server partitioned: it
+    self-fences within T_fence (the control-plane rule: no other server
+    answers). An SNR whose agent starts honouring the pinned 1 would leave
+    (a) unfenced: this drill fails then (ruling R-FU7-SNR)."""
     assert not worker_labelled(), f"nodes labelled node-role.kubernetes.io/worker: {worker_labelled()}"
     agent = VM_NODE[EDGE_VM]
     b0 = boot_id(EDGE_VM)
     t = partition(agent)
     try:
-        time.sleep(240)
-        b1 = boot_id(EDGE_VM)
+        tf = self_fenced(EDGE_VM, b0, 240)
     finally:
         heal(agent)
+    note(f"ha_vm_snr_without_workers: the agent {agent} self-fenced {tf - t:.0f} s after its partition (no worker peer)")
+    assert tf - t <= 150 + 10, f"the agent self-fenced {tf - t:.0f} s after the partition (T_fence 150 s)"
     wait_for(f"{agent} Ready again", lambda: node_ready(agent), 600, 10)
-    log = snr_agent_log(agent, int(time.time() - t) + 120)
-    no_peers = "insufficient number of peers" in log
-    note(f"ha_vm_snr_without_workers: {agent} partitioned 240 s: {'never reset' if b1 == b0 else 'RESET'}; its SNR log "
-         f"{'says no peers were found (counted healthy)' if no_peers else 'has no no-peers line'}")
-    assert b1 == b0, f"{agent} reset itself while isolated: SNR fenced an agent with no worker peers (minPeers 1)"
-    assert no_peers, f"{agent}'s SNR log lacks the no-peers decision: {log[-600:]}"
     settle()
     victim = fresh_victim()
     h = node_vm(victim)
@@ -1636,7 +1626,7 @@ def ha_vm_snr_without_workers() -> None:
             tf = self_fenced(h, b0, 240)
         finally:
             heal(victim)
-        note(f"ha_vm_snr_without_workers: {victim} self-fenced {tf - t:.0f} s after the partition with no agent running (minPeers 1)")
+        note(f"ha_vm_snr_without_workers: {victim} self-fenced {tf - t:.0f} s after the partition with no agent running")
         assert tf - t <= 150 + 10, f"self-fenced {tf - t:.0f} s after the partition (T_fence 150 s)"
     finally:
         heal(agent)
@@ -1706,13 +1696,16 @@ def pg_loss_drill(tag: str, how: str) -> dict:
                 fails.append((i, time.time() - times.get("t", ti)))
             time.sleep(max(0.2, 2 - (time.time() - ti)))
         t = times["t"]
-        gap = w.resumed_after(t)
+        # The writes' gap: the longest pause between two commits from the
+        # loss on (the first one after it may still be the old primary's).
+        ats = [at for _, at in w.committed if at >= t - 2]
+        gap = max((b - a for a, b in zip(ats, ats[1:])), default=-1)
         prim = pg_primary()
         res = {"notready_s": round(times.get("nr", 0) - t, 1) if "nr" in times else None, "writes_gap_s": round(gap, 1),
                "signin_fails": len(fails), "signin_window_s": round(fails[-1][1] - fails[0][1] + 2, 1) if fails else 0.0,
                "first_fail_s": round(fails[0][1], 1) if fails else None, "new_primary": prim, "loop_s": round(time.time() - t_loop),
                "others_notready": sorted(others)}
-        note(f"{tag}: {node} lost → NotReady {res['notready_s']} s, writes resumed {res['writes_gap_s']} s after, "
+        note(f"{tag}: {node} lost → NotReady {res['notready_s']} s, the writes' longest gap {res['writes_gap_s']} s, "
              f"{outage(fails, 0)} ({res['signin_window_s']} s window), primary {p0} → {prim}")
     finally:
         w.stop.set()
