@@ -185,7 +185,7 @@ rm -f /etc/systemd/system/portcullis-* /etc/wireguard/pcmesh.conf /etc/wireguard
 rm -rf /etc/systemd/system/k3s.service.d /etc/systemd/system/k3s-agent.service.d /etc/systemd/system/k3s*.env \
   /usr/local/lib/portcullis /var/lib/portcullis /etc/rancher /var/lib/rancher /var/lib/kubelet
 # The harness's own state (the test disk, its faults, a dark flag).
-systemctl disable --now e2e-ha-disk.service e2e-ha-net.service >/dev/null 2>&1
+systemctl disable --now e2e-ha-disk.service e2e-ha-net.service e2e-ha-softdog.service >/dev/null 2>&1
 umount -l /var/lib/longhorn 2>/dev/null; dmsetup remove -f e2e-lh 2>/dev/null
 for l in $(losetup -j /var/lib/e2e-ha/longhorn.img 2>/dev/null | cut -d: -f1); do losetup -d "$l"; done
 rm -rf /var/lib/e2e-ha /var/lib/longhorn /etc/e2e-ha /usr/local/sbin/e2e-ha-host /usr/local/sbin/k3s \
@@ -235,6 +235,12 @@ for _ in $(seq 1 90); do
   [ -n "$busy" ] || break
   sleep 10
 done
+# A fresh EC2 instance's first unattended-upgrades run schedules a reboot
+# when it is done (seen 2026-12-08: vm4 rebooted 3 min after prep, so the
+# softdog prep had loaded was gone): no automatic reboot, and one already
+# scheduled is cancelled.
+printf 'Unattended-Upgrade::Automatic-Reboot "false";\n' > /etc/apt/apt.conf.d/99-e2e-ha-no-reboot
+shutdown -c >/dev/null 2>&1 || true
 missing=""
 for p in "$@"; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done
 if [ -n "$missing" ]; then apt-get -o DPkg::Lock::Timeout=600 update -qq; apt-get -o DPkg::Lock::Timeout=600 install -y -qq $missing >/dev/null; fi
@@ -256,6 +262,13 @@ if [ -n "$E2E_TOOLS" ]; then
   rm -rf "$t"
 fi
 printf 'softdog\niscsi_tcp\ndm_mod\n' > /etc/modules-load.d/e2e-ha.conf
+# Ubuntu's kernels deny-list softdog (/lib/modprobe.d/blacklist_linux*),
+# and systemd-modules-load honours that ("Module 'softdog' is deny-listed",
+# the EC2 linux-aws kernel): an explicit modprobe at every boot, before k3s
+# and the nodeagent, so fencing's watchdog survives the drills' reboots
+# and a golden restore's cold start.
+printf '[Unit]\nDescription=e2e-ha-vm: the softdog watchdog (deny-listed for modules-load)\nDefaultDependencies=no\nBefore=k3s.service k3s-agent.service portcullis-nodeagent.service\n[Service]\nType=oneshot\nExecStart=/usr/sbin/modprobe softdog\nRemainAfterExit=yes\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/e2e-ha-softdog.service
+systemctl daemon-reload; systemctl enable e2e-ha-softdog.service >/dev/null 2>&1
 # The host keys are pinned (E2E_HA_VM_KNOWN_HOSTS): cloud-init never
 # deletes or regenerates them, even on a boot it takes for a new instance.
 printf 'ssh_deletekeys: false\n' > /etc/cloud/cloud.cfg.d/99-e2e-ha-keep-host-keys.cfg
