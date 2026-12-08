@@ -4965,6 +4965,9 @@ case "$*" in
   "get nodes -l node-role.kubernetes.io/control-plane -o json") [ ! -e "$K/cp-nodes.fail" ] || exit 1; echo '{"items":[{"spec":{"podCIDR":"10.42.0.0/24"}}]}' ;;
   "get nodes -l portcullis.io/site=main,portcullis.io/class in (home,cloud) -o json")
     [ ! -e "$K/pg-nodes.fail" ] || exit 1; cat "$K/pg-nodes.json" 2>/dev/null || echo '{"items":[]}' ;;
+  # R-FU7-PGLIVE: CNPG's count takes the servers only.
+  "get nodes -l portcullis.io/site=main,portcullis.io/class in (home,cloud),node-role.kubernetes.io/control-plane=true -o json")
+    [ ! -e "$K/pg-nodes.fail" ] || exit 1; cat "$K/pg-nodes.json" 2>/dev/null || echo '{"items":[]}' ;;
   *) [ -n "${STUB_KUBE_SCRIPT:-}" ] && . "$STUB_KUBE_SCRIPT" ;;
 esac
 exit 0
