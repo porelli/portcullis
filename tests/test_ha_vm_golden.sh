@@ -63,7 +63,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   case "$a" in --region|--output|--query) i=$((i + 1)) ;; --*) ;; *) sub="$a"; break ;; esac
 done
 by_id() { for f in "$F"/inst/*; do [ "$(jq -r .id "$f")" = "$1" ] && { echo "$f"; return 0; }; done; return 1; }
-snaps() { cat "$F/snaps/$region.json" 2>/dev/null || echo '[]'; }
+# One file per snapshot ($F/snaps/<region>/<id>.json): parallel creates never share a file.
+snaps() { local f=("$F/snaps/$region"/*.json); if [ -e "${f[0]}" ]; then jq -s . "${f[@]}"; else echo '[]'; fi; }
 case "$sub" in
   describe-instances)
     if [ -n "$ids" ]; then f="$(by_id "$ids")" || exit 255; jq -r .state "$f"; exit 0; fi
@@ -74,16 +75,16 @@ case "$sub" in
   start-instances) f="$(by_id "$ids")"; jq '.state = "running"' "$f" > "$f.t" && mv "$f.t" "$f"; echo '{}' ;;
   create-snapshots)
     iid="${ispec#InstanceId=}"; iid="${iid%%,*}"; f="$(by_id "$iid")" || exit 255
-    until mkdir "$F/lock-$region" 2>/dev/null; do sleep 0.1; done; trap 'rmdir "$F/lock-$region"' EXIT  # the VMs snapshot in parallel
     [ "$(jq -r .state "$f")" = stopped ] || { echo "fake: snapshot of a running VM" >&2; exit 1; }
-    n=$(( $(snaps | jq length) + 1 )); sid="snap-0fake$(jq -r '.tags["pc-ha-vm"]' "$f")$n"
-    snaps | jq --arg id "$sid" --arg st "${FAKE_SNAP_STATE:-completed}" --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" --argjson ts "$tagspec" '. + [{SnapshotId: $id, State: $st, StartTime: $t, Tags: $ts[0].Tags}]' > "$F/snaps/$region.t"
-    mv "$F/snaps/$region.t" "$F/snaps/$region.json"; jq -cn --arg id "$sid" '[$id]' ;;
+    sid="snap-0fake$(jq -r '.tags["pc-ha-vm"]' "$f")$$"; mkdir -p "$F/snaps/$region"
+    jq -n --arg id "$sid" --arg st "${FAKE_SNAP_STATE:-completed}" --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" --argjson ts "$tagspec" \
+      '{SnapshotId: $id, State: $st, StartTime: $t, Tags: $ts[0].Tags}' > "$F/snaps/$region/$sid.json"
+    jq -cn --arg id "$sid" '[$id]' ;;
   describe-snapshots)
     if [ -n "$snapid" ]; then echo "${FAKE_SNAP_STATE:-completed}"; exit 0; fi
     tagged=0; for x in "${filters[@]}"; do [ "$x" = "Name=tag:portcullis-ci,Values=ha-vm-golden" ] && tagged=1; done
     snaps | jq --argjson t "$tagged" '[.[] | select($t == 0 or any(.Tags[]?; .Key == "portcullis-ci" and .Value == "ha-vm-golden"))]' ;;
-  delete-snapshot) until mkdir "$F/lock-$region" 2>/dev/null; do sleep 0.1; done; trap 'rmdir "$F/lock-$region"' EXIT; snaps | jq --arg id "$snapid" 'map(select(.SnapshotId != $id))' > "$F/snaps/$region.t" && mv "$F/snaps/$region.t" "$F/snaps/$region.json"; echo '{}' ;;
+  delete-snapshot) rm -f "$F/snaps/$region/$snapid.json"; echo '{}' ;;
   create-replace-root-volume-task) f="$(by_id "$ids")" || exit 255; [ "$(jq -r .state "$f")" = running ] || { echo "fake: instance not running" >&2; exit 1; }; echo "replacevol-0fake$RANDOM" ;;
   describe-replace-root-volume-tasks) echo "${FAKE_RRV_STATE:-succeeded}" ;;
   *) echo "fake aws: unknown $sub" >&2; exit 1 ;;
@@ -139,13 +140,13 @@ add_set() { # add_set <set> <infra> [--old] [<vms…>] — one golden set's snap
   local v r
   for v in "$@"; do
     case "$v" in vm4) r=us-east-2 ;; *) r=us-west-2 ;; esac
-    [ -f "$W/aws/snaps/$r.json" ] || echo '[]' > "$W/aws/snaps/$r.json"
-    jq --arg id "snap-0$v$set" --arg set "$set" --arg v "$v" --arg i "$infra" --arg k "$K3S" --arg t "$t" \
-      '. + [{SnapshotId: $id, State: "completed", StartTime: $t,
-             Tags: [{Key: "portcullis-ci", Value: "ha-vm-golden"}, {Key: "pc-golden-set", Value: $set}, {Key: "pc-golden-vm", Value: $v},
-                    {Key: "pc-golden-commit", Value: "0123456789abcdef0123"}, {Key: "pc-golden-infra", Value: $i}, {Key: "pc-golden-k3s", Value: $k}]},
-            {SnapshotId: "snap-0unrelated", State: "completed", StartTime: "2020-01-01T00:00:00.000Z", Tags: []}]' \
-      "$W/aws/snaps/$r.json" > "$W/aws/snaps/$r.t" && mv "$W/aws/snaps/$r.t" "$W/aws/snaps/$r.json"
+    mkdir -p "$W/aws/snaps/$r"
+    jq -n --arg id "snap-0$v$set" --arg set "$set" --arg v "$v" --arg i "$infra" --arg k "$K3S" --arg t "$t" \
+      '{SnapshotId: $id, State: "completed", StartTime: $t,
+        Tags: [{Key: "portcullis-ci", Value: "ha-vm-golden"}, {Key: "pc-golden-set", Value: $set}, {Key: "pc-golden-vm", Value: $v},
+               {Key: "pc-golden-commit", Value: "0123456789abcdef0123"}, {Key: "pc-golden-infra", Value: $i}, {Key: "pc-golden-k3s", Value: $k}]}' \
+      > "$W/aws/snaps/$r/snap-0$v$set.json"
+    echo '{"SnapshotId": "snap-0unrelated", "State": "completed", "StartTime": "2020-01-01T00:00:00.000Z", "Tags": []}' > "$W/aws/snaps/$r/snap-0unrelated.json"
   done
 }
 noids() { grep -v '^::add-mask::' | grep -E -o '(i|snap|replacevol)-0fake[a-z0-9]*|snap-0vm[0-9][0-9A-Za-z-]*' || true; }
@@ -285,10 +286,10 @@ expect_in "save: tagged at creation" "$log" '"Key":"portcullis-ci","Value":"ha-v
 expect_in "save: the set's VM tag" "$log" '"Key":"pc-golden-vm","Value":"vm2"'
 expect_in "save: started again" "$log" "start-instances --instance-ids i-0fakevm1000000"
 expect_in "save: prune after (the oldest set goes)" "$log" "delete-snapshot --snapshot-id snap-0vm120261201T000000Z-aaaaaaa"
-expect_in "save: the new set kept" "$out" "golden sets kept: 2026"
+expect_in "save: the new set kept (the newest two: it and b)" "$out" "golden sets kept: $(grep -o 'making golden set [0-9TZ]*-[0-9a-f]*' <<<"$out" | cut -d' ' -f4), 20261202T000000Z-bbbbbbb"
 expect_not_in "save: no tagging call" "$log" "create-tags"
 sets="$(bash "$G" sets)"
-expect_rc "save: the new set is complete" "$(jq '[.[] | select(.complete)] | length' <<<"$sets")" 2
+expect_rc "save: the new set and b complete, a pruned" "$(jq -c '[.[] | select(.complete) | .set[-7:]]' <<<"$sets")" "[\"$(git rev-parse --short=7 HEAD)\",\"bbbbbbb\"]"
 # A snapshot that ends in error: the set's snapshots deleted, the job fails.
 reset_world
 out="$(FAKE_SNAP_STATE=error bash "$G" save 2>&1)"; rc=$?
