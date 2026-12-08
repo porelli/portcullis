@@ -1005,7 +1005,10 @@ def main() -> int:
                 gql(f'mutation {{ removeUserFromGroup(userId: "bob", groupId: {gid}) {{ ok }} }}')
             measure_revocation("LLDAP-direct removal (bob, users_samba)", state[f"{SMB}_cid"], state[f"{SMB}_ip"],
                                "Home", "bob", state["bob_smb"], state["bob_uid"], remove, LLDAP_SLA_S)
-            until("bob revoked in the admin view", lambda: creds(SMB)["bob"]["status"] == "revoked", 30, every=2)
+            # The session may end before the Hub records the revoke (a
+            # delivery ran first); the admin view follows on the holder
+            # check's 60 s tick.
+            until("bob revoked in the admin view", lambda: creds(SMB)["bob"]["status"] == "revoked", 120, every=3)
             op = hub("GET", f"/api/instances/{SMB}/op")[1]
             if isinstance(op, dict):
                 OBS.append("samba op record after the LLDAP-direct revocation: " + scrub(json.dumps(
@@ -1156,12 +1159,21 @@ def main() -> int:
             assert share_id("Archive") not in [i["id"] for i in shares_view()["items"]]
             ents = [e for e in audit() if e.get("action") == "settings.record_remove" and share_id("Archive") in json.dumps(e)]
             assert ents, f"no settings.record_remove for Archive: {[e.get('action') for e in audit()][:30]}"
-            cid = until("samba running after the removal", lambda: app(SMB), 300, every=3)
-            until("samba healthy", lambda: docker("inspect", "-f", "{{.State.Health.Status}}", app(SMB)).strip() == "healthy",
+            # Its mount goes with the restart the save queued (the hook
+            # stops serving it at once): wait for that restart to finish,
+            # so nothing is still queued for the next scenarios.
+            def restarted():
+                try:
+                    c = app(SMB)
+                except AssertionError:
+                    return False
+                healthy = docker("inspect", "-f", "{{.State.Health.Status}}", c, check_rc=False).strip() == "healthy"
+                return healthy and not mount_opts(c, f"/shares/{share_id('Archive')}") and c
+            cid = until("samba restarted without Archive's mount", restarted, 300, every=5)
+            until("no Samba operation running",
+                  lambda: not (lambda r: isinstance(r, dict) and r.get("running"))(hub("GET", f"/api/instances/{SMB}/op")[1]),
                   300, every=5)
-            cid = app(SMB)
             until("[Archive] gone", lambda: not section(testparm(cid), "Archive"), 120, every=3)
-            assert not mount_opts(cid, f"/shares/{share_id('Archive')}"), "Archive is still mounted"
             assert section(testparm(cid), "Family"), "Family went with Archive"
             assert os.path.exists(os.path.join(FAMILY, "readme.txt")), "a file of the folder was deleted"
             state[f"{SMB}_cid"], state[f"{SMB}_ip"] = cid, ip_of(cid)
