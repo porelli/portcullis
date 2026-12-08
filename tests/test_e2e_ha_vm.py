@@ -142,7 +142,7 @@ class ScenarioSelection(unittest.TestCase):
     ALL = ["ha_vm_pebble_issue_sni", "ha_vm_same_site_reach", "ha_vm_partition", "ha_vm_snr_without_workers", "ha_vm_power_off",
            "ha_vm_pg_primary_crash", "ha_vm_disk_kill", "ha_vm_disk_full", "ha_vm_lose_small", "ha_vm_rolling_upgrade",
            "ha_vm_maintenance_nodeadm_node", "ha_vm_maintenance_reboot", "ha_vm_pg_primary_reboot", "ha_vm_sentinel_stale", "ha_vm_sessions_master_reboot", "ha_vm_sessions_replica_reboot",
-           "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_relay_silent_pair", "ha_vm_wan_no_flap", "ha_vm_front_door_node",
+           "ha_vm_relay_silent_pair", "ha_vm_site_uplink_down", "ha_vm_site_down", "ha_vm_nat_relay", "ha_vm_wan_no_flap", "ha_vm_front_door_node",
            "ha_vm_front_door_nodeadm_one_node", "ha_vm_cert_renew_leader_move", "ha_vm_interrupted_removal",
            "ha_vm_revoke_restarts", "ha_vm_etcd_remove_member", "ha_vm_cut_list_at_start"]
     PULLED = {"ha_vm_etcd_remove_member": {"ha_vm_revoke_restarts"}, "ha_vm_cut_list_at_start": {"ha_vm_revoke_restarts"}}
@@ -660,6 +660,22 @@ class UnhealthyCorePods(unittest.TestCase):
         bad = m.unhealthy_core_pods([self.pod("hub-x", "Failed"), self.pod("vault-2", "Pending"),
                                      self.pod("x-job-1", "Failed", "x-job"), self.pod("descheduler-1", "Failed")], ["descheduler"])
         self.assertEqual([p["metadata"]["name"] for p in bad], ["hub-x", "vault-2", "x-job-1", "descheduler-1"])
+
+    def test_node_shutdown_leftover_never_counts(self):
+        """A pod the kubelet's graceful node shutdown ended (a reboot, R4-PG)
+        stays Failed until garbage-collected; its ReplicaSet has replaced it
+        (final run 48065317914: lldap's on vm2). Only that shape: a Failed
+        pod for any other reason, or without a controller, still counts."""
+        def shut(name, owner="ReplicaSet", reason="Terminated", msg="Pod was terminated in response to imminent node shutdown."):
+            p = self.pod(name, "Failed")
+            if owner:
+                p["metadata"]["ownerReferences"] = [{"kind": owner, "name": name.rsplit("-", 1)[0]}]
+            p["status"].update({"reason": reason, "message": msg})
+            return p
+        pods = [shut("lldap-65c-rnp4t"), shut("lldap-65c-ab12", reason="NodeShutdown", msg="Pod was rejected as the node is shutting down."),
+                shut("hub-x", owner=None), shut("vault-2", owner="StatefulSet", reason="Error", msg="crashed"),
+                shut("gate-1", owner="ReplicaSet", reason="Evicted", msg="The node was low on resource: memory.")]
+        self.assertEqual([p["metadata"]["name"] for p in m.unhealthy_core_pods(pods, [])], ["hub-x", "vault-2", "gate-1"])
 
     def cj(self, sched=None, ok=None, active=None):
         st = {}

@@ -1543,11 +1543,14 @@ def ha_vm_relay_silent_pair() -> None:
     ways, through one common reachable main server; vm2 ↔ vm4 pings work
     through it; sign-in and the portal work throughout. Then the path is
     let through again: at the retry (30 min after the relay) the pair goes
-    direct again, both ways."""
+    direct again, both ways. It runs before ha_vm_nat_relay: that drill's
+    NAT leaves vm2 and vm4 held unreachable for 30 min, so their pair goes
+    through the gateway (final run 48065317914)."""
     s: Session = state["session"]
     a, b = "vm2", "vm4"
-    assert wg_route(b, MESH[a]) == MESH[a] and wg_route(a, MESH[b]) == MESH[b], \
-        f"{a} ↔ {b} isn't direct before the drill ({wg_route(b, MESH[a])}, {wg_route(a, MESH[b])})"
+    # An earlier fault may leave either held unreachable (re-offered every
+    # 30 min): the pair direct first.
+    wait_for(f"{a} ↔ {b} direct before the drill", lambda: wg_route(b, MESH[a]) == MESH[a] and wg_route(a, MESH[b]) == MESH[b], 35 * 60, 30)
     fails: list[str] = []
 
     def probe(tag: str) -> None:
@@ -2361,7 +2364,15 @@ def unhealthy_core_pods(pods: list, cronjobs: list) -> list:
     def of_cronjob(p):
         return any(o.get("kind") == "Job" and any(o.get("name", "").startswith(c + "-") for c in cronjobs)
                    for o in p["metadata"].get("ownerReferences") or [])
-    return [p for p in pods if p["status"].get("phase") not in ("Running", "Succeeded") and not of_cronjob(p)]
+    def node_shutdown_leftover(p):
+        # The kubelet's graceful node shutdown (R4-PG) leaves the pods it
+        # ended Failed until garbage-collected; their controller replaced
+        # them (final run 48065317914). Only that reason, only with one.
+        st = p["status"]
+        why = st.get("reason") in ("Terminated", "NodeShutdown") and "shut" in (st.get("message") or "").lower()
+        return why and any(o.get("kind") in ("ReplicaSet", "StatefulSet", "DaemonSet") for o in p["metadata"].get("ownerReferences") or [])
+    return [p for p in pods if p["status"].get("phase") not in ("Running", "Succeeded") and not of_cronjob(p)
+            and not (p["status"].get("phase") == "Failed" and node_shutdown_leftover(p))]
 
 
 def cronjob_problems(cronjobs: list) -> list[str]:
@@ -2891,10 +2902,10 @@ def main() -> int:
         check("ha_vm_sentinel_stale: a Sentinel naming the replica leaves the clients' Service, restarts, names the master in 90 s", ha_vm_sentinel_stale)
         check("ha_vm_sessions_master_reboot: the session store master's node rebooted under 60 sign-ins, ≤ 3 fail, one view after", ha_vm_sessions_master_reboot)
         check("ha_vm_sessions_replica_reboot: the session store replica's node rebooted under 60 sign-ins, ≤ 3 fail, one view after", ha_vm_sessions_replica_reboot)
+        check("ha_vm_relay_silent_pair: vm2 ↔ vm4's direct path silenced: relayed through a main server, sign-in unaffected, direct again at the retry", ha_vm_relay_silent_pair)
         check("ha_vm_site_uplink_down: edge's uplink lost then main's; the other site keeps serving", ha_vm_site_uplink_down)
         check("ha_vm_site_down: edge powered off, quorum holds, its address removed but never the last", ha_vm_site_down)
         check("ha_vm_nat_relay: vm2, then vm4 too, behind a real NAT: vm2 ↔ vm4 keeps working, sign-in unaffected", ha_vm_nat_relay)
-        check("ha_vm_relay_silent_pair: vm2 ↔ vm4's direct path silenced: relayed through a main server, sign-in unaffected, direct again at the retry", ha_vm_relay_silent_pair)
         check("ha_vm_wan_no_flap: the RTT limits plus a 12 s blackout: no node goes NotReady", ha_vm_wan_no_flap)
         check("ha_vm_front_door_node: the front door's own node cut, a new front door leads, failover recovers", ha_vm_front_door_node)
         check("ha_vm_front_door_nodeadm_one_node: the front door and nodeadm on one node, cut", ha_vm_front_door_nodeadm_one_node)
