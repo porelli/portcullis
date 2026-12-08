@@ -25,9 +25,8 @@ Scenarios:
                folder, read-only), Backups (Time Machine, 10 GiB per
                person, its own folder) and Lan (allowed networks
                10.77.0.0/24); the folders assigned by address; enabled.
-               testparm: each share at /shares/<id> (Backups at
-               /shares/<id>/%u, fruit:time machine max size = 10240M),
-               Lan's hosts allow; Archive's mount is read-only.
+               Each share mounted at /shares/<id>; Archive's mount is
+               read-only.
   fresh_auth   alice (signed in with her passkey) opens My apps and clicks
                Create password: the popup goes to Keycloak with
                prompt=login, max_age=0 (no ACR request: the pc_fresh claim), asks for the
@@ -44,6 +43,9 @@ Scenarios:
                20000–59999. bob and carol create their passwords the same
                way (one assertion each); Home and Family work for both,
                carol (writer) writes to Family as <uid>:<folder gid>.
+  shares_rendered  once people have passwords, testparm serves each share
+               at /shares/<id> (Backups at /shares/<id>/%u, fruit:time
+               machine max size = 10240M), Lan with its hosts allow.
   per_share    Archive (read-only) lists for carol but refuses her write;
                Lan refuses everyone (the gateway isn't in 10.77.0.0/24);
                bob's Backups is his own subfolder (alice's file isn't
@@ -786,15 +788,11 @@ def setup() -> None:
     tp = testparm(cid)
     save("testparm-setup.txt", tp)
     assert "server smb encrypt = required" in tp and "hosts allow = 10.0.0.0/8 172.16.0.0/12" in tp, tp[:1500]
-    # Each share at its own mount; Time Machine per person; the filter.
-    for name in ("Family", "Archive", "Lan"):
-        sect = section(tp, name)
-        assert re.search(rf"^\s*path = /shares/{share_id(name)}$", sect, re.M), f"[{name}]: {sect}"
+    # Each share at its own mount (Samba renders a share once someone with
+    # a password may use it: the shares' sections are checked after the
+    # passwords, shares_rendered).
+    for name in ("Family", "Archive", "Backups", "Lan"):
         assert mount_opts(cid, f"/shares/{share_id(name)}"), f"/shares/{share_id(name)} isn't a mount"
-    tm = section(tp, "Backups")
-    assert re.search(rf"^\s*path = /shares/{share_id('Backups')}/%u$", tm, re.M), tm
-    assert re.search(r"fruit:time machine = [Yy]es", tm) and re.search(r"fruit:time machine max size = 10240M\b", tm), tm
-    assert re.search(rf"^\s*hosts allow = {re.escape(LAN_OUT)}$", section(tp, "Lan"), re.M), section(tp, "Lan")
     ro = mount_opts(cid, f"/shares/{share_id('Archive')}")
     assert ro.split(",")[0] == "ro", f"Archive's mount: {ro}"
     assert mount_opts(cid, f"/shares/{share_id('Family')}").split(",")[0] == "rw"
@@ -805,8 +803,7 @@ def main() -> int:
     os.makedirs(ART, exist_ok=True)
     state["hub_ip"] = hub_ip()
     check("setup: users, groups, settings, four shares added one step each and saved, their folders assigned by "
-          "address, Samba enabled before any password; each share at /shares/<id>, Archive read-only, Backups Time "
-          "Machine, Lan filtered", setup)
+          "address, Samba enabled before any password; each share mounted at /shares/<id>, Archive read-only", setup)
     if "setup" not in state:
         return report()
 
@@ -871,6 +868,25 @@ def main() -> int:
             print(f"    carol's file on the host: {st}", flush=True)
         check("smb: bob and carol create Samba passwords (one assertion each); Home and Family list; carol "
               "(writer) writes to Family as <her uid>:<folder gid>", samba_passwords)
+
+        def shares_rendered():
+            needs("carol_smb", "bob_smb", "alice_smb")
+            cid = state[f"{SMB}_cid"]
+
+            def rendered():
+                tp = testparm(cid)
+                return all(section(tp, n) for n in ("Family", "Archive", "Backups", "Lan")) and tp
+            tp = until("every share rendered", rendered, 60, every=3)
+            save("testparm-shares.txt", tp)
+            for name in ("Family", "Archive", "Lan"):
+                sect = section(tp, name)
+                assert re.search(rf"^\s*path = /shares/{share_id(name)}$", sect, re.M), f"[{name}]: {sect}"
+            tm = section(tp, "Backups")
+            assert re.search(rf"^\s*path = /shares/{share_id('Backups')}/%u$", tm, re.M), tm
+            assert re.search(r"fruit:time machine = [Yy]es", tm) and re.search(r"fruit:time machine max size = 10240M\b", tm), tm
+            assert re.search(rf"^\s*hosts allow = {re.escape(LAN_OUT)}$", section(tp, "Lan"), re.M), section(tp, "Lan")
+        check("shares_rendered: testparm serves each share at /shares/<id>, Backups at /shares/<id>/%u with "
+              "fruit:time machine max size = 10240M, Lan with its hosts allow", shares_rendered)
 
         def per_share():
             needs("carol_smb", "bob_smb", "alice_smb", "local_file")
