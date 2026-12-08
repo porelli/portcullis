@@ -170,7 +170,7 @@ runtime_export() {
     return 0
   fi
   # The database upgrades' pin (db.sh) on Docker; Podman adds it below.
-  _rt_is_podman || { db_compose_export; return 0; }
+  _rt_is_podman || { _runtime_db_pin; return 0; }
   add=("$PORTCULLIS_HOME/docker-compose.podman.yml")
   if _rt_selinux_enforcing; then add+=("$PORTCULLIS_HOME/docker-compose.podman-selinux.yml"); fi
   files="${COMPOSE_FILE:-}"
@@ -182,7 +182,18 @@ runtime_export() {
     case ":$files:" in *":$f:"*|*":${f##*/}:"*) ;; *) files="$files:$f" ;; esac
   done
   export COMPOSE_FILE="$files"
-  db_compose_export
+  _runtime_db_pin
+}
+
+# _runtime_db_pin — the database upgrades' pin (db.sh) last in COMPOSE_FILE.
+# A pin file the CLI can't honour (db.sh not loaded) refuses: postgres must
+# never start a new major on old data.
+_runtime_db_pin() {
+  if declare -F db_compose_export >/dev/null; then
+    db_compose_export
+  elif [ -f "${PORTCULLIS_ROOT:-.}/.portcullis-db-pin.yml" ]; then
+    fail "the PostgreSQL pin .portcullis-db-pin.yml can't be applied here: run ./portcullis"
+  fi
 }
 
 # runtime_check — once per run: CONTAINER_RUNTIME is valid, runtime_export,
