@@ -1174,6 +1174,22 @@ def pg_problems(docs, vals):
     terms = ((a.get("nodeAffinity") or {}).get("requiredDuringSchedulingIgnoredDuringExecution") or {}).get("nodeSelectorTerms") or []
     if ha != (bool(terms) and all(cls in t.get("matchExpressions", []) for t in terms)):
         out.append(f"Cluster class term NotIn [small]: {terms} ({'every term' if ha else 'none without HA'})")
+    # Ruling R-FU7-PGLIVE (final run 48065317914: with a server lost, the
+    # primary's API connection pinned to its dead API server and CNPG's
+    # liveness isolation check restarted a healthy primary): in HA each
+    # instance's manager talks to its own node's API server
+    # (KUBERNETES_SERVICE_HOST = status.hostIP, port 6443), so the
+    # instances run on servers only. Without HA the cluster may be any
+    # distribution: the Service, as Kubernetes gives it.
+    srv = {"key": "node-role.kubernetes.io/control-plane", "operator": "In", "values": ["true"]}
+    if ha != (bool(terms) and all(srv in t.get("matchExpressions", []) for t in terms)):
+        out.append(f"Cluster server term control-plane In [true]: {terms} ({'every term' if ha else 'none without HA'})")
+    env = {e.get("name"): e for e in s.get("env") or []}
+    want_env = {} if not ha else {
+        "KUBERNETES_SERVICE_HOST": {"name": "KUBERNETES_SERVICE_HOST", "valueFrom": {"fieldRef": {"fieldPath": "status.hostIP"}}},
+        "KUBERNETES_SERVICE_PORT": {"name": "KUBERNETES_SERVICE_PORT", "value": "6443"}}
+    if {k: v for k, v in env.items() if k.startswith("KUBERNETES_")} != want_env:
+        out.append(f"Cluster env {sorted(env)} (want {sorted(want_env) or 'no KUBERNETES_* override'}: R-FU7-PGLIVE)")
     st = s.get("storage") or {}
     ann = (s.get("inheritedMetadata") or {}).get("annotations") or {}
     if st.get("storageClass") != "portcullis-core" or ann.get("portcullis.io/uid") != "26" or ann.get("portcullis.io/gid") != "26" or ann.get("portcullis.io/mode") != "0700":

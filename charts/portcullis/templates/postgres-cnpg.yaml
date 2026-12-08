@@ -39,7 +39,18 @@ Kept on uninstall (helm.sh/resource-policy keep: the data). */ -}}
 {{- $cns := .Values.cnpg.namespace -}}
 {{- $n := include "portcullis.pgInstances" . | int -}}
 {{- $ps := dict "pin" true -}}
-{{- if .Values.ha.enabled }}{{ $_ := set $ps "nodeExpressions" (list (dict "key" "portcullis.io/class" "operator" "NotIn" "values" (list "small"))) }}{{ end -}}
+{{- /* Ruling R-FU7-PGLIVE (HA follow-ups 7, final VM run 48065317914): in
+HA each instance manager talks to its own node's API server
+(KUBERNETES_SERVICE_HOST = status.hostIP, the node's mesh address, which
+k3s's serving certificate names; port 6443), never the kubernetes Service:
+with a server lost, a primary whose pooled connection went through the
+Service to that server's dead API server failed CNPG's liveness isolation
+check (API unreachable AND one instance unreachable: the lost one), and a
+healthy primary was restarted under sign-in. So the instances run on
+servers only (an agent has no API server). Without HA the cluster may be
+any distribution: the Service, as Kubernetes gives it. The isolation check
+itself is unchanged. */ -}}
+{{- if .Values.ha.enabled }}{{ $_ := set $ps "nodeExpressions" (list (dict "key" "portcullis.io/class" "operator" "NotIn" "values" (list "small")) (dict "key" "node-role.kubernetes.io/control-plane" "operator" "In" "values" (list "true"))) }}{{ end -}}
 {{- $pin := include "portcullis.sitePin" (dict "root" . "s" $ps) | trim -}}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -67,6 +78,15 @@ spec:
   a standby, so none acknowledged is lost). stopDelay keeps its 1800 s
   default. */}}
   smartShutdownTimeout: 5
+  {{- if .Values.ha.enabled }}
+  env:
+    - name: KUBERNETES_SERVICE_HOST
+      valueFrom:
+        fieldRef:
+          fieldPath: status.hostIP
+    - name: KUBERNETES_SERVICE_PORT
+      value: "6443"
+  {{- end }}
   inheritedMetadata:
     labels:
       app.kubernetes.io/managed-by: portcullis

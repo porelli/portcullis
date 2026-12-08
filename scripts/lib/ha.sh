@@ -147,7 +147,9 @@ kube_pg_primary() {
 # a moment's readiness); refuses (exit 1, a message) when unreadable.
 kube_pg_nodes_at_primary() {
   local n
-  n="$(kube_ctl get nodes -l "portcullis.io/site=$KUBE_PRIMARY_SITE,portcullis.io/class in (home,cloud)" -o json 2>/dev/null | jq -r '.items | length' 2>/dev/null || true)"
+  # Servers only (ruling R-FU7-PGLIVE: each instance talks to its own
+  # node's API server).
+  n="$(kube_ctl get nodes -l "portcullis.io/site=$KUBE_PRIMARY_SITE,portcullis.io/class in (home,cloud),node-role.kubernetes.io/control-plane=true" -o json 2>/dev/null | jq -r '.items | length' 2>/dev/null || true)"
   [[ "$n" =~ ^[0-9]+$ ]] || { warn "can't read the nodes at $KUBE_PRIMARY_SITE: Postgres' instance count would be a guess (nothing rendered)"; return 1; }
   printf '%s\n' "$n"
 }
