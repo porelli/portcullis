@@ -87,7 +87,10 @@ kc_ready || fail "Keycloak isn't ready after the upgrade"
 check_digest "the upgrade"
 ls_out="$(docker compose exec -T postgres ls /var/lib/postgresql)"
 case " $(echo "$ls_out" | tr '\n' ' ') " in *" 18 "*) ;; *) fail "no 18/ layout: $ls_out" ;; esac
-case " $(echo "$ls_out" | tr '\n' ' ') " in *" 17 "*|*" data "*) fail "the old cluster stayed: $ls_out" ;; esac
+case " $(echo "$ls_out" | tr '\n' ' ') " in *" 17 "*) fail "the old cluster stayed: $ls_out" ;; esac
+# PostgreSQL 17's image declares VOLUME /var/lib/postgresql/data: Docker
+# made that mount point inside the volume; it must hold nothing.
+[ -z "$(docker compose exec -T postgres sh -c 'ls -A /var/lib/postgresql/data 2>/dev/null')" ] || fail "data/ isn't empty"
 grep -q '^data:      PostgreSQL 18' <<<"$(./portcullis db status)" || fail "db status after the upgrade"
 ./portcullis keycloak configure >/dev/null || fail "keycloak configure after the upgrade"
 docker compose exec -T lldap sh -c 'true' || fail "LLDAP isn't running"
