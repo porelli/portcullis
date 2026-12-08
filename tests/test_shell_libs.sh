@@ -7453,6 +7453,10 @@ echo '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"s
 echo '{"spec":{"instances":3}}' > "$KS/kube/pg-cluster.json"
 OUT="$(kt "kube_pg_nodes_at_primary; kube_pg_min_instances; kube_pg_min_instances --shrink")"
 expect_eq "kube_pg_nodes_at_primary: NotReady and unknown nodes count (3 labelled); kube_pg_min_instances: the live 3 (0 only with the node-remove path's --shrink)" "$(printf '%s\n' "$OUT" | head -n3 | tr '\n' ' ')" "3 3 0 "
+# R-FU7-PGLIVE: in HA the instances run on servers only (each talks to its
+# own node's API server), so only servers count.
+expect_eq "kube_pg_nodes_at_primary: only servers (control-plane) count" \
+  "$(declare -f kube_pg_nodes_at_primary | grep -c 'node-role.kubernetes.io/control-plane=true')" 1
 # Re-review N2: never from .env / the environment.
 OUT="$(kt "export KUBE_PG_SHRINK=1; kube_pg_min_instances || echo REFUSED; KUBE_PG_SHRINK= kube_pg_min_instances --shrink || echo REFUSED" 2>&1)"
 expect_eq "KUBE_PG_SHRINK in the environment (even empty) → refused, also with --shrink" \

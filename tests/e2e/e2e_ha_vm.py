@@ -52,6 +52,9 @@ Scenarios (brief Task 33):
                           Postgres primary's node crashed / rebooted cleanly
                           under a writer and sign-ins: measured, no commit
                           lost.
+  ha_vm_pg_local_api      (R-FU7-PGLIVE) every Postgres instance on a server,
+                          talking to its own node's API server; the
+                          primary's node's k3s restarted: the primary stays.
   ha_vm_relay_silent_pair (HA follow-ups 7, relay B) vm2 ↔ vm4's direct path
                           silenced: relayed through a main server, direct
                           again at the retry.
@@ -1750,6 +1753,60 @@ def ha_vm_pg_primary_reboot() -> None:
     assert r["signin_window_s"] <= 30, f"sign-in failed for {r['signin_window_s']} s across the primary's clean reboot (> 30)"
 
 
+def ha_vm_pg_local_api() -> None:
+    """Ruling R-FU7-PGLIVE (final run 48065317914: a lost server's dead API
+    server, reached through the kubernetes Service, failed the primary's
+    liveness isolation check and CNPG restarted a healthy primary). Each
+    instance talks to its own node's API server: every instance runs on a
+    server with KUBERNETES_SERVICE_HOST = its node's address (port 6443),
+    which every server's serving certificate names; then the primary's own
+    node's k3s restarts under the Postgres writer and sign-ins: the primary
+    stays, its containers aren't restarted, no acknowledged commit is lost."""
+    s: Session = state["session"]
+    servers = {n["metadata"]["name"]: n for n in Kj("get", "nodes", "-l", "node-role.kubernetes.io/control-plane=true")["items"]}
+    for p in pods(PG_NS, f"cnpg.io/cluster={PG}"):
+        node, ip = p["spec"].get("nodeName"), p["status"].get("hostIP")
+        assert node in servers, f"{p['metadata']['name']} runs on {node}, not a server"
+        env = {e["name"]: e for c in p["spec"]["containers"] if c["name"] == "postgres" for e in c.get("env") or []}
+        host = env.get("KUBERNETES_SERVICE_HOST", {})
+        assert (host.get("valueFrom") or {}).get("fieldRef", {}).get("fieldPath") == "status.hostIP" \
+            and (env.get("KUBERNETES_SERVICE_PORT") or {}).get("value") == "6443", f"{p['metadata']['name']}: env {sorted(env)}"
+        h = node_vm(node)
+        sans = vm("vm1", f"echo | openssl s_client -connect {ip}:6443 2>/dev/null | openssl x509 -noout -ext subjectAltName", timeout=30, check=False)
+        assert f"IP Address:{ip}" in sans, f"{node}'s ({h}) API certificate doesn't name {ip}: {sans.strip()[-300:]}"
+    prim = pg_primary()
+    pod0 = Kj("-n", PG_NS, "get", "pod", prim)
+    node = pod0["spec"]["nodeName"]
+    restarts0 = {c["name"]: c.get("restartCount", 0) for c in pod0["status"]["containerStatuses"]}
+    psql(prim, "DROP TABLE IF EXISTS e2e_ha_rows; CREATE TABLE e2e_ha_rows (n int PRIMARY KEY, at timestamptz DEFAULT now());")
+    w = Writer()
+    w.start()
+    try:
+        wait_for("the Postgres writer's first rows", lambda: len(w.committed) >= 5, 60, 1)
+        retarget_api(avoid={node})
+        note(f"ha_vm_pg_local_api: restarting k3s on {node} ({node_vm(node)}), the primary {prim}'s node, under 40 sign-ins")
+        rs = threading.Thread(target=restart_k3s, args=(node_vm(node),), daemon=True)
+        failed = signin_loop(s, 40, [(3, rs.start)], pace=2)
+        rs.join(150)
+        wait_for(f"{node} Ready after its k3s restart", lambda: node_ready(node), 300, 5)
+        time.sleep(10)
+    finally:
+        w.stop.set()
+        w.join(15)
+    pod1 = Kj("-n", PG_NS, "get", "pod", prim)
+    restarts1 = {c["name"]: c.get("restartCount", 0) for c in pod1["status"]["containerStatuses"]}
+    ats = [at for _, at in w.committed]
+    gap = max((b - a for a, b in zip(ats, ats[1:])), default=-1)
+    want = {n for n, _ in w.committed}
+    got = {int(x) for x in psql(pg_primary(), "SELECT n FROM e2e_ha_rows;").split()}
+    psql(pg_primary(), "DROP TABLE e2e_ha_rows;")
+    note(f"ha_vm_pg_local_api: primary {prim} → {pg_primary()}, restarts {restarts0} → {restarts1}, the writes' longest gap {gap:.1f} s, "
+         f"{len(want)} commits, {len(want - got)} lost, {failed} of 40 sign-ins failed")
+    assert pg_primary() == prim, f"the primary moved during its node's k3s restart: {prim} → {pg_primary()}"
+    assert restarts1 == restarts0, f"the primary's containers restarted during its node's k3s restart: {restarts0} → {restarts1}"
+    assert not (want - got), f"committed rows lost: {sorted(want - got)[:20]}"
+
+
 def ha_vm_wan_no_flap() -> None:
     """HA follow-ups 7, item 3 (the node-monitor timing across sites): vm4
     (the edge agent) behind 250 ms of round trip (netem 125 ms each way on
@@ -2891,6 +2948,7 @@ def main() -> int:
         check("ha_vm_partition: the minority self-fences, a writer on it fails, checksums equal the majority's", ha_vm_partition)
         check("ha_vm_snr_without_workers: no worker-labelled peers: an isolated agent never resets; with no agent running an isolated server self-fences", ha_vm_snr_without_workers)
         check("ha_vm_power_off: the stateful app runs elsewhere within 5 min of the crash", ha_vm_power_off)
+        check("ha_vm_pg_local_api: Postgres talks to its own node's API server; that server's k3s restarts: the primary stays, nothing lost", ha_vm_pg_local_api)
         check("ha_vm_pg_primary_crash: the Postgres primary's node crashes: measured, no commit lost, ≤ 90 s of sign-in failures", ha_vm_pg_primary_crash)
         check("ha_vm_disk_kill: a storage node's disk killed, volumes rebuild, data intact", ha_vm_disk_kill)
         check("ha_vm_disk_full: a storage node's disk filled, Longhorn reports it, volumes healthy", ha_vm_disk_full)
