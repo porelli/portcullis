@@ -9,7 +9,7 @@ templates branch). smbclient is the runner's (apt, pinned); it connects to
 the instance's container address on its compose network, so Samba sees
 the bridge gateway (inside the default Local networks).
 
-Samba's shares are records (contract §13.17, §13.19): each one added
+Samba's shares are records (contract §13.17, §13.20): each one added
 through the Hub's one-step add, saved with the whole order, its folder
 assigned by its setting address, served at /shares/<id>.
 
@@ -149,7 +149,7 @@ SECRETS_VOLUME = "portcullis_hub_secrets"
 SMB = "samba"
 KEY = "share_password"
 FOLDER, TM_FOLDER = "family", "backups"
-SHARES = "shares"           # Samba's records option (contract §13.19)
+SHARES = "shares"           # Samba's records option (contract §13.20)
 LAN_OUT, LAN_IN = "10.77.0.0/24", "172.16.0.0/12"  # the gateway outside / inside
 PW_RE = re.compile(r"^(?:[2-9A-HJ-NP-Ya-hjkmnp-z]{4}-){5}[2-9A-HJ-NP-Ya-hjkmnp-z]{4}$")
 SMB_OPTS = ["--use-kerberos=disabled", "-m", "SMB3", "--option=client min protocol=SMB3",
@@ -316,7 +316,7 @@ def audit() -> list[dict]:
     return out if isinstance(out, list) else []
 
 
-# ── Samba's shares (records, contract §13.19) ──
+# ── Samba's shares (records, contract §13.20) ──
 
 def shares_view() -> dict:
     """The panel's shares: {rev, items: [{id, position, title, values, …}]}."""

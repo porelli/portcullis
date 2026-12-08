@@ -3906,7 +3906,7 @@ jobs:
           git clone --quiet --depth=1 --branch "$ref" "$url" "$RUNNER_TEMP/templates"
           echo "Templates: portcullis-templates@$ref ($(git -C "$RUNNER_TEMP/templates" rev-parse --short HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
           # Fail closed: the scenarios need Samba's file-share password and
-          # its shares as records (contract §13.19).
+          # its shares as records (contract §13.20).
           grep -q '^      type: person_secret' "$RUNNER_TEMP/templates/samba/manifest.yaml" \
             || { echo "FAIL: samba has no person_secret option on portcullis-templates@$ref"; exit 1; }
           grep -q '^      type: records' "$RUNNER_TEMP/templates/samba/manifest.yaml" \
