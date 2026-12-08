@@ -1,0 +1,209 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadInTheTestRegions",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeReplaceRootVolumeTasks"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": [
+            "us-west-2",
+            "us-east-2"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "StopStartOnlyTheTestVms",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StopInstances",
+        "ec2:StartInstances"
+      ],
+      "Resource": [
+        "arn:aws:ec2:us-west-2:${ACCOUNT_ID}:instance/*",
+        "arn:aws:ec2:us-east-2:${ACCOUNT_ID}:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/portcullis-ci": "ha-vm"
+        }
+      }
+    },
+    {
+      "Sid": "SnapshotOnlyTheTestVms",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshots",
+      "Resource": [
+        "arn:aws:ec2:us-west-2:${ACCOUNT_ID}:instance/*",
+        "arn:aws:ec2:us-east-2:${ACCOUNT_ID}:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/portcullis-ci": "ha-vm"
+        }
+      }
+    },
+    {
+      "Sid": "SnapshotTheTestVmsAttachedVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshots",
+      "Resource": [
+        "arn:aws:ec2:us-west-2:${ACCOUNT_ID}:volume/*",
+        "arn:aws:ec2:us-east-2:${ACCOUNT_ID}:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": [
+            "us-west-2",
+            "us-east-2"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CreateOnlyGoldenSnapshots",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshots",
+      "Resource": [
+        "arn:aws:ec2:us-west-2::snapshot/*",
+        "arn:aws:ec2:us-east-2::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/portcullis-ci": "ha-vm-golden"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "portcullis-ci",
+            "pc-golden-*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagGoldenSnapshotsOnlyAtCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:us-west-2::snapshot/*",
+        "arn:aws:ec2:us-east-2::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateSnapshots",
+          "aws:RequestTag/portcullis-ci": "ha-vm-golden"
+        },
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "portcullis-ci",
+            "pc-golden-*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReplaceRootOnlyOfTheTestVms",
+      "Effect": "Allow",
+      "Action": "ec2:CreateReplaceRootVolumeTask",
+      "Resource": [
+        "arn:aws:ec2:us-west-2:${ACCOUNT_ID}:instance/*",
+        "arn:aws:ec2:us-east-2:${ACCOUNT_ID}:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/portcullis-ci": "ha-vm"
+        }
+      }
+    },
+    {
+      "Sid": "ReplaceRootOnlyFromGoldenSnapshots",
+      "Effect": "Allow",
+      "Action": "ec2:CreateReplaceRootVolumeTask",
+      "Resource": [
+        "arn:aws:ec2:us-west-2::snapshot/*",
+        "arn:aws:ec2:us-east-2::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/portcullis-ci": "ha-vm-golden"
+        }
+      }
+    },
+    {
+      "Sid": "ReplaceRootTheNewVolumeOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateReplaceRootVolumeTask",
+      "Resource": [
+        "arn:aws:ec2:us-west-2:${ACCOUNT_ID}:volume/*",
+        "arn:aws:ec2:us-east-2:${ACCOUNT_ID}:volume/*"
+      ],
+      "Condition": {
+        "Bool": {
+          "aws:ResourceBeingCreated": "true"
+        }
+      }
+    },
+    {
+      "Sid": "ReplaceRootTasksTaggedAtCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateReplaceRootVolumeTask",
+      "Resource": [
+        "arn:aws:ec2:us-west-2:${ACCOUNT_ID}:replace-root-volume-task/*",
+        "arn:aws:ec2:us-east-2:${ACCOUNT_ID}:replace-root-volume-task/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/portcullis-ci": "ha-vm"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "portcullis-ci"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagReplaceRootTasksOnlyAtCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:us-west-2:${ACCOUNT_ID}:replace-root-volume-task/*",
+        "arn:aws:ec2:us-east-2:${ACCOUNT_ID}:replace-root-volume-task/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateReplaceRootVolumeTask",
+          "aws:RequestTag/portcullis-ci": "ha-vm"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "portcullis-ci"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOnlyGoldenSnapshots",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteSnapshot",
+      "Resource": [
+        "arn:aws:ec2:us-west-2::snapshot/*",
+        "arn:aws:ec2:us-east-2::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/portcullis-ci": "ha-vm-golden"
+        }
+      }
+    }
+  ]
+}

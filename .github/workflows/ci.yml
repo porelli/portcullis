@@ -7098,7 +7098,7 @@ jobs:
       group: e2e-ha-vm-test-vms
       cancel-in-progress: false
     timeout-minutes: 390
-    # id-token: vm_base golden / refresh only (the Lightsail role, OIDC).
+    # id-token: vm_base golden / refresh only (the HA VM role, OIDC).
     permissions:
       contents: read
       id-token: write
@@ -7111,7 +7111,6 @@ jobs:
       E2E_HA_VM_KEEP: ${{ inputs.keep && 'true' || '' }}
       # The starting point (input vm_base; .github/ci/e2e-ha-vm-golden.sh).
       E2E_HA_VM_BASE: ${{ inputs.vm_base || 'fresh' }}
-      E2E_HA_VM_LIGHTSAIL: ${{ vars.E2E_HA_VM_LIGHTSAIL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The harness directory (runner.temp isn't a job-env context)
@@ -7133,8 +7132,8 @@ jobs:
           E2E_HA_VM_KNOWN_HOSTS: ${{ secrets.E2E_HA_VM_KNOWN_HOSTS }}
         run: bash .github/ci/e2e-ha-vm-setup.sh access
       # vm_base golden / refresh: the AWS CLI and keyless AWS (GitHub OIDC,
-      # role AWS_CI_LIGHTSAIL_ROLE_ARN: the pc-ha-* instances and their
-      # golden snapshots only).
+      # role AWS_CI_HA_VM_ROLE_ARN: the EC2 instances tagged
+      # portcullis-ci=ha-vm and their golden snapshots only).
       - name: The AWS CLI (vm_base golden / refresh)
         if: env.E2E_HA_VM_BASE != 'fresh'
         timeout-minutes: 10
@@ -7143,16 +7142,17 @@ jobs:
         if: env.E2E_HA_VM_BASE != 'fresh'
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ secrets.AWS_CI_LIGHTSAIL_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
           aws-region: us-west-2
           role-session-name: pc-ha-vm-${{ github.run_id }}-${{ github.run_attempt }}
           role-skip-session-tagging: true
           mask-aws-account-id: true
           role-duration-seconds: 3600
       # vm_base=golden: the newest compatible golden set restored onto the
-      # VMs (deleted and made again from their snapshots, same names, static
-      # IPs, host keys checked, the LAN shim), lit and healthy → keep-check
-      # says up. No compatible set, or not healthy: the fresh install.
+      # VMs (each root volume replaced in place from its EBS snapshot: the
+      # same instances, addresses and host keys, the host keys checked), lit
+      # and healthy → keep-check says up. No compatible set, or not healthy:
+      # the fresh install.
       - name: Restore the golden snapshot set (vm_base=golden)
         if: env.E2E_HA_VM_BASE == 'golden'
         timeout-minutes: 60
@@ -7194,9 +7194,10 @@ jobs:
         timeout-minutes: 40
         run: bash .github/ci/e2e-ha-vm-setup.sh keep-up
       # vm_base=refresh: the fresh install becomes the new golden set (the
-      # VMs held, stopped, snapshotted, started and lit again: the cold
-      # start is checked healthy before the set counts), then the older
-      # sets beyond the newest two are deleted. No drills.
+      # VMs held, stopped, an EBS snapshot of each root volume, started and
+      # lit again: the cold start is checked healthy and every snapshot
+      # completed before the set counts), then the older sets beyond the
+      # newest two are deleted. No drills.
       - name: A new golden snapshot set from this install (vm_base=refresh)
         if: env.E2E_HA_VM_BASE == 'refresh'
         timeout-minutes: 90

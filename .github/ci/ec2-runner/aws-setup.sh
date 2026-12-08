@@ -4,7 +4,7 @@
 # by an admin on their own machine with their own AWS profile in the
 # environment (AWS_PROFILE; never named in this repo) and `gh` logged in:
 #
-#   AWS_PROFILE=<admin profile> .github/ci/ec2-runner/aws-setup.sh [--tag-ha-vms]
+#   AWS_PROFILE=<admin profile> .github/ci/ec2-runner/aws-setup.sh
 #
 # It makes (names only; no id is written anywhere in the repo):
 #   - the IAM OIDC provider token.actions.githubusercontent.com (if missing);
@@ -14,14 +14,20 @@
 #     portcullis-ci=runner, IMDSv2 required (hop limit 1), no instance
 #     profile, an instance type from the allowlist; terminate / console
 #     output only on portcullis-ci=runner instances; describe;
-#   - role portcullis-ci-lightsail (policy-lightsail.json): the golden
-#     snapshots of the HA test VMs (Lightsail instances tagged
-#     portcullis-ci=ha-vm, snapshots tagged portcullis-ci=ha-vm-golden, in
-#     the two test regions; tags only ever passed at creation — NO
-#     lightsail:TagResource, which could tag any other instance into scope;
-#     AttachStaticIp only on the test VMs' static IPs by exact ARN, filled
-#     in here; Lightsail ARNs hold ids, not names, so no name pattern can
-#     be written — the tag is set by an admin only: --tag-ha-vms);
+#   - role portcullis-ci-ha-vm (policy-ha-vm.json): the golden snapshots of
+#     the e2e-ha-vm test VMs (EC2 instances tagged portcullis-ci=ha-vm, made
+#     by ha-vms.sh with every tag set at creation): stop / start those
+#     instances, CreateSnapshots of them only with the request tag
+#     portcullis-ci=ha-vm-golden (+ pc-golden-* keys), their root volume
+#     replaced (CreateReplaceRootVolumeTask) only from such a snapshot, the
+#     task tagged at creation, DeleteSnapshot only of such snapshots;
+#     ec2:CreateTags only as part of those two creations (ec2:CreateAction):
+#     no standalone tagging, so nothing untagged can be brought into scope;
+#     every ARN pinned to the two test regions, Describe* (which take no
+#     resource) only there. Two statements carry no tag condition, because
+#     EC2 gives them none to check: the volumes CreateSnapshots authorizes
+#     (exactly the named tagged instance's attached volumes) and the new
+#     volume a replacement creates (aws:ResourceBeingCreated);
 #   - role portcullis-ci-reaper (policy-reaper.json): describe + terminate
 #     portcullis-ci=runner instances, for ec2-reaper.yml;
 #   - security group portcullis-ci-runner (default VPC): no inbound rule at
@@ -29,25 +35,21 @@
 #   - the EC2 Spot service-linked role (if missing).
 # The roles trust only this repository's OIDC tokens with the customized
 # subject (repo, context, event_name, job_workflow_ref; set here too):
-# workflow_dispatch of ci.yml (ec2, lightsail), schedule on main or
+# workflow_dispatch of ci.yml (ec2, ha-vm), schedule on main or
 # workflow_dispatch of ec2-reaper.yml (reaper). Never pull_request, never a
 # fork, never another workflow file.
 #
 # The role ARNs and the runner network go into repository SECRETS (not
 # variables: the repo is public and a variable is printed unmasked in the
 # job log, account id included): AWS_CI_EC2_ROLE_ARN,
-# AWS_CI_LIGHTSAIL_ROLE_ARN, AWS_CI_REAPER_ROLE_ARN, EC2_RUNNER_NETWORK
-# ({"sg": …, "subnets": [...]}), each through stdin.
-#
-# --tag-ha-vms: tag the four HA test VMs (E2E_HA_VM_LIGHTSAIL, the repo
-# variable naming them) portcullis-ci=ha-vm, which the lightsail role needs.
+# AWS_CI_HA_VM_ROLE_ARN, AWS_CI_REAPER_ROLE_ARN, EC2_RUNNER_NETWORK
+# ({"sg": …, "subnets": [...]}), each through stdin. The VMs themselves:
+# ha-vms.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${AWS_PROFILE:?set AWS_PROFILE to your admin profile (never written into the repo)}"
 REPO="${REPO:-porelli/portcullis}"
 EC2_REGION="${EC2_REGION:-us-west-2}"
-TAG_VMS=""
-[ "${1:-}" != --tag-ha-vms ] || TAG_VMS=1
 q() { "$@" 2>/dev/null; }
 say() { echo "aws-setup: $*"; }
 
@@ -100,24 +102,9 @@ render() { # render <template> — the placeholders filled, every one (stdout)
   local out
   out="$(sed -e "s/\${ACCOUNT_ID}/$ACCOUNT_ID/g" -e "s/\${EC2_REGION}/$EC2_REGION/g" -e "s/\${AMI_ID}/$AMI_ID/g" \
     -e "s/\${SG_ID}/$SG_ID/g" -e "s/\${VPC_ID}/$VPC_ID/g" "$1")"
-  # The static IPs of the HA test VMs (exact ARNs: Lightsail ARNs carry an
-  # id, never a name, so a name pattern can't be written; none yet = no
-  # AttachStaticIp at all).
-  out="$(jq -c --argjson ips "$STATIC_IP_ARNS" '.Statement |= (map(
-      if .Resource == "${STATIC_IP_ARNS}" then (if ($ips | length) > 0 then .Resource = $ips else empty end)
-      elif .Sid == "AttachStaticIpsOnlyToTheTestVms" and ($ips | length) == 0 then empty else . end))' <<<"$out")"
   ! grep -q '\${' <<<"$out" || { echo "aws-setup: $1 has a placeholder left" >&2; exit 1; }
   jq -c . <<<"$out"
 }
-# The HA test VMs' static IPs (<instance>-ip, made by e2e-ha-vm-golden.sh
-# static-ips), as exact ARNs.
-STATIC_IP_ARNS='[]'
-if map="$(gh variable get E2E_HA_VM_LIGHTSAIL -R "$REPO" 2>/dev/null)" && [ -n "$map" ]; then
-  STATIC_IP_ARNS="$(jq -r 'to_entries[] | "\(.value.region) \(.value.instance)"' <<<"$map" | while read -r r n; do
-    q aws lightsail get-static-ip --region "$r" --static-ip-name "$n-ip" --query staticIp.arn --output text || true
-  done | jq -R 'select(test("^arn:aws:lightsail:"))' | jq -sc .)"
-fi
-say "static IPs of the test VMs: $(jq length <<<"$STATIC_IP_ARNS") (AttachStaticIp only on those)"
 role() { # role <name> <trust template> <policy template>
   local t p
   t="$(render "$2")"; p="$(render "$3")"
@@ -131,21 +118,14 @@ role() { # role <name> <trust template> <policy template>
   say "role $1 (trust ${2%.json}, policy ${3%.json})"
 }
 role portcullis-ci-ec2 aws/trust-ec2.json aws/policy-ec2.json
-role portcullis-ci-lightsail aws/trust-lightsail.json aws/policy-lightsail.json
+role portcullis-ci-ha-vm aws/trust-ha-vm.json aws/policy-ha-vm.json
 role portcullis-ci-reaper aws/trust-reaper.json aws/policy-reaper.json
 
 # The repository secrets (stdin, never argv).
 arn() { printf 'arn:aws:iam::%s:role/%s' "$ACCOUNT_ID" "$1"; }
 arn portcullis-ci-ec2 | gh secret set AWS_CI_EC2_ROLE_ARN -R "$REPO"
-arn portcullis-ci-lightsail | gh secret set AWS_CI_LIGHTSAIL_ROLE_ARN -R "$REPO"
+arn portcullis-ci-ha-vm | gh secret set AWS_CI_HA_VM_ROLE_ARN -R "$REPO"
 arn portcullis-ci-reaper | gh secret set AWS_CI_REAPER_ROLE_ARN -R "$REPO"
 jq -cn --arg sg "$SG_ID" --argjson s "$SUBNETS" '{sg: $sg, subnets: $s}' | gh secret set EC2_RUNNER_NETWORK -R "$REPO"
-say "secrets AWS_CI_EC2_ROLE_ARN, AWS_CI_LIGHTSAIL_ROLE_ARN, AWS_CI_REAPER_ROLE_ARN, EC2_RUNNER_NETWORK set"
+say "secrets AWS_CI_EC2_ROLE_ARN, AWS_CI_HA_VM_ROLE_ARN, AWS_CI_REAPER_ROLE_ARN, EC2_RUNNER_NETWORK set"
 
-if [ -n "$TAG_VMS" ]; then
-  map="$(gh variable get E2E_HA_VM_LIGHTSAIL -R "$REPO")"
-  jq -r 'to_entries[] | "\(.value.region) \(.value.instance)"' <<<"$map" | while read -r r n; do
-    aws lightsail tag-resource --region "$r" --resource-name "$n" --tags key=portcullis-ci,value=ha-vm >/dev/null
-    say "tagged $n portcullis-ci=ha-vm"
-  done
-fi

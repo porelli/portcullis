@@ -12,7 +12,9 @@ snapshots' workflow logic (CI unit-tests, PyYAML from tests/k8s-requirements.txt
 4. the IAM documents: OIDC trust only for this repo's workflow_dispatch of
    ci.yml (and the reaper's schedule on main), never pull_request; the
    instance-type allowlist = ci.yml's ec2_type choices; tag-scoped
-   terminate; no account id or resource id in the repo;
+   terminate; the HA VM role (EC2 golden snapshots) tag- and
+   region-scoped with tags only at creation; no account id or resource id
+   in the repo;
 5. the reaper: hourly, 5 h, only schedule / workflow_dispatch; reap.sh
    against a fake `aws` (only instances older than 5 h; a run's / a leg's
    filters);
@@ -211,15 +213,20 @@ class Iam(unittest.TestCase):
 
     def test_no_account_or_resource_ids_in_the_repo(self):
         for p in sorted((EC2 / "aws").glob("*.json")) + [EC2 / "aws-setup.sh", ROOT / ".github/workflows/ec2-reaper.yml",
-                                                  ROOT / ".github/ci/e2e-ha-vm-golden.sh"]:
+                                                  ROOT / ".github/ci/e2e-ha-vm-golden.sh", EC2 / "ha-vms.sh",
+                                                  ROOT / "tests/test_ha_vm_golden.sh"]:
             t = p.read_text()
             self.assertNotRegex(t, r"(?<![0-9a-f])[0-9]{12}(?![0-9])", f"{p.name}: an account id?")
-            self.assertNotRegex(t, r"\b(sg|subnet|vpc)-[0-9a-f]{8,}\b", f"{p.name}: a resource id")
+            self.assertNotRegex(t, r"\b(sg|subnet|vpc|i|vol|snap|eipalloc|ami)-[0-9a-f]{8,}\b" if p.name != "ec2-reaper.yml" else r"\b(sg|subnet|vpc)-[0-9a-f]{8,}\b",
+                                f"{p.name}: a resource id")
+            # No real (public) address: only the documentation, private and loopback ranges.
+            for ip in re.findall(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", t):
+                self.assertRegex(ip, r"^(192\.0\.2|198\.51\.100|203\.0\.113|192\.168)\.|^10\.|^172\.(1[6-9]|2[0-9]|3[01])\.|^127\.|^0\.0\.0\.0$", f"{p.name}: {ip}")
         self.assertNotRegex(CI_TEXT, r"\b(sg|subnet|vpc)-[0-9a-f]{8,}\b")
         self.assertNotRegex(CI_TEXT, r"arn:aws:iam::[0-9]")
 
     def test_trust_only_dispatch_of_ci_yml(self):
-        for name in ("trust-ec2.json", "trust-lightsail.json"):
+        for name in ("trust-ec2.json", "trust-ha-vm.json"):
             st = self.doc(name)["Statement"]
             self.assertEqual(len(st), 1)
             c = st[0]["Condition"]
@@ -238,7 +245,7 @@ class Iam(unittest.TestCase):
             self.assertNotIn("pull_request", s)
 
     def test_no_pull_request_anywhere_in_trust(self):
-        for name in ("trust-ec2.json", "trust-lightsail.json", "trust-reaper.json"):
+        for name in ("trust-ec2.json", "trust-ha-vm.json", "trust-reaper.json"):
             self.assertNotIn("pull_request", (EC2 / "aws" / name).read_text())
 
     def test_run_instances_conditions(self):
@@ -266,58 +273,104 @@ class Iam(unittest.TestCase):
         for s in self.doc("policy-reaper.json")["Statement"]:
             acts |= set([s["Action"]] if isinstance(s["Action"], str) else s["Action"])
         self.assertEqual(acts, {"ec2:DescribeInstances", "ec2:TerminateInstances"})
-        for s in self.doc("policy-lightsail.json")["Statement"]:
-            for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"]):
-                self.assertTrue(a.startswith("lightsail:"), a)
-                if not a.startswith("lightsail:Get"):
-                    self.assertNotEqual(s["Resource"], "*", f"{a} on every resource")
+        acts = set()
+        for st in self.doc("policy-ha-vm.json")["Statement"]:
+            acts |= set(self.acts(st))
+        self.assertEqual(acts, {"ec2:DescribeInstances", "ec2:DescribeInstanceStatus", "ec2:DescribeVolumes", "ec2:DescribeSnapshots",
+                                "ec2:DescribeReplaceRootVolumeTasks", "ec2:StopInstances", "ec2:StartInstances",
+                                "ec2:CreateSnapshots", "ec2:CreateTags", "ec2:CreateReplaceRootVolumeTask", "ec2:DeleteSnapshot"})
 
-    def test_lightsail_no_tagging_and_no_bare_wildcards(self):
-        # Security review (2026-12-05, HIGH): lightsail:TagResource on request
-        # tags alone would let the role tag ANY instance portcullis-ci=ha-vm
-        # and then delete or recreate it. Tags are only passed at creation;
-        # the test VMs' tag is an admin step (aws-setup.sh --tag-ha-vms). Lightsail ARNs
-        # carry ids, not names, so every Instance/* or InstanceSnapshot/*
-        # statement needs a resource-tag condition, only in the two test
-        # regions, and static IPs are exact ARNs (filled in by aws-setup.sh).
-        for s in self.doc("policy-lightsail.json")["Statement"]:
-            acts = [s["Action"]] if isinstance(s["Action"], str) else s["Action"]
-            for a in acts:
-                self.assertNotEqual(a, "lightsail:UntagResource", s["Sid"])
-                self.assertNotIn("*", a, f"{s['Sid']}: a wildcard action")
-            if "lightsail:TagResource" in acts:
-                # Only where the resource already carries the very tag it is
-                # given (true at creation, where Lightsail checks the request's
-                # tags as the new resource's: measured 2026-12-05 — with this
-                # condition a create with tags passes and a standalone tag of
-                # an untagged instance is AccessDenied; a request-tag-only
-                # condition let it through).
-                self.assertEqual(acts, ["lightsail:TagResource"], s["Sid"])
-                c = s["Condition"]["StringEquals"]
-                self.assertIn(c.get("aws:ResourceTag/portcullis-ci"), ("ha-vm", "ha-vm-golden"), s["Sid"])
-                self.assertEqual(c["aws:ResourceTag/portcullis-ci"], c["aws:RequestTag/portcullis-ci"], s["Sid"])
-                self.assertTrue(any(k.startswith("ForAllValues:") for k in s["Condition"]), f"{s['Sid']}: tag keys unlimited")
-            res = [s["Resource"]] if isinstance(s["Resource"], str) else s["Resource"]
-            for r in res:
+    @staticmethod
+    def acts(st):
+        return [st["Action"]] if isinstance(st["Action"], str) else st["Action"]
+
+    @staticmethod
+    def res(st):
+        return [st["Resource"]] if isinstance(st["Resource"], str) else st["Resource"]
+
+    def test_ha_vm_every_statement_region_scoped(self):
+        # Every ARN pinned to the two test regions; "*" only for the
+        # Describe calls (which take no resource), pinned by
+        # aws:RequestedRegion.
+        for st in self.doc("policy-ha-vm.json")["Statement"]:
+            self.assertEqual(st["Effect"], "Allow", st["Sid"])
+            self.assertNotIn("NotAction", st, st["Sid"])
+            self.assertNotIn("NotResource", st, st["Sid"])
+            for a in self.acts(st):
+                self.assertNotIn("*", a, f"{st['Sid']}: a wildcard action")
+            for r in self.res(st):
                 if r == "*":
-                    self.assertTrue(all(a.startswith("lightsail:Get") for a in acts), s["Sid"])
+                    self.assertTrue(all(a.startswith("ec2:Describe") for a in self.acts(st)), st["Sid"])
+                    self.assertEqual(st["Condition"]["StringEquals"]["aws:RequestedRegion"], ["us-west-2", "us-east-2"], st["Sid"])
                     continue
-                if r == "${STATIC_IP_ARNS}":
-                    self.assertEqual(acts, ["lightsail:AttachStaticIp"], s["Sid"])
-                    continue
-                self.assertNotIn("StaticIp/", r, f"{s['Sid']}: a static IP wildcard")
-                self.assertRegex(r, r"^arn:aws:lightsail:(us-west-2|us-east-2):\$\{ACCOUNT_ID\}:(Instance|InstanceSnapshot)/\*$", s["Sid"])
-                cond = json.dumps(s.get("Condition", {}))
-                creating_snapshot = r.endswith("InstanceSnapshot/*") and acts == ["lightsail:CreateInstanceSnapshot"]
-                self.assertTrue("aws:ResourceTag/portcullis-ci" in cond or (creating_snapshot and "aws:RequestTag/portcullis-ci" in cond),
-                                f"{s['Sid']}: {r} without a resource-tag condition")
+                self.assertRegex(r, r"^arn:aws:ec2:(us-west-2|us-east-2):(\$\{ACCOUNT_ID\})?:(instance|volume|snapshot|replace-root-volume-task)/\*$",
+                                 st["Sid"])
+                self.assertEqual(r.startswith("arn:aws:ec2:us-west-2:"), True if "us-west-2" in r else False)
+            regions = sorted({r.split(":")[3] for r in self.res(st) if r != "*"})
+            if regions:
+                self.assertEqual(regions, ["us-east-2", "us-west-2"], st["Sid"])
 
-    def test_lightsail_writes_are_tag_scoped(self):
-        st = {s["Sid"]: s for s in self.doc("policy-lightsail.json")["Statement"]}
-        self.assertEqual(st["OperateOnlyTheTestVms"]["Condition"]["StringEquals"]["aws:ResourceTag/portcullis-ci"], "ha-vm")
-        self.assertEqual(st["DeleteOnlyGoldenSnapshots"]["Condition"]["StringEquals"]["aws:ResourceTag/portcullis-ci"], "ha-vm-golden")
-        r = st["RestoreOnlyFromGoldenSnapshotsIntoTestVms"]["Condition"]["StringEquals"]
-        self.assertEqual((r["aws:ResourceTag/portcullis-ci"], r["aws:RequestTag/portcullis-ci"]), ("ha-vm-golden", "ha-vm"))
+    def test_ha_vm_tags_only_at_creation(self):
+        # Security review rule (2026-12-05, carried from the Lightsail role):
+        # nothing may tag an existing resource into scope. ec2:CreateTags only
+        # with ec2:CreateAction (the tags of a CreateSnapshots /
+        # CreateReplaceRootVolumeTask request), only on the resource that
+        # request makes, only with the golden / task tag and its keys.
+        # Measured 2026-12-08 with a probe role: a standalone CreateTags on an
+        # untagged instance, an untagged volume and a golden snapshot is
+        # UnauthorizedOperation.
+        tagging = [st for st in self.doc("policy-ha-vm.json")["Statement"] if "ec2:CreateTags" in self.acts(st)]
+        self.assertEqual(len(tagging), 2)
+        for st in tagging:
+            self.assertEqual(self.acts(st), ["ec2:CreateTags"], st["Sid"])
+            c = st["Condition"]
+            want = {"CreateSnapshots": ("snapshot", "ha-vm-golden"), "CreateReplaceRootVolumeTask": ("replace-root-volume-task", "ha-vm")}
+            act = c["StringEquals"]["ec2:CreateAction"]
+            self.assertIn(act, want, st["Sid"])
+            kind, tag = want[act]
+            self.assertTrue(all(r.endswith(f":{kind}/*") for r in self.res(st)), st["Sid"])
+            self.assertEqual(c["StringEquals"]["aws:RequestTag/portcullis-ci"], tag, st["Sid"])
+            self.assertTrue(any(k.startswith("ForAllValues:") for k in c), f"{st['Sid']}: tag keys unlimited")
+        for st in self.doc("policy-ha-vm.json")["Statement"]:
+            self.assertNotIn("ec2:DeleteTags", self.acts(st))
+            self.assertNotIn("ec2:ModifySnapshotAttribute", self.acts(st))
+            self.assertNotIn("ec2:TerminateInstances", self.acts(st))
+
+    def test_ha_vm_writes_are_tag_scoped(self):
+        # Every write statement names the test VMs' tag (instances), the
+        # golden tag (snapshots) or the request tag of what it creates. Two
+        # reviewed statements carry none, because EC2 gives them nothing to
+        # check: the volumes CreateSnapshots authorizes (only ever the named
+        # instance's attached volumes; a replaced root has no tags) and the
+        # new volume a replacement creates (aws:ResourceBeingCreated).
+        allowed_untagged = {"SnapshotTheTestVmsAttachedVolumes": "ec2:CreateSnapshots",
+                            "ReplaceRootTheNewVolumeOnly": "ec2:CreateReplaceRootVolumeTask"}
+        for st in self.doc("policy-ha-vm.json")["Statement"]:
+            if all(a.startswith("ec2:Describe") for a in self.acts(st)):
+                continue
+            cond = json.dumps(st.get("Condition", {}))
+            if st["Sid"] in allowed_untagged:
+                self.assertEqual(self.acts(st), [allowed_untagged[st["Sid"]]], st["Sid"])
+                self.assertTrue(all(r.endswith(":volume/*") for r in self.res(st)), st["Sid"])
+                if st["Sid"] == "ReplaceRootTheNewVolumeOnly":
+                    self.assertEqual(st["Condition"], {"Bool": {"aws:ResourceBeingCreated": "true"}})
+                continue
+            self.assertTrue("aws:ResourceTag/portcullis-ci" in cond or "aws:RequestTag/portcullis-ci" in cond,
+                            f"{st['Sid']}: a write without a tag condition")
+        st = {s["Sid"]: s for s in self.doc("policy-ha-vm.json")["Statement"]}
+        rt = lambda sid: st[sid]["Condition"]["StringEquals"]["aws:ResourceTag/portcullis-ci"]
+        self.assertEqual(rt("StopStartOnlyTheTestVms"), "ha-vm")
+        self.assertEqual(rt("SnapshotOnlyTheTestVms"), "ha-vm")
+        self.assertTrue(all(r.endswith(":instance/*") for r in self.res(st["SnapshotOnlyTheTestVms"])))
+        self.assertEqual(rt("ReplaceRootOnlyOfTheTestVms"), "ha-vm")
+        self.assertTrue(all(r.endswith(":instance/*") for r in self.res(st["ReplaceRootOnlyOfTheTestVms"])))
+        self.assertEqual(rt("ReplaceRootOnlyFromGoldenSnapshots"), "ha-vm-golden")
+        self.assertEqual(rt("DeleteOnlyGoldenSnapshots"), "ha-vm-golden")
+        self.assertEqual(st["CreateOnlyGoldenSnapshots"]["Condition"]["StringEquals"]["aws:RequestTag/portcullis-ci"], "ha-vm-golden")
+        self.assertEqual(st["ReplaceRootTasksTaggedAtCreation"]["Condition"]["StringEquals"]["aws:RequestTag/portcullis-ci"], "ha-vm")
+        # The single-volume CreateSnapshot (any volume id) is never granted.
+        for s_ in st.values():
+            self.assertNotIn("ec2:CreateSnapshot", self.acts(s_))
 
 
 class Reaper(unittest.TestCase):
