@@ -151,6 +151,16 @@ KUBE_UNLABELLED_TAINT="nodeadm.portcullis/unlabelled=true:NoSchedule"
 #   included: its shutdown manager then never starts), so ours sorts last.
 KUBE_SHUTDOWN_GRACE=90
 KUBE_SHUTDOWN_GRACE_CRITICAL=30
+# HA follow-ups 7, item 3 (a crash of the Postgres primary's node cost ~60 s
+# of sign-ins, ~40 s of them until NotReady): the node lease 20 s, renewed
+# every 5 s (a quarter of it), with the kube-controller-manager's
+# node-monitor-grace-period 20 s (kube_k3s_server_flags): a lost node is
+# NotReady after three missed renewals. Checked against the RTT limits (a
+# renewal is one request: 250 ms round trips are far inside 5 s) and a 12 s
+# blackout (ha_vm_wan_no_flap); a link down longer than ~15-20 s now marks
+# the node NotReady (was ~40 s). The fencing proofs are unchanged (T_fence
+# of evidence; SNR's own timing).
+KUBE_NODE_LEASE=20
 KUBE_KUBELET_DROPIN=/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-portcullis-shutdown.conf
 KUBE_LOGIND_DROPIN=/etc/systemd/logind.conf.d/zz-portcullis-kubelet.conf
 
@@ -165,8 +175,8 @@ kube_shutdown_dropins() {
   for d in /var/lib/rancher/k3s/agent /var/lib/rancher/k3s/agent/etc "$(dirname "$KUBE_KUBELET_DROPIN")"; do
     _ki_sudo install -d -m 0700 "$(_ki_p "$d")" || fail "could not create $d"
   done
-  printf 'apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nshutdownGracePeriod: %ss\nshutdownGracePeriodCriticalPods: %ss\n' \
-    "$KUBE_SHUTDOWN_GRACE" "$KUBE_SHUTDOWN_GRACE_CRITICAL" | _ki_write "$(_ki_p "$KUBE_KUBELET_DROPIN")" 600 || fail "could not write $KUBE_KUBELET_DROPIN"
+  printf 'apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nshutdownGracePeriod: %ss\nshutdownGracePeriodCriticalPods: %ss\nnodeLeaseDurationSeconds: %s\n' \
+    "$KUBE_SHUTDOWN_GRACE" "$KUBE_SHUTDOWN_GRACE_CRITICAL" "$KUBE_NODE_LEASE" | _ki_write "$(_ki_p "$KUBE_KUBELET_DROPIN")" 600 || fail "could not write $KUBE_KUBELET_DROPIN"
   printf '[Login]\nInhibitDelayMaxSec=%s\n' "$KUBE_SHUTDOWN_GRACE" \
     | _ki_write "$(_ki_p "$KUBE_LOGIND_DROPIN")" 644 || fail "could not write $KUBE_LOGIND_DROPIN"
   _ki_sudo systemctl kill -s HUP systemd-logind.service >/dev/null 2>&1 \
@@ -209,6 +219,7 @@ kube_k3s_server_flags() {
 --etcd-arg=heartbeat-interval=200
 --etcd-arg=election-timeout=2000
 --kube-controller-manager-arg=disable-force-detach-on-timeout=true
+--kube-controller-manager-arg=node-monitor-grace-period=20s
 --node-taint=$KUBE_UNLABELLED_TAINT
 EOF
 }

@@ -112,6 +112,15 @@ func TestPlanRemediationGuard(t *testing.T) {
 		{"Ready again, not Succeeded yet: kept (in progress)", main3(rn("m2", "main", "home", true, 60, true)), []remediationCR{{Name: "m2", Created: ago(5)}}, remediationPlan{}},
 		{"Ready 15 min, never Succeeded: removed", main3(rn("m2", "main", "home", true, 900, true)), []remediationCR{{Name: "m2", Created: ago(20)}},
 			remediationPlan{Delete: []string{"m2"}}},
+		// HA follow-ups 7 (ruling R-FU7-SNR): SNR v0.13.0 judges an agent by
+		// its worker peers (nodes labelled node-role.kubernetes.io/worker:
+		// none here), and with minPeersForRemediation 1 and none an isolated
+		// agent counts itself healthy and never resets: its safe time is no
+		// proof it rebooted. An agent is never remediated on time.
+		{"an agent at main NotReady: held, never remediated", append(main3(rn("m2", "main", "home", true, 3600, true)), with(rn("a1", "main", "cloud", false, 300, true), func(n *remediationNode) { n.Agent = true })), nil,
+			remediationPlan{Hold: "nothing to remediate: a1: an agent (SNR can't tell an agent isolated, so it never resets itself: revoke it, or bring it back)"}},
+		{"an agent and a server down at main: the server remediated", []remediationNode{with(rn("a1", "main", "cloud", false, 300, true), func(n *remediationNode) { n.Agent = true }), rn("m1", "main", "cloud", true, 3600, true), rn("m2", "main", "home", false, 60, true), rn("m3", "main", "cloud", true, 3600, true), rn("m4", "main", "cloud", true, 3600, true)}, nil,
+			remediationPlan{Create: "m2"}},
 		{"no main node at all: nothing remediated", []remediationNode{rn("e1", "edge", "cloud", false, 300, true)}, nil,
 			remediationPlan{Hold: "more than half of the primary site's nodes are unhealthy: no remediation (a partition or an outage, never fenced from here)"}},
 	}
@@ -295,6 +304,12 @@ func TestRemediationInputsFenceFacts(t *testing.T) {
 	}
 	if !got.ExcludeLabel || !got.Excluded || len(crs) != 1 || crs[0].Phase != "Pre-Reboot-Completed" {
 		t.Fatalf("inputs: %+v %+v", got, crs)
+	}
+	// R-FU7-SNR: the role from the server label (node identities can't set it).
+	for _, n := range nodes {
+		if want := n.Name == "x4"; n.Agent != want {
+			t.Errorf("%s: Agent %v, want %v", n.Name, n.Agent, want)
+		}
 	}
 	// Through a round: the three unknown down Nodes are neither remediated
 	// nor counted (3 of 7 down would be no storm anyway; x1..x3 alone would

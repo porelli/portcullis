@@ -93,6 +93,9 @@ func joinFlags(rec *nodeRecord, id, serverURL, clusterCIDR string) []string {
 			// volume leaves an unready node by timeout, only through SNR's
 			// out-of-service taint.
 			"--kube-controller-manager-arg=disable-force-detach-on-timeout=true",
+			// HA follow-ups 7, item 3: a lost node NotReady after 20 s (its
+			// kubelet's lease 20 s, renewed every 5 s: the nodeagent's drop-in).
+			"--kube-controller-manager-arg=node-monitor-grace-period=20s",
 		)
 	}
 	// No placement label and no portcullis.io/ taint (ruling R-NODELABELS:

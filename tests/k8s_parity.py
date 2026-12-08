@@ -1161,6 +1161,12 @@ def pg_problems(docs, vals):
         out.append(f"Cluster replicationSlots {slots} (want {want_slots})")
     if {k: params.get(k) for k in ("max_slot_wal_keep_size", "wal_keep_size") if k in params or want_params} != want_params:
         out.append(f"Cluster WAL retention {params} (want {want_params})")
+    # HA follow-ups 7, item 4: a clean stop's smart shutdown gives up after
+    # 5 s (was 15: a clean reboot of the primary's node cost ~21 s of
+    # sign-ins), then a fast one; no acknowledged commit is lost either way
+    # (synchronous to a standby while one is there; ha_vm_pg_primary_reboot).
+    if s.get("smartShutdownTimeout") != 5:
+        out.append(f"Cluster smartShutdownTimeout {s.get('smartShutdownTimeout')} (want 5)")
     a = s.get("affinity") or {}
     if (a.get("enablePodAntiAffinity"), a.get("topologyKey"), a.get("podAntiAffinityType")) != (True, "kubernetes.io/hostname", "required"):
         out.append(f"Cluster affinity {a}: required anti-affinity on kubernetes.io/hostname")
