@@ -162,8 +162,25 @@ zone_api() { # zone_api <json on stdin> — the fake zone's API on vm1 (its JSON
   # shellcheck disable=SC2029  # the address is expanded here
   vm vm1 "curl -fsS --max-time 20 -X POST -H 'Content-Type: application/json' --data-binary @- http://$(field vm1 private):8054/"
 }
+# zone_settled — the front door has nothing pending and the fake zone's A
+# records at the apex and * are exactly the addresses its status publishes
+# (it writes them at its own pace, one change a minute, after ha enable).
+zone_settled() {
+  local st zone d
+  d="$(inv .domain)"
+  st="$(vm vm1 "sudo k3s kubectl -n portcullis get configmap frontdoor-status -o jsonpath='{.data.status\\.json}'" 2>/dev/null)" || return 1
+  zone="$(jq -cn --arg z "$d." '{op: "get", zone: $z, token: "e2e-golden"}' | zone_api 2>/dev/null)" || return 1
+  jq -e -n --argjson st "$st" --argjson zone "$zone" --arg d "$d" '
+    ($st.names // {}) as $n | ($n[$d].addresses // [] | sort) as $want
+    | ($want | length) > 0 and ([$n[]? | .pending // empty] | length) == 0
+    and (($n["*." + $d].addresses // []) | sort) == $want
+    and ([$zone.records[] | select(.type == "A" and .name == "@") | .data] | sort) == $want
+    and ([$zone.records[] | select(.type == "A" and .name == "*") | .data] | sort) == $want' >/dev/null 2>&1
+}
 zone_save() {
-  local out
+  local out i
+  local tries="${E2E_GOLDEN_SETTLE_TRIES:-60}"  # 10 s apart (tests/test_ha_vm_golden.sh: fewer)
+  for i in $(seq 1 "$tries"); do zone_settled && break; [ "$i" = "$tries" ] && fail "the front door's records didn't settle in the fake zone within $((tries * 10)) s"; sleep 10; done
   out="$(jq -cn --arg z "$(inv .domain)." '{op: "get", zone: $z, token: "e2e-golden"}' | zone_api)" || fail "the fake zone on vm1 doesn't answer"
   jq -e '(.records | length) > 0 and (.error // "") == ""' <<<"$out" >/dev/null || fail "the fake zone holds no record of the domain: nothing to save"
   printf '%s\n' "$out" | vm vm1 'umask 077; cat > ~/e2e-ha/golden-zone.json'

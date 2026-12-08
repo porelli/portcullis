@@ -106,6 +106,10 @@ case "$cmd" in
     esac; exit 0 ;;
   *"cat > ~/e2e-ha/golden-zone.json"*) cat > "$F/golden-zone.json"; exit 0 ;;
   *"cat ~/e2e-ha/golden-zone.json"*) cat "$F/golden-zone.json" 2>/dev/null; exit 0 ;;
+  *"get configmap frontdoor-status"*) # the front door's status: what it publishes (FAKE_FD_PENDING: a change still pending)
+    jq -c --arg p "${FAKE_FD_PENDING:-}" '[.[] | select(.type == "A" and .name == "@") | .data] as $a
+      | {names: {"ha.example.test": ({addresses: $a} + (if $p != "" then {pending: {op: "add", value: $p}} else {} end)),
+                 "*.ha.example.test": {addresses: $a}}}' "$F/zone" 2>/dev/null || echo '{}'; exit 0 ;;
   *"get secret frontdoor-acme"*) exit 0 ;;
   *"golden-flip.sh && chmod"*) cat > "$F/golden-flip.sh"; exit 0 ;;
   *"~/e2e-ha/golden-flip.sh"*) echo "flip: done"; exit "${FAKE_FLIP_RC:-0}" ;;
@@ -290,6 +294,13 @@ expect_in "save: the new set kept (the newest two: it and b)" "$out" "golden set
 expect_not_in "save: no tagging call" "$log" "create-tags"
 sets="$(bash "$G" sets)"
 expect_rc "save: the new set and b complete, a pruned" "$(jq -c '[.[] | select(.complete) | .set[-7:]]' <<<"$sets")" "[\"$(git rev-parse --short=7 HEAD)\",\"bbbbbbb\"]"
+# The front door still publishing: no set (nothing held or stopped).
+reset_world
+out="$(FAKE_FD_PENDING=192.0.2.9 E2E_GOLDEN_SETTLE_TRIES=2 bash "$G" save 2>&1)"; rc=$?
+expect_rc "save: the zone not settled → fails" "$rc" 1
+expect_in "save: says the records didn't settle" "$out" "didn't settle in the fake zone"
+expect_not_in "save: nothing held" "$(cat "$W/vm/log")" "e2e-ha-host hold"
+expect_not_in "save: nothing stopped" "$(cat "$W/aws/log")" "stop-instances"
 # A snapshot that ends in error: the set's snapshots deleted, the job fails.
 reset_world
 out="$(FAKE_SNAP_STATE=error bash "$G" save 2>&1)"; rc=$?
