@@ -7213,7 +7213,7 @@ jobs:
           role-duration-seconds: 7200
       - name: A new golden snapshot set from this install (vm_base=refresh)
         if: env.E2E_HA_VM_BASE == 'refresh'
-        timeout-minutes: 90
+        timeout-minutes: 120
         env:
           HUB_SRC: ${{ runner.temp }}/portcullis-hub
         run: bash .github/ci/e2e-ha-vm-golden.sh save

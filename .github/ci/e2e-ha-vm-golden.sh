@@ -179,7 +179,7 @@ zone_settled() {
 }
 zone_save() {
   local out i
-  local tries="${E2E_GOLDEN_SETTLE_TRIES:-60}"  # 10 s apart (tests/test_ha_vm_golden.sh: fewer)
+  local tries="${E2E_GOLDEN_SETTLE_TRIES:-150}"  # 10 s apart: 25 min (seen: no nodeadm cluster snapshot for the front door for 12 min after ha enable; tests/test_ha_vm_golden.sh: fewer)
   for i in $(seq 1 "$tries"); do zone_settled && break; [ "$i" = "$tries" ] && fail "the front door's records didn't settle in the fake zone within $((tries * 10)) s"; sleep 10; done
   out="$(jq -cn --arg z "$(inv .domain)." '{op: "get", zone: $z, token: "e2e-golden"}' | zone_api)" || fail "the fake zone on vm1 doesn't answer"
   jq -e '(.records | length) > 0 and (.error // "") == ""' <<<"$out" >/dev/null || fail "the fake zone holds no record of the domain: nothing to save"
