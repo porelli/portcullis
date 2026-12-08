@@ -270,7 +270,7 @@ db_upgrade_core() {
     fail "PostgreSQL $want or Keycloak didn't come up on the upgraded data: PostgreSQL $DB_DATA_MAJOR was restored from $dir"
   fi
   [ "$started" = true ]
-  db_hub finalize --from "$DB_DATA_MAJOR" --to "$want" >/dev/null || warn "removing the old cluster's files failed: they stay in the volume (./portcullis db status)"
+  db_hub finalize --from "$DB_DATA_MAJOR" --to "$want" || warn "removing the old cluster's files failed: they stay in the volume (./portcullis db status)"
   ok "Core's PostgreSQL is $want (backup $dir kept)."
 }
 
