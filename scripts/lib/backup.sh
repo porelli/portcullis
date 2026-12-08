@@ -1728,8 +1728,8 @@ the LLDAP / Hub / ACME / domains volumes. Then everything is started again. The
 backup's checksums are verified first. The current .env, secrets/ and
 certs/ are saved to backups/pre-restore-<timestamp>/.
 
-App projects with a container mounting hub_secrets (file sharing: Samba,
-Time Machine) are taken down first (volumes kept) — a failure there
+App projects with a container mounting hub_secrets (file sharing:
+Samba) are taken down first (volumes kept) — a failure there
 changes nothing — and are NOT started again: the restore voids every
 file-share password. Start them again from the Hub.
 
