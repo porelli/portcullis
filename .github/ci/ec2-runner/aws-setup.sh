@@ -105,20 +105,22 @@ render() { # render <template> — the placeholders filled, every one (stdout)
   ! grep -q '\${' <<<"$out" || { echo "aws-setup: $1 has a placeholder left" >&2; exit 1; }
   jq -c . <<<"$out"
 }
-role() { # role <name> <trust template> <policy template>
-  local t p
+role() { # role <name> <trust template> <policy template> [<max session seconds>]
+  local t p max="${4:-3600}"
   t="$(render "$2")"; p="$(render "$3")"
   if q aws iam get-role --role-name "$1" >/dev/null; then
     aws iam update-assume-role-policy --role-name "$1" --policy-document "$t"
+    aws iam update-role --role-name "$1" --max-session-duration "$max"
   else
-    aws iam create-role --role-name "$1" --assume-role-policy-document "$t" --max-session-duration 3600 \
+    aws iam create-role --role-name "$1" --assume-role-policy-document "$t" --max-session-duration "$max" \
       --description "portcullis CI ($1): GitHub OIDC, $REPO only" --tags Key=portcullis-ci,Value=role >/dev/null
   fi
   aws iam put-role-policy --role-name "$1" --policy-name "$1" --policy-document "$p"
   say "role $1 (trust ${2%.json}, policy ${3%.json})"
 }
 role portcullis-ci-ec2 aws/trust-ec2.json aws/policy-ec2.json
-role portcullis-ci-ha-vm aws/trust-ha-vm.json aws/policy-ha-vm.json
+# 2 h: the golden save (a first full EBS snapshot took 65 min) after the install.
+role portcullis-ci-ha-vm aws/trust-ha-vm.json aws/policy-ha-vm.json 7200
 role portcullis-ci-reaper aws/trust-reaper.json aws/policy-reaper.json
 
 # The repository secrets (stdin, never argv).

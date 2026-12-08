@@ -7138,8 +7138,8 @@ jobs:
         if: env.E2E_HA_VM_BASE != 'fresh'
         timeout-minutes: 10
         run: bash .github/ci/e2e-ha-vm-golden.sh tools
-      - name: AWS credentials for the golden snapshots (GitHub OIDC, no keys)
-        if: env.E2E_HA_VM_BASE != 'fresh'
+      - name: AWS credentials for the golden restore (GitHub OIDC, no keys)
+        if: env.E2E_HA_VM_BASE == 'golden'
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
@@ -7198,6 +7198,19 @@ jobs:
       # lit again: the cold start is checked healthy and every snapshot
       # completed before the set counts), then the older sets beyond the
       # newest two are deleted. No drills.
+      # Taken here, not at the start: the install comes first, and the save
+      # (a first full EBS snapshot took 65 min, 2026-12-08) outlived a
+      # session taken before it.
+      - name: AWS credentials for the golden save (GitHub OIDC, no keys)
+        if: env.E2E_HA_VM_BASE == 'refresh'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
+          aws-region: us-west-2
+          role-session-name: pc-ha-vm-${{ github.run_id }}-${{ github.run_attempt }}
+          role-skip-session-tagging: true
+          mask-aws-account-id: true
+          role-duration-seconds: 7200
       - name: A new golden snapshot set from this install (vm_base=refresh)
         if: env.E2E_HA_VM_BASE == 'refresh'
         timeout-minutes: 90

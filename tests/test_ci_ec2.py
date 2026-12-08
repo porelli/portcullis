@@ -496,6 +496,20 @@ class VmBase(unittest.TestCase):
         self.assertEqual(save["if"], "env.E2E_HA_VM_BASE == 'refresh'")
         self.assertLess(names.index("Install (init on vm1, the joins, ha enable)"), steps.index(save))
         self.assertEqual(CI["jobs"]["e2e-ha-vm"]["env"]["E2E_HA_VM_BASE"], "${{ inputs.vm_base || 'fresh' }}")
+        # The AWS session is taken right before its use: the restore's before
+        # the restore; the save's after the install (run 47962275615: a
+        # session taken at the start expired during the first, 65-min
+        # snapshot), long enough for the save.
+        creds = [i for i, st in enumerate(steps) if "configure-aws-credentials" in st.get("uses", "")]
+        self.assertEqual(len(creds), 2)
+        r, sv = steps[creds[0]], steps[creds[1]]
+        self.assertEqual((r["if"], creds[0] + 1), ("env.E2E_HA_VM_BASE == 'golden'", i_restore))
+        self.assertEqual((sv["if"], creds[1] + 1), ("env.E2E_HA_VM_BASE == 'refresh'", steps.index(save)))
+        self.assertGreaterEqual(sv["with"]["role-duration-seconds"], 7200)
+        for st in (r, sv):
+            self.assertEqual(st["with"]["role-to-assume"], "${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}")
+            self.assertTrue(st["with"]["mask-aws-account-id"])
+        self.assertIn("portcullis-ci-ha-vm aws/trust-ha-vm.json aws/policy-ha-vm.json 7200", (EC2 / "aws-setup.sh").read_text())
 
 
 if __name__ == "__main__":

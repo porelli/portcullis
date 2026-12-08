@@ -158,16 +158,21 @@ save_snap() {
   [ "$(jq length "$D/golden-snap-$1.json")" = 1 ] || fail "$1: want one snapshot (the root volume), got $(jq length "$D/golden-snap-$1.json")"
   echo "$1: snapshot of set $SET started"
 }
-save_wait() { # every snapshot of $SET for this VM completed (≤ 60 min)
-  local i st="" id
+save_wait() { # this VM's snapshot of $SET completed (≤ 90 min; a first, full one took 65)
+  local i st="" id errs=0
   id="$(jq -r '.[0]' "$D/golden-snap-$1.json")"
-  for i in $(seq 1 360); do
-    st="$(E "$(region "$1")" describe-snapshots --snapshot-ids "$id" --query 'Snapshots[0].State' --output text 2>/dev/null || echo unknown)"
+  for i in $(seq 1 540); do
+    if st="$(E "$(region "$1")" describe-snapshots --snapshot-ids "$id" --query 'Snapshots[0].State' --output text 2>"$D/golden-wait-$1.err")"; then
+      errs=0
+    else
+      errs=$((errs + 1)); st=unknown
+      [ "$errs" -lt 6 ] || fail "$1: the snapshot's state can't be read ($(sed -E 's/[0-9]{12}/<account>/g' "$D/golden-wait-$1.err" | tail -1))"
+    fi
     [ "$st" = completed ] && { echo "$1: snapshot completed"; return 0; }
     [ "$st" = error ] && fail "$1: the snapshot failed"
     sleep 10
   done
-  fail "$1: the snapshot isn't completed after 60 min ($st)"
+  fail "$1: the snapshot isn't completed after 90 min ($st)"
 }
 save_start() { E "$(region "$1")" start-instances --instance-ids "$(iid "$1")" >/dev/null; wait_state "$1" running 60; }
 
