@@ -24,18 +24,22 @@ fail() { echo "FAIL: $*"; exit 1; }
 DIGEST_SQL="
   select 'realm=' || md5(coalesce(string_agg(name, ',' order by name), '')) from realm
   union all select 'client=' || md5(coalesce(string_agg(client_id || ':' || realm_id, ',' order by client_id, realm_id), '')) from client
-  union all select 'user=' || md5(coalesce(string_agg(username || ':' || coalesce(federation_link, '') || ':' || realm_id, ',' order by username, realm_id), '')) from user_entity
   union all select 'credential=' || count(*) from credential
   union all select 'group=' || md5(coalesce(string_agg(name, ',' order by name), '')) from keycloak_group
   union all select 'membership=' || count(*) from user_group_membership
-  union all select 'user_attribute=' || count(*) from user_attribute
   union all select 'component=' || md5(coalesce(string_agg(name || ':' || provider_id, ',' order by name, provider_id), '')) from component"
 digest_lines() { docker compose exec -T postgres psql -X -A -t -U keycloak -d keycloak -c "$DIGEST_SQL" | sort; }
+# Keycloak's users: LDAP users are imported on lookup (Keycloak's own
+# federation, any time it runs), so the check is that every user from
+# before is still there with its federation link — never a lost one.
+users() { docker compose exec -T postgres psql -X -A -t -U keycloak -d keycloak -c "select username || ':' || coalesce(federation_link, '') || ':' || realm_id from user_entity order by 1"; }
 digest() { digest_lines | md5sum | cut -d' ' -f1; }
 check_digest() { # <label>
-  local got
+  local got lost
   got="$(digest_lines)"
   [ "$got" = "$want_lines" ] || { echo "before:"; echo "$want_lines"; echo "after:"; echo "$got"; fail "data after $1 differ"; }
+  lost="$(comm -23 <(printf '%s\n' "$want_users") <(users))"
+  [ -z "$lost" ] || fail "users lost after $1: $lost"
 }
 
 pg_major() { docker compose exec -T postgres psql -X -A -t -U keycloak -d keycloak -c 'show server_version_num' | cut -c1-2; }
@@ -60,6 +64,8 @@ kc_ready || fail "Keycloak isn't ready"
 grep -q '^data:      PostgreSQL 17' /tmp/db-status.txt && grep -q '^compose:   PostgreSQL 18' /tmp/db-status.txt \
   && grep -q 'pinned' /tmp/db-status.txt || fail "db status: $(cat /tmp/db-status.txt)"
 want_lines="$(digest_lines)"
+want_users="$(users)"
+[ -n "$want_users" ] || fail "no users"
 want="$(digest)"
 [ -n "$want_lines" ] || fail "no digest"
 echo "PASS: core on PostgreSQL 17 (pinned), digest $want"
