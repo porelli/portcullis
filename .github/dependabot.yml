@@ -27,11 +27,12 @@ updates:
       compose-images:
         update-types: ["minor", "patch"]
         patterns: ["*"]
-    ignore:
-      # A Postgres major needs its data upgraded (pg_upgrade or dump and
-      # restore); there is no migration code until a public release.
-      - dependency-name: "*postgres"
-        update-types: ["version-update:semver-major"]
+    # A Postgres major arrives as its own PR (not grouped: majors are
+    # left open, label major-update): core's data moves with
+    # `./portcullis db upgrade` (database upgrades plan 4; ruling 10: the
+    # major ignore went when the plan shipped). CloudNativePG's image
+    # (charts/portcullis/images.json, scripts/gen-images-yaml.py) is
+    # bumped by hand with it: one OS flavour, a helper image per hop.
 
   # Every Dockerfile's base images (golang, alpine, python). One PR for all
   # of them: CI's "one golang builder" check refuses a golang bump in one Go
