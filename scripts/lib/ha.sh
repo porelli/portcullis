@@ -1142,6 +1142,9 @@ kube_backup_values() {
       cnpg=true
       backup_dest_egress_resolve || fail "the backup destination's endpoint: see above (nothing rendered)"
       srv="$(kube_pg_server_name)" || fail "PORTCULLIS_KUBE_INSTALL_ID isn't a uuid: CloudNativePG's archive needs this install's own serverName (nothing rendered)"
+      # After a major upgrade the archive is <srv>-pg<major> (db_cnpg.sh):
+      # the one the live Cluster writes, when it is this install's.
+      srv="$(cnpg_live_server_name "$(_cnpg_cluster_json 2>/dev/null || true)" "$srv")"
       # The run's one resolution (review NN7: Longhorn's policies have the same).
       mode="$_BD_EGRESS_MODE" cidrs="$_BD_EGRESS_CIDRS" exc="$_BD_EGRESS_EXCEPT"
     fi

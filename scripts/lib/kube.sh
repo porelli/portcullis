@@ -1697,7 +1697,7 @@ kube_render_values() {
      cnpg: {nodesAtPrimary: $pgn, minInstances: $pgmin},
      dnsProvider: (if ($dnsname | test("^[a-z0-9-]{1,32}$")) then $dnsname else "" end)}' > "$f.tmp" && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f" \
     || fail "could not write $f"
-  kube_nodeadm_values "$f"; kube_backup_values "$f"  # nodeadm (node.sh), the backup destination (ha.sh)
+  kube_nodeadm_values "$f"; kube_backup_values "$f"; kube_pg_guard_values "$f"  # nodeadm (node.sh), the backup destination (ha.sh), the Postgres major guard (db_cnpg.sh)
 }
 
 # ── the release ──

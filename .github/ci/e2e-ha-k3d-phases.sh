@@ -48,6 +48,10 @@ lib() { bash -c "$CLI_LIBS"'; need_env >/dev/null
 '"$1"; }
 E2E_DOMAIN="${E2E_DOMAIN:-portcullis.local}"
 K3S_VERSION="v1.37.2+k3s1"
+# CloudNativePG's PostgreSQL 17 (the same flavour as images.json's 18: a
+# major upgrade stays on one distribution), the starting point of
+# ha_db_upgrade.
+E2E_HA_PG17="ghcr.io/cloudnative-pg/postgresql:17.7-system-trixie@sha256:08775f8bdeb112878b8f2ef63578c47959ee332fc9e076d5d6735a710c4500e2"
 
 # The forwardAuth loopback entrypoints (Task 33b ruling (a)): each Traefik
 # pod answers them on 127.0.0.1 only — not on its pod address (from itself
@@ -153,6 +157,15 @@ init)
   sudo chmod 600 /var/lib/rancher/k3s/server/token
   sudo test -s /var/lib/rancher/k3s/server/token || fail "no k3s server token from $srv"
   export PORTCULLIS_TESTPROVIDER=1
+  # Core's PostgreSQL major upgrade (tests/e2e/e2e_ha.py ha_db_upgrade):
+  # the main cluster starts on CloudNativePG's PostgreSQL 17 through this
+  # checkout's images.json (an older core version's pin); the scenario
+  # puts the file back and upgrades to 18. The sites cluster stays on 18.
+  if [ "$ctx" = ha ] && [ "${E2E_HA_PG_START:-17}" = 17 ]; then
+    jq --arg p "$E2E_HA_PG17" '.images.postgres = $p' charts/portcullis/images.json > /tmp/images.json.pg17
+    mv /tmp/images.json.pg17 charts/portcullis/images.json
+    echo "the CNPG Cluster starts on ${E2E_HA_PG17%@*} (ha_db_upgrade upgrades it)"
+  fi
   ./portcullis init --env-only --runtime kubernetes --kube-context "$ctx" --non-interactive --domain "$E2E_DOMAIN" \
     --email "ci@$E2E_DOMAIN" --dns-provider none
   # The fake provider's token: a CI test value (the testprovider build's

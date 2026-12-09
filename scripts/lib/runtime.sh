@@ -686,6 +686,10 @@ source "$PORTCULLIS_LIB/kube_install.sh"
 # Postgres on CloudNativePG, LLDAP's Postgres Secrets (plan Task 23).
 # shellcheck source=ha.sh
 source "$PORTCULLIS_LIB/ha.sh"
+# Core's PostgreSQL major upgrades on CloudNativePG and the chart's major
+# guard (database upgrades, plan 4 part B).
+# shellcheck source=db_cnpg.sh
+source "$PORTCULLIS_LIB/db_cnpg.sh"
 # LLDAP SQLite → Postgres on a Docker / Podman backup's restore (Task 26).
 # shellcheck source=lldap_convert.sh
 source "$PORTCULLIS_LIB/lldap_convert.sh"

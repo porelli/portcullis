@@ -726,6 +726,136 @@ def cnpg_failover() -> None:
     psql(pg_primary(), "DROP TABLE e2e_ha_rows;")
 
 
+# ── core PostgreSQL's major upgrade on CloudNativePG (database upgrades,
+#    plan 4 part B; e2e-ha-k3d-phases.sh init starts the Cluster on
+#    PostgreSQL 17 through charts/portcullis/images.json) ──
+
+def cli(*args: str, timeout: float = 3600) -> tuple[int, str]:
+    """./portcullis <args> from the checkout (the job's environment): its
+    exit code and its output (stdout + stderr)."""
+    r = subprocess.run(["./portcullis", *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    out = r.stdout + r.stderr
+    os.makedirs(ART, exist_ok=True)
+    with open(os.path.join(ART, "db-upgrade-cli.log"), "a") as f:
+        f.write(f"$ ./portcullis {' '.join(args)}\n{out}\n[exit {r.returncode}]\n")
+    return r.returncode, out
+
+
+def pg_cluster() -> dict:
+    return Kj("-n", PG_NS, "get", "cluster.postgresql.cnpg.io", PG)
+
+
+def pg_data_major() -> int:
+    return int(pg_cluster()["status"]["pgDataImageInfo"]["majorVersion"])
+
+
+def psql_db(db: str, sql: str, timeout: float = 30) -> str:
+    return K("-n", PG_NS, "exec", "-i", pg_primary(), "-c", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
+             "-d", db, "-f", "-", inp=sql, timeout=timeout).strip()
+
+
+def pg_data_digest() -> dict:
+    """What must survive an upgrade: Keycloak's users and realms, LLDAP's
+    people and groups, and the harness's own canary rows."""
+    return {
+        "keycloak": psql_db("keycloak", "SELECT md5(string_agg(u.id || ':' || u.username, ',' ORDER BY u.id)) || '/' || "
+                                        "(SELECT count(*) FROM realm) FROM user_entity u;"),
+        "lldap": psql_db("lldap", "SELECT md5(coalesce(string_agg(user_id || ':' || email, ',' ORDER BY user_id), '')) || '/' || "
+                                  "(SELECT count(*) FROM groups) FROM users;"),
+        "canary": psql_db("postgres", "SELECT md5(string_agg(n::text || v, ',' ORDER BY n)) FROM e2e_dbup;"),
+    }
+
+
+def images_json_pg() -> str:
+    with open("charts/portcullis/images.json") as f:
+        return json.load(f)["images"]["postgres"]
+
+
+def db_upgrade() -> None:
+    """CNPG 17 → 18 through ./portcullis db upgrade: the chart guard keeps a
+    plain `up` on 17; the HA preconditions refuse (a maintenance window, a
+    cordoned server), nothing changed; a forced failure of CloudNativePG's
+    Job (a reg* column pg_upgrade refuses) rolls back by the image; then
+    the real upgrade: data intact, 3/3 on 18, a new archive name, sign-in
+    back; a second run is a no-op."""
+    c = pg_cluster()
+    assert pg_data_major() == 17, f"the Cluster starts on PostgreSQL {pg_data_major()}, not 17 (e2e-ha-k3d-phases.sh init pins 17)"
+    old_image = c["spec"]["imageName"]
+    psql_db("postgres", "DROP TABLE IF EXISTS e2e_dbup; CREATE TABLE e2e_dbup (n int PRIMARY KEY, v text NOT NULL);"
+                        "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 5000) g;")
+    before = pg_data_digest()
+    # images.json back to the checkout's (PostgreSQL 18): a plain up keeps 17.
+    subprocess.run(["git", "checkout", "--", "charts/portcullis/images.json"], check=True, timeout=30)
+    target = images_json_pg()
+    assert ":18." in target, f"the checkout's images.json postgres is {target}"
+    rc, out = cli("db", "status")
+    assert rc == 0 and "PostgreSQL 17" in out and "pending:   PostgreSQL 17 → 18" in out, f"db status: {rc} {out[-600:]}"
+    rc, out = cli("up", timeout=1800)
+    assert rc == 0, f"a plain up with images.json on 18 failed: {out[-800:]}"
+    assert pg_cluster()["spec"]["imageName"] == old_image and pg_data_major() == 17, "a plain up changed the Cluster's major"
+    note("ha_db_upgrade: a plain up with images.json on 18 kept the Cluster on 17 (the guard's pin)")
+
+    def refused(why: str, want: str) -> None:
+        rc, out = cli("db", "upgrade", "--yes")
+        assert rc != 0 and want in out, f"{why}: db upgrade {rc}, want a refusal naming {want!r}: {out[-800:]}"
+        assert "nothing changed" in out, f"{why}: the refusal doesn't say nothing changed: {out[-400:]}"
+        c2 = pg_cluster()
+        assert c2["spec"]["imageName"] == old_image and pg_data_major() == 17 and not cnpg_unsettled(c2), f"{why}: the Cluster changed"
+        assert all(ready(p) for p in pods(NS, "portcullis.io/component=keycloak")), f"{why}: Keycloak stopped"
+        note(f"ha_db_upgrade: refused with {why} ({want})")
+    # A maintenance window: nodeadm refuses its hold.
+    prim_node = Kj("-n", PG_NS, "get", "pod", pg_primary())["spec"]["nodeName"]
+    other = next(n["metadata"]["name"] for n in Kj("get", "nodes", "-l", "node-role.kubernetes.io/control-plane=true")["items"]
+                 if n["metadata"]["name"] != prim_node)
+    rc, out = cli("ha", "maintenance", other, "on", "--confirm", timeout=1200)
+    assert rc == 0, f"maintenance on {other}: {out[-600:]}"
+    try:
+        refused(f"{other} in maintenance", "is in maintenance")
+    finally:
+        cli("ha", "maintenance", other, "off", timeout=600)
+    settle()
+    # A cordoned server: no server free for each re-clone.
+    K("cordon", other)
+    try:
+        refused(f"{other} cordoned", "schedulable server(s)")
+    finally:
+        K("uncordon", other)
+    # A forced failure: pg_upgrade refuses a reg* column, CloudNativePG's
+    # Job fails, the CLI sets the image back.
+    psql_db("postgres", "CREATE TABLE e2e_dbup_fail (p regproc); INSERT INTO e2e_dbup_fail VALUES ('now');")
+    t = time.time()
+    rc, out = cli("db", "upgrade", "--yes")
+    assert rc != 0 and "rolled back, PostgreSQL 17 runs as before" in out, f"the forced failure: {rc} {out[-1200:]}"
+    note(f"ha_db_upgrade: the forced Job failure rolled back in {time.time() - t:.0f} s")
+    wait_for("CNPG healthy on 17 again", lambda: not cnpg_unsettled(pg_cluster()) and pg_data_major() == 17, 600, 5)
+    assert pg_cluster()["spec"]["imageName"] == old_image, "the rollback left another image"
+    assert not [j for j in Kj("-n", PG_NS, "get", "jobs")["items"] if j["metadata"]["name"].endswith("-major-upgrade")], "the failed Job is still there"
+    assert pg_data_digest() == before, "the data changed across the rolled-back upgrade"
+    psql_db("postgres", "DROP TABLE e2e_dbup_fail;")
+    settle()
+    state["session"].assert_open("after the rolled-back upgrade")
+    # The upgrade.
+    t = time.time()
+    rc, out = cli("db", "upgrade", "--yes")
+    took = time.time() - t
+    assert rc == 0 and "Core's PostgreSQL is 18" in out, f"db upgrade: {rc} {out[-1500:]}"
+    note(f"ha_db_upgrade: 17 → 18 in {took:.0f} s")
+    c = pg_cluster()
+    assert pg_data_major() == 18 and c["spec"]["imageName"] == target, f"after: data {pg_data_major()}, image {c['spec']['imageName']}"
+    wait_for("CNPG 3/3 on 18", lambda: not cnpg_unsettled(pg_cluster()), 900, 10)
+    assert psql_db("postgres", "SHOW server_version_num;").startswith("18"), "the server isn't 18"
+    after = pg_data_digest()
+    assert after == before, f"the data changed: {before} → {after}"
+    for p in pods(PG_NS, "cnpg.io/podRole=instance"):
+        v = K("-n", PG_NS, "exec", p["metadata"]["name"], "-c", "postgres", "--", "psql", "-XtAq", "-c", "SHOW server_version_num;").strip()
+        assert v.startswith("18"), f"{p['metadata']['name']} runs {v}"
+    settle()
+    state["session"].assert_open("after the upgrade")
+    rc, out = cli("db", "upgrade", "--yes")
+    assert rc == 0 and "nothing to upgrade" in out, f"a second run: {rc} {out[-400:]}"
+    psql_db("postgres", "DROP TABLE e2e_dbup;")
+
+
 def sentinel(*cmd: str, pod: str = "sessions-sentinel-0") -> str:
     return K("-n", NS, "exec", pod, "--", "valkey-cli", "--no-auth-warning", "-t", "2", "--user", "sessions-admin",
              "-h", "127.0.0.1", "-p", "26379", *cmd, timeout=15)
@@ -2229,6 +2359,7 @@ def main() -> int:
             state["session"].assert_open("after the setup link")
         check("admin signs in (a setup link, a virtual passkey) through an ingress node", signed_in)
         check("ha_keycloak_cluster: every Keycloak replica in one cluster view (DNS_PING)", keycloak_cluster)
+        check("ha_db_upgrade: core PostgreSQL 17 → 18 on CNPG; the guard, refused preconditions, a forced failure rolled back, data intact", db_upgrade)
         check("ha_cnpg_failover: the primary pod, then its node; writes resume within 60 s, no committed row lost", cnpg_failover)
         check("ha_sentinel_promotion: the master pod deleted, a replica promoted, the session kept", sentinel_promotion)
         check("ha_sentinel_stale: a Sentinel naming the replica leaves the clients' Service, restarts, names the master in 90 s; 30 sign-ins, ≤ 3 failed",

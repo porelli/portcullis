@@ -223,6 +223,9 @@ func (s *Server) handleLabels(w http.ResponseWriter, r *http.Request) error {
 	if !slices.Contains(classes, req.Class) || !serverIDRe.MatchString(req.Site) {
 		return errPlain(400, "class must be small, home or cloud and site a site name")
 	}
+	if err := s.refuseDBHeld(r.Context(), "label change"); err != nil {
+		return err
+	}
 	n, err := s.getNode(r.Context(), id)
 	if err != nil {
 		return err
@@ -279,6 +282,9 @@ func (s *Server) handleCordon(on bool) func(http.ResponseWriter, *http.Request) 
 		// anyone's. Cordon: markAndCordon. Uncordon: the cordon lifted
 		// first, then the mark.
 		if on {
+			if err := s.refuseDBHeld(r.Context(), "cordon"); err != nil {
+				return err
+			}
 			if err := s.markAndCordon(r.Context(), id, n); err != nil {
 				return err
 			}
@@ -350,6 +356,9 @@ func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) error {
 	// mid-way never leaves a node half drained; the leader fence still ends it.
 	ctx, cancel := s.fenced(context.WithoutCancel(r.Context()))
 	defer cancel()
+	if err := s.refuseDBHeld(ctx, "drain"); err != nil {
+		return err
+	}
 	if err := s.quorumMinimum(ctx, n); err != nil {
 		return err
 	}
@@ -621,7 +630,9 @@ func (s *Server) handleRemove(w http.ResponseWriter, r *http.Request) error {
 	} else {
 		s.opMu.Lock()
 		ctx, cancel := s.fenced(r.Context())
-		err = s.removeCooperative(ctx, id)
+		if err = s.refuseDBHeld(ctx, "node removal"); err == nil {
+			err = s.removeCooperative(ctx, id)
+		}
 		cancel()
 		s.opMu.Unlock()
 	}

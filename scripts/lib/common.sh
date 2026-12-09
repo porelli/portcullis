@@ -273,6 +273,8 @@ cli_lock() {
     # ha repair-replicas deletes claims and volumes (Task 33b ruling: one at
     # a time with up / upgrade / restore and the timers).
     ha) case "$sub" in enable|repair-replicas) ;; *) return 0 ;; esac ;;
+    # A database upgrade runs one at a time with up / upgrade / backup.
+    db) case "$sub" in upgrade) ;; *) return 0 ;; esac ;;
     *) return 0 ;;
   esac
   [ -z "${PORTCULLIS_LOCKED:-}" ] || return 0

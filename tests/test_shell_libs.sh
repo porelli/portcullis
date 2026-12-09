@@ -9803,6 +9803,66 @@ rm -f "$KS/hm-argv"
 OUT="$(kt "$HM_STUBS; HA_MAINT_RETRY_WAIT=0; HA_MAINT_RETRY_FOR=0; sleep() { :; }; kube_ctl() { echo \"\$*\" >> \"$KS/hm-argv\"; echo 'command terminated with exit code 137' >&2; return 137; }; ha_maintenance_cmd n2 on")"
 expect_eq "ha maintenance: no answer past the bound → fails" "$(grep -c 'hub ha maintenance' "$KS/hm-argv"):$(printf '%s' "$OUT" | tail -n1)" "1:rc=1"
 
+# ── core PostgreSQL on CloudNativePG: the major guard and the upgrade's
+#    decisions (db_cnpg.sh; database upgrades, plan 4 part B) ──
+PG17="ghcr.io/cloudnative-pg/postgresql:17.7-system-trixie@sha256:$(printf '1%.0s' $(seq 64))"
+PG18="ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:$(printf '2%.0s' $(seq 64))"
+PG18M="ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:$(printf '3%.0s' $(seq 64))"
+# cl <spec image> <data major> [status extras (jq object)] — a Cluster.
+cl() { I="$1" D="$2" X="${3:-{\}}" jq -cn '{spec: {imageName: env.I, instances: 3},
+  status: ({phase: "Cluster in healthy state", readyInstances: 3, currentPrimary: "portcullis-pg-1", targetPrimary: "portcullis-pg-1",
+            image: env.I, pgDataImageInfo: {image: env.I, majorVersion: (env.D | tonumber)}} + (env.X | fromjson))}'; }
+expect_eq "cnpg guard: no Cluster → fresh (dataMajor 0, no pin)" "$(cnpg_pg_values "" "$PG18")" '{"dataMajor":0,"pinImage":""}'
+expect_eq "cnpg guard: the data on images.json's major → no pin" "$(cnpg_pg_values "$(cl "$PG18" 18)" "$PG18")" '{"dataMajor":18,"pinImage":""}'
+expect_eq "cnpg guard: images.json newer than the data → the running image pinned" \
+  "$(cnpg_pg_values "$(cl "$PG17" 17)" "$PG18")" "{\"dataMajor\":17,\"pinImage\":\"$PG17\"}"
+expect_fail "cnpg guard: images.json older than the data → refused (never lowered)" cnpg_pg_values "$(cl "$PG18" 18)" "$PG17"
+expect_fail "cnpg guard: an upgrade under way (spec 18, data 17) → refused" cnpg_pg_values "$(cl "$PG18" 17)" "$PG18"
+expect_fail "cnpg guard: a Cluster without a data major → refused" cnpg_pg_values '{"spec":{},"status":{}}' "$PG18"
+expect_fail "cnpg guard: images.json not a CNPG tag@digest → refused" cnpg_pg_values "" "docker.io/library/postgres:18.7@sha256:$(printf '4%.0s' $(seq 64))"
+expect_eq "cnpg guard: the data major from status.image when pgDataImageInfo is absent" \
+  "$(cnpg_pg_values "$(I="$PG17" jq -cn '{spec: {imageName: env.I}, status: {image: env.I}}')" "$PG18" | jq -r .dataMajor)" 17
+BASE=portcullis-pg-0b0e2b3c
+plug() { S="$1" I="$PG18" jq -cn '{spec: {imageName: env.I, plugins: [{name: "barman-cloud.cloudnative-pg.io", parameters: {serverName: env.S}}]}}'; }
+expect_eq "cnpg serverName: the live per-major archive kept" "$(cnpg_live_server_name "$(plug "$BASE-pg18")" "$BASE")" "$BASE-pg18"
+expect_eq "cnpg serverName: the live base kept" "$(cnpg_live_server_name "$(plug "$BASE")" "$BASE")" "$BASE"
+expect_eq "cnpg serverName: another install's archive → this install's base" "$(cnpg_live_server_name "$(plug portcullis-pg-deadbeef-pg18)" "$BASE")" "$BASE"
+expect_eq "cnpg serverName: a malformed suffix → the base" "$(cnpg_live_server_name "$(plug "$BASE-pg18x")" "$BASE")" "$BASE"
+expect_eq "cnpg serverName: no Cluster → the base" "$(cnpg_live_server_name "" "$BASE")" "$BASE"
+# The watch's three states.
+expect_eq "cnpg watch: data recorded at the new major → committed" "$(cnpg_watch_state "$(cl "$PG18" 18)" "" 18)" committed
+expect_eq "cnpg watch: the Job failed → failed" "$(cnpg_watch_state "$(cl "$PG18" 17)" '{"status":{"failed":1}}' 18)" failed
+expect_eq "cnpg watch: the Job's Failed condition → failed" "$(cnpg_watch_state "$(cl "$PG18" 17)" '{"status":{"conditions":[{"type":"Failed","status":"True"}]}}' 18)" failed
+expect_eq "cnpg watch: the Job running → running" "$(cnpg_watch_state "$(cl "$PG18" 17)" '{"status":{"active":1}}' 18)" running
+expect_eq "cnpg watch: no Job yet → running" "$(cnpg_watch_state "$(cl "$PG18" 17)" "" 18)" running
+# The preconditions (cnpg_refusals): a healthy HA cluster passes; each
+# unmet one is named (mutation-tested by the cases below).
+node() { N="$1" R="${2:-True}" C="${3:-cloud}" S="${4:-main}" U="${5:-false}" CP="${6:-true}" jq -cn '{metadata: {name: env.N, labels: ({"portcullis.io/site": env.S, "portcullis.io/class": env.C}
+  + (if env.CP == "true" then {"node-role.kubernetes.io/control-plane": "true"} else {} end))}, spec: {unschedulable: (env.U == "true")},
+  status: {conditions: [{type: "Ready", status: env.R}]}}'; }
+pod() { P="$1" N="$2" jq -cn '{metadata: {name: env.P, labels: {"cnpg.io/podRole": "instance"}}, spec: {nodeName: env.N}}'; }
+nodes() { jq -cs '{items: .}'; }
+NODES="$( { node vm1; node vm2; node vm3; node vm4 True cloud edge false false; } | nodes)"
+PODS="$( { pod portcullis-pg-1 vm1; pod portcullis-pg-2 vm2; pod portcullis-pg-3 vm3; } | nodes)"
+refs() { cnpg_refusals "$1" "${2:-$PODS}" "${3:-$NODES}" "${4:-true}" "${5:-3}" "${6:-$PG18}" main; }
+expect_eq "cnpg preflight: a healthy 3/3 HA cluster → no refusal" "$(refs "$(cl "$PG17" 17)")" ""
+expect_eq "cnpg preflight: outside HA a single instance → no refusal" \
+  "$(refs "$(cl "$PG17" 17 '{"readyInstances":1}' | jq -c '.spec.instances = 1')" '{"items":[]}' '{"items":[]}' false 1)" ""
+has_ref() { case "$2" in *"$3"*) t_pass "$1" ;; *) t_fail "$1 (got: ${2:-nothing})" ;; esac; }
+has_ref "cnpg preflight: the phase isn't healthy" "$(refs "$(cl "$PG17" 17 '{"phase":"Failing over"}')")" "the Cluster isn't healthy (phase: Failing over"
+has_ref "cnpg preflight: 2 of 3 ready" "$(refs "$(cl "$PG17" 17 '{"readyInstances":2}')")" "2 of 3 Postgres instances are ready"
+has_ref "cnpg preflight: primary != target" "$(refs "$(cl "$PG17" 17 '{"targetPrimary":"portcullis-pg-2"}')")" "the primary is changing (current portcullis-pg-1, target portcullis-pg-2)"
+has_ref "cnpg preflight: an upgrade already under way" "$(refs "$(cl "$PG17" 17 '{"targetPGDataImageInfo":{"majorVersion":18}}')")" "already under way"
+has_ref "cnpg preflight: HA with fewer instances than the chart wants" "$(refs "$(cl "$PG17" 17 '{"readyInstances":2}' | jq -c '.spec.instances = 2')" "" "" true 3)" "Postgres runs 2 instance(s), the chart wants 3"
+has_ref "cnpg preflight: another image flavour" "$(refs "$(cl "$PG17" 17)" "" "" true 3 "$PG18M")" "isn't the running image's flavour"
+has_ref "cnpg preflight: another repository" "$(refs "$(cl "$PG17" 17)" "" "" true 3 "${PG18/cloudnative-pg/evil}")" "isn't from ghcr.io/cloudnative-pg/postgresql"
+has_ref "cnpg preflight: a main server NotReady" "$(refs "$(cl "$PG17" 17)" "" "$( { node vm1; node vm2 False; node vm3; } | nodes)")" "main server(s) not Ready: vm2"
+has_ref "cnpg preflight: no server free for each re-clone (one cordoned)" "$(refs "$(cl "$PG17" 17)" "" "$( { node vm1; node vm2; node vm3 True cloud main true; } | nodes)")" "only 2 Ready, schedulable server(s) at main"
+has_ref "cnpg preflight: an instance on a small node" "$(refs "$(cl "$PG17" 17)" "" "$( { node vm1; node vm2; node vm3 True small; node vm5; } | nodes)")" "outside the placement"
+has_ref "cnpg preflight: an instance off the primary site" "$(refs "$(cl "$PG17" 17)" "$( { pod portcullis-pg-1 vm1; pod portcullis-pg-2 vm2; pod portcullis-pg-3 vm4; } | nodes)")" "portcullis-pg-3 on vm4"
+has_ref "cnpg preflight: two instances on one server" "$(refs "$(cl "$PG17" 17)" "$( { pod portcullis-pg-1 vm1; pod portcullis-pg-2 vm2; pod portcullis-pg-3 vm2; } | nodes)")" "two Postgres instances share server(s) vm2"
+has_ref "cnpg preflight: an instance on an agent (not a server)" "$(refs "$(cl "$PG17" 17)" "" "$( { node vm1; node vm2; node vm3 True cloud main false false; node vm5; } | nodes)")" "portcullis-pg-3 on vm3"
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

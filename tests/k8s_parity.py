@@ -1271,6 +1271,7 @@ def check_postgres():
     except subprocess.CalledProcessError as e:
         if "the CNPG Cluster needs its tag" not in e.stderr:
             F.add(f"postgres: another digest refused without naming the tag: {e.stderr.strip()[-200:]}")
+    check_pg_major_guard(repo, pin)
     for mutate in (lambda c: c["spec"].__setitem__("instances", 3), lambda c: c["spec"]["postgresql"]["synchronous"].__setitem__("dataDurability", "required"),
                    lambda c: c["spec"]["replicationSlots"]["highAvailability"].__setitem__("enabled", False),
                    lambda c: c["spec"].pop("replicationSlots"),
@@ -1282,6 +1283,37 @@ def check_postgres():
         mutate(K.cnpg_cluster(bad))
         if not pg_problems(bad, ha_vals):
             F.add("pg_problems misses a mutated Cluster (mutation test)")
+
+
+def check_pg_major_guard(repo, pin):
+    """Database upgrades, plan 4 part B: a render never changes the CNPG
+    Cluster's PostgreSQL major (a new major in imageName starts the
+    operator's upgrade at once). cnpg.dataMajor = the data's (the CLI reads
+    it from the live Cluster), cnpg.pinImage = the running image while
+    images.json names a newer major."""
+    major = int(pin.split(":", 1)[1].split(".", 1)[0])
+    flav = pin.split(":", 1)[1].split("@")[0].split(".", 1)[1].split("-", 1)[1]
+    old = f"{repo}:{major - 1}.9-{flav}@sha256:{'2' * 64}"
+
+    def image(vals):
+        return K.cnpg_cluster(K.render(vals))["spec"]["imageName"]
+
+    def refused(vals, why, want):
+        try:
+            K.render(vals)
+            F.add(f"postgres guard: {why} renders (want refused)")
+        except subprocess.CalledProcessError as e:
+            if want not in e.stderr:
+                F.add(f"postgres guard: {why} refused without naming it: {e.stderr.strip()[-200:]}")
+    if image({"cnpg": {"dataMajor": 0}}) != pin or image({"cnpg": {"dataMajor": major}}) != pin:
+        F.add("postgres guard: images.json's pin doesn't render on a fresh Cluster or its own major")
+    if image({"cnpg": {"dataMajor": major - 1, "pinImage": old}}) != old:
+        F.add("postgres guard: the pinned running image (an older major) isn't the Cluster's image")
+    refused({"cnpg": {"dataMajor": major - 1}}, "a newer major than the data's", "a major changes only through ./portcullis db upgrade")
+    refused({"cnpg": {"dataMajor": major + 1}}, "an older major than the data's", "a major changes only through ./portcullis db upgrade")
+    refused({"cnpg": {"dataMajor": major, "pinImage": old}}, "a pin of another major than the data's", "a major changes only through ./portcullis db upgrade")
+    for bad in (old.split("@")[0], "docker.io/library/postgres:17.7@sha256:" + "3" * 64, f"{repo}@sha256:{'2' * 64}"):
+        refused({"cnpg": {"dataMajor": major - 1, "pinImage": bad}}, f"pinImage {bad}", "isn't a CloudNativePG image by tag@digest")
 
 
 # R36-16: the ready Sentinels only (the ClusterIP sessions-sentinel-ready).

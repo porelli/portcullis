@@ -47,6 +47,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 D="${E2E_HA_VM_DIR:-${RUNNER_TEMP:-/tmp}/ha-vm}"
+# CloudNativePG's PostgreSQL 17 (images.json's 18's flavour): the install's
+# starting point for ha_vm_db_upgrade (the same pin as e2e-ha-k3d-phases.sh).
+E2E_HA_VM_PG17="ghcr.io/cloudnative-pg/postgresql:17.7-system-trixie@sha256:08775f8bdeb112878b8f2ef63578c47959ee332fc9e076d5d6735a710c4500e2"
 ART="${E2E_ARTIFACTS:-e2e-artifacts}"
 PEBBLE_IMG="${PEBBLE_IMG:-ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199}"
 RCLONE_IMG="docker.io/rclone/rclone:1.71.2@sha256:3103526c506266a9ecdf064efe99bf3677d92ef6407af124d8c56b4f49cbaa51"
@@ -566,6 +569,10 @@ local_images() {
 install() {
   local d priv; d="$(domain)"; priv="$(field vm1 private)"
   git archive --format=tar HEAD | vm vm1 'rm -rf ~/portcullis && mkdir ~/portcullis && tar -C ~/portcullis -xf -'
+  # Core's PostgreSQL major upgrade drill (e2e_ha_vm.py ha_vm_db_upgrade):
+  # the install starts on CloudNativePG's PostgreSQL 17 (an older core
+  # version's images.json); the drill puts this checkout's file back.
+  vm vm1 "cd ~/portcullis && jq --arg p '$E2E_HA_VM_PG17' '.images.postgres = \$p' charts/portcullis/images.json > /tmp/images.json.pg17 && mv /tmp/images.json.pg17 charts/portcullis/images.json"
   cli_env
   harness_patches
   # init: k3s and pcmesh first (--env-only), then nodeadm's and SNR's
