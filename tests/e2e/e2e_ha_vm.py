@@ -1115,6 +1115,13 @@ def ha_vm_lose_small() -> None:
     each failure's page and time recorded."""
     small = next((v["node"] for v in INV["vms"] if v.get("vm") == "vm3"), SERVERS[-1])
     s: Session = state["session"]
+    # The write goes through the Hub, a singleton that is down while its
+    # node is (it moves only after fencing, ≤ 5 min: ha_vm_power_off). D9's
+    # vm3 was small and never held it; the EC2 vm3 is a cloud server that
+    # can (final run 48170941508: the port-forward to svc/hub dialled the
+    # lost vm3's kubelet). The Hub off vm3 first: this drill is quorum and
+    # sign-in.
+    away(small, ["hub"])
     note(f"ha_vm_lose_small: powering off {small} ({node_vm(small)}) under 60 sign-ins")
     t = power_off(small)
     try:
@@ -1774,9 +1781,12 @@ def ha_vm_pg_local_api() -> None:
         h = node_vm(node)
         sans = vm("vm1", f"echo | openssl s_client -connect {ip}:6443 2>/dev/null | openssl x509 -noout -ext subjectAltName", timeout=30, check=False)
         assert f"IP Address:{ip}" in sans, f"{node}'s ({h}) API certificate doesn't name {ip}: {sans.strip()[-300:]}"
+    # Never vm1's k3s (the operator host, the API tunnel's fallback: final
+    # run 48170941508): the primary off vm1 first, then its node restarts.
+    node = primary_off_operator()
     prim = pg_primary()
     pod0 = Kj("-n", PG_NS, "get", "pod", prim)
-    node = pod0["spec"]["nodeName"]
+    assert pod0["spec"]["nodeName"] == node
     restarts0 = {c["name"]: c.get("restartCount", 0) for c in pod0["status"]["containerStatuses"]}
     psql(prim, "DROP TABLE IF EXISTS e2e_ha_rows; CREATE TABLE e2e_ha_rows (n int PRIMARY KEY, at timestamptz DEFAULT now());")
     w = Writer()

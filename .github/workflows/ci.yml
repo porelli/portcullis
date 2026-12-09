@@ -6685,7 +6685,7 @@ jobs:
     concurrency:
       group: e2e-ha-vm-test-vms
       cancel-in-progress: false
-    timeout-minutes: 300
+    timeout-minutes: 390
     env:
       E2E_DOMAIN: ha.portcullis.test
       E2E_ARTIFACTS: e2e-artifacts
@@ -6754,7 +6754,7 @@ jobs:
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           /tmp/e2e-venv/bin/playwright install chromium
       - name: The HA VM drills (tests/e2e/e2e_ha_vm.py)
-        timeout-minutes: 180
+        timeout-minutes: 270
         run: |
           # keep=true: the drills change the install, so the kept marker
           # goes first (keep-save writes it again only after a healthy end).
