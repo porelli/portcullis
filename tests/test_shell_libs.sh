@@ -9867,6 +9867,16 @@ has_ref "cnpg preflight: an instance off the primary site" "$(refs "$(cl "$PG17"
 has_ref "cnpg preflight: two instances on one server" "$(refs "$(cl "$PG17" 17)" "$( { pod portcullis-pg-1 vm1; pod portcullis-pg-2 vm2; pod portcullis-pg-3 vm2; } | nodes)")" "two Postgres instances share server(s) vm2"
 has_ref "cnpg preflight: an instance on an agent (not a server)" "$(refs "$(cl "$PG17" 17)" "" "$( { node vm1; node vm2; node vm3 True cloud main false false; node vm5; } | nodes)")" "portcullis-pg-3 on vm3"
 
+# The CNPG upgrade's restore point: the two dumps in their own directory
+# (never a backup the prune or `backup list` sees), private.
+RPD="$WORK/rp"; rm -rf "$RPD"; mkdir -p "$RPD"
+OUT="$( (BACKUP_ROOT="$RPD"; _kube_pg_dump() { printf 'PGDMP-%s' "$1" > "$2"; }; _cnpg_restore_point) 2>&1)"
+expect_eq "cnpg restore point: under backups/db-upgrade/<time>, both dumps and their sums" \
+  "$(printf '%s' "$OUT" | sed -E 's|.*/db-upgrade/[0-9]{8}-[0-9]{6}$|ok|'):$(LC_ALL=C ls "$OUT" 2>/dev/null | tr '\n' ' ')" "ok:SHA256SUMS lldap.dump postgres.dump "
+expect_eq "cnpg restore point: 0700 directory, 0600 files, not a backup _backup_dirs lists" \
+  "$(file_mode "$OUT"):$(file_mode "$OUT/postgres.dump"):$(BACKUP_ROOT="$RPD" _backup_dirs | wc -l | tr -d ' ')" "700:600:0"
+expect_fail "cnpg restore point: a failed dump fails it" bash -c "BACKUP_ROOT='$RPD'; $(declare -f _cnpg_restore_point); fail() { exit 1; }; _kube_pg_dump() { fail x; }; _cnpg_restore_point"
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

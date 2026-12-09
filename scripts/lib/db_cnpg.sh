@@ -263,6 +263,26 @@ _cnpg_trial() {
   return "$rc"
 }
 
+# _cnpg_restore_point — the upgrade's restore point (design §4.2, Q3):
+# keycloak and lldap dumped (pg_dump -Fc from the primary, as postgres;
+# Keycloak and LLDAP are stopped, so nothing writes) into
+# backups/db-upgrade/<UTC time>/ (0700; postgres.dump, lldap.dump — the
+# names a restore reads — and SHA256SUMS). Never pruned by ./portcullis
+# backup (another directory); the whole-install backup isn't taken here:
+# nothing but these two databases changes, and on an HA cluster a
+# volume in use on another node (Longhorn, RWO) can't be read meanwhile.
+# Prints the directory.
+_cnpg_restore_point() {
+  local d
+  d="$BACKUP_ROOT/db-upgrade/$(date -u +%Y%m%d-%H%M%S)"
+  (umask 077 && mkdir -p "$d") || return 1
+  chmod 700 "$BACKUP_ROOT/db-upgrade" "$d" 2>/dev/null || true
+  ( _kube_pg_dump keycloak "$d/postgres.dump" && _kube_pg_dump lldap "$d/lldap.dump" ) >&2 || return 1
+  ( cd "$d" && { sha256sum postgres.dump lldap.dump 2>/dev/null || shasum -a 256 postgres.dump lldap.dump; } > SHA256SUMS ) || return 1
+  chmod 600 "$d"/* 2>/dev/null || true
+  printf '%s\n' "$d"
+}
+
 # _cnpg_base_backup <serverName> <label> — an on-demand base backup
 # through the barman plugin, waited for (≤ 30 min). Exit 1 when it failed.
 _cnpg_base_backup() {
@@ -456,10 +476,8 @@ db_upgrade_cnpg() {
   rt_stop keycloak lldap || { _cnpg_stack_back || true; fail "could not stop Keycloak and LLDAP: nothing was upgraded"; }
   info "Checking the data (pg_amcheck)..."
   _cnpg_amcheck || { _cnpg_stack_back || true; fail "pg_amcheck found a problem in the data: nothing was upgraded (fix it first)"; }
-  info "Backing up (the restore point)..."
-  ( backup_create ) || { _cnpg_stack_back || true; fail "the backup failed: nothing was upgraded"; }
-  dir="$BACKUP_ROOT/$(_backup_dirs | tail -n 1)"
-  [ -s "$dir/postgres.dump" ] && [ -s "$dir/lldap.dump" ] || { _cnpg_stack_back || true; fail "the backup has no postgres.dump / lldap.dump: nothing was upgraded"; }
+  info "The restore point (pg_dump of keycloak and lldap, nothing writing)..."
+  dir="$(_cnpg_restore_point)" || { _cnpg_stack_back || true; fail "the restore point failed: nothing was upgraded"; }
   info "Verifying the restore point (pg_restore --list, then a trial restore into a throwaway PostgreSQL $from)..."
   if ! { [ "$(_kube_pg_exec pg_restore --list < "$dir/postgres.dump" 2>/dev/null | grep -c 'TABLE DATA')" -gt 0 ] \
          && [ "$(_kube_pg_exec pg_restore --list < "$dir/lldap.dump" 2>/dev/null | grep -c 'TABLE DATA')" -gt 0 ] \
