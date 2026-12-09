@@ -799,8 +799,13 @@ def db_upgrade() -> None:
         rc, out = cli("db", "upgrade", "--yes")
         assert rc != 0 and want in out, f"{why}: db upgrade {rc}, want a refusal naming {want!r}: {out[-800:]}"
         assert "nothing changed" in out, f"{why}: the refusal doesn't say nothing changed: {out[-400:]}"
+        # The Cluster as it was: the same image and data major, no upgrade
+        # target (a maintenance window drains its node's instance itself,
+        # so readiness isn't the refusal's to keep).
         c2 = pg_cluster()
-        assert c2["spec"]["imageName"] == old_image and pg_data_major() == 17 and not cnpg_unsettled(c2), f"{why}: the Cluster changed"
+        assert c2["spec"]["imageName"] == old_image and pg_data_major() == 17 and not c2["status"].get("targetPGDataImageInfo"), \
+            f"{why}: the Cluster changed ({c2['spec']['imageName']}, {c2['status'].get('phase')})"
+        assert not [j for j in Kj("-n", PG_NS, "get", "jobs")["items"] if j["metadata"]["name"].endswith("-major-upgrade")], f"{why}: an upgrade Job exists"
         assert all(ready(p) for p in pods(NS, "portcullis.io/component=keycloak")), f"{why}: Keycloak stopped"
         note(f"ha_db_upgrade: refused with {why} ({want})")
     # A maintenance window: nodeadm refuses its hold.
