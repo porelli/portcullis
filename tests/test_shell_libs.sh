@@ -7473,7 +7473,9 @@ expect_eq "unreadable nodes or Cluster → refused, never 0" "$(printf '%s\n' "$
 rm -f "$KS/kube/pg-nodes.fail" "$KS/kube/pg-cluster.fail" "$KS/kube/pg-cluster.json"
 OUT="$(kt "kube_pg_min_instances")"
 expect_eq "kube_pg_min_instances: no Cluster yet (NotFound) → 0" "$(printf '%s\n' "$OUT" | head -n1)" 0
-k15_root; echo '{"spec":{"instances":2}}' > "$KS/kube/pg-cluster.json"
+# A live Cluster names its image (the chart always sets it): the major
+# guard reads the data's major from it (db_cnpg.sh).
+k15_root; jq -cn --arg i "$(jq -r .images.postgres "$HERE/../charts/portcullis/images.json")" '{spec: {instances: 2, imageName: $i}}' > "$KS/kube/pg-cluster.json"
 OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; kube_nonsmall_at_primary() { echo 1; }; _K_IMAGES='{}'; kube_render_values; jq -c .cnpg \"$K15/secrets/kube/values.yaml\"")"
 expect_eq "kube_render_values (HA, one main node NotReady): CNPG's input is the labelled count and its floor the live instances (no scale-down)" \
   "$(printf '%s\n' "$OUT" | head -n1)" '{"nodesAtPrimary":3,"minInstances":2}'
