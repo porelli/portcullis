@@ -803,6 +803,10 @@ def db_upgrade() -> None:
     c = pg_cluster()
     assert pg_data_major() == 17, f"the Cluster starts on PostgreSQL {pg_data_major()}, not 17 (e2e-ha-k3d-phases.sh init pins 17)"
     old_image = c["spec"]["imageName"]
+    # --resume with no upgrade recorded releases nodeadm's hold (one an
+    # interrupted run left: a kept cluster's earlier run, cancelled).
+    rc, out = cli("db", "upgrade", "--resume")
+    assert rc == 0 and "No upgrade of core's PostgreSQL under way" in out, f"db upgrade --resume: {rc} {out[-400:]}"
     psql_db("postgres", "DROP TABLE IF EXISTS e2e_dbup; CREATE TABLE e2e_dbup (n int PRIMARY KEY, v text NOT NULL);"
                         "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 5000) g;")
     before = pg_data_digest()
