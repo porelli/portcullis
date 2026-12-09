@@ -7662,6 +7662,23 @@ case "$OUT" in *"can't read SNR's agents: fencing unconfirmed"*"rc=1") t_pass "h
 # Fail closed (Global Constraints [24]): no volume leaves an unfenced node by timeout.
 expect_eq "fencing unconfirmed → no stateful failover: every server's kube-controller-manager never force-detaches (init flags, nodeadm's join flags)" \
   "$(grep -c '^--kube-controller-manager-arg=disable-force-detach-on-timeout=true$' "$HERE/fixtures/k3s-server-flags.txt"):$(grep -c '"--kube-controller-manager-arg=disable-force-detach-on-timeout=true"' "$HERE/../nodeadm/flags.go")" "1:1"
+# HA follow-ups 7 (main CI 48236785755): the live admission vectors retry a
+# 409 Conflict (the pod changed under the ephemeral-container replace), only
+# that, a few times; whatever the last try answers is judged as before, so a
+# retry can never turn a refusal into a pass.
+eval "$(sed -n '/^conflict_retry()/,/^}/p' "$HERE/../.github/ci/e2e-ha-admission.sh")"
+CR="$(mktemp -d)"
+_cr_stub() { n=$(( $(cat "$CR/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CR/n"; case "$1" in
+  twice) [ "$n" -le 2 ] && { echo 'Error from server (Conflict): error when replacing "STDIN": Operation cannot be fulfilled on pods "p": the object has been modified; please apply your changes to the latest version and try again'; return 1; }
+         echo 'admission webhook denied: ValidatingAdmissionPolicy portcullis-fencing-pods denied request'; return 1 ;;
+  always) echo 'Error from server (Conflict): error when replacing "STDIN": Operation cannot be fulfilled on pods "p": the object has been modified; please apply your changes to the latest version and try again'; return 1 ;;
+  other) echo 'Error from server (Forbidden): nope'; return 1 ;;
+  ok) echo 'pod/p replaced (server dry run)' ;; esac; }
+CONFLICT_RETRY_SLEEP=0
+for c in twice always other ok; do rm -f "$CR/n"; out="$(conflict_retry _cr_stub "$c")" && rc=0 || rc=$?; eval "cr_$c=\"\$rc:\$(cat \"\$CR/n\"):\$(grep -c portcullis-fencing-pods <<<\"\$out\" || true)\""; done
+expect_eq "conflict_retry: a Conflict retried until the real answer (the refusal, unchanged); always Conflict → 4 tries, still a failure naming no policy; another error and a success never retried" \
+  "$cr_twice $cr_always $cr_other $cr_ok" "1:3:1 1:4:0 1:1:0 0:1:0"
+rm -rf "$CR"
 # HA follow-ups 7, item 3: a lost node is NotReady 40 s after its last
 # lease renewal (the node lease 20 s, renewed every 5 s), in init's
 # flags and nodeadm's join flags alike.

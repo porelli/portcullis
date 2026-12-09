@@ -128,6 +128,28 @@ node2="$(kubectl --context "$ctx" get nodes -o jsonpath='{.items[1].metadata.nam
 [ -n "$node2" ] || { echo "FAIL - the node vectors need two Nodes"; exit 1; }
 pinned="$(lib 'printf %s "$HA_SNR_IMAGE"')" img="$(lib ha_snr_image)"
 sleep 3   # the bindings see their params
+# conflict_retry <cmd…>: cmd's output, retried up to 4 times only while it is
+# a 409 Conflict (the object changed under a replace: main CI 48236785755);
+# the last answer is returned as is and judged as any other, so a retry
+# can't turn a refusal into a pass.
+conflict_retry() {
+  local out rc i
+  for i in 1 2 3 4; do
+    out="$("$@" 2>&1)" && rc=0 || rc=$?
+    case "$out" in
+      *"(Conflict)"*"the object has been modified"*) [ "$i" -lt 4 ] && { sleep "${CONFLICT_RETRY_SLEEP:-1}"; continue; } ;;
+    esac
+    break
+  done
+  printf '%s' "$out"
+  return "$rc"
+}
+# The ephemeral-container replace on the live pod (read, modify, replace).
+eph_replace() {
+  kubectl --context "$ctx" -n "$1" get pod "$2" -o json | jq --argjson e "$3" '.spec.ephemeralContainers = $e' \
+    | kubectl --context "$ctx" replace --subresource=ephemeralcontainers --dry-run=server -f -
+}
+
 fail=0 n=0
 while IFS= read -r v; do
   n=$((n + 1))
@@ -146,8 +168,7 @@ while IFS= read -r v; do
     # subresource update (server dry-run), then the pod removed.
     ns="$(jq -r .pod.metadata.namespace <<<"$v")" pn="$(jq -r .pod.metadata.name <<<"$v")"
     jq -c .pod <<<"$v" | sed "s|$pinned|$img|g" | kubectl --context "$ctx" create -f - >/dev/null
-    out="$(kubectl --context "$ctx" -n "$ns" get pod "$pn" -o json | jq --argjson e "$(jq -c .ephemeralContainers <<<"$v")" '.spec.ephemeralContainers = $e' \
-      | kubectl --context "$ctx" replace --subresource=ephemeralcontainers --dry-run=server -f - 2>&1)" && got=true || got=false
+    out="$(conflict_retry eph_replace "$ns" "$pn" "$(jq -c .ephemeralContainers <<<"$v")")" && got=true || got=false
     kubectl --context "$ctx" -n "$ns" delete pod "$pn" --wait=false >/dev/null 2>&1 || true
   elif jq -e '.object' <<<"$v" >/dev/null; then
     # An object created as an identity (Task 26 review M4: the barman plugin's RBAC).
