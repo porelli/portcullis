@@ -852,7 +852,7 @@ def db_upgrade() -> None:
         K("uncordon", other)
     # A forced failure: pg_upgrade refuses a reg* column, CloudNativePG's
     # Job fails, the CLI sets the image back.
-    psql_db("postgres", "CREATE TABLE e2e_dbup_fail (p regproc); INSERT INTO e2e_dbup_fail VALUES ('now');")
+    psql_db("postgres", "DROP TABLE IF EXISTS e2e_dbup_fail; CREATE TABLE e2e_dbup_fail (p regproc); INSERT INTO e2e_dbup_fail VALUES ('now');")
     t = time.time()
     rc, out = cli("db", "upgrade", "--yes")
     assert rc != 0 and "rolled back, PostgreSQL 17 runs as before" in out, f"the forced failure: {rc} {out[-1200:]}"

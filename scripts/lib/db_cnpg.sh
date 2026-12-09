@@ -177,7 +177,10 @@ _cnpg_main_notready() {
 }
 
 # _cnpg_hub <args…> — `hub ha <args…>` in the Hub pod (the Lease holder).
-_cnpg_hub() { kube_ctl -n "$(kube_ns)" exec "$(_node_hub_ref)" -c hub -- hub ha "$@" </dev/null; }
+_cnpg_hub() {
+  kube_ctl -n "$(kube_ns)" exec "$(_node_hub_ref)" -c hub -- hub ha "$@" </dev/null \
+    2> >(awk '!/^command terminated with exit code [0-9]+$/ { print; fflush() }' >&2)
+}
 
 # _cnpg_psql <db> <sql> — one value from the primary, as postgres.
 _cnpg_psql() { _kube_pg_exec psql -XtAq -v ON_ERROR_STOP=1 -d "$1" -c "$2" 2>/dev/null; }
@@ -244,9 +247,12 @@ _cnpg_trial() {
     [ "$(kube_ctl -n "$KUBE_CNPG_NS" get pod "$n" -o jsonpath='{.status.phase}' 2>/dev/null)" = Running ] && break
     sleep 2
   done
-  _cnpg_tx() { kube_ctl -n "$KUBE_CNPG_NS" exec -i "$n" -c pg -- "$@" 2> >(awk '!/^command terminated with exit code [0-9]+$/ { print; fflush() }' >&2); }
-  _cnpg_tx initdb -D /var/lib/postgresql/trial -U postgres --auth=trust >/dev/null \
-    && _cnpg_tx pg_ctl -D /var/lib/postgresql/trial -w -o "-c listen_addresses= -k /run/postgresql" start >/dev/null || rc=1
+  # Each step bounded (a hung exec fails the trial, never the run).
+  _cnpg_tx() { timeout "${DB_CNPG_TRIAL_STEP:-1800}" kubectl --context "$PORTCULLIS_KUBE_CONTEXT" -n "$KUBE_CNPG_NS" exec -i "$n" -c pg -- "$@" 2> >(awk '!/^command terminated with exit code [0-9]+$/ { print; fflush() }' >&2); }
+  # pg_ctl's server logs to a file: with its output on the exec's pipe
+  # the exec would never end (found in k3d).
+  _cnpg_tx initdb -D /var/lib/postgresql/trial -U postgres --auth=trust >/dev/null </dev/null \
+    && _cnpg_tx pg_ctl -D /var/lib/postgresql/trial -w -t 120 -l /tmp/trial.log -o "-c listen_addresses= -k /run/postgresql" start >/dev/null </dev/null || rc=1
   for db in keycloak lldap; do
     [ "$rc" = 0 ] || break
     f="$dir/postgres.dump"; [ "$db" = keycloak ] || f="$dir/lldap.dump"
