@@ -1406,7 +1406,8 @@ def ha_vm_db_upgrade() -> None:
     def run():
         t = time.time()
         try:
-            res["out"] = pc("db", "upgrade", "--yes", timeout=5400, check=False)
+            # stderr too (its warnings and errors: the reason of a failure).
+            res["out"] = pc("db", "upgrade", "--yes", "2>&1", timeout=5400, check=False)
         except Exception as e:  # noqa: BLE001 — the assertion below names it
             res["out"] = f"{type(e).__name__}: {e}"
         res["took"] = time.time() - t
@@ -1446,10 +1447,19 @@ def ha_vm_db_upgrade() -> None:
     if srv0:
         assert srv == [srv0[0] + "-pg18"], f"the archive's serverName after the upgrade: {srv} (want {srv0[0]}-pg18)"
 
+        # The new archive's first base backup: the one `up` starts after
+        # the upgrade (kube_backup_after_release, portcullis-pg-base-*), made
+        # since the upgrade began; a plugin Backup's status.serverName may be
+        # empty (the CLI's own check accepts that too).
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0))
+
         def base_backup():
             bs = Kj("-n", e2e_ha.PG_NS, "get", "backups.postgresql.cnpg.io")["items"]
-            return any(b.get("status", {}).get("phase") == "completed" and b["status"].get("serverName") == srv[0] for b in bs)
+            return any(b["metadata"]["name"].startswith("portcullis-pg-base-") and b["metadata"].get("creationTimestamp", "") >= since
+                       and b.get("status", {}).get("phase") == "completed" and b["status"].get("serverName", "") in ("", srv[0]) for b in bs)
         wait_for(f"a completed base backup of {srv[0]}", base_backup, 900, 15)
+        cond = {c["type"]: c["status"] for c in e2e_ha.pg_cluster()["status"].get("conditions", [])}
+        assert cond.get("ContinuousArchiving") == "True" and cond.get("LastBackupSucceeded") == "True", f"the archive after the upgrade: {cond}"
     rc_out = pc("db", "upgrade", "--yes", timeout=600, check=False)
     assert "nothing to upgrade" in rc_out, f"a second run: {rc_out[-400:]}"
     e2e_ha.psql_db("postgres", "DROP TABLE e2e_dbup;")
