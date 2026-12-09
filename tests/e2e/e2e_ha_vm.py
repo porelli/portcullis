@@ -1121,18 +1121,23 @@ def ha_vm_lose_small() -> None:
     # can (final run 48170941508: the port-forward to svc/hub dialled the
     # lost vm3's kubelet). The Hub off vm3 first: this drill is quorum and
     # sign-in.
+    h0 = (singleton("hub") or {}).get("spec", {}).get("nodeName")
     away(small, ["hub"])
+    h1 = (singleton("hub") or {}).get("spec", {}).get("nodeName")
+    note(f"ha_vm_lose_small: the Hub {'moved ' + str(h0) + ' → ' + str(h1) + ' first' if h0 != h1 else 'already off ' + small + ' (on ' + str(h1) + ')'}")
     note(f"ha_vm_lose_small: powering off {small} ({node_vm(small)}) under 60 sign-ins")
     t = power_off(small)
     try:
         failed = signin_loop(s, 60, [])
+        # Sign-in never goes through the Hub: judged on its own, before the
+        # Hub write below.
+        assert failed <= 3, f"{failed} of 60 sign-ins failed with the third server down (> 3)"
         not_ready_at(small, t, timeout=120)
         wait_for("the API still serves (quorum 2/3)", lambda: bool(K("get", "--raw", "/readyz", ok=False, timeout=10)), 60, 2)
         g = "e2e-ha-small-" + str(int(time.time()) % 100000)
         code, _ = hub("POST", "/api/directory/groups", {"name": g})
         assert code in (200, 201), f"a write failed with the third server down: {code}"
         hub("DELETE", f"/api/directory/groups/{g}", {"confirm": g})
-        assert failed <= 3, f"{failed} of 60 sign-ins failed with the third server down (> 3)"
         note(f"ha_vm_lose_small: {small} down → the API, a write and sign-in work (quorum 2/3; {failed} of 60 sign-ins failed)")
     finally:
         heal(small)
