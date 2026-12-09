@@ -86,7 +86,7 @@ done
 
 # Every command listed in `portcullis help` must answer --help with its usage.
 COMMANDS="$(printf '%s\n' "$HELP" | sed -n 's/^  \([a-z][a-z -]*[a-z]\)  .*/\1/p')"
-expect_eq "help lists 64 commands" "$(printf '%s\n' "$COMMANDS" | wc -l | tr -d ' ')" 64
+expect_eq "help lists 66 commands" "$(printf '%s\n' "$COMMANDS" | wc -l | tr -d ' ')" 66
 # plan Tasks 30 / 31 (Task 30 review M6): the cluster-node and HA commands.
 for c in "node add" "node list" "node remove" "node revoke" "ha status" "ha enable" "ha repair-replicas" "ha maintenance"; do
   case "$HELP" in *"  $c  "*) t_pass "help lists $c" ;; *) t_fail "help misses $c" ;; esac

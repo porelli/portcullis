@@ -20,7 +20,7 @@ PORTCULLIS_ROOT="${PORTCULLIS_ROOT:-$PORTCULLIS_HOME}"
 PORTCULLIS_CALLER_PWD="$PWD"
 unset _self _dir
 
-for _lib in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link mail ssh worker stack; do
+for _lib in common network vault pki certs keycloak users domains mcpgate sessions dns config status monitoring backup signin vpn link mail ssh worker db stack; do
   # shellcheck source=/dev/null
   source "$PORTCULLIS_LIB/$_lib.sh"
 done
@@ -37,6 +37,10 @@ Setup and lifecycle:
   upgrade                     Back up, pull, re-run idempotent setup steps, restart
   status                      Health overview (--json for machines, --textfile for Prometheus)
   version                     Core version and the Hub image in use
+
+Databases:
+  db status                   Core's PostgreSQL: the data's major, compose's, the pin
+  db upgrade                  Upgrade core's PostgreSQL to compose's major (backup, pg_upgrade, checks, rollback)
 
 Backups:
   backup                      Consistent backup to backups/ (--offsite: also restic, encrypted)
@@ -135,7 +139,7 @@ main() {
   worker_role_guard "$cmd" "$@"
   cli_lock "$cmd" "$@"
   case "$cmd" in
-    init|up|down|upgrade|status|version|backup|restore|config|dns|vault|pki|keycloak|oidc|invite|cert|signin|vpn|link|mail|ssh|kube|node|ha|worker)
+    init|up|down|upgrade|status|version|backup|restore|config|dns|vault|pki|keycloak|oidc|invite|cert|signin|vpn|link|mail|ssh|kube|node|ha|worker|db)
       "cmd_$cmd" "$@" ;;
     lldap-ui) cmd_lldap_ui "$@" ;;
     *)

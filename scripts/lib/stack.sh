@@ -570,7 +570,7 @@ stack_up() {
 }
 
 upgrade_run() {
-  local skip_backup="$1"
+  local skip_backup="$1" assume_yes="${2:-false}"
   require_cmd docker jq curl openssl
   # Only secrets nothing on disk depends on are generated on upgrade; the
   # database / admin passwords must already be there.
@@ -585,6 +585,9 @@ upgrade_run() {
   runtime_require_host
   rt_network_check
   hub_pinned_warn
+  # A new PostgreSQL major in docker-compose.yml (ruling 8): asked here,
+  # run at the end (db.sh); declined, postgres stays pinned on its major.
+  db_check_upgrade "$skip_backup" "$assume_yes"
 
   if [ "$skip_backup" = true ]; then
     warn "Skipping the backup (--skip-backup)."
@@ -633,6 +636,8 @@ upgrade_run() {
   hub_policy_check
   info "Syncing the Hub's template sources..."
   hub_sources_sync
+  # The PostgreSQL major the admin agreed to upgrade above (db.sh).
+  [ "$DB_UPGRADE_AFTER" != true ] || db_upgrade_core true
 
   ok "Upgrade complete.${BACKUP_LAST_DIR:+ Backup: $BACKUP_LAST_DIR}"
   echo "    Verify: ./portcullis status"
@@ -739,8 +744,14 @@ Update a running installation after `git pull`:
      template sources (git pull; a failure keeps the previous version)
      and prints the result
 
+  8. a new PostgreSQL major in docker-compose.yml: asks first, then runs
+     ./portcullis db upgrade at the end (declined: postgres stays pinned on
+     its major until ./portcullis db upgrade)
+
 Options:
-  --skip-backup   do not create a backup first
+  --skip-backup   do not create a backup first (refused with a new
+                  PostgreSQL major: its upgrade needs the backup)
+  --yes           upgrade a new PostgreSQL major without asking
 EOF
 }
 
@@ -796,15 +807,16 @@ cmd_down() {
 }
 
 cmd_upgrade() {
-  local skip_backup=false
+  local skip_backup=false assume_yes=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --skip-backup) skip_backup=true ;;
+      -y|--yes) assume_yes=true ;;
       -h|--help) help_upgrade; return 0 ;;
       *) usage_error upgrade "unknown argument: $1" ;;
     esac
     shift
   done
   need_env
-  upgrade_run "$skip_backup"
+  upgrade_run "$skip_backup" "$assume_yes"
 }
