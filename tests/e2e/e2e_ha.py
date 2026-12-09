@@ -755,15 +755,37 @@ def psql_db(db: str, sql: str, timeout: float = 30) -> str:
 
 
 def pg_data_digest() -> dict:
-    """What must survive an upgrade: Keycloak's users and realms, LLDAP's
-    people and groups, and the harness's own canary rows."""
+    """What must survive an upgrade: Keycloak's users (as a set: Keycloak
+    imports LDAP users on a lookup at any time, so only "none lost" is
+    stable — e2e-dbupgrade's lesson) and realms, LLDAP's people and
+    groups, and the harness's own canary rows."""
     return {
-        "keycloak": psql_db("keycloak", "SELECT md5(string_agg(u.id || ':' || u.username, ',' ORDER BY u.id)) || '/' || "
-                                        "(SELECT count(*) FROM realm) FROM user_entity u;"),
+        "keycloak_users": set(psql_db("keycloak", "SELECT u.id || ':' || u.username FROM user_entity u;").split()),
+        "keycloak_realms": psql_db("keycloak", "SELECT string_agg(name, ',' ORDER BY name) FROM realm;"),
         "lldap": psql_db("lldap", "SELECT md5(coalesce(string_agg(user_id || ':' || email, ',' ORDER BY user_id), '')) || '/' || "
                                   "(SELECT count(*) FROM groups) FROM users;"),
         "canary": psql_db("postgres", "SELECT md5(string_agg(n::text || v, ',' ORDER BY n)) FROM e2e_dbup;"),
     }
+
+
+def pg_data_kept(before: dict, after: dict) -> str:
+    """"" when after holds everything of before (Keycloak's users: none
+    lost; the rest equal), else what differs."""
+    lost = sorted(before["keycloak_users"] - after["keycloak_users"])
+    if lost:
+        return f"Keycloak users lost: {lost[:10]}"
+    for k in ("keycloak_realms", "lldap", "canary"):
+        if before[k] != after[k]:
+            return f"{k}: {before[k]} → {after[k]}"
+    return ""
+
+
+def keycloak_replicas() -> int:
+    n = 0
+    for kind in ("statefulsets", "deployments"):
+        for w in Kj("-n", NS, "get", kind, "-l", "portcullis.io/component=keycloak")["items"]:
+            n += w["spec"].get("replicas", 1)
+    return n
 
 
 def images_json_pg() -> str:
@@ -784,6 +806,7 @@ def db_upgrade() -> None:
     psql_db("postgres", "DROP TABLE IF EXISTS e2e_dbup; CREATE TABLE e2e_dbup (n int PRIMARY KEY, v text NOT NULL);"
                         "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 5000) g;")
     before = pg_data_digest()
+    kc_replicas = keycloak_replicas()
     # images.json back to the checkout's (PostgreSQL 18): a plain up keeps 17.
     subprocess.run(["git", "checkout", "--", "charts/portcullis/images.json"], check=True, timeout=30)
     target = images_json_pg()
@@ -806,7 +829,9 @@ def db_upgrade() -> None:
         assert c2["spec"]["imageName"] == old_image and pg_data_major() == 17 and not c2["status"].get("targetPGDataImageInfo"), \
             f"{why}: the Cluster changed ({c2['spec']['imageName']}, {c2['status'].get('phase')})"
         assert not [j for j in Kj("-n", PG_NS, "get", "jobs")["items"] if j["metadata"]["name"].endswith("-major-upgrade")], f"{why}: an upgrade Job exists"
-        assert all(ready(p) for p in pods(NS, "portcullis.io/component=keycloak")), f"{why}: Keycloak stopped"
+        # Keycloak never stopped (a drain may leave one replica Pending:
+        # that's the maintenance window's, not the refusal's).
+        assert keycloak_replicas() == kc_replicas, f"{why}: Keycloak was scaled ({keycloak_replicas()} of {kc_replicas})"
         note(f"ha_db_upgrade: refused with {why} ({want})")
     # A maintenance window: nodeadm refuses its hold.
     prim_node = Kj("-n", PG_NS, "get", "pod", pg_primary())["spec"]["nodeName"]
@@ -835,7 +860,8 @@ def db_upgrade() -> None:
     wait_for("CNPG healthy on 17 again", lambda: not cnpg_unsettled(pg_cluster()) and pg_data_major() == 17, 600, 5)
     assert pg_cluster()["spec"]["imageName"] == old_image, "the rollback left another image"
     assert not [j for j in Kj("-n", PG_NS, "get", "jobs")["items"] if j["metadata"]["name"].endswith("-major-upgrade")], "the failed Job is still there"
-    assert pg_data_digest() == before, "the data changed across the rolled-back upgrade"
+    why = pg_data_kept(before, pg_data_digest())
+    assert not why, f"the data changed across the rolled-back upgrade: {why}"
     psql_db("postgres", "DROP TABLE e2e_dbup_fail;")
     settle()
     state["session"].assert_open("after the rolled-back upgrade")
@@ -849,13 +875,15 @@ def db_upgrade() -> None:
     assert pg_data_major() == 18 and c["spec"]["imageName"] == target, f"after: data {pg_data_major()}, image {c['spec']['imageName']}"
     wait_for("CNPG 3/3 on 18", lambda: not cnpg_unsettled(pg_cluster()), 900, 10)
     assert psql_db("postgres", "SHOW server_version_num;").startswith("18"), "the server isn't 18"
-    after = pg_data_digest()
-    assert after == before, f"the data changed: {before} → {after}"
+    why = pg_data_kept(before, pg_data_digest())
+    assert not why, f"the data changed: {why}"
     for p in pods(PG_NS, "cnpg.io/podRole=instance"):
         v = K("-n", PG_NS, "exec", p["metadata"]["name"], "-c", "postgres", "--", "psql", "-XtAq", "-c", "SHOW server_version_num;").strip()
         assert v.startswith("18"), f"{p['metadata']['name']} runs {v}"
     settle()
     state["session"].assert_open("after the upgrade")
+    # A fresh sign-in through Keycloak on the upgraded database.
+    wait_for("a fresh sign-in on PostgreSQL 18", lambda: state["session"].signin(), 180, 10)
     rc, out = cli("db", "upgrade", "--yes")
     assert rc == 0 and "nothing to upgrade" in out, f"a second run: {rc} {out[-400:]}"
     psql_db("postgres", "DROP TABLE e2e_dbup;")

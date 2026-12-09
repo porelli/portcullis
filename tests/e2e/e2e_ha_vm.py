@@ -1397,7 +1397,7 @@ def ha_vm_db_upgrade() -> None:
     e2e_ha.psql_db("postgres", "DROP TABLE IF EXISTS e2e_dbup; CREATE TABLE e2e_dbup (n int PRIMARY KEY, v text NOT NULL);"
                                "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 20000) g;")
     before = e2e_ha.pg_data_digest()
-    note(f"ha_vm_db_upgrade: on 17 ({c['spec']['imageName'].split('@')[0]}), archive {srv0}; data {before}")
+    note(f"ha_vm_db_upgrade: on 17 ({c['spec']['imageName'].split('@')[0]}), archive {srv0}; {len(before['keycloak_users'])} Keycloak users, lldap {before['lldap']}")
     # This checkout's images.json (PostgreSQL 18) onto vm1's install.
     with open("charts/portcullis/images.json") as f:
         vm("vm1", "cat > ~/portcullis/charts/portcullis/images.json", inp=f.read())
@@ -1434,8 +1434,8 @@ def ha_vm_db_upgrade() -> None:
     assert all(ok for _, ok in fresh[-10:]), "the last sign-ins after the upgrade didn't all pass"
     assert len([1 for _, ok in kept if not ok]) <= 5, "the signed-in session missed the portal more than 5 times"
     wait_for("CNPG 3/3 on 18", lambda: not e2e_ha.cnpg_unsettled(e2e_ha.pg_cluster()) and e2e_ha.pg_data_major() == 18, 1200, 10)
-    after = e2e_ha.pg_data_digest()
-    assert after == before, f"the data changed: {before} → {after}"
+    why = e2e_ha.pg_data_kept(before, e2e_ha.pg_data_digest())
+    assert not why, f"the data changed: {why}"
     for p in pods(e2e_ha.PG_NS, "cnpg.io/podRole=instance"):
         v = K("-n", e2e_ha.PG_NS, "exec", p["metadata"]["name"], "-c", "postgres", "--", "psql", "-XtAq", "-c", "SHOW server_version_num;").strip()
         assert v.startswith("18"), f"{p['metadata']['name']} runs {v}"
