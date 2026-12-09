@@ -7478,7 +7478,9 @@ expect_eq "kube_pg_min_instances: no Cluster yet (NotFound) → 0" "$(printf '%s
 k15_root; jq -cn --arg i "$(jq -r .images.postgres "$HERE/../charts/portcullis/images.json")" '{spec: {instances: 2, imageName: $i}}' > "$KS/kube/pg-cluster.json"
 OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; kube_nonsmall_at_primary() { echo 1; }; _K_IMAGES='{}'; kube_render_values; jq -c .cnpg \"$K15/secrets/kube/values.yaml\"")"
 expect_eq "kube_render_values (HA, one main node NotReady): CNPG's input is the labelled count and its floor the live instances (no scale-down)" \
-  "$(printf '%s\n' "$OUT" | head -n1)" '{"nodesAtPrimary":3,"minInstances":2}'
+  "$(printf '%s\n' "$OUT" | head -n1 | jq -c '{nodesAtPrimary, minInstances}')" '{"nodesAtPrimary":3,"minInstances":2}'
+expect_eq "kube_render_values: the major guard's values from the live Cluster (its data on images.json's major: no pin)" \
+  "$(printf '%s\n' "$OUT" | head -n1 | jq -c '{dataMajor, pinImage}')" "{\"dataMajor\":$(jq -r .images.postgres "$HERE/../charts/portcullis/images.json" | sed -E 's|.*:([0-9]+)\..*|\1|'),\"pinImage\":\"\"}"
 touch "$KS/kube/pg-nodes.fail"
 OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; _K_IMAGES='{}'; kube_render_values" 2>&1)"
 case "$OUT" in *"can't read the nodes at main: Postgres' instance count would be a guess (nothing rendered)"*"rc=1") t_pass "kube_render_values (HA): unreadable nodes → refused" ;; *) t_fail "render pg nodes unreadable: $OUT" ;; esac
