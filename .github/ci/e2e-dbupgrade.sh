@@ -68,6 +68,13 @@ echo "PASS: core on PostgreSQL 17 (pinned), digest $want"
 if ./portcullis db upgrade </dev/null >/tmp/db-refused.txt 2>&1; then fail "db upgrade without --yes and a terminal ran"; fi
 [ "$(pg_major)" = 17 ] || fail "a refused db upgrade changed the server"
 
+# ── `./portcullis upgrade` meeting the new major: --skip-backup refused
+# before anything changes (the check reads the running server's major, so
+# it works with a Hub that predates `hub db`) ──
+if ./portcullis upgrade --skip-backup </dev/null >/tmp/db-upg.txt 2>&1; then fail "upgrade --skip-backup ran with a new major"; fi
+grep -q 'PostgreSQL 17 → 18 needs its backup' /tmp/db-upg.txt || fail "upgrade --skip-backup: $(tail -3 /tmp/db-upg.txt)"
+[ "$(pg_major)" = 17 ] || fail "a refused upgrade changed the server"
+
 # ── a forced failure after the new server started: rolled back ──
 if PORTCULLIS_DB_TEST_FAIL=after-start ./portcullis db upgrade --yes 2>&1 | tee /tmp/db-fail.txt; then
   fail "the forced failure didn't fail"

@@ -139,14 +139,17 @@ db_check_upgrade() {
   local skip_backup="$1" assume_yes="$2" ref want running
   _rt_is_kube && return 0
   _rt_docker_only
-  rt_running hub && rt_running postgres || return 0
-  db_read_status
+  rt_running postgres || return 0
+  # Before the pull the running Hub may be one without `hub db`: the data's
+  # major here is the running server's (a healthy postgres runs only its
+  # own major); db upgrade, at the end, reads the data through the new Hub.
+  running="$(docker inspect -f '{{.Config.Image}}' "$(dc ps -q postgres)")"
+  DB_DATA_MAJOR="$(db_major_of "$running")"
   ref="$(db_image_ref)"
   want="$(db_major_of "$ref")"
-  [ -n "$want" ] && [ "$DB_DATA_MAJOR" != "$want" ] || return 0
+  [ -n "$want" ] && [ -n "$DB_DATA_MAJOR" ] && [ "$DB_DATA_MAJOR" != "$want" ] || return 0
   [ "$DB_DATA_MAJOR" -lt "$want" ] || fail "core's PostgreSQL data is $DB_DATA_MAJOR but docker-compose.yml runs $want: a major is never lowered (restore a backup, or check out the matching core version)"
   [ "$skip_backup" != true ] || fail "PostgreSQL $DB_DATA_MAJOR → $want needs its backup: run ./portcullis upgrade without --skip-backup"
-  running="$(docker inspect -f '{{.Config.Image}}' "$(dc ps -q postgres)")"
   [ -n "$(db_pin_image)" ] || db_pin_write "$running"
   if [ "$assume_yes" = true ] || confirm "PostgreSQL $DB_DATA_MAJOR → $want: sign-in is down for a few minutes while the database is upgraded (a backup is taken first). Upgrade it now?"; then
     # shellcheck disable=SC2034 # read by upgrade_run (stack.sh)
