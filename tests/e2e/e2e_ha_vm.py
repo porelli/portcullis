@@ -1386,8 +1386,8 @@ def ha_vm_db_upgrade() -> None:
     part B; the install starts on 17: e2e-ha-vm-setup.sh install) through
     ./portcullis db upgrade under the sign-in loop: fresh sign-ins fail only
     inside the upgrade's window (Keycloak and LLDAP are down by design) and
-    every one passes again after it; the signed-in session keeps opening
-    the portal (≤ 5 misses); nothing lost (Keycloak's users, LLDAP's
+    every one passes again after it, and so does the signed-in session's
+    portal (its misses, if any, inside the window too); nothing lost (Keycloak's users, LLDAP's
     people, the canary rows); 3/3 on 18; the archive moves to its -pg18
     serverName and gets a base backup there."""
     s: Session = state["session"]
@@ -1432,7 +1432,9 @@ def ha_vm_db_upgrade() -> None:
     assert "Core's PostgreSQL is 18" in out, f"db upgrade didn't end ok: {out[-1500:]}"
     assert not failed or failed[-1] <= took + 120, f"a fresh sign-in failed {failed[-1] - took:.0f} s after the upgrade ended (> 120)"
     assert all(ok for _, ok in fresh[-10:]), "the last sign-ins after the upgrade didn't all pass"
-    assert len([1 for _, ok in kept if not ok]) <= 5, "the signed-in session missed the portal more than 5 times"
+    missed = [t for t, ok in kept if not ok]
+    assert not missed or missed[-1] <= took + 120, f"the signed-in session missed the portal {missed[-1] - took:.0f} s after the upgrade ended (> 120)"
+    assert all(ok for _, ok in kept[-10:]), "the signed-in session doesn't open the portal after the upgrade"
     wait_for("CNPG 3/3 on 18", lambda: not e2e_ha.cnpg_unsettled(e2e_ha.pg_cluster()) and e2e_ha.pg_data_major() == 18, 1200, 10)
     why = e2e_ha.pg_data_kept(before, e2e_ha.pg_data_digest())
     assert not why, f"the data changed: {why}"
