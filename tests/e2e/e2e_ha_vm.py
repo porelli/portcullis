@@ -1115,17 +1115,29 @@ def ha_vm_lose_small() -> None:
     each failure's page and time recorded."""
     small = next((v["node"] for v in INV["vms"] if v.get("vm") == "vm3"), SERVERS[-1])
     s: Session = state["session"]
+    # The write goes through the Hub, a singleton that is down while its
+    # node is (it moves only after fencing, ≤ 5 min: ha_vm_power_off). D9's
+    # vm3 was small and never held it; the EC2 vm3 is a cloud server that
+    # can (final run 48170941508: the port-forward to svc/hub dialled the
+    # lost vm3's kubelet). The Hub off vm3 first: this drill is quorum and
+    # sign-in.
+    h0 = (singleton("hub") or {}).get("spec", {}).get("nodeName")
+    away(small, ["hub"])
+    h1 = (singleton("hub") or {}).get("spec", {}).get("nodeName")
+    note(f"ha_vm_lose_small: the Hub {'moved ' + str(h0) + ' → ' + str(h1) + ' first' if h0 != h1 else 'already off ' + small + ' (on ' + str(h1) + ')'}")
     note(f"ha_vm_lose_small: powering off {small} ({node_vm(small)}) under 60 sign-ins")
     t = power_off(small)
     try:
         failed = signin_loop(s, 60, [])
+        # Sign-in never goes through the Hub: judged on its own, before the
+        # Hub write below.
+        assert failed <= 3, f"{failed} of 60 sign-ins failed with the third server down (> 3)"
         not_ready_at(small, t, timeout=120)
         wait_for("the API still serves (quorum 2/3)", lambda: bool(K("get", "--raw", "/readyz", ok=False, timeout=10)), 60, 2)
         g = "e2e-ha-small-" + str(int(time.time()) % 100000)
         code, _ = hub("POST", "/api/directory/groups", {"name": g})
         assert code in (200, 201), f"a write failed with the third server down: {code}"
         hub("DELETE", f"/api/directory/groups/{g}", {"confirm": g})
-        assert failed <= 3, f"{failed} of 60 sign-ins failed with the third server down (> 3)"
         note(f"ha_vm_lose_small: {small} down → the API, a write and sign-in work (quorum 2/3; {failed} of 60 sign-ins failed)")
     finally:
         heal(small)
@@ -1774,9 +1786,12 @@ def ha_vm_pg_local_api() -> None:
         h = node_vm(node)
         sans = vm("vm1", f"echo | openssl s_client -connect {ip}:6443 2>/dev/null | openssl x509 -noout -ext subjectAltName", timeout=30, check=False)
         assert f"IP Address:{ip}" in sans, f"{node}'s ({h}) API certificate doesn't name {ip}: {sans.strip()[-300:]}"
+    # Never vm1's k3s (the operator host, the API tunnel's fallback: final
+    # run 48170941508): the primary off vm1 first, then its node restarts.
+    node = primary_off_operator()
     prim = pg_primary()
     pod0 = Kj("-n", PG_NS, "get", "pod", prim)
-    node = pod0["spec"]["nodeName"]
+    assert pod0["spec"]["nodeName"] == node
     restarts0 = {c["name"]: c.get("restartCount", 0) for c in pod0["status"]["containerStatuses"]}
     psql(prim, "DROP TABLE IF EXISTS e2e_ha_rows; CREATE TABLE e2e_ha_rows (n int PRIMARY KEY, at timestamptz DEFAULT now());")
     w = Writer()
