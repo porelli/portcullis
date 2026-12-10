@@ -22,7 +22,8 @@
 #      own reverse (or nothing to undo), after it the volume recreated on the
 #      old major and the dump restored into it; Keycloak started again.
 #
-# Kubernetes (CloudNativePG) is refused here for now (plan 4's next part).
+# Kubernetes: CloudNativePG's own major upgrade, orchestrated by
+# db_cnpg.sh (plan 4 part B); the commands below hand over to it.
 
 # DB_PIN_FILE — the compose overlay that pins postgres to its running image
 # (written and removed only by this file; runtime_export adds it to
@@ -111,14 +112,10 @@ db_read_status() {
   [[ "$DB_DATA_MAJOR" =~ ^[0-9]+$ ]] || fail "the Hub's answer has no data major: $line"
 }
 
-db_refuse_kube() {
-  ! _rt_is_kube || fail "on Kubernetes core's PostgreSQL is CloudNativePG's: its major upgrade isn't built yet (database upgrades, plan 4) — keep images.postgres on the data's major"
-}
-
 # db_status — the data's major, the template's, the pin.
 db_status() {
   local ref pin
-  db_refuse_kube
+  if _rt_is_kube; then db_status_cnpg; return 0; fi
   db_read_status
   ref="$(db_image_ref)"
   pin="$(db_pin_image)"
@@ -137,7 +134,7 @@ db_status() {
 DB_UPGRADE_AFTER=false
 db_check_upgrade() {
   local skip_backup="$1" assume_yes="$2" ref want running
-  _rt_is_kube && return 0
+  if _rt_is_kube; then db_check_upgrade_cnpg "$skip_backup" "$assume_yes"; return 0; fi
   _rt_docker_only
   rt_running postgres || return 0
   # Before the pull the running Hub may be one without `hub db`: the data's
@@ -196,7 +193,7 @@ _db_restore_old() {
 # db_upgrade_core <assume_yes> [--no-data-check] — the whole upgrade.
 db_upgrade_core() {
   local assume_yes="$1" check=() ref want old dir rc=0 hub_rc started=false
-  db_refuse_kube
+  if _rt_is_kube; then DB_CNPG_CHECK="$([ "${2:-}" = --no-data-check ] && echo 0 || echo 1)" db_upgrade_cnpg "$assume_yes"; return; fi
   _rt_docker_only
   [ "${2:-}" != --no-data-check ] || check=(--no-data-check)
   db_read_status
@@ -281,7 +278,7 @@ db_upgrade_core() {
 # the commit point), then postgres (pinned) and Keycloak started again.
 db_resume() {
   local old
-  db_refuse_kube
+  if _rt_is_kube; then DB_CNPG_RESUME=true db_upgrade_cnpg true; return; fi
   _rt_docker_only
   db_read_status
   [ "$DB_JOURNAL" != none ] || { ok "No upgrade stopped part-way."; return 0; }
@@ -311,8 +308,11 @@ Usage: portcullis db status
 
 The data's PostgreSQL major (read by the Hub from PG_VERSION), the major
 docker-compose.yml runs, an upgrade that stopped part-way, and the pin that
-keeps postgres on its old major until `./portcullis db upgrade`. Docker and
-Podman.
+keeps postgres on its old major until `./portcullis db upgrade`.
+
+Kubernetes: the data's major as CloudNativePG records it, the major
+charts/portcullis/images.json runs, the Cluster's image, and an upgrade
+under way.
 EOF
 }
 
@@ -327,6 +327,24 @@ started and checked, the old cluster's files removed. Any failure rolls
 back: the helper's own undo, or the volume recreated on the old major and
 the dump restored. Docker and Podman.
 
+Kubernetes (CloudNativePG, HA included): CloudNativePG's own in-place
+upgrade. Refused, with nothing changed, unless the Cluster is healthy with
+every instance ready and the primary its target, the new image is the
+same flavour, no extension is installed and the volume has room; in HA
+also unless nodeadm grants its hold (no revocation, node removal or
+maintenance window under way; drains and maintenance refused meanwhile),
+every main server is Ready and the instances sit where the chart places
+them, with a server free for each re-clone. Then Keycloak and LLDAP stop
+(sign-in and directory changes are down; signing people out still works),
+a backup and its trial restore into a throwaway old-major server
+(pg_amcheck before and after), a base backup to the destination when the
+archive is on, the Cluster's image and the archive's serverName
+(portcullis-pg-<id>-pg<new>) changed in one patch, the upgrade watched,
+ANALYZE, the replicas re-cloned, `up`, and Keycloak / LLDAP checked. A
+failure before CloudNativePG's Job completed sets the old image back
+(CloudNativePG's rollback: no data was changed); after it, the backup is
+restored into the upgraded cluster.
+
 `./portcullis upgrade` meeting a new PostgreSQL major asks to run this at
 its end (--yes: without asking); declined, postgres stays on its old major,
 pinned, until this command.
@@ -334,7 +352,8 @@ pinned, until this command.
 Options:
   --yes             don't ask (scripts / CI); without a terminal --yes is required
   --no-data-check   skip pg_amcheck (very big databases)
-  --resume          undo an upgrade that stopped part-way
+  --resume          undo an upgrade that stopped part-way (Kubernetes: watch
+                    it to its end, or roll it back)
 EOF
 }
 
@@ -357,8 +376,9 @@ cmd_db() {
     shift
   done
   need_env
-  require_cmd docker jq
+  require_cmd jq
   runtime_check
+  _rt_is_kube || require_cmd docker
   if [ "$sub" = status ]; then
     db_status
     return 0

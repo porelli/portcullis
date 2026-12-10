@@ -148,6 +148,10 @@ type nodeadmState struct {
 	// mesh cut and cut-off proof use only these (review of the Task 33b fix
 	// round). A new enrolment under the name drops its entry.
 	NodeNet map[string]*nodeNet `json:"node_net,omitempty"`
+	// DBHold: a database upgrade's hold on the cluster's node operations
+	// (dbhold.go): taken and released by `./portcullis db upgrade`, ends on
+	// its own at Until.
+	DBHold *dbHold `json:"db_hold,omitempty"`
 }
 
 type nodeNet struct {

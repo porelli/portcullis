@@ -131,7 +131,11 @@ spec:
         defaults serverName to the Cluster's name, so a re-made or restored
         cluster would hit the previous one's archive (refused as not empty)
         or share it. */}}
-        {{- if not (regexMatch "^portcullis-pg-[0-9a-f]{8}$" ($bk.serverName | default ""))}}{{ fail "backup.cnpg.serverName must be portcullis-pg-<the install id's first 8 hex>" }}{{ end }}
+        {{- /* After a major upgrade (./portcullis db upgrade) the archive is
+        portcullis-pg-<8 hex>-pg<major>: the old one stays intact for a
+        recovery before it, and the new timelines never meet the old ones
+        (CloudNativePG's advice; PITR doesn't cross majors). */}}
+        {{- if not (regexMatch "^portcullis-pg-[0-9a-f]{8}(-pg[0-9]{2})?$" ($bk.serverName | default ""))}}{{ fail "backup.cnpg.serverName must be portcullis-pg-<the install id's first 8 hex>[-pg<major>]" }}{{ end }}
         serverName: {{ $bk.serverName }}
   {{- end }}
   bootstrap:

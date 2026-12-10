@@ -177,6 +177,11 @@ cnpg:
   storageSize: 5Gi
   nodesAtPrimary: 0
   minInstances: 0
+  # The major guard (portcullis.pgImage; the CLI sets both from the live
+  # Cluster): the data's PostgreSQL major (0 = no Cluster yet) and, while
+  # images.json names a newer one, the image the Cluster runs.
+  dataMajor: 0
+  pinImage: ""
 
 # The backup destination (plan Task 26, spec §9.3; ha.sh kube_backup_values):
 # destination = PORTCULLIS_BACKUP_S3_URL is set (the Hub's

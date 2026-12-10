@@ -2821,7 +2821,14 @@ def check_backup_egress():
     if len(plug) != 1 or plug[0]["parameters"].get("serverName") != bk["backup"]["cnpg"]["serverName"] \
             or not re.match(r"^portcullis-pg-[0-9a-f]{8}$", plug[0]["parameters"].get("serverName", "")):
         F.add(f"backup: the plugin's serverName {plug} (portcullis-pg-<install id>)")
-    for sn in ("", "portcullis-pg", "other"):
+    # Database upgrades (plan 4 part B): after a major upgrade the archive
+    # is portcullis-pg-<8 hex>-pg<major> (a new archive per major).
+    up = copy.deepcopy(vals); up["backup"]["cnpg"]["serverName"] += "-pg19"
+    cl19 = K.by_kind(K.render(up, "templates/postgres-cnpg.yaml"), "Cluster")[0]
+    if [p["parameters"]["serverName"] for p in cl19["spec"]["plugins"]] != [up["backup"]["cnpg"]["serverName"]]:
+        F.add("backup: a per-major serverName (-pg19) doesn't render as given")
+    for sn in ("", "portcullis-pg", "other", vals["backup"]["cnpg"]["serverName"] + "-pg1", vals["backup"]["cnpg"]["serverName"] + "-19",
+               vals["backup"]["cnpg"]["serverName"] + "-pg19-pg20"):
         bad = copy.deepcopy(vals); bad["backup"]["cnpg"]["serverName"] = sn
         try:
             K.render(bad, "templates/postgres-cnpg.yaml"); F.add(f"backup: serverName {sn!r} renders (want refused)")

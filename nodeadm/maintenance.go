@@ -152,6 +152,9 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) error
 }
 
 func (s *Server) maintenanceOn(ctx context.Context, id string, confirm bool) (*MaintenanceAnswer, error) {
+	if err := s.refuseDBHeld(ctx, "maintenance window"); err != nil {
+		return nil, err
+	}
 	st, err := s.load(ctx)
 	if err != nil {
 		return nil, err
