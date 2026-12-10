@@ -40,6 +40,11 @@
 #                       (ConditionPathExists drop-ins) and the node is cut
 #   light               powered on again: the flag and the faults gone, the
 #                       services started
+#   hold                the next boot held dark (the flag + partition
+#                       written and synced, nothing stopped now): the golden
+#                       snapshot's state (e2e-ha-vm-golden.sh save) — a VM
+#                       made from it boots with nothing started and cut
+#                       until the harness lights it
 #   state               boot id, faults, dark flag, disk state (one JSON line)
 set -euo pipefail
 umask 022
@@ -219,6 +224,8 @@ case "${1:-}" in
   dark)
     mkdir -p "$ETC"; : > "$ETC/dark"; printf 'partition\n' > "$ETC/net"; sync
     echo b > /proc/sysrq-trigger ;;
+  hold)
+    mkdir -p "$ETC"; : > "$ETC/dark"; printf 'partition\n' > "$ETC/net"; sync ;;
   light)
     rm -f "$ETC/dark" "$ETC/net"; sync; net_flush
     for u in $UNITS; do

@@ -1,0 +1,19 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DescribeInTheRunnerRegion",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeInstances",
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": "${EC2_REGION}"}}
+    },
+    {
+      "Sid": "TerminateOnlyRunners",
+      "Effect": "Allow",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "arn:aws:ec2:${EC2_REGION}:${ACCOUNT_ID}:instance/*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/portcullis-ci": "runner"}}
+    }
+  ]
+}

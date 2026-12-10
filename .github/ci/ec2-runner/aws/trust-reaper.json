@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReaperOnMainScheduleOrDispatch",
+      "Effect": "Allow",
+      "Principal": {"Federated": "arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"},
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
+        "StringLike": {"token.actions.githubusercontent.com:sub": [
+          "repo:porelli/portcullis:ref:refs/heads/main:event_name:schedule:job_workflow_ref:porelli/portcullis/.github/workflows/ec2-reaper.yml@refs/heads/main",
+          "repo:porelli/portcullis:ref:refs/heads/*:event_name:workflow_dispatch:job_workflow_ref:porelli/portcullis/.github/workflows/ec2-reaper.yml@refs/heads/*"
+        ]}
+      }
+    }
+  ]
+}
