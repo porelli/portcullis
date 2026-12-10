@@ -1,5 +1,5 @@
 # python:3.15.2-alpine3.24
-FROM docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+FROM docker.io/library/python:3.16.0a2-alpine3.24@sha256:ccab9cdd439368f389d4821cd5a04019269ef716ce3d540b33361e3339a38325
 # Wheels only (no compiler in the image), every file checked against its hash.
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check \
