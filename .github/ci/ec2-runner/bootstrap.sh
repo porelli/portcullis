@@ -4,10 +4,22 @@
 # cloud-init and `source`d under `set -e` before the JIT runner starts, so
 # any failure here leaves the runner unregistered and the start step fails).
 #
-#   1. a hard deadline first: `shutdown -h +240` — a runner nobody tears
+#   0. no reboot: the account's SSM Patch Manager association
+#      (AWS-RunPatchBaseline Install on every managed instance) reaches a
+#      new runner through its SSM agent ~30 s after launch and reboots it
+#      minutes later, and a JIT runner never comes back (runs 48466302392
+#      and 48475936642, shard 3: "the runner lost communication"). So the
+#      SSM agent is stopped and disabled first (a running patch with it; a
+#      managed runner would also get an instance profile attached), reboots
+#      can't start (reboot.target, ctrl-alt-del and kexec masked; the
+#      deadline below is a power-off), unattended-upgrades is stopped and
+#      masked with automatic reboots off, and a reboot already scheduled is
+#      cancelled; nothing of it can stop the script (`|| true`);
+#   1. then the hard deadline: `shutdown -h +240` — a runner nobody tears
 #      down powers off within 4 h (the ci.yml jobs' timeouts are below it;
 #      on-demand instances then sit stopped until ec2-reaper.yml terminates
-#      them past 5 h, spot ones terminate at once);
+#      them past 5 h, spot ones terminate at once; an instance that rebooted
+#      anyway lost it, and ec2-stop or the reaper's tag scan still ends it);
 #   2. the parts of GitHub's ubuntu-26.04 image ci.yml's HA k3d jobs use
 #      (Docker + buildx + compose from Ubuntu's archive, git, jq, yq at its
 #      pin, Python + venv, the NSS tools, curl, unzip, openssh-client);
@@ -17,9 +29,18 @@
 # The instance has no instance profile (no AWS credentials), IMDSv2 only
 # with hop limit 1 (containers can't reach the metadata service), and a
 # security group without inbound rules.
+snap stop --disable amazon-ssm-agent >/dev/null 2>&1 || true
+pkill -f /snap/amazon-ssm-agent/ >/dev/null 2>&1 || true
+systemctl mask reboot.target ctrl-alt-del.target kexec.target >/dev/null 2>&1 || true
+systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
+systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
+printf 'Unattended-Upgrade::Automatic-Reboot "false";\n' > /etc/apt/apt.conf.d/99-portcullis-ci-no-reboot || true
+shutdown -c >/dev/null 2>&1 || true
 shutdown -h +240 "portcullis CI runner: 4 h hard deadline" || true
 
 export DEBIAN_FRONTEND=noninteractive
+# an unattended-upgrades run stopped above may have left dpkg half-done
+dpkg --configure -a >/dev/null 2>&1 || true
 YQ_VERSION=v4.54.3
 YQ_SHA256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
 

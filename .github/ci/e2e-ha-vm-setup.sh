@@ -227,6 +227,16 @@ prep_one() {
 set -euo pipefail
 h="$1"; shift
 export DEBIAN_FRONTEND=noninteractive
+# Not SSM-managed: the account's SSM Patch Manager association
+# (AWS-RunPatchBaseline Install, every managed instance, weekly and on a
+# new instance at once) reboots an instance when a patch needs it (it did
+# so to two EC2 CI runners minutes after launch, 2026-12-10; most likely
+# vm4's reboot 3 min after prep on 2026-12-08 too), and the account's
+# association attaches an instance profile to managed instances. The
+# agent off for good on these harness-owned VMs (a patch running now with
+# it); the VMs are reached over SSH only.
+snap stop --disable amazon-ssm-agent >/dev/null 2>&1 || true
+pkill -f /snap/amazon-ssm-agent/ >/dev/null 2>&1 || true
 # No package upgrades during the run (VM run 4: unattended-upgrades'
 # needrestart restarted k3s 5 s after init): the timers off for good on
 # these harness-owned VMs, and a run already going is waited for (never

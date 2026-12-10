@@ -63,6 +63,14 @@ on:
         type: choice
         options: [c7i.4xlarge, c7i.2xlarge, m7i.4xlarge, c7i.8xlarge]
         default: c7i.4xlarge
+      # runner=ec2: on-demand (default), or spot first (on-demand when spot
+      # can't start). A spot reclaim mid-leg loses the leg: run 48466302392
+      # lost shard 1 to one 40 min in.
+      ec2_market:
+        description: "runner=ec2: on-demand, or spot (cheaper; a reclaim mid-run fails the leg)"
+        type: choice
+        options: [on-demand, spot]
+        default: on-demand
       # e2e-ha-vm's starting point: fresh (reset + full install, as always),
       # golden (the latest golden snapshot set restored onto the four VMs,
       # then the keep mode's `up` of this checkout; falls back to fresh when
@@ -6847,8 +6855,9 @@ jobs:
             echo "az=$az"; echo "tags=$tags"
             echo "bootstrap<<PC_BOOTSTRAP_EOF"; cat .github/ci/ec2-runner/bootstrap.sh; echo "PC_BOOTSTRAP_EOF"
           } >> "$GITHUB_OUTPUT"
-      - name: Start the runner (spot)
+      - name: Start the runner (spot, ec2_market=spot)
         id: spot
+        if: inputs.ec2_market == 'spot'
         continue-on-error: true
         uses: machulav/ec2-github-runner@343a1b2ae682e681c3cec9a235d882da17ff04ef # v2.6.1
         with:
@@ -6880,8 +6889,8 @@ jobs:
         run: |
           AWS_REGION="$EC2_REGION" bash .github/ci/ec2-runner/reap.sh leg "$RUN" "$LEG"
           bash .github/ci/ec2-runner/runners.sh delete "ec2-$LABEL"
-      - name: Start the runner (on-demand, the spot try failed)
-        if: steps.spot.outcome == 'failure'
+      - name: Start the runner (on-demand, or the spot try failed)
+        if: inputs.ec2_market != 'spot' || steps.spot.outcome == 'failure'
         uses: machulav/ec2-github-runner@343a1b2ae682e681c3cec9a235d882da17ff04ef # v2.6.1
         with:
           mode: start
