@@ -7,8 +7,9 @@ snapshots' workflow logic (CI unit-tests, PyYAML from tests/k8s-requirements.txt
    `if`s evaluated for push, pull_request, workflow_call and the other
    runners), the GitHub-hosted HA k3d jobs step aside then, and no job a
    pull_request reaches names the runner App, an AWS role or id-token;
-3. the runner launch: JIT, IMDSv2 hop 1, the unique per-run label, spot then
-   on-demand, the bootstrap's 4 h shutdown first, the AMI pin;
+3. the runner launch: JIT, IMDSv2 hop 1, the unique per-run label, on-demand
+   by default (spot then on-demand opt-in), the bootstrap's no-reboot guard
+   and its 4 h shutdown, the AMI pin;
 4. the IAM documents: OIDC trust only for this repo's workflow_dispatch of
    ci.yml (and the reaper's schedule on main), never pull_request; the
    instance-type allowlist = ci.yml's ec2_type choices; tag-scoped
@@ -151,13 +152,26 @@ class Launch(unittest.TestCase):
     def steps(self):
         return [s for s in CI["jobs"]["ec2-start"]["steps"] if str(s.get("uses", "")).startswith("machulav/")]
 
-    def test_spot_then_on_demand(self):
+    def test_market_input(self):
+        # A spot reclaim mid-leg loses the leg (run 48466302392: shard 1's
+        # instance reclaimed 40 min in), so on-demand is the default and
+        # spot (then on-demand if spot can't start) is opt-in.
+        m = ON["workflow_dispatch"]["inputs"]["ec2_market"]
+        self.assertEqual(m["type"], "choice")
+        self.assertEqual(m["options"], ["on-demand", "spot"])
+        self.assertEqual(m["default"], "on-demand")
+        self.assertNotIn("ec2_market", ON["workflow_call"]["inputs"])
+
+    def test_spot_opt_in_then_on_demand(self):
         st = self.steps()
         self.assertEqual(len(st), 2)
         self.assertEqual(st[0]["with"]["market-type"], "spot")
         self.assertTrue(st[0]["continue-on-error"])
+        self.assertEqual(st[0]["if"], "inputs.ec2_market == 'spot'")
         self.assertNotIn("market-type", st[1]["with"])
-        self.assertEqual(st[1]["if"], "steps.spot.outcome == 'failure'")
+        self.assertEqual(st[1]["if"], "inputs.ec2_market != 'spot' || steps.spot.outcome == 'failure'")
+        clean = [s for s in CI["jobs"]["ec2-start"]["steps"] if s.get("name") == "Clean up the failed spot try"]
+        self.assertEqual(clean[0]["if"], "steps.spot.outcome == 'failure'")
 
     def test_runner_settings(self):
         for s in self.steps():
@@ -184,8 +198,27 @@ class Launch(unittest.TestCase):
             self.assertEqual(CI["jobs"][job]["permissions"], {"contents": "read", "id-token": "write"})
 
     def test_bootstrap_shuts_down_first(self):
+        # Before the deadline only the no-reboot guard, every line of it
+        # unable to stop the script (`|| true`); its `shutdown -c` (a reboot
+        # unattended-upgrades already scheduled) comes before the deadline
+        # and never after it.
         lines = [l for l in (EC2 / "bootstrap.sh").read_text().splitlines() if l.strip() and not l.startswith("#")]
-        self.assertTrue(lines[0].startswith("shutdown -h +240"), lines[0])
+        d = next(i for i, l in enumerate(lines) if l.startswith("shutdown -h +240"))
+        self.assertTrue(all(l.endswith("|| true") for l in lines[:d]), lines[:d])
+        self.assertTrue(any(l.startswith("shutdown -c") for l in lines[:d]))
+        self.assertFalse(any("shutdown -c" in l for l in lines[d + 1:]))
+
+    def test_bootstrap_no_reboot_guard(self):
+        # A fresh Ubuntu instance's first unattended-upgrades run reboots it
+        # minutes in; the JIT runner never comes back (run 48466302392's
+        # shard 3: rebooted 3.5 min after launch, "lost communication").
+        boot = (EC2 / "bootstrap.sh").read_text()
+        for u in ("apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service", "apt-daily-upgrade.service",
+                  "unattended-upgrades.service"):
+            self.assertRegex(boot, rf"systemctl (stop|mask --now)[^\n]*\b{re.escape(u)}", u)
+            self.assertRegex(boot, rf"systemctl mask[^\n]*\b{re.escape(u)}", u)
+        self.assertIn('Unattended-Upgrade::Automatic-Reboot "false";', boot)
+        self.assertIn("dpkg --configure -a", boot)
 
     def test_bootstrap_yq_pin_is_the_builder_images(self):
         boot = (EC2 / "bootstrap.sh").read_text()
