@@ -5651,8 +5651,27 @@ WU="$KI/root/etc/systemd/system/portcullis-watchdog.service"
 expect_eq "kube_install_k3s: portcullis-watchdog.service (0644) loads softdog only without a watchdog, before k3s and the nodeagent, enabled --now" \
   "$(file_mode "$WU"):$(grep -cx "ExecStart=/bin/sh -c 'test -e /dev/watchdog || exec /usr/sbin/modprobe softdog'" "$WU"):$(grep -cx 'Before=k3s.service k3s-agent.service portcullis-nodeagent.service' "$WU"):$(grep -cx 'WantedBy=multi-user.target' "$WU"):$(grep -cx 'enable --now portcullis-watchdog.service' "$KI/systemctl-calls")" \
   "644:1:1:1:1"
-expect_eq "the HA probe: a softdog loaded now but not at boot fails (the unit's wants link), a hardware watchdog passes" \
-  "$(grep -c 'multi-user.target.wants/portcullis-watchdog.service' "$HERE/../scripts/lib/ha.sh"):$(grep -c '"Software Watchdog"' "$HERE/../scripts/lib/ha.sh")" "1:1"
+# The probe's watchdog case run against a host root: systemctl enable's
+# wants link is ABSOLUTE (-> /etc/systemd/system/portcullis-watchdog.service),
+# so under the probe's /host it dangles; the link itself is the proof (the
+# final VM run 48560918759: ha enable refused every node, the unit enabled).
+WDP="$(sed -n "/^HA_PROBE_SH='\$/,/^esac; done'\$/p" "$HERE/../scripts/lib/ha.sh" | sed '1d;$s/'"'"'$//')"
+wd_probe() { # <root> → the probe's watchdog line, /host = <root>
+  CHECKS=watchdog sh -c "$(printf '%s' "$WDP" | sed "s#/host#$1#g")"
+}
+WDR="$(mktemp -d)"
+mkdir -p "$WDR/dev" "$WDR/sys/class/watchdog/watchdog0" "$WDR/etc/systemd/system/multi-user.target.wants"
+ln -s /dev/null "$WDR/dev/watchdog"
+echo "Software Watchdog" > "$WDR/sys/class/watchdog/watchdog0/identity"
+WD_OFF="$(wd_probe "$WDR")"
+ln -s /etc/systemd/system/portcullis-watchdog.service "$WDR/etc/systemd/system/multi-user.target.wants/portcullis-watchdog.service"
+WD_ON="$(wd_probe "$WDR")"
+echo "iTCO_wdt" > "$WDR/sys/class/watchdog/watchdog0/identity"; rm "$WDR/etc/systemd/system/multi-user.target.wants/portcullis-watchdog.service"
+WD_HW="$(wd_probe "$WDR")"
+rm "$WDR/dev/watchdog"; WD_NONE="$(wd_probe "$WDR")"; rm -rf "$WDR"
+expect_eq "the HA probe: softdog without the wants link fails; with systemctl's absolute wants link (dangling under /host) passes; a hardware watchdog passes; no device fails" \
+  "${WD_OFF} | ${WD_ON} | ${WD_HW} | ${WD_NONE%% (*}" \
+  "watchdog fail softdog is loaded now but not at boot (portcullis-watchdog.service is not enabled): after a reboot this node has no watchdog | watchdog ok | watchdog ok | watchdog fail no watchdog device"
 expect_eq "kube_install_k3s: no shutdown flag on k3s's argv (the kubelet has none: k3s would crash-loop, VM run 47696342248)" "$(grep -c 'shutdown-grace' "$KI/argv" || true)" 0
 expect_eq "kube_install_k3s: the pinned binary installed 0755" "$(cat "$KI/root/usr/local/bin/k3s"):$(file_mode "$KI/root/usr/local/bin/k3s")" "K3S-BINARY:755"
 KCF="$PORTCULLIS_ROOT/secrets/kube/kubeconfig"
