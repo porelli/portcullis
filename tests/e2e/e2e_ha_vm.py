@@ -2798,6 +2798,41 @@ def ha_vm_revoke_restarts() -> None:
     note(f"ha_vm_revoke_restarts: with {new_id} joined, three servers restarted, together and rebooted on the rotated token, healthy")
 
 
+def cnpg_join_report(tag: str) -> dict:
+    """HA follow-ups 7 (VM run 48231531491: a re-clone ran past
+    repair-replicas' 10 min): each CNPG join pod's timing, the data it
+    copies and the path's MTUs, its log saved as an artifact. Measuring
+    only: never fails the drill."""
+    out: dict = {"joins": []}
+    try:
+        prim = pg_primary()
+        out["db_bytes"] = int(psql(prim, "SELECT sum(pg_database_size(datname)) FROM pg_database;").strip() or 0)
+        for p in Kj("-n", PG_NS, "get", "pods", "-l", "cnpg.io/jobRole=join")["items"]:
+            name, st = p["metadata"]["name"], p["status"]
+            start = e2e_ha.lease_time(st.get("startTime") or "") if st.get("startTime") else 0
+            end = 0.0
+            for c in st.get("containerStatuses") or []:
+                fin = ((c.get("state") or {}).get("terminated") or {}).get("finishedAt")
+                if fin:
+                    end = max(end, e2e_ha.lease_time(fin))
+            took = (end or time.time()) - start if start else -1
+            node = p["spec"].get("nodeName")
+            j = {"pod": name, "node": node, "phase": st.get("phase"), "seconds": round(took), "done": bool(end)}
+            if took > 0 and out["db_bytes"]:
+                j["mb_per_s"] = round(out["db_bytes"] / 1e6 / took, 2)
+            h = node_vm(node) if node else ""
+            if h:
+                j["mtu"] = vm(h, "ip -o link show pcmesh | grep -o 'mtu [0-9]*'; ip -o link show flannel-wg | grep -o 'mtu [0-9]*'",
+                              timeout=20, check=False).split()
+            save(f"{tag}-{name}.log", K("-n", PG_NS, "logs", name, "--all-containers", "--timestamps", ok=False, timeout=60))
+            out["joins"].append(j)
+    except Exception as e:  # noqa: BLE001  (measuring only)
+        out["error"] = f"{type(e).__name__}: {e}"[:300]
+    save(f"{tag}-cnpg-join.json", json.dumps(out))
+    note(f"  CNPG joins: {out}")
+    return out
+
+
 def cnpg_after_rejoin(t0: float, limit: float = 600, require: bool = False) -> None:
     """How long after the re-join CNPG has every instance ready, or which
     one isn't within limit and why (VM run 46541152232: portcullis-pg-3, its
@@ -2810,6 +2845,7 @@ def cnpg_after_rejoin(t0: float, limit: float = 600, require: bool = False) -> N
             want, ready = c["spec"].get("instances", 0), c.get("status", {}).get("readyInstances", 0)
             if want and ready >= want:
                 note(f"  CNPG {ready}/{want} ready {time.time() - t0:.0f} s after the re-join")
+                cnpg_join_report("cnpg-after-rejoin")
                 return
             last = f"{ready}/{want}"
         except Exception as e:  # noqa: BLE001  (measuring only)
@@ -2824,6 +2860,7 @@ def cnpg_after_rejoin(t0: float, limit: float = 600, require: bool = False) -> N
                 why.append(pending_why(p))
     except Exception:  # noqa: BLE001
         pass
+    cnpg_join_report("cnpg-after-rejoin")
     note(f"  CNPG {last} ready {time.time() - t0:.0f} s after the re-join (not 3/3 within {limit:.0f} s): {why}")
     assert not require, f"CNPG {last} ready {time.time() - t0:.0f} s after the re-join (want every instance within {limit:.0f} s): {why}"
 

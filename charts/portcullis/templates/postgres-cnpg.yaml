@@ -358,3 +358,16 @@ spec:
         - protocol: TCP
           port: {{ index $p 1 }}
     {{- end }}
+    {{- if .Values.ha.enabled }}
+    {{- /* R-FU7-PGLIVE: each instance (and its join Job) talks to its own
+    node's API server, which may be a server added after this render (its
+    mesh address not yet in apiEndpoints: keep run 48443762646, the
+    re-clone on a re-joined server refused): any mesh address's 6443, where
+    only servers listen. */}}
+    - to:
+        - ipBlock:
+            cidr: {{ required "ha.meshCIDR is required" .Values.ha.meshCIDR }}
+      ports:
+        - protocol: TCP
+          port: 6443
+    {{- end }}

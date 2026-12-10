@@ -350,6 +350,16 @@ def check_postgres():
         rows += [(Peer("node", None, {}, ip="10.1.0.9"), op, 9443, False)]
         rows += [(x, Peer("api", None, {}, ip=ip), port, True) for ip, port in api for x in (op, inst)]
         rows += [(stray, Peer("api", None, {}, ip=ip), port, False) for ip, port in api]
+        # R-FU7-PGLIVE (keep run 48443762646: a re-joined server's new mesh
+        # address wasn't among apiEndpoints, rendered before it joined, so
+        # the instance and join pods there, talking to their own node's API
+        # server, were refused and the re-clone never started): in HA the
+        # instances reach any mesh address's 6443 (only servers listen
+        # there), nothing else on the mesh; without HA, the endpoints only.
+        new_srv = Peer("new-server", None, {}, ip="10.215.0.9")
+        join = Peer("portcullis-pg-3-join-x", K.CNPG_NS, {"cnpg.io/cluster": K.PG_CLUSTER, "cnpg.io/jobRole": "join"})
+        rows += [(inst, new_srv, 6443, ha), (join, new_srv, 6443, ha), (inst, new_srv, 7443, False), (inst, new_srv, 10250, False),
+                 (stray, new_srv, 6443, False)]
         for n in ("keycloak", "lldap", "lldap-schema"):
             rows += [(pods[n], inst, 8000, False), (pods[n], op, 9443, False)]
         for src, dst, port, want in rows:
