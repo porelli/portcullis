@@ -266,14 +266,12 @@ if [ -n "$E2E_TOOLS" ]; then
   fi
   rm -rf "$t"
 fi
-printf 'softdog\niscsi_tcp\ndm_mod\n' > /etc/modules-load.d/e2e-ha.conf
-# Ubuntu's kernels deny-list softdog (/lib/modprobe.d/blacklist_linux*),
-# and systemd-modules-load honours that ("Module 'softdog' is deny-listed",
-# the EC2 linux-aws kernel): an explicit modprobe at every boot, before k3s
-# and the nodeagent, so fencing's watchdog survives the drills' reboots
-# and a golden restore's cold start.
-printf '[Unit]\nDescription=e2e-ha-vm: the softdog watchdog (deny-listed for modules-load)\nDefaultDependencies=no\nBefore=k3s.service k3s-agent.service portcullis-nodeagent.service\n[Service]\nType=oneshot\nExecStart=/usr/sbin/modprobe softdog\nRemainAfterExit=yes\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/e2e-ha-softdog.service
-systemctl daemon-reload; systemctl enable e2e-ha-softdog.service >/dev/null 2>&1
+printf 'iscsi_tcp\ndm_mod\n' > /etc/modules-load.d/e2e-ha.conf
+# softdog at boot is the product's (portcullis-watchdog.service, written by
+# init and the nodeagent's install: HA follow-ups 7); prep loads it once so
+# the pre-install checks see a watchdog, and keeps no boot unit of its own
+# (the drills' reboots then prove the product's).
+rm -f /etc/systemd/system/e2e-ha-softdog.service; systemctl daemon-reload
 # The host keys are pinned (E2E_HA_VM_KNOWN_HOSTS): cloud-init never
 # deletes or regenerates them, even on a boot it takes for a new instance.
 printf 'ssh_deletekeys: false\n' > /etc/cloud/cloud.cfg.d/99-e2e-ha-keep-host-keys.cfg
