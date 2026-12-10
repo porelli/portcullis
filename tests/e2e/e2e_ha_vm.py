@@ -1197,6 +1197,23 @@ def ha_vm_maintenance_nodeadm_node() -> None:
     settle()
 
 
+def watchdog_after_boot(h: str, node: str) -> None:
+    """HA follow-ups 7 (Ubuntu's kernels deny-list softdog for
+    modules-load): after a reboot the node has its watchdog again — by the
+    product's portcullis-watchdog.service when it is softdog (the harness
+    keeps no boot unit of its own) — and its SNR agent runs Ready on it."""
+    out = vm(h, "test -c /dev/watchdog && echo dev; cat /sys/class/watchdog/watchdog0/identity 2>/dev/null; "
+                "systemctl is-enabled portcullis-watchdog.service 2>/dev/null; true", timeout=20, check=False).split("\n")
+    assert out and out[0].strip() == "dev", f"{h}: no /dev/watchdog after its reboot: {out}"
+    if any("Software Watchdog" in ln for ln in out):
+        assert any(ln.strip() == "enabled" for ln in out), f"{h}: softdog without portcullis-watchdog.service enabled: {out}"
+
+    def snr_ready():
+        return any(p["spec"].get("nodeName") == node and ready(p) for p in pods("portcullis-fencing", "app.kubernetes.io/component=agent"))
+    wait_for(f"{node}'s SNR agent Ready after its reboot", snr_ready, 300, 10)
+    note(f"  {h}: /dev/watchdog after its reboot ({'softdog by portcullis-watchdog.service' if any('Software' in ln for ln in out) else 'hardware'}); its SNR agent Ready")
+
+
 def ha_vm_maintenance_reboot() -> None:
     """HA follow-ups 2, item 1: a planned reboot in maintenance mode. A
     main server (never vm1) put in maintenance (`ha maintenance <n> on
@@ -1244,6 +1261,7 @@ def ha_vm_maintenance_reboot() -> None:
             no_snr()
             time.sleep(10)
         assert not snr_seen, f"{victim} got a SelfNodeRemediation while in maintenance (at {snr_seen})"
+        watchdog_after_boot(h, victim)
         assert boot_id(h) == b1, f"{h} booted a second time after its reboot (fenced while in maintenance)"
         assert failed <= 3, f"{failed} of 60 sign-ins failed during the maintenance reboot (> 3)"
     finally:

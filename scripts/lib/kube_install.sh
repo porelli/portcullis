@@ -164,6 +164,30 @@ KUBE_NODE_LEASE=20
 KUBE_KUBELET_DROPIN=/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-portcullis-shutdown.conf
 KUBE_LOGIND_DROPIN=/etc/systemd/logind.conf.d/zz-portcullis-kubelet.conf
 
+# The watchdog at every boot (HA follow-ups 7, found by the fast-CI agent:
+# Ubuntu's kernels deny-list softdog in /lib/modprobe.d/blacklist_linux*,
+# and systemd-modules-load honours that, so on linux-aws a node had no
+# watchdog after its first reboot and SNR couldn't fence it). A oneshot
+# unit, before k3s and the nodeagent, loads softdog with an explicit
+# modprobe (the deny list stops only automatic loading) when the machine
+# has no watchdog of its own. The nodeagent's install writes the same unit
+# (Hub internal/nodeagent/host/install.go WatchdogUnitText).
+KUBE_WATCHDOG_UNIT=/etc/systemd/system/portcullis-watchdog.service
+kube_watchdog_unit_text() {
+  printf '%s\n' '[Unit]' 'Description=Portcullis: a watchdog for fencing (softdog when the machine has none)' \
+    'DefaultDependencies=no' 'After=systemd-modules-load.service systemd-udev-trigger.service' \
+    'Before=k3s.service k3s-agent.service portcullis-nodeagent.service' '[Service]' 'Type=oneshot' \
+    "ExecStart=/bin/sh -c 'test -e /dev/watchdog || exec /usr/sbin/modprobe softdog'" 'RemainAfterExit=yes' \
+    '[Install]' 'WantedBy=multi-user.target'
+}
+# kube_watchdog_unit — the unit written (0644), enabled and started now.
+kube_watchdog_unit() {
+  kube_watchdog_unit_text | _ki_write "$(_ki_p "$KUBE_WATCHDOG_UNIT")" 644 || fail "could not write $KUBE_WATCHDOG_UNIT"
+  _ki_sudo systemctl daemon-reload >/dev/null 2>&1 || true
+  _ki_sudo systemctl enable --now portcullis-watchdog.service >/dev/null 2>&1 \
+    || warn "portcullis-watchdog.service didn't start: this node may have no watchdog after a reboot (fencing needs one)"
+}
+
 # kube_shutdown_dropins — the kubelet's drop-in (k3s's directories as k3s
 # makes them: agent/ and below 0700, the file 0600) and logind's, then
 # logind reloaded (SIGHUP re-reads its configuration; no session is
@@ -304,7 +328,7 @@ _ki_node_checks() {
   if [ -e "$(_ki_p /dev/watchdog)" ]; then
     _rt_chk ok "watchdog device /dev/watchdog"
   else
-    _rt_chk warn "no watchdog device (/dev/watchdog): high availability's fencing needs one (modprobe softdog provides it)"
+    _rt_chk warn "no watchdog device (/dev/watchdog): high availability's fencing needs one (init installs portcullis-watchdog.service, which loads softdog at every boot)"
   fi
   fs="$(_ki_fs_type "$(_ki_p /var/lib)")"
   case "$fs" in
@@ -563,6 +587,7 @@ kube_install_k3s() {
   printf '[Unit]\nAfter=wg-quick@%s.service\nRequires=wg-quick@%s.service\n' "$KUBE_MESH_IF" "$KUBE_MESH_IF" \
     | _ki_write "$(_ki_p /etc/systemd/system/k3s.service.d/10-pcmesh.conf)" 644 || { rm -rf "$tmp"; fail "could not write k3s's pcmesh ordering"; }
   kube_shutdown_dropins
+  kube_watchdog_unit
   info "Installing k3s $KUBE_K3S_VERSION (embedded etcd on $KUBE_MESH_IF $KUBE_MESH_IP)..."
   _ki_sudo env INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION="$KUBE_K3S_VERSION" \
     sh "$tmp/install.sh" server "${flags[@]}" ${1+"$@"} >&2 || { rm -rf "$tmp"; _ki_journal_tail k3s 30; fail "the k3s install script failed (k3s's last journal lines are above)"; }

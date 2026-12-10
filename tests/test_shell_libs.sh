@@ -5645,6 +5645,14 @@ LD="$KI/root/etc/systemd/logind.conf.d/zz-portcullis-kubelet.conf"
 expect_eq "kube_install_k3s: logind's delay inhibitor = the shutdown grace (InhibitDelayMaxSec=90, 0644), named after unattended-upgrades-logind-maxdelay.conf and the kubelet's 99-kubelet.conf, logind reloaded" \
   "$(tr '\n' ' ' < "$LD"):$(file_mode "$LD"):$(printf '%s\n' 99-kubelet.conf unattended-upgrades-logind-maxdelay.conf "$(basename "$LD")" | LC_ALL=C sort | tail -n1):$(grep -cx 'kill -s HUP systemd-logind.service' "$KI/systemctl-calls")" \
   "[Login] InhibitDelayMaxSec=90 :644:zz-portcullis-kubelet.conf:1"
+# HA follow-ups 7: the watchdog at every boot (Ubuntu deny-lists softdog
+# for modules-load): the unit written, enabled and started.
+WU="$KI/root/etc/systemd/system/portcullis-watchdog.service"
+expect_eq "kube_install_k3s: portcullis-watchdog.service (0644) loads softdog only without a watchdog, before k3s and the nodeagent, enabled --now" \
+  "$(file_mode "$WU"):$(grep -cx "ExecStart=/bin/sh -c 'test -e /dev/watchdog || exec /usr/sbin/modprobe softdog'" "$WU"):$(grep -cx 'Before=k3s.service k3s-agent.service portcullis-nodeagent.service' "$WU"):$(grep -cx 'WantedBy=multi-user.target' "$WU"):$(grep -cx 'enable --now portcullis-watchdog.service' "$KI/systemctl-calls")" \
+  "644:1:1:1:1"
+expect_eq "the HA probe: a softdog loaded now but not at boot fails (the unit's wants link), a hardware watchdog passes" \
+  "$(grep -c 'multi-user.target.wants/portcullis-watchdog.service' "$HERE/../scripts/lib/ha.sh"):$(grep -c '"Software Watchdog"' "$HERE/../scripts/lib/ha.sh")" "1:1"
 expect_eq "kube_install_k3s: no shutdown flag on k3s's argv (the kubelet has none: k3s would crash-loop, VM run 47696342248)" "$(grep -c 'shutdown-grace' "$KI/argv" || true)" 0
 expect_eq "kube_install_k3s: the pinned binary installed 0755" "$(cat "$KI/root/usr/local/bin/k3s"):$(file_mode "$KI/root/usr/local/bin/k3s")" "K3S-BINARY:755"
 KCF="$PORTCULLIS_ROOT/secrets/kube/kubeconfig"

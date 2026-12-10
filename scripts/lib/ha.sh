@@ -720,7 +720,10 @@ for c in $CHECKS; do case "$c" in
     t="$(stat -f -c %T "$p" 2>/dev/null)"
     case "$t" in "") echo "longhorn_path fail the file system of /var/lib/longhorn is unknown" ;;
       zfs) echo "longhorn_path fail /var/lib/longhorn is on a ZFS dataset: use a zvol or a separate disk" ;; *) echo "longhorn_path ok" ;; esac ;;
-  watchdog) if [ -c /host/dev/watchdog ]; then echo "watchdog ok"; else echo "watchdog fail no watchdog device (/dev/watchdog; modprobe softdog provides it)"; fi ;;
+  watchdog) id="$(cat /host/sys/class/watchdog/watchdog0/identity 2>/dev/null)"
+    if [ ! -c /host/dev/watchdog ]; then echo "watchdog fail no watchdog device (/dev/watchdog; portcullis-watchdog.service loads softdog at every boot)"
+    elif [ "$id" = "Software Watchdog" ] && [ ! -e /host/etc/systemd/system/multi-user.target.wants/portcullis-watchdog.service ]; then echo "watchdog fail softdog is loaded now but not at boot (portcullis-watchdog.service is not enabled): after a reboot this node has no watchdog"
+    else echo "watchdog ok"; fi ;;
 esac; done'
 
 # _ha_probe_setup — the probes' namespace (PSA from namespaces.json
