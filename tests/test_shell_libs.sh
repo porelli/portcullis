@@ -7674,10 +7674,14 @@ _cr_stub() { n=$(( $(cat "$CR/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CR
   always) echo 'Error from server (Conflict): error when replacing "STDIN": Operation cannot be fulfilled on pods "p": the object has been modified; please apply your changes to the latest version and try again'; return 1 ;;
   other) echo 'Error from server (Forbidden): nope'; return 1 ;;
   ok) echo 'pod/p replaced (server dry run)' ;; esac; }
-CONFLICT_RETRY_SLEEP=0
-for c in twice always other ok; do rm -f "$CR/n"; out="$(conflict_retry _cr_stub "$c")" && rc=0 || rc=$?; eval "cr_$c=\"\$rc:\$(cat \"\$CR/n\"):\$(grep -c portcullis-fencing-pods <<<\"\$out\" || true)\""; done
+export CONFLICT_RETRY_SLEEP=0
+CR_GOT=""
+for c in twice always other ok; do
+  rm -f "$CR/n"; out="$(conflict_retry _cr_stub "$c")" && rc=0 || rc=$?
+  CR_GOT="$CR_GOT $rc:$(cat "$CR/n"):$(grep -c portcullis-fencing-pods <<<"$out" || true)"
+done
 expect_eq "conflict_retry: a Conflict retried until the real answer (the refusal, unchanged); always Conflict → 4 tries, still a failure naming no policy; another error and a success never retried" \
-  "$cr_twice $cr_always $cr_other $cr_ok" "1:3:1 1:4:0 1:1:0 0:1:0"
+  "${CR_GOT# }" "1:3:1 1:4:0 1:1:0 0:1:0"
 rm -rf "$CR"
 # HA follow-ups 7, item 3: a lost node is NotReady 40 s after its last
 # lease renewal (the node lease 20 s, renewed every 5 s), in init's
