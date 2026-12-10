@@ -4,11 +4,16 @@
 # cloud-init and `source`d under `set -e` before the JIT runner starts, so
 # any failure here leaves the runner unregistered and the start step fails).
 #
-#   0. no reboot: a fresh Ubuntu instance's first unattended-upgrades run
-#      reboots it minutes in, and the JIT runner never comes back (run
-#      48466302392's shard 3: rebooted 3.5 min after launch, "the runner
-#      lost communication"). apt's timers and services are stopped and
-#      masked, automatic reboots are off, and a reboot already scheduled is
+#   0. no reboot: the account's SSM Patch Manager association
+#      (AWS-RunPatchBaseline Install on every managed instance) reaches a
+#      new runner through its SSM agent ~30 s after launch and reboots it
+#      minutes later, and a JIT runner never comes back (runs 48466302392
+#      and 48475936642, shard 3: "the runner lost communication"). So the
+#      SSM agent is stopped and disabled first (a running patch with it; a
+#      managed runner would also get an instance profile attached), reboots
+#      can't start (reboot.target, ctrl-alt-del and kexec masked; the
+#      deadline below is a power-off), unattended-upgrades is stopped and
+#      masked with automatic reboots off, and a reboot already scheduled is
 #      cancelled; nothing of it can stop the script (`|| true`);
 #   1. then the hard deadline: `shutdown -h +240` — a runner nobody tears
 #      down powers off within 4 h (the ci.yml jobs' timeouts are below it;
@@ -24,6 +29,9 @@
 # The instance has no instance profile (no AWS credentials), IMDSv2 only
 # with hop limit 1 (containers can't reach the metadata service), and a
 # security group without inbound rules.
+snap stop --disable amazon-ssm-agent >/dev/null 2>&1 || true
+pkill -f /snap/amazon-ssm-agent/ >/dev/null 2>&1 || true
+systemctl mask reboot.target ctrl-alt-del.target kexec.target >/dev/null 2>&1 || true
 systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
 systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
 printf 'Unattended-Upgrade::Automatic-Reboot "false";\n' > /etc/apt/apt.conf.d/99-portcullis-ci-no-reboot || true

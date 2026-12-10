@@ -209,16 +209,32 @@ class Launch(unittest.TestCase):
         self.assertFalse(any("shutdown -c" in l for l in lines[d + 1:]))
 
     def test_bootstrap_no_reboot_guard(self):
-        # A fresh Ubuntu instance's first unattended-upgrades run reboots it
-        # minutes in; the JIT runner never comes back (run 48466302392's
-        # shard 3: rebooted 3.5 min after launch, "lost communication").
+        # Run 48466302392's and 48475936642's shard 3: the account's SSM
+        # Patch Manager association (AWS-RunPatchBaseline Install, every
+        # managed instance) reached the new runner through its SSM agent
+        # 27 s after launch and rebooted it minutes later; a JIT runner never
+        # comes back ("lost communication"). The agent goes first (it would
+        # also get the runner an instance profile), then a reboot can't
+        # start (reboot.target masked: the 4 h deadline is a power-off), and
+        # unattended-upgrades can't reboot it either.
         boot = (EC2 / "bootstrap.sh").read_text()
+        lines = [l for l in boot.splitlines() if l.strip() and not l.startswith("#")]
+        self.assertTrue(lines[0].startswith("snap stop --disable amazon-ssm-agent"), lines[0])
+        self.assertTrue(any(l.startswith("pkill -f /snap/amazon-ssm-agent/") for l in lines[:3]), lines[:3])
+        self.assertRegex(boot, r"systemctl mask[^\n]*\breboot\.target\b[^\n]*\bctrl-alt-del\.target\b[^\n]*\bkexec\.target\b")
+        self.assertNotRegex(boot, r"mask[^\n]*poweroff\.target")
         for u in ("apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service", "apt-daily-upgrade.service",
                   "unattended-upgrades.service"):
-            self.assertRegex(boot, rf"systemctl (stop|mask --now)[^\n]*\b{re.escape(u)}", u)
+            self.assertRegex(boot, rf"systemctl stop[^\n]*\b{re.escape(u)}", u)
             self.assertRegex(boot, rf"systemctl mask[^\n]*\b{re.escape(u)}", u)
         self.assertIn('Unattended-Upgrade::Automatic-Reboot "false";', boot)
         self.assertIn("dpkg --configure -a", boot)
+
+    def test_ha_vm_prep_not_ssm_managed(self):
+        # The same patch reboot would hit a drill run on the test VMs.
+        prep = (ROOT / ".github/ci/e2e-ha-vm-setup.sh").read_text()
+        self.assertIn("snap stop --disable amazon-ssm-agent >/dev/null 2>&1 || true", prep)
+        self.assertIn("pkill -f /snap/amazon-ssm-agent/ >/dev/null 2>&1 || true", prep)
 
     def test_bootstrap_yq_pin_is_the_builder_images(self):
         boot = (EC2 / "bootstrap.sh").read_text()
