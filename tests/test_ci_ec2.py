@@ -454,11 +454,11 @@ class Plan(unittest.TestCase):
 
     def test_all(self):
         legs = self.legs("e2e-ha-k3d")
-        self.assertEqual([l["leg"] for l in legs], ["1", "2", "3", "sites"])
-        self.assertEqual([l["admission"] for l in legs], [True, False, False, False])
-        self.assertEqual(len({l["label"] for l in legs}), 4)
+        self.assertEqual([l["leg"] for l in legs], ["1", "2", "3", "4", "sites"])
+        self.assertEqual([l["admission"] for l in legs], [True, False, False, False, False])
+        self.assertEqual(len({l["label"] for l in legs}), 5)
         for l in legs:
-            self.assertRegex(l["label"], r"^pc-ec2-77-2-(1|2|3|sites)-[0-9a-f]{8}$")
+            self.assertRegex(l["label"], r"^pc-ec2-77-2-(1|2|3|4|sites)-[0-9a-f]{8}$")
         self.assertEqual(self.legs("all"), self.legs(""))
 
     def test_sites_only_and_scenarios(self):

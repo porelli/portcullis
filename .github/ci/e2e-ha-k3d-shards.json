@@ -1,8 +1,30 @@
 {
-  "_comment": "e2e-ha-k3d's scenarios split for runner=ec2 (.github/ci/ec2-runner/plan.py): one k3d HA cluster per shard, each on its own EC2 runner. Balanced by the green main run of 2026-12-05 (47552685742, scenario + settle minutes): shard 1 \u2248 19, shard 2 \u2248 20, shard 3 \u2248 19 of 58. ha_sentinel_stale (added on main after the measure) went to shard 1. Every e2e_ha.py main scenario in exactly one shard (plan.py check, tests/test_ci_ec2.py); ha_dns_failover_sites is the sites leg.",
+  "_comment": "e2e-ha-k3d's scenarios split for runner=ec2 (.github/ci/ec2-runner/plan.py): one k3d HA cluster per shard, each on its own EC2 runner. Balanced by the green main run of 2026-12-05 (47552685742, scenario + settle minutes): shard 1 \u2248 19, shard 2 \u2248 20, shard 3 \u2248 19 of 58. ha_sentinel_stale (added on main after the measure) went to shard 1; ha_db_upgrade (core PostgreSQL 17 \u2192 18 on CNPG, \u2248 20 min with its settle) is shard 4 on its own. Every e2e_ha.py main scenario in exactly one shard (plan.py check, tests/test_ci_ec2.py); ha_dns_failover_sites is the sites leg.",
   "shards": [
-    ["ha_keycloak_cluster", "ha_published_docs", "ha_dns_failover", "ha_rebalance", "ha_sentinel_stale"],
-    ["ha_vault_leader_loss", "ha_signin_continuity", "ha_coredns_node_kill", "ha_directory_outage", "ha_dns_failover_nodeadm_node"],
-    ["ha_cnpg_failover", "ha_sentinel_promotion", "ha_hub_lease_handover", "ha_sentinel_node_cut", "ha_ldap_node_cut", "ha_n_minus_1"]
+    [
+      "ha_keycloak_cluster",
+      "ha_published_docs",
+      "ha_dns_failover",
+      "ha_rebalance",
+      "ha_sentinel_stale"
+    ],
+    [
+      "ha_vault_leader_loss",
+      "ha_signin_continuity",
+      "ha_coredns_node_kill",
+      "ha_directory_outage",
+      "ha_dns_failover_nodeadm_node"
+    ],
+    [
+      "ha_cnpg_failover",
+      "ha_sentinel_promotion",
+      "ha_hub_lease_handover",
+      "ha_sentinel_node_cut",
+      "ha_ldap_node_cut",
+      "ha_n_minus_1"
+    ],
+    [
+      "ha_db_upgrade"
+    ]
   ]
 }
