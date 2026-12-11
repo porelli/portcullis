@@ -7250,7 +7250,7 @@ expect_eq "ha_install_cnpg: the refused chart never reached helm" "$(cat "$KS/he
 cp "$HERE/../kube/ha/cnpg/cloudnative-pg-0.29.2.tgz" "$CN/kube/ha/cnpg/"
 sed -i.bak 's/^  tag: .*/  tag: "1.30.3"/' "$CN/kube/ha/cnpg/values.yaml" && rm -f "$CN/kube/ha/cnpg/values.yaml.bak"
 OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot'; ha_install_cnpg" 2>&1)"
-case "$OUT" in *"doesn't pin the operator image to sha256:f96f6be3"*"rc=1") t_pass "ha_install_cnpg: values without the pinned operator digest → refused" ;; *) t_fail "cnpg unpinned values: $OUT" ;; esac
+case "$OUT" in *"doesn't pin the operator image to sha256:9f17767e"*"rc=1") t_pass "ha_install_cnpg: values without the pinned operator digest → refused" ;; *) t_fail "cnpg unpinned values: $OUT" ;; esac
 expect_eq "the argv grep covers scripts/lib/ha.sh" "$(printf '%s\n' "$HERE"/../scripts/lib/*.sh | grep -c '/ha\.sh$')" 1
 OUT="$(kt "kube_ctl() { echo '{\"items\":[{\"spec\":{\"podCIDR\":\"10.42.0.0/24\"}},{\"spec\":{\"podCIDR\":\"10.42.1.0/24\"}},{\"spec\":{}},{\"spec\":{\"podCIDR\":\"bogus\"}}]}'; }; kube_apiserver_sources; echo")"
 expect_eq "kube_apiserver_sources: the API endpoints and each server's pod-range gateways (flannel .0, cni0 .1), nothing unparsable" \
