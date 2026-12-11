@@ -166,14 +166,40 @@ logged "branch deleted" "DELETE repos/$REPO/git/refs/heads/dependabot/docker_com
 act issue
 logged "issue 77 closed" "PATCH repos/$REPO/issues/77 -f state=closed"
 not_logged "issue 78 untouched" "issues/78"
-for wf in lint test-apps docs-dispatch; do for st in queued in_progress; do
-  put "repos/$REPO/actions/workflows/$wf.yml/runs?branch=main&status=$st&per_page=1" '{"total_count":0}'
+for wf in lint test-apps docs-dispatch stale waiting other-branch; do for st in queued in_progress waiting pending requested; do
+  put "repos/$REPO/actions/workflows/$wf.yml/runs?branch=main&status=$st&per_page=10" '{"total_count":0,"workflow_runs":[]}'
 done; done
-put "repos/$REPO/actions/workflows/docs-dispatch.yml/runs?branch=main&status=in_progress&per_page=1" '{"total_count":1}'
-POST_MERGE_WORKFLOWS=$'lint.yml\ntest-apps.yml apps={apps}\ndocs-dispatch.yml' DECISION=$OUT bash "$SCRIPT" dispatch >/dev/null
+run_listed() { # id status head_branch
+  printf '{"total_count":1,"workflow_runs":[{"id":%s,"status":"%s","head_branch":"%s"}]}' "$1" "$2" "$3"
+}
+# A count with no run behind it (the status-filtered list's total_count is
+# not the run's state: core #132 was skipped with no run on main).
+put "repos/$REPO/actions/workflows/test-apps.yml/runs?branch=main&status=queued&per_page=10" '{"total_count":1,"workflow_runs":[]}'
+put "repos/$REPO/actions/workflows/docs-dispatch.yml/runs?branch=main&status=in_progress&per_page=10" "$(run_listed 500 in_progress main)"
+put "repos/$REPO/actions/runs/500" '{"id":500,"status":"in_progress","head_branch":"main"}'
+# Listed as running, completed when read itself: not busy.
+put "repos/$REPO/actions/workflows/stale.yml/runs?branch=main&status=in_progress&per_page=10" "$(run_listed 501 in_progress main)"
+put "repos/$REPO/actions/runs/501" '{"id":501,"status":"completed","head_branch":"main"}'
+# Waiting for its concurrency group: a dispatch would cancel it too.
+put "repos/$REPO/actions/workflows/waiting.yml/runs?branch=main&status=pending&per_page=10" "$(run_listed 502 pending main)"
+put "repos/$REPO/actions/runs/502" '{"id":502,"status":"pending","head_branch":"main"}'
+# Another branch's run in the answer: not main's.
+put "repos/$REPO/actions/workflows/other-branch.yml/runs?branch=main&status=in_progress&per_page=10" "$(run_listed 503 in_progress feature)"
+put "repos/$REPO/actions/runs/503" '{"id":503,"status":"in_progress","head_branch":"feature"}'
+# Listed on main, its own read fails: counts (it may be running).
+for st in queued in_progress waiting pending requested; do
+  put "repos/$REPO/actions/workflows/unreadable.yml/runs?branch=main&status=$st&per_page=10" '{"total_count":0,"workflow_runs":[]}'
+done
+put "repos/$REPO/actions/workflows/unreadable.yml/runs?branch=main&status=queued&per_page=10" "$(run_listed 504 queued main)"
+DOUT=$(POST_MERGE_WORKFLOWS=$'lint.yml\ntest-apps.yml apps={apps}\ndocs-dispatch.yml\nstale.yml\nwaiting.yml\nother-branch.yml\nunreadable.yml' DECISION=$OUT bash "$SCRIPT" dispatch 2>/dev/null)
+not_logged "unreadable: a listed run that can't be read: not dispatched" "^gh workflow run unreadable.yml"
 logged "dispatched lint on main" "^gh workflow run lint.yml -R $REPO --ref main$"
-logged "dispatched test-apps apps=matrix" "^gh workflow run test-apps.yml -R $REPO --ref main -f apps=matrix$"
+logged "dispatched test-apps apps=matrix (a count without a run is not busy)" "^gh workflow run test-apps.yml -R $REPO --ref main -f apps=matrix$"
 not_logged "docs-dispatch running on main: not dispatched (would cancel it)" "^gh workflow run docs-dispatch.yml"
+grep -q "Skipped docs-dispatch.yml: run 500 is in_progress on main" <<<"$DOUT" && ok "the skip names the run" || bad "the skip names the run" "$DOUT"
+logged "stale: listed running, completed when read: dispatched" "^gh workflow run stale.yml -R $REPO --ref main$"
+not_logged "waiting: a pending run on main: not dispatched" "^gh workflow run waiting.yml"
+logged "other-branch: another branch's run: dispatched" "^gh workflow run other-branch.yml -R $REPO --ref main$"
 
 echo "# minor, green -> merge"
 defaults

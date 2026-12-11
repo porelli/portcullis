@@ -433,18 +433,31 @@ Opened by .github/workflows/dependabot-automerge.yml. Further failures of the sa
   esac
 }
 
-busy() { # workflow file
-  local s n=0
-  for s in queued in_progress; do
-    n=$((n + $(api "repos/$REPO/actions/workflows/$1/runs?branch=$BASE_BRANCH&status=$s&per_page=1" | jq '.total_count // 0' || echo 0)))
+# busy <workflow file>: a run of it is queued, waiting or running on the
+# base branch (printed: "run <id> is <status>"). The status-filtered
+# list's total_count is never trusted (core #132 was skipped on a count
+# with no run behind it): each listed run of the base branch is read
+# itself and counts only while its own status is still not completed.
+# A run listed whose read fails counts (it may be running).
+busy() {
+  local s id st
+  for s in queued in_progress waiting pending requested; do
+    for id in $(api "repos/$REPO/actions/workflows/$1/runs?branch=$BASE_BRANCH&status=$s&per_page=10" \
+                | jq -r --arg b "$BASE_BRANCH" '.workflow_runs[]? | select(.head_branch == $b) | .id' || true); do
+      [[ "$id" =~ ^[0-9]+$ ]] || continue
+      st=$(api "repos/$REPO/actions/runs/$id" | jq -r --arg b "$BASE_BRANCH" 'select(.head_branch == $b) | .status // empty') || st=unknown
+      case $st in
+        queued|in_progress|waiting|pending|requested|unknown) echo "run $id is $st on $BASE_BRANCH"; return 0 ;;
+      esac
+    done
   done
-  [ "$n" -gt 0 ]
+  return 1
 }
 
 dispatch_act() {
   need_decision
   [ "$(field action)" = merge ] || die "dispatch only follows a merge"
-  local apps line wf rest args a
+  local apps line wf rest args a why
   apps=$(jq -r '.app | split(",") | if all(test("^[a-z0-9][a-z0-9_-]*$") and . != "tests") then join(" ") else "" end' <<<"$DECISION")
   while read -r line; do
     [ -n "$line" ] || continue
@@ -457,7 +470,7 @@ dispatch_act() {
     # Never start one while a run of it is queued or running on the branch:
     # the workflows' concurrency groups would cancel that run (e.g. a human
     # push's cache save or image publish). The merge was tested on the PR.
-    if busy "$wf"; then echo "Skipped $wf: a run is already queued or in progress on $BASE_BRANCH"; continue; fi
+    if why=$(busy "$wf"); then echo "Skipped $wf: $why"; continue; fi
     gh workflow run "$wf" -R "$REPO" --ref "$BASE_BRANCH" ${args[@]+"${args[@]}"}
     echo "Dispatched $wf on $BASE_BRANCH ${args[*]-}"
   done <<<"${POST_MERGE_WORKFLOWS:-}"
