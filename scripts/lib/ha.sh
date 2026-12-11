@@ -27,7 +27,8 @@
 KUBE_CNPG_NS="cnpg-system"
 KUBE_PG_CLUSTER="portcullis-pg"
 KUBE_CNPG_RELEASE="cnpg"
-# The pins (plan Amendment 1: CloudNativePG v1.30.2): the chart release
+# The pins (plan Amendment 1: CloudNativePG v1.30.2; the operator v1.30.3
+# since 2026-12-11, kube/ha/cnpg/values.yaml says why): the chart release
 # asset's sha256 (cloudnative-pg/charts cloudnative-pg-v0.29.2, appVersion
 # 1.30.2) and the operator image's index digest, which the values file must
 # name.
@@ -36,7 +37,7 @@ KUBE_CNPG_CHART_SHA256="9df3f074ecaa8af10277ad155899470618ea9a565d7c7c48187bdc78
 KUBE_CNPG_VALUES="kube/ha/cnpg/values.yaml"
 # The operator's RBAC (review I2: the chart runs with rbac.create false).
 KUBE_CNPG_RBAC="kube/ha/cnpg/rbac.yaml"
-KUBE_CNPG_IMAGE_DIGEST="sha256:f96f6be3d81ec93819b443c665c575c609342fca840df90d4d87dae314a5b913"
+KUBE_CNPG_IMAGE_DIGEST="sha256:9f17767e19b273220953f92a5554da7ed6b4aef8c99eae64340c3f8215136357"
 # The rw Service's selector (the primary) and its DNS name.
 KUBE_PG_PRIMARY_SELECTOR="cnpg.io/cluster=$KUBE_PG_CLUSTER,cnpg.io/instanceRole=primary"
 KUBE_PG_RW_HOST="$KUBE_PG_CLUSTER-rw.$KUBE_CNPG_NS.svc.cluster.local"

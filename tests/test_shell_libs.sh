@@ -7248,7 +7248,7 @@ OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot'; ha_install_cnpg
 case "$OUT" in *"the CloudNativePG pins don't hold: kube/ha/cnpg/cloudnative-pg-0.29.2.tgz has sha256 "*"not the pinned 9df3f074"*"rc=1") t_pass "ha_install_cnpg: a chart that isn't the pinned sha256 → refused, nothing installed" ;; *) t_fail "cnpg tampered chart: $OUT" ;; esac
 expect_eq "ha_install_cnpg: the refused chart never reached helm" "$(cat "$KS/helm-calls" 2>/dev/null | grep -c upgrade || true)" 0
 cp "$HERE/../kube/ha/cnpg/cloudnative-pg-0.29.2.tgz" "$CN/kube/ha/cnpg/"
-sed -i.bak 's/^  tag: .*/  tag: "1.30.2"/' "$CN/kube/ha/cnpg/values.yaml" && rm -f "$CN/kube/ha/cnpg/values.yaml.bak"
+sed -i.bak 's/^  tag: .*/  tag: "1.30.3"/' "$CN/kube/ha/cnpg/values.yaml" && rm -f "$CN/kube/ha/cnpg/values.yaml.bak"
 OUT="$(kt "PORTCULLIS_HOME='$CN' PORTCULLIS_ROOT='$WORK/cnroot'; ha_install_cnpg" 2>&1)"
 case "$OUT" in *"doesn't pin the operator image to sha256:f96f6be3"*"rc=1") t_pass "ha_install_cnpg: values without the pinned operator digest → refused" ;; *) t_fail "cnpg unpinned values: $OUT" ;; esac
 expect_eq "the argv grep covers scripts/lib/ha.sh" "$(printf '%s\n' "$HERE"/../scripts/lib/*.sh | grep -c '/ha\.sh$')" 1

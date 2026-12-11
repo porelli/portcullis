@@ -5185,8 +5185,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Core's PostgreSQL major upgrade (contract §13.19 "Core databases"):
-      # init on 17 through the CLI's pin, a forced failure rolled back from
-      # the dump, then 17 → 18 by `./portcullis db upgrade` through the
+      # init on 18 through the CLI's pin, a forced failure rolled back from
+      # the dump, then 18 → 19 by `./portcullis db upgrade` through the
       # Hub's pinned helper (the same-named Hub branch's).
       - name: .env and the CI override
         run: |
