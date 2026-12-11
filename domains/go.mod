@@ -5,11 +5,11 @@ go 1.27
 require (
 	filippo.io/age v1.4.0
 	github.com/aws/aws-sdk-go-v2 v1.49.0
-	github.com/aws/aws-sdk-go-v2/config v1.33.25
+	github.com/aws/aws-sdk-go-v2/config v1.33.26
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
 	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.3
 	github.com/aws/smithy-go v1.28.13
-	github.com/digitalocean/godo v1.249.0
+	github.com/digitalocean/godo v1.250.0
 	github.com/go-acme/lego/v4 v4.35.2
 	github.com/letsencrypt/pebble/v2 v2.10.3
 	github.com/libdns/cloudflare v0.2.2
@@ -78,7 +78,7 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
