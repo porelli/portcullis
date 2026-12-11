@@ -733,21 +733,27 @@ def mail_unwired_refuses() -> None:
     code, out = people_api("POST", "/api/me/email/verify", "bob")
     assert code == 409, f"POST /api/me/email/verify with mail off: HTTP {code} {m.scrub(str(out))[:300]}"
     # The restart's fxa-mail-check, watched while it runs (a failed start
-    # may be taken down with its containers).
+    # may be taken down with its containers). A run is a container AND its
+    # start: when the earlier restart already brought the mail-off env, this
+    # one's compose up starts the same exited one-shot container again
+    # (same id, a new StartedAt) — run 48475742067's flake skipped it by id.
+    def started(c: str) -> str:
+        return m.docker("inspect", "-f", "{{.State.StartedAt}}", c, check_rc=False).strip() if c else ""
     before = cid("fxa-mail-check")
-    seen: dict[str, tuple[str, str]] = {}
+    before_run = (before, started(before))
+    seen: dict[tuple[str, str], tuple[str, str]] = {}
     stop = threading.Event()
 
     def watch():
         while not stop.is_set():
             for c in m.docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}",
                               "--filter", "label=com.docker.compose.service=fxa-mail-check", check_rc=False).split():
-                if c == before or c in seen:
+                st = m.docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.StartedAt}}", c, check_rc=False).split()
+                if len(st) < 3 or (c, st[2]) == before_run or (c, st[2]) in seen:
                     continue
-                st = m.docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", c, check_rc=False).split()
-                if st and st[0] == "exited":
+                if st[0] == "exited":
                     lg = m.run("docker", "logs", c, timeout=60, check_rc=False)  # its line is on stderr
-                    seen[c] = (st[1], (lg.stdout + lg.stderr).strip())
+                    seen[(c, st[2])] = (st[1], (lg.stdout + lg.stderr).strip())
             stop.wait(0.5)
     w = threading.Thread(target=watch, daemon=True)
     w.start()
