@@ -3,7 +3,7 @@
 # Core's PostgreSQL major upgrades on Kubernetes (CloudNativePG, HA
 # included): contract §13.19 "Core databases", Hub design 2026-12-08 §4.2,
 # plan 4 part B. The data step is CloudNativePG's own offline in-place
-# upgrade (checked against CNPG 1.30.2: a higher major in spec.imageName
+# upgrade (checked against CNPG 1.30.2 and 1.30.3: a higher major in spec.imageName
 # stops every instance, records the old image in .status.pgDataImageInfo,
 # runs `pg_upgrade --link` in the Job <primary>-major-upgrade (backoffLimit
 # 0), swaps the directories, destroys the replicas' PVCs and re-clones

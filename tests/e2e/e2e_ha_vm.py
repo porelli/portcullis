@@ -1400,23 +1400,23 @@ def ha_vm_rolling_upgrade() -> None:
 
 
 def ha_vm_db_upgrade() -> None:
-    """Core's PostgreSQL 17 → 18 on CloudNativePG (database upgrades, plan 4
-    part B; the install starts on 17: e2e-ha-vm-setup.sh install) through
+    """Core's PostgreSQL 18 → 19 on CloudNativePG (database upgrades, plan 4
+    part B; the install starts on 18: e2e-ha-vm-setup.sh install) through
     ./portcullis db upgrade under the sign-in loop: fresh sign-ins fail only
     inside the upgrade's window (Keycloak and LLDAP are down by design) and
     every one passes again after it, and so does the signed-in session's
     portal (its misses, if any, inside the window too); nothing lost (Keycloak's users, LLDAP's
-    people, the canary rows); 3/3 on 18; the archive moves to its -pg18
+    people, the canary rows); 3/3 on 19; the archive moves to its -pg19
     serverName and gets a base backup there."""
     s: Session = state["session"]
     c = e2e_ha.pg_cluster()
-    assert e2e_ha.pg_data_major() == 17, f"the Cluster starts on PostgreSQL {e2e_ha.pg_data_major()}, not 17"
+    assert e2e_ha.pg_data_major() == 18, f"the Cluster starts on PostgreSQL {e2e_ha.pg_data_major()}, not 18"
     srv0 = [p["parameters"].get("serverName", "") for p in c["spec"].get("plugins", []) if p["name"] == "barman-cloud.cloudnative-pg.io"]
     e2e_ha.psql_db("postgres", "DROP TABLE IF EXISTS e2e_dbup; CREATE TABLE e2e_dbup (n int PRIMARY KEY, v text NOT NULL);"
                                "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 20000) g;")
     before = e2e_ha.pg_data_digest()
-    note(f"ha_vm_db_upgrade: on 17 ({c['spec']['imageName'].split('@')[0]}), archive {srv0}; {len(before['keycloak_users'])} Keycloak users, lldap {before['lldap']}")
-    # This checkout's images.json (PostgreSQL 18) onto vm1's install.
+    note(f"ha_vm_db_upgrade: on 18 ({c['spec']['imageName'].split('@')[0]}), archive {srv0}; {len(before['keycloak_users'])} Keycloak users, lldap {before['lldap']}")
+    # This checkout's images.json (PostgreSQL 19) onto vm1's install.
     with open("charts/portcullis/images.json") as f:
         vm("vm1", "cat > ~/portcullis/charts/portcullis/images.json", inp=f.read())
     res: dict = {}
@@ -1448,22 +1448,22 @@ def ha_vm_db_upgrade() -> None:
     note(f"ha_vm_db_upgrade: the upgrade took {took:.0f} s; fresh sign-ins {len(failed)} of {len(fresh)} failed "
          f"({(failed[0] if failed else 0):.0f}–{(failed[-1] if failed else 0):.0f} s); the signed-in session missed "
          f"{len([1 for _, ok in kept if not ok])} of {len(kept)}")
-    assert "Core's PostgreSQL is 18" in out, f"db upgrade didn't end ok: {out[-1500:]}"
+    assert "Core's PostgreSQL is 19" in out, f"db upgrade didn't end ok: {out[-1500:]}"
     assert not failed or failed[-1] <= took + 120, f"a fresh sign-in failed {failed[-1] - took:.0f} s after the upgrade ended (> 120)"
     assert all(ok for _, ok in fresh[-10:]), "the last sign-ins after the upgrade didn't all pass"
     missed = [t for t, ok in kept if not ok]
     assert not missed or missed[-1] <= took + 120, f"the signed-in session missed the portal {missed[-1] - took:.0f} s after the upgrade ended (> 120)"
     assert all(ok for _, ok in kept[-10:]), "the signed-in session doesn't open the portal after the upgrade"
-    wait_for("CNPG 3/3 on 18", lambda: not e2e_ha.cnpg_unsettled(e2e_ha.pg_cluster()) and e2e_ha.pg_data_major() == 18, 1200, 10)
+    wait_for("CNPG 3/3 on 19", lambda: not e2e_ha.cnpg_unsettled(e2e_ha.pg_cluster()) and e2e_ha.pg_data_major() == 19, 1200, 10)
     why = e2e_ha.pg_data_kept(before, e2e_ha.pg_data_digest())
     assert not why, f"the data changed: {why}"
     for p in pods(e2e_ha.PG_NS, "cnpg.io/podRole=instance"):
         v = K("-n", e2e_ha.PG_NS, "exec", p["metadata"]["name"], "-c", "postgres", "--", "psql", "-XtAq", "-c", "SHOW server_version_num;").strip()
-        assert v.startswith("18"), f"{p['metadata']['name']} runs {v}"
+        assert v.startswith("19"), f"{p['metadata']['name']} runs {v}"
     c = e2e_ha.pg_cluster()
     srv = [p["parameters"].get("serverName", "") for p in c["spec"].get("plugins", []) if p["name"] == "barman-cloud.cloudnative-pg.io"]
     if srv0:
-        assert srv == [srv0[0] + "-pg18"], f"the archive's serverName after the upgrade: {srv} (want {srv0[0]}-pg18)"
+        assert srv == [srv0[0] + "-pg19"], f"the archive's serverName after the upgrade: {srv} (want {srv0[0]}-pg19)"
 
         # The new archive's first base backup: the one `up` starts after
         # the upgrade (kube_backup_after_release, portcullis-pg-base-*), made
@@ -3098,7 +3098,7 @@ def main() -> int:
         check("admin signs in (a setup link, a virtual passkey) through a main ingress node", signed_in)
 
         check("ha_vm_pebble_issue_sni: the front door issues from Pebble; every ingress node serves it by SNI", ha_vm_pebble_issue_sni)
-        check("ha_vm_db_upgrade: core PostgreSQL 17 → 18 on CNPG under the sign-in loop; outage bounded to the window, nothing lost", ha_vm_db_upgrade)
+        check("ha_vm_db_upgrade: core PostgreSQL 18 → 19 on CNPG under the sign-in loop; outage bounded to the window, nothing lost", ha_vm_db_upgrade)
         check("ha_vm_same_site_reach: same-site probes don't count; cross-site probers do", ha_vm_same_site_reach)
         check("ha_vm_partition: the minority self-fences, a writer on it fails, checksums equal the majority's", ha_vm_partition)
         check("ha_vm_snr_without_workers: no worker-labelled peers: an isolated agent never resets; with no agent running an isolated server self-fences", ha_vm_snr_without_workers)

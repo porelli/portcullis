@@ -32,9 +32,9 @@ CORE_BUILT = ("group-gate", "enroll", "domains", "mcp-gate", "wg")
 ABSENT = ("socket-proxy-traefik", "socket-proxy-hub", "mail", "mailctl", "mail-resolver", "mail-cert")
 # Services whose Kubernetes form runs another image than compose's (plan
 # Task 23): Postgres is a CloudNativePG Cluster there, on the operator's
-# Postgres image (CloudNativePG 1.30.2's default, PostgreSQL 18; the index
-# digest), compose's postgres:18 alpine image stays Docker / Podman's.
-KUBE_IMAGES = {"postgres": "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453"}
+# Postgres image (CloudNativePG 1.30.3's default, PostgreSQL 19; the index
+# digest), compose's postgres:19 alpine image stays Docker / Podman's.
+KUBE_IMAGES = {"postgres": "ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie@sha256:d8fa1853a8fa8f124d1396b410ab1f94ba5d143dc631ce8b017e32122225e4b3"}
 # Kubernetes-only images without a compose service (HA, core Task 36 ruling
 # R36-15): the rebalancer (charts/portcullis/templates/descheduler.yaml;
 # its gate is the Hub's own binary since R36-21), the index digest from

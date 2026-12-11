@@ -793,15 +793,21 @@ def images_json_pg() -> str:
         return json.load(f)["images"]["postgres"]
 
 
+# The major ha_db_upgrade starts from (e2e-ha-k3d-phases.sh E2E_HA_PG_OLD):
+# the one existing installs run.
+PG_OLD = 18
+
+
 def db_upgrade() -> None:
-    """CNPG 17 → 18 through ./portcullis db upgrade: the chart guard keeps a
-    plain `up` on 17; the HA preconditions refuse (a maintenance window, a
+    """CNPG PG_OLD (18, the major existing installs run) → images.json's
+    (19) through ./portcullis db upgrade: the chart guard keeps a plain `up`
+    on the old major; the HA preconditions refuse (a maintenance window, a
     cordoned server), nothing changed; a forced failure of CloudNativePG's
     Job (a reg* column pg_upgrade refuses) rolls back by the image; then
-    the real upgrade: data intact, 3/3 on 18, a new archive name, sign-in
+    the real upgrade: data intact, 3/3 on the new major, a new archive name, sign-in
     back; a second run is a no-op."""
     c = pg_cluster()
-    assert pg_data_major() == 17, f"the Cluster starts on PostgreSQL {pg_data_major()}, not 17 (e2e-ha-k3d-phases.sh init pins 17)"
+    assert pg_data_major() == PG_OLD, f"the Cluster starts on PostgreSQL {pg_data_major()}, not {PG_OLD} (e2e-ha-k3d-phases.sh init pins {PG_OLD})"
     old_image = c["spec"]["imageName"]
     # --resume with no upgrade recorded releases nodeadm's hold (one an
     # interrupted run left: a kept cluster's earlier run, cancelled).
@@ -811,16 +817,19 @@ def db_upgrade() -> None:
                         "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 5000) g;")
     before = pg_data_digest()
     kc_replicas = keycloak_replicas()
-    # images.json back to the checkout's (PostgreSQL 18): a plain up keeps 17.
+    # images.json back to the checkout's (the new major): a plain up keeps
+    # the old one.
     subprocess.run(["git", "checkout", "--", "charts/portcullis/images.json"], check=True, timeout=30)
     target = images_json_pg()
-    assert ":18." in target, f"the checkout's images.json postgres is {target}"
+    m = re.search(r":([0-9]+)\.", target)
+    assert m and int(m.group(1)) > PG_OLD, f"the checkout's images.json postgres is {target}, not newer than {PG_OLD}"
+    new = int(m.group(1))
     rc, out = cli("db", "status")
-    assert rc == 0 and "PostgreSQL 17" in out and "pending:   PostgreSQL 17 → 18" in out, f"db status: {rc} {out[-600:]}"
+    assert rc == 0 and f"PostgreSQL {PG_OLD}" in out and f"pending:   PostgreSQL {PG_OLD} → {new}" in out, f"db status: {rc} {out[-600:]}"
     rc, out = cli("up", timeout=1800)
-    assert rc == 0, f"a plain up with images.json on 18 failed: {out[-800:]}"
-    assert pg_cluster()["spec"]["imageName"] == old_image and pg_data_major() == 17, "a plain up changed the Cluster's major"
-    note("ha_db_upgrade: a plain up with images.json on 18 kept the Cluster on 17 (the guard's pin)")
+    assert rc == 0, f"a plain up with images.json on {new} failed: {out[-800:]}"
+    assert pg_cluster()["spec"]["imageName"] == old_image and pg_data_major() == PG_OLD, "a plain up changed the Cluster's major"
+    note(f"ha_db_upgrade: a plain up with images.json on {new} kept the Cluster on {PG_OLD} (the guard's pin)")
 
     def refused(why: str, want: str) -> None:
         rc, out = cli("db", "upgrade", "--yes")
@@ -830,7 +839,7 @@ def db_upgrade() -> None:
         # target (a maintenance window drains its node's instance itself,
         # so readiness isn't the refusal's to keep).
         c2 = pg_cluster()
-        assert c2["spec"]["imageName"] == old_image and pg_data_major() == 17 and not c2["status"].get("targetPGDataImageInfo"), \
+        assert c2["spec"]["imageName"] == old_image and pg_data_major() == PG_OLD and not c2["status"].get("targetPGDataImageInfo"), \
             f"{why}: the Cluster changed ({c2['spec']['imageName']}, {c2['status'].get('phase')})"
         assert not [j for j in Kj("-n", PG_NS, "get", "jobs")["items"] if j["metadata"]["name"].endswith("-major-upgrade")], f"{why}: an upgrade Job exists"
         # Keycloak never stopped (a drain may leave one replica Pending:
@@ -859,9 +868,9 @@ def db_upgrade() -> None:
     psql_db("postgres", "DROP TABLE IF EXISTS e2e_dbup_fail; CREATE TABLE e2e_dbup_fail (p regproc); INSERT INTO e2e_dbup_fail VALUES ('now');")
     t = time.time()
     rc, out = cli("db", "upgrade", "--yes")
-    assert rc != 0 and "rolled back, PostgreSQL 17 runs as before" in out, f"the forced failure: {rc} {out[-1200:]}"
+    assert rc != 0 and f"rolled back, PostgreSQL {PG_OLD} runs as before" in out, f"the forced failure: {rc} {out[-1200:]}"
     note(f"ha_db_upgrade: the forced Job failure rolled back in {time.time() - t:.0f} s")
-    wait_for("CNPG healthy on 17 again", lambda: not cnpg_unsettled(pg_cluster()) and pg_data_major() == 17, 600, 5)
+    wait_for(f"CNPG healthy on {PG_OLD} again", lambda: not cnpg_unsettled(pg_cluster()) and pg_data_major() == PG_OLD, 600, 5)
     assert pg_cluster()["spec"]["imageName"] == old_image, "the rollback left another image"
     assert not [j for j in Kj("-n", PG_NS, "get", "jobs")["items"] if j["metadata"]["name"].endswith("-major-upgrade")], "the failed Job is still there"
     why = pg_data_kept(before, pg_data_digest())
@@ -873,21 +882,21 @@ def db_upgrade() -> None:
     t = time.time()
     rc, out = cli("db", "upgrade", "--yes")
     took = time.time() - t
-    assert rc == 0 and "Core's PostgreSQL is 18" in out, f"db upgrade: {rc} {out[-1500:]}"
-    note(f"ha_db_upgrade: 17 → 18 in {took:.0f} s")
+    assert rc == 0 and f"Core's PostgreSQL is {new}" in out, f"db upgrade: {rc} {out[-1500:]}"
+    note(f"ha_db_upgrade: {PG_OLD} → {new} in {took:.0f} s")
     c = pg_cluster()
-    assert pg_data_major() == 18 and c["spec"]["imageName"] == target, f"after: data {pg_data_major()}, image {c['spec']['imageName']}"
-    wait_for("CNPG 3/3 on 18", lambda: not cnpg_unsettled(pg_cluster()), 900, 10)
-    assert psql_db("postgres", "SHOW server_version_num;").startswith("18"), "the server isn't 18"
+    assert pg_data_major() == new and c["spec"]["imageName"] == target, f"after: data {pg_data_major()}, image {c['spec']['imageName']}"
+    wait_for(f"CNPG 3/3 on {new}", lambda: not cnpg_unsettled(pg_cluster()), 900, 10)
+    assert psql_db("postgres", "SHOW server_version_num;").startswith(str(new)), f"the server isn't {new}"
     why = pg_data_kept(before, pg_data_digest())
     assert not why, f"the data changed: {why}"
     for p in pods(PG_NS, "cnpg.io/podRole=instance"):
         v = K("-n", PG_NS, "exec", p["metadata"]["name"], "-c", "postgres", "--", "psql", "-XtAq", "-c", "SHOW server_version_num;").strip()
-        assert v.startswith("18"), f"{p['metadata']['name']} runs {v}"
+        assert v.startswith(str(new)), f"{p['metadata']['name']} runs {v}"
     settle()
     state["session"].assert_open("after the upgrade")
     # A fresh sign-in through Keycloak on the upgraded database.
-    wait_for("a fresh sign-in on PostgreSQL 18", lambda: state["session"].signin(), 180, 10)
+    wait_for(f"a fresh sign-in on PostgreSQL {new}", lambda: state["session"].signin(), 180, 10)
     rc, out = cli("db", "upgrade", "--yes")
     assert rc == 0 and "nothing to upgrade" in out, f"a second run: {rc} {out[-400:]}"
     psql_db("postgres", "DROP TABLE e2e_dbup;")
@@ -2396,7 +2405,7 @@ def main() -> int:
             state["session"].assert_open("after the setup link")
         check("admin signs in (a setup link, a virtual passkey) through an ingress node", signed_in)
         check("ha_keycloak_cluster: every Keycloak replica in one cluster view (DNS_PING)", keycloak_cluster)
-        check("ha_db_upgrade: core PostgreSQL 17 → 18 on CNPG; the guard, refused preconditions, a forced failure rolled back, data intact", db_upgrade)
+        check("ha_db_upgrade: core PostgreSQL 18 → 19 on CNPG; the guard, refused preconditions, a forced failure rolled back, data intact", db_upgrade)
         check("ha_cnpg_failover: the primary pod, then its node; writes resume within 60 s, no committed row lost", cnpg_failover)
         check("ha_sentinel_promotion: the master pod deleted, a replica promoted, the session kept", sentinel_promotion)
         check("ha_sentinel_stale: a Sentinel naming the replica leaves the clients' Service, restarts, names the master in 90 s; 30 sign-ins, ≤ 3 failed",
