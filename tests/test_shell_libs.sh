@@ -7451,6 +7451,32 @@ PY
     "$(pyrun summary | awk '$1 == "rows:users" {print $2}')" "$want"
   expect_eq "lldap_convert (python): the Postgres side normalises the same way" \
     "$(pyrun rowsql | grep -c "to_char(\"creation_date\", 'YYYY-MM-DD HH24:MI:SS.US')\|encode(\"password_hash\", 'hex')")" 1
+  # The dump writes every timestamp already at microseconds (the digest's
+  # half-even rounding), never the nanosecond text: Postgres rounds that
+  # through a double, so a value ending in exactly 500 ns could land on the
+  # other microsecond and refuse a good conversion (e2e-k3s, 2026-12-11:
+  # "changed the rows of jwt_refresh_storage"). timestamptz gets +00, as
+  # the digest reads a value without an offset as UTC.
+  python3 - "$PYD/t.db" <<'PY'
+import sqlite3, sys
+d = sqlite3.connect(sys.argv[1])
+d.executescript("""create table metadata (version integer, private_key_hash blob, private_key_location text);
+insert into metadata values (11, x'aa', 'seed');
+create table users (user_id text, uuid text, password_hash blob, creation_date text, flag integer);
+insert into users values ('a', 'u-1', NULL, '2026-11-21T16:22:53.123456500+00:00', 1);
+insert into users values ('b', 'u-2', NULL, '2026-11-21 16:22:53.999999700', 0);
+create table jwt_refresh_storage (refresh_token_hash integer, user_id text, expiry_date text);
+insert into jwt_refresh_storage values (7, 'a', '2026-12-11 00:37:36.000001500');
+insert into jwt_refresh_storage values (8, 'b', '2026-12-11T01:37:36.25+01:00');
+create table groups (group_id integer, display_name text, uuid text);
+create table memberships (user_id text, group_id integer);""")
+d.commit()
+PY
+  echo '{"users":{"user_id":"character varying","uuid":"character varying","password_hash":"bytea","creation_date":"timestamp without time zone","flag":"boolean"},"jwt_refresh_storage":{"refresh_token_hash":"bigint","user_id":"character varying","expiry_date":"timestamp with time zone"},"groups":{"group_id":"integer","display_name":"text","uuid":"text"},"memberships":{"user_id":"text","group_id":"integer"},"metadata":{}}' > "$PYD/tcols"
+  OUT="$({ cat "$PYD/tcols"; cat "$PYD/t.db"; } | python3 -c "$_LLDAP_CONVERT_PY" sql "users groups memberships jwt_refresh_storage" 2>&1)"
+  expect_eq "lldap_convert (python): the dump's timestamps are the digest's microseconds (half-even, carry, UTC +00 for timestamptz), never the nanosecond text" \
+    "$(printf '%s\n' "$OUT" | grep -oE "'2026-1[12]-[0-9]{2} [0-9:]{8}[^']*'" | tr '\n' ' ')" \
+    "'2026-11-21 16:22:53.123456' '2026-11-21 16:22:54.000000' '2026-12-11 00:37:36.000002+00' '2026-12-11 00:37:36.250000+00' "
 fi
 # Review M8: the converted lldap_restore never outlives a failed restore.
 OUT="$(kt "kube_lldap_convert_backup() { KUBE_LLDAP_CONVERTED=true; }; _kube_pg_exec() { echo \"PG \$*\" >> '$LC/m8'; }

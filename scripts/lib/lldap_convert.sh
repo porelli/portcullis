@@ -16,7 +16,9 @@
 #      exec stdin) instead of the sqlite3 shell, which no image here has;
 #   3. the sanitizing: done by type, not by sed — every value is written as
 #      the TARGET column's type (information_schema): bytea as '\x…', a
-#      boolean from 0/1, the rest as quoted text; the doc's setval of
+#      boolean from 0/1, a timestamp at the digest's microseconds (never
+#      Postgres's own rounding of the nanosecond text), the rest as
+#      quoted text; the doc's setval of
 #      groups.group_id; one transaction;
 #   4. the insert: psql in the primary (as postgres over the socket,
 #      ON_ERROR_STOP, the whole dump one transaction);
@@ -78,6 +80,11 @@ def lit(v, t):
         raise SystemExit(f"a value for a boolean column isn't 0 / 1")
     if isinstance(v, bytes):
         raise SystemExit(f"a blob for a {t} column")
+    if t.startswith("timestamp"):
+        # The digest's microseconds, never the nanosecond text: Postgres
+        # rounds that through a double and could land on the other
+        # microsecond (a good conversion refused). +00: ts_norm gives UTC.
+        return "'" + ts_norm(v, t) + ("+00" if t == "timestamp with time zone" else "") + "'"
     if isinstance(v, (int, float)) and t not in ("text", "character varying"):
         return repr(v)
     return "'" + str(v).replace("'", "''") + "'"
