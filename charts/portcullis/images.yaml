@@ -4,7 +4,7 @@
 # Keycloak, resolved to a digest by ./portcullis up / upgrade (K1).
 images:
   alertmanager: docker.io/prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
-  blackbox: docker.io/prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
+  blackbox: docker.io/prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
   descheduler: registry.k8s.io/descheduler/descheduler:v0.37.0@sha256:88deef34ff5c85cb69676d7073dd641bd5c35b156bc1ef4a35ca8fbf9644da98
   dns-tool:
     tag_ref: ghcr.io/porelli/portcullis-domains:edge
@@ -21,7 +21,7 @@ images:
     tag_ref: ghcr.io/porelli/portcullis-hub:edge
   keycloak:
     tag_ref: ghcr.io/porelli/portcullis-keycloak:edge
-  lldap: docker.io/lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284
+  lldap: docker.io/lldap/lldap:v0.6.4-alpine-rootless@sha256:98f9d3d5f73e8390fdb4a01bb571e3aa8a0b317724e7641f4bbb5f4219e37e58
   mcp-gate:
     tag_ref: ghcr.io/porelli/portcullis-mcp-gate:edge
   postgres: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453

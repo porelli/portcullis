@@ -476,7 +476,7 @@ services:
 
   lldap:
     # -rootless: runs as lldap (uid 1000), /data is lldap-owned in the image.
-    image: docker.io/lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284
+    image: docker.io/lldap/lldap:v0.6.4-alpine-rootless@sha256:98f9d3d5f73e8390fdb4a01bb571e3aa8a0b317724e7641f4bbb5f4219e37e58
     <<: *hardening
     read_only: true
     tmpfs:
@@ -1806,7 +1806,7 @@ services:
     restart: unless-stopped
 
   blackbox:
-    image: docker.io/prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
+    image: docker.io/prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
     profiles: [monitoring]
     <<: *hardening
     user: "65534:65534"
