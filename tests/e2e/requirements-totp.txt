@@ -2,6 +2,6 @@
 # RFC 6238 codes from a mature library, never a hand-rolled HMAC. Its own
 # file so requirements.txt (unhashed) and this one (--require-hashes,
 # wheels only) don't mix (P8). Hashes of every published file.
-pyotp==2.12.3 \
-    --hash=sha256:54ee3cade7d64d0dbc3a141a296b9a106c99066487a92e4af4151fc3999d4912 \
-    --hash=sha256:95d8c9b14185fea053f5ef3efa6d3269645ffe4e25a4575fcb9f684f43a4c236
+pyotp==2.12.4 \
+    --hash=sha256:1b7e4acda5f95b0bec4909fa0e49312f794f43578ff7ba91a930e63ad3a113e0 \
+    --hash=sha256:3ec3b8eca50dbd6d62318f12449ea27fb289c6f38dc4b9f69e2eaaee17b7e215
