@@ -2,7 +2,7 @@ module github.com/portcullis/e2e-mcpclient
 
 go 1.27
 
-require github.com/modelcontextprotocol/go-sdk v1.9.0
+require github.com/modelcontextprotocol/go-sdk v1.9.1
 
 require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
