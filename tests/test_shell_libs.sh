@@ -4271,6 +4271,31 @@ case "$HC_OUT" in
 esac
 case "$HC_OUT" in *vault-1*|*"exit 1: old"*) t_fail "stack_compose_up health report: a healthy container or an old check listed: $HC_OUT" ;; *) t_pass "stack_compose_up health report: healthy containers and older checks left out" ;; esac
 
+# ── a host port already taken: the failed up names what listens on it ──
+# (CI 2026-12-12: :443 held on fresh runners before Traefik's first start).
+mkdir -p "$WORK/pbbin"
+{ printf '#!/usr/bin/env bash\n'; cat "$WORK/stub-version"; cat <<'STUB'
+case "$*" in
+  "compose --project-directory "*" up "*)
+    echo "Container portcullis-traefik-1 Starting"
+    echo "Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint portcullis-traefik-1 (f1): failed to bind host port for 0.0.0.0:443:172.18.0.10:8443/tcp: address already in use" >&2
+    echo "Error response from daemon: failed to bind host port [::]:80/tcp: address already in use" >&2
+    exit 1 ;;
+  "compose --project-directory "*" ps -aq") ;;
+esac
+exit 0
+STUB
+} > "$WORK/pbbin/docker"
+printf '#!/bin/sh\necho "LISTEN 0 511 0.0.0.0:443 0.0.0.0:* (stub for $*)"\n' > "$WORK/pbbin/ss"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/pbbin/sudo"
+chmod +x "$WORK/pbbin/docker" "$WORK/pbbin/ss" "$WORK/pbbin/sudo"
+PB_OUT="$( (PATH="$WORK/pbbin:$PATH"; CONTAINER_RUNTIME=docker; rt_up traefik; echo "rc=$?") 2>&1)"
+case "$PB_OUT" in
+  *"Container portcullis-traefik-1 Starting"*"address already in use"*"host port 443 is already taken; what listens on it:"*"LISTEN 0 511 0.0.0.0:443"*"sport = :443"*"host port 80 is already taken"*"rc=1") t_pass "stack_compose_up: a host port already in use names what listens on it (the host port, not the container's; IPv6 too), the up's output still shown, the failure kept" ;;
+  *) t_fail "stack_compose_up port holders: $PB_OUT" ;;
+esac
+case "$PB_OUT" in *"port 8443 is"*) t_fail "stack_compose_up port holders: the container port named: $PB_OUT" ;; *) t_pass "stack_compose_up port holders: the container port isn't taken for the host's" ;; esac
+
 # ── a failed up while a dependency is still starting: wait, one more up ──
 # (test server 2026-11-13 finding A). The stub's up fails while
 # $SU/kc-health isn't "healthy"; keycloak's state / restart count / health
