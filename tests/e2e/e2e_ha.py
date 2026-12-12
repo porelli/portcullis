@@ -76,7 +76,8 @@ Scenarios (main):
                          keycloak-discovery).
   ha_rebalance           (R36-15) every replicated core pod without a claim
                          packed onto one server (the others cordoned, their
-                         pods deleted), then uncordoned: the descheduler
+                         pods deleted, then a sign-in served on the packed
+                         layout), then uncordoned: the descheduler
                          spreads them again within 10 min, at most 3 of the
                          sign-ins made meanwhile fail.
   ha_coredns_node_kill   (carry) the node of a CoreDNS replica killed: a
@@ -1276,14 +1277,64 @@ def second_hub(name: str) -> dict:
     labels = dict(live["metadata"].get("labels", {}))
     labels.pop("pod-template-hash", None)
     labels["portcullis.io/component"] = "hub-e2e-second"
+    labels["portcullis.io/e2e-second"] = name  # its copies of the Hub's NetworkPolicies
     return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": NS, "labels": labels,
             "annotations": live["metadata"].get("annotations", {})}, "spec": spec}
+
+
+def label_selects(sel: dict, labels: dict) -> bool:
+    """A LabelSelector (matchLabels + matchExpressions) against labels."""
+    if any(labels.get(k) != v for k, v in (sel.get("matchLabels") or {}).items()):
+        return False
+    for e in sel.get("matchExpressions") or []:
+        k, op, vals = e["key"], e["operator"], e.get("values") or []
+        if op == "In":
+            ok = k in labels and labels[k] in vals
+        elif op == "NotIn":
+            ok = not (k in labels and labels[k] in vals)
+        elif op == "Exists":
+            ok = k in labels
+        elif op == "DoesNotExist":
+            ok = k not in labels
+        else:
+            raise AssertionError(f"selector operator {op!r}")
+        if not ok:
+            return False
+    return True
+
+
+def second_hub_policies(policies: list[dict], hub_labels: dict, second_labels: dict, name: str) -> list[dict]:
+    """The second Hub's copies of the NetworkPolicies that select the Hub
+    but not the second pod (its component differs: the chart's kube-api,
+    hub-to-nodeadm, hub-to-log-ports), each selecting that pod alone. Without
+    them default-deny refuses its new connections to the kube API: the
+    Lease (k3d run 48848422671). The same network as the Hub, nothing more."""
+    out = []
+    for p in policies:
+        sel = p["spec"].get("podSelector") or {}
+        if not label_selects(sel, hub_labels) or label_selects(sel, second_labels):
+            continue
+        spec = json.loads(json.dumps(p["spec"]))
+        spec["podSelector"] = {"matchLabels": {"portcullis.io/e2e-second": name}}
+        out.append({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+                    "metadata": {"name": f"{name}-{p['metadata']['name']}"[:63].rstrip("-"),"namespace": p["metadata"]["namespace"],
+                                 "labels": {"portcullis.io/e2e-second": name}},
+                    "spec": spec})
+    return out
 
 
 def hub_lease_handover() -> None:
     h0 = wait_for("the Lease held by a Hub pod", lambda: lease_holder() in hub_pods() and lease_holder(), 120)
     other = f"hub-e2e-second-{int(time.time()) % 10000}"
-    K("apply", "-f", "-", inp=json.dumps(second_hub(other)))
+    pod = second_hub(other)
+    hub_labels = next(p for p in pods(NS, "portcullis.io/component=hub") if ready(p))["metadata"].get("labels", {})
+    # Its copies of the Hub's policies first, so even its first connection
+    # to the kube API is the Hub's path (never a race with kube-router).
+    pols = second_hub_policies(Kj("-n", NS, "get", "networkpolicies")["items"], hub_labels, pod["metadata"]["labels"], other)
+    assert any(p["metadata"]["name"].endswith("-kube-api") for p in pols), \
+        f"no copy of the Hub's kube-api NetworkPolicy for {other}: {[p['metadata']['name'] for p in pols]}"
+    K("apply", "-f", "-", inp=json.dumps({"apiVersion": "v1", "kind": "List", "items": pols}))
+    K("apply", "-f", "-", inp=json.dumps(pod))
     try:
         # Its container running (it is never Ready as a standby: readiness
         # is GET /healthz on :8888, and it listens only once it leads).
@@ -1393,6 +1444,7 @@ def hub_lease_handover() -> None:
         assert d <= grace + LEASE_S + 2 * retry + 10, f"handover took {d:.1f} s (> grace {grace} s + LeaseDuration {LEASE_S} s + 2 jittered retries + 10 s)"
     finally:
         K("-n", NS, "delete", "pod", other, "--wait=false", ok=False)
+        K("-n", NS, "delete", "networkpolicy", "-l", f"portcullis.io/e2e-second={other}", "--wait=false", ok=False)
         K("-n", NS, "scale", "deployment/hub", "--replicas=1")
         # The Hub back and answering before the next scenario: it waits a
         # LeaseDuration for the second pod's Lease, and only then listens.
@@ -1694,8 +1746,9 @@ def n_minus_1() -> None:
 def rebalance() -> None:
     """R36-15: every replicated core pod without a claim packed onto one
     server (the other servers cordoned, their pods deleted, all Ready off
-    them: on it, or on the small agent where a spread allows), then
-    the others uncordoned: the descheduler (a CronJob every 3 min, after its
+    them: on it, or on the small agent where a spread allows; then a
+    sign-in served by the packed layout), then the others uncordoned: the
+    descheduler (a CronJob every 3 min, after its
     gate sees every primary-site node Ready) spreads them again within 10
     min (placement_problems empty), with at most 3 of the sign-ins made
     meanwhile failing."""
@@ -1740,6 +1793,21 @@ def rebalance() -> None:
             assert not off, f"still on the cordoned {others}: {off}"
             return True
         wait_for(f"every movable replica Ready off {others}", packed, 600, 5)
+        # Ready isn't serving yet: the packing deleted replicas directly (no
+        # PodDisruptionBudget), maybe every replica of one (both
+        # forward-auths, k3d run 48848422671), and Traefik's health checks
+        # reach a StatefulSet pod by its headless name, which exists only
+        # once the pod is Ready (then a check interval). That tail of the
+        # packing's own outage is no rebalance: the packed layout must serve
+        # a sign-in before the others are uncordoned and the window opens.
+        t_ready, tries = time.time(), [0]
+
+        def serving() -> bool:
+            tries[0] += 1
+            return s.signin()
+        wait_for("the packed layout serving a sign-in", serving, 180, 2)
+        note(f"ha_rebalance: the packed layout served a sign-in {time.time() - t_ready:.0f} s after every replica was Ready "
+             f"({tries[0] - 1} failed before)")
     finally:
         for n in others:
             K("uncordon", n, ok=False)

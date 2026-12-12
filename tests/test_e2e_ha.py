@@ -342,6 +342,134 @@ class KeycloakView(unittest.TestCase):
         self.assertIsNone(m.keycloak_view_size("nothing here"))
 
 
+class RebalanceCountsFromServing(unittest.TestCase):
+    """ha_rebalance counts sign-ins only once the packed layout serves one
+    (k3d run 48848422671 attempt 1: the packing deleted both forward-auth
+    replicas — a direct delete, no PodDisruptionBudget —, they were Ready
+    again, but Traefik's health checks of their per-pod names still failed
+    for 10 s (no headless record while they weren't Ready): 5 sign-ins
+    answered 503 before the descheduler had moved anything, and failed the
+    rebalance's limit). The packed layout's own recovery happens while the
+    others are still cordoned; the window measures the rebalance."""
+
+    def setUp(self):
+        self.events: list[str] = []
+        self.answers = [False] * 5 + [True] * 200
+        clock = [1000.0]
+        test = self
+
+        class FakeSession:
+            page = mock.Mock(url="https://portcullis.local/")
+
+            def signin(self):
+                ok = test.answers.pop(0)
+                test.events.append(f"signin:{'ok' if ok else 'fail'}")
+                return ok
+
+        def wl(kind, name):
+            return {"kind": kind, "metadata": {"name": name},
+                    "spec": {"replicas": 2, "selector": {"matchLabels": {"app": name}}, "template": {"spec": {"volumes": []}}},
+                    "status": {"readyReplicas": 2}}
+        workloads = {"deployments": [wl("Deployment", "keycloak"), wl("Deployment", "sessions-sentinel")],
+                     "statefulsets": [wl("StatefulSet", "forward-auth")]}
+        servers = {"items": [{"metadata": {"name": f"s{i}"}} for i in range(3)]}
+
+        def kj(*argv, **kw):
+            if argv[:2] == ("get", "nodes"):
+                return servers
+            if argv[-1] in workloads:
+                return {"items": workloads[argv[-1]]}
+            return {"items": []}
+
+        def k(*argv, **kw):
+            if argv and argv[0] in ("cordon", "uncordon"):
+                self.events.append(argv[0])
+            return ""
+        calls = {"n": 0}
+
+        def problems(*a):
+            calls["n"] += 1
+            return ["packed"] if calls["n"] == 1 else []
+        placement = type(sys)("placement")
+        placement.placement_problems = problems
+        patches = [mock.patch.object(m, "Kj", kj), mock.patch.object(m, "K", k),
+                   mock.patch.object(m, "pods", lambda ns, sel, ctx=None: []),
+                   mock.patch.object(m.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+                   mock.patch.object(m.time, "time", lambda: clock[0]),
+                   mock.patch.dict(sys.modules, {"placement": placement}),
+                   mock.patch.dict(m.state, {"session": FakeSession()})]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_packed_layout_recovers_before_the_window(self):
+        m.rebalance()
+        first_uncordon = self.events.index("uncordon")
+        # The failures happened while packed (the others cordoned), and a
+        # sign-in served before any node was uncordoned.
+        self.assertEqual(self.events[:first_uncordon].count("signin:fail"), 5)
+        self.assertIn("signin:ok", self.events[:first_uncordon])
+        self.assertNotIn("signin:fail", self.events[first_uncordon:])
+
+    def test_failures_in_the_window_still_fail(self):
+        self.answers = [True] + [False] * 4 + [True] * 200
+        with self.assertRaisesRegex(AssertionError, "4 of 5 sign-ins failed while rebalancing"):
+            m.rebalance()
+
+
+class SecondHubPolicies(unittest.TestCase):
+    """ha_hub_lease_handover's second Hub (component hub-e2e-second, out of
+    the hub Service) gets the Hub's own NetworkPolicies: the chart's
+    kube-api policy selects component in (hub, traefik), so without a copy
+    the second Hub's every new connection to the API was refused by
+    default-deny (kube-router answers icmp port unreachable) and it reached
+    the Lease only over a connection made before kube-router installed its
+    pod chain (k3d run 48848422671 attempt 2: "Error retrieving lease lock
+    ... connect: connection refused", the Lease never taken)."""
+
+    HUB = {"portcullis.io/component": "hub", "portcullis.io/net-portcullis": "true", "portcullis.io/egress": "true"}
+    SECOND = dict(HUB, **{"portcullis.io/component": "hub-e2e-second", "portcullis.io/e2e-second": "hub-e2e-second-1"})
+
+    def test_second_hub_pod_carries_its_policy_label(self):
+        live = {"metadata": {"name": "hub-1", "labels": dict(self.HUB, **{"pod-template-hash": "abc"}), "annotations": {}},
+                "spec": {"containers": [{"name": "hub"}], "volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "hub-data"}}], "nodeName": "n"},
+                "status": {"phase": "Running", "containerStatuses": [{"ready": True}]}}
+        with mock.patch.object(m, "pods", lambda ns, sel, ctx=None: [live]):
+            pod = m.second_hub("hub-e2e-second-1")
+        self.assertEqual(pod["metadata"]["labels"], self.SECOND)
+        self.assertEqual(pod["spec"]["volumes"], [{"name": "d", "emptyDir": {}}])
+
+    def pol(self, name, selector, types=("Egress",)):
+        return {"metadata": {"name": name, "namespace": m.NS, "uid": "u", "resourceVersion": "1", "labels": {"x": "y"}},
+                "spec": {"podSelector": selector, "policyTypes": list(types), "egress": [{"to": [{"ipBlock": {"cidr": "10.215.0.1/32"}}]}]}}
+
+    def test_only_policies_selecting_the_hub_but_not_the_second(self):
+        pols = [self.pol("kube-api", {"matchExpressions": [{"key": "portcullis.io/component", "operator": "In", "values": ["hub", "traefik"]}]}),
+                self.pol("hub-to-nodeadm", {"matchLabels": {"portcullis.io/component": "hub"}}),
+                self.pol("default-deny", {}, ("Ingress", "Egress")),
+                self.pol("egress-internet", {"matchLabels": {"portcullis.io/egress": "true"}}),
+                self.pol("to-postgres", {"matchExpressions": [{"key": "portcullis.io/component", "operator": "In", "values": ["keycloak"]}]}),
+                self.pol("not-hub", {"matchExpressions": [{"key": "portcullis.io/component", "operator": "NotIn", "values": ["hub"]}]})]
+        out = m.second_hub_policies(pols, self.HUB, self.SECOND, "hub-e2e-second-1")
+        self.assertEqual([p["metadata"]["name"] for p in out], ["hub-e2e-second-1-kube-api", "hub-e2e-second-1-hub-to-nodeadm"])
+        for p in out:
+            # Only that pod (its own label, which second_hub sets).
+            self.assertEqual(p["spec"]["podSelector"], {"matchLabels": {"portcullis.io/e2e-second": "hub-e2e-second-1"}})
+            self.assertEqual(p["metadata"]["labels"], {"portcullis.io/e2e-second": "hub-e2e-second-1"})
+            self.assertNotIn("uid", p["metadata"])
+            self.assertNotIn("resourceVersion", p["metadata"])
+            self.assertEqual(p["spec"]["egress"], [{"to": [{"ipBlock": {"cidr": "10.215.0.1/32"}}]}])
+
+    def test_selector_semantics(self):
+        self.assertTrue(m.label_selects({}, {"a": "1"}))
+        self.assertTrue(m.label_selects({"matchExpressions": [{"key": "a", "operator": "Exists"}]}, {"a": "1"}))
+        self.assertFalse(m.label_selects({"matchExpressions": [{"key": "a", "operator": "DoesNotExist"}]}, {"a": "1"}))
+        self.assertTrue(m.label_selects({"matchExpressions": [{"key": "b", "operator": "NotIn", "values": ["1"]}]}, {"a": "1"}))
+        self.assertFalse(m.label_selects({"matchLabels": {"a": "1", "b": "2"}}, {"a": "1"}))
+        with self.assertRaises(AssertionError):
+            m.label_selects({"matchExpressions": [{"key": "a", "operator": "Gt", "values": ["1"]}]}, {"a": "1"})
+
+
 class MtlsProbeVerdict(unittest.TestCase):
     """R36-22c: a peer without the cluster's certificate is refused; a closed
     port never counts as a refusal."""
