@@ -270,7 +270,7 @@ jobs:
             --mtime="@$(git log -1 --format=%ct "$GITHUB_REF_NAME")" -cf - "$N" | gzip -n > "dist/$N.tar.gz"
           (cd dist && sha256sum "$N.tar.gz" > "$N.tar.gz.sha256")
           test "$(tar -xzOf "dist/$N.tar.gz" "$N/VERSION")" = "$V"
-          if tar -tzf "dist/$N.tar.gz" | grep -q '/\.git/'; then echo "::error::.git in the tarball"; exit 1; fi
+          if tar -tzf "dist/$N.tar.gz" | grep '/\.git/' >/dev/null; then echo "::error::.git in the tarball"; exit 1; fi
           cat dist/*.sha256
 
       - name: Release notes and GitHub release

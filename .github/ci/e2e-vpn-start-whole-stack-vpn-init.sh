@@ -37,7 +37,7 @@ done
 # the DNS scenarios: a broken Corefile makes it crash-loop, silently.
 for i in $(seq 1 20); do
   out="$(docker run --rm --network portcullis_wg-egress "$ALPINE" nslookup -type=A echo-vpn.portcullis.local 172.30.99.53 2>&1 || true)"
-  printf '%s' "$out" | grep -q '203.0.113.10' && break
+  printf '%s' "$out" | grep '203.0.113.10' >/dev/null && break
   [ "$i" -eq 20 ] && { echo "FAIL: ci-dns doesn't answer: $out"; docker compose logs --tail=20 ci-dns; exit 1; }
   sleep 2
 done

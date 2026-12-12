@@ -246,6 +246,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Pinned (sha256-checked): the runner's own shellcheck is older and misses
+      # SC2337 (`cmd | grep -q` under pipefail fails when cmd gets SIGPIPE).
+      - name: Install shellcheck v0.12.0
+        run: |
+          d="$(mktemp -d)"
+          curl -fsSLo "$d/sc.tar.xz" https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $d/sc.tar.xz" | sha256sum -c -
+          tar -xJf "$d/sc.tar.xz" -C "$d"
+          "$d/shellcheck-v0.12.0/shellcheck" --version | grep -x 'version: 0.12.0'
+          echo "$d/shellcheck-v0.12.0" >> "$GITHUB_PATH"
       - name: shellcheck
         run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh .github/ci/ec2-runner/*.sh tests/e2e/ha/*.sh
       - name: ci.yml stays under GitHub's workflow size limit (lint at 450,000 bytes; GitHub refuses 500 KB)
@@ -284,7 +294,7 @@ jobs:
             echo "::group::portcullis $cmd --help"
             # shellcheck disable=SC2086
             ./portcullis $cmd --help | tee /tmp/help.out
-            head -n1 /tmp/help.out | grep -q "^Usage: portcullis $cmd" || { echo "FAIL: '$cmd --help' has no usage line"; exit 1; }
+            head -n1 /tmp/help.out | grep "^Usage: portcullis $cmd" >/dev/null || { echo "FAIL: '$cmd --help' has no usage line"; exit 1; }
             echo "::endgroup::"
           done
       # PyYAML for the Kubernetes static checks (scripts/gen-images-yaml.py,
@@ -765,7 +775,7 @@ jobs:
           go vet -tags testprovider ./...
           test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
           # The production build (no tags) never links the fake provider.
-          if go list -deps . | grep -q 'internal/fakedns'; then echo "FAIL: production build links internal/fakedns"; exit 1; fi
+          if go list -deps . | grep 'internal/fakedns' >/dev/null; then echo "FAIL: production build links internal/fakedns"; exit 1; fi
           CGO_ENABLED=1 go test -race ./...
 
   # nodeadm's Go tests (~3 min). Their own job (Task 25 review I2): unit-tests had under a
@@ -1776,7 +1786,7 @@ jobs:
           dcli() { docker run --rm --network "$NET" -e DOCKER_HOST=tcp://socket-proxy-hub:2375 -v /tmp/hubproj:/p:ro -w /p \
                      docker.io/library/docker:29.9.2-cli@sha256:5e6baf67325a79f64ed3bed6863954d5e05d0f3d4e57cbdb14809346814bbfdb "$@"; }
           dcli docker compose -p ci-hubproxy up -d --pull missing || { docker compose logs --tail=30 socket-proxy-hub; echo "FAIL: compose up through socket-proxy-hub"; exit 1; }
-          dcli docker compose -p ci-hubproxy ps --format json | grep -q '"State":"running"' || { echo "FAIL: compose ps"; exit 1; }
+          dcli docker compose -p ci-hubproxy ps --format json | grep '"State":"running"' >/dev/null || { echo "FAIL: compose ps"; exit 1; }
           dcli docker compose -p ci-hubproxy logs web >/dev/null || { echo "FAIL: compose logs"; exit 1; }
           dcli docker compose -p ci-hubproxy exec -T web /whoami --help >/dev/null 2>&1 || dcli docker compose -p ci-hubproxy top >/dev/null 2>&1 || true
           dcli docker compose -p ci-hubproxy restart web || { echo "FAIL: compose restart"; exit 1; }
@@ -2008,7 +2018,7 @@ jobs:
 
           # 1) portcullis cert revoke → serial file → immediate denial
           SERIAL=$(cat /tmp/test-client.serial)
-          ./portcullis cert list --all | grep -qi "$SERIAL" || { echo "FAIL: cert list does not show $SERIAL"; exit 1; }
+          ./portcullis cert list --all | grep -i "$SERIAL" >/dev/null || { echo "FAIL: cert list does not show $SERIAL"; exit 1; }
           ./portcullis cert revoke --yes "$SERIAL"
           grep -qi "^$SERIAL\$" certs/revocation/revoked-serials.txt || { echo "FAIL: serial not in revoked-serials.txt"; exit 1; }
           code=$(gated /tmp/test-client)
@@ -2034,7 +2044,7 @@ jobs:
           [ "$code" = 200 ] || { echo "FAIL: fresh cert got $code"; docker compose logs --tail=20 group-gate; exit 1; }
           vault write pki_int/revoke serial_number="$SN2" >/dev/null
           in_crl() { curl -sf "http://127.0.0.1:8200/v1/pki_int/$1/pem" | openssl crl -noout -text 2>/dev/null \
-                       | tr -d ' :' | grep -qi "SerialNumber${SN2//:/}"; }
+                       | tr -d ' :' | grep -i "SerialNumber${SN2//:/}" >/dev/null; }
           start=$(date +%s); seen=""
           while [ $(( $(date +%s) - start )) -lt 180 ]; do
             if [ -z "$seen" ]; then
@@ -2098,8 +2108,8 @@ jobs:
           # A changed password in LLDAP is reset from the file on the next run.
           { printf '%s\n' "$LLDAP_TOKEN"; openssl rand -hex 20; } | docker compose exec -T lldap sh -c 'read -r T; read -r P; export LLDAP_USER_PASSWORD="$P";
             exec /app/lldap_set_password --base-url http://localhost:17170 --token "$T" --username "$1"' _ portcullis-hub >/dev/null # secret-argv-ok: inside the lldap container
-          ./portcullis up | grep -q "portcullis-hub: password set from secrets/hub/lldap/password" || { echo "FAIL: password not reconciled"; exit 1; }
-          if docker compose ps -q hub | grep -q .; then
+          ./portcullis up | grep "portcullis-hub: password set from secrets/hub/lldap/password" >/dev/null || { echo "FAIL: password not reconciled"; exit 1; }
+          if docker compose ps -q hub | grep . >/dev/null; then
             docker compose exec -T hub sh -c 'test "$(cat /run/portcullis/lldap/username)" = portcullis-hub && test -s /run/portcullis/lldap/password && test -s /run/portcullis/invite/secret' \
               || { echo "FAIL: Hub does not see its LLDAP / invite files"; exit 1; }
           fi
@@ -2183,14 +2193,14 @@ jobs:
           test "$(stat -c %a "$B")" = 700 || { echo "FAIL: backup dir is not 0700"; exit 1; }
           test "$VAULT_STARTED" = "$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q vault)")" \
             || { echo "FAIL: the backup restarted Vault"; exit 1; }
-          tar -tzf "$B/lldap_data.tar.gz" | grep -qx './users.db' || { echo "FAIL: lldap users.db not in the archive"; exit 1; }
+          tar -tzf "$B/lldap_data.tar.gz" | grep -x './users.db' >/dev/null || { echo "FAIL: lldap users.db not in the archive"; exit 1; }
           grep -q 'portcullis_backup_last_success_timestamp_seconds{kind="local"}' monitoring/textfile/backup_local.prom \
             || { echo "FAIL: no backup metric"; exit 1; }
           ./portcullis backup verify --local
           # A damaged backup is detected.
           cp -a "$B" /tmp/damaged && echo x >> /tmp/damaged/postgres.dump
           if ./portcullis backup verify --local /tmp/damaged; then echo "FAIL: verify accepted a modified dump"; exit 1; fi
-          ./portcullis restore --list | grep -q "$(basename "$B")"
+          ./portcullis restore --list | grep "$(basename "$B")" >/dev/null
           ./portcullis status --textfile || true
           grep -q '^portcullis_vault_active 1$' monitoring/textfile/status.prom || { echo "FAIL: status --textfile"; cat monitoring/textfile/status.prom; exit 1; }
           echo "PASS: logical backup while running, verify --local, corruption detected, metrics"
@@ -2523,6 +2533,9 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          # Who holds :80 / :443 (a Traefik start refused "address already
+          # in use" on a fresh runner, #142 2026-12-12): in the log itself.
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           for svc in traefik keycloak forward-auth forward-auth-ext group-gate lldap vault enroll socket-proxy-traefik prometheus grafana alertmanager blackbox; do
             docker compose logs --no-color "$svc" > "e2e-artifacts/$svc.log" 2>&1 || true
@@ -2776,7 +2789,7 @@ jobs:
           # portcullis-metrics-hub only, never from the core network.
           BB=docker.io/library/busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6
           docker run --rm --network portcullis_portcullis-metrics-hub "$BB" wget -qO- http://hub-metrics:9100/metrics \
-            | grep -q '^portcullis_container_memory_working_set_bytes{' || { echo "FAIL: hub-metrics:9100/metrics on portcullis-metrics-hub"; exit 1; }
+            | grep '^portcullis_container_memory_working_set_bytes{' >/dev/null || { echo "FAIL: hub-metrics:9100/metrics on portcullis-metrics-hub"; exit 1; }
           if docker run --rm --network portcullis "$BB" wget -q -T 5 -O /dev/null "http://$HUB_IP:9100/metrics"; then
             echo "FAIL: the metrics listener answers on the core network"; exit 1
           fi
@@ -2863,6 +2876,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           docker ps -a > e2e-artifacts/docker-ps.txt 2>&1 || true
           for svc in traefik keycloak forward-auth forward-auth-ext group-gate lldap hub domains pebble socket-proxy-hub; do
@@ -5380,7 +5394,7 @@ jobs:
           B="$(find backups -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | tail -n1)"
           [ -n "$B" ] && [ -f "$B/MANIFEST.json" ] || { echo "FAIL: no backup in backups/"; ls -la backups; exit 1; }
           jq -e '.runtime.name == "docker"' "$B/MANIFEST.json" >/dev/null || { echo "FAIL: MANIFEST.json runtime: $(jq -c .runtime "$B/MANIFEST.json")"; exit 1; }
-          (umask 077 && cp -r --preserve=mode,timestamps "$B" "$RUNNER_TEMP/rt-backup")
+          (umask 077 && cp -R --preserve=mode,timestamps "$B" "$RUNNER_TEMP/rt-backup")
           chmod 700 "$RUNNER_TEMP/rt-backup"
           sha256sum certs/ca-chain.crt | cut -d' ' -f1 > "$RUNNER_TEMP/rt-ca.sha256"
           echo "PASS: Docker phase: init, rt-person, backup $B (copied to \$RUNNER_TEMP/rt-backup, 0700)"
@@ -5521,7 +5535,7 @@ jobs:
               and (map(select(.Destination == "/project/group-gate/group-gate-map.conf")) | length == 1)' >/dev/null \
             || { echo "FAIL: the Hub's mounts aren't the overlay's (no checkout bind, the map file bound)"; docker inspect -f '{{json .Mounts}}' "$HUB_CID"; exit 1; }
           HUB_PID="$(docker inspect -f '{{.State.Pid}}' "$HUB_CID")"
-          podman unshare awk '$5 == "/project" { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 1); exit } }' "/proc/$HUB_PID/mountinfo" | grep -qx tmpfs \
+          podman unshare awk '$5 == "/project" { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 1); exit } }' "/proc/$HUB_PID/mountinfo" | grep -x tmpfs >/dev/null \
             || { echo "FAIL: the Hub's /project is not a tmpfs:"; podman unshare grep ' /project' "/proc/$HUB_PID/mountinfo"; exit 1; }
           for p in socket-proxy-traefik socket-proxy-hub; do
             docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$(docker compose ps -q "$p")" | jq -e 'any(.[]?; test("^label[=:]disable$"))' >/dev/null \
@@ -5660,7 +5674,7 @@ jobs:
           dcli() { docker run --rm --network "$NET" -e DOCKER_HOST=tcp://socket-proxy-hub:2375 -v /tmp/hubproj:/p:ro -w /p \
                      docker.io/library/docker:29.9.2-cli@sha256:5e6baf67325a79f64ed3bed6863954d5e05d0f3d4e57cbdb14809346814bbfdb "$@"; }
           dcli docker compose -p ci-hubproxy up -d --pull missing || { docker compose logs --tail=30 socket-proxy-hub; echo "FAIL: compose up through socket-proxy-hub"; exit 1; }
-          dcli docker compose -p ci-hubproxy ps --format json | grep -q '"State":"running"' || { echo "FAIL: compose ps"; exit 1; }
+          dcli docker compose -p ci-hubproxy ps --format json | grep '"State":"running"' >/dev/null || { echo "FAIL: compose ps"; exit 1; }
           dcli docker compose -p ci-hubproxy logs web >/dev/null || { echo "FAIL: compose logs"; exit 1; }
           dcli docker compose -p ci-hubproxy restart web || { echo "FAIL: compose restart"; exit 1; }
           .github/ci/usage-proxy-asserts.sh "$NET" "$(dcli docker compose -p ci-hubproxy ps -q web)" podman

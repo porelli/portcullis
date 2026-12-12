@@ -37,7 +37,7 @@ for f in "$T"/obj-*.json; do
         --field-manager=portcullis-chart-check --dry-run=server -f "$f" 2>&1)"; then
       fail "the Hub's ServiceAccount may write the chart's $what"
     fi
-    printf '%s' "$out" | grep -q 'ValidatingAdmissionPolicy' || fail "the Hub writing $what refused, but not by a policy: ${out:0:300}"
+    printf '%s' "$out" | grep 'ValidatingAdmissionPolicy' >/dev/null || fail "the Hub writing $what refused, but not by a policy: ${out:0:300}"
     refused=$((refused + 1))
   fi
 done

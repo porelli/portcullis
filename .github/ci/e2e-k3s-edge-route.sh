@@ -47,7 +47,7 @@ esvc() { I="$I" APPS="$APPS" X="$1" jq -n '{apiVersion: "v1", kind: "Service",
   spec: {type: "ExternalName", externalName: (if env.X == "" then env.I + "--web." + env.APPS + ".svc.cluster.local" else env.X end),
     ports: [{name: "tcp-80", port: 80, protocol: "TCP"}]}}'; }
 out="$(esvc "keycloak.$NS.svc.cluster.local" | KH -n "$EDGE" create -f - 2>&1)" && fail "an ExternalName to a core Service was admitted"
-printf '%s' "$out" | grep -q "with binding 'portcullis-edge-guard-routes-" || fail "the core-name ExternalName wasn't refused by the edge binding: ${out:0:300}"
+printf '%s' "$out" | grep "with binding 'portcullis-edge-guard-routes-" >/dev/null || fail "the core-name ExternalName wasn't refused by the edge binding: ${out:0:300}"
 esvc "" | KH -n "$EDGE" create -f - >/dev/null || fail "the Hub's ExternalName shape was refused"
 I="$I" H="$H" jq -n '{apiVersion: "traefik.io/v1alpha1", kind: "IngressRoute",
   metadata: {name: (env.I + "--r"), labels: {"app.kubernetes.io/managed-by": "portcullis", "portcullis.io/owner": "hub", "portcullis.io/instance": env.I}},
@@ -57,8 +57,8 @@ I="$I" H="$H" jq -n '{apiVersion: "traefik.io/v1alpha1", kind: "IngressRoute",
 # own hostname: the edge Service resolved to the apps Service.
 for _ in $(seq 1 30); do
   body="$(curl -sk --max-time 10 --resolve "$H:443:198.51.100.1" "https://$H/" 2>/dev/null || true)"
-  printf '%s' "$body" | grep -q "^Hostname: $I--web" && break
+  printf '%s' "$body" | grep "^Hostname: $I--web" >/dev/null && break
   sleep 2
 done
-printf '%s' "$body" | grep -q "^Hostname: $I--web" || fail "https://$H/ through Traefik didn't reach the whoami behind the edge ExternalName: ${body:0:200}"
+printf '%s' "$body" | grep "^Hostname: $I--web" >/dev/null || fail "https://$H/ through Traefik didn't reach the whoami behind the edge ExternalName: ${body:0:200}"
 echo "PASS: edge routing: IngressRoute → ExternalName $EDGE/$I--web → $I--web.$APPS.svc.cluster.local → the app pod through Traefik; an ExternalName to a core Service refused"

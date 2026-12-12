@@ -35,8 +35,8 @@ lastdeny="$(grep -n '^\[ .*deny \|^  \*) deny' "$hook" | tail -1 | cut -d: -f1)"
 # 2. runner-loop
 grep -q 'docker cp "$(dirname "$0")/keep-gc.sh" "$c:/usr/local/bin/pcci-keep-gc"' "$loop" || no "$loop: keep-gc.sh isn't copied into the job container"
 grep -q '^keep_valid() {' "$loop" || no "$loop: no keep_valid"
-sed -n '/^clean() {/,/^}/p' "$loop" | grep -q 'if keep_valid; then' || no "$loop: clean() keeps the store without keep_valid"
-sed -n '/^clean() {/,/^}/p' "$loop" | grep -q 'vols+=(docker containerd)' || no "$loop: clean() never deletes the store volumes"
+sed -n '/^clean() {/,/^}/p' "$loop" | grep 'if keep_valid; then' >/dev/null || no "$loop: clean() keeps the store without keep_valid"
+sed -n '/^clean() {/,/^}/p' "$loop" | grep 'vols+=(docker containerd)' >/dev/null || no "$loop: clean() never deletes the store volumes"
 grep -q '! keep_valid; then' "$loop" && grep -q 'pcci-docker-sanitize' "$loop" || no "$loop: a store that isn't a valid kept one must be sanitized"
 
 # 3. install.sh

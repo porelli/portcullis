@@ -891,7 +891,7 @@ YK_SENT="$STUB_DIR/pem/yubikey-sent"; cat "$STUB_DIR/pem/int" > "$YK_SENT"
 # and an unusable binary must never look like a refusal.
 OSSL=""
 for o in openssl /opt/homebrew/bin/openssl /usr/local/bin/openssl; do
-  if command -v "$o" >/dev/null 2>&1 && "$o" verify -help 2>&1 | grep -q -- -partial_chain; then OSSL="$o"; break; fi
+  if command -v "$o" >/dev/null 2>&1 && "$o" verify -help 2>&1 | grep -- -partial_chain >/dev/null; then OSSL="$o"; break; fi
 done
 # hs <caFiles> <chain the client sends, "" for none> <leaf> — "accepted", "refused" or "error".
 hs() {
@@ -900,7 +900,7 @@ hs() {
   local sent=()
   [ -z "$2" ] || sent=(-untrusted "$2")
   if out="$("$OSSL" verify -partial_chain -purpose sslclient -CAfile "$1" "${sent[@]}" "$3" 2>&1)"; then echo accepted
-  elif printf '%s' "$out" | grep -q 'error [0-9]* at [0-9]* depth lookup'; then echo refused
+  elif printf '%s' "$out" | grep 'error [0-9]* at [0-9]* depth lookup' >/dev/null; then echo refused
   else echo error; fi
 }
 expect_eq "handshake check: an OpenSSL with -partial_chain is available" "${OSSL:+yes}" yes
@@ -1731,7 +1731,7 @@ expect_eq "sessions HA: the Sentinels' user on Valkey = what a Sentinel sends (v
 expect_eq "sessions HA: the Sentinels' default user = both oauth2-proxies' passwords, only go-redis's failover commands and channels" \
   "$(grep '^user default ' "$SH/sentinel.conf")" \
   "user default on resetpass resetkeys resetchannels &+switch-master &+replica-reconf-done -@all +ping +subscribe +sentinel|get-master-addr-by-name +sentinel|sentinels +sentinel|replicas #$HF1 #$HF2"
-if grep '^user default ' "$SH/sentinel.conf" | grep -qiE '\+sentinel( |$)|\+sentinel\|(failover|set|monitor|remove|reset|flushconfig|config|debug)|\+@all|allchannels|nopass|>'; then
+if grep '^user default ' "$SH/sentinel.conf" | grep -iE '\+sentinel( |$)|\+sentinel\|(failover|set|monitor|remove|reset|flushconfig|config|debug)|\+@all|allchannels|nopass|>' >/dev/null; then
   t_fail "sessions HA: the Sentinels' default user may fail over / reconfigure"
 else t_pass "sessions HA: the Sentinels' default user can't fail over, set, monitor, remove or reset"; fi
 expect_eq "sessions HA: the peers / guard user and the Sentinel names (hostnames)" \
@@ -2141,7 +2141,7 @@ expect_eq "domains: .env set = no lookups" "$(wc -l < "$STUB_DIR/ip-calls" | tr 
 # shellcheck source=../scripts/lib/backup.sh
 source "$HERE/../scripts/lib/backup.sh"
 # hub_secrets volume must NOT be in BACKUP_FILE_VOLUMES (it's never backed up).
-if echo "$BACKUP_FILE_VOLUMES" | grep -q hub_secrets; then
+if echo "$BACKUP_FILE_VOLUMES" | grep hub_secrets >/dev/null; then
   t_fail "backup: hub_secrets must not be in BACKUP_FILE_VOLUMES"
 else
   t_pass "backup: hub_secrets is excluded from backups"
@@ -2336,10 +2336,10 @@ chmod +x "$WORK/bin/docker"
 ) && {
   # Check the order in calls: rm, then inspect, then create with labels, then run (helper), then compose up
   calls="$(cat "$STUB_DIR/calls")"
-  if echo "$calls" | grep -q "volume rm.*portcullis_hub_secrets" && \
-     echo "$calls" | grep -q "volume create.*com.docker.compose.project=portcullis.*com.docker.compose.volume=hub_secrets" && \
-     echo "$calls" | grep -q "run.*chown $CT_UID_HUB:$CT_UID_HUB" && \
-     echo "$calls" | grep -q "compose up"; then
+  if echo "$calls" | grep "volume rm.*portcullis_hub_secrets" >/dev/null && \
+     echo "$calls" | grep "volume create.*com.docker.compose.project=portcullis.*com.docker.compose.volume=hub_secrets" >/dev/null && \
+     echo "$calls" | grep "run.*chown $CT_UID_HUB:$CT_UID_HUB" >/dev/null && \
+     echo "$calls" | grep "compose up" >/dev/null; then
     # Check order: find line numbers
     rm_line=$(echo "$calls" | grep -n "volume rm.*portcullis_hub_secrets" | head -1 | cut -d: -f1)
     create_line=$(echo "$calls" | grep -n "volume create.*com.docker.compose" | head -1 | cut -d: -f1)
@@ -3075,7 +3075,7 @@ expect_eq "config apply flip: settled relax → acme.json cleared, sentinel writ
 A1="$(argn 'dns-tool apply')" A2="$(argn 'stop traefik')" A3="$(argn 'rm -f /acme/acme.json')" A4="$(argn 'up -d --no-deps traefik')"
 expect_eq "config apply flip: relax, then stop, clear, start Traefik again" \
   "$([ -n "$A1" ] && [ -n "$A4" ] && [ "$A1" -lt "$A2" ] && [ "$A2" -lt "$A3" ] && [ "$A3" -lt "$A4" ] && echo yes)" yes
-ord() { printf '%s\n' "$OUT" | grep -n -m1 -F "$1" | cut -d: -f1; }
+ord() { printf '%s\n' "$OUT" | grep -n -F "$1" 2>/dev/null | head -1 | cut -d: -f1; }
 O1="$(ord 'ACME_STAGING flipped')" O2="$(ord 'Relaxing the CAA')" O3="$(ord 'every cache of the old pin has expired')" O4="$(ord 'Stopping Traefik')" O5="$(ord "Clearing Traefik's ACME storage")" O6="$(ord 'Starting Traefik')"
 expect_eq "config apply flip: messages in the order things happen" \
   "$([ -n "$O1" ] && [ -n "$O6" ] && [ "$O1" -lt "$O2" ] && [ "$O2" -lt "$O3" ] && [ "$O3" -lt "$O4" ] && [ "$O4" -lt "$O5" ] && [ "$O5" -lt "$O6" ] && echo yes)" yes
@@ -7983,7 +7983,7 @@ case "$OUT" in *"addresses rotate"*"Refused; to allow TCP 443 to any public addr
 rm -f "$BD/rot"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.us-east-1.amazonaws.com/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve; echo \"MODE=\$_BD_EGRESS_MODE\"; printf '%s\n' \"\$_BD_EGRESS_EXCEPT\"")"; bd_allow_off
 expect_eq "backup egress: a rotating name → public (the probe stops at the first change)" "$(printf '%s\n' "$OUT" | grep -c '^MODE=public$'):$(cat "$BD/rot")" "1:2"
 expect_eq "backup egress (public): RFC 1918, CGNAT, link-local, loopback, the pod / service / mesh CIDRs, the nodes and API endpoints excepted" \
-  "$(for c in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 10.42.0.0/24 10.43.0.0/16 10.215.0.0/24 198.51.100.1/32 10.1.0.4/32; do printf '%s\n' "$OUT" | grep -qx "$c" || echo "missing $c"; done)" ""
+  "$(for c in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 10.42.0.0/24 10.43.0.0/16 10.215.0.0/24 198.51.100.1/32 10.1.0.4/32; do printf '%s\n' "$OUT" | grep -x "$c" >/dev/null || echo "missing $c"; done)" ""
 rm -f "$BD/rot"; OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org:9000/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve")"; bd_allow_off
 case "$OUT" in *"addresses rotate"*"its port is 9000 (refused)"*"rc=1") t_pass "backup egress: rotating addresses on a port other than 443 → refused" ;; *) t_fail "rotating 9000: $OUT" ;; esac
 OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; backup_dest_egress_resolve; echo \"MODE=\$_BD_EGRESS_MODE \$_BD_EGRESS_CIDRS\"")"
@@ -8160,7 +8160,7 @@ expect_eq "DNS probe (Python): a TTL longer than the window → long after one l
 mkdir -p "$BD/root/secrets/domains"; printf 'DOMAINS_PUBLIC_IPV4=203.0.113.77\n' > "$BD/root/secrets/domains/public-ips.env"; rm -f "$BD/root/secrets/kube/backup-egress-hub-ranges"
 rm -f "$BD/rot"; OUT="$(BD_HOSTINFO='{"local_networks":["10.0.0.0/8","81.2.3.0/24","2001:db8::/32"],"provider_ranges":["45.1.0.0/16"]}' bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket PORTCULLIS_VPN_SUBNET=44.10.0.0/22 PORTCULLIS_MAIL_PUBLIC_IPV4=192.0.2.99; $BD_ALLOW; $ROT; backup_dest_egress_resolve; printf '%s\n' \"\$_BD_EGRESS_EXCEPT\"")"; bd_allow_off
 expect_eq "backup egress (public): a custom VPN subnet, the Hub's Local networks / provider ranges, the public IPv4s and every special-purpose range excepted; IPv6 skipped" \
-  "$(for c in 44.10.0.0/22 81.2.3.0/24 45.1.0.0/16 203.0.113.77/32 192.0.2.99/32 198.51.100.1/32 192.0.0.0/24 192.0.2.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 192.88.99.0/24 224.0.0.0/4 240.0.0.0/4 0.0.0.0/8; do printf '%s\n' "$OUT" | grep -qx "$c" || echo "missing $c"; done)$(printf '%s\n' "$OUT" | grep -c ':' || true):$(printf '%s' "$OUT" | tail -n1)" "0:rc=0"
+  "$(for c in 44.10.0.0/22 81.2.3.0/24 45.1.0.0/16 203.0.113.77/32 192.0.2.99/32 198.51.100.1/32 192.0.0.0/24 192.0.2.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 192.88.99.0/24 224.0.0.0/4 240.0.0.0/4 0.0.0.0/8; do printf '%s\n' "$OUT" | grep -x "$c" >/dev/null || echo "missing $c"; done)$(printf '%s\n' "$OUT" | grep -c ':' || true):$(printf '%s' "$OUT" | tail -n1)" "0:rc=0"
 expect_eq "backup egress (public): the Hub's ranges kept for an up with the Hub at 0" "$(tr '\n' ' ' < "$BD/root/secrets/kube/backup-egress-hub-ranges")" "10.0.0.0/8 81.2.3.0/24 2001:db8::/32 45.1.0.0/16 "
 rm -f "$BD/rot"; OUT="$(BD_HOSTINFO=fail bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.amazonaws.com/pc-bucket; $BD_ALLOW; $ROT; backup_dest_egress_resolve; printf '%s\n' \"\$_BD_EGRESS_EXCEPT\"")"; bd_allow_off
 expect_eq "backup egress (public): the Hub not answering → its ranges as last read, said so" \
