@@ -111,7 +111,7 @@ case "$kind" in
       [ "$i" -eq 60 ] && { echo "FAIL: no user manager for podman in $name"; exit 1; }; sleep 1; done
     pexec "$name" systemctl --user enable --now podman.socket podman-restart.service
     for i in $(seq 1 30); do
-      pexec "$name" docker version --format '{{json .Server.Components}}' 2>/dev/null | grep -q 'Podman Engine' && break
+      pexec "$name" docker version --format '{{json .Server.Components}}' 2>/dev/null | grep 'Podman Engine' >/dev/null && break
       [ "$i" -eq 30 ] && { echo "FAIL: $name's Podman socket"; pexec "$name" systemctl --user status podman.socket podman.service --no-pager 2>&1 | tail -20; exit 1; }
       sleep 2
     done

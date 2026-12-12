@@ -218,7 +218,7 @@ docker)
   COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml ./portcullis backup
   B="$(find backups -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | tail -n1)"
   jq -e '.runtime.name == "docker"' "$B/MANIFEST.json" >/dev/null || fail "the Docker backup's MANIFEST.json"
-  (umask 077 && cp -r --preserve=mode,timestamps "$B" "$RUNNER_TEMP/rt-backup")
+  (umask 077 && cp -R --preserve=mode,timestamps "$B" "$RUNNER_TEMP/rt-backup")
   chmod 700 "$RUNNER_TEMP/rt-backup"
   # The source's uuids, hashes (sha256 of each) and memberships, from the
   # backup's users.db (never the hashes themselves).
@@ -338,7 +338,7 @@ restore)
   lport="$(pf_svc lldap 17170)"
   lldap_has "http://127.0.0.1:$lport" k8s-person true || fail "k8s-person isn't back in LLDAP after the restore (lldap.dump into CNPG)"
   lldap_login "http://127.0.0.1:$lport" k8s-person "$kpw" || fail "k8s-person's password doesn't bind after the restore (the restored hash under the restored server key)"
-  K -n cnpg-system exec "$(K -n cnpg-system get cluster portcullis-pg -o jsonpath='{.status.currentPrimary}')" -c postgres -- psql -XtAq -c "select count(*) from pg_database where datname like '%\_pre\_restore' or datname like '%\_restore'" | grep -qx 0 \
+  K -n cnpg-system exec "$(K -n cnpg-system get cluster portcullis-pg -o jsonpath='{.status.currentPrimary}')" -c postgres -- psql -XtAq -c "select count(*) from pg_database where datname like '%\_pre\_restore' or datname like '%\_restore'" | grep -x 0 >/dev/null \
     || fail "the restore left keycloak/lldap _restore or _pre_restore databases"
   kc_signin || exit 1
   echo "PASS: test_restore_into_cnpg: a Kubernetes backup (pg_dump keycloak + lldap) restored into CNPG through <db>_restore and a rename; LLDAP has k8s-person again and its password binds, Keycloak signs in, no leftover database"
@@ -452,8 +452,8 @@ dest)
   [ "$(cat secrets/kube/backup-egress)" = pinned ] && grep -q '^PORTCULLIS_BACKUP_S3_URL=http://s3short.e2e.test:9000/e2e-bucket/k3s$' .env || fail "a short-TTL destination name isn't pinned"
   echo "PASS: the destination's rotation is checked through CoreDNS: a 3600 s TTL refused (can't tell), a 3 s TTL pinned after the in-cluster probe ($((SECONDS - s0)) s for set)"
   HUB_DEV=1 ./portcullis backup destination set http://198.51.100.2:9000/e2e-bucket/k3s < "$t/creds" 2>&1 | redact
-  HUB_DEV=1 ./portcullis backup destination show | grep -q 'credentials: set' || fail "backup destination show: no credentials"
-  ! HUB_DEV=1 ./portcullis backup destination show | grep -qF "$(sed -n 's/^AWS_SECRET_ACCESS_KEY=//p' "$t/creds" | cut -c1-12)" || fail "backup destination show printed the secret"
+  HUB_DEV=1 ./portcullis backup destination show | grep 'credentials: set' >/dev/null || fail "backup destination show: no credentials"
+  ! HUB_DEV=1 ./portcullis backup destination show | grep -F "$(sed -n 's/^AWS_SECRET_ACCESS_KEY=//p' "$t/creds" | cut -c1-12)" >/dev/null || fail "backup destination show printed the secret"
   K -n cnpg-system get secret backup-destination -o json | jq -e '.data | keys == ["AWS_ACCESS_KEY_ID","AWS_DEFAULT_REGION","AWS_ENDPOINTS","AWS_SECRET_ACCESS_KEY"]' >/dev/null || fail "the Secret backup-destination in cnpg-system"
   # The HA-only installs the archive needs (Task 31 runs them in ha enable).
   HUB_DEV=1 bash -c "$CLI_LIBS"'; env_load; runtime_export >/dev/null 2>&1 || true; ha_install_certmanager && ha_install_barman' 2>&1 | tail -n 3
@@ -486,7 +486,7 @@ dest)
   echo "PASS: status reports the barman-cloud plugin down while the Cluster archives through it (a problem), and it came back"
   ./portcullis backup --offsite 2>&1 | redact | tail -n 3
   [ -s "$t/data/e2e-bucket/k3s/core/config" ] || fail "no restic repository at <url>/core"
-  K -n portcullis get configmap portcullis-backup-status -o jsonpath='{.data.last_success}' | grep -qE '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T' || fail "no portcullis-backup-status record for the Hub"
+  K -n portcullis get configmap portcullis-backup-status -o jsonpath='{.data.last_success}' | grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T' >/dev/null || fail "no portcullis-backup-status record for the Hub"
   echo "PASS: the core offsite went to <url>/core (restic), recorded for the Hub's backup_stale"
   # Longhorn's node prerequisites (the CLI's own check stays the judge):
   # provided here only on a GitHub-hosted runner (a throwaway VM, never a

@@ -105,7 +105,7 @@ command -v wg-quick >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get 
   kube_install_mesh
   kube_install_k3s ${extra[@]+"${extra[@]}"}
 )
-kubectl config get-contexts -o name | grep -qx ci || { echo "FAIL: no context ci"; exit 1; }
+kubectl config get-contexts -o name | grep -x ci >/dev/null || { echo "FAIL: no context ci"; exit 1; }
 kubectl --context ci wait --for=condition=Ready node --all --timeout=180s
 # Spike run 1: the coredns Deployment appears a moment after the node.
 for i in $(seq 1 60); do

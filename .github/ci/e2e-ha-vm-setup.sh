@@ -113,7 +113,7 @@ tools() {
   if [ -n "$missing" ]; then
     sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing >/dev/null || fail "couldn't install$missing"
   fi
-  if ! { command -v kubectl >/dev/null 2>&1 && kubectl version --client 2>/dev/null | grep -q -- "$KUBECTL_VERSION"; }; then
+  if ! { command -v kubectl >/dev/null 2>&1 && kubectl version --client 2>/dev/null | grep -- "$KUBECTL_VERSION" >/dev/null; }; then
     [ "$(uname -m)" = x86_64 ] || fail "no pinned kubectl for $(uname -m)"
     local tmp; tmp="$(mktemp -d)"
     curl -fsSL --retry 3 -o "$tmp/kubectl" "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
@@ -645,7 +645,7 @@ cluster() {
     pc ha enable --yes 2>&1 | redact | tee -a "$D/ha-enable.log" | tail -60 || rc=$?
     [ "$rc" != 0 ] || break
     [ "$try" != 3 ] || break
-    tail -40 "$D/ha-enable.log" | grep -q "step 9 of 10" && tail -12 "$D/ha-enable.log" | grep -q -E "run \./portcullis ha enable again|run it again" || break
+    tail -40 "$D/ha-enable.log" | grep "step 9 of 10" >/dev/null && tail -12 "$D/ha-enable.log" | grep -E "run \./portcullis ha enable again|run it again" >/dev/null || break
     wait_s=60
     at="$(tail -12 "$D/ha-enable.log" | grep -o -E "(after|at|until) [0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(:[0-9]{2})?( UTC|Z)?" | tail -1 | sed -E 's/^(after|at|until) //' || true)"
     if [ -n "$at" ] && t_at="$(date -u -d "${at% UTC}" +%s 2>/dev/null)"; then

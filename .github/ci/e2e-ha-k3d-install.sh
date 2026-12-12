@@ -77,7 +77,7 @@ fetch() { # fetch <url> <sha256> <out>
   echo "$2  $3" | sha256sum -c --quiet - || { echo "FAIL: $1 doesn't match its pinned sha256"; exit 1; }
 }
 have() { # have <bin> <version text> — already installed at that version
-  command -v "$1" >/dev/null 2>&1 && "$1" version 2>/dev/null | grep -q -- "$2"
+  command -v "$1" >/dev/null 2>&1 && "$1" version 2>/dev/null | grep -- "$2" >/dev/null
 }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

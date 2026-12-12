@@ -33,7 +33,7 @@ admitted() {
 refused() {
   local what="$1" out; shift
   if out="$(KH -n "$EDGE" "$@" 2>&1)"; then fail "admitted, want refused: $what"; fi
-  printf '%s' "$out" | grep -q "with binding 'portcullis-edge-guard-routes-" \
+  printf '%s' "$out" | grep "with binding 'portcullis-edge-guard-routes-" >/dev/null \
     || fail "refused, but not by portcullis-edge-guard-routes: $what: $(printf '%s' "$out" | head -c 400)"
   count ref
 }
@@ -43,7 +43,7 @@ refused() {
 rejected() {
   local what="$1" out; shift
   if out="$(KH -n "$EDGE" "$@" 2>&1)"; then fail "admitted, want refused: $what"; fi
-  printf '%s' "$out" | grep -q "with binding 'portcullis-edge-guard-routes-\|is invalid:" \
+  printf '%s' "$out" | grep "with binding 'portcullis-edge-guard-routes-\|is invalid:" >/dev/null \
     || fail "refused, but neither by portcullis-edge-guard-routes nor by API validation: $what: $(printf '%s' "$out" | head -c 400)"
   count ref
 }
@@ -51,7 +51,7 @@ rejected() {
 forbidden() {
   local what="$1" out; shift
   if out="$(KH -n "$EDGE" "$@" 2>&1)"; then fail "admitted, want forbidden: $what"; fi
-  printf '%s' "$out" | grep -qi 'forbidden' || fail "refused, but not by RBAC: $what: $(printf '%s' "$out" | head -c 400)"
+  printf '%s' "$out" | grep -i 'forbidden' >/dev/null || fail "refused, but not by RBAC: $what: $(printf '%s' "$out" | head -c 400)"
   count ref
 }
 
@@ -149,7 +149,7 @@ mw '{"headers": {"customRequestHeaders": {"X_Portcullis_Proxy_Secret": "x"}}}' |
 # Only the Hub's ServiceAccount (and the CLI) may write here.
 out="$(ir . | K -n "$EDGE" --as=system:serviceaccount:portcullis-apps:default --as-group=system:masters create --dry-run=server -f - 2>&1)" \
   && fail "another ServiceAccount (with RBAC) may write the apps' routes"
-printf '%s' "$out" | grep -q "with binding 'portcullis-edge-guard-routes-" || fail "another ServiceAccount's route refused, but not by the edge binding: ${out:0:300}"
+printf '%s' "$out" | grep "with binding 'portcullis-edge-guard-routes-" >/dev/null || fail "another ServiceAccount's route refused, but not by the edge binding: ${out:0:300}"
 count ref
 ir '.spec.routes[0].services = [{name: "e2e-wrr", kind: "TraefikService"}]' | refused "an own TraefikService" "${C[@]}"
 ir '.spec.routes[0].services = [{name: "group-gate@file", kind: "TraefikService", namespace: "portcullis"}]' | refused "a K15 service with a namespace" "${C[@]}"

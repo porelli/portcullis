@@ -1380,7 +1380,7 @@ expect_eq "every forward-auth middleware's authResponseHeaders lists X-Forwarded
             [ "$hdrs" = X-Auth-Request-Redirect ] || echo "$mw: hands on more than X-Auth-Request-Redirect"
             continue
           fi
-          if printf ',%s,' "$hdrs" | grep -q ',X-Forwarded-Impersonator,' && printf ',%s,' "$hdrs" | grep -q ',X-Forwarded-Impersonation,'; then
+          if printf ',%s,' "$hdrs" | grep ',X-Forwarded-Impersonator,' >/dev/null && printf ',%s,' "$hdrs" | grep ',X-Forwarded-Impersonation,' >/dev/null; then
             echo "$mw"
           else echo "$mw: missing an impersonation header"; fi
         done | sort | tr '\n' ' ')" "portcullis-auth portcullis-auth-console portcullis-auth-ext portcullis-groups portcullis-groups-vpn "

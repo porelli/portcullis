@@ -37,7 +37,7 @@ pass "Keycloak opens /hub-data/signin-keycloak.json read-only, sees only its pub
 # The extension re-reads the file when it changes; give it a moment after
 # the first readable look.
 for _ in $(seq 1 30); do
-  K -n "$NS" logs deploy/keycloak -c keycloak --since=30s 2>/dev/null | grep -q 'signin-keycloak.json refused' || break
+  K -n "$NS" logs deploy/keycloak -c keycloak --since=30s 2>/dev/null | grep 'signin-keycloak.json refused' >/dev/null || break
   sleep 2
 done
 
@@ -82,7 +82,7 @@ BEFORE="$(hints)"
 # The site bar's POST (the portal's form: its origin, same-site, text/plain).
 HDRS="$("${C[@]}" -o /dev/null -D - -X POST -H 'Sec-Fetch-Site: same-site' -H "Origin: https://$D" \
   -H 'Content-Type: text/plain' --data-binary '' "https://auth.$D/oauth2/sign_out" | tr -d '\r')"
-printf '%s\n' "$HDRS" | head -1 | grep -q ' 302' || fail "the sign-out POST: $(printf '%s\n' "$HDRS" | head -1)"
+printf '%s\n' "$HDRS" | head -1 | grep ' 302' >/dev/null || fail "the sign-out POST: $(printf '%s\n' "$HDRS" | head -1)"
 LOC="$(printf '%s\n' "$HDRS" | sed -n 's/^[Ll]ocation: //p')"
 [ "$LOC" = "https://$D/signed-out" ] || fail "the sign-out landed on '$LOC'"
 code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --cacert certs/ca-chain.crt --resolve "auth.$D:443:$IP" -b "$T/jar.before" "https://auth.$D/oauth2/auth")"
@@ -95,7 +95,7 @@ done
 sleep 2
 AFTER="$(hints)"
 [ "$AFTER" = "$BEFORE" ] || fail "the sign-out put an id_token_hint into Traefik's access log ($BEFORE → $AFTER lines)"
-if K -n "$NS" logs deploy/forward-auth --since=2m 2>/dev/null | grep -q 'backend logout'; then
+if K -n "$NS" logs deploy/forward-auth --since=2m 2>/dev/null | grep 'backend logout' >/dev/null; then
   fail "oauth2-proxy's backend logout reported an error"
 fi
 pass "sign-out on Kubernetes: 302 to https://$D/signed-out, the ticket gets 401, testuser's Keycloak session is gone, no id_token_hint in Traefik's access log (kcinternal-logout)"

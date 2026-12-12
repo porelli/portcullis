@@ -36,7 +36,7 @@ pod_ip() { K -n "$NS" get pods -l "portcullis.io/component=$1" -o jsonpath='{.it
 pg_ip() { K -n cnpg-system get pods -l cnpg.io/cluster=portcullis-pg,cnpg.io/instanceRole=primary -o jsonpath='{.items[0].status.podIP}'; }
 
 # ── § 6: the probe, PSA ──
-K -n "$APPS" get configmap portcullis-netpol-probe -o jsonpath='{.data.proven_at}' | grep -Eq '^20[0-9-]+T' \
+K -n "$APPS" get configmap portcullis-netpol-probe -o jsonpath='{.data.proven_at}' | grep -E '^20[0-9-]+T' >/dev/null \
   || fail "the NetworkPolicy probe's ConfigMap portcullis-netpol-probe has no proven_at"
 pass "NetworkPolicy enforcement proven (portcullis-netpol-probe)"
 if K -n "$NS" run e2e-privileged --image="$ALPINE" --restart=Never --overrides='{"spec":{"containers":[{"name":"x","image":"'"$ALPINE"'","command":["true"],"securityContext":{"privileged":true}}]}}' --dry-run=server -o name >/dev/null 2>"$T/psa"; then
@@ -52,7 +52,7 @@ for i in $(seq 1 30); do
   sleep 2
 done
 sleep 2
-K -n "$NS" logs deploy/traefik -c traefik --since=2m | jq -rR 'fromjson? | .ClientHost // empty' | grep -qx 198.51.100.2 \
+K -n "$NS" logs deploy/traefik -c traefik --since=2m | jq -rR 'fromjson? | .ClientHost // empty' | grep -x 198.51.100.2 >/dev/null \
   || fail "Traefik's access log has no ClientHost 198.51.100.2 (the client address was rewritten)"
 pass "the client address 198.51.100.2 reaches Traefik's access log through ServiceLB (externalTrafficPolicy Local)"
 ./portcullis status --json > "$T/status.json" 2>/dev/null || true
@@ -84,7 +84,7 @@ KI="$(svc_ip keycloak-internal)"
 out="$(K -n "$NS" exec e2e-kcclient -- wget -q -O - --header 'X-Forwarded-Tls-Client-Cert: MIIBfake' --header 'X-Forwarded-For: 203.0.113.66' \
   "http://$KI:8081/realms/portcullis/.well-known/openid-configuration" 2>&1 || true)"
 printf '%s' "$out" | jq -e '.issuer | endswith("/realms/portcullis")' >/dev/null || fail "kcinternal didn't serve Keycloak's discovery: $(printf '%s' "$out" | head -c 300)"
-K -n "$NS" logs deploy/traefik -c traefik --since=1m | grep -c 'MIIBfake' | grep -qx 0 || true
+K -n "$NS" logs deploy/traefik -c traefik --since=1m | grep -c 'MIIBfake' | grep -x 0 >/dev/null || true
 pass "kcinternal (keycloak-internal:8081) reaches Keycloak for an internal client"
 K -n "$NS" delete pod e2e-kcclient --grace-period=1 --wait=true --timeout=60s >/dev/null  # before pod_ip hub picks it
 if dial "$NS" e2e-hubside "$KI" 8081; then fail "a pod that isn't one of the five internal clients reaches kcinternal"; fi
@@ -134,7 +134,16 @@ K -n "$NS" get deploy lldap -o json | jq -e '.spec.template.spec.containers[0].e
     and (map(select(.name == "LLDAP_KEY_SEED_FILE"))[0].value // "") == "/run/portcullis/lldap/key-seed"' >/dev/null \
   || fail "LLDAP isn't on its seed file (LLDAP_KEY_SEED_FILE, LLDAP_KEY_FILE empty, no LLDAP_KEY_SEED)"
 LIMG="$(K -n "$NS" get deploy lldap -o jsonpath='{.spec.template.spec.containers[0].image}')"
-N=e2e-lldap-otherkey IMG="$LIMG" jq -n '{apiVersion: "v1", kind: "Pod", metadata: {name: env.N, namespace: "portcullis", labels: {"e2e-k3s": "probe", "portcullis.io/component": "lldap-schema"}},
+# LLDAP reaches Postgres before its key check, so a slow or refused database
+# connection also ends the pod Failed: up to 3 tries, each miss printing the
+# pod's state and its log tail (URLs' credentials redacted).
+lldap_probe_diag() {
+  K -n "$NS" get pod "$1" -o json | jq -c '[.status.initContainerStatuses[]?, .status.containerStatuses[]? | {name, state, restartCount}]' || true
+  K -n "$NS" logs "$1" -c lldap --tail 20 2>&1 | sed -E 's#://[^/@ ]*@#://<redacted>@#g; s#(pass(word)?|secret|seed)[^ ]*[=:] *[^ ]+#\1=<redacted>#Ig' || true
+}
+lldap_ok=""
+for try in 1 2 3; do
+N="e2e-lldap-otherkey-$try" IMG="$LIMG" jq -n '{apiVersion: "v1", kind: "Pod", metadata: {name: env.N, namespace: "portcullis", labels: {"e2e-k3s": "probe", "portcullis.io/component": "lldap-schema"}},
   spec: {restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false, priorityClassName: "portcullis-core",
     securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: {type: "RuntimeDefault"}},
     volumes: [{name: "k", emptyDir: {medium: "Memory"}}],
@@ -148,10 +157,17 @@ N=e2e-lldap-otherkey IMG="$LIMG" jq -n '{apiVersion: "v1", kind: "Pod", metadata
             {name: "LLDAP_LDAP_USER_PASS", valueFrom: {secretKeyRef: {name: "portcullis-env", key: "LLDAP_ADMIN_PASSWORD"}}}],
       volumeMounts: [{name: "k", mountPath: "/k"}], resources: {limits: {memory: "128Mi"}, requests: {memory: "128Mi"}},
       securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}}]}}' | K create -f - >/dev/null
-for _ in $(seq 1 90); do [ "$(K -n "$NS" get pod e2e-lldap-otherkey -o jsonpath='{.status.phase}')" = Failed ] && break; sleep 2; done
-[ "$(K -n "$NS" get pod e2e-lldap-otherkey -o jsonpath='{.status.phase}')" = Failed ] || fail "LLDAP started with another seed (phase $(K -n "$NS" get pod e2e-lldap-otherkey -o jsonpath='{.status.phase}'))"
-K -n "$NS" logs e2e-lldap-otherkey -c lldap 2>/dev/null | grep -q 'private key' || fail "LLDAP with another seed failed, but not on its key check"
-K -n "$NS" delete pod e2e-lldap-otherkey --wait=false >/dev/null
+P="e2e-lldap-otherkey-$try"
+for _ in $(seq 1 90); do [ "$(K -n "$NS" get pod "$P" -o jsonpath='{.status.phase}')" = Failed ] && break; sleep 2; done
+phase="$(K -n "$NS" get pod "$P" -o jsonpath='{.status.phase}')"
+[ "$phase" = Failed ] || { lldap_probe_diag "$P"; fail "LLDAP started with another seed (phase $phase)"; }
+if K -n "$NS" logs "$P" -c lldap 2>/dev/null | grep 'private key' >/dev/null; then lldap_ok=1; K -n "$NS" delete pod "$P" --wait=false >/dev/null; break; fi
+echo "LLDAP with another seed failed, but not on its key check (try $try):"
+lldap_probe_diag "$P"
+K -n "$NS" delete pod "$P" --wait=false >/dev/null
+sleep 5
+done
+[ -n "$lldap_ok" ] || fail "LLDAP with another seed failed, but not on its key check (3 tries)"
 K -n "$NS" get deploy lldap -o json | jq -e '[.spec.template.spec.volumes[] | select(.persistentVolumeClaim)] == [] and ([.spec.template.spec.containers[0].env[] | select(.name == "LLDAP_DATABASE_URL") | .valueFrom.secretKeyRef.name] == ["portcullis-pg-lldap"])' >/dev/null \
   || fail "LLDAP has a PVC or no LLDAP_DATABASE_URL from portcullis-pg-lldap"
 K -n "$NS" get pvc lldap-data >/dev/null 2>&1 && fail "the PVC lldap-data exists (LLDAP is on Postgres)"
@@ -196,7 +212,7 @@ N="e2e-noowner-pod" IMG="$ALPINE" jq -n '{apiVersion: "v1", kind: "Pod", metadat
 refused=false
 for _ in $(seq 1 40); do
   [ "$(K -n "$NS" get pvc e2e-noowner -o jsonpath='{.status.phase}')" = Pending ] || fail "a PVC without owner annotations was provisioned"
-  if K -n portcullis-storage logs deploy/portcullis-local-path --since=5m 2>/dev/null | grep -q 'portcullis-setup REFUSED: bad uid'; then refused=true; break; fi
+  if K -n portcullis-storage logs deploy/portcullis-local-path --since=5m 2>/dev/null | grep 'portcullis-setup REFUSED: bad uid' >/dev/null; then refused=true; break; fi
   sleep 5
 done
 [ "$refused" = true ] || fail "the provisioner logged no portcullis-setup REFUSED within 200 s"
@@ -217,7 +233,7 @@ KH() { kubectl --kubeconfig "$T/hub.kubeconfig" "$@"; }
 denied() { # denied <policy> <manifest json> — a server dry-run refused by that binding
   local out
   if out="$(printf '%s' "$2" | KH -n "$APPS" create --dry-run=server -f - 2>&1)"; then fail "the guard admitted: $(printf '%s' "$2" | head -c 200)"; fi
-  printf '%s' "$out" | grep -q "with binding 'portcullis-apps-guard-$1-" || fail "refused, but not by portcullis-apps-guard-$1: $(printf '%s' "$out" | head -c 400)"
+  printf '%s' "$out" | grep "with binding 'portcullis-apps-guard-$1-" >/dev/null || fail "refused, but not by portcullis-apps-guard-$1: $(printf '%s' "$out" | head -c 400)"
 }
 POD='{"apiVersion":"v1","kind":"Pod","metadata":{"name":"g","labels":{"portcullis.io/instance":"e2e"}},"spec":{"automountServiceAccountToken":false,"containers":[{"name":"c","image":"'"$ALPINE"'"}]'
 denied pods "$POD"',"volumes":[{"name":"h","hostPath":{"path":"/etc"}}]}}'

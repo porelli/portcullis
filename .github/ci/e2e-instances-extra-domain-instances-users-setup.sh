@@ -139,11 +139,11 @@ echo "PASS: extra-domain routers use portcullis-auth-ext + a Host-scoped /oauth2
 # Traefik serves the enrolled domain's certificate by SNI; core hosts keep the main one.
 sni_sans() { openssl s_client -connect 127.0.0.1:443 -servername "$1" </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' '; }
 for i in $(seq 1 30); do
-  sni_sans "echo-a.$E2E_EXTRA" | grep -q "DNS:\*\.$E2E_EXTRA" && break
+  sni_sans "echo-a.$E2E_EXTRA" | grep "DNS:\*\.$E2E_EXTRA" >/dev/null && break
   [ "$i" -eq 30 ] && { echo "FAIL: no $E2E_EXTRA certificate for echo-a: $(sni_sans "echo-a.$E2E_EXTRA")"; exit 1; }
   sleep 1
 done
-sni_sans "auth.$E2E_DOMAIN" | grep -q 'DNS:\*\.portcullis\.local' || { echo "FAIL: auth.<main> lost the main certificate"; exit 1; }
+sni_sans "auth.$E2E_DOMAIN" | grep 'DNS:\*\.portcullis\.local' >/dev/null || { echo "FAIL: auth.<main> lost the main certificate"; exit 1; }
 docker run --rm --network portcullis_domains-egress "$CURL_IMG" -sfk https://pebble:15000/roots/0 > /tmp/pebble-root.pem
 openssl x509 -noout -in /tmp/pebble-root.pem
 cat certs/ca-chain.crt /tmp/pebble-root.pem > /tmp/e2e-ca-bundle.pem
