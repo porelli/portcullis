@@ -2243,6 +2243,7 @@ jobs:
         run: |
           echo "=== Docker Compose Status ==="
           docker compose ps
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           echo ""
           echo "=== Service Logs (last 10 lines each) ==="
           for svc in socket-proxy-traefik socket-proxy-hub traefik keycloak vault lldap enroll postgres group-gate hub; do
@@ -3213,6 +3214,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           docker ps -a > e2e-artifacts/docker-ps.txt 2>&1 || true
           for svc in traefik keycloak forward-auth group-gate lldap hub enroll mcp-gate; do
@@ -3590,6 +3592,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$SECRET"
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           docker ps -a > e2e-artifacts/docker-ps.txt 2>&1 || true
@@ -3890,6 +3893,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$SECRET"
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           docker ps -a > e2e-artifacts/docker-ps.txt 2>&1 || true
@@ -4211,6 +4215,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$SECRET"
           HUB_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis").IPAddress}}' "$(docker compose ps -q hub)" 2>/dev/null || true)
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
@@ -4514,6 +4519,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           for svc in domains hub traefik keycloak; do
             docker compose logs --no-color "$svc" > "e2e-artifacts/$svc.log" 2>&1 || true
@@ -5129,6 +5135,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$SECRET"
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           docker ps -a > e2e-artifacts/docker-ps.txt 2>&1 || true
@@ -5231,6 +5238,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           docker compose ps -a > e2e-artifacts/ps.txt 2>&1 || true
           for s in postgres keycloak hub lldap; do docker compose logs --no-color --tail=300 "$s" > "e2e-artifacts/$s.log" 2>&1 || true; done
       - name: Upload logs
@@ -5936,6 +5944,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts/apps
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           ./portcullis status > e2e-artifacts/status.txt 2>&1 || true
           cp /tmp/status.json e2e-artifacts/status.json 2>/dev/null || true
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
@@ -6436,6 +6445,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
           docker ps -a > e2e-artifacts/docker-ps.txt 2>&1 || true
           for svc in wg traefik keycloak forward-auth group-gate hub ci-dns; do
@@ -7336,6 +7346,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           docker compose logs --no-color > e2e-artifacts/primary.log 2>&1 || true
           for w in w1 w1b w3; do bash .github/ci/e2e-servers-worker.sh compose "$w" logs --no-color > "e2e-artifacts/$w.log" 2>&1 || true; done
           # The apps' containers on each worker (state + last lines; never env).
@@ -7405,6 +7416,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p e2e-artifacts
+          sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see e2e's Collect logs)
           docker compose logs --no-color > e2e-artifacts/primary.log 2>&1 || true
           for w in w1 w1b w3; do bash .github/ci/e2e-servers-worker.sh compose "$w" logs --no-color > "e2e-artifacts/$w.log" 2>&1 || true; done
           # The apps' containers on each worker (state + last lines; never env).
