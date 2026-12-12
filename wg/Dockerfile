@@ -8,7 +8,7 @@ COPY internal/ ./internal/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /wg .
 
 # alpine:3.24.4
-FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM docker.io/library/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # /data (wg_data): status.json, 0640; its group 10001 (the Hub's) comes
 # from the setgid directory (2750; stack_prepare's volume_own makes the
 # volume 10006:10001 2750): wg is in no other group.

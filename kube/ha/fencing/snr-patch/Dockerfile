@@ -6,7 +6,7 @@
 # fix rounds 1–2, user ruling "Patch SNR, drop NHC"). The Go build runs on
 # the build platform and cross-compiles (GOARCH=$TARGETARCH: no emulated
 # compile for arm64); apk packages are pinned to the versions of the pinned
-# alpine 3.24.3 (a rebuild with a newer revision fails, never drifts).
+# alpine 3.25.0 (a rebuild with a newer revision fails, never drifts).
 # Built and cosign-signed by .github/workflows/snr.yml; the labels record
 # the upstream tag, commit and the patch's sha256.
 # golang:1.27.4-alpine3.24
@@ -27,8 +27,8 @@ RUN GOARCH="$TARGETARCH" go build -mod=vendor -trimpath \
       -ldflags "-s -w -X github.com/medik8s/self-node-remediation/version.Version=${SNR_TAG}-portcullis1 -X github.com/medik8s/self-node-remediation/version.GitCommit=${SNR_COMMIT}" \
       -o /manager ./cmd
 
-# alpine:3.24.3
-FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# alpine:3.25.0
+FROM docker.io/library/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG SNR_TAG=v0.13.0
 ARG SNR_COMMIT=79fb792830c6db78b0dab45c45f5b79591118c76
 ARG PATCH_SHA256=17d5d68ff70b9254381d6a31093f560c9427ab2b876fe9c28dd3e308cb7a14d9
@@ -38,7 +38,7 @@ LABEL io.portcullis.snr.upstream="https://github.com/medik8s/self-node-remediati
       io.portcullis.snr.patch-sha256="${PATCH_SHA256}"
 # nsenter: the agent's reboot (/proc/sysrq-trigger on the host) and its
 # modprobe softdog; bash: the reboot command's shell.
-RUN apk add --no-cache util-linux-misc=2.42.3-r1 bash=5.3.9-r1
+RUN apk add --no-cache util-linux-misc=2.42.4-r3 bash=5.3.9-r2
 COPY --from=builder /src/install/ /install/
 COPY --from=builder /manager /manager
 USER 65532:65532
