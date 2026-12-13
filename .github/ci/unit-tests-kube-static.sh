@@ -186,6 +186,18 @@ sys.exit(0 if set(ex) == want else "FAIL: egress-internet except %s != %s" % (so
 echo "PASS: the egress policy refuses an empty nodeAddresses / apiEndpoints and excludes every API endpoint and the node mesh"
 
 "$PY" tests/k8s_parity.py
+
+# K14: the CRD bundle is byte-for-byte upstream's CRD definition at the
+# compose Traefik version. A bump that leaves the CRDs alone passes as is;
+# one that changes them fails here until the new file is copied in and its
+# new fields are reviewed (the edge-routes admission allowlists).
+TRAEFIK_VER="$(grep -oE 'image: docker\.io/(library/)?traefik:v[0-9.]+@' docker-compose.yml | head -n1 | grep -oE 'v[0-9.]+')"
+[[ "$TRAEFIK_VER" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FAIL: no Traefik version in docker-compose.yml"; exit 1; }
+CRD_URL="https://raw.githubusercontent.com/traefik/traefik/$TRAEFIK_VER/docs/content/reference/dynamic-configuration/kubernetes-crd-definition-v1.yml"
+curl -fsSL --retry 3 -o "$TOOLS/traefik-crds.yml" "$CRD_URL"
+cmp -s "$TOOLS/traefik-crds.yml" charts/portcullis/crds/traefik.yaml \
+  || { echo "FAIL: charts/portcullis/crds/traefik.yaml differs from Traefik $TRAEFIK_VER's CRDs: copy $CRD_URL there and review new fields against kube/admission's edge-routes allowlists"; exit 1; }
+echo "PASS: the Traefik CRD bundle is Traefik $TRAEFIK_VER's"
 "$PY" tests/k8s_netpol_matrix.py
 "$PY" tests/k8s_hardening.py
 

@@ -403,11 +403,12 @@ def check_traefik(comp, docs):
     for k, v in env.items():
         if re.search(r"FORWARDEDHEADERS|PROXYPROTOCOL_INSECURE", k):
             F.add(f"traefik: {k} must never be set")
-    # K14: the CRD bundle follows the compose Traefik version.
-    ver = re.search(r"traefik:(v[0-9.]+)@", comp["services"]["traefik"]["image"]).group(1)
+    # K14: one CRD bundle, versionless so a Traefik bump needs no rename;
+    # its CONTENT is held to upstream's file at the compose Traefik version
+    # by .github/ci/unit-tests-kube-static.sh (network).
     crds = sorted(p.name for p in (K.CHART / "crds").glob("*.yaml"))
-    if crds != [f"traefik-{ver}.yaml"]:
-        F.add(f"charts/portcullis/crds: {crds} != [traefik-{ver}.yaml] (K14: the compose Traefik version)")
+    if crds != ["traefik.yaml"]:
+        F.add(f"charts/portcullis/crds: {crds} != [traefik.yaml] (K14)")
 
 
 PUB_DIRS = ("/hub-data", "/vpn-doc")
