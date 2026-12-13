@@ -1223,8 +1223,8 @@ kube_cluster_setup() {
   [[ "$hub" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
     || fail "the Hub's image isn't resolved to a digest (KUBE_HUB_IMAGE=${hub:-unset}): refusing to write admission params that pin another helper image"
   local st="$PORTCULLIS_HOME/kube/storage" adm="$PORTCULLIS_HOME/kube/admission" crds
-  crds="$(find "$PORTCULLIS_HOME/charts/portcullis/crds" -name 'traefik-*.yaml' | sort | head -n1)"
-  [ -n "$crds" ] || fail "no Traefik CRD bundle in charts/portcullis/crds"
+  crds="$PORTCULLIS_HOME/charts/portcullis/crds/traefik.yaml"
+  [ -f "$crds" ] || fail "no Traefik CRD bundle at charts/portcullis/crds/traefik.yaml"
 
   info "Cluster setup: namespaces..."
   local role nsn psa
