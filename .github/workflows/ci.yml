@@ -5939,7 +5939,9 @@ jobs:
           echo "PASS: Docker → Podman: the .env kept CONTAINER_RUNTIME=podman and the rootless socket, status clean, the CA chain and rt-person are the Docker phase's, secrets/ operator-owned"
 
       - name: Mail on rootless Podman (the stalwart template — port start, rewritten client addresses, cold start, the doctor, delivery, no ban, the gate)
-        timeout-minutes: 20
+        # 16-19.5 min on main (2026-12-11..13); a slow runner passed every
+        # check at 20:08, so 20 was the step's own flake.
+        timeout-minutes: 30
         run: bash .github/ci/e2e-podman-mail.sh
 
       - name: Collect logs
