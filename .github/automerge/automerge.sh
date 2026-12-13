@@ -2,8 +2,8 @@
 # Dependabot auto-merge. Run by .github/workflows/dependabot-automerge.yml
 # (workflow_run after the required workflows, or dispatched with a PR number).
 # The same file lives in porelli/portcullis (core), portcullis-hub,
-# portcullis-templates and portcullis-keycloak; keep the four copies
-# identical. Tests: .github/automerge/test.sh.
+# portcullis-templates, portcullis-keycloak and portcullis-docs; keep the
+# five copies identical. Tests: .github/automerge/test.sh.
 #
 # It never checks out or runs PR code: every fact comes from the GitHub API.
 #
@@ -24,6 +24,8 @@
 #   dispatch  start the post-merge workflows on the base branch (a merge made
 #             with GITHUB_TOKEN starts no push workflows), skipping any that
 #             is already queued or running there; actions: write
+#   sweep     close the `update-failed` issues whose PR was merged (by anyone)
+#             or closed; issues: write (on push to the base branch + daily)
 #   classify FROM TO [docker]   print the update type (tests)
 #   prerelease VERSION          exit 0 if VERSION is a pre-release (tests)
 #
@@ -476,12 +478,43 @@ dispatch_act() {
   done <<<"${POST_MERGE_WORKFLOWS:-}"
 }
 
+# sweep: close every open `update-failed` issue whose PR is no longer open —
+# merged by anyone (a human merge never reaches issue_act's close) or closed
+# to skip the version. Only issues this workflow opened (author
+# github-actions[bot], label update-failed, not a PR) are read; the PR is the
+# body's first `PR: #<n>` line. An unreadable PR leaves its issue open.
+sweep_act() {
+  local issues n pr st merged sha
+  issues=$(api --paginate "repos/$REPO/issues?state=open&labels=$FAILED_LABEL&per_page=100" \
+    | jq -r '.[] | select((.pull_request | not) and .user.login == "github-actions[bot]")
+             | [.number, ([(.body // "") | match("(?:^|\\n)- PR: #([0-9]+) ").captures[0].string][0] // "")] | @tsv')
+  [ -n "$issues" ] || { echo "No open $FAILED_LABEL issue"; return 0; }
+  while IFS=$'\t' read -r n pr; do
+    [ -n "$pr" ] || { echo "Issue #$n: no PR line, left open"; continue; }
+    if ! read -r st merged sha < <(api "repos/$REPO/pulls/$pr" | jq -r '[.state, (.merged_at != null), (.merge_commit_sha // "-")] | @tsv'); then
+      echo "Issue #$n: PR #$pr unreadable, left open"; continue
+    fi
+    if [ "$merged" = true ]; then
+      api -X POST "repos/$REPO/issues/$n/comments" -f body="Fixed: #$pr was merged ($sha)." >/dev/null
+      api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=completed >/dev/null
+      echo "Closed issue #$n: PR #$pr merged"
+    elif [ "$st" = closed ]; then
+      api -X POST "repos/$REPO/issues/$n/comments" -f body="Skipped: #$pr was closed without merging." >/dev/null
+      api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=not_planned >/dev/null
+      echo "Closed issue #$n: PR #$pr closed unmerged"
+    else
+      echo "Issue #$n: PR #$pr still $st"
+    fi
+  done <<<"$issues"
+}
+
 case "${1:-}" in
   decide) decide ;;
   pr) pr_act ;;
   issue) issue_act ;;
   dispatch) dispatch_act ;;
+  sweep) sweep_act ;;
   classify) jq -rn --arg f "$2" --arg t "$3" --argjson d "$([ "${4:-}" = docker ] && echo true || echo false)" "$JQ_LIB"'classify($f; $t; $d)' ;;
   prerelease) jq -en --arg v "$2" "$JQ_LIB"'$v | prerelease' >/dev/null ;;
-  *) echo "usage: $0 decide|pr|issue|dispatch|classify FROM TO [docker]|prerelease VERSION" >&2; exit 2 ;;
+  *) echo "usage: $0 decide|pr|issue|dispatch|sweep|classify FROM TO [docker]|prerelease VERSION" >&2; exit 2 ;;
 esac
