@@ -46,7 +46,7 @@ issue() {  # <role> <cn>
 issue node-worker ci.node.portcullis.internal
 issue node-control hub.control
 issue node-link link.control
-openssl x509 -in "$D/node-worker.crt" -noout -ext extendedKeyUsage | grep -q 'TLS Web Client Authentication' \
+openssl x509 -in "$D/node-worker.crt" -noout -ext extendedKeyUsage | grep 'TLS Web Client Authentication' >/dev/null \
   || { echo "FAIL: node-worker has no clientAuth (the test would prove nothing)"; exit 1; }
 
 # 2) A protected-any router next to ci-mtls (protected) and ci-gated (default).

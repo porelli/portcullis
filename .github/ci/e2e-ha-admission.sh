@@ -183,10 +183,21 @@ while IFS= read -r v; do
     # A Node update is the live Node (its podCIDRs, set once by the node
     # IPAM, and the taints the node lifecycle controller adds: a change to
     # either is refused before this policy) with the vector's metadata.
+    # vector-removed has no kubelet, so the controller keeps changing its
+    # taints: one that moved between the read and the replace is refused by
+    # NodeRestriction ("not allowed to modify taints"), so that answer alone
+    # is retried (re-read, up to 4 times); the last answer is judged as is.
     if [ "${verb[0]}" = replace ] && [ "$(jq -r .kind <<<"$obj")" = Node ]; then
-      obj="$(kubectl --context "$ctx" get node "$(jq -r .metadata.name <<<"$obj")" -o json | jq -c --argjson o "$obj" 'del(.metadata.resourceVersion) * ($o | del(.spec))')"
+      vobj="$obj"
+      for i in 1 2 3 4; do
+        obj="$(kubectl --context "$ctx" get node "$(jq -r .metadata.name <<<"$vobj")" -o json | jq -c --argjson o "$vobj" 'del(.metadata.resourceVersion) * ($o | del(.spec))')"
+        out="$(printf '%s' "$obj" | kubectl --context "$ctx" "${as[@]}" "${verb[@]}" --dry-run=server -f - 2>&1)" && got=true || got=false
+        case "$out" in *"is not allowed to modify taints"*) [ "$i" -lt 4 ] && { sleep 1; continue; } ;; esac
+        break
+      done
+    else
+      out="$(printf '%s' "$obj" | kubectl --context "$ctx" "${as[@]}" "${verb[@]}" --dry-run=server -f - 2>&1)" && got=true || got=false
     fi
-    out="$(printf '%s' "$obj" | kubectl --context "$ctx" "${as[@]}" "${verb[@]}" --dry-run=server -f - 2>&1)" && got=true || got=false
   else
     out="$(jq -c .pod <<<"$v" | sed "s|$pinned|$img|g; s|$hvec|$himg|g" | kubectl --context "$ctx" create --dry-run=server -f - 2>&1)" && got=true || got=false
   fi

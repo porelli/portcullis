@@ -45,7 +45,7 @@ want() {
     [ "$1" = admit ] || fail "admitted, want refused: $2"
   else
     [ "$1" = refuse ] || fail "refused, want admitted: $2: $(printf '%s' "$out" | sed -n 1p | cut -c1-400)"
-    printf '%s' "$out" | grep -q "with binding 'portcullis-apps-guard-" \
+    printf '%s' "$out" | grep "with binding 'portcullis-apps-guard-" >/dev/null \
       || fail "refused, but not by an apps binding: $2: $(printf '%s' "$out" | sed -n 1p | cut -c1-400)"
   fi
   echo . >> "$CNT/$1"
@@ -211,7 +211,7 @@ wantk() {
     [ "$w" = admit ] || fail "admitted, want refused: $what"
   else
     [ "$w" = refuse ] || fail "refused, want admitted: $what: $(printf '%s' "$out" | sed -n 1p | cut -c1-400)"
-    printf '%s' "$out" | grep -q "with binding 'portcullis-apps-guard-" \
+    printf '%s' "$out" | grep "with binding 'portcullis-apps-guard-" >/dev/null \
       || fail "refused, but not by an apps binding: $what: $(printf '%s' "$out" | sed -n 1p | cut -c1-400)"
   fi
   echo . >> "$CNT/$w"

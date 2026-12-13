@@ -179,7 +179,7 @@ for i in $(seq 1 60); do
 done
 for i in $(seq 1 30); do
   out="$(podman logs "$(cid stalwart)" 2>&1 || true)"
-  grep -E 'message-ingest' <<<"$out" | grep -qF "rt-person@$D" && break
+  grep -E 'message-ingest' <<<"$out" | grep -F "rt-person@$D" >/dev/null && break
   [ "$i" -eq 30 ] && fail "the message to rt-person@$D wasn't delivered"
   sleep 2
 done

@@ -278,7 +278,7 @@ echo "PASS: the auth service and the app see the same request through the loopba
 t0=$SECONDS
 out="$(req /loop/slow/x)"; code="$(printf '%s\n' "$out" | tail -1)"
 [ "${code:0:1}" = 5 ] || fail "a slow auth service through the loopback answered $code (want a 5xx): $out"
-printf '%s\n' "$out" | grep -q '^APP$' && fail "a timed-out auth leg reached the app"
+printf '%s\n' "$out" | grep '^APP$' >/dev/null && fail "a timed-out auth leg reached the app"
 [ $((SECONDS - t0)) -lt 19 ] || fail "the loopback didn't time the auth service out ($((SECONDS - t0)) s)"
 echo "PASS: a timed-out auth leg is denied with $code in $((SECONDS - t0)) s, never the app"
 
@@ -329,7 +329,7 @@ echo "PASS: the ejected server serves again once it answers ($(grep -c '^be3$' "
 for i in $(seq 1 6); do
   out="$(curl -s -m 30 -w '\n%{http_code}\n' "http://127.0.0.1:$port/dead/x$i")"; code="$(printf '%s\n' "$out" | tail -1)"
   [ "${code:0:1}" = 5 ] || fail "failover: every auth server dead answered $code (want a 5xx)"
-  printf '%s\n' "$out" | grep -q '^APP$' && fail "failover: every auth server dead reached the app"
+  printf '%s\n' "$out" | grep '^APP$' >/dev/null && fail "failover: every auth server dead reached the app"
 done
 echo "PASS: every auth server dead (ejected): a 5xx each time ($code last), never the app"
 

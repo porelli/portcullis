@@ -557,7 +557,7 @@ stack_compose_up() {
   local rc=0 base chk i svc why wait="${STACK_UP_WAIT:-300}"
   _rt_docker_only
   runtime_build_all || return 1
-  dc up -d --no-build "$@" || rc=$?
+  _stack_dc_up "$@" || rc=$?
   [ "$rc" -ne 0 ] || return 0
   base="$(_stack_up_states)"
   chk="$(_stack_up_check "$base")"
@@ -571,7 +571,7 @@ stack_compose_up() {
     if [ "$chk" = ready ]; then
       info "Healthy now: running compose up again..."
       rc=0
-      dc up -d --no-build "$@" || rc=$?
+      _stack_dc_up "$@" || rc=$?
       [ "$rc" -ne 0 ] || return 0
       warn "compose up failed again"
     fi
@@ -581,6 +581,34 @@ stack_compose_up() {
     down*) read -r _ svc why <<< "$chk"; warn "$svc is $why (not a slow start). Check: docker compose logs $svc" ;;
   esac
   compose_health_report
+  return "$rc"
+}
+
+# _stack_dc_up [service...] — `dc up -d --no-build`, its output shown as it
+# comes (stdout as is, stderr through tee). When the engine refuses to bind
+# a host port ("address already in use"), names what listens on each such
+# port (ss; with the process when `sudo -n` allows it), so the operator
+# sees who holds :80 / :443 (CI 2026-12-12: fresh runners where something
+# already held :443 before Traefik's first start).
+_stack_dc_up() {
+  local out rc p ports
+  local -a st
+  _rt_docker_only
+  out="$(mktemp)"
+  { dc up -d --no-build "$@" 2>&1 1>&3 | tee "$out" >&2; st=("${PIPESTATUS[@]}"); } 3>&1 || true
+  rc="${st[0]:-1}"
+  if [ "$rc" -ne 0 ] && grep -q 'address already in use' "$out"; then
+    ports="$(grep -oE 'bind host port (for )?(\[[0-9a-fA-F:]*\]|[0-9.]*):[0-9]+' "$out" | grep -oE '[0-9]+$' | sort -u)" || true
+    for p in $ports; do
+      warn "host port $p is already taken; what listens on it:"
+      if command -v ss >/dev/null 2>&1; then
+        { sudo -n ss -ltnpH "sport = :$p" 2>/dev/null || ss -ltnH "sport = :$p"; } | sed 's/^/    /' >&2 || true
+      else
+        warn "    (no ss here: check with  sudo ss -ltnp 'sport = :$p')"
+      fi
+    done
+  fi
+  rm -f "$out"
   return "$rc"
 }
 

@@ -11,7 +11,7 @@ docker volume ls -q | xargs -r docker volume rm -f >/dev/null 2>&1
 docker network prune -f >/dev/null 2>&1
 docker images --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | while read -r ref; do
   repo="${ref%:*}"
-  if ! docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>/dev/null | grep -q "^${repo}@sha256:"; then
+  if ! docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>/dev/null | grep "^${repo}@sha256:" >/dev/null; then
     docker image rm "$ref" >/dev/null 2>&1 || true
   fi
 done

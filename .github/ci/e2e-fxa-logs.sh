@@ -14,6 +14,7 @@
 set -uo pipefail
 out="${1:?usage: e2e-fxa-logs.sh <dir>}"
 mkdir -p "$out"
+sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (see ci.yml e2e's Collect logs)
 docker compose ps -a > "$out/compose-ps.txt" 2>&1
 for svc in domains hub traefik keycloak group-gate; do
   docker compose logs --no-color "$svc" > "$out/$svc.log" 2>&1
