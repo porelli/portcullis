@@ -1,0 +1,55 @@
+name: CI flake re-run
+
+# Re-runs a failed CI run's failed jobs once when EVERY failed job died only
+# of GitHub's runner fault: /opt/hca/outbound-proxy on 127.0.0.2:443 makes
+# Traefik's 0.0.0.0:443 bind fail (actions/runner-images#15496, some
+# westus2 VMs since 2026-12-09). Logic and the exact matching:
+# .github/ci/flake-rerun.sh (tests: tests/test_flake_rerun.sh). Drop this
+# workflow once GitHub fixes the runners.
+#
+# Security: workflow_run, never pull_request_target; checks out main's
+# script only (never the run's code), reads the jobs' logs as data (grep
+# only), and its one write is "re-run failed jobs" (actions: write).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  # Decide by hand for one run (dry_run only prints the decision).
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "CI run id"
+        required: true
+        type: string
+      dry_run:
+        description: "Only print the decision"
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  rerun:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.run_attempt == 1) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          sparse-checkout: .github/ci/flake-rerun.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt || 1 }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: bash .github/ci/flake-rerun.sh

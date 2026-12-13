@@ -5,6 +5,7 @@
 # key, a JWT): logs only, never a key, code or token.
 set -uo pipefail
 mkdir -p e2e-artifacts
+sudo ss -ltnpH '( sport = :80 or sport = :443 )' || true   # who holds them (ci-flake-rerun.yml reads it)
 docker compose ps -a > e2e-artifacts/compose-ps.txt 2>&1 || true
 for svc in traefik keycloak forward-auth group-gate hub enroll vault; do
   docker compose logs --no-color "$svc" > "e2e-artifacts/$svc.log" 2>&1 || true
