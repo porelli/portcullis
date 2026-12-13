@@ -2,7 +2,8 @@ name: Dependabot auto-merge
 
 # Merges green Dependabot patch / minor / digest-only PRs into main, labels
 # majors `major-update` (never merged), closes pre-releases, and opens or
-# updates one `update-failed` issue per app + version jump when CI is red.
+# updates one `update-failed` issue per app + version jump when CI is red
+# (closed when the PR merges, by this workflow or anyone: the sweep job).
 # Logic and rules: .github/automerge/automerge.sh (tests: test.sh there).
 #
 # Security: workflow_run, never pull_request_target. Runs main's code only
@@ -32,11 +33,17 @@ on:
         description: "Only print the decision"
         type: boolean
         default: true
+  # sweep: close the update-failed issues whose PR was merged by someone
+  # else (a human merge never reaches the issue job) or closed.
+  push:
+    branches: [main]
+  schedule:
+    - cron: "37 5 * * *"
 
 permissions: {}
 
 concurrency:
-  group: dependabot-automerge-${{ github.event.workflow_run.head_branch || inputs.pr }}
+  group: dependabot-automerge-${{ github.event.workflow_run.head_branch || inputs.pr || 'sweep' }}
   cancel-in-progress: false
 
 env:
@@ -139,3 +146,21 @@ jobs:
           POST_MERGE_WORKFLOWS: |
             ci.yml
         run: bash .github/automerge/automerge.sh dispatch
+
+  # Close update-failed issues whose PR is merged / closed (by anyone).
+  sweep:
+    if: github.event_name == 'push' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          sparse-checkout: .github/automerge
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/automerge/automerge.sh sweep

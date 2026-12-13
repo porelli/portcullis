@@ -486,6 +486,35 @@ expect "dispatch mode (PR=4) merges a green patch" '.action == "merge"'
 DECISION='{"action":"major","pr":4,"sha":"x","issue":"none"}' bash "$SCRIPT" dispatch >/dev/null 2>&1 && bad "dispatch refuses without a merge" || ok "dispatch refuses without a merge"
 DECISION='{"action":"report","pr":4,"sha":"x"}' bash "$SCRIPT" pr >/dev/null 2>&1 && bad "pr refuses action report" || ok "pr refuses action report"
 
+echo "# sweep: close update-failed issues whose PR was merged by anyone or closed"
+rm -rf "$FIX"; mkdir -p "$FIX"; : > "$GH_LOG"
+issue_json() { # number pr author [extra body]
+  jq -n --argjson n "$1" --arg p "$2" --arg a "$3" '{number: $n, user: {login: $a}, labels: [{name: "update-failed"}],
+    body: "A Dependabot update failed CI.\n\n- App: `matrix`\n- Update: a → b (patch)\n- PR: #\($p) (templates: bump x), head `abc`\n- Failed: **Test Apps** — https://x"}'
+}
+put "repos/$REPO/issues?state=open&labels=update-failed&per_page=100" "$(jq -s '. + [{number: 66, user: {login: "github-actions[bot]"}, pull_request: {url: "x"}, body: "- PR: #5 (x)"},
+  {number: 67, user: {login: "github-actions[bot]"}, body: "no pr line here"}]' \
+  <(issue_json 61 5 'github-actions[bot]') <(issue_json 62 6 'github-actions[bot]') <(issue_json 63 7 'github-actions[bot]') \
+  <(issue_json 64 8 'github-actions[bot]') <(issue_json 65 5 mallory))"
+put "repos/$REPO/pulls/5" '{"number":5,"state":"closed","merged_at":"2026-12-13T10:00:00Z","merge_commit_sha":"cafe"}'
+put "repos/$REPO/pulls/6" '{"number":6,"state":"closed","merged_at":null,"merge_commit_sha":"dead"}'
+put "repos/$REPO/pulls/7" '{"number":7,"state":"open","merged_at":null}'
+# pulls/8 has no fixture: unreadable
+OUT=$(bash "$SCRIPT" sweep 2>&1) && ok "sweep exits 0" || bad "sweep exits 0" "$OUT"
+logged "merged PR: issue 61 commented" "POST repos/$REPO/issues/61/comments -f body=Fixed: #5 was merged \\(cafe\\)"
+logged "merged PR: issue 61 closed completed" "PATCH repos/$REPO/issues/61 -f state=closed -f state_reason=completed"
+logged "closed PR: issue 62 closed not_planned" "PATCH repos/$REPO/issues/62 -f state=closed -f state_reason=not_planned"
+not_logged "open PR: issue 63 untouched" "-X (POST|PATCH) repos/$REPO/issues/63"
+not_logged "unreadable PR: issue 64 untouched" "-X (POST|PATCH) repos/$REPO/issues/64"
+not_logged "issue not opened by the workflow: 65 untouched" "issues/65"
+not_logged "a PR in the issue list: 66 untouched" "issues/66"
+not_logged "no PR line: 67 untouched" "issues/67"
+rm -rf "$FIX"; mkdir -p "$FIX"; : > "$GH_LOG"
+put "repos/$REPO/issues?state=open&labels=update-failed&per_page=100" '[]'
+OUT=$(bash "$SCRIPT" sweep 2>&1) && [ "$OUT" = "No open update-failed issue" ] && ok "sweep with no issue" || bad "sweep with no issue" "$OUT"
+rm -rf "$FIX"; mkdir -p "$FIX"; : > "$GH_LOG"
+bash "$SCRIPT" sweep >/dev/null 2>&1 && bad "sweep fails when the issue list is unreadable" || ok "sweep fails when the issue list is unreadable"
+
 echo
 echo "$PASS passed, $FAILN failed"
 [ "$FAILN" -eq 0 ]
