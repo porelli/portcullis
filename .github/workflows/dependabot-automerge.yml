@@ -1,7 +1,8 @@
 name: Dependabot auto-merge
 
-# Merges green Dependabot patch / minor / digest-only PRs into main, labels
-# majors `major-update` (never merged), closes pre-releases, and opens or
+# Merges green Dependabot patch / minor / digest-only / major PRs into main
+# (AUTOMERGE_MAJORS), labels unknown-type and held updates `major-update`
+# (never merged), closes pre-releases, and opens or
 # updates one `update-failed` issue per app + version jump when CI is red
 # (closed when the PR merges, by this workflow or anyone: the sweep job).
 # Logic and rules: .github/automerge/automerge.sh (tests: test.sh there).
@@ -34,11 +35,12 @@ on:
         type: boolean
         default: true
   # sweep: close the update-failed issues whose PR was merged by someone
-  # else (a human merge never reaches the issue job) or closed.
+  # else (a human merge never reaches the issue job) or closed; redecide:
+  # re-evaluate every open Dependabot PR (main moved, a missed workflow_run).
   push:
     branches: [main]
   schedule:
-    - cron: "37 5 * * *"
+    - cron: "37 */3 * * *"
 
 permissions: {}
 
@@ -51,6 +53,15 @@ env:
   BASE_BRANCH: main
   # Every one must have succeeded on the PR head SHA.
   REQUIRED_WORKFLOWS: .github/workflows/ci.yml
+  # Majors merge once CI (the full e2e included) is green.
+  AUTOMERGE_MAJORS: "true"
+  # Majors of these wait for a manual merge: core's database engines (a
+  # PostgreSQL major needs the guided `./portcullis db upgrade` and the
+  # CloudNativePG image moved by hand; valkey holds the sessions store).
+  MANUAL_MAJOR_DEPS: postgres library/postgres valkey/valkey
+  # No RETEST_ON_MAIN: a re-run of CI tests the first attempt's merge commit
+  # (ci.yml checks out github.sha), so only the once-per-failure re-run of
+  # the failed jobs applies here.
 
 jobs:
   decide:
@@ -164,3 +175,50 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/automerge/automerge.sh sweep
+
+  # Red on a first attempt: re-run the failed jobs once before any issue
+  # (RETEST_ON_MAIN: a red run older than main's head is re-run whole). Its
+  # completion starts this workflow again; if a GITHUB_TOKEN re-run doesn't,
+  # `redecide` catches the PR on the next push to main or schedule.
+  rerun:
+    needs: decide
+    if: >-
+      needs.decide.outputs.action == 'rerun' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          sparse-checkout: .github/automerge
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DECISION: ${{ needs.decide.outputs.decision }}
+          # ci-flake-rerun.yml re-runs port-443 runner faults on attempt 1
+          # too: give it the first go; a run it re-ran is left alone.
+          RERUN_DELAY: "120"
+        run: bash .github/automerge/automerge.sh rerun
+
+  # Re-decide every open Dependabot PR (one dispatch of this workflow each):
+  # merges a green PR whose workflow_run was missed and re-tests red ones
+  # after main moved.
+  redecide:
+    if: github.event_name == 'push' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          sparse-checkout: .github/automerge
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/automerge/automerge.sh redecide
