@@ -58,6 +58,8 @@ defaults() {
   COMMITTER=web-flow COMMITTER_EMAIL=noreply@github.com EXTRA_COMMIT=false
   PUSHER='dependabot[bot]' TIMELINE_AUTHOR='49699333+dependabot[bot]@users.noreply.github.com' NO_TIMELINE=false
   LINT=success TEST=success TEST_STATUS=completed LABELS='[]'
+  # Red runs default to a second attempt (already re-run once): the report path.
+  ATTEMPT=2 STARTED=2026-12-01T00:00:00Z MAIN_DATE=2026-11-30T00:00:00Z
   FILES='["matrix/compose.yml"]' ISSUES='[]'
   MSG='templates: bump element-hq/synapse from v1.164.1 to v1.164.2 in /matrix
 
@@ -99,9 +101,10 @@ setup() {
      {event: "commented", actor: {login: "someone"}}]')"
   put "repos/$REPO/pulls/$NUM/files?per_page=100" "$(jq -c 'map({filename: .})' <<<"$FILES")"
   put "repos/$REPO/actions/runs?head_sha=$PR_SHA&event=pull_request&per_page=100" "$(jq -n --arg s "$PR_SHA" --arg repo "$REPO" \
-    --arg lint "$LINT" --arg test "$TEST" --arg ts "$TEST_STATUS" '
+    --arg lint "$LINT" --arg test "$TEST" --arg ts "$TEST_STATUS" --argjson att "$ATTEMPT" --arg started "$STARTED" '
     def run($id; $name; $path; $st; $c): {id: $id, name: $name, path: $path, head_sha: $s, status: $st,
       conclusion: (if $st == "completed" then $c else null end), head_repository: {full_name: $repo},
+      run_attempt: $att, run_started_at: $started,
       html_url: "https://github.com/\($repo)/actions/runs/\($id)"};
     {workflow_runs: [
       run(10; "Lint"; ".github/workflows/lint.yml"; "completed"; "failure"),
@@ -113,6 +116,9 @@ setup() {
              {name: "test (matrix)", conclusion: "failure", html_url: "https://github.com/\($repo)/actions/runs/20/job/7"}]}')"
   put "repos/$REPO/actions/runs/11/jobs?per_page=100" '{"jobs":[{"name":"lint","conclusion":"failure","html_url":"https://x/lintjob"}]}'
   put "repos/$REPO/issues?state=open&labels=update-failed&per_page=100" "$ISSUES"
+  put "repos/$REPO/commits/main" "$(jq -n --arg d "$MAIN_DATE" '{commit: {committer: {date: $d}}}')"
+  put "repos/$REPO/actions/runs/20" "$(jq -n --argjson att "$ATTEMPT" '{id: 20, status: "completed", run_attempt: $att}')"
+  put "repos/$REPO/actions/runs/11" "$(jq -n --argjson att "$ATTEMPT" '{id: 11, status: "completed", run_attempt: $att}')"
 }
 
 PASS=0 FAILN=0
@@ -147,6 +153,10 @@ v0.9.5-omnibus v0.10.0-omnibus docker minor
 2.0 1.9 none unknown
 latest stable docker unknown
 0.30.0 0.31.0 none minor
+version-6.7.15 version-6.7.17 docker patch
+version-6.7.17 version-6.8.0 docker minor
+v1.2.0 1.3.0 docker minor
+version-6.7.15 release-6.7.17 docker unknown
 EOF
 for v in 3.16.0a1-alpine 3.16.0a1-alpine3.24 1.0.0-rc.1 18beta1 1.28rc1-alpine 1.0.0-dev v2.0.0-alpha.1 v1.2.4-0.20240101123456-abcdef123456; do
   bash "$SCRIPT" prerelease "$v" && ok "pre-release: $v" || bad "pre-release: $v"
@@ -320,6 +330,17 @@ not_logged "already labelled: no second comment" "comments"
 TEST=failure; setup; decide
 expect "red major: label + issue" '.action == "major" and .issue == "open"'
 
+echo "# AUTOMERGE_MAJORS=true: a green major merges, a red one reports, MANUAL_MAJOR_DEPS still holds"
+LABELS='[]'; TEST=success; setup
+OUT=$(AUTOMERGE_MAJORS=true RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "green major merges" '.action == "merge" and .update_type == "major" and .issue == "close"'
+TEST=failure; setup
+OUT=$(AUTOMERGE_MAJORS=true RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "red major: report + issue" '.action == "report" and .issue == "open"'
+TEST=success; setup
+OUT=$(AUTOMERGE_MAJORS=true MANUAL_MAJOR_DEPS=postgres RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "MANUAL_MAJOR_DEPS: held" '.action == "major" and (.reason | test("manual merge"))'
+
 echo "# unknown update type -> treated as major"
 defaults
 MSG='templates: bump foo in /x
@@ -373,6 +394,53 @@ updated-dependencies:
 FILES='["go.mod","go.sum"]'
 setup; decide
 expect "pseudo -> pseudo: major (not closed)" '.action == "major" and .update_type == "unknown" and .app == "(root)"'
+
+echo "# red on the first attempt -> failed jobs re-run once, no issue yet"
+defaults
+ATTEMPT=1 TEST=failure; setup; decide
+expect "action rerun (failed), no issue" '.action == "rerun" and .issue == "none" and .rerun.mode == "failed" and (.rerun.runs | map(.id)) == [20]'
+act issue
+not_logged "no issue opened" "POST repos/$REPO/issues "
+: > "$GH_LOG"; act rerun
+logged "failed jobs re-run" "POST repos/$REPO/actions/runs/20/rerun-failed-jobs"
+echo "# the run was re-run by someone else meanwhile (core's flake re-run) -> left alone"
+ATTEMPT=1 TEST=failure; setup; decide
+put "repos/$REPO/actions/runs/20" '{"id":20,"status":"queued","run_attempt":2}'
+: > "$GH_LOG"; act rerun
+not_logged "not re-run twice" "actions/runs/20/rerun"
+put "repos/$REPO/actions/runs/20" '{"id":20,"status":"completed","run_attempt":2}'
+: > "$GH_LOG"; act rerun
+not_logged "a later attempt: not re-run" "actions/runs/20/rerun"
+echo "# lint and test both red on attempt 1 -> both re-run"
+ATTEMPT=1 TEST=failure LINT=failure; setup; decide
+expect "both runs" '(.rerun.runs | map(.id) | sort) == [11, 20]'
+echo "# rerun refuses other decisions"
+DECISION='{"action":"merge","pr":4,"sha":"x","issue":"none"}' bash "$SCRIPT" rerun >/dev/null 2>&1 && bad "rerun refuses a merge" || ok "rerun refuses a merge"
+
+echo "# RETEST_ON_MAIN: red again, main moved after the last attempt started -> whole run re-run; else report"
+defaults
+TEST=failure MAIN_DATE=2026-12-02T00:00:00Z; setup
+OUT=$(RETEST_ON_MAIN=true RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "retest: rerun all, no issue" '.action == "rerun" and .rerun.mode == "all" and .issue == "none"'
+: > "$GH_LOG"; act rerun
+logged "whole run re-run" "POST repos/$REPO/actions/runs/20/rerun$"
+TEST=failure MAIN_DATE=2026-11-30T00:00:00Z; setup
+OUT=$(RETEST_ON_MAIN=true RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "main older than the attempt: report" '.action == "report" and .issue == "open"'
+TEST=failure ATTEMPT=6 MAIN_DATE=2026-12-02T00:00:00Z; setup
+OUT=$(RETEST_ON_MAIN=true RUN_ID=900 bash "$SCRIPT" decide 2>/dev/null)
+expect "RETEST_MAX_ATTEMPTS reached: report" '.action == "report"'
+TEST=failure MAIN_DATE=2026-12-02T00:00:00Z; setup; decide
+expect "without RETEST_ON_MAIN: report" '.action == "report"'
+
+echo "# redecide: one dispatch per open Dependabot PR"
+defaults; setup
+put "repos/$REPO/pulls?state=open&per_page=100" '[{"number":4,"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/pip/x"}},{"number":5,"user":{"login":"someone"},"head":{"ref":"dependabot/pip/y"}},{"number":6,"user":{"login":"dependabot[bot]"},"head":{"ref":"feature"}},{"number":7,"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/docker/z"}}]'
+: > "$GH_LOG"; bash "$SCRIPT" redecide >/dev/null 2>&1 || bad "redecide ran"
+logged "PR 4 re-decided" "^gh workflow run dependabot-automerge.yml -R $REPO --ref main -f pr=4 -f dry_run=false$"
+logged "PR 7 re-decided" "-f pr=7 "
+not_logged "not a human PR" "-f pr=5 "
+not_logged "not a non-dependabot branch" "-f pr=6 "
 
 echo "# red patch -> PR left open, update-failed issue opened, then updated, then left alone"
 defaults

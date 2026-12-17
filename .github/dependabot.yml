@@ -5,9 +5,11 @@
 # updated on its own; seen 2026-12-05 with a `<x>-major` group listed first:
 # then nothing was grouped). That keeps auto-merge working:
 # .github/workflows/dependabot-automerge.yml merges a PR once CI passes when
-# its biggest jump is patch, minor or digest-only and labels it
-# `major-update` otherwise, so a major never holds the group back;
-# pre-releases are closed; red CI opens an `update-failed` issue. pip, Go and
+# its biggest jump is patch, minor, digest-only or major (database engine
+# majors excepted: MANUAL_MAJOR_DEPS) and labels it `major-update`
+# otherwise; majors still arrive alone, so one never holds the group back;
+# pre-releases are closed; red CI on a first attempt re-runs the failed jobs
+# once, red again opens an `update-failed` issue. pip, Go and
 # Actions skip pre-releases by default; docker needs the ranges below.
 # Not covered (update by hand, CI's pin check keeps them tag@sha256): the
 # image constants in scripts/lib/*.sh (PORTCULLIS_HELPER_IMAGE,

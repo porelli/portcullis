@@ -24,8 +24,12 @@
 #   dispatch  start the post-merge workflows on the base branch (a merge made
 #             with GITHUB_TOKEN starts no push workflows), skipping any that
 #             is already queued or running there; actions: write
+#   rerun     re-run the decision's red runs (failed jobs once, or whole);
+#             actions: write
 #   sweep     close the `update-failed` issues whose PR was merged (by anyone)
-#             or closed; issues: write (on push to the base branch + daily)
+#             or closed; issues: write (on push to the base branch + schedule)
+#   redecide  dispatch this workflow once per open Dependabot PR (push to the
+#             base branch + schedule); actions: write
 #   classify FROM TO [docker]   print the update type (tests)
 #   prerelease VERSION          exit 0 if VERSION is a pre-release (tests)
 #
@@ -39,12 +43,18 @@
 #     already on one (then it's left open like a major);
 #   - patch, minor and digest-only updates merge once EVERY required workflow
 #     succeeded on the head SHA (`gh pr merge --squash --match-head-commit`);
-#   - majors (and anything whose type can't be derived) are labelled
-#     `major-update` and left open;
+#   - majors merge the same way when the repo's workflow sets
+#     AUTOMERGE_MAJORS=true, else they are labelled `major-update` and left
+#     open; anything whose type can't be derived is always left open so;
 #   - so are minors of the dependencies named in MANUAL_MINOR_DEPS (a repo's
-#     workflow lists upstreams whose minors may break: AdGuard Home 1.x);
-#   - red: the PR stays open and one issue per app + version jump (label
-#     `update-failed`) gets the failing jobs and run links;
+#     workflow lists upstreams whose minors may break: AdGuard Home 1.x) and
+#     majors of those in MANUAL_MAJOR_DEPS;
+#   - red on a run's first attempt: its failed jobs are re-run once, no
+#     issue yet (a run someone else already re-ran is left alone);
+#   - red again: the PR stays open and one issue per app + version jump
+#     (label `update-failed`) gets the failing jobs and run links; with
+#     RETEST_ON_MAIN the whole run is re-run once per base-branch commit
+#     (fix on main = re-test), up to RETEST_MAX_ATTEMPTS (default 6);
 #   - a merge that fails although CI passed: only GitHub's "Base branch was
 #     modified" race (another PR merged at the same moment) gets one
 #     re-attempt, after MERGE_RETRY_DELAY seconds (default 10), at the same
@@ -59,7 +69,12 @@
 #             MANUAL_MINOR_DEPS (optional; dependency names, space separated:
 #             their minor updates are left open like a major, their patches
 #             still merge)
-#   pr/issue/dispatch: DECISION (decide's JSON)
+#             AUTOMERGE_MAJORS (optional, "true": green majors merge)
+#             MANUAL_MAJOR_DEPS (optional; like MANUAL_MINOR_DEPS, for majors)
+#             RETEST_ON_MAIN (optional, "true"), RETEST_MAX_ATTEMPTS
+#   pr/issue/dispatch/rerun: DECISION (decide's JSON)
+#   rerun:    RERUN_DELAY (optional seconds before re-reading the runs)
+#   redecide: AUTOMERGE_WORKFLOW (default dependabot-automerge.yml)
 #   dispatch: POST_MERGE_WORKFLOWS (lines "file.yml [input=value ...]"; the
 #             value {apps} becomes the PR's top-level dirs, the input is
 #             dropped when one of them isn't an app id)
@@ -82,15 +97,20 @@ def prerelease:
   test("(^|[^a-z])(alpha|beta|rc|dev|preview|pre|nightly|snapshot|canary|unstable|insiders)([^a-z]|$)"; "i")
   or test("[0-9](a|b|rc)[0-9]+([^a-z0-9]|$)"; "i")
   or test("[-.][0-9]{14}-[0-9a-f]{12}$");
-def ver: ltrimstr("v") | (capture("^(?<num>[0-9]+(?:\\.[0-9]+)*)(?<rest>.*)$") // null);
+# A letters-only tag prefix ("v", "version-", "release_") is kept apart so
+# the fireflyiii/core tag version-6.7.15 parses; classify wants the same prefix on
+# both sides ("v" and none count as the same).
+def ver: capture("^(?<pre>[A-Za-z]*[-_]?)(?<num>[0-9]+(?:\\.[0-9]+)*)(?<rest>.*)$") // null
+  | if . == null then null else .pre |= ltrimstr("v") end;
 # Update type of one from -> to jump. Digest-only = same tag (Dependabot then
 # shows the short digests); any change of the tag flavour (alpine -> bookworm)
-# or a downgrade = unknown.
+# or prefix, or a downgrade = unknown.
 def classify($from; $to; $docker):
   if $from == $to then (if $docker then "digest" else "unknown" end)
   elif $docker and ($from|test("^[0-9a-f]{7,64}$")) and ($to|test("^[0-9a-f]{7,64}$")) then "digest"
   else ($from|ver) as $f | ($to|ver) as $t
     | if $f == null or $t == null then "unknown"
+      elif $f.pre != $t.pre then "unknown"
       elif ($f.rest|gsub("[0-9.]";"")) != ($t.rest|gsub("[0-9.]";"")) then "unknown"
       else ($f.num|split(".")|map(tonumber)) as $a | ($t.num|split(".")|map(tonumber)) as $b
         | if $b[0] != $a[0] then (if $b[0] > $a[0] then "major" else "unknown" end)
@@ -267,7 +287,8 @@ decide() {
                   elif $r.conclusion == "success" then "success"
                   elif ($r.conclusion | IN("failure","timed_out","startup_failure")) then "failure"
                   else "pending" end),
-          conclusion: ($r.conclusion // $r.status // "missing")}]
+          conclusion: ($r.conclusion // $r.status // "missing"),
+          attempt: ($r.run_attempt // 1), started: ($r.run_started_at // null)}]
     | {runs: ., status: (if any(.state == "failure") then "red"
                          elif all(.state == "success") then "green" else "pending" end)}' <<<"$runs")
 
@@ -280,27 +301,59 @@ decide() {
     done
   fi
 
+  # ── Re-run before reporting ──
+  # A red run on its first attempt has its failed jobs re-run once (flakes,
+  # runner faults); only a second red attempt reports. With RETEST_ON_MAIN
+  # (a repo whose required workflow tests the live merge ref on a full
+  # re-run: templates' Test Apps gate), a red run whose latest attempt
+  # started before the base branch's head commit is re-run whole, so a fix
+  # on main re-tests the PR: once per base commit (the new attempt starts
+  # after it), at most RETEST_MAX_ATTEMPTS attempts in all.
+  local rerun='{"mode":"","runs":[]}' main_date=""
+  if [ "$(jq -r .status <<<"$ci")" = red ]; then
+    rerun=$(jq -c '[.runs[] | select(.state == "failure" and .attempt == 1) | {id, attempt}]
+      | if length > 0 then {mode: "failed", runs: .} else {mode: "", runs: []} end' <<<"$ci")
+    if [ "$(jq -r .mode <<<"$rerun")" = "" ] && [ "${RETEST_ON_MAIN:-false}" = true ]; then
+      main_date=$(api "repos/$REPO/commits/$(uri "$BASE_BRANCH")" | jq -r '.commit.committer.date // empty') || main_date=""
+      if [ -n "$main_date" ]; then
+        rerun=$(jq -c --arg d "$main_date" --argjson max "${RETEST_MAX_ATTEMPTS:-6}" '
+          [.runs[] | select(.state == "failure" and .attempt < $max and .started != null
+                            and (.started | fromdateiso8601) < ($d | fromdateiso8601)) | {id, attempt}]
+          | if length > 0 then {mode: "all", runs: .} else {mode: "", runs: []} end' <<<"$ci") \
+          || rerun='{"mode":"","runs":[]}'
+      fi
+    fi
+  fi
+
   # ── Decision ──
   local d
   d=$(jq -nc --argjson pr "$pr_json" --arg sha "$sha" --arg branch "$branch" --arg app "$app" \
-    --argjson deps "$deps" --argjson ci "$ci" --argjson failures "$failures" \
-    --arg manual "${MANUAL_MINOR_DEPS:-}" "$JQ_LIB"'
+    --argjson deps "$deps" --argjson ci "$ci" --argjson failures "$failures" --argjson rerun "$rerun" \
+    --arg manual "${MANUAL_MINOR_DEPS:-}" --arg manual_major "${MANUAL_MAJOR_DEPS:-}" \
+    --arg majors "${AUTOMERGE_MAJORS:-false}" "$JQ_LIB"'
     ($deps | map(.type|rank) | max | unrank) as $type
     | ([$manual | splits("[ \n]+") | select(length > 0)]) as $manual
-    | [$deps[] | select(.type == "minor" and (.name as $n | $manual | index($n))) | .name] as $held
+    | ([$manual_major | splits("[ \n]+") | select(length > 0)]) as $manual_major
+    | [$deps[] | select((.type == "minor" and (.name as $n | $manual | index($n)))
+                        or (.type == "major" and (.name as $n | $manual_major | index($n)))) | .name] as $held
     | ($ci.status) as $st
     | ($deps | map("\(.name) \(.from // "?") → \(.to // "?")") | join(", ")) as $jump
     | {pr: $pr.number, sha: $sha, branch: $branch, title: $pr.title, url: $pr.html_url,
        labels: [$pr.labels[]?.name], app: $app, update_type: $type, deps: $deps, ci: $st,
-       runs: $ci.runs, failures: $failures, jump: $jump,
+       runs: $ci.runs, failures: $failures, jump: $jump, rerun: $rerun,
        issue_title: "Update failed: \($app): \($jump)"}
     | if any($deps[]; .prerelease) then
         .action = "prerelease" | .issue = "none"
         | .reason = "pre-release (\([$deps[] | select(.prerelease) | .to] | join(", "))): closed, Portcullis tracks stable releases only"
-      elif ($type == "minor" and ($held | length) > 0) then
+      elif ($rerun.runs | length) > 0 then
+        .action = "rerun" | .issue = "none"
+        | .reason = (if $rerun.mode == "failed"
+                     then "CI red on the first attempt (\([$rerun.runs[].id] | join(", "))): re-running the failed jobs once before reporting"
+                     else "CI red, but the base branch moved since (\([$rerun.runs[].id] | join(", "))): re-running the whole run against it" end)
+      elif ($held | length) > 0 then
         .action = "major" | .issue = (if $st == "red" then "open" else "none" end)
-        | .reason = "minor update of \($held | join(", ")) (MANUAL_MINOR_DEPS: its minors wait for a manual merge): labelled `major-update`, left open; CI \($st)"
-      elif ($type | IN("major","unknown")) then
+        | .reason = "update of \($held | join(", ")) (MANUAL_MINOR_DEPS / MANUAL_MAJOR_DEPS: wait for a manual merge): labelled `major-update`, left open; CI \($st)"
+      elif $type == "unknown" or ($type == "major" and $majors != "true") then
         .action = "major" | .issue = (if $st == "red" then "open" else "none" end)
         | .reason = (if $type == "major" then "major update" else "update type unknown" end) + ": labelled `major-update`, left open; CI \($st)"
       elif $st == "green" then
@@ -377,7 +430,7 @@ Not merged automatically: $(field reason).
 
 $(field jump)
 
-Majors are never auto-merged (no upgrade-path checks yet): review the upstream release notes and the template's upgrade notes, then merge by hand once CI is green.
+Review the upstream release notes and the template's upgrade notes, then merge by hand once CI is green.
 EOF
       echo "Labelled #$pr $MAJOR_LABEL"
       ;;
@@ -416,7 +469,7 @@ $report"
         echo "Updated issue #$num"
       else
         ensure_label "$FAILED_LABEL" b60205 "A Dependabot update failed CI; its PR stays open"
-        api -X POST "repos/$REPO/issues" -f title="$title" -f "labels[]=$FAILED_LABEL" -F body=@- >/dev/null <<<"A Dependabot update failed CI, so it was not merged; the PR stays open. Fix the template (or core) on main and Dependabot rebases the PR, or close the PR to skip this version.
+        api -X POST "repos/$REPO/issues" -f title="$title" -f "labels[]=$FAILED_LABEL" -F body=@- >/dev/null <<<"A Dependabot update failed CI twice (its failed jobs were re-run once), so it was not merged; the PR stays open. Fix it on main: the auto-merge workflow re-decides every open Dependabot PR after each push to main and on a schedule (and, where the repo re-tests against the new main, re-runs it), or close the PR to skip this version.
 
 $report
 
@@ -508,13 +561,63 @@ sweep_act() {
   done <<<"$issues"
 }
 
+# Re-run the decision's red runs (failed jobs, or the whole run for mode
+# all). A run that is no longer at the decided attempt, or not completed,
+# was re-run by someone else (core's port-443 flake re-run, a human): left
+# alone, so a run is never re-run twice for one failure. RERUN_DELAY
+# (seconds, default 0) lets such a re-run go first.
+rerun_act() {
+  need_decision
+  [ "$(field action)" = rerun ] || die "rerun only follows a rerun decision"
+  local mode ep row id att st cur
+  mode=$(jq -r '.rerun.mode' <<<"$DECISION")
+  case "$mode" in failed) ep="rerun-failed-jobs" ;; all) ep="rerun" ;; *) die "unknown rerun mode $mode" ;; esac
+  [ "${RERUN_DELAY:-0}" -gt 0 ] && sleep "$RERUN_DELAY"
+  for row in $(jq -r '.rerun.runs[] | "\(.id):\(.attempt)"' <<<"$DECISION"); do
+    id=${row%%:*} att=${row##*:}
+    [[ $id =~ ^[0-9]+$ && $att =~ ^[0-9]+$ ]] || die "bad run $row"
+    read -r st cur < <(api "repos/$REPO/actions/runs/$id" | jq -r '[.status, (.run_attempt // 1)] | @tsv') \
+      || die "run $id unreadable"
+    if [ "$st" != completed ] || [ "$cur" != "$att" ]; then
+      echo "Run $id was already re-run (attempt $cur, $st): left alone"; continue
+    fi
+    if ! api -X POST "repos/$REPO/actions/runs/$id/$ep" >/dev/null; then
+      read -r st cur < <(api "repos/$REPO/actions/runs/$id" | jq -r '[.status, (.run_attempt // 1)] | @tsv') \
+        || die "run $id unreadable"
+      if [ "$st" != completed ] || [ "$cur" != "$att" ]; then
+        echo "Run $id was re-run meanwhile (attempt $cur, $st): left alone"; continue
+      fi
+      die "re-running run $id failed"
+    fi
+    echo "Re-ran run $id ($mode, after attempt $att)"
+  done
+}
+
+# Re-decide every open Dependabot PR (push to the base branch + schedule):
+# one dispatch of this workflow per PR, so a PR whose workflow_run was
+# missed (a re-run started with GITHUB_TOKEN, an outage) still merges,
+# reports or re-runs. Needs actions: write.
+redecide_act() {
+  local prs n
+  prs=$(api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+    | jq -r --arg bot "$BOT" '.[] | select(.user.login == $bot and (.head.ref | startswith("dependabot/"))) | .number')
+  [ -n "$prs" ] || { echo "No open Dependabot PR"; return 0; }
+  for n in $prs; do
+    [[ $n =~ ^[0-9]+$ ]] || continue
+    gh workflow run "${AUTOMERGE_WORKFLOW:-dependabot-automerge.yml}" -R "$REPO" --ref "$BASE_BRANCH" -f pr="$n" -f dry_run=false
+    echo "Re-deciding #$n"
+  done
+}
+
 case "${1:-}" in
   decide) decide ;;
+  rerun) rerun_act ;;
+  redecide) redecide_act ;;
   pr) pr_act ;;
   issue) issue_act ;;
   dispatch) dispatch_act ;;
   sweep) sweep_act ;;
   classify) jq -rn --arg f "$2" --arg t "$3" --argjson d "$([ "${4:-}" = docker ] && echo true || echo false)" "$JQ_LIB"'classify($f; $t; $d)' ;;
   prerelease) jq -en --arg v "$2" "$JQ_LIB"'$v | prerelease' >/dev/null ;;
-  *) echo "usage: $0 decide|pr|issue|dispatch|sweep|classify FROM TO [docker]|prerelease VERSION" >&2; exit 2 ;;
+  *) echo "usage: $0 decide|pr|issue|dispatch|rerun|sweep|redecide|classify FROM TO [docker]|prerelease VERSION" >&2; exit 2 ;;
 esac
