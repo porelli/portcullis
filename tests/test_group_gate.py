@@ -182,6 +182,9 @@ class ReadyCrl:
     last_success = 1.0
     next_update = 4102444799.0
 
+    def ready_for(self, ca):
+        return True
+
 
 READY_CRL = ReadyCrl()
 
@@ -2653,6 +2656,82 @@ class CrlVerifyTest(unittest.TestCase):
         self.cache.refresh()
         self.assertIsNone(self.src(path).last_error)
 
+    # ── per-CA readiness: a CA's certificates count only with its own lists ──
+
+    def counts(self, issuer_cn, serial=0x99):
+        """bound_cert_method of an unrevoked leaf of `issuer_cn` against self.cache."""
+        old = gg.CRL_CACHE
+        gg.CRL_CACHE = self.cache
+        write_revoked(None)
+        try:
+            return gg.bound_cert_method(issue_leaf("bob", serial, issuer_cn), "bob") is not None
+        finally:
+            gg.CRL_CACHE = old
+
+    def test_mount_swap_at_first_fetch_only_denies(self):
+        # pki_int's genuine full list served at pki_file's URL from the
+        # start: the browser CA has no full list, so its certificates
+        # don't count; the YubiKey CA's still do.
+        _CrlHandler.by_path[self.FILE] = _CrlHandler.by_path[self.INT]
+        self.assertFalse(self.cache.refresh())
+        self.assertTrue(self.counts(YUBIKEY_CA_CN))
+        self.assertFalse(self.counts(BROWSER_CA_CN))
+        # The same with the delta lists.
+        self.setUp()
+        _CrlHandler.by_path[self.FILE_D] = _CrlHandler.by_path[self.INT_D]
+        self.assertFalse(self.cache.refresh())
+        self.assertTrue(self.counts(YUBIKEY_CA_CN))
+        self.assertFalse(self.counts(BROWSER_CA_CN))
+
+    def test_duplicate_issuer_first_fetch_refused(self):
+        _CrlHandler.by_path[self.FILE] = _CrlHandler.by_path[self.INT]
+        _CrlHandler.by_path[self.FILE_D] = _CrlHandler.by_path[self.INT_D]
+        self.assertFalse(self.cache.refresh())
+        for path in (self.FILE, self.FILE_D):
+            with self.subTest(path=path):
+                self.assertIsNone(self.src(path).issuer)
+                self.assertEqual(self.src(path).last_success, 0)
+                self.assertIn("already", self.src(path).last_error or "")
+        # Their own lists later: read.
+        self.setUp()
+        self.assertTrue(self.cache.refresh())
+
+    def test_leaf_of_a_ca_without_lists_doesnt_count(self):
+        self.cache = gg.CrlCache([self.base + self.INT], 60, delta_urls=[self.base + self.INT_D])
+        self.assertTrue(self.cache.refresh())
+        self.assertTrue(self.counts(YUBIKEY_CA_CN))
+        self.assertFalse(self.counts(BROWSER_CA_CN))
+        # A full list but no delta list of its own: doesn't count either.
+        self.cache = gg.CrlCache([self.base + self.INT, self.base + self.FILE], 60,
+                                 delta_urls=[self.base + self.INT_D])
+        self.assertTrue(self.cache.refresh())
+        self.assertTrue(self.counts(YUBIKEY_CA_CN))
+        self.assertFalse(self.counts(BROWSER_CA_CN))
+        # Lists configured, none of them read: nothing counts.
+        _CrlHandler.by_path = {}
+        self.cache = gg.CrlCache([self.base + self.INT], 60, delta_urls=[self.base + self.INT_D])
+        self.assertFalse(self.cache.refresh())
+        self.assertFalse(self.counts(YUBIKEY_CA_CN))
+
+    def test_stale_list_of_one_ca_leaves_the_other(self):
+        stale = _der(0x18, time.strftime("%Y%m%d%H%M%SZ", time.gmtime(time.time() - 3700)).encode())
+        _CrlHandler.by_path[self.FILE] = (200, build_crl([0x20], next_update=stale, number=3,
+                                                         issuer_cn=BROWSER_CA_CN))
+        self.assertTrue(self.cache.refresh())
+        self.assertTrue(self.counts(YUBIKEY_CA_CN))
+        self.assertFalse(self.counts(BROWSER_CA_CN))
+        # A failing (never read) delta of the browser CA: same.
+        self.setUp()
+        _CrlHandler.by_path[self.FILE_D] = (500, b"")
+        self.assertFalse(self.cache.refresh())
+        self.assertTrue(self.counts(YUBIKEY_CA_CN))
+        self.assertFalse(self.counts(BROWSER_CA_CN))
+        # Both fresh: both count.
+        self.setUp()
+        self.assertTrue(self.cache.refresh())
+        self.assertTrue(self.counts(YUBIKEY_CA_CN))
+        self.assertTrue(self.counts(BROWSER_CA_CN))
+
     def test_delta_newer_than_the_full_list_keeps_the_old_delta(self):
         # A full rebuild moved the delta's serials into full CRL 7, then
         # cleared the delta (base 7). Until full CRL 7 is accepted here, the
@@ -3074,19 +3153,21 @@ class SigninPart2Test(GateTest):
         self.assertTrue(cache.ready)
 
     def test_crl_never_read_counts_no_certificate(self):
-        # A list that has never been read: no certificate counts as a
-        # method (an unreadable CRL list fails closed); other methods do.
-        cache = self.crl_cache({"pki_int/crl": [], "pki_int/crl/delta": [], "pki_file/crl": []})
-        _CrlHandler.by_path["/v1/pki_file/crl/delta"] = (500, b"")
+        # A list of the YubiKey CA that has never been read: no YubiKey
+        # certificate counts as a method (an unreadable CRL list fails
+        # closed); other methods, and the browser CA's certificates, do.
+        cache = self.crl_cache({"pki_int/crl": [], "pki_file/crl": [], "pki_file/crl/delta": []})
+        _CrlHandler.by_path["/v1/pki_int/crl/delta"] = (500, b"")
         self.assertFalse(cache.refresh())
         self.assertFalse(cache.ready)
         gg.CRL_CACHE = cache
-        self.rules(t={"op": "any", "items": ["yubikey_cert", "security_key"]})
+        self.rules(t={"op": "any", "items": ["yubikey_cert", "browser_cert", "security_key"]})
         code, hdrs, body = self.page(amr=["mtls"], cert=leaf_info("bob", 0x70))
         self.assertEqual(code, 403)
         self.assertIn('id="present-certificate"', body)
         self.assertEqual(self.page(amr=["hwk"], cert=leaf_info("bob", 0x70))[0], 200)
-        _CrlHandler.by_path["/v1/pki_file/crl/delta"] = (200, build_crl([], next_update=FRESH, **crl_kind("pki_file/crl/delta")))
+        self.assertEqual(self.page(amr=["file"], cert=leaf_info("bob", 0x73, BROWSER_CA_CN))[0], 200)
+        _CrlHandler.by_path["/v1/pki_int/crl/delta"] = (200, build_crl([], next_update=FRESH, **crl_kind("pki_int/crl/delta")))
         self.assertTrue(cache.refresh())
         self.assertEqual(self.page(amr=["mtls"], cert=leaf_info("bob", 0x70))[0], 200)
 
@@ -3138,31 +3219,40 @@ class SigninPart2Test(GateTest):
         return cache
 
     def test_crl_coverage_warning(self):
-        # M9: crl_ready() needs every configured list, not one per CA; a
-        # CA no configured list belongs to is a start-up warning.
+        # Readiness is per CA: a CA no configured full and delta list
+        # belongs to has certificates that don't count; the start-up
+        # warning says why.
         both = {"pki_int/crl": YUBIKEY_CA_CN, "pki_int/crl/delta": YUBIKEY_CA_CN,
                 "pki_file/crl": BROWSER_CA_CN, "pki_file/crl/delta": BROWSER_CA_CN}
-        self.assertEqual(gg.crl_coverage_problems(self.coverage_cache(both)), [])
+        gg.CRL_CACHE = self.coverage_cache(both)
+        self.assertEqual(gg.crl_coverage_problems(), [])
+        self.assertTrue(gg.crl_ready("yubikey_cert") and gg.crl_ready("browser_cert") and gg.crl_ready())
         # Only pki_int's lists: the browser CA has neither.
-        cache = self.coverage_cache({"pki_int/crl": YUBIKEY_CA_CN, "pki_int/crl/delta": YUBIKEY_CA_CN})
-        self.assertTrue(cache.ready)  # certificates count: hence the warning
-        got = gg.crl_coverage_problems(cache)
+        gg.CRL_CACHE = self.coverage_cache({"pki_int/crl": YUBIKEY_CA_CN, "pki_int/crl/delta": YUBIKEY_CA_CN})
+        self.assertTrue(gg.CRL_CACHE.ready)  # every list read...
+        self.assertTrue(gg.crl_ready("yubikey_cert"))
+        self.assertFalse(gg.crl_ready("browser_cert"))  # ...yet browser certificates don't count
+        self.assertFalse(gg.crl_ready())
+        got = gg.crl_coverage_problems()
         self.assertEqual(len(got), 1, got)
         self.assertIn("GATE_CRL_URLS / GATE_DELTA_CRL_URLS", got[0])
         self.assertIn(f"browser CA {BROWSER_CA_CN!r}", got[0])
-        self.assertIn("GATE_REVOKED_FILE alone", got[0])
-        # pki_file's delta missing: only the delta list named.
-        got = gg.crl_coverage_problems(self.coverage_cache(
-            {k: v for k, v in both.items() if k != "pki_file/crl/delta"}))
+        self.assertIn("its certificates don't count", got[0])
+        # pki_file's delta missing: only the delta list named, and enforced.
+        gg.CRL_CACHE = self.coverage_cache({k: v for k, v in both.items() if k != "pki_file/crl/delta"})
+        got = gg.crl_coverage_problems()
         self.assertEqual(len(got), 1, got)
         self.assertIn("no list in GATE_DELTA_CRL_URLS is", got[0])
-        self.assertIn("its full CRL", got[0])
+        self.assertFalse(gg.crl_ready("browser_cert"))
+        self.assertTrue(gg.crl_ready("yubikey_cert"))
         # pki_int's full CRL missing: the YubiKey CA, its delta still read.
-        got = gg.crl_coverage_problems(self.coverage_cache({k: v for k, v in both.items() if k != "pki_int/crl"}))
+        gg.CRL_CACHE = self.coverage_cache({k: v for k, v in both.items() if k != "pki_int/crl"})
+        got = gg.crl_coverage_problems()
         self.assertEqual(len(got), 1, got)
         self.assertIn("no list in GATE_CRL_URLS is", got[0])
         self.assertIn(f"YubiKey CA {YUBIKEY_CA_CN!r}", got[0])
-        self.assertIn("its delta CRL", got[0])
+        self.assertFalse(gg.crl_ready("yubikey_cert"))
+        self.assertTrue(gg.crl_ready("browser_cert"))
         # A list issued by another CA (same URLs) is refused: matches nothing.
         got = gg.crl_coverage_problems(self.coverage_cache({k: "Test CA" for k in both}, read=False))
         self.assertEqual(len(got), 2, got)
