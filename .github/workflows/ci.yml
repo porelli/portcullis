@@ -5542,8 +5542,9 @@ jobs:
           docker inspect -f '{{json .Mounts}}' "$HUB_CID" | jq -e --arg p "$PWD" '
               (map(select(.Destination == "/project")) | length == 0)
               and (map(select(.Source == $p)) | length == 0)
-              and (map(select(.Destination == "/project/group-gate/group-gate-map.conf")) | length == 1)' >/dev/null \
-            || { echo "FAIL: the Hub's mounts aren't the overlay's (no checkout bind, the map file bound)"; docker inspect -f '{{json .Mounts}}' "$HUB_CID"; exit 1; }
+              and (map(select(.Destination == "/project/group-gate/group-gate-map.conf")) | length == 1)
+              and (map(select(.Destination == "/project/monitoring/textfile")) | length == 1)' >/dev/null \
+            || { echo "FAIL: the Hub's mounts aren't the overlay's (no checkout bind, the map file and monitoring/textfile bound)"; docker inspect -f '{{json .Mounts}}' "$HUB_CID"; exit 1; }
           HUB_PID="$(docker inspect -f '{{.State.Pid}}' "$HUB_CID")"
           podman unshare awk '$5 == "/project" { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 1); exit } }' "/proc/$HUB_PID/mountinfo" | grep -x tmpfs >/dev/null \
             || { echo "FAIL: the Hub's /project is not a tmpfs:"; podman unshare grep ' /project' "/proc/$HUB_PID/mountinfo"; exit 1; }

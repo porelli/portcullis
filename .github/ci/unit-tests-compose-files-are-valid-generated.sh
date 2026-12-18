@@ -80,7 +80,8 @@ CAPS="$(echo "$CFG_ALL" | jq -r '.services | to_entries[] | select((.value.cap_a
 # mount it or a path above / below it (or templates/ / appfiles/,
 # which the Hub's app instances mount) —; never a label on the
 # checkout, secrets/, backups/ or .env (or a parent of them): the
-# Hub's `.:/project` becomes a tmpfs with group-gate's map bound in;
+# Hub's `.:/project` becomes a tmpfs with group-gate's map and
+# monitoring/textfile bound in;
 # nothing outside the checkout relabelled (never the engine socket);
 # no service the base lacks; label=disable on the two proxies only
 # (compose services; the CLI's short-lived helpers — ct_run, restic —
@@ -95,9 +96,9 @@ binds() {  # <config json> — "service target read_only selinux" of every proje
 [ -z "$(binds "$CFG_ALL" | awk '$4 != "-"')" ] || { echo "FAIL: docker-compose.yml relabels a bind (selinux): only the overlay may"; exit 1; }
 NBINDS="$(binds "$CFG_ALL" | wc -l | tr -d ' ')"
 [ "$NBINDS" = 52 ] || { echo "FAIL: expected 52 project binds in docker-compose.yml, got $NBINDS: update docker-compose.podman-selinux.yml (and this count)"; exit 1; }
-diff <({ binds "$CFG_ALL" | grep -vx 'hub /project true -' | awk '{print $1, $2, $3}'; echo "hub /project/group-gate/group-gate-map.conf true"; } | sort) \
+diff <({ binds "$CFG_ALL" | grep -vx 'hub /project true -' | awk '{print $1, $2, $3}'; echo "hub /project/group-gate/group-gate-map.conf true"; echo "hub /project/monitoring/textfile true"; } | sort) \
      <(binds "$OV_ALL" | awk '{print $1, $2, $3}' | sort) \
-  || { echo "FAIL: docker-compose.podman-selinux.yml must re-declare every project bind (but the Hub's /project root) with the same target / read_only, plus the Hub's map file"; exit 1; }
+  || { echo "FAIL: docker-compose.podman-selinux.yml must re-declare every project bind (but the Hub's /project root) with the same target / read_only, plus the Hub's map file and monitoring/textfile"; exit 1; }
 echo "$OV_ALL" | jq -e '[.services.hub.volumes[] | select(.target == "/project") | .type] == ["tmpfs"]' >/dev/null \
   || { echo "FAIL: the overlay must turn the Hub's /project root into a tmpfs (never relabel the checkout)"; exit 1; }
 BADLABEL="$(echo "$OV_ALL" | jq -r --arg p "$PWD" '
