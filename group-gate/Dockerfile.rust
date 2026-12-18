@@ -10,8 +10,15 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src/ src/
 
-# Build the binary (musl target is native on alpine)
-RUN cargo build --locked --release
+# Map TARGETARCH to Rust target triple and build
+ARG TARGETARCH
+RUN case "$TARGETARCH" in \
+      amd64) TARGET="x86_64-unknown-linux-musl" ;; \
+      arm64) TARGET="aarch64-unknown-linux-musl" ;; \
+      *) echo "Unsupported architecture: $TARGETARCH" && exit 1 ;; \
+    esac && \
+    cargo build --locked --release --target "$TARGET" && \
+    cp "target/$TARGET/release/group-gate" /usr/local/bin/group-gate
 
 # Create empty data directory
 RUN mkdir -p /empty-data
@@ -23,7 +30,7 @@ FROM scratch
 COPY --from=build --chown=10003:10001 --chmod=0750 /empty-data /data
 
 # Copy the binary
-COPY --from=build /build/target/release/group-gate /usr/local/bin/group-gate
+COPY --from=build /usr/local/bin/group-gate /usr/local/bin/group-gate
 
 USER 10003:10003
 EXPOSE 8080
