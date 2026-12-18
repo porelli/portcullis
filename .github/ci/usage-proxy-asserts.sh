@@ -3,7 +3,8 @@
 #
 # The Hub's Usage page reads through socket-proxy-hub with no flag change
 # (integration contract §6 "Resource usage"): one-shot stats, the
-# size=true inspect and the image inspect pass CONTAINERS / IMAGES, while
+# size=true inspect, the image inspect and the image list with shared
+# sizes pass CONTAINERS / IMAGES, while
 # SYSTEM (/system/df), ALLOW_TOP (/containers/<id>/top) and Podman's own
 # /libpod/containers/stats stay denied. <network> is socket-proxy-hub's
 # network, <container id> a running container of a project started
@@ -26,7 +27,14 @@ if [ "$runtime" != podman ]; then
   grep -q '"SizeRw"' <<<"$body" || { echo "FAIL: the size=true inspect has no SizeRw"; exit 1; }
 fi
 [ "$(code "$base/images/$img/json")" = 200 ] || { echo "FAIL: image inspect through socket-proxy-hub"; exit 1; }
+# The storage view's image list (contract §6, disk breakdown): shared
+# sizes through IMAGES, no SYSTEM.
+body="$(hp "$base/images/json?shared-size=1" 2>/dev/null)" || { echo "FAIL: image list through socket-proxy-hub"; exit 1; }
+grep -q "${img#sha256:}" <<<"$body" || { echo "FAIL: the image list lacks the running container's image"; exit 1; }
+if [ "$runtime" != podman ]; then
+  grep -q '"SharedSize"' <<<"$body" || { echo "FAIL: the image list has no SharedSize"; exit 1; }
+fi
 for denied in /system/df "/containers/$cid/top" /libpod/containers/stats; do
   [ "$(code "$base$denied")" = 403 ] || { echo "FAIL: socket-proxy-hub allowed $denied"; exit 1; }
 done
-echo "PASS: stats and size through CONTAINERS; system/df, top and libpod stats stay denied"
+echo "PASS: stats and size through CONTAINERS, the image list through IMAGES; system/df, top and libpod stats stay denied"

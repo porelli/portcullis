@@ -644,8 +644,13 @@ def main() -> int:
             sh("docker", "exec", hs, "headscale", "users", "create", "ci-local")
             rc, out = sh("docker", "exec", hs, "headscale", "users", "list", "-o", "json")
             uid = next(u["id"] for u in json.loads(out) if u.get("name") == "ci-local")
-            rc, key = sh("docker", "exec", hs, "headscale", "preauthkeys", "create", "--user", str(uid), "--expiration", "1h")
-            key = key.strip().splitlines()[-1]
+            # JSON on stdout only: in text mode the CLI checks GitHub for a
+            # newer release and logs the notice on stderr, which sh() appends
+            # after the key (a stray juanfont/headscale tag made it fire).
+            p = subprocess.run(["docker", "exec", hs, "headscale", "preauthkeys", "create", "--user", str(uid), "--expiration", "1h", "-o", "json"],
+                               capture_output=True, text=True, timeout=60)
+            assert p.returncode == 0, f"headscale preauthkeys create failed: {p.stderr[-300:]}"
+            key = json.loads(p.stdout)["key"]
             mask(key)
             ts_node("local")
             rc, out = sh("docker", "exec", "ts-local", "tailscale", "--socket=/tmp/ts.sock", "up", f"--login-server=https://{HS_HOST}",
