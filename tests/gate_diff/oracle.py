@@ -31,6 +31,7 @@ import oracle_policy  # noqa: E402
 import oracle_paths  # noqa: E402
 import oracle_public_guard  # noqa: E402
 import oracle_rules  # noqa: E402
+import oracle_session  # noqa: E402
 
 
 def load_group_gate_module():
@@ -592,6 +593,7 @@ OUTPUTS = {
                       lambda: _json_text(oracle_impersonation.generate_impersonation_vectors())),
     "certs": (VECTORS / "certs.json", lambda: _json_text(oracle_certs.generate_certs_vectors())),
     "http_client": (VECTORS / "http_client.json", lambda: _json_text(oracle_http.generate_http_client_vectors())),
+    "session": (VECTORS / "session.json", lambda: _json_text(oracle_session.generate_session_vectors())),
     **{f"pki:{n}": (oracle_certs.FIXTURES / n, (lambda n=n: oracle_certs.fixture_texts()[n]))
        for n in oracle_certs.FIXTURE_NAMES},
     "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),

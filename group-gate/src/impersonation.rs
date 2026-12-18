@@ -88,12 +88,11 @@ fn exactly_keys(m: &crate::pyjson::PyMap, keys: &[&str]) -> bool {
 
 /// `impersonation_claims(claims)`: (present, parsed). Err = Python's
 /// OverflowError (`math.isfinite` of an int beyond a float's range).
+/// `claims` is `session::decode_jwt_payload`'s map (always a dict there,
+/// so Python's `not isinstance(claims, dict)` branch has no caller).
 pub fn impersonation_claims(
-    claims: &PyValue,
+    c: &crate::pyjson::PyMap,
 ) -> Result<(bool, Option<Impersonation>), ClaimsOverflow> {
-    let Some(c) = claims.as_object() else {
-        return Ok((false, None));
-    };
     if !c.contains_key("act") && !c.contains_key("pc_imp") {
         return Ok((false, None));
     }

@@ -77,7 +77,14 @@ fn impersonation_vectors() {
             }
             Ok(x) => x,
         };
-        match impersonation_claims(&claims) {
+        let Some(claims) = claims.as_object() else {
+            // Python's non-dict branch: (False, None). decode_jwt_payload
+            // only ever hands over a dict.
+            assert_eq!(c["present"], Value::Bool(false), "{text}");
+            assert_eq!(c["imp"], Value::Null, "{text}");
+            continue;
+        };
+        match impersonation_claims(claims) {
             Err(_) => assert_eq!(c["raises"], "OverflowError", "{text}"),
             Ok((present, imp)) => {
                 assert_eq!(Value::Bool(present), c["present"], "{text}");

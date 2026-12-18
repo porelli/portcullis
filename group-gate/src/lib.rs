@@ -24,5 +24,6 @@ pub mod pyre;
 pub mod pyunicode;
 mod pyunicode_tables;
 pub mod rules;
+pub mod session;
 pub mod vpn;
 pub mod x509;

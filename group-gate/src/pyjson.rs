@@ -729,6 +729,22 @@ fn loads(text: &str, unique: bool) -> Result<PyValue, JsonError> {
     Ok(value)
 }
 
+/// `loads`, but a value whose lone surrogate escapes became U+FFFD is
+/// kept, with the flag saying so (NaN / Infinity and deep nesting are
+/// still Unsupported).
+fn loads_marked(text: &str, unique: bool) -> Result<(PyValue, bool), JsonError> {
+    let chars: Vec<char> = text.chars().collect();
+    let (value, seen) = scan(&chars, unique).map_err(JsonError::Python)?;
+    // json.loads accepted the text; refuse what this gate doesn't serve.
+    if seen.constant {
+        return Err(JsonError::Unsupported("NaN or Infinity"));
+    }
+    if seen.max_depth > MAX_DEPTH {
+        return Err(JsonError::Unsupported("nesting deeper than 127 levels"));
+    }
+    Ok((value, seen.lone_surrogate))
+}
+
 /// `json.load(open(path))` minus the open: the file's bytes decoded as
 /// strict UTF-8 with universal newlines, then `json.loads`. A decode
 /// error is `str(UnicodeDecodeError)` (a `ValueError`, like
@@ -736,6 +752,177 @@ fn loads(text: &str, unique: bool) -> Result<PyValue, JsonError> {
 pub fn py_json_load_bytes(bytes: &[u8]) -> Result<PyValue, JsonError> {
     let text = py_decode_utf8(bytes).map_err(JsonError::Python)?;
     py_json_loads(&py_translate_newlines(&text))
+}
+
+/// What `json.loads(b)` for `bytes` read (see `py_json_loads_bytes_marked`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BytesValue {
+    /// The value, every surrogate code point of the decoded text replaced
+    /// by U+FFFD (so exact only when `surrogates` is false).
+    pub value: PyValue,
+    /// The decoded text held a surrogate code point (`surrogatepass`):
+    /// Python's value has a lone surrogate in some `str`.
+    pub surrogates: bool,
+}
+
+/// `json.loads(b)` for `bytes` (json/__init__.py): `detect_encoding(b)`
+/// (UTF-32 / UTF-16 BOM, UTF-8 BOM → utf-8-sig, else by the zero bytes
+/// among the first four, else UTF-8), `b.decode(enc, 'surrogatepass')`,
+/// then the decoder WITHOUT the str path's BOM check. A decode error is
+/// `JsonError::Python` (a `UnicodeDecodeError` is a `ValueError`; the
+/// text isn't Python's). Surrogate code points the codec lets through can't
+/// be in a Rust `String`: each becomes U+FFFD, which the scanner treats
+/// exactly like any other non-structural character (inside a string a
+/// literal, outside one an error), so acceptance and the value's shape are
+/// Python's; `surrogates` says the value isn't exact.
+pub fn py_json_loads_bytes_marked(bytes: &[u8]) -> Result<BytesValue, JsonError> {
+    let (text, raw_surrogates) = py_detect_decode(bytes).map_err(|()| {
+        JsonError::Python("bytes not decodable in the detected encoding".to_string())
+    })?;
+    let (value, escaped_surrogates) = loads_marked(&text, false)?;
+    Ok(BytesValue {
+        value,
+        surrogates: raw_surrogates || escaped_surrogates,
+    })
+}
+
+/// `json.loads(b)` for `bytes`: a value holding a lone surrogate is
+/// `JsonError::Unsupported` (Python accepts it).
+pub fn py_json_loads_bytes(bytes: &[u8]) -> Result<PyValue, JsonError> {
+    let v = py_json_loads_bytes_marked(bytes)?;
+    if v.surrogates {
+        return Err(JsonError::Unsupported("a lone surrogate"));
+    }
+    Ok(v.value)
+}
+
+const PLACEHOLDER: char = '\u{fffd}';
+
+/// `b.decode(json.detect_encoding(b), 'surrogatepass')`: (text with
+/// surrogates as U+FFFD, any surrogate seen) or Err = UnicodeDecodeError.
+fn py_detect_decode(b: &[u8]) -> Result<(String, bool), ()> {
+    let at = |i: usize| b.get(i).copied().unwrap_or_default();
+    if b.starts_with(b"\x00\x00\xfe\xff") {
+        return decode_utf32(b.get(4..).unwrap_or_default(), true);
+    }
+    if b.starts_with(b"\xff\xfe\x00\x00") {
+        return decode_utf32(b.get(4..).unwrap_or_default(), false);
+    }
+    if b.starts_with(b"\xfe\xff") {
+        return decode_utf16(b.get(2..).unwrap_or_default(), true);
+    }
+    if b.starts_with(b"\xff\xfe") {
+        return decode_utf16(b.get(2..).unwrap_or_default(), false);
+    }
+    if let Some(rest) = b.strip_prefix(b"\xef\xbb\xbf") {
+        return decode_utf8_surrogatepass(rest);
+    }
+    if b.len() >= 4 {
+        if at(0) == 0 {
+            return if at(1) != 0 {
+                decode_utf16(b, true)
+            } else {
+                decode_utf32(b, true)
+            };
+        }
+        if at(1) == 0 {
+            return if at(2) != 0 || at(3) != 0 {
+                decode_utf16(b, false)
+            } else {
+                decode_utf32(b, false)
+            };
+        }
+    } else if b.len() == 2 {
+        if at(0) == 0 {
+            return decode_utf16(b, true);
+        }
+        if at(1) == 0 {
+            return decode_utf16(b, false);
+        }
+    }
+    decode_utf8_surrogatepass(b)
+}
+
+/// UTF-8 with `surrogatepass`: strict UTF-8 plus the three-byte encodings
+/// of U+D800–U+DFFF (`ED A0..BF 80..BF`), CPython's handler's one test.
+fn decode_utf8_surrogatepass(mut b: &[u8]) -> Result<(String, bool), ()> {
+    let mut out = String::with_capacity(b.len());
+    let mut surrogates = false;
+    loop {
+        match std::str::from_utf8(b) {
+            Ok(s) => {
+                out.push_str(s);
+                return Ok((out, surrogates));
+            }
+            Err(e) => {
+                let (good, rest) = b.split_at(e.valid_up_to());
+                out.push_str(std::str::from_utf8(good).map_err(|_| ())?);
+                match rest {
+                    [0xed, b1, b2, tail @ ..]
+                        if (0xa0..=0xbf).contains(b1) && (0x80..=0xbf).contains(b2) =>
+                    {
+                        out.push(PLACEHOLDER);
+                        surrogates = true;
+                        b = tail;
+                    }
+                    _ => return Err(()),
+                }
+            }
+        }
+    }
+}
+
+/// UTF-16 (BE / LE) with `surrogatepass`: an odd byte count is an error;
+/// a lone surrogate passes.
+fn decode_utf16(b: &[u8], be: bool) -> Result<(String, bool), ()> {
+    let (pairs, odd) = b.as_chunks::<2>();
+    if !odd.is_empty() {
+        return Err(());
+    }
+    let units = pairs.iter().map(|&a| {
+        if be {
+            u16::from_be_bytes(a)
+        } else {
+            u16::from_le_bytes(a)
+        }
+    });
+    let mut out = String::with_capacity(b.len());
+    let mut surrogates = false;
+    for r in char::decode_utf16(units) {
+        match r {
+            Ok(c) => out.push(c),
+            Err(_) => {
+                out.push(PLACEHOLDER);
+                surrogates = true;
+            }
+        }
+    }
+    Ok((out, surrogates))
+}
+
+/// UTF-32 (BE / LE) with `surrogatepass`: a length not a multiple of 4 or
+/// a unit past U+10FFFF is an error; a surrogate unit passes.
+fn decode_utf32(b: &[u8], be: bool) -> Result<(String, bool), ()> {
+    let (quads, rest) = b.as_chunks::<4>();
+    if !rest.is_empty() {
+        return Err(());
+    }
+    let mut out = String::with_capacity(b.len());
+    let mut surrogates = false;
+    for &a in quads {
+        let u = if be {
+            u32::from_be_bytes(a)
+        } else {
+            u32::from_le_bytes(a)
+        };
+        if (0xd800..=0xdfff).contains(&u) {
+            out.push(PLACEHOLDER);
+            surrogates = true;
+        } else {
+            out.push(char::from_u32(u).ok_or(())?);
+        }
+    }
+    Ok((out, surrogates))
 }
 
 #[cfg(test)]
