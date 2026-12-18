@@ -30,6 +30,33 @@
         "and\ttab"
       ],
       "output": "['with\\nnewline', 'and\\ttab']"
+    },
+    {
+      "input": [
+        "both'\"",
+        "back\\slash",
+        "it's \\ \"x\""
+      ],
+      "output": "['both\\'\"', 'back\\\\slash', 'it\\'s \\\\ \"x\"']"
+    },
+    {
+      "input": [
+        "\u0000\u001c\u007f",
+        "\u00a0\u2028\ufeff",
+        "\udb40\udc01",
+        "\ud83d\ude00"
+      ],
+      "output": "['\\x00\\x1c\\x7f', '\\xa0\\u2028\\ufeff', '\\U000e0001', '\ud83d\ude00']"
+    },
+    {
+      "input": [
+        "'",
+        "\"",
+        "\\",
+        "",
+        "'\"\\\n"
+      ],
+      "output": "[\"'\", '\"', '\\\\', '', '\\'\"\\\\\\n']"
     }
   ],
   "str_cases": [

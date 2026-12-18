@@ -1,482 +1,434 @@
-//! Configuration and environment variable parsing for group-gate.
+//! The gate's configuration: every module-level environment read of
+//! `group-gate.py` (lines ~226–310, `_reserved_nets` ~1746,
+//! `vpn_mode_from_env` ~2139) and `startup_problem()` (~4802).
 //!
-//! This module handles reading configuration from environment variables and
-//! performing startup validation checks, matching the Python implementation's
-//! behavior exactly.
+//! The order is Python's: `GATE_PORT` (`int()`), `GATE_OPENED_GID`
+//! (`int()`), `GATE_CRL_REFRESH_SECONDS` (`float()`), `_reserved_nets`,
+//! `vpn_mode_from_env`, then `startup_problem()` (domain, old CRL
+//! variables, log port, prune days). Rust-only refusals come after every
+//! Python check, so whenever Python refuses, Rust refuses with Python's
+//! exact text: pathological numbers Python accepts (provisional, awaiting a
+//! ruling), then R9 (CRL URLs other than `http://`). A value that isn't
+//! UTF-8 is refused as it is read (I3).
 
 use crate::pyfmt::py_repr_str;
+use crate::pyipaddress::IPv4Network;
+use crate::pynum::{py_float, py_int, PyInt};
+use crate::pyunicode::{py_lower, py_split, py_strip};
 use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fmt;
 
-/// A problem that prevents the gate from starting.
+/// A refusal printed as it is (one line on stderr, exit 1): the text of
+/// Python's import-time `SystemExit`, or a Rust-only start-up refusal
+/// (`ERROR: …`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportError(pub String);
+
+/// `startup_problem()`'s exact text; printed as
+/// `group-gate: <text> — refusing to start`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupProblem(pub String);
 
-/// Configuration loaded from environment variables.
+/// Why the gate must not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    Import(ImportError),
+    Startup(StartupProblem),
+}
+
+impl From<ImportError> for ConfigError {
+    fn from(e: ImportError) -> Self {
+        ConfigError::Import(e)
+    }
+}
+
+impl From<StartupProblem> for ConfigError {
+    fn from(e: StartupProblem) -> Self {
+        ConfigError::Startup(e)
+    }
+}
+
+impl fmt::Display for ConfigError {
+    /// The exact line the gate prints before exiting 1.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigError::Import(ImportError(text)) => f.write_str(text),
+            ConfigError::Startup(StartupProblem(text)) => {
+                write!(f, "group-gate: {text} — refusing to start")
+            }
+        }
+    }
+}
+
+/// `VPN_MODES` (GATE_VPN_MODE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VpnMode {
+    Apps,
+    Admin,
+    Server,
+}
+
+impl VpnMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VpnMode::Apps => "apps",
+            VpnMode::Admin => "admin",
+            VpnMode::Server => "server",
+        }
+    }
+}
+
+/// `VPN_RESERVED_DEFAULT`.
+pub const VPN_RESERVED_DEFAULT: [&str; 3] = ["172.16.0.0/12", "192.168.0.0/16", "10.214.0.0/24"];
+/// `OLD_CRL_VARIABLES`.
+pub const OLD_CRL_VARIABLES: [&str; 2] = ["GATE_CRL_URL", "GATE_DELTA_CRL_URL"];
+/// R9's refusal.
+pub const R9_TEXT: &str = "ERROR: GATE_CRL_URLS: only http:// URLs are supported";
+
+/// The configuration of a gate that may start (every check passed).
+/// `DOMAIN_OK` is always true here, so it has no field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    pub domain: String,
-    pub domain_ok: bool,
+    /// LISTEN_PORT (GATE_PORT, default 8080).
     pub listen_port: u16,
+    /// POLICY_FILE.
     pub policy_file: String,
+    /// MAP_FILE.
     pub map_file: String,
+    /// DOMAIN: PORTCULLIS_DOMAIN `.strip().lower().rstrip(".")`, a valid hostname.
+    pub domain: String,
+    /// REVOKED_FILE.
     pub revoked_file: String,
+    /// CRL_URLS (GATE_CRL_URLS `.split()`).
     pub crl_urls: Vec<String>,
+    /// DELTA_CRL_URLS (GATE_DELTA_CRL_URLS `.split()`).
     pub delta_crl_urls: Vec<String>,
+    /// YUBIKEY_CA_FILE.
     pub yubikey_ca_file: String,
+    /// BROWSER_CA_FILE.
     pub browser_ca_file: String,
+    /// OPENED_DIR.
     pub opened_dir: String,
+    /// OPENED_GID (GATE_OPENED_GID, default 10001).
     pub opened_gid: u32,
+    /// LOG_PORT: GATE_LOG_PORT `.strip()`, "" = off, else 1–5 ASCII digits (as written).
     pub log_port: String,
+    /// OPENED_PRUNE_DAYS: GATE_OPENED_PRUNE_DAYS `.strip()`, "" = off, else 1–5 ASCII digits.
     pub opened_prune_days: String,
+    /// CRL_REFRESH_SECONDS (GATE_CRL_REFRESH_SECONDS, default 60), as Python
+    /// keeps it (CrlCache clamps to ≥ 1.0 itself).
     pub crl_refresh_seconds: f64,
-    pub vpn_mode: String,
-    pub vpn_public_enrol: bool,
+    /// DENY_USERS.
     pub deny_users: BTreeSet<String>,
-    pub core_subnets: Vec<String>,
+    /// VPN_RESERVED: VPN_RESERVED_DEFAULT + GATE_CORE_SUBNETS `.split()`.
+    pub vpn_reserved: Vec<IPv4Network>,
+    /// VPN_MODE.
+    pub vpn_mode: VpnMode,
+    /// VPN_PUBLIC_ENROL.
+    pub vpn_public_enrol: bool,
 }
 
-/// Load configuration from environment variables.
-///
-/// Takes an injectable `get` closure to read environment variables, allowing
-/// for testing with fake environments.
-///
-/// Returns Ok(Config) if all required variables are present and valid, or
-/// Err(StartupProblem) if something prevents the gate from starting.
-pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Config, StartupProblem> {
-    // Read all environment variables with defaults
-    let domain = get("PORTCULLIS_DOMAIN")
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase()
-        .trim_end_matches('.')
-        .to_string();
+impl Config {
+    /// `int(LOG_PORT)`, None when off.
+    pub fn log_port_number(&self) -> Option<u16> {
+        self.log_port.parse().ok()
+    }
 
-    let listen_port_str = get("GATE_PORT").unwrap_or_else(|| "8080".to_string());
-    let listen_port: u16 = listen_port_str.parse().map_err(|_| {
-        StartupProblem(format!(
-            "GATE_PORT={:?} is not a valid port number",
-            listen_port_str
-        ))
-    })?;
+    /// `int(OPENED_PRUNE_DAYS)`, None when off.
+    pub fn opened_prune_days_number(&self) -> Option<u32> {
+        self.opened_prune_days.parse().ok()
+    }
 
-    let policy_file =
-        get("GATE_POLICY_FILE").unwrap_or_else(|| "/hub-data/group-gate-policy.json".to_string());
+    /// The configuration from the process environment.
+    pub fn from_process_env() -> Result<Config, ConfigError> {
+        Config::from_env(&|name| std::env::var_os(name))
+    }
 
-    let map_file = get("GATE_MAP_FILE").unwrap_or_else(|| "/etc/group-gate/map.conf".to_string());
+    /// Reads every variable through `get` (None = unset) and runs every
+    /// start-up check, in Python's order.
+    pub fn from_env(get: &dyn Fn(&str) -> Option<OsString>) -> Result<Config, ConfigError> {
+        let read = |name: &str, default: &str| -> Result<String, ImportError> {
+            Ok(read_opt(get, name)?.unwrap_or_else(|| default.to_string()))
+        };
 
-    let revoked_file = get("GATE_REVOKED_FILE")
-        .unwrap_or_else(|| "/etc/group-gate/revocation/revoked-serials.txt".to_string());
+        let port_text = read("GATE_PORT", "8080")?;
+        let listen_port = parse_int("GATE_PORT", &port_text)?;
+        let policy_file = read("GATE_POLICY_FILE", "/hub-data/group-gate-policy.json")?;
+        let map_file = read("GATE_MAP_FILE", "/etc/group-gate/map.conf")?;
+        let domain_raw = read("PORTCULLIS_DOMAIN", "")?;
+        let domain = py_lower(py_strip(&domain_raw))
+            .trim_end_matches('.')
+            .to_string();
+        let revoked_file = read(
+            "GATE_REVOKED_FILE",
+            "/etc/group-gate/revocation/revoked-serials.txt",
+        )?;
+        let crl_urls = split_owned(&read("GATE_CRL_URLS", "")?);
+        let delta_crl_urls = split_owned(&read("GATE_DELTA_CRL_URLS", "")?);
+        let yubikey_ca_file = read("GATE_YUBIKEY_CA_FILE", "/etc/group-gate/ca/yubikey-ca.crt")?;
+        let browser_ca_file = read("GATE_BROWSER_CA_FILE", "/etc/group-gate/ca/browser-ca.crt")?;
+        let opened_dir = read("GATE_OPENED_DIR", "/data/opened")?;
+        let gid_text = read("GATE_OPENED_GID", "10001")?;
+        let opened_gid = parse_int("GATE_OPENED_GID", &gid_text)?;
+        let log_port = py_strip(&read("GATE_LOG_PORT", "")?).to_string();
+        let opened_prune_days = py_strip(&read("GATE_OPENED_PRUNE_DAYS", "")?).to_string();
+        let refresh_text = read("GATE_CRL_REFRESH_SECONDS", "60")?;
+        let crl_refresh_seconds = py_float(&refresh_text)
+            .ok_or_else(|| not_a_number("GATE_CRL_REFRESH_SECONDS", &refresh_text))?;
+        let deny_users: BTreeSet<String> = read("GATE_DENY_USERS", "portcullis-hub")?
+            .split(',')
+            .map(py_strip)
+            .filter(|u| !u.is_empty())
+            .map(py_lower)
+            .collect();
 
-    // CRL URLs are space-separated
-    let crl_urls: Vec<String> = get("GATE_CRL_URLS")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(String::from)
-        .collect();
-
-    let delta_crl_urls: Vec<String> = get("GATE_DELTA_CRL_URLS")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(String::from)
-        .collect();
-
-    // Check for https:// URLs (R9)
-    for url in crl_urls.iter().chain(delta_crl_urls.iter()) {
-        if !url.starts_with("http://") {
-            return Err(StartupProblem(
-                "ERROR: GATE_CRL_URLS: only http:// URLs are supported".to_string(),
-            ));
+        // _reserved_nets()
+        let mut vpn_reserved = Vec::new();
+        let core_subnets = read("GATE_CORE_SUBNETS", "")?;
+        for text in VPN_RESERVED_DEFAULT
+            .iter()
+            .copied()
+            .chain(py_split(&core_subnets))
+        {
+            let net = IPv4Network::parse_non_strict(text).ok_or_else(|| {
+                ImportError(format!(
+                    "group-gate: GATE_CORE_SUBNETS entry {} is not an IPv4 network — refusing to start",
+                    py_repr_str(text)
+                ))
+            })?;
+            vpn_reserved.push(net);
         }
-    }
 
-    let yubikey_ca_file = get("GATE_YUBIKEY_CA_FILE")
-        .unwrap_or_else(|| "/etc/group-gate/ca/yubikey-ca.crt".to_string());
+        // vpn_mode_from_env()
+        let vpn_mode = match read("GATE_VPN_MODE", "apps")?.as_str() {
+            "apps" => VpnMode::Apps,
+            "admin" => VpnMode::Admin,
+            "server" => VpnMode::Server,
+            _ => {
+                return Err(ImportError(
+                    "group-gate: GATE_VPN_MODE must be apps, admin or server".to_string(),
+                )
+                .into())
+            }
+        };
+        let vpn_public_enrol = match read("GATE_VPN_PUBLIC_ENROL", "true")?.as_str() {
+            "true" => true,
+            "false" => false,
+            _ => {
+                return Err(ImportError(
+                    "group-gate: GATE_VPN_PUBLIC_ENROL must be true or false".to_string(),
+                )
+                .into())
+            }
+        };
 
-    let browser_ca_file = get("GATE_BROWSER_CA_FILE")
-        .unwrap_or_else(|| "/etc/group-gate/ca/browser-ca.crt".to_string());
+        // startup_problem()
+        let mut old = Vec::new();
+        for name in OLD_CRL_VARIABLES {
+            if !py_strip(&read(name, "")?).is_empty() {
+                old.push(name);
+            }
+        }
+        if let Some(problem) =
+            startup_problem(&domain, &old, &log_port, listen_port, &opened_prune_days)
+        {
+            return Err(problem.into());
+        }
 
-    let opened_dir = get("GATE_OPENED_DIR").unwrap_or_else(|| "/data/opened".to_string());
-
-    let opened_gid_str = get("GATE_OPENED_GID").unwrap_or_else(|| "10001".to_string());
-    let opened_gid: u32 = opened_gid_str.parse().map_err(|_| {
-        StartupProblem(format!(
-            "GATE_OPENED_GID={:?} is not a valid gid",
-            opened_gid_str
-        ))
-    })?;
-
-    let log_port = get("GATE_LOG_PORT").unwrap_or_default().trim().to_string();
-
-    let opened_prune_days = get("GATE_OPENED_PRUNE_DAYS")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-
-    let crl_refresh_str = get("GATE_CRL_REFRESH_SECONDS").unwrap_or_else(|| "60".to_string());
-    let crl_refresh_seconds: f64 = crl_refresh_str.parse().map_err(|_| {
-        StartupProblem(format!(
-            "GATE_CRL_REFRESH_SECONDS={:?} is not a valid number",
-            crl_refresh_str
-        ))
-    })?;
-
-    // VPN mode and public enrol
-    let vpn_mode = get("GATE_VPN_MODE").unwrap_or_else(|| "apps".to_string());
-    if !["apps", "admin", "server"].contains(&vpn_mode.as_str()) {
-        return Err(StartupProblem(
-            "GATE_VPN_MODE must be apps, admin or server".to_string(),
-        ));
-    }
-
-    let vpn_public_enrol_str = get("GATE_VPN_PUBLIC_ENROL").unwrap_or_else(|| "true".to_string());
-    let vpn_public_enrol = match vpn_public_enrol_str.as_str() {
-        "true" => true,
-        "false" => false,
-        _ => {
-            return Err(StartupProblem(
-                "GATE_VPN_PUBLIC_ENROL must be true or false".to_string(),
+        // Rust-only refusals (after every Python check).
+        let listen_port = match listen_port {
+            PyInt::Small(n) => u16::try_from(n).ok().filter(|p| *p >= 1),
+            PyInt::Big => None,
+        }
+        .ok_or_else(|| {
+            ImportError(format!(
+                "ERROR: GATE_PORT: {} must be a port number from 1 to 65535",
+                py_repr_str(&port_text)
             ))
+        })?;
+        let opened_gid = match opened_gid {
+            PyInt::Small(n) => u32::try_from(n).ok().filter(|g| *g != u32::MAX),
+            PyInt::Big => None,
         }
-    };
+        .ok_or_else(|| {
+            ImportError(format!(
+                "ERROR: GATE_OPENED_GID: {} must be a group id from 0 to 4294967294",
+                py_repr_str(&gid_text)
+            ))
+        })?;
+        if !(crl_refresh_seconds.is_finite() && crl_refresh_seconds > 0.0) {
+            return Err(ImportError(format!(
+                "ERROR: GATE_CRL_REFRESH_SECONDS: {} must be a positive finite number of seconds",
+                py_repr_str(&refresh_text)
+            ))
+            .into());
+        }
+        if crl_urls
+            .iter()
+            .chain(delta_crl_urls.iter())
+            .any(|u| !u.starts_with("http://"))
+        {
+            return Err(ImportError(R9_TEXT.to_string()).into());
+        }
 
-    // Deny users (comma-separated, stripped and lowercased)
-    let deny_users: BTreeSet<String> = get("GATE_DENY_USERS")
-        .unwrap_or_else(|| "portcullis-hub".to_string())
-        .split(',')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
+        Ok(Config {
+            listen_port,
+            policy_file,
+            map_file,
+            domain,
+            revoked_file,
+            crl_urls,
+            delta_crl_urls,
+            yubikey_ca_file,
+            browser_ca_file,
+            opened_dir,
+            opened_gid,
+            log_port,
+            opened_prune_days,
+            crl_refresh_seconds,
+            deny_users,
+            vpn_reserved,
+            vpn_mode,
+            vpn_public_enrol,
+        })
+    }
+}
 
-    // Core subnets (space-separated IPv4 networks)
-    // Python has VPN_RESERVED_DEFAULT + GATE_CORE_SUBNETS, parsed at import time
-    let mut core_subnets = vec![
-        "172.16.0.0/12".to_string(),
-        "192.168.0.0/16".to_string(),
-        "10.214.0.0/24".to_string(),
-    ];
+/// One variable: None = unset; a value that isn't UTF-8 is refused (I3).
+fn read_opt(
+    get: &dyn Fn(&str) -> Option<OsString>,
+    name: &str,
+) -> Result<Option<String>, ImportError> {
+    match get(name) {
+        None => Ok(None),
+        Some(value) => value
+            .into_string()
+            .map(Some)
+            .map_err(|_| ImportError(format!("ERROR: {name}: value is not valid UTF-8"))),
+    }
+}
 
-    let extra_subnets = get("GATE_CORE_SUBNETS").unwrap_or_default();
-    for subnet in extra_subnets.split_whitespace() {
-        // Validate it's an IPv4 network
-        // Python uses ipaddress.IPv4Network(text, strict=False)
-        // We need to parse and validate the format
-        if !is_valid_ipv4_network(subnet) {
-            return Err(StartupProblem(format!(
-                "group-gate: GATE_CORE_SUBNETS entry {:?} is not an IPv4 network — refusing to start",
-                subnet
+fn not_a_number(name: &str, text: &str) -> ImportError {
+    ImportError(format!(
+        "ERROR: {name}: {} is not a valid number",
+        py_repr_str(text)
+    ))
+}
+
+fn parse_int(name: &str, text: &str) -> Result<PyInt, ImportError> {
+    py_int(text).ok_or_else(|| not_a_number(name, text))
+}
+
+fn split_owned(s: &str) -> Vec<String> {
+    py_split(s).into_iter().map(str::to_string).collect()
+}
+
+/// `re.fullmatch(r"[0-9]{1,5}", s)`.
+fn one_to_five_digits(s: &str) -> bool {
+    (1..=5).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `startup_problem()`: why the gate must not start, or None.
+fn startup_problem(
+    domain: &str,
+    old: &[&str],
+    log_port: &str,
+    listen_port: PyInt,
+    opened_prune_days: &str,
+) -> Option<StartupProblem> {
+    if !valid_hostname(domain) {
+        return Some(StartupProblem(format!(
+            "PORTCULLIS_DOMAIN={} is not a valid hostname",
+            py_repr_str(domain)
+        )));
+    }
+    if !old.is_empty() {
+        let names = old.join(", ");
+        return Some(StartupProblem(format!(
+            "{names} no longer exist: set GATE_CRL_URLS / GATE_DELTA_CRL_URLS \
+             (space-separated, both CAs' lists) and remove {names}"
+        )));
+    }
+    if !log_port.is_empty() {
+        let port = one_to_five_digits(log_port)
+            .then(|| log_port.parse::<u32>().ok())
+            .flatten();
+        let ok = port.is_some_and(|p| {
+            (1..=65535).contains(&p) && PyInt::Small(i128::from(p)) != listen_port
+        });
+        if !ok {
+            return Some(StartupProblem(format!(
+                "GATE_LOG_PORT={} must be a port number other than GATE_PORT",
+                py_repr_str(log_port)
             )));
         }
-        core_subnets.push(subnet.to_string());
     }
-
-    // Validate hostname
-    let domain_ok = valid_hostname(&domain);
-
-    let config = Config {
-        domain,
-        domain_ok,
-        listen_port,
-        policy_file,
-        map_file,
-        revoked_file,
-        crl_urls,
-        delta_crl_urls,
-        yubikey_ca_file,
-        browser_ca_file,
-        opened_dir,
-        opened_gid,
-        log_port,
-        opened_prune_days,
-        crl_refresh_seconds,
-        vpn_mode,
-        vpn_public_enrol,
-        deny_users,
-        core_subnets,
-    };
-
-    // Run startup checks
-    if let Some(problem) = startup_problem(&config, get) {
-        return Err(StartupProblem(problem));
-    }
-
-    Ok(config)
-}
-
-/// Check for startup problems.
-///
-/// Returns Some(message) if the gate must not start, None if OK.
-fn startup_problem(config: &Config, get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    // Required domain
-    if !config.domain_ok {
-        return Some(format!(
-            "PORTCULLIS_DOMAIN={} is not a valid hostname",
-            py_repr_str(&config.domain)
-        ));
-    }
-
-    // Check for old CRL variables
-    let old_vars = ["GATE_CRL_URL", "GATE_DELTA_CRL_URL"];
-    let mut set_old_vars = Vec::new();
-    for var in &old_vars {
-        if let Some(val) = get(var) {
-            if !val.trim().is_empty() {
-                set_old_vars.push(*var);
-            }
-        }
-    }
-
-    if !set_old_vars.is_empty() {
-        return Some(format!(
-            "{} no longer exist: set GATE_CRL_URLS / GATE_DELTA_CRL_URLS (space-separated, both CAs' lists) and remove {}",
-            set_old_vars.join(", "),
-            set_old_vars.join(", ")
-        ));
-    }
-
-    // Validate log port
-    if !config.log_port.is_empty() {
-        // Must be 1-5 digits
-        if !config.log_port.chars().all(|c| c.is_ascii_digit()) || config.log_port.len() > 5 {
-            return Some(format!(
-                "GATE_LOG_PORT={} must be a port number other than GATE_PORT",
-                py_repr_str(&config.log_port)
-            ));
-        }
-
-        if let Ok(port) = config.log_port.parse::<u16>() {
-            if port < 1 || port == config.listen_port {
-                return Some(format!(
-                    "GATE_LOG_PORT={} must be a port number other than GATE_PORT",
-                    py_repr_str(&config.log_port)
-                ));
-            }
-        } else {
-            return Some(format!(
-                "GATE_LOG_PORT={} must be a port number other than GATE_PORT",
-                py_repr_str(&config.log_port)
-            ));
-        }
-    }
-
-    // Validate opened prune days
-    if !config.opened_prune_days.is_empty() {
-        if !config.opened_prune_days.chars().all(|c| c.is_ascii_digit())
-            || config.opened_prune_days.len() > 5
-        {
-            return Some(format!(
+    if !opened_prune_days.is_empty() {
+        let days = one_to_five_digits(opened_prune_days)
+            .then(|| opened_prune_days.parse::<u32>().ok())
+            .flatten();
+        if !days.is_some_and(|d| d >= 1) {
+            return Some(StartupProblem(format!(
                 "GATE_OPENED_PRUNE_DAYS={} must be a positive number of days",
-                py_repr_str(&config.opened_prune_days)
-            ));
-        }
-
-        if let Ok(days) = config.opened_prune_days.parse::<u32>() {
-            if days < 1 {
-                return Some(format!(
-                    "GATE_OPENED_PRUNE_DAYS={} must be a positive number of days",
-                    py_repr_str(&config.opened_prune_days)
-                ));
-            }
-        } else {
-            return Some(format!(
-                "GATE_OPENED_PRUNE_DAYS={} must be a positive number of days",
-                py_repr_str(&config.opened_prune_days)
-            ));
+                py_repr_str(opened_prune_days)
+            )));
         }
     }
-
     None
 }
 
-/// Validate a hostname per contract §4.
-///
-/// A valid hostname: lowercase, at least two labels, no port, no trailing dot,
-/// no wildcard, at most 253 characters.
-fn valid_hostname(value: &str) -> bool {
-    // Must be at most 253 characters
-    if value.is_empty() || value.len() > 253 {
-        return false;
-    }
-
-    // Must have at least two labels (contains at least one dot)
-    if !value.contains('.') {
-        return false;
-    }
-
-    // Must not contain invalid characters or be malformed
-    // Split into labels and validate each
-    let labels: Vec<&str> = value.split('.').collect();
-    if labels.len() < 2 {
-        return false;
-    }
-
-    for label in labels {
-        if !valid_label(label) {
-            return false;
-        }
-    }
-
-    true
+/// `LABEL_RE` fullmatch: `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?`.
+pub fn valid_label(label: &str) -> bool {
+    let b = label.as_bytes();
+    let alnum = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    (1..=63).contains(&b.len())
+        && b.first().is_some_and(alnum)
+        && b.last().is_some_and(alnum)
+        && b.iter().all(|c| alnum(c) || *c == b'-')
 }
 
-/// Validate a DNS label.
-///
-/// A valid label: 1-63 characters, starts and ends with alphanumeric,
-/// may contain hyphens in the middle.
-fn valid_label(label: &str) -> bool {
-    if label.is_empty() || label.len() > 63 {
-        return false;
-    }
-
-    // Must start with alphanumeric
-    let first = match label.chars().next() {
-        Some(c) => c,
-        None => return false,
-    };
-    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return false;
-    }
-
-    // Must end with alphanumeric
-    let last = match label.chars().last() {
-        Some(c) => c,
-        None => return false,
-    };
-    if !last.is_ascii_lowercase() && !last.is_ascii_digit() {
-        return false;
-    }
-
-    // All characters must be lowercase alphanumeric or hyphen
-    for c in label.chars() {
-        if !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '-' {
-            return false;
-        }
-    }
-
-    true
-}
-
-/// Validate an IPv4 network in CIDR notation.
-///
-/// Python uses ipaddress.IPv4Network(text, strict=False), which allows:
-/// - Standard CIDR notation: "192.168.1.0/24"
-/// - Non-strict mode: accepts any host bits set (e.g., "192.168.1.1/24")
-fn is_valid_ipv4_network(text: &str) -> bool {
-    // Split by '/' and destructure
-    let mut parts = text.split('/');
-    let (ip_part, prefix_part) = match (parts.next(), parts.next(), parts.next()) {
-        (Some(ip), Some(prefix), None) => (ip, prefix),
-        _ => return false,
-    };
-
-    // Validate IP address (a.b.c.d where each is 0-255)
-    let octets: Vec<&str> = ip_part.split('.').collect();
-    if octets.len() != 4 {
-        return false;
-    }
-
-    for octet in octets {
-        if let Ok(val) = octet.parse::<u8>() {
-            // Valid octet (0-255)
-            let _ = val;
-        } else {
-            return false;
-        }
-    }
-
-    // Validate prefix length (0-32)
-    if let Ok(prefix) = prefix_part.parse::<u8>() {
-        if prefix > 32 {
-            return false;
-        }
-    } else {
-        return false;
-    }
-
-    true
+/// `valid_hostname()` (`HOSTNAME_RE` fullmatch): lowercase, at least two
+/// labels, at most 253 characters, no trailing dot.
+pub fn valid_hostname(value: &str) -> bool {
+    (1..=253).contains(&value.len())
+        && value.split('.').count() >= 2
+        && value.split('.').all(valid_label)
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
-    use std::collections::HashMap;
 
-    fn make_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn env_getter(env: &HashMap<String, String>) -> impl Fn(&str) -> Option<String> + '_ {
-        move |key: &str| env.get(key).cloned()
+    #[test]
+    fn hostnames() {
+        for ok in ["example.com", "a.b", "1.2", "test-host.example.com"] {
+            assert!(valid_hostname(ok), "{ok}");
+        }
+        let long = format!("{}.com", "a".repeat(64));
+        for bad in [
+            "",
+            "example",
+            "example.",
+            ".example",
+            "example..com",
+            "-a.com",
+            "a-.com",
+            "Example.com",
+            "exa_mple.com",
+            "example.com\n",
+            long.as_str(),
+        ] {
+            assert!(!valid_hostname(bad), "{bad:?}");
+        }
     }
 
     #[test]
-    fn test_valid_hostname() {
-        // Valid hostnames
-        assert!(valid_hostname("example.com"));
-        assert!(valid_hostname("sub.example.com"));
-        assert!(valid_hostname("a.b"));
-        assert!(valid_hostname("test-host.example.com"));
-
-        // Invalid hostnames
-        assert!(!valid_hostname(""));
-        assert!(!valid_hostname("example")); // Single label
-        assert!(!valid_hostname("example.")); // Trailing dot (should be stripped before this)
-        assert!(!valid_hostname("example..com")); // Empty label
-        assert!(!valid_hostname("-example.com")); // Starts with hyphen
-        assert!(!valid_hostname("example-.com")); // Ends with hyphen
-        assert!(!valid_hostname("Example.com")); // Uppercase (should be lowercased before this)
-        assert!(!valid_hostname(&"a".repeat(254))); // Too long
-    }
-
-    #[test]
-    fn test_valid_label() {
-        // Valid labels
-        assert!(valid_label("example"));
-        assert!(valid_label("test-label"));
-        assert!(valid_label("a"));
-        assert!(valid_label("0"));
-        assert!(valid_label("a0"));
-        assert!(valid_label("0a"));
-
-        // Invalid labels
-        assert!(!valid_label(""));
-        assert!(!valid_label("-test"));
-        assert!(!valid_label("test-"));
-        assert!(!valid_label("test_label")); // Underscore not allowed
-        assert!(!valid_label(&"a".repeat(64))); // Too long
-    }
-
-    #[test]
-    fn test_is_valid_ipv4_network() {
-        // Valid networks
-        assert!(is_valid_ipv4_network("192.168.1.0/24"));
-        assert!(is_valid_ipv4_network("10.0.0.0/8"));
-        assert!(is_valid_ipv4_network("172.16.0.0/12"));
-        assert!(is_valid_ipv4_network("0.0.0.0/0"));
-        assert!(is_valid_ipv4_network("255.255.255.255/32"));
-        // Non-strict mode: host bits set
-        assert!(is_valid_ipv4_network("192.168.1.1/24"));
-
-        // Invalid networks
-        assert!(!is_valid_ipv4_network("192.168.1.0")); // No prefix
-        assert!(!is_valid_ipv4_network("192.168.1.0/"));
-        assert!(!is_valid_ipv4_network("192.168.1.0/33")); // Invalid prefix
-        assert!(!is_valid_ipv4_network("256.0.0.0/8")); // Invalid octet
-        assert!(!is_valid_ipv4_network("192.168.1/24")); // Three octets only
-        assert!(!is_valid_ipv4_network("not_a_network"));
-    }
-
-    #[test]
-    fn test_base_config() {
-        let env = make_env(&[("PORTCULLIS_DOMAIN", "example.com")]);
-        let get = env_getter(&env);
-        let config = from_env(&get).unwrap();
-
-        assert_eq!(config.domain, "example.com");
-        assert!(config.domain_ok);
-        assert_eq!(config.listen_port, 8080);
+    fn display_is_the_printed_line() {
+        let e: ConfigError = StartupProblem("x".into()).into();
+        assert_eq!(e.to_string(), "group-gate: x — refusing to start");
+        let e: ConfigError = ImportError("ERROR: y".into()).into();
+        assert_eq!(e.to_string(), "ERROR: y");
     }
 }

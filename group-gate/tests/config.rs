@@ -1,266 +1,278 @@
-//! Tests for config module using oracle-generated vectors.
+//! Config::from_env against the oracle's start-up vectors (tests/vectors/startup.json).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
-use group_gate::config::{from_env, StartupProblem};
+use group_gate::config::{Config, ConfigError, ImportError, StartupProblem, R9_TEXT};
+use group_gate::pyfmt::py_float_repr;
+use serde_json::Value;
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 
-fn make_env_getter(env: &HashMap<String, String>) -> impl Fn(&str) -> Option<String> + '_ {
-    move |key: &str| env.get(key).cloned()
+fn load(env: &HashMap<String, OsString>) -> Result<Config, ConfigError> {
+    Config::from_env(&|name| env.get(name).cloned())
+}
+
+fn env_of(case: &Value) -> HashMap<String, OsString> {
+    case["env"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), OsString::from(v.as_str().unwrap())))
+        .collect()
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Every field of `config` against Python's parsed values. The
+/// destructuring has no `..`: a new field fails to compile until compared.
+fn compare_config(name: &str, config: Config, py: &Value) {
+    let Config {
+        listen_port,
+        policy_file,
+        map_file,
+        domain,
+        revoked_file,
+        crl_urls,
+        delta_crl_urls,
+        yubikey_ca_file,
+        browser_ca_file,
+        opened_dir,
+        opened_gid,
+        log_port,
+        opened_prune_days,
+        crl_refresh_seconds,
+        deny_users,
+        vpn_reserved,
+        vpn_mode,
+        vpn_public_enrol,
+    } = config;
+    let s = |k: &str| py[k].as_str().unwrap().to_string();
+    assert_eq!(py["domain_ok"], Value::Bool(true), "{name}: domain_ok");
+    assert_eq!(
+        u64::from(listen_port),
+        py["listen_port"].as_u64().unwrap(),
+        "{name}: listen_port"
+    );
+    assert_eq!(policy_file, s("policy_file"), "{name}: policy_file");
+    assert_eq!(map_file, s("map_file"), "{name}: map_file");
+    assert_eq!(domain, s("domain"), "{name}: domain");
+    assert_eq!(revoked_file, s("revoked_file"), "{name}: revoked_file");
+    assert_eq!(crl_urls, strings(&py["crl_urls"]), "{name}: crl_urls");
+    assert_eq!(
+        delta_crl_urls,
+        strings(&py["delta_crl_urls"]),
+        "{name}: delta_crl_urls"
+    );
+    assert_eq!(
+        yubikey_ca_file,
+        s("yubikey_ca_file"),
+        "{name}: yubikey_ca_file"
+    );
+    assert_eq!(
+        browser_ca_file,
+        s("browser_ca_file"),
+        "{name}: browser_ca_file"
+    );
+    assert_eq!(opened_dir, s("opened_dir"), "{name}: opened_dir");
+    assert_eq!(
+        u64::from(opened_gid),
+        py["opened_gid"].as_u64().unwrap(),
+        "{name}: opened_gid"
+    );
+    assert_eq!(log_port, s("log_port"), "{name}: log_port");
+    assert_eq!(
+        opened_prune_days,
+        s("opened_prune_days"),
+        "{name}: opened_prune_days"
+    );
+    assert_eq!(
+        py_float_repr(crl_refresh_seconds),
+        s("crl_refresh_seconds"),
+        "{name}: crl_refresh_seconds"
+    );
+    // Python sorted() by code point = BTreeSet's UTF-8 byte order.
+    assert_eq!(
+        deny_users.into_iter().collect::<Vec<_>>(),
+        strings(&py["deny_users"]),
+        "{name}: deny_users"
+    );
+    assert_eq!(
+        vpn_reserved
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>(),
+        strings(&py["vpn_reserved"]),
+        "{name}: vpn_reserved"
+    );
+    assert_eq!(vpn_mode.as_str(), s("vpn_mode"), "{name}: vpn_mode");
+    assert_eq!(
+        Value::Bool(vpn_public_enrol),
+        py["vpn_public_enrol"],
+        "{name}: vpn_public_enrol"
+    );
 }
 
 #[test]
 fn startup_matches_oracle() {
-    // Load oracle vectors
-    let vectors_json = include_str!("vectors/startup.json");
-    let vectors: Vec<serde_json::Value> =
-        serde_json::from_str(vectors_json).expect("Failed to parse startup.json");
+    let doc: Value = serde_json::from_str(include_str!("vectors/startup.json")).unwrap();
+    let cases = doc["cases"].as_array().unwrap();
+    assert!(cases.len() >= 200, "{} cases", cases.len());
+    let mut kinds: HashMap<String, usize> = HashMap::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let py = &case["python"];
+        let rust = &case["rust"];
+        let want = rust["outcome"].as_str().unwrap();
+        *kinds
+            .entry(format!("{}->{}", py["outcome"].as_str().unwrap(), want))
+            .or_default() += 1;
+        // A Rust answer differs from Python's only where the vector records why.
+        let same = match (py["outcome"].as_str().unwrap(), want) {
+            ("ok", "ok") | ("startup_problem", "startup") => py["text"] == rust["text"],
+            ("system_exit", "import") => py["text"] == rust["text"],
+            _ => false,
+        };
+        assert_eq!(
+            same,
+            case["difference"].is_null(),
+            "{name}: difference marker"
+        );
 
-    let mut failures = Vec::new();
-
-    for (i, case) in vectors.iter().enumerate() {
-        let name = case["name"].as_str().expect("name should be string");
-
-        // Build environment map
-        let env_obj = case["env"].as_object().expect("env should be object");
-        let mut env = HashMap::new();
-        for (k, v) in env_obj {
-            env.insert(
-                k.clone(),
-                v.as_str().expect("env value should be string").to_string(),
-            );
-        }
-
-        let get = make_env_getter(&env);
-
-        // Try to load config
-        let result = from_env(&get);
-
-        // Expected values
-        let expected_problem = case["startup_problem"].as_str().map(|s| s.to_string());
-        let expected_import_exception = case["import_exception"].as_str().map(|s| s.to_string());
-
-        // Check result
-        match (result, expected_problem, expected_import_exception) {
-            (Ok(config), None, None) => {
-                // Success case: verify config values match
-                let expected_config = &case["config"];
-
-                // Check each field
-                if config.domain != expected_config["domain"].as_str().unwrap() {
-                    failures.push(format!(
-                        "Case {}: {}: domain mismatch: expected {:?}, got {:?}",
-                        i,
-                        name,
-                        expected_config["domain"].as_str().unwrap(),
-                        config.domain
-                    ));
-                }
-
-                if config.domain_ok != expected_config["domain_ok"].as_bool().unwrap() {
-                    failures.push(format!(
-                        "Case {}: {}: domain_ok mismatch: expected {:?}, got {:?}",
-                        i,
-                        name,
-                        expected_config["domain_ok"].as_bool().unwrap(),
-                        config.domain_ok
-                    ));
-                }
-
-                if config.listen_port != expected_config["listen_port"].as_u64().unwrap() as u16 {
-                    failures.push(format!(
-                        "Case {}: {}: listen_port mismatch: expected {:?}, got {:?}",
-                        i,
-                        name,
-                        expected_config["listen_port"].as_u64().unwrap(),
-                        config.listen_port
-                    ));
-                }
-
-                // Check CRL URLs (convert to Vec<String> for comparison)
-                let expected_crl_urls: Vec<String> = expected_config["crl_urls"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_str().unwrap().to_string())
-                    .collect();
-                if config.crl_urls != expected_crl_urls {
-                    failures.push(format!(
-                        "Case {}: {}: crl_urls mismatch: expected {:?}, got {:?}",
-                        i, name, expected_crl_urls, config.crl_urls
-                    ));
-                }
-
-                // Check delta CRL URLs
-                let expected_delta_crl_urls: Vec<String> = expected_config["delta_crl_urls"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_str().unwrap().to_string())
-                    .collect();
-                if config.delta_crl_urls != expected_delta_crl_urls {
-                    failures.push(format!(
-                        "Case {}: {}: delta_crl_urls mismatch: expected {:?}, got {:?}",
-                        i, name, expected_delta_crl_urls, config.delta_crl_urls
-                    ));
-                }
-
-                if config.log_port != expected_config["log_port"].as_str().unwrap() {
-                    failures.push(format!(
-                        "Case {}: {}: log_port mismatch: expected {:?}, got {:?}",
-                        i,
-                        name,
-                        expected_config["log_port"].as_str().unwrap(),
-                        config.log_port
-                    ));
-                }
-
-                if config.opened_prune_days
-                    != expected_config["opened_prune_days"].as_str().unwrap()
-                {
-                    failures.push(format!(
-                        "Case {}: {}: opened_prune_days mismatch: expected {:?}, got {:?}",
-                        i,
-                        name,
-                        expected_config["opened_prune_days"].as_str().unwrap(),
-                        config.opened_prune_days
-                    ));
-                }
-
-                if config.vpn_mode != expected_config["vpn_mode"].as_str().unwrap() {
-                    failures.push(format!(
-                        "Case {}: {}: vpn_mode mismatch: expected {:?}, got {:?}",
-                        i,
-                        name,
-                        expected_config["vpn_mode"].as_str().unwrap(),
-                        config.vpn_mode
-                    ));
-                }
-
-                if config.vpn_public_enrol != expected_config["vpn_public_enrol"].as_bool().unwrap()
-                {
-                    failures.push(format!(
-                        "Case {}: {}: vpn_public_enrol mismatch: expected {:?}, got {:?}",
-                        i,
-                        name,
-                        expected_config["vpn_public_enrol"].as_bool().unwrap(),
-                        config.vpn_public_enrol
-                    ));
-                }
-
-                // Check deny_users (sorted Vec for comparison)
-                let expected_deny_users: Vec<String> = expected_config["deny_users"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_str().unwrap().to_string())
-                    .collect();
-                let actual_deny_users: Vec<String> = config.deny_users.iter().cloned().collect();
-                if actual_deny_users != expected_deny_users {
-                    failures.push(format!(
-                        "Case {}: {}: deny_users mismatch: expected {:?}, got {:?}",
-                        i, name, expected_deny_users, actual_deny_users
-                    ));
-                }
+        let got = load(&env_of(case));
+        match (want, got) {
+            ("ok", Ok(config)) => compare_config(name, config, &py["config"]),
+            ("startup", Err(ConfigError::Startup(StartupProblem(text)))) => {
+                assert_eq!(text, rust["text"].as_str().unwrap(), "{name}")
             }
-            (Ok(_), Some(expected_msg), _) => {
-                failures.push(format!(
-                    "Case {}: {}: expected StartupProblem {:?}, but got Ok",
-                    i, name, expected_msg
-                ));
+            ("import", Err(ConfigError::Import(ImportError(text)))) => {
+                assert_eq!(text, rust["text"].as_str().unwrap(), "{name}")
             }
-            (Ok(_), _, Some(expected_exc)) => {
-                failures.push(format!(
-                    "Case {}: {}: expected import exception {:?}, but got Ok",
-                    i, name, expected_exc
-                ));
-            }
-            (Err(StartupProblem(actual_msg)), Some(expected_msg), _) => {
-                // Startup problem case
-                if actual_msg != expected_msg {
-                    failures.push(format!(
-                        "Case {}: {}: startup_problem mismatch: expected {:?}, got {:?}",
-                        i, name, expected_msg, actual_msg
-                    ));
-                }
-            }
-            (Err(StartupProblem(actual_msg)), _, Some(expected_exc)) => {
-                // Import exception case (Python raised SystemExit during import)
-                // The Rust version may refuse in startup_problem or during parsing
-                // Check if the message is similar
-                if !actual_msg.contains("GATE_CORE_SUBNETS")
-                    && expected_exc.contains("GATE_CORE_SUBNETS")
-                {
-                    failures.push(format!(
-                        "Case {}: {}: import exception mismatch: expected {:?}, got {:?}",
-                        i, name, expected_exc, actual_msg
-                    ));
-                }
-            }
-            (Err(StartupProblem(actual_msg)), None, None) => {
-                failures.push(format!(
-                    "Case {}: {}: unexpected StartupProblem: {:?}",
-                    i, name, actual_msg
-                ));
-            }
+            (want, got) => panic!("{name}: want {want}, got {got:?}"),
         }
     }
-
-    if !failures.is_empty() {
-        panic!(
-            "Startup tests failed with {} mismatches:\n{}",
-            failures.len(),
-            failures.join("\n")
-        );
+    // Every outcome pair is present (the generator didn't lose a class).
+    for k in [
+        "ok->ok",
+        "ok->import",
+        "startup_problem->startup",
+        "system_exit->import",
+        "traceback->import",
+    ] {
+        assert!(kinds.contains_key(k), "no {k} vector: {kinds:?}");
     }
 }
 
 #[test]
 fn r9_https_crl_url_refused() {
-    // R9: https:// CRL URLs are refused with the exact message
     let mut env = HashMap::new();
-    env.insert("PORTCULLIS_DOMAIN".to_string(), "example.com".to_string());
+    env.insert(
+        "PORTCULLIS_DOMAIN".to_string(),
+        OsString::from("example.com"),
+    );
     env.insert(
         "GATE_CRL_URLS".to_string(),
-        "https://vault:8200/v1/pki_int/crl".to_string(),
+        OsString::from("https://vault:8200/v1/pki_int/crl"),
     );
-    env.insert(
-        "GATE_DELTA_CRL_URLS".to_string(),
-        "http://vault:8200/v1/pki_int/crl/delta".to_string(),
-    );
-
-    let get = make_env_getter(&env);
-    let result = from_env(&get);
-
-    assert!(result.is_err());
-    let err = result.unwrap_err();
     assert_eq!(
-        err.0,
+        load(&env),
+        Err(ConfigError::Import(ImportError(R9_TEXT.to_string())))
+    );
+    assert_eq!(
+        R9_TEXT,
         "ERROR: GATE_CRL_URLS: only http:// URLs are supported"
     );
 }
 
+/// Every variable config reads, in read order.
+const READ_VARS: [&str; 20] = [
+    "GATE_PORT",
+    "GATE_POLICY_FILE",
+    "GATE_MAP_FILE",
+    "PORTCULLIS_DOMAIN",
+    "GATE_REVOKED_FILE",
+    "GATE_CRL_URLS",
+    "GATE_DELTA_CRL_URLS",
+    "GATE_YUBIKEY_CA_FILE",
+    "GATE_BROWSER_CA_FILE",
+    "GATE_OPENED_DIR",
+    "GATE_OPENED_GID",
+    "GATE_LOG_PORT",
+    "GATE_OPENED_PRUNE_DAYS",
+    "GATE_CRL_REFRESH_SECONDS",
+    "GATE_DENY_USERS",
+    "GATE_CORE_SUBNETS",
+    "GATE_VPN_MODE",
+    "GATE_VPN_PUBLIC_ENROL",
+    "GATE_CRL_URL",
+    "GATE_DELTA_CRL_URL",
+];
+
 #[test]
-fn https_delta_crl_url_refused() {
-    // R9 also applies to delta CRL URLs
+fn non_utf8_value_refuses_to_start() {
+    for name in READ_VARS {
+        let mut env = HashMap::new();
+        env.insert(
+            "PORTCULLIS_DOMAIN".to_string(),
+            OsString::from("example.com"),
+        );
+        // A lone surrogate under surrogateescape: Python would carry '\udcff'.
+        env.insert(name.to_string(), OsString::from_vec(b"ok\xff".to_vec()));
+        assert_eq!(
+            load(&env),
+            Err(ConfigError::Import(ImportError(format!(
+                "ERROR: {name}: value is not valid UTF-8"
+            )))),
+            "{name}"
+        );
+    }
+    // Refused at the read, in read order: the first bad variable wins.
     let mut env = HashMap::new();
-    env.insert("PORTCULLIS_DOMAIN".to_string(), "example.com".to_string());
     env.insert(
-        "GATE_CRL_URLS".to_string(),
-        "http://vault:8200/v1/pki_int/crl".to_string(),
+        "PORTCULLIS_DOMAIN".to_string(),
+        OsString::from_vec(vec![0xc3]),
     );
-    env.insert(
-        "GATE_DELTA_CRL_URLS".to_string(),
-        "https://vault:8200/v1/pki_int/crl/delta".to_string(),
-    );
-
-    let get = make_env_getter(&env);
-    let result = from_env(&get);
-
-    assert!(result.is_err());
-    let err = result.unwrap_err();
+    env.insert("GATE_OPENED_GID".to_string(), OsString::from("x"));
     assert_eq!(
-        err.0,
-        "ERROR: GATE_CRL_URLS: only http:// URLs are supported"
+        load(&env),
+        Err(ConfigError::Import(ImportError(
+            "ERROR: PORTCULLIS_DOMAIN: value is not valid UTF-8".to_string()
+        )))
     );
+}
+
+#[test]
+fn only_domain_gives_python_defaults() {
+    let mut env = HashMap::new();
+    env.insert(
+        "PORTCULLIS_DOMAIN".to_string(),
+        OsString::from("example.com"),
+    );
+    let c = load(&env).unwrap();
+    assert_eq!(c.listen_port, 8080);
+    assert_eq!(c.opened_gid, 10001);
+    assert_eq!(c.crl_refresh_seconds, 60.0);
+    assert_eq!(c.log_port_number(), None);
+    assert_eq!(c.opened_prune_days_number(), None);
+    assert!(c.deny_users.contains("portcullis-hub") && c.deny_users.len() == 1);
+    assert!(c.crl_urls.is_empty() && c.delta_crl_urls.is_empty());
+    env.insert("GATE_LOG_PORT".to_string(), OsString::from(" 08091 "));
+    env.insert("GATE_OPENED_PRUNE_DAYS".to_string(), OsString::from("007"));
+    let c = load(&env).unwrap();
+    assert_eq!(
+        (c.log_port.as_str(), c.log_port_number()),
+        ("08091", Some(8091))
+    );
+    assert_eq!(c.opened_prune_days_number(), Some(7));
 }

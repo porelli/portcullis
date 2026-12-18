@@ -2,11 +2,12 @@
 """Generate oracle test vectors from the Python group-gate implementation.
 
 This script imports the Python group-gate module and generates JSON test vectors
-that the Rust port uses to verify byte-identical output.
+(and generated Rust tables) that the Rust port uses to verify byte-identical output.
 
 Usage:
-    oracle.py [metrics]  # Generate vectors
-    oracle.py --check    # Regenerate and check for differences (exit 1 if any)
+    oracle.py              # Regenerate every output
+    oracle.py <name> ...   # Regenerate the named outputs (see OUTPUTS)
+    oracle.py --check      # Regenerate in memory and compare byte for byte (exit 1 if any differs)
 """
 
 import importlib.util
@@ -17,6 +18,9 @@ import tempfile
 import time
 from collections import namedtuple
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle_config  # noqa: E402
 
 
 def load_group_gate_module():
@@ -213,8 +217,6 @@ def generate_py_float_repr_vectors():
     - Otherwise plain positional with '.0' for integral values
     """
     import math
-    import struct
-    import random
 
     # Test values that exercise Python's float repr edge cases
     # Store as (value_str, value, repr) tuples to handle inf/nan
@@ -365,11 +367,11 @@ def generate_py_float_repr_property_vectors():
 
 def generate_py_repr_str_vectors():
     """Generate test vectors for py_repr_str, py_repr_list, py_repr_opt.
-    
+
     Tests over a hostile corpus per the task brief.
     """
     import random
-    
+
     test_strings = [
         # Empty string
         "",
@@ -403,7 +405,7 @@ def generate_py_repr_str_vectors():
         # Mixed
         "normal with\nnewline and 'quotes' and \x00null",
     ]
-    
+
     # Seeded random set of a few thousand code points
     rng = random.Random(42)
     for _ in range(3000):
@@ -415,7 +417,7 @@ def generate_py_repr_str_vectors():
             test_strings.append(chr(cp))
         except ValueError:
             pass
-    
+
     # Generate vectors
     result = []
     for s in test_strings:
@@ -424,7 +426,7 @@ def generate_py_repr_str_vectors():
             "py_repr_str": repr(s),
             "py_repr_opt_some": repr(s),
         })
-    
+
     # Add None case
     result.append({
         "input": None,
@@ -432,333 +434,161 @@ def generate_py_repr_str_vectors():
         "py_repr_opt_some": None,
         "py_repr_opt_none": "None",
     })
-    
-    # Test py_repr_list with various combinations
+
+    # Test py_repr_list with various combinations, hostile items included
     list_cases = [
         [],
         ["a"],
         ["a", "b"],
         ["it's", 'say "hi"'],
         ["with\nnewline", "and\ttab"],
+        ['''both'"''', "back\\slash", '''it's \\ "x"'''],
+        ["\x00\x1c\x7f", "\u00a0\u2028\ufeff", "\U000e0001", "😀"],
+        ["'", '"', "\\", "", "'\"\\\n"],
     ]
-    
+
     list_result = []
     for lst in list_cases:
         list_result.append({
             "input": lst,
             "output": repr(lst),
         })
-    
+
     return {
         "str_cases": result,
         "list_cases": list_result,
     }
 
 
-def generate_startup_vectors():
-    """Generate startup test vectors covering startup_problem() and config parsing."""
-    import importlib.util
-    import tempfile
+def generate_pyprintable_rs():
+    """src/pyprintable.rs (I6): Python's str.isprintable() as ranges.
 
-    repo_root = Path(__file__).parent.parent.parent
-    gate_path = repo_root / "group-gate" / "group-gate.py"
+    One range per line: rustfmt leaves the file as generated.
+    """
+    import unicodedata
 
-    def load_with_env(env_vars):
-        """Load group-gate module with specific environment variables.
+    ranges = []
+    start = None
+    for i in range(0x110000):
+        printable = chr(i).isprintable()
+        if not printable:
+            if start is None:
+                start = i
+        elif start is not None:
+            ranges.append((start, i - 1))
+            start = None
+    if start is not None:
+        ranges.append((start, 0x10FFFF))
 
-        Returns (startup_problem, config_values, exception_message) tuple.
-        - startup_problem: None if OK, error message if startup would refuse
-        - config_values: dict of parsed values
-        - exception_message: SystemExit/ValueError message if raised during import
-        """
-        # Create a fresh environment
-        import os
-        old_env = os.environ.copy()
-        try:
-            # Set test environment
-            os.environ.clear()
-            os.environ.update(env_vars)
-
-            # Load the module fresh
-            spec = importlib.util.spec_from_file_location("group_gate_test", gate_path)
-            if spec is None or spec.loader is None:
-                return (None, {}, "Could not load module spec")
-
-            module = importlib.util.module_from_spec(spec)
-            try:
-                spec.loader.exec_module(module)
-            except SystemExit as e:
-                # Import-time failure (e.g., GATE_CORE_SUBNETS error)
-                return (None, {}, str(e))
-            except Exception as e:
-                return (None, {}, f"{type(e).__name__}: {e}")
-
-            # Module loaded successfully, check startup_problem()
-            problem = module.startup_problem()
-
-            # Extract config values
-            config_values = {
-                "domain": module.DOMAIN,
-                "domain_ok": module.DOMAIN_OK,
-                "listen_port": module.LISTEN_PORT,
-                "policy_file": module.POLICY_FILE,
-                "map_file": module.MAP_FILE,
-                "revoked_file": module.REVOKED_FILE,
-                "crl_urls": module.CRL_URLS,
-                "delta_crl_urls": module.DELTA_CRL_URLS,
-                "yubikey_ca_file": module.YUBIKEY_CA_FILE,
-                "browser_ca_file": module.BROWSER_CA_FILE,
-                "opened_dir": module.OPENED_DIR,
-                "opened_gid": module.OPENED_GID,
-                "log_port": module.LOG_PORT,
-                "opened_prune_days": module.OPENED_PRUNE_DAYS,
-                "crl_refresh_seconds": module.CRL_REFRESH_SECONDS,
-                "vpn_mode": module.VPN_MODE,
-                "vpn_public_enrol": module.VPN_PUBLIC_ENROL,
-                "deny_users": sorted(module.DENY_USERS),
-            }
-
-            return (problem, config_values, None)
-        finally:
-            # Restore original environment
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    # Base environment (what CI uses)
-    base_env = {
-        "PORTCULLIS_DOMAIN": "example.com",
-        "GATE_PORT": "8080",
-        "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
-        "GATE_MAP_FILE": "/etc/group-gate/map.conf",
-        "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
-        "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
-        "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
-        "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
-        "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
-        "GATE_OPENED_DIR": "/data/opened",
-        "GATE_OPENED_GID": "10001",
-        "GATE_CRL_REFRESH_SECONDS": "60",
-    }
-
-    test_cases = []
-
-    # Case 1: Valid base config
-    test_cases.append({"name": "valid_base", "env": base_env.copy()})
-
-    # Case 2: Missing PORTCULLIS_DOMAIN
-    env = base_env.copy()
-    env.pop("PORTCULLIS_DOMAIN")
-    test_cases.append({"name": "missing_domain", "env": env})
-
-    # Case 3: Invalid PORTCULLIS_DOMAIN (not a hostname)
-    env = base_env.copy()
-    env["PORTCULLIS_DOMAIN"] = "not..valid"
-    test_cases.append({"name": "invalid_domain", "env": env})
-
-    # Case 4: Old GATE_CRL_URL set
-    env = base_env.copy()
-    env["GATE_CRL_URL"] = "http://vault:8200/v1/pki_int/crl"
-    test_cases.append({"name": "old_crl_url", "env": env})
-
-    # Case 5: Old GATE_DELTA_CRL_URL set
-    env = base_env.copy()
-    env["GATE_DELTA_CRL_URL"] = "http://vault:8200/v1/pki_int/crl/delta"
-    test_cases.append({"name": "old_delta_crl_url", "env": env})
-
-    # Case 6: Both old CRL vars set
-    env = base_env.copy()
-    env["GATE_CRL_URL"] = "http://old"
-    env["GATE_DELTA_CRL_URL"] = "http://old/delta"
-    test_cases.append({"name": "both_old_crl_vars", "env": env})
-
-    # Case 7: Invalid GATE_LOG_PORT (not a number)
-    env = base_env.copy()
-    env["GATE_LOG_PORT"] = "not_a_port"
-    test_cases.append({"name": "log_port_not_number", "env": env})
-
-    # Case 8: Invalid GATE_LOG_PORT (out of range)
-    env = base_env.copy()
-    env["GATE_LOG_PORT"] = "99999"
-    test_cases.append({"name": "log_port_out_of_range", "env": env})
-
-    # Case 9: Invalid GATE_LOG_PORT (same as GATE_PORT)
-    env = base_env.copy()
-    env["GATE_LOG_PORT"] = "8080"
-    test_cases.append({"name": "log_port_same_as_gate_port", "env": env})
-
-    # Case 10: Valid GATE_LOG_PORT
-    env = base_env.copy()
-    env["GATE_LOG_PORT"] = "9080"
-    test_cases.append({"name": "valid_log_port", "env": env})
-
-    # Case 11: Invalid GATE_OPENED_PRUNE_DAYS (not a number)
-    env = base_env.copy()
-    env["GATE_OPENED_PRUNE_DAYS"] = "not_a_number"
-    test_cases.append({"name": "prune_days_not_number", "env": env})
-
-    # Case 12: Invalid GATE_OPENED_PRUNE_DAYS (zero)
-    env = base_env.copy()
-    env["GATE_OPENED_PRUNE_DAYS"] = "0"
-    test_cases.append({"name": "prune_days_zero", "env": env})
-
-    # Case 13: Valid GATE_OPENED_PRUNE_DAYS
-    env = base_env.copy()
-    env["GATE_OPENED_PRUNE_DAYS"] = "90"
-    test_cases.append({"name": "valid_prune_days", "env": env})
-
-    # Case 14: VPN mode apps (default)
-    env = base_env.copy()
-    test_cases.append({"name": "vpn_mode_default", "env": env})
-
-    # Case 15: VPN mode server
-    env = base_env.copy()
-    env["GATE_VPN_MODE"] = "server"
-    env["GATE_VPN_PUBLIC_ENROL"] = "false"
-    test_cases.append({"name": "vpn_mode_server", "env": env})
-
-    # Case 16: VPN mode admin
-    env = base_env.copy()
-    env["GATE_VPN_MODE"] = "admin"
-    env["GATE_VPN_PUBLIC_ENROL"] = "true"
-    test_cases.append({"name": "vpn_mode_admin", "env": env})
-
-    # Case 17: Invalid VPN mode
-    env = base_env.copy()
-    env["GATE_VPN_MODE"] = "invalid"
-    test_cases.append({"name": "vpn_mode_invalid", "env": env})
-
-    # Case 18: Invalid VPN public enrol
-    env = base_env.copy()
-    env["GATE_VPN_PUBLIC_ENROL"] = "yes"
-    test_cases.append({"name": "vpn_public_enrol_invalid", "env": env})
-
-    # Case 19: Valid GATE_CORE_SUBNETS
-    env = base_env.copy()
-    env["GATE_CORE_SUBNETS"] = "10.0.0.0/8 192.168.1.0/24"
-    test_cases.append({"name": "valid_core_subnets", "env": env})
-
-    # Case 20: Invalid GATE_CORE_SUBNETS (not a network)
-    env = base_env.copy()
-    env["GATE_CORE_SUBNETS"] = "not_a_network"
-    test_cases.append({"name": "invalid_core_subnets", "env": env})
-
-    # Case 21: Custom GATE_DENY_USERS
-    env = base_env.copy()
-    env["GATE_DENY_USERS"] = "service1, service2,  service3"
-    test_cases.append({"name": "custom_deny_users", "env": env})
-
-    # Case 22: Empty string values (should use defaults or empty)
-    env = base_env.copy()
-    env["GATE_LOG_PORT"] = ""
-    env["GATE_OPENED_PRUNE_DAYS"] = ""
-    test_cases.append({"name": "empty_optional_values", "env": env})
-
-    # Generate vectors
-    results = []
-    for case in test_cases:
-        problem, config, exception = load_with_env(case["env"])
-        results.append({
-            "name": case["name"],
-            "env": case["env"],
-            "startup_problem": problem,
-            "config": config,
-            "import_exception": exception,
-        })
-
-    return results
+    lines = [
+        "//! Python Unicode printable character data.",
+        "//!",
+        "//! Generated by `tests/gate_diff/oracle.py pyprintable` from Python's str.isprintable(),",
+        "//! to match Python's repr() output exactly. Do not edit: `oracle.py --check` compares",
+        "//! this file byte for byte.",
+        "",
+        f"// Generated from Python {sys.version.split()[0]}",
+        f"// Unicode version: {unicodedata.unidata_version}",
+        f"// Total non-printable ranges: {len(ranges)}",
+        "",
+        "static NON_PRINTABLE_RANGES: &[(u32, u32)] = &[",
+    ]
+    lines += [f"    (0x{s:04X}, 0x{e:04X})," for s, e in ranges]
+    lines += [
+        "];",
+        "",
+        "/// Returns true if a Unicode code point is considered non-printable by Python's isprintable().",
+        "pub fn is_non_printable(c: char) -> bool {",
+        "    let cp = c as u32;",
+        "    NON_PRINTABLE_RANGES",
+        "        .binary_search_by(|&(start, end)| {",
+        "            if cp < start {",
+        "                std::cmp::Ordering::Greater",
+        "            } else if cp > end {",
+        "                std::cmp::Ordering::Less",
+        "            } else {",
+        "                std::cmp::Ordering::Equal",
+        "            }",
+        "        })",
+        "        .is_ok()",
+        "}",
+        "",
+        "#[cfg(test)]",
+        "mod tests {",
+        "    use super::*;",
+        "",
+        "    #[test]",
+        "    fn test_non_printable_examples() {",
+        "        assert!(is_non_printable('\\x00'));",
+        "        assert!(is_non_printable('\\x7f'));",
+        "        assert!(is_non_printable('\\u{80}'));",
+        "        assert!(is_non_printable('\\n'));",
+        "        assert!(is_non_printable('\\t'));",
+        "        assert!(is_non_printable('\\r'));",
+        "        assert!(is_non_printable('\\u{00A0}')); // Non-breaking space",
+        "        assert!(is_non_printable('\\u{00AD}')); // Soft hyphen",
+        "        assert!(is_non_printable('\\u{2028}')); // Line separator",
+        "        assert!(is_non_printable('\\u{FEFF}')); // Zero-width no-break space",
+        "        assert!(is_non_printable('\\u{200B}')); // Zero-width space",
+        "",
+        "        assert!(!is_non_printable('a'));",
+        "        assert!(!is_non_printable('Z'));",
+        "        assert!(!is_non_printable('0'));",
+        "        assert!(!is_non_printable(' '));",
+        "        assert!(!is_non_printable('!'));",
+        "        assert!(!is_non_printable('~'));",
+        "    }",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
-def main():
-    """Generate all oracle vectors."""
-    # Check for --check mode
-    if len(sys.argv) > 1 and sys.argv[1] == "--check":
-        return check_mode()
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+VECTORS = REPO_ROOT / "group-gate" / "tests" / "vectors"
+SRC = REPO_ROOT / "group-gate" / "src"
 
-    # Normal generation mode
-    if len(sys.argv) > 1:
-        # Support subcommands for future expansion
-        cmd = sys.argv[1]
-        if cmd == "metrics":
-            vectors = {
-                "metrics": generate_metrics_vectors(),
-                "metrics_no_crl": generate_metrics_no_crl_vectors(),
-                "metrics_unreadable": generate_metrics_unreadable_file_vectors(),
-                "py_float_repr": generate_py_float_repr_vectors(),
-                "py_float_repr_property": generate_py_float_repr_property_vectors(),
-            }
-            output_path = Path(__file__).parent.parent.parent / "group-gate" / "tests" / "vectors" / "metrics.json"
-        elif cmd == "startup":
-            vectors = generate_startup_vectors()
-            output_path = Path(__file__).parent.parent.parent / "group-gate" / "tests" / "vectors" / "startup.json"
-        elif cmd == "py_repr":
-            vectors = generate_py_repr_str_vectors()
-            output_path = Path(__file__).parent.parent.parent / "group-gate" / "tests" / "vectors" / "py_repr.json"
-        else:
-            print(f"Unknown command: {cmd}", file=sys.stderr)
-            print("Usage: oracle.py [metrics | startup | py_repr | --check]", file=sys.stderr)
-            sys.exit(1)
-    else:
-        # Default: generate all metrics vectors
-        vectors = {
-            "metrics": generate_metrics_vectors(),
-            "metrics_no_crl": generate_metrics_no_crl_vectors(),
-            "metrics_unreadable": generate_metrics_unreadable_file_vectors(),
-            "py_float_repr": generate_py_float_repr_vectors(),
-            "py_float_repr_property": generate_py_float_repr_property_vectors(),
-        }
-        output_path = Path(__file__).parent.parent.parent / "group-gate" / "tests" / "vectors" / "metrics.json"
 
-    # Write to vectors directory (repo root / group-gate / tests / vectors)
-    output_dir = output_path.parent
-    output_dir.mkdir(parents=True, exist_ok=True)
+def _json_text(value):
+    return json.dumps(value, indent=2, sort_keys=True) + "\n"
 
-    with open(output_path, "w") as f:
-        json.dump(vectors, f, indent=2, sort_keys=True)
 
-    print(f"Generated {output_path}")
+def _metrics():
+    return _json_text({
+        "metrics": generate_metrics_vectors(),
+        "metrics_no_crl": generate_metrics_no_crl_vectors(),
+        "metrics_unreadable": generate_metrics_unreadable_file_vectors(),
+        "py_float_repr": generate_py_float_repr_vectors(),
+        "py_float_repr_property": generate_py_float_repr_property_vectors(),
+    })
+
+
+# name -> (output path, function returning the file's exact text)
+OUTPUTS = {
+    "metrics": (VECTORS / "metrics.json", _metrics),
+    "py_repr": (VECTORS / "py_repr.json", lambda: _json_text(generate_py_repr_str_vectors())),
+    "startup": (VECTORS / "startup.json", lambda: _json_text(oracle_config.generate_startup_vectors())),
+    "pynum": (VECTORS / "pynum.json", lambda: _json_text(oracle_config.generate_pynum_vectors())),
+    "ipv4": (VECTORS / "ipv4.json", lambda: _json_text(oracle_config.generate_ipv4_vectors())),
+    "pyunicode": (VECTORS / "pyunicode.json", lambda: _json_text(oracle_config.generate_pyunicode_vectors())),
+    "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),
+    "pyunicode_tables": (SRC / "pyunicode_tables.rs", oracle_config.generate_pyunicode_tables_rs),
+}
 
 
 def check_mode():
-    """Regenerate vectors and check for differences."""
-    repo_root = Path(__file__).parent.parent.parent
-    vectors_dir = repo_root / "group-gate" / "tests" / "vectors"
-
-    # List of vector files to check
-    vector_files = [
-        ("metrics.json", {
-            "metrics": generate_metrics_vectors(),
-            "metrics_no_crl": generate_metrics_no_crl_vectors(),
-            "metrics_unreadable": generate_metrics_unreadable_file_vectors(),
-            "py_float_repr": generate_py_float_repr_vectors(),
-            "py_float_repr_property": generate_py_float_repr_property_vectors(),
-        }),
-        ("startup.json", generate_startup_vectors()),
-        ("py_repr.json", generate_py_repr_str_vectors()),
-    ]
-
+    """Regenerate every output in memory and compare byte for byte."""
     all_ok = True
-    for filename, fresh_vectors in vector_files:
-        vectors_path = vectors_dir / filename
-        if not vectors_path.exists():
-            print(f"✗ Missing: {vectors_path}", file=sys.stderr)
-            print(f"  Generate with: {sys.argv[0]} {filename.replace('.json', '')}", file=sys.stderr)
+    for name, (path, make) in OUTPUTS.items():
+        fresh = make()
+        try:
+            existing = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            print(f"✗ Missing: {path} (generate with: oracle.py {name})", file=sys.stderr)
             all_ok = False
             continue
-
-        with open(vectors_path, "r") as f:
-            existing = json.load(f)
-
-        # Compare (use JSON for stable comparison)
-        fresh_json = json.dumps(fresh_vectors, indent=2, sort_keys=True)
-        existing_json = json.dumps(existing, indent=2, sort_keys=True)
-
-        if fresh_json != existing_json:
-            print(f"✗ Out of date: {vectors_path}", file=sys.stderr)
-            print(f"  Regenerate with: {sys.argv[0]} {filename.replace('.json', '')}", file=sys.stderr)
-            # Show first difference
-            fresh_lines = fresh_json.splitlines()
-            existing_lines = existing_json.splitlines()
-            for i, (f, e) in enumerate(zip(fresh_lines, existing_lines), 1):
+        if fresh != existing:
+            print(f"✗ Out of date: {path} (regenerate with: oracle.py {name})", file=sys.stderr)
+            for i, (f, e) in enumerate(zip(fresh.splitlines(), existing.splitlines()), 1):
                 if f != e:
                     print(f"  First difference at line {i}:", file=sys.stderr)
                     print(f"    Current:  {e[:80]}", file=sys.stderr)
@@ -766,12 +596,25 @@ def check_mode():
                     break
             all_ok = False
         else:
-            print(f"✓ Up to date: {vectors_path}")
+            print(f"✓ Up to date: {path}")
+    sys.exit(0 if all_ok else 1)
 
-    if not all_ok:
+
+def main():
+    args = sys.argv[1:]
+    if args == ["--check"]:
+        return check_mode()
+    names = args or list(OUTPUTS)
+    unknown = [n for n in names if n not in OUTPUTS]
+    if unknown:
+        print(f"Unknown output(s): {', '.join(unknown)}", file=sys.stderr)
+        print(f"Usage: oracle.py [{' | '.join(OUTPUTS)} ...] | --check", file=sys.stderr)
         sys.exit(1)
-
-    sys.exit(0)
+    for name in names:
+        path, make = OUTPUTS[name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(make(), encoding="utf-8")
+        print(f"Generated {path}")
 
 
 if __name__ == "__main__":

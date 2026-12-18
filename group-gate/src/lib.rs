@@ -4,4 +4,8 @@
 pub mod config;
 pub mod metrics;
 pub mod pyfmt;
+pub mod pyipaddress;
+pub mod pynum;
 pub mod pyprintable;
+pub mod pyunicode;
+mod pyunicode_tables;
