@@ -1,5 +1,5 @@
 # Rust builder with pinned digest
-FROM docker.io/library/rust:1.93-alpine@sha256:4fec02de605563c297c78a31064c8335bc004fa2b0bf406b1b99441da64e2d2d AS build
+FROM docker.io/library/rust:1.100.1-alpine3.25@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
 
 # Install musl-dev for static linking
 RUN apk add --no-cache musl-dev
