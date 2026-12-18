@@ -109,7 +109,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `parse_hex_serial` (2989), `format_serial` (3219) | `certs::parse_hex_serial(&str) -> Option<BigInt>`, `format_serial(&BigInt)` (`pynum::py_int_hex` = `int(t, 16)`) | `certs_vectors_hex_serials` (445 + 110), `crl::parse_hex_serial_cases`, `format_serial_roundtrip` |
 | `load_revoked_file(path)` (3004) | `certs::RevokedFile::{new(path), load() -> Result<Arc<HashSet<BigInt>>, RevocationError>}` (stat-keyed cache; UTF-8 text mode: TextIOWrapper's 8192-byte chunks for the decode error's position, universal newlines) | `certs_vectors_revoked_files` (30 incl. chunk-boundary errors), `crl::revoked_file_missing_and_reload` |
 | `parse_crl_serials`, `load_crl`, `parse_crl` (3028–3052) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `issuer: Result<PyName, PyExc>`; CRL signature NOT verified, as Python) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
-| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` / `fetch_using(…, &Resolver)` (hyper HTTP/1.1, connect like `socket.create_connection`, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects and request headers; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`, `http_client_chunked`; `CrlCache::with_resolver` for tests) | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `connect_is_like_create_connection`, `userinfo_urls_never_load`, `request_headers_are_urllibs`, `informational_answers_other_than_100_are_rust_only`, `transfer_encoding_other_than_chunked_is_rust_only`, `raw_heads_read_like_http_client`, `run_forever_with_an_infinite_interval_ends`; `certs_vectors_bound`; `lockstep::*` |
+| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` / `fetch_using(…, &Resolver)` (hyper HTTP/1.1, connect like `socket.create_connection`, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects and request headers; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`, `http_client_chunked`; `CrlCache::with_resolver` for tests); http.client's reading of the same bytes: `pyhttp::{py_head, py_body, http_client_read, PyStep, PyHead, PyRead}` | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `connect_is_like_create_connection`, `userinfo_urls_never_load`, `request_headers_are_urllibs`, `informational_answers_other_than_100_are_shared`, `transfer_encoding_other_than_chunked_is_rust_only`, `raw_heads_read_like_http_client`, `run_forever_with_an_infinite_interval_ends`; `http_client::answers_urllib_refuses_never_load`, `http_client_read_matches_python` (`http_client.json`, 106 answers served to urllib by `oracle_http.py`), `reads_cut_short_are_undecided`, `hyper_refuses_a_bare_cr_in_a_head`; `certs_vectors_bound`; `lockstep::*` |
 | `revoked_serials()`, `crl_ready()` (3167–3181) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(now)}` | `certs_vectors_bound` |
 | `crl_coverage_problems(cache)`, `warn_crl_coverage()` (3183–3214) | `crl::crl_coverage_problems(Option<&CrlCache>, &CaFiles, &CaPaths, log) -> Vec<String>`, `warn_crl_coverage` | `certs_vectors_coverage` (10 scenarios) |
 | `_SERIAL_RE`, `cert_serials_from_info` (3216–3235) | `certs::cert_serials_from_info(&str) -> Result<Vec<BigInt>, Crash>` (`\d` = Unicode Nd; > 4300 digits = Python's `ValueError`, uncaught) | `certs_vectors_info` (126), `crl::cert_serials_from_info_cases` |
@@ -361,37 +361,104 @@ This document tracks the porting progress from the Python implementation to Rust
   - Request headers = urllib's: `Accept-Encoding: identity`, `Host: host[:port]`, `User-Agent: Python-urllib/3.15`
     (`URLLIB_USER_AGENT`), `Connection: close`.
   - A URL or redirect Location whose authority holds `@` never loads: http.client passes `user:pw@host` to
-    getaddrinfo, which fails. Rust ports `_get_hostport` (`InvalidURL: nonnumeric port: '…'`, `OverflowError: port
-    must be 0-65535.`) and resolves the whole `…@host` with the resolver: an error is Shared `URLError: <urlopen
-    error <resolver's text>>` (platform-dependent, e.g. `[Errno 8] nodename nor servname provided, or not known` on
-    macOS, `[Errno -2] Name or service not known` on glibc; P5 compares `(<error>)`), a name that resolves anyway is
-    RustOnly. Either way the cache is never ready from that source. An authority with `%` is RustOnly (`a
+    getaddrinfo, which fails. Rust ports `_get_hostport` (`InvalidURL: nonnumeric port: '…'`) and resolves the whole
+    `…@host` with the resolver: an error is Shared `URLError: <urlopen error <resolver's text>>` (platform-dependent,
+    e.g. `[Errno 8] nodename nor servname provided, or not known` on macOS, `[Errno -2] Name or service not known`
+    on glibc; P5 compares `(<error>)`), a name that resolves anyway is RustOnly. A port outside 0–65535 or negative
+    (round 3) goes to getaddrinfo too, so the name's refusal comes first, as in Python (`URLError … [Errno 8] …`
+    for `user@127.0.0.1:70000` and `:-1`); should it resolve, Shared `URLError: <urlopen error the port is outside
+    0-65535>`. Either way the cache is never ready from that source. An authority with `%` is RustOnly (`a
     percent-encoded host`).
-  - Interim answers: http.client skips only 100 (at most 100 of them); hyper skips every 1xx. A 1xx other than 100,
-    or a hundredth interim answer, is RustOnly (`hyper::ext::on_informational`).
+  - Interim answers: http.client skips only 100 (at most 100 of them); hyper skips every 1xx
+    (`hyper::ext::on_informational` sees them). A 1xx other than 100 is http.client's final status (urllib's
+    HTTPError), the 100th 100 is its `got more than 100 interim responses`: both fail, so Shared (round 3; round 2
+    had RustOnly).
   - Transfer-Encoding: http.client reads chunked only when the FIRST TE header's value (leading whitespace
-    stripped, trailing kept, folded lines joined) `.lower() == "chunked"`; hyper trims and accepts lists. The first
-    1 MiB read is kept (`TimeoutIo` capture) and the final head re-read like `parse_headers`
-    (`http_client_chunked`); unless both read the same (no TE, or exactly one TE header that is `chunked` in any
-    case) the answer is RustOnly (`identity, chunked`, `gzip, chunked`, two headers, `chunked ` / `chunked\t`, a head
-    not inside the capture).
-  Every failure is classified (`FetchError`):
+    stripped, trailing kept, folded lines joined) `.lower() == "chunked"`; hyper trims and accepts lists. Since
+    round 3 this is one case of the re-read below: the bodies differ (http.client keeps the chunk framing), so
+    RustOnly; `gzip` alone and two `chunked` headers read the same body and load.
+- **http.client's reading, checked (fix round 3).** `TimeoutIo` keeps every byte read (up to `CAPTURE_MAX` =
+  16 MiB + 4 MiB) and whether the stream ended; `pyhttp` ports `HTTPResponse.begin()` and `read(amt)` over those
+  bytes (with feedparser's compat32 header parse: lines cut at `\r\n` / `\r` / `\n`, `headerRE`, a non-header
+  line ends the headers, `From ` lines skipped, a first-line continuation dropped, values `lstrip(' \t\r\n')` /
+  `rstrip('\r\n')`, `get` = the first of that name). Its outcome is `Done`, `Fails(<Python's text>)` or `Unknown`
+  (the bytes end before http.client would stop and the stream's end wasn't seen, or the capture overflowed).
+  `crl::agree` puts it against hyper's, at the head, at the 2xx body (`read(16 MiB)`) and at a followed redirect's
+  body (`read()`):
+  - both fail → **Shared**, with http.client's text (urllib fails the same; the last good list is kept);
+  - http.client fails, hyper read it → **RustOnly** (never loads);
+  - undecided → hyper's error as classified, else RustOnly;
+  - http.client reads it → hyper's error as classified; or hyper's answer when the two agree (same final status;
+    for a 2xx, the same body bytes), else RustOnly.
+
+  A redirect's Location (else URI) is email's value (trailing whitespace kept, so `/next ` becomes `/next%20`
+  as in urllib), and its body is read in full once `fetch_following` decides to follow (urllib's `fp.read()`), over
+  16 MiB RustOnly. The 30x's reason in HTTPError texts is the server's (http.client's `reason.strip()`).
+
+  The audit of every way http.client / urllib refuse (or read differently) a GET answer, Python 3.15.3; "both"
+  = Shared, "Rust" = RustOnly. Each row has a vector in `tests/vectors/http_client.json` (name in brackets)
+  served to urllib by `oracle_http.py` and to `fetch_with` by `answers_urllib_refuses_never_load`; ⚑ = the
+  allow-side rows (urllib fails or reads another body, hyper at 54be4c89 loaded), red there first:
+
+  | Condition (http.client) | Python | hyper | Rust now |
+  |---|---|---|---|
+  | status line > 65536 bytes with its end (`_MAXLINE`) [status_line_65537] ⚑ | LineTooLong | reads | Rust |
+  | no byte before EOF [status_empty] | RemoteDisconnected | error | both |
+  | line before the status line [status_leading_crlf] ⚑ | BadStatusLine | skips it | Rust |
+  | version not `HTTP/` [status_not_http], `HTTP/2.0` [status_http2] | BadStatusLine / UnknownProtocol | error | both |
+  | `HTTP/1.5`, `HTTP/0.9`, `+200`, `2_00`, two spaces, tabs [status_http15 …] | reads | error | Rust |
+  | status < 100 or > 999 [status_099, status_1000] | BadStatusLine | error | both |
+  | EOF inside the status line / head [status_eof_mid_*] | reads (empty body) | error | Rust |
+  | non-2xx, not a followed 30x [status_404, redirect_no_location] | HTTPError | — | both |
+  | 1xx other than 100 [interim_103, interim_101] | HTTPError | skips / 101 final | both |
+  | 100 interim heads [interim_100_x100] | got more than 100 interim responses | skips | both |
+  | a 100 head's line > 65536 [interim_100_long_header] ⚑ | LineTooLong | reads | Rust |
+  | a 100 head over 100 lines [interim_100_101_headers] | got more than 100 headers | error | both |
+  | header line > 65536 [header_line_65537, header_line_70000] ⚑ | LineTooLong | reads (head < ~400 KiB) | Rust |
+  | over 100 header lines [headers_101] | got more than 100 headers | error | both |
+  | head over hyper's ~400 KiB [head_600k] | reads | error | Rust |
+  | obs-fold, a name with a space, a non-header line, bare CR, NUL, empty name [header_*] | reads | error | Rust |
+  | Content-Length short then EOF [cl_short] | reads the short body | error | Rust |
+  | Content-Length not `[0-9]+` after `strip(' \t')` (`4, 4`, `+4`, `-1`, `0x4`, empty) [cl_*] ⚑ (`4, 4`) | reads to EOF | `4, 4` = 4 bytes; others error | Rust |
+  | two Content-Length, first counts [cl_two_differ] | first | error | Rust |
+  | Content-Length beyond u64 [cl_huge] | reads | error | Rust |
+  | TE not exactly `chunked` (first header) [te_*] | raw bytes to EOF | decodes / error | Rust (undecided: hyper stops at the last chunk); `gzip` alone loads |
+  | chunk size not `[0-9a-fA-F]+` after `;` cut and `rstrip()` (leading space, `0x`, `+`, `_`, empty) [chunk_*] | IncompleteRead | error | both |
+  | chunk size `\x0b` / `\x0c` after it [chunk_trailing_vt] | reads | error | Rust |
+  | chunk-size line > 65536 [chunk_size_line_65537] ⚑ | LineTooLong | reads (leading zeros) | Rust |
+  | chunk extension > 16 KiB [chunk_ext_70000] | LineTooLong past 65536 | error at 16 KiB | Rust (undecided) |
+  | LF-only chunk framing [chunk_lf_only] | IncompleteRead (the 2-byte toss eats `\n0`) | error | both |
+  | 2 bytes after a chunk not CRLF [chunk_data_end_not_crlf] | reads (never checked) | error | Rust |
+  | chunk short / no last chunk [chunk_short_data, chunk_no_last] | IncompleteRead | error | both |
+  | size beyond u64 [chunk_huge_size] | IncompleteRead | error at the overflow | Rust (undecided) |
+  | EOF instead of the trailer's end [chunk_last_no_trailer_end] | reads | error | Rust |
+  | trailer line > 65536 [chunk_trailer_65537] | LineTooLong | error | Rust (hyper's trailer limit first) |
+  | over 100 trailer lines [chunk_trailers_101] | got more than 100 trailers | error | both |
+  | non-header trailer line [chunk_trailer_garbage] | reads | error | Rust |
+  | framing after the 16 MiB read [chunk_16mib_then_garbage, chunk_over_16mib_split] | not read | not read | loads (same) |
+  | followed redirect's body short / bad chunks [redirect_body_cl_short, redirect_body_chunked_bad] ⚑ | IncompleteRead | not read before (error now) | both |
+  | followed redirect's chunk-size line > 65536 [redirect_body_chunk_line_65537] ⚑ | LineTooLong | not read before (reads now) | Rust |
+  | Location with trailing space [redirect_location_trailing_space] ⚑ | `/next%20` (here 404) | trims | both (email's value used) |
+  | Location after a non-header line [redirect_location_after_garbage] | HTTPError 302 | error | both |
+
+  Not reachable from a GET answer: `ResponseNotReady`, `ImproperConnectionState`, HEAD handling; email's body
+  parse of what follows a non-header line (compat32 only records defects, never raises, and http.client reads
+  only the headers). Bounds of the port (deny side): an answer needing more than `CAPTURE_MAX` captured bytes to
+  judge (e.g. 16 MiB of tiny chunks) is undecided, so RustOnly.
+- Every failure is classified (`FetchError`):
   - `Shared` — urllib fails too: connect errors (refused, unreachable, no such host, the 5 s connect timeout), a
-    socket timeout / reset / abort / broken pipe, a non-2xx status, a redirect without Location, a redirect loop, a
-    redirect to a scheme urllib refuses, a body that isn't a CRL. Python's behaviour: the last good list is kept
-    (it stops counting an hour past its nextUpdate).
-  - `RustOnly` — urllib would have read a list: a redirect to https / ftp (no TLS client; ruling (b)), every hyper
-    parse / incomplete-message error (review I1: a body shorter than Content-Length then close — http.client's
-    `read(amt)` returns the short body —, obs-fold header lines, header names with a space; each refused by hyper,
-    tests `answers_http_client_accepts_never_keep_an_older_list`), any other socket error kind, a URL hyper can't
-    use, and the 60 s cap on the whole fetch (urllib has none, ruling (c)). The source is marked
-    (`SourceState::rust_only_failure`): `ready` is false — no certificate counts — until that list is read again
-    (its serials still revoke; a later shared failure doesn't clear it); logged `group-gate: CRL fetch from <url>
-    failed (<error>) where Python's urllib would have read it; no certificate counts until it is read again (<n>
-    serials kept)` (Rust-only line). Deny-side class (proof bar B).
+    socket timeout / reset / abort / broken pipe, a redirect loop, a redirect to a scheme urllib refuses, a body
+    that isn't a CRL, and every "both" row above. Python's behaviour: the last good list is kept (it stops
+    counting an hour past its nextUpdate).
+  - `RustOnly` — urllib would have read a list, or reads the answer differently: a redirect to https / ftp (no TLS
+    client; ruling (b)), the "Rust" rows above, any other socket error kind, a URL hyper can't use, and the 60 s
+    cap on the whole fetch (urllib has none, ruling (c)). The source is marked (`SourceState::rust_only_failure`):
+    `ready` is false — no certificate counts — until that list is read again (its serials still revoke; a later
+    shared failure doesn't clear it); logged `group-gate: CRL fetch from <url> failed (<error>) where Python's
+    urllib would have read it; no certificate counts until it is read again (<n> serials kept)` (Rust-only line).
+    Deny-side class (proof bar B).
   - Remaining difference: a trickle never 5 s without a byte that takes over 60 s in all — urllib reads it, Rust
-    stops at 60 s (Rust-only: not ready). Also deny-side: a server closing before its answer (http.client's
-    RemoteDisconnected, shared there) is hyper's incomplete-message error here, so Rust-only.
+    stops at 60 s (Rust-only: not ready).
   - Proxies: Config refuses to start with `http_proxy` / `https_proxy` / `all_proxy` in any case set non-empty
     (ruling (a), start-up difference 5); `no_proxy` is irrelevant then.
 - `run_forever`: an interval `Duration` can't hold (inf; Config refuses it, NaN is clamped to 1 s by `max`) logs

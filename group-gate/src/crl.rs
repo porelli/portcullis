@@ -15,11 +15,16 @@
 //! ftp, an answer hyper refuses and http.client accepts, the 60 s cap)
 //! makes the cache not ready until that list is read again — Python
 //! would hold a newer list by then. Config refuses proxy variables.
+//! Every answer hyper reads is re-read by `pyhttp` (http.client's
+//! `begin()` / `read()` over the same bytes): one urllib refuses never
+//! loads, one it reads differently is Rust-only (`agree`).
 
 use crate::certs::{CaFiles, CaPaths, RevokedFile};
 use crate::metrics::{CrlGauges, Gauges, Metrics};
 use crate::paths::{py_unquote, DecodeErrors};
 use crate::pyfmt::py_repr_opt;
+pub use crate::pyhttp::{http_client_read, PyRead};
+use crate::pyhttp::{py_body, py_head, PyHead, PyStep};
 use crate::pynum::{py_int, PyInt};
 use crate::x509::{parse_crl, PyName, Serial};
 use std::collections::HashSet;
@@ -422,7 +427,7 @@ async fn fetch_following(
     loop {
         match get_once(&current, per_op, resolver).await? {
             Answer::Body(body) => return Ok(body),
-            Answer::Redirect(code, reason, location) => {
+            Answer::Redirect(code, reason, location, pending) => {
                 let redirect_error = || format!("HTTPError: HTTP Error {code}: {reason}");
                 let location = location.ok_or_else(|| FetchError::Shared(redirect_error()))?;
                 let next = match join_redirect(&current, &location) {
@@ -442,6 +447,8 @@ async fn fetch_following(
                     )));
                 }
                 visited.insert(next.clone(), seen.saturating_add(1));
+                // `fp.read(); fp.close()` before following.
+                read_followed(pending).await?;
                 current = next;
             }
         }
@@ -658,8 +665,41 @@ fn resolve(base: &SplitUrl, relative: &str) -> SplitUrl {
 
 enum Answer {
     Body(Vec<u8>),
-    /// A 30x urllib follows: code, reason, `Location` / `URI`.
-    Redirect(u16, &'static str, Option<String>),
+    /// A 30x urllib follows: code, reason (http.client's), `Location` /
+    /// `URI` (email's value), and the answer's body still to read.
+    Redirect(u16, String, Option<String>, Pending),
+}
+
+/// A redirect's connection, kept until `fetch_following` decides to follow
+/// it: urllib's handler then reads the whole body (`fp.read()`) and fails
+/// as that read fails.
+struct Pending {
+    body: hyper::body::Incoming,
+    capture: Arc<std::sync::Mutex<Capture>>,
+    head: PyHead,
+    driver: tokio::task::AbortHandle,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.driver.abort();
+    }
+}
+
+/// The bytes read from the server, kept for `pyhttp`'s re-read.
+#[derive(Default)]
+struct Capture {
+    bytes: Vec<u8>,
+    /// The server's stream ended (a read gave 0 bytes).
+    eof: bool,
+    /// More was read than `CAPTURE_MAX`.
+    overflow: bool,
+}
+
+impl Capture {
+    fn complete(&self) -> bool {
+        self.eof && !self.overflow
+    }
 }
 
 /// A socket whose every read / write fails with `TimedOut` after `per_op`
@@ -670,88 +710,30 @@ struct TimeoutIo {
     per_op: Duration,
     read: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     write: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-    /// The first `HEAD_CAPTURE` bytes read: the answer's head as sent
-    /// (hyper's parsed headers are trimmed).
-    capture: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// Everything read, up to `CAPTURE_MAX`: http.client's reading of the
+    /// same bytes is checked against hyper's (`pyhttp`).
+    capture: Arc<std::sync::Mutex<Capture>>,
 }
 
-/// More than any head hyper accepts (its read buffer stops at ~400 KiB).
-const HEAD_CAPTURE: usize = 1024 * 1024;
+/// The body read plus 4 MiB of heads and chunk framing; an answer that
+/// needs more to be judged is Rust-only.
+const CAPTURE_MAX: usize = CRL_BODY_MAX + 4 * 1024 * 1024;
 
 /// What http.client makes of the raw answer's final head: whether it
 /// decodes chunks (`headers.get("transfer-encoding").lower() ==
-/// "chunked"`) and how many Transfer-Encoding headers it parsed; None when
-/// the head's end isn't in `raw`. Lines split at `\n` (`readline`); 100
-/// Continue heads skipped; header values as email's compat32 policy gives
-/// them (whitespace after the colon stripped, the trailing one kept,
-/// continuation lines joined in); a line that is neither a header nor a
-/// continuation ends the headers (as email's parser does).
+/// "chunked"`) and how many Transfer-Encoding headers email parsed; None
+/// when the head's end isn't in `raw` or http.client refuses the head.
 pub fn http_client_chunked(raw: &[u8]) -> Option<(bool, usize)> {
-    let mut lines = raw.split_inclusive(|&b| b == b'\n');
-    let blank = |l: &[u8]| l == b"\r\n" || l == b"\n";
-    // The status lines: skip 100 Continue heads.
-    loop {
-        let status = lines.next()?;
-        if !status.ends_with(b"\n") {
-            return None;
-        }
-        let code = status
-            .split(|b| b.is_ascii_whitespace())
-            .filter(|p| !p.is_empty())
-            .nth(1)
-            .unwrap_or_default();
-        if code != b"100" {
-            break;
-        }
-        loop {
-            let l = lines.next()?;
-            if blank(l) {
-                break;
-            }
-        }
+    match py_head(raw, false) {
+        PyStep::Done(h) => Some((
+            h.chunked,
+            h.headers
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("transfer-encoding"))
+                .count(),
+        )),
+        PyStep::Fails(_) | PyStep::Unknown => None,
     }
-    let mut headers: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    loop {
-        let line = lines.next()?;
-        if !line.ends_with(b"\n") {
-            return None;
-        }
-        if blank(line) {
-            break;
-        }
-        if line.first().is_some_and(|b| *b == b' ' || *b == b'\t') {
-            if let Some(last) = headers.last_mut() {
-                last.1.extend_from_slice(line);
-                continue;
-            }
-        }
-        match line.iter().position(|&b| b == b':') {
-            Some(i) => {
-                let name = line.get(..i).unwrap_or_default().to_ascii_lowercase();
-                let value = line.get(i.saturating_add(1)..).unwrap_or_default();
-                let start = value
-                    .iter()
-                    .position(|&b| b != b' ' && b != b'\t')
-                    .unwrap_or(value.len());
-                headers.push((name, value.get(start..).unwrap_or_default().to_vec()));
-            }
-            // Not a header line: the headers end here (the rest is body).
-            None => break,
-        }
-    }
-    let te: Vec<&Vec<u8>> = headers
-        .iter()
-        .filter(|(n, _)| n.as_slice() == b"transfer-encoding")
-        .map(|(_, v)| v)
-        .collect();
-    let chunked = te.first().is_some_and(|v| {
-        let mut v = v.as_slice();
-        while let Some(rest) = v.strip_suffix(b"\n").or_else(|| v.strip_suffix(b"\r")) {
-            v = rest;
-        }
-        v.eq_ignore_ascii_case(b"chunked")
-    });
-    Some((chunked, te.len()))
 }
 
 fn timed_out() -> std::io::Error {
@@ -796,9 +778,16 @@ impl tokio::io::AsyncRead for TimeoutIo {
         let ready = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
         if let std::task::Poll::Ready(Ok(())) = ready {
             let mut cap = this.capture.lock().unwrap_or_else(|e| e.into_inner());
-            let room = HEAD_CAPTURE.saturating_sub(cap.len());
             let new = buf.filled().get(before..).unwrap_or_default();
-            cap.extend_from_slice(new.get(..room.min(new.len())).unwrap_or_default());
+            if new.is_empty() && buf.remaining() > 0 {
+                cap.eof = true;
+            }
+            let room = CAPTURE_MAX.saturating_sub(cap.bytes.len());
+            if new.len() > room {
+                cap.overflow = true;
+            }
+            cap.bytes
+                .extend_from_slice(new.get(..room.min(new.len())).unwrap_or_default());
         }
         with_timeout(ready, &mut this.read, this.per_op, cx)
     }
@@ -931,15 +920,22 @@ async fn userinfo_failure(netloc: &str, resolver: &Resolver) -> FetchError {
         }
         _ => (host.clone(), Some(80)),
     };
-    let Some(port) = port else {
-        return FetchError::Shared("OverflowError: port must be 0-65535.".to_string());
-    };
     if name.starts_with('[') && name.ends_with(']') && name.len() >= 2 {
         name = name
             .get(1..name.len().saturating_sub(1))
             .unwrap_or_default()
             .to_string();
     }
+    let Some(port) = port else {
+        // A port outside 0–65535 reaches getaddrinfo too, which refuses
+        // the userinfo name first; should it resolve, the port fails.
+        return match resolver.resolve(&name, 0).await {
+            Err(e) => FetchError::Shared(format!("URLError: <urlopen error {e}>")),
+            Ok(_) => FetchError::Shared(
+                "URLError: <urlopen error the port is outside 0-65535>".to_string(),
+            ),
+        };
+    };
     match resolver.resolve(&name, port).await {
         Err(e) => FetchError::Shared(format!("URLError: <urlopen error {e}>")),
         Ok(addrs) if addrs.is_empty() => FetchError::Shared(
@@ -953,7 +949,6 @@ async fn userinfo_failure(netloc: &str, resolver: &Resolver) -> FetchError {
 }
 
 async fn get_once(url: &str, per_op: Duration, resolver: &Resolver) -> Result<Answer, FetchError> {
-    use http_body_util::BodyExt;
     let rust_only = |what: &str| FetchError::RustOnly(format!("ValueError: {what}"));
     // Request.full_url drops the fragment.
     let url = url.split('#').next().unwrap_or_default();
@@ -995,7 +990,7 @@ async fn get_once(url: &str, per_op: Duration, resolver: &Resolver) -> Result<An
         .path_and_query()
         .map_or("/".to_string(), |p| p.as_str().to_string());
     let stream = create_connection(&host, port, per_op, resolver).await?;
-    let capture = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = Arc::new(std::sync::Mutex::new(Capture::default()));
     let io = hyper_util::rt::TokioIo::new(TimeoutIo {
         inner: stream,
         per_op,
@@ -1006,7 +1001,7 @@ async fn get_once(url: &str, per_op: Duration, resolver: &Resolver) -> Result<An
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
         .map_err(|e| hyper_failure(&e))?;
-    let driver = tokio::spawn(conn);
+    let driver = tokio::spawn(conn).abort_handle();
     let result = async {
         // urllib's request headers.
         let mut req = hyper::Request::get(path)
@@ -1027,81 +1022,157 @@ async fn get_once(url: &str, per_op: Duration, resolver: &Resolver) -> Result<An
                 s.1 = true;
             }
         });
-        let resp = sender
-            .send_request(req)
-            .await
-            .map_err(|e| hyper_failure(&e))?;
+        let sent = sender.send_request(req).await;
         let (count, other_than_100) = *interim.lock().unwrap_or_else(|e| e.into_inner());
-        if other_than_100 || count >= MAX_INTERIM_RESPONSES {
-            return Err(FetchError::RustOnly(
+        // hyper's own verdict on the head: its errors, an interim answer
+        // http.client takes as final (or its 100th), a status urllib fails
+        // on. Each is Rust-only unless http.client fails too (`agree`).
+        let rust = match sent {
+            Err(e) => Err(hyper_failure(&e)),
+            Ok(_) if other_than_100 || count >= MAX_INTERIM_RESPONSES => Err(FetchError::RustOnly(
                 "HTTPError: an informational answer http.client takes as the final status"
                     .to_string(),
-            ));
-        }
-        // http.client decodes chunks only when the first Transfer-Encoding
-        // `.lower()`s to exactly "chunked"; hyper decodes `…, chunked` and
-        // several headers too. Anything but none or one exact `chunked`:
-        // Rust-only.
-        // hyper trims header values; the raw head says what http.client
-        // sees ("chunked " is not chunked there).
-        let te: Vec<&[u8]> = resp
-            .headers()
-            .get_all(hyper::header::TRANSFER_ENCODING)
-            .iter()
-            .map(|v| v.as_bytes())
-            .collect();
-        let raw = http_client_chunked(&capture.lock().unwrap_or_else(|e| e.into_inner()));
-        let agree = match (te.as_slice(), raw) {
-            ([], Some((false, 0))) => true,
-            ([one], Some((true, 1))) => one.eq_ignore_ascii_case(b"chunked"),
-            _ => false,
+            )),
+            Ok(resp) => {
+                let status = resp.status();
+                let redirect = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
+                let has_location = ["location", "uri"]
+                    .iter()
+                    .any(|n| resp.headers().contains_key(*n));
+                if status.is_success() || (redirect && has_location) {
+                    Ok(resp)
+                } else {
+                    Err(FetchError::RustOnly(format!(
+                        "HTTPError: HTTP Error {}: {}",
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or_default()
+                    )))
+                }
+            }
         };
-        if !agree {
-            return Err(FetchError::RustOnly(
-                "HTTPError: a Transfer-Encoding http.client reads differently".to_string(),
-            ));
-        }
-        let status = resp.status();
-        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-            let header = |name: &str| {
-                resp.headers().get(name).map(|v| {
-                    v.as_bytes()
-                        .iter()
-                        .map(|&b| char::from(b))
-                        .collect::<String>()
-                })
-            };
-            let location = header("location").or_else(|| header("uri"));
+        // http.client's reading of the same bytes, its status verdict
+        // included (urllib fails on all but 2xx and a 30x it follows).
+        let python = {
+            let cap = capture.lock().unwrap_or_else(|e| e.into_inner());
+            match py_head(&cap.bytes, cap.complete()) {
+                PyStep::Done(head) => {
+                    let redirect = matches!(head.status, 301 | 302 | 303 | 307 | 308);
+                    let located = head.get("location").or_else(|| head.get("uri")).is_some();
+                    if (200..300).contains(&head.status) || (redirect && located) {
+                        PyStep::Done(head)
+                    } else {
+                        PyStep::Fails(format!(
+                            "HTTPError: HTTP Error {}: {}",
+                            head.status, head.reason
+                        ))
+                    }
+                }
+                other => other,
+            }
+        };
+        let (head, resp) = agree(python, rust, |head, resp| {
+            head.status == resp.status().as_u16()
+        })?;
+        if !(200..300).contains(&head.status) {
+            // urllib's handler reads the Location (else URI) email parsed:
+            // trailing whitespace kept, latin-1 (hyper trims).
+            let location = head
+                .get("location")
+                .or_else(|| head.get("uri"))
+                .map(str::to_string);
             return Ok(Answer::Redirect(
-                status.as_u16(),
-                status.canonical_reason().unwrap_or_default(),
+                head.status,
+                head.reason.clone(),
                 location,
+                Pending {
+                    body: resp.into_body(),
+                    capture: capture.clone(),
+                    head,
+                    driver: driver.clone(),
+                },
             ));
-        }
-        if !status.is_success() {
-            return Err(FetchError::Shared(format!(
-                "HTTPError: HTTP Error {}: {}",
-                status.as_u16(),
-                status.canonical_reason().unwrap_or_default()
-            )));
         }
         let mut body = resp.into_body();
-        let mut out: Vec<u8> = Vec::new();
-        while out.len() < CRL_BODY_MAX {
-            let Some(frame) = body.frame().await else {
-                break;
-            };
-            let frame = frame.map_err(|e| hyper_failure(&e))?;
-            if let Ok(data) = frame.into_data() {
-                let room = CRL_BODY_MAX.saturating_sub(out.len());
-                out.extend_from_slice(data.get(..room.min(data.len())).unwrap_or_default());
-            }
-        }
+        let read = read_frames(&mut body, true).await;
+        let python = {
+            let cap = capture.lock().unwrap_or_else(|e| e.into_inner());
+            py_body(&cap.bytes, cap.complete(), &head, Some(CRL_BODY_MAX))
+        };
+        let (_, out) = agree(python, read, |py, out| py == out)?;
         Ok(Answer::Body(out))
     }
     .await;
-    driver.abort();
+    if !matches!(result, Ok(Answer::Redirect(..))) {
+        driver.abort();
+    }
     result
+}
+
+/// The body's frames: the first `CRL_BODY_MAX` bytes (`cap`), or all of
+/// it (a redirect's; over `CRL_BODY_MAX` is Rust-only: urllib reads any
+/// length).
+async fn read_frames(body: &mut hyper::body::Incoming, cap: bool) -> Result<Vec<u8>, FetchError> {
+    use http_body_util::BodyExt;
+    let mut out: Vec<u8> = Vec::new();
+    while !cap || out.len() < CRL_BODY_MAX {
+        let Some(frame) = body.frame().await else {
+            break;
+        };
+        let frame = frame.map_err(|e| hyper_failure(&e))?;
+        if let Ok(data) = frame.into_data() {
+            let room = CRL_BODY_MAX.saturating_sub(out.len());
+            if !cap && data.len() > room {
+                return Err(FetchError::RustOnly(
+                    "ValueError: a redirect's body over 16 MiB (urllib reads it all)".to_string(),
+                ));
+            }
+            out.extend_from_slice(data.get(..room.min(data.len())).unwrap_or_default());
+        }
+    }
+    Ok(out)
+}
+
+/// urllib's `fp.read()` of a redirect it follows.
+async fn read_followed(mut pending: Pending) -> Result<(), FetchError> {
+    let read = read_frames(&mut pending.body, false).await;
+    let python = {
+        let cap = pending.capture.lock().unwrap_or_else(|e| e.into_inner());
+        py_body(&cap.bytes, cap.complete(), &pending.head, None)
+    };
+    agree(python, read, |_, _| true).map(|_| ())
+}
+
+/// http.client's outcome (`python`, from the bytes read) against hyper's
+/// (`rust`):
+/// - both fail: Shared, with http.client's text (urllib fails the same);
+/// - http.client fails, hyper read it: Rust-only (the answer never loads);
+/// - the bytes don't decide it: hyper's error, else Rust-only;
+/// - http.client reads it: hyper's error as classified, or hyper's answer
+///   when `same` says the two read it alike, else Rust-only.
+fn agree<P, R>(
+    python: PyStep<P>,
+    rust: Result<R, FetchError>,
+    same: impl FnOnce(&P, &R) -> bool,
+) -> Result<(P, R), FetchError> {
+    match (python, rust) {
+        (PyStep::Fails(t), Err(_)) => Err(FetchError::Shared(t)),
+        (PyStep::Fails(t), Ok(_)) => Err(FetchError::RustOnly(format!(
+            "{t} (http.client refuses this answer; hyper read it)"
+        ))),
+        (PyStep::Unknown, Err(e)) | (PyStep::Done(_), Err(e)) => Err(e),
+        (PyStep::Unknown, Ok(_)) => Err(FetchError::RustOnly(
+            "ValueError: the bytes read don't show how http.client reads this answer".to_string(),
+        )),
+        (PyStep::Done(p), Ok(r)) => {
+            if same(&p, &r) {
+                Ok((p, r))
+            } else {
+                Err(FetchError::RustOnly(
+                    "ValueError: http.client reads this answer differently".to_string(),
+                ))
+            }
+        }
+    }
 }
 
 // ── Coverage and gauges ──────────────────────────────────────────────

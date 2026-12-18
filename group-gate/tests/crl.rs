@@ -1108,6 +1108,33 @@ async fn userinfo_urls_never_load() {
         err,
         FetchError::Shared("InvalidURL: nonnumeric port: 'secret@127.0.0.1'".to_string())
     );
+    // Round 3: a port outside 0–65535 (or negative) still reaches
+    // getaddrinfo, whose refusal of the name comes first (Python 3.15:
+    // `URLError <urlopen error [Errno 8] …>` for both).
+    for url in [
+        "http://user:secret@127.0.0.1:70000/crl",
+        "http://user@127.0.0.1:-1/crl",
+    ] {
+        let err = fetch(url).await.unwrap_err();
+        assert!(
+            matches!(&err, FetchError::Shared(t) if t.starts_with("URLError: <urlopen error ")),
+            "{url}: {err:?}"
+        );
+        let failing =
+            Resolver::new(|_, _| Box::pin(async { Err(std::io::Error::other("no such host")) }));
+        let err = fetch_using(
+            url,
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            &failing,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err,
+            FetchError::Shared("URLError: <urlopen error no such host>".to_string())
+        );
+    }
     assert!(v.take_fetched().is_empty(), "nothing reached the server");
     // A redirect there: the same failure, shared (the last good list kept).
     v.set(
@@ -1143,9 +1170,10 @@ async fn request_headers_are_urllibs() {
 
 /// Fix round 2: http.client skips only 100 Continue; any other 1xx is its
 /// final status (an HTTPError), while hyper skips it and reads the 200
-/// after it. Rust-only: not ready.
+/// after it. Round 3: urllib fails on it too, so Shared (the last good list
+/// is kept, as Python keeps it).
 #[tokio::test]
-async fn informational_answers_other_than_100_are_rust_only() {
+async fn informational_answers_other_than_100_are_shared() {
     let body = crl("ready-empty");
     let raw = |interim: &str| {
         let mut out = format!(
@@ -1168,18 +1196,18 @@ async fn informational_answers_other_than_100_are_rust_only() {
         v.set("/crl", Answer::Raw(raw(interim)));
         let err = fetch(&v.url("/crl")).await.unwrap_err();
         assert!(
-            matches!(err, FetchError::RustOnly(_)),
+            matches!(&err, FetchError::Shared(t) if t.starts_with("HTTPError: HTTP Error 10")),
             "{interim:?}: {err:?}"
         );
     }
-    // Through the cache: not ready, the serials kept.
+    // Through the cache: the last good list kept and still ready.
     v.set("/crl", ok("ready-revoked"));
     let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
     let m = Metrics::new();
     assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
     v.set("/crl", Answer::Raw(raw("HTTP/1.1 103 Early Hints\r\n\r\n")));
     assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
-    assert!(!cache.ready(200.0));
+    assert!(cache.ready(200.0));
     assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
 }
 
@@ -1203,6 +1231,8 @@ async fn transfer_encoding_other_than_chunked_is_rust_only() {
         // The parser strips the whitespace after the colon.
         "Transfer-Encoding:   chunked\r\n",
         "Transfer-Encoding:chunked\r\n",
+        // Round 3: the first counts there, hyper decodes once: the same body.
+        "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n",
     ] {
         v.set("/crl", Answer::Raw(chunked(te)));
         assert_eq!(fetch(&v.url("/crl")).await.unwrap(), body, "{te:?}");
@@ -1211,7 +1241,6 @@ async fn transfer_encoding_other_than_chunked_is_rust_only() {
         "Transfer-Encoding: identity, chunked\r\n",
         "Transfer-Encoding: gzip, chunked\r\n",
         "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n",
-        "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n",
         // Kept by http.client: "chunked " isn't "chunked" there.
         "Transfer-Encoding: chunked \r\n",
         "Transfer-Encoding: chunked\t\r\n",

@@ -15,6 +15,7 @@ pub mod public_guard;
 pub mod pydatetime;
 pub mod pydict;
 pub mod pyfmt;
+pub mod pyhttp;
 pub mod pyipaddress;
 pub mod pyjson;
 pub mod pynum;
