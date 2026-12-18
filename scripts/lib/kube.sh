@@ -2043,6 +2043,21 @@ _kube_empty_volume() {
   _kube_helper_done "$pod"
 }
 
+# _kube_drop_crl_state — restore's _restore_drop_crl_state on kubernetes:
+# crl-order.json deleted, as group-gate, from the group-gate-data PVC and
+# from every HA replica's `data` claim (StatefulSet claims labelled
+# portcullis.io/component=group-gate, which restore doesn't otherwise touch).
+_kube_drop_crl_state() {
+  local pvcs p pod
+  pvcs="$(kube_ctl -n "$(kube_ns)" get pvc -l portcullis.io/component=group-gate -o jsonpath='{.items[*].metadata.name}')" || return 1
+  ! _kube_volume_exists group_gate_data || pvcs="$(kube_pvc_name group_gate_data) $pvcs"
+  for p in $pvcs; do
+    pod="$(_kube_helper_pod "$p" "$(kube_volume_owner group_gate_data "$CT_UID_GROUP_GATE" "$CT_UID_HUB")" rw "$PORTCULLIS_HELPER_IMAGE")" || return 1
+    kube_ctl -n "$(kube_ns)" exec "$pod" -- rm -f /vol/crl-order.json /vol/crl-order.json.tmp || { _kube_helper_done "$pod"; return 1; }
+    _kube_helper_done "$pod"
+  done
+}
+
 # _kube_restore_volume <dir> <key> <uid> <gid> — the archive into the
 # emptied PVC, as its owner (single-owner volumes), over exec stdin.
 _kube_restore_volume() {
@@ -2183,6 +2198,8 @@ _backup_restore_kube() {
     info "Restoring volume $key..."
     _kube_restore_volume_t26 "$dir" "$key" "$uid" "$gid" || fail "could not restore volume $key"
   done
+  info "Starting group-gate's CRL order afresh..."
+  _kube_drop_crl_state || warn "$_RESTORE_CRL_STATE_WARN"
   info "Emptying hub-secrets (a restore voids every per-person credential)..."
   _kube_empty_volume hub_secrets "$CT_UID_HUB" "$CT_UID_HUB" || fail "could not empty hub-secrets"
   _restore_lldap_guard "$allow_empty_lldap" || return 1

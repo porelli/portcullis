@@ -259,6 +259,11 @@ CRL_STALE_GRACE = 3600.0
 # start while one is set).
 OLD_CRL_VARIABLES = ("GATE_CRL_URL", "GATE_DELTA_CRL_URL")
 CRL_REFRESH_SECONDS = float(os.environ.get("GATE_CRL_REFRESH_SECONDS", "60"))
+# Each list's last accepted CRL Number / thisUpdate and CA key (CrlCache):
+# on group_gate_data, so a rolled-back list is refused across restarts too;
+# `./portcullis restore` deletes it (the restored Vault numbers again from
+# its snapshot). "" = kept in memory only.
+CRL_STATE_FILE = os.environ.get("GATE_CRL_STATE_FILE", "/data/crl-order.json")
 CERT_INFO_HEADER = "X-Forwarded-Tls-Client-Cert-Info"
 
 # A valid hostname (contract §4): lowercase, at least two labels, no port,
@@ -3072,7 +3077,10 @@ def parse_crl(data: bytes) -> Tuple[FrozenSet[int], Optional[float]]:
     """(revoked serial numbers, nextUpdate epoch or None) from an X.509 CRL
     (DER, or PEM). Malformed input raises ValueError. Parsing only: a
     fetched CRL counts after CrlSource's checks (verify_crl, the order)."""
-    crl = load_crl(data)
+    return _crl_content(load_crl(data))
+
+
+def _crl_content(crl: x509.CertificateRevocationList) -> Tuple[FrozenSet[int], Optional[float]]:
     next_update = crl.next_update_utc
     return (frozenset(entry.serial_number for entry in crl),
             next_update.timestamp() if next_update else None)
@@ -3147,7 +3155,8 @@ class CrlSource:
         number after a numbered one is refused (Vault always numbers them);
         another configured CA's list (the other mount's, at this URL) is
         refused; a CA certificate whose key changed (`pki setup --force`)
-        starts a new baseline. Kept in memory: a restart starts afresh;
+        starts a new baseline. Kept across restarts in CrlCache's state
+        file (a restore deletes it: a fresh start);
       - no other list of the same kind is bound to that CA already.
     A delta whose base CRL number is newer than every full list of the same
     CA accepted so far keeps the previous delta's serials too (they moved
@@ -3164,6 +3173,18 @@ class CrlSource:
         self.number: Optional[int] = None   # the last good CRL's CRL Number
         self.this_update: Optional[float] = None  # ... and thisUpdate
         self.ca_key: Optional[bytes] = None  # sha256 of the verifying CA's key
+        self.issuer_text: str = "?"         # its issuer, for messages (also from the state file)
+
+    @property
+    def state_key(self) -> str:
+        return f"{'delta' if self.delta else 'full'} {self.url}"
+
+    def order_state(self) -> Optional[dict]:
+        """The order this list keeps (CrlCache's state file), or None."""
+        if self.ca_key is None:
+            return None
+        return {"ca_key": self.ca_key.hex(), "issuer": self.issuer_text,
+                "number": self.number, "this_update": self.this_update}
 
     def _check_order(self, ca_key: bytes, issuer: x509.Name, number: Optional[int], this_update: float) -> None:
         if self.ca_key is None:
@@ -3173,7 +3194,7 @@ class CrlSource:
                           if ca is not None}
             if self.ca_key in configured:
                 raise CrlRefused(f"issuer {issuer.rfc4514_string()!r} is not this list's CA "
-                                 f"{self.issuer.rfc4514_string() if self.issuer else '?'!r}")
+                                 f"{self.issuer_text!r}")
             return  # that CA is gone (new CA files): a new baseline
         if self.number is not None and number is None:
             raise CrlRefused(f"no CRL number after CRL number {self.number}")
@@ -3189,8 +3210,8 @@ class CrlSource:
         try:
             with _CRL_OPENER.open(self.url, timeout=5) as resp:
                 data = resp.read(16 * 1024 * 1024)
-            serials, next_update = parse_crl(data)
             crl = load_crl(data)
+            serials, next_update = _crl_content(crl)
             ca = verify_crl(crl, self.delta)
             ca_key, number = _key_id(ca), _crl_ext(crl, x509.CRLNumber)
             this_update = crl.last_update_utc.timestamp()
@@ -3205,7 +3226,7 @@ class CrlSource:
                                  f"{'delta' if self.delta else 'full'} list at another URL")
             if self.delta and self.ca_key == ca_key:
                 base = _crl_ext(crl, x509.DeltaCRLIndicator)
-                have = cache.full_number(crl.issuer) if cache is not None else None
+                have = cache.full_number(ca_key) if cache is not None else None
                 if have is None or base > have:
                     serials = serials | self.serials
         except Exception as e:  # noqa: BLE001 — any failure keeps the last good CRL
@@ -3220,7 +3241,7 @@ class CrlSource:
             print(f"group-gate: CRL loaded from {self.url}: {len(serials)} revoked serial(s)", flush=True)
         self.serials = serials
         self.next_update = next_update
-        self.issuer = crl.issuer
+        self.issuer, self.issuer_text = crl.issuer, crl.issuer.rfc4514_string()
         self.number, self.this_update, self.ca_key = number, this_update, ca_key
         self.last_success = time.time()
         self.last_error = None
@@ -3252,10 +3273,89 @@ class CrlCache:
     fresh) is diagnostic only.
     """
 
-    def __init__(self, urls: List[str], interval: float, delta_urls: List[str] = ()):
+    def __init__(self, urls: List[str], interval: float, delta_urls: List[str] = (),
+                 state_file: Optional[str] = None):
         self.sources = [CrlSource(u, delta=True) for u in delta_urls] + [CrlSource(u) for u in urls]
         self.urls = list(urls)
         self.interval = max(interval, 1.0)
+        # The order state (CRL_STATE_FILE): each list's last accepted CRL
+        # Number / thisUpdate and CA key, so a rolled-back list is refused
+        # after a restart too. None = in memory only.
+        self.state_file = state_file or None
+        self._saved: str = self._state_doc()  # nothing accepted yet: nothing to write
+        self._save_error: Optional[str] = None
+        if self.state_file:
+            self._load_state()
+
+    def _load_state(self) -> None:
+        """Each list's order from the state file. Missing = a fresh start;
+        unreadable or malformed = a fresh start with one WARNING (never a
+        refusal to start: the lists are still verified, only a rollback
+        across this restart goes unnoticed)."""
+        try:
+            with open(self.state_file, "rb") as f:
+                doc = json.loads(f.read(1024 * 1024).decode("utf-8"))
+            lists = doc["lists"] if isinstance(doc, dict) and doc.get("version") == 1 else None
+            if not isinstance(lists, dict):
+                raise ValueError("not a version 1 document with a lists object")
+            loaded = {}
+            for key, ent in lists.items():
+                if not (isinstance(ent, dict) and isinstance(ent.get("ca_key"), str)
+                        and re.fullmatch(r"[0-9a-f]{64}", ent["ca_key"]) and isinstance(ent.get("issuer"), str)
+                        and (ent.get("number") is None
+                             or (isinstance(ent["number"], int) and not isinstance(ent["number"], bool)
+                                 and ent["number"] >= 0))
+                        and isinstance(ent.get("this_update"), (int, float))
+                        and not isinstance(ent["this_update"], bool)):
+                    raise ValueError(f"malformed entry {key!r}")
+                loaded[key] = ent
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"group-gate: WARNING the CRL order state {self.state_file} is unreadable or corrupt "
+                  f"({type(e).__name__}: {e}); starting fresh", flush=True)
+            return
+        for src in self.sources:
+            ent = loaded.get(src.state_key)
+            if ent is not None:
+                src.ca_key, src.issuer_text = bytes.fromhex(ent["ca_key"]), ent["issuer"]
+                src.number, src.this_update = ent["number"], float(ent["this_update"])
+        self._saved = self._state_doc()
+
+    def _state_doc(self) -> str:
+        lists = {src.state_key: st for src in self.sources if (st := src.order_state()) is not None}
+        return json.dumps({"version": 1, "lists": lists}, sort_keys=True)
+
+    def _save_state(self) -> None:
+        """Writes the state when an accepted list changed it: atomically
+        (a temp file, then rename), mode 0640. A failure is logged once
+        (until it works again) and never stops a list counting."""
+        doc = self._state_doc()
+        if not self.state_file or doc == self._saved:
+            return
+        tmp = self.state_file + ".tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+                         | getattr(os, "O_CLOEXEC", 0), 0o640)
+            try:
+                os.fchmod(fd, 0o640)
+                os.write(fd, doc.encode())
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, self.state_file)
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            err = f"{type(e).__name__}: {e}"
+            if err != self._save_error:
+                print(f"group-gate: WARNING cannot save the CRL order state {self.state_file} ({err}); "
+                      f"a restart won't know the lists' order", flush=True)
+            self._save_error = err
+            return
+        self._saved, self._save_error = doc, None
 
     @staticmethod
     def _fresh(src: CrlSource, now: float) -> bool:
@@ -3298,14 +3398,17 @@ class CrlCache:
         known = [src.next_update for src in self.sources if src.next_update]
         return min(known) if known else None
 
-    def full_number(self, issuer: x509.Name) -> Optional[int]:
-        """The newest CRL number among the accepted full lists of `issuer`."""
+    def full_number(self, ca_key: bytes) -> Optional[int]:
+        """The newest CRL number among the full lists accepted (since this
+        start) from the CA with key `ca_key` (by key, not name: a CA file
+        changed by `pki setup --force` keeps its name)."""
         known = [src.number for src in self.sources
-                 if not src.delta and src.last_success > 0 and src.issuer == issuer and src.number is not None]
+                 if not src.delta and src.last_success > 0 and src.ca_key == ca_key and src.number is not None]
         return max(known) if known else None
 
     def refresh(self) -> bool:
         results = [src.refresh(self) for src in self.sources]
+        self._save_state()
         return all(results)
 
     def run_forever(self, on_first_read=None):
@@ -3324,7 +3427,8 @@ class CrlCache:
             time.sleep(self.interval)
 
 
-CRL_CACHE: Optional[CrlCache] = (CrlCache(CRL_URLS, CRL_REFRESH_SECONDS, DELTA_CRL_URLS)
+CRL_CACHE: Optional[CrlCache] = (CrlCache(CRL_URLS, CRL_REFRESH_SECONDS, DELTA_CRL_URLS,
+                                          state_file=CRL_STATE_FILE)
                                  if CRL_URLS or DELTA_CRL_URLS else None)
 
 

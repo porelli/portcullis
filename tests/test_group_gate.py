@@ -1517,7 +1517,9 @@ def der_time(t):
 
 def build_crl(serials, with_next_update=True, with_version=True, next_update=None, issuer_cn=YUBIKEY_CA_CN,
               number=1, delta_base=None, this_update=None, signer_cn=None):
-    """An X.509 v2 CRL, the way Vault writes one: issuer CN issuer_cn
+    """A hand-built X.509 v2 CRL (DER) for the malformed-shape tests (no
+    version, no nextUpdate, ...) — Vault's own shape (RSA-2048, AKI) is
+    vault_crl's: issuer CN issuer_cn
     (UTF8String, as ca_pair's subjects), signed (ecdsa-with-SHA256) by
     ca_pair(signer_cn or issuer_cn)'s key — the configured CA's when
     issuer_cn is one of the CA files' CNs —, a CRL Number extension
@@ -2751,6 +2753,246 @@ class CrlVerifyTest(unittest.TestCase):
         self.assertEqual(self.src(self.INT_D).serials, {0x30})
         # Another CA's full list never covers this delta's base.
         self.assertEqual(self.src(self.FILE_D).serials, {0x21})
+
+    def new_yubikey_ca(self):
+        """`pki setup --force`: the YubiKey CA file now holds a new key
+        (same CN); returns (certificate, key)."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, YUBIKEY_CA_CN)])
+        now = datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now)
+                .not_valid_after(now + datetime.timedelta(days=3650))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                .sign(key, hashes.SHA256()))
+        with open(YUBIKEY_CA + ".tmp", "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+        os.replace(YUBIKEY_CA + ".tmp", YUBIKEY_CA)
+        return cert, key
+
+    def test_delta_base_checked_against_full_lists_of_the_same_ca_key(self):
+        # After `pki setup --force` the full list still holds the OLD key's
+        # number 5 (its new list fails): the new key's delta (base 1 < 5)
+        # must not count as covered by it — the CA name is the same, the key
+        # isn't. So the new delta's previous serials stay.
+        self.assertTrue(self.cache.refresh())
+        _, key = self.new_yubikey_ca()
+        _CrlHandler.by_path[self.INT] = (503, b"sealed")
+        _CrlHandler.by_path[self.INT_D] = (200, vault_crl(key, YUBIKEY_CA_CN, [0x40], 2, delta_base=1))
+        self.cache.refresh()
+        self.assertEqual(self.src(self.INT_D).serials, {0x40})
+        _CrlHandler.by_path[self.INT_D] = (200, vault_crl(key, YUBIKEY_CA_CN, [0x41], 3, delta_base=2))
+        self.cache.refresh()
+        self.assertIsNone(self.src(self.INT_D).last_error)
+        self.assertEqual(self.src(self.INT_D).serials, {0x40, 0x41})
+
+    # ── the order survives a restart (I1): state in GATE_CRL_STATE_FILE ──
+
+    def state_cache(self, state):
+        return gg.CrlCache([self.base + self.INT, self.base + self.FILE], 60,
+                           delta_urls=[self.base + self.INT_D, self.base + self.FILE_D], state_file=state)
+
+    def test_order_kept_across_a_restart(self):
+        state = os.path.join(tempfile.mkdtemp(dir=TMP), "crl-order.json")
+        self.cache = self.state_cache(state)
+        self.assertTrue(self.cache.refresh())
+        self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o640)
+        self.assertEqual(os.listdir(os.path.dirname(state)), ["crl-order.json"])  # no temp file left
+        # A restart: a new cache over the same file. A rolled-back list
+        # (validly signed, older number) is refused at its first fetch.
+        self.cache = self.state_cache(state)
+        self.refused(self.INT, build_crl([], next_update=FRESH, number=4, this_update=time.time()), "older")
+        self.refused(self.FILE_D, build_crl([], next_update=FRESH, number=3, delta_base=3,
+                                            issuer_cn=BROWSER_CA_CN), "older")
+        self.assertEqual(self.src(self.INT).last_success, 0)
+        # Without numbers: thisUpdate is kept too.
+        now = time.time()
+        _CrlHandler.by_path[self.INT] = (200, build_crl([0x10], next_update=FRESH, number=None, this_update=now))
+        cache = gg.CrlCache([self.base + self.INT], 60, state_file=os.path.join(os.path.dirname(state), "b.json"))
+        self.assertTrue(cache.refresh())
+        cache = gg.CrlCache([self.base + self.INT], 60, state_file=os.path.join(os.path.dirname(state), "b.json"))
+        _CrlHandler.by_path[self.INT] = (200, build_crl([], next_update=FRESH, number=None, this_update=now - 60))
+        self.assertFalse(cache.refresh())
+        self.assertIn("older", cache.sources[0].last_error)
+        # The list stays bound to its CA across the restart too.
+        self.cache = self.state_cache(state)
+        self.refused(self.INT, build_crl([], next_update=FRESH, number=50, issuer_cn=BROWSER_CA_CN), "issuer")
+        # The same or a newer number: accepted.
+        self.setUp()
+        self.cache = self.state_cache(state)
+        self.assertTrue(self.cache.refresh())
+
+    def test_order_state_written_only_after_a_list_is_accepted(self):
+        state = os.path.join(tempfile.mkdtemp(dir=TMP), "crl-order.json")
+        for path in (self.INT, self.INT_D, self.FILE, self.FILE_D):
+            _CrlHandler.by_path[path] = (200, build_crl([], next_update=FRESH, number=99, issuer_cn="Test CA"))
+        self.cache = self.state_cache(state)
+        self.assertFalse(self.cache.refresh())
+        self.assertFalse(os.path.exists(state))
+        # Accepted lists are written; a later refused one changes nothing.
+        self.setUp()
+        self.cache = self.state_cache(state)
+        self.assertTrue(self.cache.refresh())
+        with open(state, "rb") as f:
+            before = f.read()
+        self.refused(self.INT, build_crl([], next_update=FRESH, number=4, this_update=time.time()), "older")
+        with open(state, "rb") as f:
+            self.assertEqual(f.read(), before)
+        # A newer accepted number is written.
+        _CrlHandler.by_path[self.INT] = (200, build_crl([0x10], next_update=FRESH, number=9))
+        self.assertTrue(self.cache.refresh())
+        self.cache = self.state_cache(state)
+        self.refused(self.INT, build_crl([], next_update=FRESH, number=8, this_update=time.time()), "older CRL number 8 < 9")
+
+    def test_unreadable_or_corrupt_state_starts_fresh_with_one_warning(self):
+        import contextlib
+        import io
+        d = tempfile.mkdtemp(dir=TMP)
+        for name, content in (("garbage", b"{not json"), ("shape", b'{"version": 1, "lists": []}'),
+                              ("types", b'{"version": 1, "lists": {"x": {"number": "5"}}}'),
+                              ("binary", b"\xff\xfe\x00"), ("dir", None)):
+            with self.subTest(name=name):
+                state = os.path.join(d, name)
+                if content is None:
+                    os.mkdir(state)
+                else:
+                    with open(state, "wb") as f:
+                        f.write(content)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.cache = self.state_cache(state)
+                    # A fresh start: an older list than ever seen is accepted.
+                    _CrlHandler.by_path[self.INT] = (200, build_crl([0x10], next_update=FRESH, number=1))
+                    self.cache.refresh()
+                warnings = [ln for ln in out.getvalue().splitlines() if "WARNING" in ln and "starting fresh" in ln]
+                self.assertEqual(len(warnings), 1, out.getvalue())
+                self.assertIn(state, warnings[0])
+                self.assertIsNone(self.src(self.INT).last_error)
+                self.setUp()
+        # Valid entries of a CA key no longer configured: a new baseline.
+        state = os.path.join(d, "ok.json")
+        self.cache = self.state_cache(state)
+        self.assertTrue(self.cache.refresh())
+        _, key = self.new_yubikey_ca()
+        self.cache = self.state_cache(state)
+        _CrlHandler.by_path[self.INT] = (200, vault_crl(key, YUBIKEY_CA_CN, [0x50], 1))
+        self.cache.refresh()
+        self.assertIsNone(self.src(self.INT).last_error)
+        self.assertEqual(self.src(self.INT).serials, {0x50})
+
+    def test_state_write_failure_logged_once_lists_still_count(self):
+        import contextlib
+        import io
+        d = tempfile.mkdtemp(dir=TMP)
+        state = os.path.join(d, "missing-dir", "crl-order.json")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.cache = self.state_cache(state)
+            self.assertTrue(self.cache.refresh())
+            _CrlHandler.by_path[self.INT] = (200, build_crl([0x10], next_update=FRESH, number=6))
+            self.assertTrue(self.cache.refresh())
+        self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "WARNING cannot save" in ln]), 1, out.getvalue())
+        self.assertTrue(self.cache.ready)
+
+    # ── Vault's own shape (M2): RSA-2048 CAs, DER, AKI, CRL Number, critical Delta CRL Indicator ──
+
+    def test_vault_shaped_rsa_lists(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        (yca, ykey), (bca, bkey) = rsa_ca(YUBIKEY_CA_CN), rsa_ca(BROWSER_CA_CN)
+        write_cert(YUBIKEY_CA, yca)
+        write_cert(BROWSER_CA, bca)
+        _CrlHandler.by_path = {
+            self.INT: (200, vault_crl(ykey, YUBIKEY_CA_CN, [0x10], 5)),
+            self.INT_D: (200, vault_crl(ykey, YUBIKEY_CA_CN, [0x11], 6, delta_base=5)),
+            self.FILE: (200, vault_crl(bkey, BROWSER_CA_CN, [0x20], 3)),
+            self.FILE_D: (200, vault_crl(bkey, BROWSER_CA_CN, [0x21], 4, delta_base=3)),
+        }
+        crl = x509.load_der_x509_crl(_CrlHandler.by_path[self.INT_D][1])
+        self.assertTrue(crl.extensions.get_extension_for_class(x509.DeltaCRLIndicator).critical)
+        self.assertEqual(crl.signature_hash_algorithm.name, "sha256")
+        self.assertTrue(self.cache.refresh())
+        self.assertEqual(self.cache.serials, {0x10, 0x11, 0x20, 0x21})
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for ca, key in ((yca, ykey), (bca, bkey)):
+            leaf = (x509.CertificateBuilder()
+                    .subject_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "bob")]))
+                    .issuer_name(ca.subject).public_key(rsa.generate_private_key(65537, 2048).public_key())
+                    .serial_number(0x99).not_valid_before(now - datetime.timedelta(days=1))
+                    .not_valid_after(now + datetime.timedelta(days=30)).sign(key, hashes.SHA256()))
+            old = gg.CRL_CACHE
+            gg.CRL_CACHE = self.cache
+            write_revoked(None)
+            try:
+                self.assertIsNotNone(gg.bound_cert_method(leaf, "bob"))
+            finally:
+                gg.CRL_CACHE = old
+        # Another RSA key under the YubiKey CA's name: refused; an older
+        # number of the genuine key: refused; a newer one: accepted.
+        _, forger = rsa_ca("Forger RSA CA")
+        self.refused(self.INT, vault_crl(forger, YUBIKEY_CA_CN, [], 9), "signature")
+        self.refused(self.INT, vault_crl(ykey, YUBIKEY_CA_CN, [], 4), "older")
+        self.refused(self.INT_D, vault_crl(ykey, YUBIKEY_CA_CN, [], 7), "not a delta CRL")
+        _CrlHandler.by_path[self.INT] = (200, vault_crl(ykey, YUBIKEY_CA_CN, [0x12], 7))
+        _CrlHandler.by_path[self.INT_D] = (200, vault_crl(ykey, YUBIKEY_CA_CN, [], 8, delta_base=7))
+        self.assertTrue(self.cache.refresh())
+        self.assertEqual(self.src(self.INT).serials, {0x12})
+
+
+_RSA_CAS: dict = {}
+
+
+def rsa_ca(cn):
+    """An RSA-2048 self-signed CA (sha256WithRSAEncryption, PKCS#1 v1.5:
+    what Vault's pki_int / pki_file issuers are) and its key, made once."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    if cn not in _RSA_CAS:
+        key = rsa.generate_private_key(65537, 2048)
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, cn)])
+        now = datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now)
+                .not_valid_after(now + datetime.timedelta(days=3650))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+                .sign(key, hashes.SHA256()))
+        _RSA_CAS[cn] = (cert, key)
+    return _RSA_CAS[cn]
+
+
+def write_cert(path, cert):
+    from cryptography.hazmat.primitives import serialization
+    with open(path + ".tmp", "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    os.replace(path + ".tmp", path)
+
+
+def vault_crl(key, issuer_cn, serials, number, delta_base=None):
+    """A DER CRL shaped like Vault's (2.x, auto_rebuild + enable_delta):
+    issuer CN issuer_cn signed by `key` (sha256: PKCS#1 v1.5 for RSA), an
+    Authority Key Identifier of that key, a CRL Number and, for a delta, a
+    critical Delta CRL Indicator naming its base; thisUpdate now, nextUpdate
+    in 72h (Vault's expiry)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    b = (x509.CertificateRevocationListBuilder()
+         .issuer_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, issuer_cn)]))
+         .last_update(now).next_update(now + datetime.timedelta(hours=72))
+         .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
+         .add_extension(x509.CRLNumber(number), critical=False))
+    if delta_base is not None:
+        b = b.add_extension(x509.DeltaCRLIndicator(delta_base), critical=True)
+    for sn in serials:
+        b = b.add_revoked_certificate(x509.RevokedCertificateBuilder().serial_number(sn)
+                                      .revocation_date(now - datetime.timedelta(minutes=1)).build())
+    return b.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
 
 
 class MetricsTest(GateTest):

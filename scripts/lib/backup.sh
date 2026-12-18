@@ -177,6 +177,20 @@ _backup_load_cfg() {
   [ -n "$_BACKUP_CFG" ] || fail "docker compose config returned nothing"
 }
 _volume_name() { printf '%s' "$_BACKUP_CFG" | jq -r --arg v "$1" '.volumes[$v].name // empty'; }
+
+# _restore_drop_crl_state — group-gate's CRL order state (crl-order.json,
+# its GATE_CRL_STATE_FILE) deleted from group_gate_data, after the volumes
+# are restored: the restored Vault numbers its CRLs from the snapshot
+# again, lower than the kept order, which would refuse them as rolled back
+# (only a deny: certificates stop counting). A restore starts it fresh.
+_RESTORE_CRL_STATE_WARN="could not delete group-gate's CRL order state (crl-order.json in its data volume): until it is deleted by hand, group-gate may refuse the restored Vault's revocation lists and certificates may not count"
+_restore_drop_crl_state() {
+  local full
+  _rt_docker_only
+  full="$(_volume_name group_gate_data)"
+  [ -n "$full" ] && docker volume inspect "$full" >/dev/null 2>&1 || return 0
+  ct_run --rm --network none -v "$full:/data" "$PORTCULLIS_HELPER_IMAGE" rm -f /data/crl-order.json /data/crl-order.json.tmp
+}
 _svc_image() { printf '%s' "$_BACKUP_CFG" | jq -r --arg s "$1" '.services[$s].image // empty'; }
 # _py_image — group-gate's image (python3 for the SQLite helpers), built
 # first if this host does not have it yet (e.g. verify before the first `up`).
@@ -1435,6 +1449,8 @@ _backup_restore_docker() {
       sh -c "tar xzf '/backup/$key.tar.gz' -C /data && chown $uid:$gid /data" \
       || fail "could not restore volume $key"
   done
+  info "Starting group-gate's CRL order afresh..."
+  _restore_drop_crl_state || warn "$_RESTORE_CRL_STATE_WARN"
 
   # Empty hub_secrets (contract §11.6, file sharing): never backed up, and
   # a restore voids every credential — the mail provider's gate sentinel
