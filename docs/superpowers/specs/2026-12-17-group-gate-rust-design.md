@@ -25,7 +25,7 @@ cffi, OpenSSL wheel).
   outputs (status, response headers, page bytes), same background work (CRL
   refresh, opened log, pruning, log port), same metrics names.
 - Equality is **proven**, not claimed: a differential harness compares the
-  two on the same inputs, in CI, with zero tolerated differences; then a
+  two on the same inputs, in CI, with zero differences outside one recorded deny-side class (Proof, pass bar); then a
   shadow run on the test server compares them on real traffic.
 - Cut over, then delete the Python gate (no back-compat, no dual mode kept).
 
@@ -173,8 +173,18 @@ annotation bump; CLAUDE.md and the docs repo's hardening/testing pages.
      expired, wrong CN, garbage), credential headers/cookies/queries;
    - generated policy/attribute/vpn documents, valid and malformed, to
      compare load outcomes.
-   Zero differences is the pass bar. Any accepted difference (e.g. a Python
-   bug) is a separate, named decision recorded in the PR — never a tolerance.
+   **Pass bar (user ruling 2026-12-18, option B):** zero differences,
+   except one recorded class. A difference is accepted only when ALL hold:
+   (1) both deny, or Python fails (unhandled exception / 500) and Rust
+   denies; (2) only the status code or the deny page differs; (3) each case
+   is listed in the PR (input, both answers, why Rust's is right) and
+   pinned as a fixed vector (`tests/gate_diff/accepted/`), so the harness
+   fails on any new case in that class and on a pinned case whose Rust
+   answer turns into an allow. Never accepted: Python deny / Rust allow;
+   Python allow / Rust deny; any response-header difference on an allow
+   (identity, groups, attributes, impersonation); any log-line difference
+   on an allow. A stricter Rust that changes an allow is a separate,
+   deliberate change after cut-over, not part of the port.
 3. **Shadow run on the test server.** A temporary build of the Rust gate
    with `GATE_SHADOW_UPSTREAM=http://group-gate-py:8080` sits in front of
    the Python gate: it computes its own decision, forwards the request to
@@ -182,7 +192,7 @@ annotation bump; CLAUDE.md and the docs repo's hardening/testing pages.
    records hold only the endpoint, host, a redacted path (`log_uri`),
    status/headers names and hashes of values — never tokens, cookies or
    certificates. It writes no opened log (Python does). Run for about a
-   week of normal use; cut over at zero unexplained differences. The shadow
+   week of normal use; cut over at zero differences outside the pass bar's recorded class. The shadow
    code and the second service exist only on that branch/test server and
    are removed before merge.
 
