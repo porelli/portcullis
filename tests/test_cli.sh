@@ -808,6 +808,7 @@ run backup schedule --systemd
 expect_eq "backup schedule --systemd exits 0" "$RC" 0
 case "$OUT" in *"ExecStart=$(cd "$HERE/.." && pwd)/portcullis backup"*"ExecStopPost=-"*"status --textfile"*"OnCalendar=*-*-* 03:15:00"*"Persistent=true"*) t_pass "systemd units: backup + status, daily timer" ;; *) t_fail "systemd units: $OUT" ;; esac
 case "$OUT" in *"backup --offsite"*) t_fail "no BACKUP_REPOSITORY → no --offsite" ;; *) t_pass "no BACKUP_REPOSITORY → local backup only" ;; esac
+case "$OUT" in *"Environment=PORTCULLIS_ROOT=$PORTCULLIS_ROOT"*) t_pass "units keep PORTCULLIS_ROOT" ;; *) t_fail "units lack PORTCULLIS_ROOT" ;; esac
 # The Hub's Backups tab: backup_config.prom (offsite configured, the
 # timer's next run) is written by status --textfile and by every backup.
 run status --help
@@ -822,7 +823,6 @@ bcm_calls() { ( set +eu
   declare -f cmd_status | grep -A1 'backup_config_metrics' | tr -d ' ;' | tr '\n' ' '
   declare -f cmd_backup | grep -c 'backup_config_metrics' ) 2>/dev/null; }
 expect_eq "status --textfile writes backup_config.prom first (a failure never stops it); backup writes it" "$(bcm_calls)" "backup_config_metrics||true status_textfile 1"
-case "$OUT" in *"Environment=PORTCULLIS_ROOT=$PORTCULLIS_ROOT"*) t_pass "units keep PORTCULLIS_ROOT" ;; *) t_fail "units lack PORTCULLIS_ROOT" ;; esac
 run backup schedule --systemd --on-calendar 'Sun 04:00' --output "$WORK/units"
 expect_eq "backup schedule --output exits 0" "$RC" 0
 expect_eq "timer written with OnCalendar" "$(grep -c '^OnCalendar=Sun 04:00$' "$WORK/units/portcullis-backup.timer" 2>/dev/null)" 1
