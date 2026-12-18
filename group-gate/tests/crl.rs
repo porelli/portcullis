@@ -20,7 +20,8 @@ use group_gate::certs::{
     CaFiles, CaPaths, Revocation, RevokedFile,
 };
 use group_gate::crl::{
-    fetch, fetch_with, gauges, join_redirect, CrlCache, FetchError, RedirectTarget,
+    fetch, fetch_using, fetch_with, gauges, http_client_chunked, join_redirect, CrlCache,
+    FetchError, RedirectTarget, Resolver,
 };
 use group_gate::metrics::Metrics;
 use group_gate::rules::Method;
@@ -57,6 +58,8 @@ struct Vault {
     fetched: Arc<Mutex<Vec<String>>>,
     /// Every request's Host header.
     hosts: Arc<Mutex<Vec<String>>>,
+    /// Every request header line, `name: value` with the name lowercased.
+    headers: Arc<Mutex<Vec<String>>>,
     port: u16,
 }
 
@@ -83,6 +86,13 @@ impl Vault {
                         let mut h = String::new();
                         if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
                             break;
+                        }
+                        if let Some((name, value)) = h.trim_end().split_once(':') {
+                            v.headers.lock().unwrap().push(format!(
+                                "{}: {}",
+                                name.to_ascii_lowercase(),
+                                value.trim()
+                            ));
                         }
                         if let Some(host) = h.strip_prefix("host: ") {
                             v.hosts.lock().unwrap().push(host.trim_end().to_string());
@@ -1001,14 +1011,217 @@ async fn the_whole_fetch_is_capped() {
     assert!(matches!(err, FetchError::RustOnly(_)), "{err:?}");
 }
 
-/// The Host header is host[:port], never the URL's userinfo.
+/// A resolver that waits `delay`, then answers `addrs` for any name.
+fn resolver(delay: Duration, addrs: Vec<std::net::SocketAddr>) -> Resolver {
+    Resolver::new(move |_host, _port| {
+        let addrs = addrs.clone();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(addrs)
+        })
+    })
+}
+
+/// Fix round 2: `socket.create_connection` — getaddrinfo (no timeout),
+/// then each address in order with its own socket timeout, the last error
+/// raised when all fail. Here: per operation 1 s.
 #[tokio::test]
-async fn host_header_has_no_userinfo() {
+async fn connect_is_like_create_connection() {
     let v = Vault::start();
     v.set("/crl", ok("ready-empty"));
-    let url = format!("http://user:secret@127.0.0.1:{}/crl", v.port);
-    assert!(fetch(&url).await.is_ok());
+    let good: std::net::SocketAddr = format!("127.0.0.1:{}", v.port).parse().unwrap();
+    let refused: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+    // Unroutable (dropped, or refused at once by the host's routing):
+    // either way not the 1 s of the next address.
+    let blackhole: std::net::SocketAddr = "10.255.255.1:80".parse().unwrap();
+    let per_op = Duration::from_secs(1);
+    let total = Duration::from_secs(30);
+    let url = "http://vault.test/crl";
+    // A first address that never answers, then a working one: read.
+    let r = resolver(Duration::ZERO, vec![blackhole, good]);
+    assert_eq!(
+        fetch_using(url, per_op, total, &r).await.unwrap(),
+        crl("ready-empty")
+    );
+    // A refused one first: read.
+    let r = resolver(Duration::ZERO, vec![refused, good]);
+    assert!(fetch_using(url, per_op, total, &r).await.is_ok());
+    // A lookup slower than the socket timeout: getaddrinfo has none.
+    let r = resolver(Duration::from_millis(1500), vec![good]);
+    assert!(fetch_using(url, per_op, total, &r).await.is_ok());
+    // Through the cache too.
+    let cache = CrlCache::new(&[url.to_string()], 60.0, &[])
+        .with_fetch_limits(per_op, total)
+        .with_resolver(resolver(Duration::from_millis(1500), vec![blackhole, good]));
+    assert!(cache.refresh(&Metrics::new(), &fixed(100.0), &quiet).await);
+    assert!(cache.ready(100.0));
+    // Every address fails: the last error, shared (urllib's URLError).
+    let r = resolver(Duration::ZERO, vec![blackhole, refused]);
+    let err = fetch_using(url, per_op, total, &r).await.unwrap_err();
+    assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
+    assert!(
+        err.text().starts_with("URLError: <urlopen error "),
+        "{err:?}"
+    );
+    // No address / a failed lookup: shared too.
+    let r = resolver(Duration::ZERO, vec![]);
+    assert!(matches!(
+        fetch_using(url, per_op, total, &r).await,
+        Err(FetchError::Shared(_))
+    ));
+    let failing =
+        Resolver::new(|_, _| Box::pin(async { Err(std::io::Error::other("no such host")) }));
+    let err = fetch_using(url, per_op, total, &failing).await.unwrap_err();
+    assert_eq!(
+        err,
+        FetchError::Shared("URLError: <urlopen error no such host>".to_string())
+    );
+}
+
+/// Fix round 2: urllib hands `user[:pw]@host` to HTTPConnection, whose
+/// `_get_hostport` keeps the userinfo in the host, so getaddrinfo fails
+/// (`URLError: <urlopen error [Errno 8] nodename nor servname provided, or
+/// not known>` on macOS; the errno and text are the platform's — Linux
+/// glibc says `[Errno -2] Name or service not known`, P5 normalises them)
+/// and without a port `int('pw@host')` fails (`InvalidURL: nonnumeric
+/// port: …`). Never read here either; a shared failure.
+#[tokio::test]
+async fn userinfo_urls_never_load() {
+    let v = Vault::start();
+    v.set("/crl", ok("ready-empty"));
+    for url in [
+        format!("http://user:secret@127.0.0.1:{}/crl", v.port),
+        format!("http://user@127.0.0.1:{}/crl", v.port),
+    ] {
+        let err = fetch(&url).await.unwrap_err();
+        assert!(matches!(err, FetchError::Shared(_)), "{url}: {err:?}");
+        assert!(
+            err.text().starts_with("URLError: <urlopen error "),
+            "{url}: {err:?}"
+        );
+        let cache = CrlCache::new(std::slice::from_ref(&url), 60.0, &[]);
+        assert!(!cache.refresh(&Metrics::new(), &fixed(100.0), &quiet).await);
+        assert!(!cache.ready(100.0), "{url}");
+    }
+    let err = fetch("http://user:secret@127.0.0.1/crl").await.unwrap_err();
+    assert_eq!(
+        err,
+        FetchError::Shared("InvalidURL: nonnumeric port: 'secret@127.0.0.1'".to_string())
+    );
+    assert!(v.take_fetched().is_empty(), "nothing reached the server");
+    // A redirect there: the same failure, shared (the last good list kept).
+    v.set(
+        "/old",
+        Answer::Redirect(302, format!("http://user@127.0.0.1:{}/crl", v.port)),
+    );
+    let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
+    let m = Metrics::new();
+    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    let err = fetch(&v.url("/old")).await.unwrap_err();
+    assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
+    assert_eq!(v.take_fetched(), ["/crl", "/old"]);
+}
+
+/// The Host header is host[:port] (urllib's), plus urllib's own
+/// User-Agent and Accept-Encoding.
+#[tokio::test]
+async fn request_headers_are_urllibs() {
+    let v = Vault::start();
+    v.set("/crl", ok("ready-empty"));
+    assert!(fetch(&v.url("/crl")).await.is_ok());
     assert_eq!(*v.hosts.lock().unwrap(), [format!("127.0.0.1:{}", v.port)]);
+    let headers = v.headers.lock().unwrap().clone();
+    assert!(
+        headers.contains(&"user-agent: Python-urllib/3.15".to_string()),
+        "{headers:?}"
+    );
+    assert!(
+        headers.contains(&"accept-encoding: identity".to_string()),
+        "{headers:?}"
+    );
+}
+
+/// Fix round 2: http.client skips only 100 Continue; any other 1xx is its
+/// final status (an HTTPError), while hyper skips it and reads the 200
+/// after it. Rust-only: not ready.
+#[tokio::test]
+async fn informational_answers_other_than_100_are_rust_only() {
+    let body = crl("ready-empty");
+    let raw = |interim: &str| {
+        let mut out = format!(
+            "{interim}HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(&body);
+        out
+    };
+    let v = Vault::start();
+    // 100 Continue: skipped by both, the list is read.
+    v.set("/crl", Answer::Raw(raw("HTTP/1.1 100 Continue\r\n\r\n")));
+    assert_eq!(fetch(&v.url("/crl")).await.unwrap(), body);
+    for interim in [
+        "HTTP/1.1 102 Processing\r\n\r\n",
+        "HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n",
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n",
+    ] {
+        v.set("/crl", Answer::Raw(raw(interim)));
+        let err = fetch(&v.url("/crl")).await.unwrap_err();
+        assert!(
+            matches!(err, FetchError::RustOnly(_)),
+            "{interim:?}: {err:?}"
+        );
+    }
+    // Through the cache: not ready, the serials kept.
+    v.set("/crl", ok("ready-revoked"));
+    let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
+    let m = Metrics::new();
+    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    v.set("/crl", Answer::Raw(raw("HTTP/1.1 103 Early Hints\r\n\r\n")));
+    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(!cache.ready(200.0));
+    assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
+}
+
+/// Fix round 2: http.client decodes chunks only when the first
+/// Transfer-Encoding header `.lower()`s to exactly `chunked`; otherwise it
+/// reads the raw bytes (no CRL), while hyper decodes `…, chunked`.
+#[tokio::test]
+async fn transfer_encoding_other_than_chunked_is_rust_only() {
+    let body = crl("ready-empty");
+    let chunked = |te: &str| {
+        let mut out = format!("HTTP/1.1 200 OK\r\n{te}\r\n{:x}\r\n", body.len()).into_bytes();
+        out.extend_from_slice(&body);
+        out.extend_from_slice(b"\r\n0\r\n\r\n");
+        out
+    };
+    let v = Vault::start();
+    for te in [
+        "Transfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: Chunked\r\n",
+        "transfer-encoding: CHUNKED\r\n",
+        // The parser strips the whitespace after the colon.
+        "Transfer-Encoding:   chunked\r\n",
+        "Transfer-Encoding:chunked\r\n",
+    ] {
+        v.set("/crl", Answer::Raw(chunked(te)));
+        assert_eq!(fetch(&v.url("/crl")).await.unwrap(), body, "{te:?}");
+    }
+    for te in [
+        "Transfer-Encoding: identity, chunked\r\n",
+        "Transfer-Encoding: gzip, chunked\r\n",
+        "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n",
+        // Kept by http.client: "chunked " isn't "chunked" there.
+        "Transfer-Encoding: chunked \r\n",
+        "Transfer-Encoding: chunked\t\r\n",
+    ] {
+        v.set("/crl", Answer::Raw(chunked(te)));
+        match fetch(&v.url("/crl")).await {
+            Err(FetchError::RustOnly(_)) => {}
+            other => panic!("{te:?}: {other:?}"),
+        }
+    }
 }
 
 /// An interval that can't be slept ends the loop with a log line (no
@@ -1031,4 +1244,44 @@ async fn run_forever_with_an_infinite_interval_ends() {
         logs.last().unwrap(),
         "group-gate: the CRL refresh interval inf can't be slept; the revocation lists stop refreshing"
     );
+}
+
+/// `http_client_chunked` against Python 3.15.3's `HTTPResponse.begin()`
+/// (`.chunked`, `len(headers.get_all("transfer-encoding"))`).
+#[test]
+fn raw_heads_read_like_http_client() {
+    let cases: &[(&[u8], bool, usize)] = &[
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", true, 1),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked \r\n\r\n", false, 1),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding:\tChunked\r\n\r\n", true, 1),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n x\r\n\r\n", false, 1),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n", false, 0),
+        (b"HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\n", true, 1),
+        (
+            b"HTTP/1.1 100 Continue\r\nTransfer-Encoding: gzip\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+            true,
+            1,
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n",
+            false,
+            2,
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n",
+            true,
+            2,
+        ),
+        (b"HTTP/1.1 200 OK\r\nX-Junk\r\nTransfer-Encoding: chunked\r\n\r\n", false, 0),
+    ];
+    for (raw, chunked, count) in cases {
+        assert_eq!(
+            http_client_chunked(raw),
+            Some((*chunked, *count)),
+            "{:?}",
+            String::from_utf8_lossy(raw)
+        );
+    }
+    // The head's end not seen: unknown.
+    assert_eq!(http_client_chunked(b"HTTP/1.1 200 OK\r\nX: y\r\n"), None);
 }

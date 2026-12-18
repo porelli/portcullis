@@ -15,7 +15,8 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
 fn load(env: &HashMap<String, OsString>) -> Result<Config, ConfigError> {
-    Config::from_env(&|name| env.get(name).cloned())
+    let names: Vec<OsString> = env.keys().map(OsString::from).collect();
+    Config::from_env(&|name| env.get(name).cloned(), &names)
 }
 
 fn env_of(case: &Value) -> HashMap<String, OsString> {
@@ -252,6 +253,45 @@ fn proxy_environment_refused() {
     let mut env = HashMap::new();
     env.insert("HTTP_PROXY".to_string(), OsString::from("http://p:1"));
     assert!(matches!(load(&env), Err(ConfigError::Startup(_))));
+}
+
+/// Fix round 2: urllib's `getproxies_environment` matches the names
+/// case-insensitively (`name[-6] == "_" and name[-5:].lower() == "proxy"`,
+/// the scheme `name[:-6].lower()`), so every case mix of http / https /
+/// all `_proxy` refuses; other schemes and `no_proxy` don't matter here.
+#[test]
+fn proxy_names_in_any_case_refused() {
+    for name in ["Http_Proxy", "hTTPS_pROXY", "All_proxy", "http_PROXY"] {
+        let mut env = HashMap::new();
+        env.insert(
+            "PORTCULLIS_DOMAIN".to_string(),
+            OsString::from("example.com"),
+        );
+        env.insert(name.to_string(), OsString::from("http://proxy:3128"));
+        assert_eq!(
+            load(&env),
+            Err(ConfigError::Import(ImportError(format!(
+                "ERROR: {name}: is set, but group-gate fetches its CRLs without a proxy (Python's urllib would use it): unset it"
+            )))),
+            "{name}"
+        );
+    }
+    for name in [
+        "ftp_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "http-proxy",
+        "httpproxy",
+        "_proxy",
+    ] {
+        let mut env = HashMap::new();
+        env.insert(
+            "PORTCULLIS_DOMAIN".to_string(),
+            OsString::from("example.com"),
+        );
+        env.insert(name.to_string(), OsString::from("http://proxy:3128"));
+        assert!(load(&env).is_ok(), "{name}");
+    }
 }
 
 /// Every variable config reads, in read order.

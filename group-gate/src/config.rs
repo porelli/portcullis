@@ -19,7 +19,7 @@ use crate::pynum::{py_float, py_int, PyInt};
 use crate::pyunicode::{py_lower, py_split, py_strip};
 use crate::vpn::{public_enrol_value, vpn_mode_value};
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 /// A refusal printed as it is (one line on stderr, exit 1): the text of
@@ -89,17 +89,31 @@ pub const OLD_CRL_VARIABLES: [&str; 2] = ["GATE_CRL_URL", "GATE_DELTA_CRL_URL"];
 /// R9's refusal.
 pub const R9_TEXT: &str = "ERROR: GATE_CRL_URLS: only http:// URLs are supported";
 
-/// The proxy variables urllib's `getproxies_environment` would use for an
-/// http:// CRL fetch (a redirect may lead to https://; `all_proxy` covers
-/// both). Any one set non-empty refuses the start (ruling (a)).
-pub const PROXY_VARIABLES: [&str; 6] = [
-    "http_proxy",
-    "HTTP_PROXY",
-    "https_proxy",
-    "HTTPS_PROXY",
-    "all_proxy",
-    "ALL_PROXY",
-];
+/// The proxy schemes urllib's `getproxies_environment` would use for an
+/// http:// CRL fetch (a redirect may lead to https://; `all` covers both).
+/// A variable of any case naming one, set non-empty, refuses the start
+/// (ruling (a); fix round 2: any case, `proxy_scheme`).
+pub const PROXY_SCHEMES: [&str; 3] = ["http", "https", "all"];
+
+/// `getproxies_environment`'s match: a name of more than 5 characters
+/// whose 6th from the end is `_` and whose last five `.lower()` to
+/// `proxy`; the scheme is the rest `.lower()`ed. None otherwise (also for
+/// a name that isn't UTF-8: its scheme can't be one of ours).
+pub fn proxy_scheme(name: &OsStr) -> Option<String> {
+    let name = name.to_str()?;
+    let chars: Vec<char> = name.chars().collect();
+    let n = chars.len();
+    if n <= 5 {
+        return None;
+    }
+    let underscore = chars.get(n.checked_sub(6)?)?;
+    let tail: String = chars.get(n.checked_sub(5)?..)?.iter().collect();
+    if *underscore != '_' || py_lower(&tail) != "proxy" {
+        return None;
+    }
+    let head: String = chars.get(..n.checked_sub(6)?)?.iter().collect();
+    Some(py_lower(&head))
+}
 
 /// The configuration of a gate that may start (every check passed).
 /// `DOMAIN_OK` is always true here, so it has no field.
@@ -169,12 +183,17 @@ impl Config {
 
     /// The configuration from the process environment.
     pub fn from_process_env() -> Result<Config, ConfigError> {
-        Config::from_env(&|name| std::env::var_os(name))
+        let names: Vec<OsString> = std::env::vars_os().map(|(name, _)| name).collect();
+        Config::from_env(&|name| std::env::var_os(name), &names)
     }
 
     /// Reads every variable through `get` (None = unset) and runs every
-    /// start-up check, in Python's order.
-    pub fn from_env(get: &dyn Fn(&str) -> Option<OsString>) -> Result<Config, ConfigError> {
+    /// start-up check, in Python's order. `names` = every variable's name
+    /// (`os.environ`'s keys, in its order: the proxy check scans them).
+    pub fn from_env(
+        get: &dyn Fn(&str) -> Option<OsString>,
+        names: &[OsString],
+    ) -> Result<Config, ConfigError> {
         let read = |name: &str, default: &str| -> Result<String, ImportError> {
             Ok(read_opt(get, name)?.unwrap_or_else(|| default.to_string()))
         };
@@ -300,9 +319,17 @@ impl Config {
         // Ruling (CRL fetch) (a): urllib.request would send the CRL
         // fetches through a proxy from these (`getproxies_environment`:
         // any non-empty value); this gate has no proxy client. Checked
-        // for presence only: the value is never decoded or printed.
-        for name in PROXY_VARIABLES {
-            if get(name).is_some_and(|v| !v.is_empty()) {
+        // for presence only: the value is never decoded or printed. Any
+        // case of the name (`proxy_scheme`, as urllib matches them).
+        for os_name in names {
+            let Some(scheme) = proxy_scheme(os_name) else {
+                continue;
+            };
+            let Some(name) = os_name.to_str() else {
+                continue;
+            };
+            if PROXY_SCHEMES.contains(&scheme.as_str()) && get(name).is_some_and(|v| !v.is_empty())
+            {
                 return Err(ImportError(format!(
                     "ERROR: {name}: is set, but group-gate fetches its CRLs without a proxy (Python's urllib would use it): unset it"
                 ))

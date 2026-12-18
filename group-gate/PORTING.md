@@ -109,7 +109,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `parse_hex_serial` (2989), `format_serial` (3219) | `certs::parse_hex_serial(&str) -> Option<BigInt>`, `format_serial(&BigInt)` (`pynum::py_int_hex` = `int(t, 16)`) | `certs_vectors_hex_serials` (445 + 110), `crl::parse_hex_serial_cases`, `format_serial_roundtrip` |
 | `load_revoked_file(path)` (3004) | `certs::RevokedFile::{new(path), load() -> Result<Arc<HashSet<BigInt>>, RevocationError>}` (stat-keyed cache; UTF-8 text mode: TextIOWrapper's 8192-byte chunks for the decode error's position, universal newlines) | `certs_vectors_revoked_files` (30 incl. chunk-boundary errors), `crl::revoked_file_missing_and_reload` |
 | `parse_crl_serials`, `load_crl`, `parse_crl` (3028–3052) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `issuer: Result<PyName, PyExc>`; CRL signature NOT verified, as Python) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
-| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` (hyper HTTP/1.1, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`) | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `host_header_has_no_userinfo`, `run_forever_with_an_infinite_interval_ends`; `certs_vectors_bound`; `lockstep::*` |
+| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` / `fetch_using(…, &Resolver)` (hyper HTTP/1.1, connect like `socket.create_connection`, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects and request headers; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`, `http_client_chunked`; `CrlCache::with_resolver` for tests) | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `connect_is_like_create_connection`, `userinfo_urls_never_load`, `request_headers_are_urllibs`, `informational_answers_other_than_100_are_rust_only`, `transfer_encoding_other_than_chunked_is_rust_only`, `raw_heads_read_like_http_client`, `run_forever_with_an_infinite_interval_ends`; `certs_vectors_bound`; `lockstep::*` |
 | `revoked_serials()`, `crl_ready()` (3167–3181) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(now)}` | `certs_vectors_bound` |
 | `crl_coverage_problems(cache)`, `warn_crl_coverage()` (3183–3214) | `crl::crl_coverage_problems(Option<&CrlCache>, &CaFiles, &CaPaths, log) -> Vec<String>`, `warn_crl_coverage` | `certs_vectors_coverage` (10 scenarios) |
 | `_SERIAL_RE`, `cert_serials_from_info` (3216–3235) | `certs::cert_serials_from_info(&str) -> Result<Vec<BigInt>, Crash>` (`\d` = Unicode Nd; > 4300 digits = Python's `ValueError`, uncaught) | `certs_vectors_info` (126), `crl::cert_serials_from_info_cases` |
@@ -353,7 +353,28 @@ This document tracks the porting progress from the Python implementation to Rust
   certificate template, Admissions, private key usage period) can't be used here (its kind never counts).
 - CRL fetch (`crl::fetch`, fix round 1 + the controller's "Ruling (CRL fetch …)"): as urllib, http:// redirects
   are followed (targets = `HTTPRedirectHandler` + `urljoin`, 4 repeats / 10 URLs), 16 MiB read and that prefix
-  parsed, 5 s per socket operation (connect, each read, each write: `TimeoutIo`), the Host header without userinfo.
+  parsed, 5 s per socket operation (connect, each read, each write: `TimeoutIo`). Fix round 2:
+  - Connect = `socket.create_connection`: the name is resolved (`Resolver`, tokio's `lookup_host`; no timeout of
+    its own, only the 60 s cap), then each address in order gets its own 5 s connect; the last error is kept and,
+    when every address fails, returned as Shared (`URLError: <urlopen error …>`; an empty list = `getaddrinfo
+    returns an empty list`).
+  - Request headers = urllib's: `Accept-Encoding: identity`, `Host: host[:port]`, `User-Agent: Python-urllib/3.15`
+    (`URLLIB_USER_AGENT`), `Connection: close`.
+  - A URL or redirect Location whose authority holds `@` never loads: http.client passes `user:pw@host` to
+    getaddrinfo, which fails. Rust ports `_get_hostport` (`InvalidURL: nonnumeric port: '…'`, `OverflowError: port
+    must be 0-65535.`) and resolves the whole `…@host` with the resolver: an error is Shared `URLError: <urlopen
+    error <resolver's text>>` (platform-dependent, e.g. `[Errno 8] nodename nor servname provided, or not known` on
+    macOS, `[Errno -2] Name or service not known` on glibc; P5 compares `(<error>)`), a name that resolves anyway is
+    RustOnly. Either way the cache is never ready from that source. An authority with `%` is RustOnly (`a
+    percent-encoded host`).
+  - Interim answers: http.client skips only 100 (at most 100 of them); hyper skips every 1xx. A 1xx other than 100,
+    or a hundredth interim answer, is RustOnly (`hyper::ext::on_informational`).
+  - Transfer-Encoding: http.client reads chunked only when the FIRST TE header's value (leading whitespace
+    stripped, trailing kept, folded lines joined) `.lower() == "chunked"`; hyper trims and accepts lists. The first
+    1 MiB read is kept (`TimeoutIo` capture) and the final head re-read like `parse_headers`
+    (`http_client_chunked`); unless both read the same (no TE, or exactly one TE header that is `chunked` in any
+    case) the answer is RustOnly (`identity, chunked`, `gzip, chunked`, two headers, `chunked ` / `chunked\t`, a head
+    not inside the capture).
   Every failure is classified (`FetchError`):
   - `Shared` — urllib fails too: connect errors (refused, unreachable, no such host, the 5 s connect timeout), a
     socket timeout / reset / abort / broken pipe, a non-2xx status, a redirect without Location, a redirect loop, a
@@ -371,8 +392,8 @@ This document tracks the porting progress from the Python implementation to Rust
   - Remaining difference: a trickle never 5 s without a byte that takes over 60 s in all — urllib reads it, Rust
     stops at 60 s (Rust-only: not ready). Also deny-side: a server closing before its answer (http.client's
     RemoteDisconnected, shared there) is hyper's incomplete-message error here, so Rust-only.
-  - Proxies: Config refuses to start with `http_proxy` / `HTTP_PROXY` / `https_proxy` / `HTTPS_PROXY` / `all_proxy`
-    / `ALL_PROXY` set non-empty (ruling (a), start-up difference 5); `no_proxy` is irrelevant then.
+  - Proxies: Config refuses to start with `http_proxy` / `https_proxy` / `all_proxy` in any case set non-empty
+    (ruling (a), start-up difference 5); `no_proxy` is irrelevant then.
 - `run_forever`: an interval `Duration` can't hold (inf; Config refuses it, NaN is clamped to 1 s by `max`) logs
   `group-gate: the CRL refresh interval <v> can't be slept; the revocation lists stop refreshing` and ends the loop
   (Python: `time.sleep` raises and the thread dies) — the lists then go stale and stop counting.
@@ -402,7 +423,8 @@ This document tracks the porting progress from the Python implementation to Rust
 
 ## Error type
 
-`Config::from_env(get: &dyn Fn(&str) -> Option<OsString>) -> Result<Config, ConfigError>`,
+`Config::from_env(get: &dyn Fn(&str) -> Option<OsString>, names: &[OsString]) -> Result<Config, ConfigError>`
+(`names` = every variable name in the environment, for the proxy check; `from_process_env` passes `vars_os()`'s),
 `ConfigError::{Import(ImportError), Startup(StartupProblem)}`:
 
 - `ImportError(text)`: printed as is. Python's import-time `SystemExit` texts
@@ -448,11 +470,13 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
      certificates stop counting after the 1 h grace); inf likewise (OverflowError).
      Not refused (Python-equal, later tasks' concern): 0 < v < 1 (clamped to 1 s by CrlCache)
      and finite v > ~9.22e9 (sleep's OverflowError, the same as inf).
-5. **Proxy variables** (ruling (a), Task 9 fix round 1): any of `http_proxy`, `HTTP_PROXY`, `https_proxy`,
-   `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY` set non-empty (checked for presence only: never decoded or printed, a
-   proxy URL can carry a password) → `ERROR: <NAME>: is set, but group-gate fetches its CRLs without a proxy
-   (Python's urllib would use it): unset it`, after every other check. Python sends its CRL fetches through the
-   proxy. Test `proxy_environment_refused`.
+5. **Proxy variables** (ruling (a), Task 9 fix rounds 1–2): any variable whose name `getproxies_environment`
+   reads as the `http`, `https` or `all` proxy — `len > 5`, `name[-6] == "_"`, `name[-5:].lower() == "proxy"`,
+   `name[:-6].lower()` the scheme (`config::proxy_scheme`), so any case: `Http_Proxy`, `hTTPS_pROXY` — set non-empty
+   (checked for presence only: never decoded or printed, a proxy URL can carry a password) → `ERROR: <NAME>: is set,
+   but group-gate fetches its CRLs without a proxy (Python's urllib would use it): unset it`, after every other
+   check. Python sends its CRL fetches through the proxy. Tests `proxy_environment_refused`,
+   `proxy_names_in_any_case_refused`.
 
 ## Notes for later tasks
 

@@ -18,7 +18,9 @@
 
 use crate::certs::{CaFiles, CaPaths, RevokedFile};
 use crate::metrics::{CrlGauges, Gauges, Metrics};
+use crate::paths::{py_unquote, DecodeErrors};
 use crate::pyfmt::py_repr_opt;
+use crate::pynum::{py_int, PyInt};
 use crate::x509::{parse_crl, PyName, Serial};
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
@@ -65,6 +67,44 @@ pub struct CrlCache {
     state: RwLock<Vec<SourceState>>,
     /// Per socket operation, whole fetch.
     limits: (Duration, Duration),
+    resolver: Resolver,
+}
+
+/// The future a `Resolver` returns.
+pub type ResolveFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>> + Send>,
+>;
+
+/// getaddrinfo(host, port, 0, SOCK_STREAM): the addresses in its order.
+/// `Resolver::system()` in the gate; tests inject their own.
+#[derive(Clone)]
+pub struct Resolver(std::sync::Arc<dyn Fn(String, u16) -> ResolveFuture + Send + Sync>);
+
+impl Resolver {
+    /// The system's getaddrinfo (tokio's `lookup_host`, on a blocking thread).
+    pub fn system() -> Resolver {
+        Resolver::new(|host, port| {
+            Box::pin(async move {
+                Ok(tokio::net::lookup_host((host.as_str(), port))
+                    .await?
+                    .collect())
+            })
+        })
+    }
+
+    pub fn new(f: impl Fn(String, u16) -> ResolveFuture + Send + Sync + 'static) -> Resolver {
+        Resolver(std::sync::Arc::new(f))
+    }
+
+    fn resolve(&self, host: &str, port: u16) -> ResolveFuture {
+        (self.0)(host.to_string(), port)
+    }
+}
+
+impl std::fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Resolver")
+    }
 }
 
 impl CrlCache {
@@ -87,12 +127,19 @@ impl CrlCache {
             interval: interval.max(1.0),
             state: RwLock::new(state),
             limits: (CRL_FETCH_TIMEOUT, CRL_FETCH_TOTAL),
+            resolver: Resolver::system(),
         }
     }
 
     /// The same cache with other fetch limits (tests).
     pub fn with_fetch_limits(mut self, per_op: Duration, total: Duration) -> CrlCache {
         self.limits = (per_op, total);
+        self
+    }
+
+    /// The same cache with another resolver (tests).
+    pub fn with_resolver(mut self, resolver: Resolver) -> CrlCache {
+        self.resolver = resolver;
         self
     }
 
@@ -252,7 +299,8 @@ impl CrlCache {
     ) -> bool {
         let mut all = true;
         for (index, source) in self.sources.iter().enumerate() {
-            let fetched = fetch_with(&source.url, self.limits.0, self.limits.1).await;
+            let fetched =
+                fetch_using(&source.url, self.limits.0, self.limits.1, &self.resolver).await;
             let ok = self.apply(index, fetched, now(), metrics, &mut |s| log(s));
             all = all && ok;
         }
@@ -336,7 +384,17 @@ pub async fn fetch_with(
     per_op: Duration,
     total: Duration,
 ) -> Result<Vec<u8>, FetchError> {
-    match tokio::time::timeout(total, fetch_following(url, per_op)).await {
+    fetch_using(url, per_op, total, &Resolver::system()).await
+}
+
+/// `fetch` with other limits and resolver (tests).
+pub async fn fetch_using(
+    url: &str,
+    per_op: Duration,
+    total: Duration,
+    resolver: &Resolver,
+) -> Result<Vec<u8>, FetchError> {
+    match tokio::time::timeout(total, fetch_following(url, per_op, resolver)).await {
         Ok(r) => r,
         Err(_) => Err(FetchError::RustOnly(format!(
             "TimeoutError: the whole fetch took over {} s",
@@ -354,11 +412,15 @@ const MAX_REDIRECTIONS: usize = 10;
 /// current URL; a URL already visited 4 times or a 10th distinct one ends
 /// it. A target urllib would fetch over https / ftp is Rust-only (no TLS
 /// client; ruling (b): not ready).
-async fn fetch_following(url: &str, per_op: Duration) -> Result<Vec<u8>, FetchError> {
+async fn fetch_following(
+    url: &str,
+    per_op: Duration,
+    resolver: &Resolver,
+) -> Result<Vec<u8>, FetchError> {
     let mut visited: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut current = url.to_string();
     loop {
-        match get_once(&current, per_op).await? {
+        match get_once(&current, per_op, resolver).await? {
             Answer::Body(body) => return Ok(body),
             Answer::Redirect(code, reason, location) => {
                 let redirect_error = || format!("HTTPError: HTTP Error {code}: {reason}");
@@ -608,6 +670,88 @@ struct TimeoutIo {
     per_op: Duration,
     read: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     write: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    /// The first `HEAD_CAPTURE` bytes read: the answer's head as sent
+    /// (hyper's parsed headers are trimmed).
+    capture: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+/// More than any head hyper accepts (its read buffer stops at ~400 KiB).
+const HEAD_CAPTURE: usize = 1024 * 1024;
+
+/// What http.client makes of the raw answer's final head: whether it
+/// decodes chunks (`headers.get("transfer-encoding").lower() ==
+/// "chunked"`) and how many Transfer-Encoding headers it parsed; None when
+/// the head's end isn't in `raw`. Lines split at `\n` (`readline`); 100
+/// Continue heads skipped; header values as email's compat32 policy gives
+/// them (whitespace after the colon stripped, the trailing one kept,
+/// continuation lines joined in); a line that is neither a header nor a
+/// continuation ends the headers (as email's parser does).
+pub fn http_client_chunked(raw: &[u8]) -> Option<(bool, usize)> {
+    let mut lines = raw.split_inclusive(|&b| b == b'\n');
+    let blank = |l: &[u8]| l == b"\r\n" || l == b"\n";
+    // The status lines: skip 100 Continue heads.
+    loop {
+        let status = lines.next()?;
+        if !status.ends_with(b"\n") {
+            return None;
+        }
+        let code = status
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|p| !p.is_empty())
+            .nth(1)
+            .unwrap_or_default();
+        if code != b"100" {
+            break;
+        }
+        loop {
+            let l = lines.next()?;
+            if blank(l) {
+                break;
+            }
+        }
+    }
+    let mut headers: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    loop {
+        let line = lines.next()?;
+        if !line.ends_with(b"\n") {
+            return None;
+        }
+        if blank(line) {
+            break;
+        }
+        if line.first().is_some_and(|b| *b == b' ' || *b == b'\t') {
+            if let Some(last) = headers.last_mut() {
+                last.1.extend_from_slice(line);
+                continue;
+            }
+        }
+        match line.iter().position(|&b| b == b':') {
+            Some(i) => {
+                let name = line.get(..i).unwrap_or_default().to_ascii_lowercase();
+                let value = line.get(i.saturating_add(1)..).unwrap_or_default();
+                let start = value
+                    .iter()
+                    .position(|&b| b != b' ' && b != b'\t')
+                    .unwrap_or(value.len());
+                headers.push((name, value.get(start..).unwrap_or_default().to_vec()));
+            }
+            // Not a header line: the headers end here (the rest is body).
+            None => break,
+        }
+    }
+    let te: Vec<&Vec<u8>> = headers
+        .iter()
+        .filter(|(n, _)| n.as_slice() == b"transfer-encoding")
+        .map(|(_, v)| v)
+        .collect();
+    let chunked = te.first().is_some_and(|v| {
+        let mut v = v.as_slice();
+        while let Some(rest) = v.strip_suffix(b"\n").or_else(|| v.strip_suffix(b"\r")) {
+            v = rest;
+        }
+        v.eq_ignore_ascii_case(b"chunked")
+    });
+    Some((chunked, te.len()))
 }
 
 fn timed_out() -> std::io::Error {
@@ -648,7 +792,14 @@ impl tokio::io::AsyncRead for TimeoutIo {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         let this = self.get_mut();
+        let before = buf.filled().len();
         let ready = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = ready {
+            let mut cap = this.capture.lock().unwrap_or_else(|e| e.into_inner());
+            let room = HEAD_CAPTURE.saturating_sub(cap.len());
+            let new = buf.filled().get(before..).unwrap_or_default();
+            cap.extend_from_slice(new.get(..room.min(new.len())).unwrap_or_default());
+        }
         with_timeout(ready, &mut this.read, this.per_op, cx)
     }
 }
@@ -715,11 +866,110 @@ fn hyper_failure(e: &hyper::Error) -> FetchError {
     ))
 }
 
-async fn get_once(url: &str, per_op: Duration) -> Result<Answer, FetchError> {
+/// urllib's `User-Agent` (`OpenerDirector.addheaders`, Python 3.15).
+pub const URLLIB_USER_AGENT: &str = "Python-urllib/3.15";
+/// http.client's `_MAXINTERIMRESPONSES`.
+const MAX_INTERIM_RESPONSES: usize = 100;
+
+/// `socket.create_connection((host, port), 5)`: getaddrinfo (no timeout
+/// of its own; the 60 s cap bounds it), then every address in order, each
+/// with its own `per_op` timeout; when all fail, the last error. All of it
+/// urllib's `URLError` (shared).
+async fn create_connection(
+    host: &str,
+    port: u16,
+    per_op: Duration,
+    resolver: &Resolver,
+) -> Result<tokio::net::TcpStream, FetchError> {
+    let url_error =
+        |e: &dyn std::fmt::Display| FetchError::Shared(format!("URLError: <urlopen error {e}>"));
+    let addrs = resolver
+        .resolve(host, port)
+        .await
+        .map_err(|e| url_error(&e))?;
+    let mut last: Option<String> = None;
+    for addr in addrs {
+        match tokio::time::timeout(per_op, tokio::net::TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => last = Some(e.to_string()),
+            Err(_) => last = Some("timed out".to_string()),
+        }
+    }
+    Err(url_error(&last.unwrap_or_else(|| {
+        "getaddrinfo returns an empty list".to_string()
+    })))
+}
+
+/// A netloc with userinfo, as urllib meets it: `unquote`, then
+/// HTTPConnection's `_get_hostport` (the port after the last `:` past any
+/// `]`, `int()`ed; the userinfo stays in the host), then getaddrinfo of
+/// that host — which fails on every resolver seen (`[Errno 8] nodename
+/// nor servname provided, or not known` on macOS, `[Errno -2] …` on
+/// Linux; the text is the platform's): shared, the list is never read.
+/// Should a resolver answer such a name, Python would connect with a
+/// `Host: user@host` header this fetch doesn't send: Rust-only.
+async fn userinfo_failure(netloc: &str, resolver: &Resolver) -> FetchError {
+    let host = py_unquote(netloc, DecodeErrors::Replace)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let colon = host.rfind(':');
+    let bracket = host.rfind(']');
+    let (mut name, port) = match colon {
+        Some(i) if bracket.is_none_or(|j| i > j) => {
+            let (name, tail) = (
+                host.get(..i).unwrap_or_default(),
+                host.get(i.saturating_add(1)..).unwrap_or_default(),
+            );
+            let port = match py_int(tail) {
+                Some(PyInt::Small(p)) => u16::try_from(p).ok(),
+                Some(PyInt::Big) => None,
+                None if tail.is_empty() => Some(80),
+                None => {
+                    return FetchError::Shared(format!("InvalidURL: nonnumeric port: '{tail}'"))
+                }
+            };
+            (name.to_string(), port)
+        }
+        _ => (host.clone(), Some(80)),
+    };
+    let Some(port) = port else {
+        return FetchError::Shared("OverflowError: port must be 0-65535.".to_string());
+    };
+    if name.starts_with('[') && name.ends_with(']') && name.len() >= 2 {
+        name = name
+            .get(1..name.len().saturating_sub(1))
+            .unwrap_or_default()
+            .to_string();
+    }
+    match resolver.resolve(&name, port).await {
+        Err(e) => FetchError::Shared(format!("URLError: <urlopen error {e}>")),
+        Ok(addrs) if addrs.is_empty() => FetchError::Shared(
+            "URLError: <urlopen error getaddrinfo returns an empty list>".to_string(),
+        ),
+        Ok(_) => FetchError::RustOnly(
+            "ValueError: a host with userinfo resolved; urllib would send it as the Host"
+                .to_string(),
+        ),
+    }
+}
+
+async fn get_once(url: &str, per_op: Duration, resolver: &Resolver) -> Result<Answer, FetchError> {
     use http_body_util::BodyExt;
     let rust_only = |what: &str| FetchError::RustOnly(format!("ValueError: {what}"));
     // Request.full_url drops the fragment.
     let url = url.split('#').next().unwrap_or_default();
+    // Request's host: `_splithost` (`//` up to the first / ? #), then
+    // `unquote`. With userinfo it reaches HTTPConnection as `user@host`.
+    let netloc = url
+        .split_once("//")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
+        .unwrap_or_default();
+    if netloc.contains('@') {
+        return Err(userinfo_failure(netloc, resolver).await);
+    }
+    if netloc.contains('%') {
+        // urllib connects to the unquoted name; this fetch doesn't.
+        return Err(rust_only("a percent-encoded host"));
+    }
     let uri: hyper::Uri = url
         .parse()
         .map_err(|e| rust_only(&format!("hyper can't use this URL ({e})")))?;
@@ -744,38 +994,73 @@ async fn get_once(url: &str, per_op: Duration) -> Result<Answer, FetchError> {
     let path = uri
         .path_and_query()
         .map_or("/".to_string(), |p| p.as_str().to_string());
-    let stream = match tokio::time::timeout(
-        per_op,
-        tokio::net::TcpStream::connect((host.as_str(), port)),
-    )
-    .await
-    {
-        Err(_) => return Err(FetchError::Shared("TimeoutError: timed out".to_string())),
-        // Refused, unreachable, no such host: urllib's URLError too.
-        Ok(Err(e)) => return Err(FetchError::Shared(format!("URLError: <urlopen error {e}>"))),
-        Ok(Ok(s)) => s,
-    };
+    let stream = create_connection(&host, port, per_op, resolver).await?;
+    let capture = Arc::new(std::sync::Mutex::new(Vec::new()));
     let io = hyper_util::rt::TokioIo::new(TimeoutIo {
         inner: stream,
         per_op,
         read: None,
         write: None,
+        capture: capture.clone(),
     });
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
         .map_err(|e| hyper_failure(&e))?;
     let driver = tokio::spawn(conn);
     let result = async {
-        let req = hyper::Request::get(path)
+        // urllib's request headers.
+        let mut req = hyper::Request::get(path)
+            .header(hyper::header::ACCEPT_ENCODING, "identity")
             .header(hyper::header::HOST, host_header)
-            .header(hyper::header::USER_AGENT, "group-gate")
+            .header(hyper::header::USER_AGENT, URLLIB_USER_AGENT)
             .header(hyper::header::CONNECTION, "close")
             .body(http_body_util::Empty::<bytes::Bytes>::new())
             .map_err(|e| rust_only(&format!("hyper can't send this request ({e})")))?;
+        // http.client skips only 100 Continue (at most 100 of them); any
+        // other 1xx is its final status. hyper skips them all.
+        let interim = std::sync::Arc::new(std::sync::Mutex::new((0usize, false)));
+        let seen = interim.clone();
+        hyper::ext::on_informational(&mut req, move |res| {
+            let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
+            s.0 = s.0.saturating_add(1);
+            if res.status().as_u16() != 100 {
+                s.1 = true;
+            }
+        });
         let resp = sender
             .send_request(req)
             .await
             .map_err(|e| hyper_failure(&e))?;
+        let (count, other_than_100) = *interim.lock().unwrap_or_else(|e| e.into_inner());
+        if other_than_100 || count >= MAX_INTERIM_RESPONSES {
+            return Err(FetchError::RustOnly(
+                "HTTPError: an informational answer http.client takes as the final status"
+                    .to_string(),
+            ));
+        }
+        // http.client decodes chunks only when the first Transfer-Encoding
+        // `.lower()`s to exactly "chunked"; hyper decodes `…, chunked` and
+        // several headers too. Anything but none or one exact `chunked`:
+        // Rust-only.
+        // hyper trims header values; the raw head says what http.client
+        // sees ("chunked " is not chunked there).
+        let te: Vec<&[u8]> = resp
+            .headers()
+            .get_all(hyper::header::TRANSFER_ENCODING)
+            .iter()
+            .map(|v| v.as_bytes())
+            .collect();
+        let raw = http_client_chunked(&capture.lock().unwrap_or_else(|e| e.into_inner()));
+        let agree = match (te.as_slice(), raw) {
+            ([], Some((false, 0))) => true,
+            ([one], Some((true, 1))) => one.eq_ignore_ascii_case(b"chunked"),
+            _ => false,
+        };
+        if !agree {
+            return Err(FetchError::RustOnly(
+                "HTTPError: a Transfer-Encoding http.client reads differently".to_string(),
+            ));
+        }
         let status = resp.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             let header = |name: &str| {
