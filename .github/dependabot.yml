@@ -117,3 +117,13 @@ updates:
       python:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+
+  # group-gate Rust dependencies (Cargo.toml, Cargo.lock).
+  - package-ecosystem: cargo
+    directory: /group-gate
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        update-types: ["minor", "patch"]
+        patterns: ["*"]

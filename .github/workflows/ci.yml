@@ -807,6 +807,51 @@ jobs:
           test -s testdata/nodeadm_api_vectors.json && test -s testdata/joincode_v2_vectors.json && test -s testdata/site_roles_vectors.json
           CGO_ENABLED=1 go test -race ./...
 
+
+  gate-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.93.0
+          components: rustfmt, clippy
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('group-gate/Cargo.lock') }}
+      - name: Format check
+        working-directory: group-gate
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: group-gate
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        working-directory: group-gate
+        run: cargo test --locked
+      - name: Build Docker image
+        working-directory: group-gate
+        run: docker build -f Dockerfile.rust -t portcullis-group-gate:test .
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):

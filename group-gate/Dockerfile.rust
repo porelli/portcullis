@@ -1,0 +1,31 @@
+# Rust builder with pinned digest
+FROM docker.io/library/rust:1.93-alpine@sha256:4fec02de605563c297c78a31064c8335bc004fa2b0bf406b1b99441da64e2d2d AS build
+
+# Install musl-dev for static linking
+RUN apk add --no-cache musl-dev
+
+WORKDIR /build
+
+# Copy dependency manifests
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY src/ src/
+
+# Build the binary (musl target is native on alpine)
+RUN cargo build --locked --release
+
+# Create empty data directory
+RUN mkdir -p /empty-data
+
+# Final minimal image
+FROM scratch
+
+# Copy empty data directory with correct ownership and permissions
+COPY --from=build --chown=10003:10001 --chmod=0750 /empty-data /data
+
+# Copy the binary
+COPY --from=build /build/target/release/group-gate /usr/local/bin/group-gate
+
+USER 10003:10003
+EXPOSE 8080
+
+CMD ["/usr/local/bin/group-gate"]
