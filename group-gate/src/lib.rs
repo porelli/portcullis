@@ -2,7 +2,9 @@
 // Modules will be added by later tasks
 
 pub mod attributes;
+pub mod certs;
 pub mod config;
+pub mod crl;
 pub mod hosts;
 pub mod impersonation;
 pub mod metrics;
@@ -22,3 +24,4 @@ pub mod pyunicode;
 mod pyunicode_tables;
 pub mod rules;
 pub mod vpn;
+pub mod x509;

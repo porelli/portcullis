@@ -15,6 +15,21 @@ regex = "1.13.2"
 # Never enable a feature that gives keys or values a special meaning
 # (arbitrary_precision, raw_value): see src/pyjson.rs.
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# Certificates and CRLs (src/x509.rs): parsed with pyca/cryptography's own
+# ASN.1 definitions (vendor/cryptography-x509, see its Cargo.toml) on the
+# asn1 / pem versions cryptography 51.0.1 locks; leaf signatures verified
+# with ring.
+asn1 = { version = "=0.25.1", default-features = false }
+cryptography-x509 = { path = "vendor/cryptography-x509" }
+pem = { version = "=4.0.0", default-features = false }
+ring = "0.17.14"
+num-bigint = "0.4.6"
+# The CRL fetch (src/crl.rs): plain http:// only (ruling R9).
+tokio = { version = "1.52.1", features = ["rt", "net", "time", "sync", "macros"] }
+hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1"
 
 [dev-dependencies]
 serde_norway = "0.9.42"

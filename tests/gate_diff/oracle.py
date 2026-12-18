@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle_attributes  # noqa: E402
+import oracle_certs  # noqa: E402
 import oracle_config  # noqa: E402
 import oracle_impersonation  # noqa: E402
 import oracle_vpn  # noqa: E402
@@ -588,6 +589,9 @@ OUTPUTS = {
     "vpn": (VECTORS / "vpn.json", lambda: _json_text(oracle_vpn.generate_vpn_vectors())),
     "impersonation": (VECTORS / "impersonation.json",
                       lambda: _json_text(oracle_impersonation.generate_impersonation_vectors())),
+    "certs": (VECTORS / "certs.json", lambda: _json_text(oracle_certs.generate_certs_vectors())),
+    **{f"pki:{n}": (oracle_certs.FIXTURES / n, (lambda n=n: oracle_certs.fixture_texts()[n]))
+       for n in oracle_certs.FIXTURE_NAMES},
     "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),
     "pyunicode_tables": (SRC / "pyunicode_tables.rs", oracle_config.generate_pyunicode_tables_rs),
 }

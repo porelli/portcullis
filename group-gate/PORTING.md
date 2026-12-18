@@ -104,6 +104,22 @@ This document tracks the porting progress from the Python implementation to Rust
 | `impersonation_claims(claims)` (2344) | `impersonation::impersonation_claims(&PyValue) -> Result<(bool, Option<Impersonation>), ClaimsOverflow>` | `impersonation_vectors` (358 claim sets: incl. 3 `OverflowError`) |
 | `parse_impersonation_doc(doc)` (2366) | `impersonation::parse_impersonation_doc(&PyValue) -> Result<ImpDoc, String>` | `impersonation_vectors` (1537 documents: 274 parsed, 1259 refused) |
 | `_IMP_CACHE`, `load_impersonation_file(now)`, `live_impersonation(imp, username, now)` (2404–2466) | `impersonation::ImpersonationLoader::{load_impersonation_file, live_impersonation}` (`now: f64`, `log`) | `impersonation_file_vectors` (21 scenarios, 300+ live answers) |
+| pyca/cryptography 51.0.1: `load_der_x509_certificate`, `load_pem_x509_certificate`, `load_der/pem_x509_crl`, `Certificate.serial_number` / `.subject` / `.extensions` / `.not_valid_*_utc`, `x509.Name` equality, `verify_directly_issued_by` | `src/x509.rs` on `vendor/cryptography-x509` (cryptography's own Rust parser, unchanged, `asn1` =0.25.1, `pem` =4.0.0); the binding's checks ported (version, names, every extension `cert.extensions` builds); signatures with `ring` | `certs_ca_files` (81 CA files), `certs_vectors_leaves` (100 leaves × 13 configs), `certs_vectors_mutations` (1567 leaf + 1428 CRL mutations), `certs_vectors_crls` (50) |
+| `RevocationError` (2985) | `certs::RevocationError(String)` (the exact `str(e)`) | `certs_vectors_revoked_files` |
+| `parse_hex_serial` (2989), `format_serial` (3219) | `certs::parse_hex_serial(&str) -> Option<BigInt>`, `format_serial(&BigInt)` (`pynum::py_int_hex` = `int(t, 16)`) | `certs_vectors_hex_serials` (445 + 110), `crl::parse_hex_serial_cases`, `format_serial_roundtrip` |
+| `load_revoked_file(path)` (3004) | `certs::RevokedFile::{new(path), load() -> Result<Arc<HashSet<BigInt>>, RevocationError>}` (stat-keyed cache; UTF-8 text mode: TextIOWrapper's 8192-byte chunks for the decode error's position, universal newlines) | `certs_vectors_revoked_files` (30 incl. chunk-boundary errors), `crl::revoked_file_missing_and_reload` |
+| `parse_crl_serials`, `load_crl`, `parse_crl` (3028–3052) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `issuer: Result<PyName, PyExc>`; CRL signature NOT verified, as Python) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
+| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` (hyper HTTP/1.1, 5 s, 16 MiB, urllib's redirects) | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`; `certs_vectors_bound` |
+| `revoked_serials()`, `crl_ready()` (3167–3181) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(now)}` | `certs_vectors_bound` |
+| `crl_coverage_problems(cache)`, `warn_crl_coverage()` (3183–3214) | `crl::crl_coverage_problems(Option<&CrlCache>, &CaFiles, &CaPaths, log) -> Vec<String>`, `warn_crl_coverage` | `certs_vectors_coverage` (10 scenarios) |
+| `_SERIAL_RE`, `cert_serials_from_info` (3216–3235) | `certs::cert_serials_from_info(&str) -> Result<Vec<BigInt>, Crash>` (`\d` = Unicode Nd; > 4300 digits = Python's `ValueError`, uncaught) | `certs_vectors_info` (126), `crl::cert_serials_from_info_cases` |
+| `_SUBJECT_RE`, `_decode_cert_info`, `leaf_cert_cn` (3237–3270) | `certs::decode_cert_info`, `leaf_cert_cn(&str) -> Option<String>` | `certs_vectors_info`, `crl::leaf_cert_cn_cases` |
+| `CERT_PEM_HEADER`, `CERT_INFO_HEADER`, `CERT_PEM_MAX`, `_B64_RE`, `forwarded_leaf(raw)` (3276–3302) | `certs::` constants, `forwarded_leaf_raw(&str) -> Result<Option<Cert>, Crash>`, `forwarded_leaf(headers)` (first header whose `str.lower()`ed name matches) | `certs_vectors_headers` (43), `certs_vectors_leaves` |
+| `_CA_CACHE`, `ca_certificate(path)`, `ca_subject_cn(path)` (3304–3349) | `certs::CaFiles::{ca_certificate, ca_subject_cn}` (`(path, log)`; stat-keyed cache, one log line per file version) | `certs_ca_files` |
+| `leaf_method(leaf)`, `cert_method(cert_pem)` (3351–3380) | `certs::leaf_method(Option<&Cert>, &CaFiles, &CaPaths, log) -> Option<Method>`, `cert_method(raw, …) -> Result<Option<Method>, Crash>` | `certs_vectors_leaves`, `certs_vectors_mutations` |
+| `leaf_user(leaf)` (3382) | `certs::leaf_user(Option<&Cert>) -> Result<Option<String>, Crash>` | `certs_vectors_leaves` |
+| `bound_cert_method(leaf, username)` (3397) | `certs::bound_cert_method(Option<&Cert>, &str, now: f64, &Revocation, log) -> Result<Option<Method>, Crash>` | `certs_vectors_bound` (3024: 7 revocation states × users × clocks × 2 configs), `crl_slow_server_does_not_block_requests` |
+| `/metrics` CRL and revoked-file gauges | `crl::gauges(Option<&CrlCache>, &RevokedFile) -> metrics::Gauges` (unreadable file → `None` → `-1`) | `crl::crl_freshness_gauges`, `revoked_file_gauge` |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -312,6 +328,47 @@ This document tracks the porting progress from the Python implementation to Rust
   (unreachable: `now` is the system clock); `vpn.json` addresses may be JSON ints / booleans (`IPv4Address(5)` is
   `0.0.0.5`), as Python; `valid_until` / `refreshed_at` are bounded by the clock but `expires` is not.
 
+### certificates / revocation / CRLs notes (Task 9)
+
+- Parsing: `vendor/cryptography-x509` is pyca/cryptography 51.0.1's `cryptography-x509` crate, copied unchanged
+  (provenance in its `Cargo.toml`), on the same `asn1` / `pem` versions as cryptography's `Cargo.lock`, so DER / PEM
+  acceptance is cryptography's own. `src/x509.rs` ports what the pyo3 binding and Python do after the parse: version
+  (v1 / v3 else `InvalidVersion`; CRL v2 or none), inner = outer signature algorithm, `Name` construction (string
+  tags, BitString only for x500UniqueIdentifier, empty RDN / duplicate attribute errors, `Name ==` as RDN sets), every
+  extension `cert.extensions` builds with its constructor checks (CA files only: a leaf's extensions and key are never
+  parsed, as Python), `ca` must be true, exactly one non-empty CN. Each function names its source.
+- Interface changes from the brief (fail closed): `forwarded_leaf`, `cert_method`, `leaf_user`, `bound_cert_method`
+  and `cert_serials_from_info` return `Result<_, Crash>` wherever Python raises out of the handler — a v2 / v4 leaf
+  (`InvalidVersion` from `forwarded_leaf`), a BitString CN (`TypeError` in `leaf_user`), a year-0 validity
+  (`ValueError` reading `not_valid_before_utc`), an Info serial past 4300 digits. The server task must answer those as
+  Python's handler does on an exception (never an allow). `parse_crl` returns `Result<CrlInfo, PyExc>` (the
+  exception's class and a Rust-written message), not `RevocationError`.
+- **Deny-side differences (proof bar B; `DENY_SIDE` in `tests/certs.rs` fails when one stops differing):** `ring`
+  verifies fewer signature algorithms than OpenSSL. A leaf counts only when signed with ECDSA P-256 / P-384 ×
+  SHA-256 / SHA-384 (uncompressed CA point), RSA 2048–8192 PKCS#1 v1.5 SHA-256/384/512 or RSA-PSS SHA-256/384/512
+  with MGF1 of the same hash and salt = hash length. Python also counts (vectors): ECDSA-SHA224 and ECDSA-SHA512 on
+  P-256, RSA-SHA224, PSS with salt 0, P-384 with SHA-512, P-521, secp256k1, Ed25519, RSA-1024 (and, untested:
+  Ed448, DSA, other curves and PSS parameters). Vault issues P-256 / RSA ≥ 2048 with SHA-256, so real certificates
+  are unaffected. A CA file whose certificate carries an extension whose Python object isn't ported (SCT list, MS
+  certificate template, Admissions, private key usage period) can't be used here (its kind never counts).
+- CRL fetch (`crl::fetch`): urllib's http:// redirects are followed (targets = `HTTPRedirectHandler` + `urljoin`,
+  4 repeats / 10 URLs), 16 MiB read and that prefix parsed, as Python. Differences: a redirect to https / ftp fails
+  (no TLS client), `http_proxy` / `no_proxy` are ignored (compose sets neither), 5 s bounds the whole fetch (Python:
+  each socket operation, so a slow drip can last longer there). Each failure keeps the last good list, which stops
+  counting an hour past its nextUpdate; only in that hour could a list Python reads and Rust doesn't revoke more.
+- Logs: CA-file and CRL-fetch lines are Python's with the exception detail written by Rust (P5:
+  `can't be used (<Type>: <msg>)` and `failed (<Type>: <msg>)` compare as `(<error>)`; the class is Python's where
+  the vectors check it); the CRL-loaded, coverage WARNING and first-read lines are verbatim. Python's
+  `CryptographyDeprecationWarning` (a non-positive serial) and `UserWarning` (a CN of 0 or > 64 characters) stderr
+  lines are not reproduced (warnings, not log lines; no secret either way). No log line carries a certificate or CRL
+  byte.
+- `RevocationError` texts are exact: `cannot stat <path>: <str(OSError)>`, `cannot read <path>: …` (OSError via
+  `policy::py_os_error`, `UnicodeDecodeError` with TextIOWrapper's chunk-relative position).
+- Python behaviours ported as they are (review): a leaf's extensions are never parsed (a duplicate extension in a
+  leaf still counts); a PrintableString vs UTF8String issuer differs for `verify_directly_issued_by` but `Name ==`
+  says the two CAs are the same subject (both CAs then refused); explicit DER defaults (PSS salt 20, MGF-SHA1)
+  fail to parse everywhere, as in cryptography.
+
 ## Error type
 
 `Config::from_env(get: &dyn Fn(&str) -> Option<OsString>) -> Result<Config, ConfigError>`,
@@ -363,7 +420,13 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 
 ## Notes for later tasks
 
-- `Config::crl_refresh_seconds` is Python's raw value; the CRL task must clamp with `max(v, 1.0)`.
+- `Config::crl_refresh_seconds` is Python's raw value; `CrlCache::new` clamps it with `max(v, 1.0)` (Task 9).
+- Task 9 seams for the server task: one `CaFiles` (paths `GATE_YUBIKEY_CA_FILE` / `GATE_BROWSER_CA_FILE` as
+  `CaPaths`), one `RevokedFile` (`GATE_REVOKED_FILE`) and `CrlCache::from_config` (None without lists); `run_forever`
+  on its own tokio task with `warn_crl_coverage` as `on_first_read`; requests build a `Revocation` and only read.
+  Handler `_request_cert_serials` / `_cert_ok` (4214–4230) and the revocation block of `do_GET` are not ported here;
+  every `Err(Crash)` must be answered as Python's handler answers an exception, `Err(RevocationError)` as Python's
+  `except RevocationError` (fail closed).
 - `Config::log_port` / `opened_prune_days` keep the stripped text (log lines print it, e.g. `08091`);
   `log_port_number()` / `opened_prune_days_number()` give `int()`.
 - Env reads outside lines 226–345 (`GATE_MAP`, `GATE_PORTAL_FILE`) belong to their tasks;
@@ -378,7 +441,7 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 
 `/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
 (`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `paths`, `public_guard`,
-`attributes`, `vpn`, `impersonation`, `pyprintable`,
+`attributes`, `vpn`, `impersonation`, `certs`, `pki:<name>`, `pyprintable`,
 `pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `paths`
 (`tests/gate_diff/oracle_paths.py`, seed 6006): PathGroupsTest / PathFragmentTest's literal paths, 171 hostile
 paths, 10 long ones, 1662 UTF-8 byte-sequence paths, 5000 seeded paths from the brief's alphabet (+ overlong / fullwidth
@@ -398,3 +461,9 @@ requests (PublicGuardTest's, then seeded: credential names in query, cookie and 
 2025-11-13T12:00:00Z per document plus edge clocks incl. NaN / ±inf) and `impersonation` (`oracle_impersonation.py`):
 the Python suite's documents plus seeded mutations → parse results / errors, lookups, and file scenarios (write,
 remove, mkdir, a path under a file) with every log line (`{DIR}` for the temp directory).
+`certs` (`oracle_certs.py`, deterministic: fixed EC scalars, seeded RSA primes, deterministic ECDSA, PSS with a
+fixed salt; DER built by hand so malformed shapes are possible): 81 CA files (with their log lines), 13 CA
+configurations, 100 leaves (parse / serial / validity / `leaf_user` / `leaf_method` per config / `bound_cert_method`),
+3024 binding cases over 7 revocation states, 43 header encodings, 126 Info headers, 445 + 110 hex serials, 30
+revoked files, 50 CRLs, 10 coverage scenarios, 1567 leaf and 1428 CRL byte mutations. `pki:<name>`: 13 PEM
+fixtures in `tests/fixtures/pki/` (public certificates and CRLs only; `.gitignore` lets them in).

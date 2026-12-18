@@ -77,7 +77,7 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 }
 
 /// Days from 1970-01-01 to y-m-d (proleptic Gregorian; valid fields).
-fn days_from_epoch(y: i64, m: i64, d: i64) -> Option<i64> {
+pub(crate) fn days_from_epoch(y: i64, m: i64, d: i64) -> Option<i64> {
     let y1 = y.checked_sub(1)?;
     let mut days = y1
         .checked_mul(365)?

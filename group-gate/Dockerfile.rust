@@ -9,6 +9,8 @@ WORKDIR /build
 # Copy dependency manifests
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src/ src/
+# The vendored cryptography-x509 (pyca/cryptography 51.0.1's parser).
+COPY vendor/ vendor/
 
 # Map TARGETARCH to Rust target triple and build
 ARG TARGETARCH

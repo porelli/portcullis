@@ -154,6 +154,47 @@ pub fn py_float(s: &str) -> Option<f64> {
     t.parse::<f64>().ok()
 }
 
+/// Python's `int(s, 16)` (any size; base 16 has no digit limit); None =
+/// ValueError. After the ASCII transform and the C-space strip: an
+/// optional sign, an optional `0x` / `0X` prefix that one `_` may
+/// follow, then hex digits with single `_` between them.
+pub fn py_int_hex(s: &str) -> Option<num_bigint::BigInt> {
+    let ascii = to_ascii(s);
+    let t = ascii.trim_matches(c_isspace);
+    let (negative, body) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let body = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        Some(rest) => rest.strip_prefix('_').unwrap_or(rest),
+        None => body,
+    };
+    let mut digits: Vec<u8> = Vec::with_capacity(body.len());
+    let mut last_digit = false;
+    for c in body.chars() {
+        if c == '_' {
+            if !last_digit {
+                return None;
+            }
+            last_digit = false;
+        } else {
+            let d = c.to_digit(16)?;
+            digits.push(u8::try_from(d).ok()?);
+            last_digit = true;
+        }
+    }
+    if !last_digit {
+        return None;
+    }
+    let magnitude = num_bigint::BigUint::from_radix_be(&digits, 16)?;
+    let sign = if negative {
+        num_bigint::Sign::Minus
+    } else {
+        num_bigint::Sign::Plus
+    };
+    Some(num_bigint::BigInt::from_biguint(sign, magnitude))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
