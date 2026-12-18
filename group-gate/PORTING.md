@@ -41,11 +41,14 @@ This document tracks the porting progress from the Python implementation to Rust
   exit 1). Rust returns `PolicyError::MapUnreadable` — the request denies through the policy-error path, start-up
   refuses. Its text `cannot read map file '<path>': <reason>` is Rust-only. Never more permissive: Python never
   answers such a request either.
-- Difference (start-up, stricter): a non-UTF-8 `GATE_MAP` refuses to start (`ERROR: GATE_MAP: value is not valid
-  UTF-8`, after every Python check); Python would carry surrogates and fail later when printing them.
+- Difference (start-up, stricter): a non-UTF-8 `GATE_MAP`. Python starts; a surrogate-bearing key is skipped (logged)
+  and a surrogate-bearing group never matches (deny). Rust refuses to start (`ERROR: GATE_MAP: value is not valid
+  UTF-8`, after every Python check) — stricter, availability only.
 - `serde_json` is now a normal dependency with `preserve_order`: policy-file objects iterate in document order with a
   duplicate key keeping its first position and last value, as Python's `dict` from `json.loads` — the order of
   `build_group_map`'s log lines (vector `shipped_duplicate_keys`).
+- `preserve_order` is crate-wide: any serde_json output of a `Map` follows insertion order (like Python's
+  `json.dumps` without `sort_keys`). Later tasks that emit JSON must sort explicitly where Python sorts.
 - Log lines go to the `log` sink in Python's order (map.conf's lines after the whole input was read, then the
   policy file's); the server task wires the sink to stdout.
 
