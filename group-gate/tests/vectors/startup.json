@@ -1,0 +1,978 @@
+[
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "valid_base",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "",
+      "domain_ok": false,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "import_exception": null,
+    "name": "missing_domain",
+    "startup_problem": "PORTCULLIS_DOMAIN='' is not a valid hostname"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "not..valid",
+      "domain_ok": false,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "not..valid"
+    },
+    "import_exception": null,
+    "name": "invalid_domain",
+    "startup_problem": "PORTCULLIS_DOMAIN='not..valid' is not a valid hostname"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URL": "http://vault:8200/v1/pki_int/crl",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "old_crl_url",
+    "startup_problem": "GATE_CRL_URL no longer exist: set GATE_CRL_URLS / GATE_DELTA_CRL_URLS (space-separated, both CAs' lists) and remove GATE_CRL_URL"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URL": "http://vault:8200/v1/pki_int/crl/delta",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "old_delta_crl_url",
+    "startup_problem": "GATE_DELTA_CRL_URL no longer exist: set GATE_CRL_URLS / GATE_DELTA_CRL_URLS (space-separated, both CAs' lists) and remove GATE_DELTA_CRL_URL"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URL": "http://old",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URL": "http://old/delta",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "both_old_crl_vars",
+    "startup_problem": "GATE_CRL_URL, GATE_DELTA_CRL_URL no longer exist: set GATE_CRL_URLS / GATE_DELTA_CRL_URLS (space-separated, both CAs' lists) and remove GATE_CRL_URL, GATE_DELTA_CRL_URL"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "not_a_port",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_LOG_PORT": "not_a_port",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "log_port_not_number",
+    "startup_problem": "GATE_LOG_PORT='not_a_port' must be a port number other than GATE_PORT"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "99999",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_LOG_PORT": "99999",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "log_port_out_of_range",
+    "startup_problem": "GATE_LOG_PORT='99999' must be a port number other than GATE_PORT"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "8080",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_LOG_PORT": "8080",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "log_port_same_as_gate_port",
+    "startup_problem": "GATE_LOG_PORT='8080' must be a port number other than GATE_PORT"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "9080",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_LOG_PORT": "9080",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "valid_log_port",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "not_a_number",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_OPENED_PRUNE_DAYS": "not_a_number",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "prune_days_not_number",
+    "startup_problem": "GATE_OPENED_PRUNE_DAYS='not_a_number' must be a positive number of days"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "0",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_OPENED_PRUNE_DAYS": "0",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "prune_days_zero",
+    "startup_problem": "GATE_OPENED_PRUNE_DAYS='0' must be a positive number of days"
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "90",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_OPENED_PRUNE_DAYS": "90",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "valid_prune_days",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "vpn_mode_default",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "server",
+      "vpn_public_enrol": false,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_VPN_MODE": "server",
+      "GATE_VPN_PUBLIC_ENROL": "false",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "vpn_mode_server",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "admin",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_VPN_MODE": "admin",
+      "GATE_VPN_PUBLIC_ENROL": "true",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "vpn_mode_admin",
+    "startup_problem": null
+  },
+  {
+    "config": {},
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_VPN_MODE": "invalid",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": "group-gate: GATE_VPN_MODE must be apps, admin or server",
+    "name": "vpn_mode_invalid",
+    "startup_problem": null
+  },
+  {
+    "config": {},
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_VPN_PUBLIC_ENROL": "yes",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": "group-gate: GATE_VPN_PUBLIC_ENROL must be true or false",
+    "name": "vpn_public_enrol_invalid",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CORE_SUBNETS": "10.0.0.0/8 192.168.1.0/24",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "valid_core_subnets",
+    "startup_problem": null
+  },
+  {
+    "config": {},
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CORE_SUBNETS": "not_a_network",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": "group-gate: GATE_CORE_SUBNETS entry 'not_a_network' is not an IPv4 network \u2014 refusing to start",
+    "name": "invalid_core_subnets",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "service1",
+        "service2",
+        "service3"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_DENY_USERS": "service1, service2,  service3",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "custom_deny_users",
+    "startup_problem": null
+  },
+  {
+    "config": {
+      "browser_ca_file": "/etc/group-gate/ca/browser-ca.crt",
+      "crl_refresh_seconds": 60.0,
+      "crl_urls": [
+        "http://vault:8200/v1/pki_int/crl",
+        "http://vault:8200/v1/pki_file/crl"
+      ],
+      "delta_crl_urls": [
+        "http://vault:8200/v1/pki_int/crl/delta",
+        "http://vault:8200/v1/pki_file/crl/delta"
+      ],
+      "deny_users": [
+        "portcullis-hub"
+      ],
+      "domain": "example.com",
+      "domain_ok": true,
+      "listen_port": 8080,
+      "log_port": "",
+      "map_file": "/etc/group-gate/map.conf",
+      "opened_dir": "/data/opened",
+      "opened_gid": 10001,
+      "opened_prune_days": "",
+      "policy_file": "/hub-data/group-gate-policy.json",
+      "revoked_file": "/etc/group-gate/revocation/revoked-serials.txt",
+      "vpn_mode": "apps",
+      "vpn_public_enrol": true,
+      "yubikey_ca_file": "/etc/group-gate/ca/yubikey-ca.crt"
+    },
+    "env": {
+      "GATE_BROWSER_CA_FILE": "/etc/group-gate/ca/browser-ca.crt",
+      "GATE_CRL_REFRESH_SECONDS": "60",
+      "GATE_CRL_URLS": "http://vault:8200/v1/pki_int/crl http://vault:8200/v1/pki_file/crl",
+      "GATE_DELTA_CRL_URLS": "http://vault:8200/v1/pki_int/crl/delta http://vault:8200/v1/pki_file/crl/delta",
+      "GATE_LOG_PORT": "",
+      "GATE_MAP_FILE": "/etc/group-gate/map.conf",
+      "GATE_OPENED_DIR": "/data/opened",
+      "GATE_OPENED_GID": "10001",
+      "GATE_OPENED_PRUNE_DAYS": "",
+      "GATE_POLICY_FILE": "/hub-data/group-gate-policy.json",
+      "GATE_PORT": "8080",
+      "GATE_REVOKED_FILE": "/etc/group-gate/revocation/revoked-serials.txt",
+      "GATE_YUBIKEY_CA_FILE": "/etc/group-gate/ca/yubikey-ca.crt",
+      "PORTCULLIS_DOMAIN": "example.com"
+    },
+    "import_exception": null,
+    "name": "empty_optional_values",
+    "startup_problem": null
+  }
+]

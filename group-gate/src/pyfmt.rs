@@ -3,6 +3,88 @@
 //! This module provides formatting functions that match Python's output exactly,
 //! used for byte-identical comparison with the Python implementation.
 
+use crate::pyprintable::is_non_printable;
+
+/// Format a string in Python's repr() style.
+///
+/// Python's str repr rules:
+/// - Choose quote: `'` unless the string contains `'` and not `"`
+/// - Escape `\\`, the chosen quote, `\n`, `\r`, and `\t`
+/// - Other non-printable characters become `\xNN`, `\uNNNN` or `\UNNNNNNNN`
+/// - "Printable" follows Python's `str.isprintable()`
+///
+/// Examples:
+/// - "hello" → "'hello'"
+/// - "it's" → `"it's"`
+/// - "say \"hi\"" → `'say "hi"'`
+/// - "both'\"" → `'both\'"'`
+/// - "line\nbreak" → `'line\nbreak'`
+pub fn py_repr_str(s: &str) -> String {
+    // Choose quote: ' unless the string contains ' and not "
+    let has_single = s.contains('\'');
+    let has_double = s.contains('"');
+    let quote = if has_single && !has_double { '"' } else { '\'' };
+
+    let mut result = String::new();
+    result.push(quote);
+
+    for c in s.chars() {
+        match c {
+            '\\' => result.push_str("\\\\"),
+            '\n' => result.push_str("\\n"),
+            '\r' => result.push_str("\\r"),
+            '\t' => result.push_str("\\t"),
+            q if q == quote => {
+                result.push('\\');
+                result.push(q);
+            }
+            c if is_non_printable(c) => {
+                let cp = c as u32;
+                if cp <= 0xFF {
+                    result.push_str(&format!("\\x{:02x}", cp));
+                } else if cp <= 0xFFFF {
+                    result.push_str(&format!("\\u{:04x}", cp));
+                } else {
+                    result.push_str(&format!("\\U{:08x}", cp));
+                }
+            }
+            c => result.push(c),
+        }
+    }
+
+    result.push(quote);
+    result
+}
+
+/// Format a list of strings in Python's repr() style.
+///
+/// Examples:
+/// - `["a", "b"]` → `"['a', 'b']"`
+/// - `[]` → `"[]"`
+pub fn py_repr_list(items: &[&str]) -> String {
+    let mut result = String::from("[");
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            result.push_str(", ");
+        }
+        result.push_str(&py_repr_str(item));
+    }
+    result.push(']');
+    result
+}
+
+/// Format an Option<&str> in Python's repr() style.
+///
+/// Examples:
+/// - `Some("hello")` → `"'hello'"`
+/// - `None` → `"None"`
+pub fn py_repr_opt(opt: Option<&str>) -> String {
+    match opt {
+        Some(s) => py_repr_str(s),
+        None => "None".to_string(),
+    }
+}
+
 /// Format a float in Python's repr() style.
 ///
 /// Python uses format 'r' (repr style 'short'): shortest round-trip representation.
@@ -219,6 +301,84 @@ mod tests {
                 "Property test failed with {} mismatches:\n{}",
                 failures.len(),
                 failures.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn test_py_repr_str_from_oracle() {
+        // Load oracle vectors and test py_repr_str
+        let vectors_json = include_str!("../tests/vectors/py_repr.json");
+        let vectors: serde_json::Value =
+            serde_json::from_str(vectors_json).expect("Failed to parse py_repr.json");
+
+        let str_cases = vectors["str_cases"]
+            .as_array()
+            .expect("str_cases should be array");
+
+        for (i, case) in str_cases.iter().enumerate() {
+            if case.get("input").and_then(|v| v.as_str()).is_none() {
+                // Skip None case
+                continue;
+            }
+
+            let input = case["input"].as_str().expect("input should be string");
+            let expected = case["py_repr_str"]
+                .as_str()
+                .expect("py_repr_str should be string");
+
+            let actual = py_repr_str(input);
+
+            assert_eq!(
+                actual, expected,
+                "Case {}: py_repr_str({:?}) should produce {:?}, got {:?}",
+                i, input, expected, actual
+            );
+
+            // Test py_repr_opt with Some
+            let expected_opt = case["py_repr_opt_some"]
+                .as_str()
+                .expect("py_repr_opt_some should be string");
+            let actual_opt = py_repr_opt(Some(input));
+            assert_eq!(
+                actual_opt, expected_opt,
+                "Case {}: py_repr_opt(Some({:?})) should produce {:?}, got {:?}",
+                i, input, expected_opt, actual_opt
+            );
+        }
+    }
+
+    #[test]
+    fn test_py_repr_opt_none() {
+        assert_eq!(py_repr_opt(None), "None");
+    }
+
+    #[test]
+    fn test_py_repr_list_from_oracle() {
+        // Load oracle vectors and test py_repr_list
+        let vectors_json = include_str!("../tests/vectors/py_repr.json");
+        let vectors: serde_json::Value =
+            serde_json::from_str(vectors_json).expect("Failed to parse py_repr.json");
+
+        let list_cases = vectors["list_cases"]
+            .as_array()
+            .expect("list_cases should be array");
+
+        for (i, case) in list_cases.iter().enumerate() {
+            let input = case["input"].as_array().expect("input should be array");
+            let input_strs: Vec<&str> = input
+                .iter()
+                .map(|v| v.as_str().expect("list item should be string"))
+                .collect();
+
+            let expected = case["output"].as_str().expect("output should be string");
+
+            let actual = py_repr_list(&input_strs);
+
+            assert_eq!(
+                actual, expected,
+                "Case {}: py_repr_list({:?}) should produce {:?}, got {:?}",
+                i, input_strs, expected, actual
             );
         }
     }
