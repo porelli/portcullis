@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle_config  # noqa: E402
 import oracle_hosts  # noqa: E402
 import oracle_policy  # noqa: E402
+import oracle_paths  # noqa: E402
 import oracle_rules  # noqa: E402
 
 
@@ -576,6 +577,7 @@ OUTPUTS = {
     "hosts": (VECTORS / "hosts.json", lambda: _json_text(oracle_hosts.generate_hosts_vectors())),
     "rules": (VECTORS / "rules.json", lambda: _json_text(oracle_rules.generate_rules_vectors())),
     "policy": (VECTORS / "policy.json", lambda: _json_text(oracle_policy.generate_policy_vectors())),
+    "paths": (VECTORS / "paths.json", lambda: _json_text(oracle_paths.generate_paths_vectors())),
     "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),
     "pyunicode_tables": (SRC / "pyunicode_tables.rs", oracle_config.generate_pyunicode_tables_rs),
 }

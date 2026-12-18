@@ -4,6 +4,7 @@
 pub mod config;
 pub mod hosts;
 pub mod metrics;
+pub mod paths;
 pub mod policy;
 pub mod policy_error;
 pub mod pydatetime;
