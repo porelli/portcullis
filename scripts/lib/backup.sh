@@ -332,6 +332,10 @@ portcullis_backup_duration_seconds{kind="$1"} $2
 # TYPE portcullis_backup_size_bytes gauge
 portcullis_backup_size_bytes{kind="$1"} $3
 EOF
+  # Every recorded run also refreshes backup_config.prom (the Hub's
+  # Backups tab): upgrade's and restore's backups too, not only
+  # `portcullis backup`. A failure there never fails the backup.
+  backup_config_metrics || true
 }
 
 # _backup_timer_next — the next run of portcullis-backup.timer as Unix
@@ -1849,7 +1853,6 @@ cmd_backup() {
   need_env
   backup_create
   [ "$offsite" = false ] || backup_offsite "$BACKUP_LAST_DIR"
-  backup_config_metrics || true
 }
 
 cmd_restore() {
