@@ -296,6 +296,8 @@ def _run_python_startup(env):
             # repr: the value may be nan/inf, which JSON can't carry.
             "crl_refresh_seconds": repr(module.CRL_REFRESH_SECONDS),
             "deny_users": sorted(module.DENY_USERS),
+            # Read by load_static_map() at every call, not at import.
+            "gate_map": os.environ.get("GATE_MAP", ""),
             "vpn_reserved": [str(n) for n in module.VPN_RESERVED],
             "vpn_mode": module.VPN_MODE,
             "vpn_public_enrol": module.VPN_PUBLIC_ENROL,
@@ -376,6 +378,7 @@ def _startup_cases():
     add("valid_base")
     add("other_paths", {"GATE_POLICY_FILE": "/p/policy.json", "GATE_MAP_FILE": "", "GATE_REVOKED_FILE": "r",
                         "GATE_YUBIKEY_CA_FILE": " y ", "GATE_BROWSER_CA_FILE": "/b\u00e9", "GATE_OPENED_DIR": "/o"})
+    add("gate_map_set", {"GATE_MAP": " wiki=users_w , x.y=z,"})
 
     # PORTCULLIS_DOMAIN: required, strip().lower().rstrip("."), then HOSTNAME_RE.
     add("domain_missing", drop=["PORTCULLIS_DOMAIN"])

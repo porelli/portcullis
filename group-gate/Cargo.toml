@@ -8,9 +8,12 @@ name = "group-gate"
 path = "src/main.rs"
 
 [dependencies]
+regex = "1.13.2"
+# preserve_order: object keys iterate in document order, like a Python dict
+# (log lines that walk a policy-file map come out in Python's order).
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]
-serde_json = "1.0"
 
 [profile.release]
 overflow-checks = true

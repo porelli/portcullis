@@ -54,6 +54,7 @@ fn compare_config(name: &str, config: Config, py: &Value) {
         opened_prune_days,
         crl_refresh_seconds,
         deny_users,
+        gate_map,
         vpn_reserved,
         vpn_mode,
         vpn_public_enrol,
@@ -116,6 +117,7 @@ fn compare_config(name: &str, config: Config, py: &Value) {
         strings(&py["vpn_reserved"]),
         "{name}: vpn_reserved"
     );
+    assert_eq!(gate_map, s("gate_map"), "{name}: gate_map");
     assert_eq!(vpn_mode.as_str(), s("vpn_mode"), "{name}: vpn_mode");
     assert_eq!(
         Value::Bool(vpn_public_enrol),
@@ -196,7 +198,7 @@ fn r9_https_crl_url_refused() {
 }
 
 /// Every variable config reads, in read order.
-const READ_VARS: [&str; 20] = [
+const READ_VARS: [&str; 21] = [
     "GATE_PORT",
     "GATE_POLICY_FILE",
     "GATE_MAP_FILE",
@@ -217,6 +219,7 @@ const READ_VARS: [&str; 20] = [
     "GATE_VPN_PUBLIC_ENROL",
     "GATE_CRL_URL",
     "GATE_DELTA_CRL_URL",
+    "GATE_MAP",
 ];
 
 #[test]

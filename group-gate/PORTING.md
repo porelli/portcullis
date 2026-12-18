@@ -16,7 +16,38 @@ This document tracks the porting progress from the Python implementation to Rust
 | `_reserved_nets()` (1746) → `VPN_RESERVED` | `Config::vpn_reserved` | same |
 | `vpn_mode_from_env()` (2139) | `Config::vpn_mode`, `vpn_public_enrol` | same |
 | `startup_problem()` (4802) | `config::startup_problem` → `ConfigError::Startup` | same |
-| `valid_hostname()` / `LABEL_RE` | `config::valid_hostname`, `valid_label` | `config::tests::hostnames` + domain vectors |
+| `HOSTNAME_RE` / `valid_hostname()` (259–264) | `hosts::valid_hostname` (`regex` `^…$`; the lookahead `(?=.{1,253}\Z)` = 1–253 code points; explicit no-`\n` check, Python uses `fullmatch`) | `tests/hosts.rs` `hosts_vectors` (`hosts.json`, 524 strings); `config::tests::hostnames` |
+| `LABEL_RE` (260) | `hosts::valid_label` | `static_map_vectors` (not-a-label entries) |
+| `_PORT_RE` / `normalize_host()` (3420–3430) | `hosts::normalize_host` → `String` (Python returns a str for every input; callers still check `valid_hostname`) | `hosts_vectors`, `host_normalisation` |
+| `CORE_SUBDOMAINS`, `CORE_DEFAULT_GROUP`, `core_hosts()` (278–288) | `hosts::CORE_SUBDOMAINS`, `CORE_DEFAULT_GROUP`, `core_hosts(domain)` | `hosts_vectors` (9 domains), `core_hosts_from_map`, `domain_required` |
+| `GATED_CORE_SUBDOMAINS`, `gated_core_hosts()` (342–350) | `hosts::GATED_CORE_SUBDOMAINS`, `gated_core_hosts(domain)` | same |
+| `ANY_SIGNED_IN` (290), `DENY_GROUP` (307) | `hosts::ANY_SIGNED_IN`, `DENY_GROUP` (= `RESERVED_GROUP`) | `constants_and_deny_users` |
+| `DENY_USERS` (310), `user.lower() in DENY_USERS` | `Config::deny_users` (Task 2), `hosts::is_deny_user` | `startup_matches_oracle`, `constants_and_deny_users` |
+| `PolicyError` (353) | `policy_error::PolicyError::{Python(text), MapUnreadable{path, reason}}` | below |
+| `load_static_map()` (357–381) | `hosts::load_static_map(path, env_map, log) -> Result<StaticMap, PolicyError>`; `StaticMap` keeps dict order (first position, last value) and `py_repr()` for the start-up line | `static_map_vectors` (35 map.conf / GATE_MAP variants), `shipped_static_map_repr`, `unreadable_map_is_an_error` |
+| `build_group_map()` (384–415) | `hosts::build_group_map(domain, map_file, env_map, policy_doc, log) -> Result<BTreeMap, PolicyError>` (re-reads map.conf per call, like Python) | `group_map_vectors` (38 cases), `core_hosts_from_map`, `domain_required` |
+| `os.environ.get("GATE_MAP", "")` (in `load_static_map`) | `Config::gate_map` | `startup_matches_oracle` (`gate_map_set`), `non_utf8_value_refuses_to_start` |
+
+### hosts / map.conf notes (Task 3)
+
+- Regexes: every class in `HOSTNAME_RE`, `LABEL_RE`, `_PORT_RE` is an ASCII range and no flag is set, so Python's
+  Unicode-aware `re` and Rust's `regex` accept the same strings (`hosts.json` has non-ASCII digits `٤٤٣` / `４４３` /
+  `²`, Kelvin sign, `İ`, `ß`, fullwidth letters, Unicode spaces). Case-folding happens before matching via
+  `py_lower` (the Kelvin sign lowers to ASCII `k` and then matches, as in Python).
+- map.conf is read like Python 3.15's text-mode `open()` (UTF-8 mode is the default since 3.15): strict UTF-8, no BOM
+  stripping, universal newlines (`\r\n`, lone `\r`); `\x85` / `\u2028` / `\x0b` do not end a line.
+- Difference (deny-side, accepted class like R8): a map.conf that is a file but unreadable / not UTF-8 makes Python
+  raise an uncaught `OSError` / `UnicodeDecodeError` (request: connection closed, no answer; start-up: traceback,
+  exit 1). Rust returns `PolicyError::MapUnreadable` — the request denies through the policy-error path, start-up
+  refuses. Its text `cannot read map file '<path>': <reason>` is Rust-only. Never more permissive: Python never
+  answers such a request either.
+- Difference (start-up, stricter): a non-UTF-8 `GATE_MAP` refuses to start (`ERROR: GATE_MAP: value is not valid
+  UTF-8`, after every Python check); Python would carry surrogates and fail later when printing them.
+- `serde_json` is now a normal dependency with `preserve_order`: policy-file objects iterate in document order with a
+  duplicate key keeping its first position and last value, as Python's `dict` from `json.loads` — the order of
+  `build_group_map`'s log lines (vector `shipped_duplicate_keys`).
+- Log lines go to the `log` sink in Python's order (map.conf's lines after the whole input was read, then the
+  policy file's); the server task wires the sink to stdout.
 
 ## Error type
 

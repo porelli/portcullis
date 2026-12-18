@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle_config  # noqa: E402
+import oracle_hosts  # noqa: E402
 
 
 def load_group_gate_module():
@@ -570,6 +571,7 @@ OUTPUTS = {
     "pynum": (VECTORS / "pynum.json", lambda: _json_text(oracle_config.generate_pynum_vectors())),
     "ipv4": (VECTORS / "ipv4.json", lambda: _json_text(oracle_config.generate_ipv4_vectors())),
     "pyunicode": (VECTORS / "pyunicode.json", lambda: _json_text(oracle_config.generate_pyunicode_vectors())),
+    "hosts": (VECTORS / "hosts.json", lambda: _json_text(oracle_hosts.generate_hosts_vectors())),
     "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),
     "pyunicode_tables": (SRC / "pyunicode_tables.rs", oracle_config.generate_pyunicode_tables_rs),
 }

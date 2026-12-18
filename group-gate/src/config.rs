@@ -11,6 +11,7 @@
 //! ruling), then R9 (CRL URLs other than `http://`). A value that isn't
 //! UTF-8 is refused as it is read (I3).
 
+use crate::hosts::valid_hostname;
 use crate::pyfmt::py_repr_str;
 use crate::pyipaddress::IPv4Network;
 use crate::pynum::{py_float, py_int, PyInt};
@@ -121,6 +122,10 @@ pub struct Config {
     pub crl_refresh_seconds: f64,
     /// DENY_USERS.
     pub deny_users: BTreeSet<String>,
+    /// GATE_MAP (default ""), the map.conf override `load_static_map()`
+    /// reads at every call (Python: `os.environ.get("GATE_MAP", "")`; the
+    /// environment never changes, so reading it once is the same).
+    pub gate_map: String,
     /// VPN_RESERVED: VPN_RESERVED_DEFAULT + GATE_CORE_SUBNETS `.split()`.
     pub vpn_reserved: Vec<IPv4Network>,
     /// VPN_MODE.
@@ -264,6 +269,9 @@ impl Config {
             ))
             .into());
         }
+        // GATE_MAP: Python reads it only at request time, so its only
+        // refusal (not UTF-8, I3) comes after every Python check.
+        let gate_map = read("GATE_MAP", "")?;
         if crl_urls
             .iter()
             .chain(delta_crl_urls.iter())
@@ -288,6 +296,7 @@ impl Config {
             opened_prune_days,
             crl_refresh_seconds,
             deny_users,
+            gate_map,
             vpn_reserved,
             vpn_mode,
             vpn_public_enrol,
@@ -376,24 +385,6 @@ fn startup_problem(
         }
     }
     None
-}
-
-/// `LABEL_RE` fullmatch: `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?`.
-pub fn valid_label(label: &str) -> bool {
-    let b = label.as_bytes();
-    let alnum = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    (1..=63).contains(&b.len())
-        && b.first().is_some_and(alnum)
-        && b.last().is_some_and(alnum)
-        && b.iter().all(|c| alnum(c) || *c == b'-')
-}
-
-/// `valid_hostname()` (`HOSTNAME_RE` fullmatch): lowercase, at least two
-/// labels, at most 253 characters, no trailing dot.
-pub fn valid_hostname(value: &str) -> bool {
-    (1..=253).contains(&value.len())
-        && value.split('.').count() >= 2
-        && value.split('.').all(valid_label)
 }
 
 #[cfg(test)]
