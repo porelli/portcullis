@@ -3,8 +3,29 @@
 //! This module provides a simple counter registry that produces Prometheus-compatible
 //! text output, matching the Python implementation byte-for-byte.
 
+use crate::pyfmt::py_float_repr;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+/// CRL-related gauge values.
+#[derive(Debug, Clone)]
+pub struct CrlGauges {
+    /// Unix timestamp of the last successful CRL fetch.
+    pub last_success: f64,
+    /// Unix timestamp of the earliest nextUpdate (0 if None).
+    pub next_update: f64,
+    /// Number of revoked serials in the cached CRLs.
+    pub revoked_serials: usize,
+}
+
+/// Gauge values supplied by the caller for rendering.
+#[derive(Debug, Clone)]
+pub struct Gauges {
+    /// CRL cache gauges (None when no CRL cache exists).
+    pub crl: Option<CrlGauges>,
+    /// Number of serials in the revoked-serials file (None when unreadable).
+    pub revoked_file_serials: Option<usize>,
+}
 
 /// Thread-safe metrics registry.
 ///
@@ -63,8 +84,9 @@ impl Metrics {
     /// - Sorted labels within each metric
     /// - Proper escaping of backslashes and quotes in label values
     /// - Zero-default counters (even with no samples)
-    /// - Rust-only `group_gate_panics_total` counter appended last
-    pub fn render(&self) -> String {
+    /// - Rust-only `group_gate_panics_total` counter (after counters, before gauges)
+    /// - Python gauge families at the end
+    pub fn render(&self, gauges: &Gauges) -> String {
         let values = self
             .inner
             .values
@@ -163,6 +185,64 @@ impl Metrics {
             }
         }
 
+        // Python gauge families
+        // group_gate_crl_enabled (always present)
+        lines.push(
+            "# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL."
+                .to_string(),
+        );
+        lines.push("# TYPE group_gate_crl_enabled gauge".to_string());
+        let crl_enabled = if gauges.crl.is_some() { 1.0 } else { 0.0 };
+        lines.push(format!(
+            "group_gate_crl_enabled {}",
+            format_gauge_value(crl_enabled)
+        ));
+
+        // CRL-specific gauges (only when CRL cache exists)
+        if let Some(ref crl) = gauges.crl {
+            lines.push(
+                "# HELP group_gate_crl_last_success_timestamp_seconds Unix time of the last successful CRL fetch, oldest of full and delta CRL (0 = never)."
+                    .to_string(),
+            );
+            lines.push("# TYPE group_gate_crl_last_success_timestamp_seconds gauge".to_string());
+            lines.push(format!(
+                "group_gate_crl_last_success_timestamp_seconds {}",
+                format_gauge_value(crl.last_success)
+            ));
+
+            lines.push(
+                "# HELP group_gate_crl_next_update_timestamp_seconds Earliest nextUpdate of the cached full / delta CRL (0 = unknown)."
+                    .to_string(),
+            );
+            lines.push("# TYPE group_gate_crl_next_update_timestamp_seconds gauge".to_string());
+            lines.push(format!(
+                "group_gate_crl_next_update_timestamp_seconds {}",
+                format_gauge_value(crl.next_update)
+            ));
+
+            lines.push(
+                "# HELP group_gate_crl_revoked_serials Revoked serials in the cached CRLs (full + delta, deduplicated)."
+                    .to_string(),
+            );
+            lines.push("# TYPE group_gate_crl_revoked_serials gauge".to_string());
+            lines.push(format!(
+                "group_gate_crl_revoked_serials {}",
+                format_gauge_value(crl.revoked_serials as f64)
+            ));
+        }
+
+        // group_gate_revoked_file_serials (always present, -1 when unreadable)
+        lines.push(
+            "# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied)."
+                .to_string(),
+        );
+        lines.push("# TYPE group_gate_revoked_file_serials gauge".to_string());
+        let file_serials = gauges.revoked_file_serials.map_or(-1.0, |n| n as f64);
+        lines.push(format!(
+            "group_gate_revoked_file_serials {}",
+            format_gauge_value(file_serials)
+        ));
+
         lines.join("\n") + "\n"
     }
 }
@@ -190,6 +270,20 @@ fn format_metric(name: &str, labels: &[(String, String)], value: u64) -> String 
     }
 }
 
+/// Format a gauge value using Python's repr() style.
+///
+/// Python's _fmt method converts to float, then uses int() if the value is an integer,
+/// otherwise repr(float). This matches that behavior.
+fn format_gauge_value(value: f64) -> String {
+    // If it's an integer in range, format as int
+    if value.is_finite() && value == value.trunc() && value.abs() < 1e15 {
+        format!("{}", value as i64)
+    } else {
+        // Otherwise use Python's float repr
+        py_float_repr(value)
+    }
+}
+
 /// Escape backslashes and quotes in label values per Prometheus format.
 fn escape_label_value(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
@@ -200,10 +294,18 @@ fn escape_label_value(value: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Helper to create test gauges with typical values.
+    fn test_gauges() -> Gauges {
+        Gauges {
+            crl: None,
+            revoked_file_serials: Some(0),
+        }
+    }
+
     #[test]
     fn test_new_metrics() {
         let m = Metrics::new();
-        let output = m.render();
+        let output = m.render(&test_gauges());
         // Should contain all families with zero defaults
         assert!(output.contains("group_gate_policy_load_errors_total 0"));
         assert!(output.contains("group_gate_panics_total 0"));
@@ -216,7 +318,7 @@ mod tests {
             "group_gate_requests_total",
             &[("endpoint", "gate"), ("result", "allow")],
         );
-        let output = m.render();
+        let output = m.render(&test_gauges());
         assert!(output.contains("group_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1"));
     }
 
@@ -226,7 +328,7 @@ mod tests {
         m.inc("group_gate_denials_total", &[("reason", "group")]);
         m.inc("group_gate_denials_total", &[("reason", "group")]);
         m.inc("group_gate_denials_total", &[("reason", "group")]);
-        let output = m.render();
+        let output = m.render(&test_gauges());
         assert!(output.contains("group_gate_denials_total{reason=\"group\"} 3"));
     }
 
@@ -242,7 +344,7 @@ mod tests {
             "group_gate_requests_total",
             &[("endpoint", "gate"), ("result", "stepup")],
         );
-        let output = m.render();
+        let output = m.render(&test_gauges());
         // Both should increment the same counter
         assert!(output.contains("group_gate_requests_total{endpoint=\"gate\",result=\"stepup\"} 2"));
     }
@@ -253,7 +355,7 @@ mod tests {
         m.inc("group_gate_denials_total", &[("reason", "quote\"test")]);
         m.inc("group_gate_denials_total", &[("reason", "backslash\\test")]);
         m.inc("group_gate_denials_total", &[("reason", "both\\\"test")]);
-        let output = m.render();
+        let output = m.render(&test_gauges());
         assert!(output.contains("reason=\"quote\\\"test\""));
         assert!(output.contains("reason=\"backslash\\\\test\""));
         assert!(output.contains("reason=\"both\\\\\\\"test\""));
@@ -263,7 +365,7 @@ mod tests {
     fn test_zero_default_families() {
         let m = Metrics::new();
         // Don't increment these, they should still appear
-        let output = m.render();
+        let output = m.render(&test_gauges());
         assert!(output.contains("group_gate_policy_load_errors_total 0"));
         assert!(output.contains("group_gate_crl_fetch_failures_total 0"));
         assert!(output.contains("group_gate_opened_log_failures_total 0"));
@@ -272,7 +374,7 @@ mod tests {
     #[test]
     fn test_panics_total_rust_only() {
         let m = Metrics::new();
-        let output = m.render();
+        let output = m.render(&test_gauges());
         // Should have its own HELP/TYPE lines
         assert!(output.contains(
             "# HELP group_gate_panics_total Request handlers that panicked (answered 500)."
@@ -283,15 +385,32 @@ mod tests {
 
     #[test]
     fn metrics_text_matches_python() {
-        // Load the oracle vector
+        // Load the oracle vector (new structure with metrics, metrics_no_crl, etc.)
         let vectors_json = include_str!("../tests/vectors/metrics.json");
         let vectors: serde_json::Value =
             serde_json::from_str(vectors_json).expect("Failed to parse metrics.json");
 
-        let script = vectors["script"]
+        let metrics_vec = &vectors["metrics"];
+        let script = metrics_vec["script"]
             .as_array()
             .expect("script should be array");
-        let expected_output = vectors["output"].as_str().expect("output should be string");
+        let expected_output = metrics_vec["output"]
+            .as_str()
+            .expect("output should be string");
+
+        // Extract gauges from vector
+        let gauges_obj = &metrics_vec["gauges"];
+        let crl_obj = gauges_obj["crl"].as_object();
+        let gauges = Gauges {
+            crl: crl_obj.map(|crl| CrlGauges {
+                last_success: crl["last_success"].as_f64().expect("last_success"),
+                next_update: crl["next_update"].as_f64().expect("next_update"),
+                revoked_serials: crl["revoked_serials"].as_u64().expect("revoked_serials") as usize,
+            }),
+            revoked_file_serials: gauges_obj["revoked_file_serials"]
+                .as_u64()
+                .map(|n| n as usize),
+        };
 
         // Create metrics and replay the script
         let m = Metrics::new();
@@ -321,13 +440,10 @@ mod tests {
         }
 
         // Get the actual output
-        let actual = m.render();
+        let actual = m.render(&gauges);
 
-        // The Python output includes gauges (crl_enabled, revoked_file_serials, etc)
-        // which are runtime state. We need to strip the Rust-only group_gate_panics_total
-        // from actual before comparing, and strip the Python gauges from expected.
-
-        // Strip group_gate_panics_total from actual
+        // Strip the Rust-only group_gate_panics_total family from actual
+        // The Python output now includes gauges, so we keep those for comparison
         let actual_lines: Vec<&str> = actual.lines().collect();
         let mut actual_without_panics = Vec::new();
         let mut skip = false;
@@ -344,20 +460,9 @@ mod tests {
         }
         let actual_without_panics = actual_without_panics.join("\n") + "\n";
 
-        // Strip Python gauges from expected (everything after opened_log_failures_total)
-        let expected_lines: Vec<&str> = expected_output.lines().collect();
-        let mut expected_counters_only = Vec::new();
-        for line in expected_lines {
-            expected_counters_only.push(line);
-            if line.starts_with("group_gate_opened_log_failures_total") {
-                break;
-            }
-        }
-        let expected_counters_only = expected_counters_only.join("\n") + "\n";
-
-        // Now compare
+        // Compare byte-for-byte with Python output (which includes gauges)
         assert_eq!(
-            actual_without_panics, expected_counters_only,
+            actual_without_panics, expected_output,
             "Rust metrics output should match Python byte-for-byte"
         );
     }
@@ -365,7 +470,7 @@ mod tests {
     #[test]
     fn test_panics_total_format() {
         let m = Metrics::new();
-        let output = m.render();
+        let output = m.render(&test_gauges());
 
         // Find the panics_total section
         let lines: Vec<&str> = output.lines().collect();
@@ -425,7 +530,7 @@ mod tests {
             handle.join().unwrap();
         }
 
-        let output = m.render();
+        let output = m.render(&test_gauges());
         // Should have exactly 1000 increments
         assert!(
             output.contains("group_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1000")

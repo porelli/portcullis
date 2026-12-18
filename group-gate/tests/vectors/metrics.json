@@ -1,88 +1,162 @@
 {
-  "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"deny\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"stepup\"} 2\ngroup_gate_requests_total{endpoint=\"portal\",result=\"allow\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\ngroup_gate_denials_total{reason=\"backslash\\\\test\"} 1\ngroup_gate_denials_total{reason=\"both\\\\\\\"test\"} 1\ngroup_gate_denials_total{reason=\"group\"} 2\ngroup_gate_denials_total{reason=\"host\"} 1\ngroup_gate_denials_total{reason=\"quote\\\"test\"} 1\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\ngroup_gate_stepups_total{reason=\"needs_stronger\"} 1\ngroup_gate_stepups_total{reason=\"stepup\"} 1\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 0\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials 0\n",
-  "script": [
-    {
-      "labels": {
-        "endpoint": "gate",
-        "result": "allow"
+  "metrics": {
+    "gauges": {
+      "crl": {
+        "last_success": 1234567890.123,
+        "next_update": 1735689600.0,
+        "revoked_serials": 2
       },
-      "name": "group_gate_requests_total"
+      "revoked_file_serials": 3
     },
-    {
-      "labels": {
-        "endpoint": "gate",
-        "result": "deny"
+    "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"deny\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"stepup\"} 2\ngroup_gate_requests_total{endpoint=\"portal\",result=\"allow\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\ngroup_gate_denials_total{reason=\"backslash\\\\test\"} 1\ngroup_gate_denials_total{reason=\"both\\\\\\\"test\"} 1\ngroup_gate_denials_total{reason=\"group\"} 2\ngroup_gate_denials_total{reason=\"host\"} 1\ngroup_gate_denials_total{reason=\"quote\\\"test\"} 1\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\ngroup_gate_stepups_total{reason=\"needs_stronger\"} 1\ngroup_gate_stepups_total{reason=\"stepup\"} 1\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 1\n# HELP group_gate_crl_last_success_timestamp_seconds Unix time of the last successful CRL fetch, oldest of full and delta CRL (0 = never).\n# TYPE group_gate_crl_last_success_timestamp_seconds gauge\ngroup_gate_crl_last_success_timestamp_seconds 1234567890.123\n# HELP group_gate_crl_next_update_timestamp_seconds Earliest nextUpdate of the cached full / delta CRL (0 = unknown).\n# TYPE group_gate_crl_next_update_timestamp_seconds gauge\ngroup_gate_crl_next_update_timestamp_seconds 1735689600\n# HELP group_gate_crl_revoked_serials Revoked serials in the cached CRLs (full + delta, deduplicated).\n# TYPE group_gate_crl_revoked_serials gauge\ngroup_gate_crl_revoked_serials 2\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials 3\n",
+    "script": [
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "allow"
+        },
+        "name": "group_gate_requests_total"
       },
-      "name": "group_gate_requests_total"
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "deny"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "endpoint": "portal",
+          "result": "allow"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "reason": "group"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "host"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "group"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "stepup"
+        },
+        "name": "group_gate_stepups_total"
+      },
+      {
+        "labels": {
+          "reason": "needs_stronger"
+        },
+        "name": "group_gate_stepups_total"
+      },
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "stepup"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "stepup"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "reason": "quote\"test"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "backslash\\test"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "both\\\"test"
+        },
+        "name": "group_gate_denials_total"
+      }
+    ]
+  },
+  "metrics_no_crl": {
+    "gauges": {
+      "crl": null,
+      "revoked_file_serials": 1
     },
-    {
-      "labels": {
-        "endpoint": "portal",
-        "result": "allow"
+    "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 0\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials 1\n",
+    "script": [
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "allow"
+        },
+        "name": "group_gate_requests_total"
+      }
+    ]
+  },
+  "metrics_unreadable": {
+    "gauges": {
+      "crl": {
+        "last_success": 1500000000.0,
+        "next_update": null,
+        "revoked_serials": 5
       },
-      "name": "group_gate_requests_total"
+      "revoked_file_serials": null
     },
-    {
-      "labels": {
-        "reason": "group"
-      },
-      "name": "group_gate_denials_total"
-    },
-    {
-      "labels": {
-        "reason": "host"
-      },
-      "name": "group_gate_denials_total"
-    },
-    {
-      "labels": {
-        "reason": "group"
-      },
-      "name": "group_gate_denials_total"
-    },
-    {
-      "labels": {
-        "reason": "stepup"
-      },
-      "name": "group_gate_stepups_total"
-    },
-    {
-      "labels": {
-        "reason": "needs_stronger"
-      },
-      "name": "group_gate_stepups_total"
-    },
-    {
-      "labels": {
-        "endpoint": "gate",
-        "result": "stepup"
-      },
-      "name": "group_gate_requests_total"
-    },
-    {
-      "labels": {
-        "endpoint": "gate",
-        "result": "stepup"
-      },
-      "name": "group_gate_requests_total"
-    },
-    {
-      "labels": {
-        "reason": "quote\"test"
-      },
-      "name": "group_gate_denials_total"
-    },
-    {
-      "labels": {
-        "reason": "backslash\\test"
-      },
-      "name": "group_gate_denials_total"
-    },
-    {
-      "labels": {
-        "reason": "both\\\"test"
-      },
-      "name": "group_gate_denials_total"
-    }
-  ]
+    "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"deny\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 1\n# HELP group_gate_crl_last_success_timestamp_seconds Unix time of the last successful CRL fetch, oldest of full and delta CRL (0 = never).\n# TYPE group_gate_crl_last_success_timestamp_seconds gauge\ngroup_gate_crl_last_success_timestamp_seconds 1500000000\n# HELP group_gate_crl_next_update_timestamp_seconds Earliest nextUpdate of the cached full / delta CRL (0 = unknown).\n# TYPE group_gate_crl_next_update_timestamp_seconds gauge\ngroup_gate_crl_next_update_timestamp_seconds 0\n# HELP group_gate_crl_revoked_serials Revoked serials in the cached CRLs (full + delta, deduplicated).\n# TYPE group_gate_crl_revoked_serials gauge\ngroup_gate_crl_revoked_serials 5\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials -1\n",
+    "script": [
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "deny"
+        },
+        "name": "group_gate_requests_total"
+      }
+    ]
+  },
+  "py_float_repr": {
+    "reprs": [
+      "0.1",
+      "1e-05",
+      "123456789.125",
+      "1e+16",
+      "2.5e-07",
+      "-1.0",
+      "1e+22",
+      "0.0",
+      "-0.0",
+      "1735689600.0",
+      "1234567890.123"
+    ],
+    "values": [
+      0.1,
+      1e-05,
+      123456789.125,
+      1e+16,
+      2.5e-07,
+      -1.0,
+      1e+22,
+      0.0,
+      -0.0,
+      1735689600.0,
+      1234567890.123
+    ]
+  }
 }
