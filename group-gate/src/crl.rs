@@ -6,14 +6,15 @@
 //! fetch runs on its own task: a request only ever reads the last applied
 //! state (a short read lock), never waits on the network.
 //!
-//! **Fetch differences (recorded in PORTING.md):** like Python's
+//! **Fetch (recorded in PORTING.md):** like Python's
 //! `urlopen(url, timeout=5)` this follows http:// redirects (urllib's
-//! targets, repeat and count limits) and, like `resp.read(16 MiB)`, reads
-//! at most 16 MiB and parses that prefix. Unlike it, a redirect to https
-//! / ftp fails (no TLS client), `http_proxy` / `no_proxy` are ignored,
-//! and 5 s bounds the whole fetch (Python: each socket operation). A
-//! failure keeps the last good list, which stops counting an hour past
-//! its nextUpdate.
+//! targets, repeat and count limits), times out each socket operation
+//! after 5 s and, like `resp.read(16 MiB)`, parses at most 16 MiB. A
+//! failure urllib shares keeps the last good list, as Python; a failure
+//! only this fetch has (`FetchError::RustOnly`: a redirect to https /
+//! ftp, an answer hyper refuses and http.client accepts, the 60 s cap)
+//! makes the cache not ready until that list is read again — Python
+//! would hold a newer list by then. Config refuses proxy variables.
 
 use crate::certs::{CaFiles, CaPaths, RevokedFile};
 use crate::metrics::{CrlGauges, Gauges, Metrics};
@@ -41,6 +42,10 @@ pub struct SourceState {
     pub last_success: f64,
     /// The CRL's own nextUpdate.
     pub next_update: Option<f64>,
+    /// A fetch failed where Python's urllib would have read the list
+    /// (`FetchError::RustOnly`) since the last good one: the cache isn't
+    /// ready until this list is read again (Rust-only state).
+    pub rust_only_failure: bool,
 }
 
 /// A CRL URL and whether it is a GATE_DELTA_CRL_URLS entry.
@@ -58,6 +63,8 @@ pub struct CrlCache {
     sources: Vec<Source>,
     interval: f64,
     state: RwLock<Vec<SourceState>>,
+    /// Per socket operation, whole fetch.
+    limits: (Duration, Duration),
 }
 
 impl CrlCache {
@@ -79,7 +86,14 @@ impl CrlCache {
             sources,
             interval: interval.max(1.0),
             state: RwLock::new(state),
+            limits: (CRL_FETCH_TIMEOUT, CRL_FETCH_TOTAL),
         }
+    }
+
+    /// The same cache with other fetch limits (tests).
+    pub fn with_fetch_limits(mut self, per_op: Duration, total: Duration) -> CrlCache {
+        self.limits = (per_op, total);
+        self
     }
 
     /// `CRL_CACHE`: None when no list is configured.
@@ -105,12 +119,15 @@ impl CrlCache {
     }
 
     /// `ready`: every list read, none past nextUpdate + CRL_STALE_GRACE (a
-    /// list without nextUpdate is never ready).
+    /// list without nextUpdate is never ready); Rust-only: and no list's
+    /// last fetch failed where Python would have read it.
     pub fn ready(&self, now: f64) -> bool {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         !state.is_empty()
             && state.iter().all(|s| {
-                s.last_success > 0.0 && s.next_update.is_some_and(|n| now <= n + CRL_STALE_GRACE)
+                s.last_success > 0.0
+                    && !s.rust_only_failure
+                    && s.next_update.is_some_and(|n| now <= n + CRL_STALE_GRACE)
             })
     }
 
@@ -152,11 +169,12 @@ impl CrlCache {
     }
 
     /// The end of `CrlSource.refresh` for source `index`: `fetched` is the
-    /// body read (or the fetch's error text `Type: message`).
+    /// body read, or why the fetch failed. A CRL that doesn't parse fails
+    /// as in Python (the same bytes, the same parser).
     pub fn apply(
         &self,
         index: usize,
-        fetched: Result<Vec<u8>, String>,
+        fetched: Result<Vec<u8>, FetchError>,
         now: f64,
         metrics: &Metrics,
         log: &mut dyn FnMut(String),
@@ -165,8 +183,8 @@ impl CrlCache {
             return false;
         };
         let parsed = fetched.and_then(|data| {
-            let info = parse_crl(&data).map_err(|e| e.to_string())?;
-            let issuer = info.issuer.map_err(|e| e.to_string())?;
+            let info = parse_crl(&data).map_err(|e| FetchError::Shared(e.to_string()))?;
+            let issuer = info.issuer.map_err(|e| FetchError::Shared(e.to_string()))?;
             Ok((info.serials, info.next_update, issuer))
         });
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -174,7 +192,7 @@ impl CrlCache {
             return false;
         };
         match parsed {
-            Err(err) => {
+            Err(FetchError::Shared(err)) => {
                 metrics.inc("group_gate_crl_fetch_failures_total", &[]);
                 if src.last_error.as_deref() != Some(err.as_str()) {
                     log(format!(
@@ -184,6 +202,21 @@ impl CrlCache {
                     ));
                 }
                 src.last_error = Some(err);
+                false
+            }
+            Err(FetchError::RustOnly(err)) => {
+                // Python would hold a newer list now: no certificate counts
+                // until this one is read again (its serials still revoke).
+                metrics.inc("group_gate_crl_fetch_failures_total", &[]);
+                if src.last_error.as_deref() != Some(err.as_str()) || !src.rust_only_failure {
+                    log(format!(
+                        "group-gate: CRL fetch from {} failed ({err}) where Python's urllib would have read it; no certificate counts until it is read again ({} serials kept)",
+                        source.url,
+                        src.serials.len()
+                    ));
+                }
+                src.last_error = Some(err);
+                src.rust_only_failure = true;
                 false
             }
             Ok((serials, next_update, issuer)) => {
@@ -202,6 +235,7 @@ impl CrlCache {
                     last_error: None,
                     last_success: now,
                     next_update,
+                    rust_only_failure: false,
                 };
                 true
             }
@@ -218,7 +252,7 @@ impl CrlCache {
     ) -> bool {
         let mut all = true;
         for (index, source) in self.sources.iter().enumerate() {
-            let fetched = fetch(&source.url).await;
+            let fetched = fetch_with(&source.url, self.limits.0, self.limits.1).await;
             let ok = self.apply(index, fetched, now(), metrics, &mut |s| log(s));
             all = all && ok;
         }
@@ -247,20 +281,67 @@ impl CrlCache {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs_f64(self.interval)).await;
+            // Python: time.sleep(NaN / inf) raises and ends the thread
+            // (Config refuses such values; this is the backstop).
+            let Ok(pause) = Duration::try_from_secs_f64(self.interval) else {
+                log(format!(
+                    "group-gate: the CRL refresh interval {} can't be slept; the revocation lists stop refreshing",
+                    self.interval
+                ));
+                return;
+            };
+            tokio::time::sleep(pause).await;
         }
     }
 }
 
 // ── The fetch ────────────────────────────────────────────────────────
 
+/// Why a fetch failed, by what Python's urllib would have done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchError {
+    /// urllib fails too (connection refused, HTTP error status, a socket
+    /// operation over 5 s, a redirect loop, a refused redirect scheme):
+    /// the last good list is kept, as Python keeps it.
+    Shared(String),
+    /// Only this fetch fails — urllib would have read a list (a redirect
+    /// to https / ftp, an answer http.client accepts and hyper refuses, the
+    /// 60 s cap, anything not classified): the source is marked and no
+    /// certificate counts until it is read again (deny side).
+    RustOnly(String),
+}
+
+impl FetchError {
+    /// The `Type: message` text logged.
+    pub fn text(&self) -> &str {
+        match self {
+            FetchError::Shared(t) | FetchError::RustOnly(t) => t,
+        }
+    }
+}
+
+/// The overall cap of one fetch (Rust-only; urllib has none).
+pub const CRL_FETCH_TOTAL: Duration = Duration::from_secs(60);
+
 /// `urlopen(url, timeout=5).read(16 MiB)` (http:// only): the first
-/// `CRL_BODY_MAX` bytes of a 2xx answer, or the error's `Type: message`,
-/// within `CRL_FETCH_TIMEOUT` in all.
-pub async fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    match tokio::time::timeout(CRL_FETCH_TIMEOUT, fetch_following(url)).await {
+/// `CRL_BODY_MAX` bytes of a 2xx answer. 5 s per socket operation
+/// (connect, each read, each write) as urllib, 60 s for the whole fetch.
+pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchError> {
+    fetch_with(url, CRL_FETCH_TIMEOUT, CRL_FETCH_TOTAL).await
+}
+
+/// `fetch` with other limits (tests).
+pub async fn fetch_with(
+    url: &str,
+    per_op: Duration,
+    total: Duration,
+) -> Result<Vec<u8>, FetchError> {
+    match tokio::time::timeout(total, fetch_following(url, per_op)).await {
         Ok(r) => r,
-        Err(_) => Err("TimeoutError: timed out".to_string()),
+        Err(_) => Err(FetchError::RustOnly(format!(
+            "TimeoutError: the whole fetch took over {} s",
+            total.as_secs_f64()
+        ))),
     }
 }
 
@@ -271,23 +352,32 @@ const MAX_REDIRECTIONS: usize = 10;
 /// urllib's redirect handling: 301 / 302 / 303 / 307 / 308 with a
 /// `Location` (else `URI`) header are followed, the target joined to the
 /// current URL; a URL already visited 4 times or a 10th distinct one ends
-/// it. A target urllib would fetch over https / ftp fails here (no TLS
-/// client: deny side, the last good list is kept).
-async fn fetch_following(url: &str) -> Result<Vec<u8>, String> {
+/// it. A target urllib would fetch over https / ftp is Rust-only (no TLS
+/// client; ruling (b): not ready).
+async fn fetch_following(url: &str, per_op: Duration) -> Result<Vec<u8>, FetchError> {
     let mut visited: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut current = url.to_string();
     loop {
-        match get_once(&current).await? {
+        match get_once(&current, per_op).await? {
             Answer::Body(body) => return Ok(body),
             Answer::Redirect(code, reason, location) => {
                 let redirect_error = || format!("HTTPError: HTTP Error {code}: {reason}");
-                let location = location.ok_or_else(redirect_error)?;
-                let next = join_redirect(&current, &location).ok_or_else(redirect_error)?;
+                let location = location.ok_or_else(|| FetchError::Shared(redirect_error()))?;
+                let next = match join_redirect(&current, &location) {
+                    RedirectTarget::Http(next) => next,
+                    RedirectTarget::Refused => return Err(FetchError::Shared(redirect_error())),
+                    RedirectTarget::Unsupported => {
+                        return Err(FetchError::RustOnly(format!(
+                            "{}: urllib would follow this redirect, this fetch can't",
+                            redirect_error()
+                        )))
+                    }
+                };
                 let seen = visited.get(&next).copied().unwrap_or(0);
                 if seen >= MAX_REPEATS || visited.len() >= MAX_REDIRECTIONS {
-                    return Err(format!(
+                    return Err(FetchError::Shared(format!(
                         "HTTPError: HTTP Error {code}: The HTTP server returned a redirect error that would lead to an infinite loop."
-                    ));
+                    )));
                 }
                 visited.insert(next.clone(), seen.saturating_add(1));
                 current = next;
@@ -296,9 +386,31 @@ async fn fetch_following(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// `urljoin(current, location)` for the targets this fetch can follow
-/// (http only); None for every other scheme.
-pub fn join_redirect(current: &str, location: &str) -> Option<String> {
+/// Where a redirect leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedirectTarget {
+    /// An http:// URL, both follow it.
+    Http(String),
+    /// urllib refuses it too (a scheme other than http / https / ftp).
+    Refused,
+    /// urllib would follow it (https, ftp), this fetch can't.
+    Unsupported,
+}
+
+/// `urljoin(current, location)` as `HTTPRedirectHandler.http_error_302`
+/// computes it.
+pub fn join_redirect(current: &str, location: &str) -> RedirectTarget {
+    match join_http(current, location) {
+        Ok(Some(url)) => RedirectTarget::Http(url),
+        Ok(None) => RedirectTarget::Refused,
+        Err(()) => RedirectTarget::Unsupported,
+    }
+}
+
+/// Ok(Some) = an http target, Ok(None) = urllib refuses, Err = urllib
+/// follows and this fetch can't.
+#[allow(clippy::result_unit_err)]
+fn join_http(current: &str, location: &str) -> Result<Option<String>, ()> {
     // urlsplit's clean-up, then http_error_302's quote(…, iso-8859-1,
     // safe=punctuation) (the header text is latin-1).
     let location: String = location
@@ -311,18 +423,18 @@ pub fn join_redirect(current: &str, location: &str) -> Option<String> {
         if c.is_ascii_alphanumeric() || c.is_ascii_punctuation() {
             quoted.push(c);
         } else {
-            let b = u8::try_from(u32::from(c)).ok()?;
+            let b = u8::try_from(u32::from(c)).map_err(|_| ())?;
             quoted.push_str(&format!("%{b:02X}"));
         }
     }
     let (scheme, rest) = split_scheme(&quoted);
-    let base = split_url(current)?;
+    let base = split_url(current).ok_or(())?;
     let target = match scheme.as_deref() {
         // https / ftp: urllib would follow, this fetch can't (no TLS).
-        Some("https") | Some("ftp") => return None,
+        Some("https") | Some("ftp") => return Err(()),
         Some("http") | None => {
             if let Some(after) = rest.strip_prefix("//") {
-                let mut t = split_url(&format!("http://{after}"))?;
+                let mut t = split_url(&format!("http://{after}")).ok_or(())?;
                 if t.path.is_empty() {
                     t.path = "/".to_string();
                 }
@@ -333,9 +445,9 @@ pub fn join_redirect(current: &str, location: &str) -> Option<String> {
                 resolve(&base, rest)
             }
         }
-        Some(_) => return None,
+        Some(_) => return Ok(None),
     };
-    Some(target.unsplit())
+    Ok(Some(target.unsplit()))
 }
 
 /// urlsplit's scheme: up to the first `:` when it is a letter followed by
@@ -488,20 +600,135 @@ enum Answer {
     Redirect(u16, &'static str, Option<String>),
 }
 
-async fn get_once(url: &str) -> Result<Answer, String> {
+/// A socket whose every read / write fails with `TimedOut` after `per_op`
+/// without progress (urllib's `timeout=5` is the socket's timeout: each
+/// operation, not the whole fetch).
+struct TimeoutIo {
+    inner: tokio::net::TcpStream,
+    per_op: Duration,
+    read: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    write: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+fn timed_out() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out")
+}
+
+/// `ready` of an operation, or its timeout once `per_op` passed pending.
+fn with_timeout<T>(
+    ready: std::task::Poll<std::io::Result<T>>,
+    timer: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    per_op: Duration,
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<std::io::Result<T>> {
+    use std::future::Future;
+    use std::task::Poll;
+    match ready {
+        Poll::Ready(r) => {
+            *timer = None;
+            Poll::Ready(r)
+        }
+        Poll::Pending => {
+            let sleep = timer.get_or_insert_with(|| Box::pin(tokio::time::sleep(per_op)));
+            match sleep.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    *timer = None;
+                    Poll::Ready(Err(timed_out()))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for TimeoutIo {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let ready = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        with_timeout(ready, &mut this.read, this.per_op, cx)
+    }
+}
+
+impl tokio::io::AsyncWrite for TimeoutIo {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let ready = std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
+        with_timeout(ready, &mut this.write, this.per_op, cx)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let ready = std::pin::Pin::new(&mut this.inner).poll_flush(cx);
+        with_timeout(ready, &mut this.write, this.per_op, cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// A socket error: the kinds urllib meets the same way are shared (the
+/// socket timeout, a refused / reset / aborted connection); anything else
+/// is Rust-only.
+fn io_failure(e: &std::io::Error) -> FetchError {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::TimedOut => FetchError::Shared("TimeoutError: timed out".to_string()),
+        ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::NotConnected => FetchError::Shared(format!("URLError: <urlopen error {e}>")),
+        _ => FetchError::RustOnly(format!("OSError: {e}")),
+    }
+}
+
+/// A hyper error: a socket error under it is classified as one; every
+/// other (a parse or incomplete-message error: obs-fold headers, header
+/// names with a space, a body shorter than its Content-Length, …, which
+/// http.client accepts or answers differently) is Rust-only.
+fn hyper_failure(e: &hyper::Error) -> FetchError {
+    use std::error::Error;
+    let mut source = e.source();
+    while let Some(s) = source {
+        if let Some(io) = s.downcast_ref::<std::io::Error>() {
+            return io_failure(io);
+        }
+        source = s.source();
+    }
+    FetchError::RustOnly(format!(
+        "HTTPError: hyper refused the answer ({e}); http.client may accept it"
+    ))
+}
+
+async fn get_once(url: &str, per_op: Duration) -> Result<Answer, FetchError> {
     use http_body_util::BodyExt;
-    let url_error = |e: &dyn std::fmt::Display| format!("URLError: <urlopen error {e}>");
+    let rust_only = |what: &str| FetchError::RustOnly(format!("ValueError: {what}"));
     // Request.full_url drops the fragment.
     let url = url.split('#').next().unwrap_or_default();
     let uri: hyper::Uri = url
         .parse()
-        .map_err(|e| format!("ValueError: unknown url ({e})"))?;
+        .map_err(|e| rust_only(&format!("hyper can't use this URL ({e})")))?;
     if uri.scheme_str() != Some("http") {
-        return Err("URLError: <urlopen error unknown url type>".to_string());
+        return Err(rust_only("not an http:// URL"));
     }
     let authority = uri
         .authority()
-        .ok_or_else(|| "URLError: <urlopen error no host given>".to_string())?
+        .ok_or_else(|| rust_only("no host in the URL"))?
         .clone();
     let host = authority
         .host()
@@ -509,25 +736,46 @@ async fn get_once(url: &str) -> Result<Answer, String> {
         .trim_end_matches(']')
         .to_string();
     let port = authority.port_u16().unwrap_or(80);
+    // urllib's Host header: host[:port], never the userinfo.
+    let host_header = match authority.port() {
+        Some(p) => format!("{}:{}", authority.host(), p.as_str()),
+        None => authority.host().to_string(),
+    };
     let path = uri
         .path_and_query()
         .map_or("/".to_string(), |p| p.as_str().to_string());
-    let stream = tokio::net::TcpStream::connect((host.as_str(), port))
-        .await
-        .map_err(|e| url_error(&e))?;
-    let io = hyper_util::rt::TokioIo::new(stream);
+    let stream = match tokio::time::timeout(
+        per_op,
+        tokio::net::TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    {
+        Err(_) => return Err(FetchError::Shared("TimeoutError: timed out".to_string())),
+        // Refused, unreachable, no such host: urllib's URLError too.
+        Ok(Err(e)) => return Err(FetchError::Shared(format!("URLError: <urlopen error {e}>"))),
+        Ok(Ok(s)) => s,
+    };
+    let io = hyper_util::rt::TokioIo::new(TimeoutIo {
+        inner: stream,
+        per_op,
+        read: None,
+        write: None,
+    });
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
-        .map_err(|e| url_error(&e))?;
+        .map_err(|e| hyper_failure(&e))?;
     let driver = tokio::spawn(conn);
     let result = async {
         let req = hyper::Request::get(path)
-            .header(hyper::header::HOST, authority.as_str())
+            .header(hyper::header::HOST, host_header)
             .header(hyper::header::USER_AGENT, "group-gate")
             .header(hyper::header::CONNECTION, "close")
             .body(http_body_util::Empty::<bytes::Bytes>::new())
-            .map_err(|e| url_error(&e))?;
-        let resp = sender.send_request(req).await.map_err(|e| url_error(&e))?;
+            .map_err(|e| rust_only(&format!("hyper can't send this request ({e})")))?;
+        let resp = sender
+            .send_request(req)
+            .await
+            .map_err(|e| hyper_failure(&e))?;
         let status = resp.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             let header = |name: &str| {
@@ -546,11 +794,11 @@ async fn get_once(url: &str) -> Result<Answer, String> {
             ));
         }
         if !status.is_success() {
-            return Err(format!(
+            return Err(FetchError::Shared(format!(
                 "HTTPError: HTTP Error {}: {}",
                 status.as_u16(),
                 status.canonical_reason().unwrap_or_default()
-            ));
+            )));
         }
         let mut body = resp.into_body();
         let mut out: Vec<u8> = Vec::new();
@@ -558,7 +806,7 @@ async fn get_once(url: &str) -> Result<Answer, String> {
             let Some(frame) = body.frame().await else {
                 break;
             };
-            let frame = frame.map_err(|e| format!("IncompleteRead: {e}"))?;
+            let frame = frame.map_err(|e| hyper_failure(&e))?;
             if let Ok(data) = frame.into_data() {
                 let room = CRL_BODY_MAX.saturating_sub(out.len());
                 out.extend_from_slice(data.get(..room.min(data.len())).unwrap_or_default());

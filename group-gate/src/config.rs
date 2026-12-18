@@ -89,6 +89,18 @@ pub const OLD_CRL_VARIABLES: [&str; 2] = ["GATE_CRL_URL", "GATE_DELTA_CRL_URL"];
 /// R9's refusal.
 pub const R9_TEXT: &str = "ERROR: GATE_CRL_URLS: only http:// URLs are supported";
 
+/// The proxy variables urllib's `getproxies_environment` would use for an
+/// http:// CRL fetch (a redirect may lead to https://; `all_proxy` covers
+/// both). Any one set non-empty refuses the start (ruling (a)).
+pub const PROXY_VARIABLES: [&str; 6] = [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+];
+
 /// The configuration of a gate that may start (every check passed).
 /// `DOMAIN_OK` is always true here, so it has no field.
 #[derive(Debug, Clone, PartialEq)]
@@ -284,6 +296,18 @@ impl Config {
             .any(|u| !u.starts_with("http://"))
         {
             return Err(ImportError(R9_TEXT.to_string()).into());
+        }
+        // Ruling (CRL fetch) (a): urllib.request would send the CRL
+        // fetches through a proxy from these (`getproxies_environment`:
+        // any non-empty value); this gate has no proxy client. Checked
+        // for presence only: the value is never decoded or printed.
+        for name in PROXY_VARIABLES {
+            if get(name).is_some_and(|v| !v.is_empty()) {
+                return Err(ImportError(format!(
+                    "ERROR: {name}: is set, but group-gate fetches its CRLs without a proxy (Python's urllib would use it): unset it"
+                ))
+                .into());
+            }
         }
 
         Ok(Config {

@@ -19,7 +19,9 @@ use group_gate::certs::{
     bound_cert_method, cert_serials_from_info, format_serial, leaf_cert_cn, parse_hex_serial,
     CaFiles, CaPaths, Revocation, RevokedFile,
 };
-use group_gate::crl::{fetch, gauges, CrlCache};
+use group_gate::crl::{
+    fetch, fetch_with, gauges, join_redirect, CrlCache, FetchError, RedirectTarget,
+};
 use group_gate::metrics::Metrics;
 use group_gate::rules::Method;
 use group_gate::x509::{load_pem_x509_certificate, parse_crl};
@@ -43,12 +45,18 @@ enum Answer {
     Slow(Duration, Vec<u8>),
     /// A redirect: status and Location.
     Redirect(u16, String),
+    /// These bytes exactly, then the connection closes.
+    Raw(Vec<u8>),
+    /// 200 with the body sent in this many pieces, this long apart.
+    Trickle(Vec<u8>, usize, Duration),
 }
 
 #[derive(Clone, Default)]
 struct Vault {
     by_path: Arc<Mutex<HashMap<String, Answer>>>,
     fetched: Arc<Mutex<Vec<String>>>,
+    /// Every request's Host header.
+    hosts: Arc<Mutex<Vec<String>>>,
     port: u16,
 }
 
@@ -76,6 +84,9 @@ impl Vault {
                         if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
                             break;
                         }
+                        if let Some(host) = h.strip_prefix("host: ") {
+                            v.hosts.lock().unwrap().push(host.trim_end().to_string());
+                        }
                     }
                     v.fetched.lock().unwrap().push(path.clone());
                     let answer = v.by_path.lock().unwrap().get(&path).cloned();
@@ -95,6 +106,21 @@ impl Vault {
                                 )
                                 .as_bytes(),
                             );
+                        }
+                        Answer::Raw(bytes) => {
+                            let _ = conn.write_all(&bytes);
+                        }
+                        Answer::Trickle(body, pieces, gap) => {
+                            let _ = conn.write_all(head(200, body.len()).as_bytes());
+                            let _ = conn.flush();
+                            let size = body.len().div_ceil(pieces);
+                            for piece in body.chunks(size) {
+                                std::thread::sleep(gap);
+                                if conn.write_all(piece).is_err() {
+                                    break;
+                                }
+                                let _ = conn.flush();
+                            }
                         }
                         Answer::Slow(wait, body) => {
                             std::thread::sleep(wait);
@@ -707,19 +733,34 @@ async fn crl_slow_server_does_not_block_requests() {
 
 #[tokio::test]
 async fn only_http_urls_are_fetched() {
-    let err = fetch("https://127.0.0.1:1/crl").await.unwrap_err();
-    assert!(err.starts_with("URLError: "), "{err}");
-    // (Config refuses every URL that isn't http://, ruling R9.)
-    assert!(fetch("file:///etc/passwd").await.is_err());
+    // (Config refuses every URL that isn't http://, ruling R9.) Should one
+    // get here, it is Rust-only: no certificate counts.
+    for url in ["https://127.0.0.1:1/crl", "file:///etc/passwd"] {
+        assert!(
+            matches!(fetch(url).await, Err(FetchError::RustOnly(_))),
+            "{url}"
+        );
+    }
+    // Nothing listening: urllib fails the same way.
+    let err = fetch("http://127.0.0.1:1/crl").await.unwrap_err();
+    assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
+    assert!(err.text().starts_with("URLError: "), "{err:?}");
 }
 
 /// urllib's redirect targets (`HTTPRedirectHandler.http_error_302`:
 /// urlparse, the empty-path fix, quote, urljoin), from Python 3.15;
-/// None = refused by urllib, or (https / ftp) a target urllib follows
-/// and this fetch can't.
+/// None = refused by urllib; https / ftp: urllib follows them, this fetch
+/// can't (`Unsupported`).
 #[test]
 fn redirect_targets_match_urllib() {
     let base = "http://vault:8200/v1/pki_int/crl";
+    for location in ["https://v/x", "ftp://v/x", "HTTPS://v/x"] {
+        assert_eq!(
+            join_redirect(base, location),
+            RedirectTarget::Unsupported,
+            "{location}"
+        );
+    }
     let cases: &[(&str, Option<&str>)] = &[
         ("http://other:8200/v1/x", Some("http://other:8200/v1/x")),
         ("http://other", Some("http://other/")),
@@ -742,19 +783,17 @@ fn redirect_targets_match_urllib() {
         ("sub/./d/../e", Some("http://vault:8200/v1/pki_int/sub/e")),
         ("/abs/../z", Some("http://vault:8200/z")),
         ("a?b=c#d", Some("http://vault:8200/v1/pki_int/a?b=c#d")),
-        ("https://v/x", None),
-        ("ftp://v/x", None),
         ("file:///etc", None),
         ("mailto:x", None),
         ("x:y", None),
         ("javascript:alert(1)", None),
     ];
     for (location, want) in cases {
-        assert_eq!(
-            group_gate::crl::join_redirect(base, location).as_deref(),
-            *want,
-            "{location:?}"
-        );
+        let want = match want {
+            Some(url) => RedirectTarget::Http(url.to_string()),
+            None => RedirectTarget::Refused,
+        };
+        assert_eq!(join_redirect(base, location), want, "{location:?}");
     }
 }
 
@@ -773,15 +812,223 @@ async fn redirects_are_followed_like_urllib() {
     assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
     assert_eq!(v.take_fetched().len(), 5);
     assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
-    // To https: urllib would follow, this fetch can't — fails, list kept.
+    assert!(cache.ready(200.0), "a loop fails in urllib too");
+    // A scheme urllib refuses: shared, still ready.
+    v.set(
+        "/old",
+        Answer::Redirect(302, "file:///etc/passwd".to_string()),
+    );
+    let err = fetch(&v.url("/old")).await.unwrap_err();
+    assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
+    assert!(!cache.refresh(&m, &fixed(250.0), &quiet).await);
+    assert!(cache.ready(250.0));
+    // A redirect without Location is the HTTPError itself (shared).
+    v.set("/old", Answer::Body(302, Vec::new()));
+    let err = fetch(&v.url("/old")).await.unwrap_err();
+    assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
+    assert!(
+        err.text().starts_with("HTTPError: HTTP Error 302"),
+        "{err:?}"
+    );
+    // Ruling (b): to https urllib would follow, this fetch can't — the
+    // source failed and no certificate counts (the serials still revoke).
     v.set(
         "/old",
         Answer::Redirect(301, "https://127.0.0.1:1/crl".to_string()),
     );
     let err = fetch(&v.url("/old")).await.unwrap_err();
-    assert!(err.starts_with("HTTPError: HTTP Error 301"), "{err}");
-    // A redirect without Location is the HTTPError itself.
-    v.set("/old", Answer::Body(302, Vec::new()));
-    let err = fetch(&v.url("/old")).await.unwrap_err();
-    assert!(err.starts_with("HTTPError: HTTP Error 302"), "{err}");
+    assert!(matches!(err, FetchError::RustOnly(_)), "{err:?}");
+    assert!(
+        err.text().starts_with("HTTPError: HTTP Error 301"),
+        "{err:?}"
+    );
+    let logs = Mutex::new(Vec::new());
+    assert!(
+        !cache
+            .refresh(&m, &fixed(300.0), &|s| logs.lock().unwrap().push(s))
+            .await
+    );
+    assert!(!cache.ready(300.0));
+    assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
+    let logs = logs.into_inner().unwrap();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(
+        logs[0].ends_with("where Python's urllib would have read it; no certificate counts until it is read again (3 serials kept)"),
+        "{}",
+        logs[0]
+    );
+    // A shared failure afterwards doesn't make it ready again …
+    v.set("/old", Answer::Body(503, Vec::new()));
+    assert!(!cache.refresh(&m, &fixed(350.0), &quiet).await);
+    assert!(!cache.ready(350.0));
+    // … a good read does.
+    v.set("/old", ok("ready-empty"));
+    assert!(cache.refresh(&m, &fixed(400.0), &quiet).await);
+    assert!(cache.ready(400.0));
+}
+
+/// Review I1: answers http.client accepts and hyper may refuse. Whatever
+/// hyper does, a failure is never the keep-last-good kind: it is Rust-only
+/// and the cache stops being ready.
+#[tokio::test]
+async fn answers_http_client_accepts_never_keep_an_older_list() {
+    let crl_bytes = crl("ready-empty");
+    let with_head = |head: &str| {
+        let mut out = head.as_bytes().to_vec();
+        out.extend_from_slice(&crl_bytes);
+        out
+    };
+    let n = crl_bytes.len();
+    let cases = [
+        // Content-Length beyond the body, then close: http.client's
+        // read(amt) returns the short body.
+        (
+            "short-body",
+            with_head(&format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                n + 1000
+            )),
+        ),
+        // An obs-fold continuation line: http.client folds it in.
+        (
+            "obs-fold",
+            with_head(&format!(
+                "HTTP/1.1 200 OK\r\nX-A: a\r\n b\r\nContent-Length: {n}\r\n\r\n"
+            )),
+        ),
+        // A header name with a space: http.client accepts it.
+        (
+            "name-with-space",
+            with_head(&format!(
+                "HTTP/1.1 200 OK\r\nX A: b\r\nContent-Length: {n}\r\n\r\n"
+            )),
+        ),
+    ];
+    for (name, raw) in cases {
+        let v = Vault::start();
+        v.set("/crl", ok("ready-revoked"));
+        let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
+        let m = Metrics::new();
+        assert!(cache.refresh(&m, &fixed(100.0), &quiet).await, "{name}");
+        v.set("/crl", Answer::Raw(raw));
+        match fetch(&v.url("/crl")).await {
+            Ok(body) => {
+                // hyper read it: it must be the list Python reads.
+                assert_eq!(body, crl_bytes, "{name}");
+                assert!(cache.refresh(&m, &fixed(200.0), &quiet).await, "{name}");
+                assert!(cache.ready(200.0), "{name}");
+                assert!(cache.serials().is_empty(), "{name}");
+            }
+            Err(err) => {
+                assert!(matches!(err, FetchError::RustOnly(_)), "{name}: {err:?}");
+                assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await, "{name}");
+                assert!(!cache.ready(200.0), "{name}: no certificate may count");
+                assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]), "{name}");
+            }
+        }
+    }
+}
+
+/// Ruling (c): 5 s per socket operation (here 1 s), so a slow trickle
+/// that urllib reads is read here too; a stall past it times out as in
+/// urllib (the last good list kept, still ready).
+#[tokio::test]
+async fn timeouts_are_per_socket_operation() {
+    let v = Vault::start();
+    v.set("/crl", ok("ready-revoked"));
+    let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[])
+        .with_fetch_limits(Duration::from_secs(1), Duration::from_secs(30));
+    let m = Metrics::new();
+    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    // 4 pieces 0.6 s apart: 2.4 s in all, never 1 s without a byte.
+    v.set(
+        "/crl",
+        Answer::Trickle(crl("ready-empty"), 4, Duration::from_millis(600)),
+    );
+    let start = Instant::now();
+    assert!(cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(start.elapsed() > Duration::from_secs(2));
+    assert!(cache.serials().is_empty());
+    // A 1.5 s stall: urllib's socket timeout too.
+    v.set(
+        "/crl",
+        Answer::Trickle(crl("ready-revoked"), 2, Duration::from_millis(1500)),
+    );
+    let err = fetch_with(
+        &v.url("/crl"),
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err,
+        FetchError::Shared("TimeoutError: timed out".to_string())
+    );
+    assert!(!cache.refresh(&m, &fixed(300.0), &quiet).await);
+    assert!(
+        cache.ready(300.0),
+        "a shared failure keeps the last good list"
+    );
+}
+
+/// Ruling (c): the whole fetch is capped (60 s; here 1.5 s). urllib has no
+/// such cap and would finish the read: Rust-only, not ready.
+#[tokio::test]
+async fn the_whole_fetch_is_capped() {
+    let v = Vault::start();
+    v.set("/crl", ok("ready-revoked"));
+    let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[])
+        .with_fetch_limits(Duration::from_secs(1), Duration::from_millis(1500));
+    let m = Metrics::new();
+    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    v.set(
+        "/crl",
+        Answer::Trickle(crl("ready-empty"), 6, Duration::from_millis(500)),
+    );
+    let start = Instant::now();
+    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(start.elapsed() < Duration::from_millis(2500));
+    assert!(!cache.ready(200.0));
+    assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
+    let err = fetch_with(
+        &v.url("/crl"),
+        Duration::from_secs(1),
+        Duration::from_millis(1500),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, FetchError::RustOnly(_)), "{err:?}");
+}
+
+/// The Host header is host[:port], never the URL's userinfo.
+#[tokio::test]
+async fn host_header_has_no_userinfo() {
+    let v = Vault::start();
+    v.set("/crl", ok("ready-empty"));
+    let url = format!("http://user:secret@127.0.0.1:{}/crl", v.port);
+    assert!(fetch(&url).await.is_ok());
+    assert_eq!(*v.hosts.lock().unwrap(), [format!("127.0.0.1:{}", v.port)]);
+}
+
+/// An interval that can't be slept ends the loop with a log line (no
+/// panic in the spawned task).
+#[tokio::test]
+async fn run_forever_with_an_infinite_interval_ends() {
+    let v = Vault::start();
+    v.set("/crl", ok("ready-empty"));
+    let cache = CrlCache::new(&[v.url("/crl")], f64::INFINITY, &[]);
+    let logs = Mutex::new(Vec::new());
+    let log = |s: String| logs.lock().unwrap().push(s);
+    let m = Metrics::new();
+    let now = fixed(100.0);
+    let run = cache.run_forever(&m, &now, &log, None);
+    assert!(tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .is_ok());
+    let logs = logs.into_inner().unwrap();
+    assert_eq!(
+        logs.last().unwrap(),
+        "group-gate: the CRL refresh interval inf can't be slept; the revocation lists stop refreshing"
+    );
 }

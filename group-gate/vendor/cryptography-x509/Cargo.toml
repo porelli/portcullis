@@ -7,8 +7,9 @@
 # certificates and CRLs with these exact ASN.1 definitions and the same
 # asn1 crate version, so what parses is what Python's `cryptography`
 # parses. Only this file is ours (upstream's inherits its workspace).
-# Update: copy the same directory of the newly pinned release, bump the
-# asn1 pin to that release's Cargo.lock, rerun tests/gate_diff/oracle.py.
+# Update: the steps in group-gate/PORTING.md ("Re-vendoring
+# cryptography-x509"); tests/lockstep.rs holds the pins below equal to
+# requirements.txt, group-gate/Cargo.toml and Cargo.lock.
 
 [package]
 name = "cryptography-x509"
@@ -16,6 +17,14 @@ version = "0.51.1"
 edition = "2021"
 publish = false
 license = "Apache-2.0 OR BSD-3-Clause"
+
+# The release this copy is from, and the versions its Cargo.lock locks.
+[package.metadata.lockstep]
+cryptography = "51.0.1"
+sdist-sha256 = "1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483"
+asn1 = "0.25.1"
+asn1_derive = "0.25.1"
+pem = "4.0.0"
 
 [dependencies]
 asn1 = { version = "=0.25.1", default-features = false }

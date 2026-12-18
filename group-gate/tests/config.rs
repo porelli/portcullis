@@ -211,6 +211,49 @@ fn r9_https_crl_url_refused() {
     );
 }
 
+/// Ruling (CRL fetch) (a): Python's urllib would fetch the CRLs through a
+/// proxy from the environment; this gate can't, so it refuses to start.
+/// The value is never printed (a proxy URL can carry a password).
+#[test]
+fn proxy_environment_refused() {
+    for name in [
+        "http_proxy",
+        "HTTP_PROXY",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+    ] {
+        let mut env = HashMap::new();
+        env.insert(
+            "PORTCULLIS_DOMAIN".to_string(),
+            OsString::from("example.com"),
+        );
+        env.insert(
+            name.to_string(),
+            OsString::from("http://user:secret@proxy:3128"),
+        );
+        let got = load(&env);
+        assert_eq!(
+            got,
+            Err(ConfigError::Import(ImportError(format!(
+                "ERROR: {name}: is set, but group-gate fetches its CRLs without a proxy (Python's urllib would use it): unset it"
+            )))),
+            "{name}"
+        );
+        // Not UTF-8: refused the same way (never decoded).
+        env.insert(name.to_string(), OsString::from_vec(b"\xff".to_vec()));
+        assert!(load(&env).is_err(), "{name}");
+        // Empty: urllib ignores it, so does this gate.
+        env.insert(name.to_string(), OsString::new());
+        assert!(load(&env).is_ok(), "{name}");
+    }
+    // After every Python check: a Python refusal keeps Python's text.
+    let mut env = HashMap::new();
+    env.insert("HTTP_PROXY".to_string(), OsString::from("http://p:1"));
+    assert!(matches!(load(&env), Err(ConfigError::Startup(_))));
+}
+
 /// Every variable config reads, in read order.
 const READ_VARS: [&str; 24] = [
     "GATE_PORT",

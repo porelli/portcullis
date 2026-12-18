@@ -127,3 +127,11 @@ updates:
       cargo:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+    # The vendored certificate parser (group-gate/vendor/cryptography-x509)
+    # must run on the asn1 / pem versions the pinned cryptography release
+    # locks: they move only with a re-vendor (group-gate/PORTING.md). A pip
+    # bump of cryptography fails group-gate's tests/lockstep.rs until then.
+    ignore:
+      - dependency-name: "asn1"
+      - dependency-name: "asn1_derive"
+      - dependency-name: "pem"

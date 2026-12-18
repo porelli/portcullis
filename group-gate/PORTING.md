@@ -109,7 +109,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `parse_hex_serial` (2989), `format_serial` (3219) | `certs::parse_hex_serial(&str) -> Option<BigInt>`, `format_serial(&BigInt)` (`pynum::py_int_hex` = `int(t, 16)`) | `certs_vectors_hex_serials` (445 + 110), `crl::parse_hex_serial_cases`, `format_serial_roundtrip` |
 | `load_revoked_file(path)` (3004) | `certs::RevokedFile::{new(path), load() -> Result<Arc<HashSet<BigInt>>, RevocationError>}` (stat-keyed cache; UTF-8 text mode: TextIOWrapper's 8192-byte chunks for the decode error's position, universal newlines) | `certs_vectors_revoked_files` (30 incl. chunk-boundary errors), `crl::revoked_file_missing_and_reload` |
 | `parse_crl_serials`, `load_crl`, `parse_crl` (3028–3052) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `issuer: Result<PyName, PyExc>`; CRL signature NOT verified, as Python) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
-| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` (hyper HTTP/1.1, 5 s, 16 MiB, urllib's redirects) | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`; `certs_vectors_bound` |
+| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` (hyper HTTP/1.1, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`) | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `host_header_has_no_userinfo`, `run_forever_with_an_infinite_interval_ends`; `certs_vectors_bound`; `lockstep::*` |
 | `revoked_serials()`, `crl_ready()` (3167–3181) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(now)}` | `certs_vectors_bound` |
 | `crl_coverage_problems(cache)`, `warn_crl_coverage()` (3183–3214) | `crl::crl_coverage_problems(Option<&CrlCache>, &CaFiles, &CaPaths, log) -> Vec<String>`, `warn_crl_coverage` | `certs_vectors_coverage` (10 scenarios) |
 | `_SERIAL_RE`, `cert_serials_from_info` (3216–3235) | `certs::cert_serials_from_info(&str) -> Result<Vec<BigInt>, Crash>` (`\d` = Unicode Nd; > 4300 digits = Python's `ValueError`, uncaught) | `certs_vectors_info` (126), `crl::cert_serials_from_info_cases` |
@@ -351,17 +351,48 @@ This document tracks the porting progress from the Python implementation to Rust
   Ed448, DSA, other curves and PSS parameters). Vault issues P-256 / RSA ≥ 2048 with SHA-256, so real certificates
   are unaffected. A CA file whose certificate carries an extension whose Python object isn't ported (SCT list, MS
   certificate template, Admissions, private key usage period) can't be used here (its kind never counts).
-- CRL fetch (`crl::fetch`): urllib's http:// redirects are followed (targets = `HTTPRedirectHandler` + `urljoin`,
-  4 repeats / 10 URLs), 16 MiB read and that prefix parsed, as Python. Differences: a redirect to https / ftp fails
-  (no TLS client), `http_proxy` / `no_proxy` are ignored (compose sets neither), 5 s bounds the whole fetch (Python:
-  each socket operation, so a slow drip can last longer there). Each failure keeps the last good list, which stops
-  counting an hour past its nextUpdate; only in that hour could a list Python reads and Rust doesn't revoke more.
+- CRL fetch (`crl::fetch`, fix round 1 + the controller's "Ruling (CRL fetch …)"): as urllib, http:// redirects
+  are followed (targets = `HTTPRedirectHandler` + `urljoin`, 4 repeats / 10 URLs), 16 MiB read and that prefix
+  parsed, 5 s per socket operation (connect, each read, each write: `TimeoutIo`), the Host header without userinfo.
+  Every failure is classified (`FetchError`):
+  - `Shared` — urllib fails too: connect errors (refused, unreachable, no such host, the 5 s connect timeout), a
+    socket timeout / reset / abort / broken pipe, a non-2xx status, a redirect without Location, a redirect loop, a
+    redirect to a scheme urllib refuses, a body that isn't a CRL. Python's behaviour: the last good list is kept
+    (it stops counting an hour past its nextUpdate).
+  - `RustOnly` — urllib would have read a list: a redirect to https / ftp (no TLS client; ruling (b)), every hyper
+    parse / incomplete-message error (review I1: a body shorter than Content-Length then close — http.client's
+    `read(amt)` returns the short body —, obs-fold header lines, header names with a space; each refused by hyper,
+    tests `answers_http_client_accepts_never_keep_an_older_list`), any other socket error kind, a URL hyper can't
+    use, and the 60 s cap on the whole fetch (urllib has none, ruling (c)). The source is marked
+    (`SourceState::rust_only_failure`): `ready` is false — no certificate counts — until that list is read again
+    (its serials still revoke; a later shared failure doesn't clear it); logged `group-gate: CRL fetch from <url>
+    failed (<error>) where Python's urllib would have read it; no certificate counts until it is read again (<n>
+    serials kept)` (Rust-only line). Deny-side class (proof bar B).
+  - Remaining difference: a trickle never 5 s without a byte that takes over 60 s in all — urllib reads it, Rust
+    stops at 60 s (Rust-only: not ready). Also deny-side: a server closing before its answer (http.client's
+    RemoteDisconnected, shared there) is hyper's incomplete-message error here, so Rust-only.
+  - Proxies: Config refuses to start with `http_proxy` / `HTTP_PROXY` / `https_proxy` / `HTTPS_PROXY` / `all_proxy`
+    / `ALL_PROXY` set non-empty (ruling (a), start-up difference 5); `no_proxy` is irrelevant then.
+- `run_forever`: an interval `Duration` can't hold (inf; Config refuses it, NaN is clamped to 1 s by `max`) logs
+  `group-gate: the CRL refresh interval <v> can't be slept; the revocation lists stop refreshing` and ends the loop
+  (Python: `time.sleep` raises and the thread dies) — the lists then go stale and stop counting.
 - Logs: CA-file and CRL-fetch lines are Python's with the exception detail written by Rust (P5:
   `can't be used (<Type>: <msg>)` and `failed (<Type>: <msg>)` compare as `(<error>)`; the class is Python's where
   the vectors check it); the CRL-loaded, coverage WARNING and first-read lines are verbatim. Python's
   `CryptographyDeprecationWarning` (a non-positive serial) and `UserWarning` (a CN of 0 or > 64 characters) stderr
   lines are not reproduced (warnings, not log lines; no secret either way). No log line carries a certificate or CRL
   byte.
+- **Re-vendoring cryptography-x509** (whenever requirements.txt's `cryptography==` moves; `tests/lockstep.rs` fails
+  until done, and Dependabot's cargo entry ignores `asn1`, `asn1_derive`, `pem`):
+  1. Download the new release's sdist from PyPI into an empty directory, check its sha256 against PyPI's, and unpack
+     it there (never build or run anything in it).
+  2. `diff -r <sdist>/src/rust/cryptography-x509 group-gate/vendor/cryptography-x509` to review upstream's changes;
+     replace `src/` and the LICENSE files with the new ones (only `Cargo.toml` is ours).
+  3. In the vendored `Cargo.toml`: the sdist URL / sha256 comment, `[package.metadata.lockstep]` (`cryptography`,
+     `sdist-sha256`, and the `asn1` / `asn1_derive` / `pem` versions from the sdist's `Cargo.lock`), `version`,
+     the `asn1` pin; in `group-gate/Cargo.toml` the `asn1` / `pem` pins; `cargo update -p asn1 -p pem --precise …`.
+  4. `oracle.py` (regenerate `certs` / `pki:*` with the new venv), `cargo test --locked`: every vector and the
+     lockstep test green; review `src/x509.rs` against the binding's changes (`src/rust/src/x509/`).
 - `RevocationError` texts are exact: `cannot stat <path>: <str(OSError)>`, `cannot read <path>: …` (OSError via
   `policy::py_os_error`, `UnicodeDecodeError` with TextIOWrapper's chunk-relative position).
 - Python behaviours ported as they are (review): a leaf's extensions are never parsed (a duplicate extension in a
@@ -417,6 +448,11 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
      certificates stop counting after the 1 h grace); inf likewise (OverflowError).
      Not refused (Python-equal, later tasks' concern): 0 < v < 1 (clamped to 1 s by CrlCache)
      and finite v > ~9.22e9 (sleep's OverflowError, the same as inf).
+5. **Proxy variables** (ruling (a), Task 9 fix round 1): any of `http_proxy`, `HTTP_PROXY`, `https_proxy`,
+   `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY` set non-empty (checked for presence only: never decoded or printed, a
+   proxy URL can carry a password) → `ERROR: <NAME>: is set, but group-gate fetches its CRLs without a proxy
+   (Python's urllib would use it): unset it`, after every other check. Python sends its CRL fetches through the
+   proxy. Test `proxy_environment_refused`.
 
 ## Notes for later tasks
 
