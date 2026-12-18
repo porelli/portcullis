@@ -1263,6 +1263,32 @@ portcullis_ca_expiry_timestamp_seconds{ca="intermediate"} 200
 portcullis_ca_expiry_timestamp_seconds{ca="browser"} 100'
 jq '.vault.browser_ca_expires_epoch = 0' "$STUB_DIR/stf.json" > "$STUB_DIR/stf2.json" && mv "$STUB_DIR/stf2.json" "$STUB_DIR/stf.json"
 expect_eq "status --textfile: no browser CA series while its expiry is unknown" "$(stf | grep -c 'ca="browser"' || true)" 0
+# ── backup_config.prom: offsite configured + the timer's next run (Backups tab) ──
+# bcm [systemctl output] [rc] — backup_config_metrics' file, systemctl and
+# the runtime stubbed (SYSTEMCTL_ARGS records the call).
+bcm() { (metrics_textfile_write() { [ "$1" = backup_config ] && cat; }
+         command() { [ "$2" = systemctl ] && [ -z "${BCM_NO_SYSTEMCTL:-}" ]; }
+         _rt_is_podman() { [ "${BCM_PODMAN:-}" = 1 ]; }
+         systemctl() { printf '%s\n' "$*" > "$STUB_DIR/bcm-args"; printf '%s' "${BCM_OUT:-}"; return "${BCM_RC:-0}"; }
+         backup_config_metrics); }
+BCM="$(BACKUP_REPOSITORY='' PORTCULLIS_BACKUP_S3_URL='' BCM_OUT='@1767000000' bcm)"
+expect_eq "backup_config: offsite 0 without a repository, the timer's next run" \
+  "$(printf '%s\n' "$BCM" | grep -v '^#' | grep -v '^portcullis_backup_config_timestamp_seconds ')" \
+  'portcullis_backup_offsite_configured 0
+portcullis_backup_timer_next_run_timestamp_seconds 1767000000'
+expect_eq "backup_config: the system timer, as a Unix time" "$(cat "$STUB_DIR/bcm-args")" "show --timestamp=unix -P NextElapseUSecRealtime portcullis-backup.timer"
+expect_ok "backup_config: a write time" sh -c "printf '%s\n' \"\$1\" | grep -Eq '^portcullis_backup_config_timestamp_seconds [0-9]+$'" _ "$BCM"
+BCM_PODMAN=1 BCM_OUT='@1767000000' bcm >/dev/null
+expect_eq "backup_config: rootless Podman asks the user manager" "$(cat "$STUB_DIR/bcm-args")" "--user show --timestamp=unix -P NextElapseUSecRealtime portcullis-backup.timer"
+expect_eq "backup_config: BACKUP_REPOSITORY set → offsite 1" "$(BACKUP_REPOSITORY='s3:x' bcm | grep '^portcullis_backup_offsite_configured ')" 'portcullis_backup_offsite_configured 1'
+expect_eq "backup_config: the Kubernetes destination → offsite 1" "$(BACKUP_REPOSITORY='' PORTCULLIS_BACKUP_S3_URL='https://s3.example/b' bcm | grep '^portcullis_backup_offsite_configured ')" 'portcullis_backup_offsite_configured 1'
+expect_eq "backup_config: no next run (timer missing or stopped) → no sample, the family's HELP kept" \
+  "$(BCM_OUT='' bcm | grep -c 'portcullis_backup_timer_next_run_timestamp_seconds' || true)" 2
+expect_eq "backup_config: a non-Unix answer (old systemd) → no sample" "$(BCM_OUT='Thu 2026-12-31 03:15:00 UTC' bcm | grep -c '^portcullis_backup_timer_next_run_timestamp_seconds ' || true)" 0
+expect_eq "backup_config: systemctl failing → no sample" "$(BCM_OUT='@5' BCM_RC=1 bcm | grep -c '^portcullis_backup_timer_next_run_timestamp_seconds ' || true)" 0
+expect_eq "backup_config: no systemctl → no sample" "$(BCM_NO_SYSTEMCTL=1 BCM_OUT='@5' bcm | grep -c '^portcullis_backup_timer_next_run_timestamp_seconds ' || true)" 0
+expect_eq "backup_config: never the repository" "$(BACKUP_REPOSITORY='s3:secret-bucket' bcm | grep -c 'secret-bucket' || true)" 0
+
 # status --json over both mounts: nothing issued on pki_file yet ("No value
 # found", exit 2) is an empty list, not an unknown count (CI run 43051184972).
 sjson() { (require_cmd() { :; }; dc() { :; }; rt_health() { echo healthy; }; kc_login() { return 1; }

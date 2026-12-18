@@ -16,9 +16,10 @@
 #   .env (each secret stays a per-file / per-directory mount labelled for
 #   its readers), user data (/srv, /mnt, /media, homes) and the engine
 #   socket. So the Hub's `.:/project:ro` becomes a 1 MiB tmpfs here, with
-#   the one core file it reads from the checkout root (group-gate's map)
-#   bound into it; its other /project paths are their own mounts
-#   (templates/, appfiles/, .env = secrets/hub/core.env).
+#   what it reads from the checkout bound into it: group-gate's map and
+#   monitoring/textfile (core's backup metrics, the Backups tab; shared
+#   with the textfile exporter, so `z`); its other /project paths are their
+#   own mounts (templates/, appfiles/, .env = secrets/hub/core.env).
 # - The two socket proxies get `label=disable`: container_t can't connectto
 #   the operator's Podman socket. No other compose service gets it (CI checks
 #   both). This rule is for long-running services: the CLI's own short-lived
@@ -94,6 +95,7 @@ services:
       - {type: bind, source: ./secrets/mcp-gate/hub-secret, target: /run/portcullis/mcp-gate/hub-secret, read_only: true, bind: {selinux: z}}
       - {type: bind, source: ./secrets/mcp-gate/age.pub, target: /run/portcullis/mcp-gate/age.pub, read_only: true, bind: {selinux: Z}}
       - {type: bind, source: ./group-gate/group-gate-map.conf, target: /project/group-gate/group-gate-map.conf, read_only: true, bind: {selinux: z}}
+      - {type: bind, source: ./monitoring/textfile, target: /project/monitoring/textfile, read_only: true, bind: {selinux: z}}
 
   enroll:
     volumes:
@@ -132,7 +134,7 @@ services:
 
   textfile-exporter:
     volumes:
-      - {type: bind, source: ./monitoring/textfile, target: /textfile, read_only: true, bind: {selinux: Z}}
+      - {type: bind, source: ./monitoring/textfile, target: /textfile, read_only: true, bind: {selinux: z}}
 
   grafana:
     volumes:

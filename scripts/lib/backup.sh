@@ -334,6 +334,46 @@ portcullis_backup_size_bytes{kind="$1"} $3
 EOF
 }
 
+# _backup_timer_next — the next run of portcullis-backup.timer as Unix
+# seconds (the operator's user manager under rootless Podman, else the
+# system's), nothing when there is none: no systemctl, the timer not
+# installed or not active, or a time systemctl can't give.
+_backup_timer_next() {
+  local v user=""
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if _rt_is_podman; then user=--user; fi
+  v="$(systemctl ${user:+"$user"} show --timestamp=unix -P NextElapseUSecRealtime portcullis-backup.timer 2>/dev/null)" || return 0
+  case "$v" in
+    @[0-9]*) v="${v#@}"; [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" ;;
+  esac
+  return 0
+}
+
+# backup_config_metrics — monitoring/textfile/backup_config.prom: when it
+# was written, whether offsite (restic) is configured and the backup
+# timer's next run (absent: none). The Hub's Backups tab reads it from
+# /project (contract §11.5 "Core backups"); written by status --textfile
+# (after every scheduled backup) and by every backup. Never a repository
+# name, a URL or a credential.
+backup_config_metrics() {
+  local on=0 next
+  [ -z "${BACKUP_REPOSITORY:-}${PORTCULLIS_BACKUP_S3_URL:-}" ] || on=1
+  next="$(_backup_timer_next)"
+  {
+    cat <<EOF
+# HELP portcullis_backup_config_timestamp_seconds Unix time portcullis last wrote the backup configuration metrics.
+# TYPE portcullis_backup_config_timestamp_seconds gauge
+portcullis_backup_config_timestamp_seconds $(date +%s)
+# HELP portcullis_backup_offsite_configured 1 if backup --offsite has a restic repository (BACKUP_REPOSITORY, or the Kubernetes backup destination).
+# TYPE portcullis_backup_offsite_configured gauge
+portcullis_backup_offsite_configured $on
+# HELP portcullis_backup_timer_next_run_timestamp_seconds Next run of portcullis-backup.timer (absent: no timer scheduled).
+# TYPE portcullis_backup_timer_next_run_timestamp_seconds gauge
+EOF
+    [ -z "$next" ] || printf 'portcullis_backup_timer_next_run_timestamp_seconds %s\n' "$next"
+  } | metrics_textfile_write backup_config
+}
+
 # _backup_prune_local — keep the newest BACKUP_KEEP_LOCAL (default 7)
 # timestamped backups; pre-restore-* and offsite-* dirs are left alone.
 _backup_prune_local() {
@@ -1603,6 +1643,9 @@ keeps running: Vault raft snapshot, pg_dump of the Keycloak database,
 LLDAP / Hub / ACME / domains (age-encrypted) volumes (SQLite via its online backup API), .env,
 certs/, secrets/, config/ and config files, plus MANIFEST.json with the
 sha256 of every file. Keeps the newest BACKUP_KEEP_LOCAL (7) local backups.
+Records the run in monitoring/textfile/backup_local.prom (and
+backup_offsite.prom), and whether offsite is configured and the backup
+timer's next run in backup_config.prom (the Hub's Backups tab reads them).
 
 The backup contains secrets/ — the Vault ROOT TOKEN and UNSEAL KEY — so it
 can decrypt the CA and every secret. Protect it like the keys.
@@ -1806,6 +1849,7 @@ cmd_backup() {
   need_env
   backup_create
   [ "$offsite" = false ] || backup_offsite "$BACKUP_LAST_DIR"
+  backup_config_metrics || true
 }
 
 cmd_restore() {
