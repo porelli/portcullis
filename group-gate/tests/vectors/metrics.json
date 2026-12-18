@@ -1,0 +1,88 @@
+{
+  "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"deny\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"stepup\"} 2\ngroup_gate_requests_total{endpoint=\"portal\",result=\"allow\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\ngroup_gate_denials_total{reason=\"backslash\\\\test\"} 1\ngroup_gate_denials_total{reason=\"both\\\\\\\"test\"} 1\ngroup_gate_denials_total{reason=\"group\"} 2\ngroup_gate_denials_total{reason=\"host\"} 1\ngroup_gate_denials_total{reason=\"quote\\\"test\"} 1\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\ngroup_gate_stepups_total{reason=\"needs_stronger\"} 1\ngroup_gate_stepups_total{reason=\"stepup\"} 1\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 0\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials 0\n",
+  "script": [
+    {
+      "labels": {
+        "endpoint": "gate",
+        "result": "allow"
+      },
+      "name": "group_gate_requests_total"
+    },
+    {
+      "labels": {
+        "endpoint": "gate",
+        "result": "deny"
+      },
+      "name": "group_gate_requests_total"
+    },
+    {
+      "labels": {
+        "endpoint": "portal",
+        "result": "allow"
+      },
+      "name": "group_gate_requests_total"
+    },
+    {
+      "labels": {
+        "reason": "group"
+      },
+      "name": "group_gate_denials_total"
+    },
+    {
+      "labels": {
+        "reason": "host"
+      },
+      "name": "group_gate_denials_total"
+    },
+    {
+      "labels": {
+        "reason": "group"
+      },
+      "name": "group_gate_denials_total"
+    },
+    {
+      "labels": {
+        "reason": "stepup"
+      },
+      "name": "group_gate_stepups_total"
+    },
+    {
+      "labels": {
+        "reason": "needs_stronger"
+      },
+      "name": "group_gate_stepups_total"
+    },
+    {
+      "labels": {
+        "endpoint": "gate",
+        "result": "stepup"
+      },
+      "name": "group_gate_requests_total"
+    },
+    {
+      "labels": {
+        "endpoint": "gate",
+        "result": "stepup"
+      },
+      "name": "group_gate_requests_total"
+    },
+    {
+      "labels": {
+        "reason": "quote\"test"
+      },
+      "name": "group_gate_denials_total"
+    },
+    {
+      "labels": {
+        "reason": "backslash\\test"
+      },
+      "name": "group_gate_denials_total"
+    },
+    {
+      "labels": {
+        "reason": "both\\\"test"
+      },
+      "name": "group_gate_denials_total"
+    }
+  ]
+}
