@@ -1325,7 +1325,9 @@ def normalize_path_candidates(raw_uri: str) -> List[str]:
     Extra candidates cover how some backends read the same bytes
     differently: fully percent-decoded (double-decoding backends),
     backslash as separator, and ';' path parameters stripped (servlet
-    containers). A rule applies if it matches ANY candidate.
+    containers). A rule applies if it matches ANY candidate. The fully
+    decoded form is denied too when it is still percent-encoded after the
+    last round, or when the repeated decoding produced a '#', '?' or DEL.
     """
     uri = raw_uri or "/"
     if "#" in uri:
@@ -1355,6 +1357,16 @@ def normalize_path_candidates(raw_uri: str) -> List[str]:
         full = urllib.parse.unquote(full)
     if any(ord(c) < 0x20 for c in full):
         raise PathError("control character after repeated decoding")
+    if _PCT_RE.search(full):
+        # Still encoded after the last round: the "fully decoded" form
+        # isn't, so a backend decoding once more reads another path.
+        raise PathError("path still percent-encoded after repeated decoding")
+    if "#" in full or "\x7f" in full or full.count("?") > once.count("?"):
+        # A '#' or '?' that only repeated decoding produces is a delimiter
+        # to a backend that decodes twice and then re-parses (it would see
+        # the part before it as the path). A '?' already in the once-
+        # decoded path (an encoded '%3F' in a file name) is left alone.
+        raise PathError("encoded '#', '?' or DEL after repeated decoding")
     forms.append(full)
     forms += [f.replace("\\", "/") for f in list(forms)]
     forms += [re.sub(r";[^/]*", "", f) for f in list(forms)]

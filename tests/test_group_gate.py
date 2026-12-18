@@ -1374,6 +1374,59 @@ class PathGroupsTest(GateTest):
         write_policy({"path_groups": {"hub.example.com": [{"prefix": "/", "group": "nobody"}]}})
         self.assertEqual(self.req("hub.example.com", groups="lldap_admin", uri="/x"), 200)
 
+    @staticmethod
+    def _enc(s, times):
+        # Percent-encode every character `times` times ('.' -> %2e -> %252e ...).
+        out = "".join(f"%{ord(c):02x}" for c in s)
+        for _ in range(times - 1):
+            out = out.replace("%", "%25")
+        return out
+
+    def test_still_encoded_after_repeated_decoding_refused(self):
+        n = gg.normalize_path_candidates
+        dots5 = self._enc("..", 5)
+        self.assertEqual(dots5, "%252525252e%252525252e")
+        for bad in (f"/static/{dots5}/api/directory", f"/x/{dots5}/admin"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(gg.PathError):
+                    n(bad)
+        # As a Sign-in path: not one any more (the template applies).
+        self.assertFalse(gg.signin_path("people.example.com", f"/static/{dots5}/api/directory"))
+        self.assertTrue(gg.signin_path("people.example.com", "/static/app.js"))
+        # As an /admin path rule: refused (path_invalid), even for admins.
+        self.assertEqual(self.r(f"/x/{dots5}/admin", groups="users_vw"), 403)
+        self.assertEqual(self.r(f"/x/{dots5}/admin", groups="users_vw,admin_vw"), 403)
+
+    def test_four_times_encoded_dots_still_resolved(self):
+        n = gg.normalize_path_candidates
+        dots4 = self._enc("..", 4)
+        self.assertEqual(dots4, "%2525252e%2525252e")
+        self.assertIn("/admin", n(f"/x/{dots4}/admin"))
+        self.assertEqual(self.r(f"/x/{dots4}/admin", groups="users_vw"), 403)
+        self.assertEqual(self.r(f"/x/{dots4}/admin", groups="users_vw,admin_vw"), 200)
+        self.assertFalse(gg.signin_path("people.example.com", f"/static/{self._enc('..', 4)}/api/directory"))
+
+    def test_delimiter_or_del_from_repeated_decoding_refused(self):
+        n = gg.normalize_path_candidates
+        for bad in ("/admin%2523", "/admin%253f", "/admin%253F", "/admin%253fx=1", "/admin%257f",
+                    "/admin%25253f", "/a%3Fb%25253f"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(gg.PathError):
+                    n(bad)
+                self.assertEqual(self.r(bad, groups="users_vw"), 403)
+                self.assertEqual(self.r(bad, groups="users_vw,admin_vw"), 403)
+
+    def test_normal_query_and_encoded_question_mark_unaffected(self):
+        n = gg.normalize_path_candidates
+        self.assertEqual(n("/files/a?x=1&y=%253f"), ["/files/a"])
+        self.assertEqual(n("/admin?q=%2523")[0], "/admin")
+        self.assertEqual(self.r("/x?next=%252e%252e%2fadmin", groups="users_vw"), 200)
+        self.assertEqual(self.r("/admin?x=1", groups="users_vw,admin_vw"), 200)
+        # A '?' an app put in a file name (encoded once) stays a path character.
+        self.assertEqual(n("/files/what%3F.txt")[0], "/files/what?.txt")
+        self.assertIn("/files/what? now.txt", n("/files/what%3F%2520now.txt"))
+        self.assertEqual(self.r("/files/what%3F.txt", groups="users_vw"), 200)
+
 
 
 
