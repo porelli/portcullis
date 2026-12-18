@@ -205,25 +205,67 @@ def generate_metrics_unreadable_file_vectors():
 
 
 def generate_py_float_repr_vectors():
-    """Generate test vectors for py_float_repr."""
+    """Generate test vectors for py_float_repr.
+
+    Python's float repr rule (format 'r', style 'short'):
+    - Use exponential notation when exponent e < -4 or e >= 16
+    - Format: mantissa + 'e' + sign + at least 2 digits (e.g., '1e-05', '1e+16')
+    - Otherwise plain positional with '.0' for integral values
+    """
+    import math
+
     # Test values that exercise Python's float repr edge cases
-    test_values = [
-        0.1,
-        1e-5,
-        123456789.125,
-        1e16,
-        2.5e-7,
-        -1.0,
-        1e22,
-        0.0,
-        -0.0,
-        1735689600.0,  # From CRL test
-        1234567890.123,  # Fractional timestamp
+    # Store as (value_str, value, repr) tuples to handle inf/nan
+    test_cases = [
+        # Basic values
+        ("0.1", 0.1),
+        ("-1.0", -1.0),
+        ("1.0", 1.0),
+        ("0.0", 0.0),
+        ("-0.0", -0.0),
+
+        # Exponential notation: e < -4
+        ("1e-5", 1e-5),       # 1e-05
+        ("2.5e-7", 2.5e-7),   # 2.5e-07
+        ("1e-4", 1e-4),       # Boundary: 0.0001 (no exponential)
+        ("9.9e-5", 9.9e-5),   # 9.9e-05 (exponential)
+
+        # Exponential notation: e >= 16
+        ("1e16", 1e16),       # 1e+16 (boundary)
+        ("1e22", 1e22),       # 1e+22
+        ("1.5e300", 1.5e300), # 1.5e+300
+
+        # Normal range
+        ("123456789.125", 123456789.125),
+        ("9999999999999998.0", 9999999999999998.0),
+
+        # Floating point precision
+        ("0.30000000000000004", 0.1 + 0.2),
+
+        # Special values (use string representation for JSON)
+        ("inf", float('inf')),
+        ("-inf", float('-inf')),
+        ("nan", float('nan')),
+
+        # From actual usage
+        ("1735689600.0", 1735689600.0),
+        ("1234567890.123", 1234567890.123),
     ]
 
+    # Build vectors with string keys for special values
+    values = []
+    reprs = []
+    for value_str, value in test_cases:
+        # For special values, use the string key
+        if math.isinf(value) or math.isnan(value):
+            values.append(value_str)
+        else:
+            values.append(value)
+        reprs.append(repr(value))
+
     return {
-        "values": test_values,
-        "reprs": [repr(v) for v in test_values],
+        "values": values,
+        "reprs": reprs,
     }
 
 
