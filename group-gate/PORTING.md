@@ -65,6 +65,19 @@ This document tracks the porting progress from the Python implementation to Rust
 | `normalize_path_candidates(raw_uri)` (1316) | `paths::normalize_path_candidates(&str) -> Result<Vec<String>, PathError>` (missing header = `""`) | `paths_vectors` (7888 paths), `normalisation`, `group_required_and_bypass_attempts`, `hash_denied_on_path_rules` |
 | `SIGNIN_EXACT`, `SIGNIN_IMPERSONATION_EXACT`, `SIGNIN_PREFIXES` (1371–1377), `signin_path(host, raw_path, impersonated)` (1380) | `paths::` same constants, `signin_path(domain, host, raw_path, impersonated)` (`DOMAIN_OK` = `valid_hostname(domain)`) | `paths_vectors` (both `impersonated` values per path; 1000 generated Sign-in paths), `signin_needs_the_people_host_and_a_domain` |
 | `_prefix_matches`, `required_path_groups(rules, candidates)` (1405–1425) | private `prefix_matches`, `paths::required_path_groups(&[(String, String)], &[String])` (`str.lower()` = `py_lower`; longest = code-point length, first on a tie) | `paths_vectors` (3 rule sets per normalised path), `prefix_segment_boundary_and_longest_wins` |
+| `PUBLIC_MATCHES`, `PUBLIC_KEYS`, `ALWAYS_CREDENTIAL_HEADERS`, `_PUBLIC_TOKEN` (1438–1442) | `public_guard::` same names (`PublicMatch` enum for a path's `match`) | `public_config_vectors` |
+| `_TOKEN_CHARS_RE`, `_PUBLIC_PATH_RE`, `_NAME_RE`, `_HEADER_NAME_RE`, `_EXT_RE`, `_LOG_SEG_RE` (1443–1447, 1669) | private character checks `token_chars`, `public_path_re`, `name_re`, `header_name_re`, `ext_re`, `log_seg` | `public_config_vectors`, `public_guard_request_vectors` |
+| `PublicConfig` (1450) | `public_guard::PublicConfig` (`paths: Vec<(String, PublicMatch)>`, `token_re: Option<PyPattern>`, `exts`, `headers` / `cookies` / `query: BTreeSet<String>`) | `public_config_vectors` |
+| `_str_list`, `public_config_for(doc, host)` (1460–1525) | private `str_list`; `public_config_for(&Policy, host)`, `public_config_for_doc(&PyValue, domain, host) -> Result<Option<PublicConfig>, PolicyError>` (same checks, order, text) | `public_config_vectors` (87 documents × 9 hosts: 157 errors) |
+| `re.compile(token_pattern)`, `.fullmatch` | `pyre::compile(&str) -> Result<PyPattern, PyReError>`, `PyPattern::fullmatch` (subset of `re/_parser.py`, see notes) | `token_pattern_vectors` (3132 patterns: 1124 compile in Python, 2003 `re.error`, 5 `OverflowError`; 28 hand-labelled Rust-unsupported), `pyre::tests` |
+| `php_var_name(name)` (1528) | `public_guard::php_var_name(&str) -> String` | `php_var_name_vectors` (1694 names: PhpVarNameTest + every mangled spelling + 1500 seeded), `php_mangling_suite` |
+| `CredentialError` (1555) | `public_guard::CredentialError` (`Header`, `Cookie`, `Query`, `NotUtf8`, `Control`; `Display` = Python's text) | `public_guard_request_vectors` |
+| `_name_candidates(raw, url_decoded)` (1560) | private `name_candidates` (`unquote_to_bytes` ported on bytes; `url_decoded` is unused in Python too) | same |
+| `credential_problem(cfg, headers, raw_uri)` (1580) | `public_guard::credential_problem(&PublicConfig, &[(String, String)], &str) -> Option<CredentialError>` | `public_guard_request_vectors` (1524 requests with a config) |
+| `_static_ok`, `public_path_allowed(cfg, path)` (1606–1642) | private `static_ok`; `public_guard::public_path_allowed(&PublicConfig, &str)` | same (every candidate of every request) |
+| `public_guard_check(doc, host, headers, raw_uri)` (1645) | `public_guard::public_guard_check(&Policy, …)`, `public_guard_check_doc(&PyValue, domain, …) -> Option<String>` | `public_guard_request_vectors` (4137 requests: 876 allowed, 511 credential denials) |
+| `log_uri(raw_uri, cfg)` (1672) | `public_guard::log_uri(&str, Option<&PublicConfig>) -> String` | `public_guard_request_vectors` (with and without the config), `log_uri_never_contains_query_values` |
+| `re.error` / `OverflowError` from `token_pattern` | `PolicyError::Python` (Python's text) / Rust-only `PolicyError::TokenPattern` | `public_config_vectors` |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -195,6 +208,44 @@ This document tracks the porting progress from the Python implementation to Rust
   candidate, so it counts as a Sign-in path and a `/x/<5×-encoded ..>/admin` misses an `/admin` rule. Only a
   backend that decodes 5 times would read it as a traversal (vectors `hostile`).
 
+### public guard notes (Task 7)
+
+- Interface (Task 14): headers are `&[(String, String)]` in arrival order with duplicates, each name / value the
+  latin-1 decoding of its bytes, as `http.client.HTTPMessage` holds them; `headers.keys()` = every name,
+  `get_all("Cookie")` = values whose name `str.lower()`s to `cookie`. Python's header parser only takes names of
+  `\x21`–`\x7e` minus `:`; the Rust functions accept any `&str` and still apply `str.strip()` / `str.lower()`
+  (`py_strip` / `py_lower`) to names as Python does.
+- Case folding: header names use `str.lower()` (Unicode); cookie and query names are bytes in Python, so
+  `.lower()` / `.strip()` are ASCII-only (`to_ascii_lowercase`, ASCII-whitespace trim). The Kelvin sign, long s,
+  `İ`, fullwidth letters stay distinct from their ASCII look-alikes, as in Python (and in PHP, which is byte-based).
+- `php_var_name` takes `&str` (Python: bytes). Every caller's bytes are UTF-8 (config names are ASCII by
+  `_NAME_RE`; request names are refused unless both raw and decoded forms are UTF-8), and the mangling only rewrites
+  ASCII bytes, so the result is the same.
+- Difference (deny side): `token_pattern` goes through `pyre`, a port of CPython 3.15.3's `re/_parser.py` for a
+  subset (literals, classes, `.`, anchors, `\d\D\s\S\w\W\b\B`, the hex / octal / simple escapes, `(…)`, `(?:…)`,
+  `(?#…)`, `|`, greedy and lazy quantifiers incl. `{,n}` / `{,}`), with Python's `re.error` texts and positions
+  (incl. `(line L, column C)`), re-emitted in Rust syntax with every literal as `\x{..}` (so Rust-only class syntax
+  `[a&&b]`, `[a--b]`, `[[a]` keeps Python's literal meaning). Anything else Python accepts — inline flags, named
+  groups, backreferences, lookarounds, conditionals, atomic groups, possessive quantifiers, `\N{…}`, lone
+  surrogates, a repeat of something that can match the empty string, > 32 nested groups, patterns past a 1 MiB
+  compiled size (`a{0,100000}`, `a{1073741823}`) — is `PolicyError::TokenPattern` (Rust-only text
+  `public_paths['<h>'].token_pattern: <what> (not supported by this gate)`): the host's public requests deny where
+  Python would answer. A repeat count ≥ `MAXREPEAT` (4294967295) makes Python raise `OverflowError`, which
+  `public_config_for` doesn't catch (the request dies, no answer); Rust denies with the same Rust-only text. An
+  invalid pattern outside the subset (e.g. a bad `(?P…`) also gets the Rust-only text instead of Python's.
+  Matching is exact for ASCII strings without `\n` — the only strings the guard (`_TOKEN_CHARS_RE` first) and
+  `log_uri` (`_LOG_SEG_RE` first) ever match: categories are emitted as their ASCII classes (Python's `\s` on ASCII
+  includes `\x1c`–`\x1f`), `\b` as the ASCII boundary, `$` as `\z`, lazy quantifiers as greedy (same `fullmatch`
+  language). Proved over 3132 patterns × 898 probes (`token_pattern_vectors`).
+- Everything else is an exact port: `_PUBLIC_PATH_RE` / `_NAME_RE` / `_HEADER_NAME_RE` / `_EXT_RE` /
+  `_TOKEN_CHARS_RE` / `_LOG_SEG_RE` and `_static_ok`'s two regexes are ASCII classes with `fullmatch`, written as
+  character checks (the file regex's extension = the text after the last `.`, as its backtracking finds).
+- Seams: `public_config_for(&Policy, host)` / `public_guard_check(&Policy, …)` and the `_doc` twins on any parsed
+  document + domain (`DOMAIN`, for `core_hosts()`); a document that isn't an object answers like a missing
+  `version` (Python: `AttributeError`, unreachable from a validated policy). `log_uri(raw_uri, Option<&PublicConfig>)`.
+- Not a Python bug, a limit of forward-auth (recorded, not ported differently): the guard never sees a request
+  body, so a credential sent as a POST form field passes it.
+
 ## Error type
 
 `Config::from_env(get: &dyn Fn(&str) -> Option<OsString>) -> Result<Config, ConfigError>`,
@@ -257,7 +308,8 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 ## Oracle outputs
 
 `/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
-(`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `paths`, `pyprintable`,
+(`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `paths`, `public_guard`,
+`pyprintable`,
 `pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `paths`
 (`tests/gate_diff/oracle_paths.py`, seed 6006): PathGroupsTest / PathFragmentTest's literal paths, 171 hostile
 paths, 10 long ones, 1662 UTF-8 byte-sequence paths, 5000 seeded paths from the brief's alphabet (+ overlong / fullwidth
@@ -266,3 +318,10 @@ groups three rule sets require, `signin_path` both ways; and 392 policy document
 (`tests/gate_diff/oracle_policy.py`, seed 5005) runs `record_policy_docs.py` in a subprocess: it runs the Python
 suite's PolicyHostsTest, PolicyExpiringTest, SigninV6Test and BrandingTest (164 tests with the inherited GateTest
 ones) and records every policy file `write_policy` left and every portal document (it fails if a test fails).
+`public_guard` (`tests/gate_diff/oracle_public_guard.py`, seed 7007): `php_var_name` over PhpVarNameTest's names, every
+mangled / encoded / look-alike spelling of credential-looking names (`pass.word`, `pass word`, `pass[word`,
+`PASSWORD`, `api_key` / `api.key`, `token[]`, …) and 1500 seeded names; `re.compile` + `fullmatch` over 132
+hand-picked and 3000 seeded patterns against 898 probes; `public_config_for` over 87 documents × 9 hosts; and 4137
+requests (PublicGuardTest's, then seeded: credential names in query, cookie and header positions with `&` / `;` /
+`,` separators, `+`, duplicates, empty names, malformed `%`, published and unpublished paths) →
+`public_guard_check`, `credential_problem`, `public_path_allowed` per candidate, `log_uri` with and without the config.

@@ -24,6 +24,7 @@ import oracle_config  # noqa: E402
 import oracle_hosts  # noqa: E402
 import oracle_policy  # noqa: E402
 import oracle_paths  # noqa: E402
+import oracle_public_guard  # noqa: E402
 import oracle_rules  # noqa: E402
 
 
@@ -578,6 +579,8 @@ OUTPUTS = {
     "rules": (VECTORS / "rules.json", lambda: _json_text(oracle_rules.generate_rules_vectors())),
     "policy": (VECTORS / "policy.json", lambda: _json_text(oracle_policy.generate_policy_vectors())),
     "paths": (VECTORS / "paths.json", lambda: _json_text(oracle_paths.generate_paths_vectors())),
+    "public_guard": (VECTORS / "public_guard.json",
+                     lambda: _json_text(oracle_public_guard.generate_public_guard_vectors())),
     "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),
     "pyunicode_tables": (SRC / "pyunicode_tables.rs", oracle_config.generate_pyunicode_tables_rs),
 }

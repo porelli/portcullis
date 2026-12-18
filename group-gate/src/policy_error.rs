@@ -21,6 +21,13 @@ pub enum PolicyError {
     /// would load it; Rust denies every request (stricter, availability
     /// only — PORTING.md).
     JsonUnsupported { what: &'static str },
+    /// Rust only: a `public_paths` entry's `token_pattern` this gate does
+    /// not compile (`pyre::PyReError::Unsupported`: a pattern outside the
+    /// ported subset of Python's `re`, which Python may accept), or one
+    /// whose repeat count makes Python raise `OverflowError` (uncaught
+    /// there: the request gets no answer). Rust denies the host's public
+    /// requests (stricter, availability only — PORTING.md).
+    TokenPattern { host: String, reason: &'static str },
 }
 
 impl fmt::Display for PolicyError {
@@ -31,6 +38,11 @@ impl fmt::Display for PolicyError {
             PolicyError::JsonUnsupported { what } => write!(
                 f,
                 "cannot read policy file: {what} (json.loads accepts it, this gate does not)"
+            ),
+            PolicyError::TokenPattern { host, reason } => write!(
+                f,
+                "public_paths[{}].token_pattern: {reason} (not supported by this gate)",
+                py_repr_str(host)
             ),
             PolicyError::MapUnreadable { path, reason } => {
                 write!(f, "cannot read map file {}: {reason}", py_repr_str(path))
