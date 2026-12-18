@@ -194,6 +194,41 @@ keeps the Python gate in the test tree only until the PR merges, then the
 Python gate and the harness's Python side are deleted in a follow-up PR (the
 harness's generators stay as Rust property tests against fixed expectations).
 
+## Rulings (settled while writing; marked as the designer's calls)
+
+- **The code is the specification, not the docstring.** "Identical" means
+  identical to what `group-gate.py` does today (e.g. `POLICY_VERSION = 7`,
+  though the docstring still says v6). A docstring/contract statement the
+  code contradicts is noted in the PR and the docs fixed; behaviour follows
+  the code. Only a case where the code looks like a security bug is raised
+  to the user before porting it. (Designer's call.)
+- **CRL signatures stay unverified**, as in Python (`parse_crl`: a CRL can
+  only ADD denials). Verifying them is a separate hardening change after
+  the cut-over, not part of the port. So the signature verifier is needed
+  only for the leaf-against-CA check. (Designer's call.)
+- **Log lines are ported verbatim** (same text, same level words), because
+  `scripts/lib/status.sh` (`'is not supported (only'`),
+  `.github/ci/build-and-test-hub.sh` (`gg_count`),
+  `build-and-test-vpn-service.sh` and `tests/e2e/e2e_vpn.py` grep them. The
+  harness compares log lines too, normalised for timestamps, and fails on
+  any token, cookie or certificate text in either side's logs.
+  (Designer's call.)
+- **The Python helpers' new home is a published image, plus gate
+  subcommands.**
+  - `portcullis-pyhelper` becomes a compose service with `profiles: [tools]`
+    (like dns-tool), so `gen-images-yaml.py` picks it up. `images.yml`
+    builds and publishes it like the other core-built images, which makes
+    it available on Kubernetes (`lldap_convert.sh`'s helper pod) and on
+    Docker/Podman.
+  - `status.sh`'s two gate dependencies move into the Rust binary:
+    - `group-gate policy-version` prints `POLICY_VERSION`, replacing the
+      `sed` over the source.
+    - `group-gate policy-check <file>` prints the summary today's
+      `python3 -c` computes, run with `rt_exec` in the live container as
+      now.
+
+  (Designer's call.)
+
 ## Left to the builder
 
 - Exact crate versions and the final base image (scratch vs distroless
