@@ -29,6 +29,12 @@ pub enum PathError {
     Control,
     /// `control character after repeated decoding`
     ControlRepeated,
+    /// `path still percent-encoded after repeated decoding`
+    StillEncoded,
+    /// `encoded '#', '?' or DEL after repeated decoding`
+    DelimiterRepeated,
+    /// `path is not valid UTF-8 after repeated decoding`
+    NotUtf8Repeated,
 }
 
 impl PathError {
@@ -40,6 +46,9 @@ impl PathError {
             PathError::EncodedFragment => "encoded '#' in the path",
             PathError::Control => "control character in path",
             PathError::ControlRepeated => "control character after repeated decoding",
+            PathError::StillEncoded => "path still percent-encoded after repeated decoding",
+            PathError::DelimiterRepeated => "encoded '#', '?' or DEL after repeated decoding",
+            PathError::NotUtf8Repeated => "path is not valid UTF-8 after repeated decoding",
         }
     }
 }
@@ -230,7 +239,10 @@ pub fn resolve_dot_segments(path: &str) -> String {
 /// `normalize_path_candidates(raw_uri)`: the normalised forms of
 /// X-Forwarded-Uri's path (the first = query stripped, decoded once, dot
 /// segments resolved), or the PathError Python raises. A missing header
-/// is `""` (Python: `raw_uri or "/"`).
+/// is `""` (Python: `raw_uri or "/"`). Since #164 the fully decoded form
+/// is refused when still percent-encoded, or when the repeated decoding
+/// produced a '#', a '?' (more than once-decoded has), DEL or U+FFFD; and
+/// each form also yields a candidate cut at its first '?' / '#'.
 pub fn normalize_path_candidates(raw: &str) -> Result<Vec<String>, PathError> {
     let uri = if raw.is_empty() { "/" } else { raw };
     if uri.contains('#') {
@@ -266,11 +278,30 @@ pub fn normalize_path_candidates(raw: &str) -> Result<Vec<String>, PathError> {
     if full.chars().any(|c| (c as u32) < 0x20) {
         return Err(PathError::ControlRepeated);
     }
+    if has_pct_escape(&full) {
+        return Err(PathError::StillEncoded);
+    }
+    let count = |s: &str, c: char| s.chars().filter(|&x| x == c).count();
+    if full.contains('#') || full.contains('\u{7f}') || count(&full, '?') > count(&once, '?') {
+        return Err(PathError::DelimiterRepeated);
+    }
+    if count(&full, '\u{fffd}') > count(&once, '\u{fffd}') {
+        return Err(PathError::NotUtf8Repeated);
+    }
     let mut forms = vec![once, full];
     let backslash: Vec<String> = forms.iter().map(|f| f.replace('\\', "/")).collect();
     forms.extend(backslash);
     let params: Vec<String> = forms.iter().map(|f| strip_params(f)).collect();
     forms.extend(params);
+    // `re.split(r"[?#]", f, maxsplit=1)[0]` for every form holding '?' or '#'.
+    let cut: Vec<String> = forms
+        .iter()
+        .filter_map(|f| {
+            f.find(['?', '#'])
+                .map(|i| f.get(..i).unwrap_or("").to_string())
+        })
+        .collect();
+    forms.extend(cut);
     let mut out: Vec<String> = Vec::new();
     for f in &forms {
         let n = if f.starts_with('/') {

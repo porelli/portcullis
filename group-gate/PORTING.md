@@ -59,12 +59,12 @@ This document tracks the porting progress from the Python implementation to Rust
 | `urllib.parse.unquote(s, errors=…)` (CPython 3.15.3) | `paths::py_unquote(&str, DecodeErrors::{Strict, Replace})` (no `%` → unchanged; ASCII runs unquoted to bytes and decoded on their own, non-ASCII passes through; invalid `%` escapes literal; `Replace` = `String::from_utf8_lossy`) | `paths_vectors` (`utf8` group: 1662 paths, 622 with U+FFFD), `unquote_details` |
 | `_normalize_prefix` (1251) | `paths::normalize_prefix` | `path_rules_vectors`, `unquote_details` |
 | `path_rules_for(doc, host)` (1256) | `paths::path_rules_for(&Policy, host, log) -> Result<Vec<(String, String)>, PolicyError>` (same checks, order and text; the core-host line to `log`) | `path_rules_vectors` (392 documents, 388 valid, 3104 host queries: 209 errors, 378 log lines), `malformed_rules_and_core_hosts` |
-| `PathError` (1290) | `paths::PathError` (6 variants, `Display` = Python's `str(e)`) | `paths_vectors` (every message) |
+| `PathError` (1290) | `paths::PathError` (9 variants, `Display` = Python's `str(e)`) | `paths_vectors` (every message) |
 | `_PCT_RE`, `_ENCODED_SEPARATOR_RE`, the absolute-form regex, `re.sub(r";[^/]*", …)` | private `has_pct_escape`, `has_encoded_separator`, `absolute_form_path` (`.` excludes only `\n`), `strip_params` | `paths_vectors` |
 | `_resolve_dot_segments` (1297) | `paths::resolve_dot_segments` | `paths_vectors`, `unquote_details` |
-| `normalize_path_candidates(raw_uri)` (1316) | `paths::normalize_path_candidates(&str) -> Result<Vec<String>, PathError>` (missing header = `""`) | `paths_vectors` (7888 paths), `normalisation`, `group_required_and_bypass_attempts`, `hash_denied_on_path_rules` |
-| `SIGNIN_EXACT`, `SIGNIN_IMPERSONATION_EXACT`, `SIGNIN_PREFIXES` (1371–1377), `signin_path(host, raw_path, impersonated)` (1380) | `paths::` same constants, `signin_path(domain, host, raw_path, impersonated)` (`DOMAIN_OK` = `valid_hostname(domain)`) | `paths_vectors` (both `impersonated` values per path; 1000 generated Sign-in paths), `signin_needs_the_people_host_and_a_domain` |
-| `_prefix_matches`, `required_path_groups(rules, candidates)` (1405–1425) | private `prefix_matches`, `paths::required_path_groups(&[(String, String)], &[String])` (`str.lower()` = `py_lower`; longest = code-point length, first on a tie) | `paths_vectors` (3 rule sets per normalised path), `prefix_segment_boundary_and_longest_wins` |
+| `normalize_path_candidates(raw_uri)` (1316) | `paths::normalize_path_candidates(&str) -> Result<Vec<String>, PathError>` (missing header = `""`) | `paths_vectors` (10002 paths), `normalisation`, `group_required_and_bypass_attempts`, `hash_denied_on_path_rules`, `pr164_refusals_and_cut_candidates` |
+| `SIGNIN_EXACT`, `SIGNIN_IMPERSONATION_EXACT`, `SIGNIN_PREFIXES` (1393–1399), `signin_path(host, raw_path, impersonated)` (1402) | `paths::` same constants, `signin_path(domain, host, raw_path, impersonated)` (`DOMAIN_OK` = `valid_hostname(domain)`) | `paths_vectors` (both `impersonated` values per path; 1000 generated Sign-in paths), `signin_needs_the_people_host_and_a_domain` |
+| `_prefix_matches`, `required_path_groups(rules, candidates)` (1427–1447) | private `prefix_matches`, `paths::required_path_groups(&[(String, String)], &[String])` (`str.lower()` = `py_lower`; longest = code-point length, first on a tie) | `paths_vectors` (3 rule sets per normalised path), `prefix_segment_boundary_and_longest_wins` |
 | `PUBLIC_MATCHES`, `PUBLIC_KEYS`, `ALWAYS_CREDENTIAL_HEADERS`, `_PUBLIC_TOKEN` (1438–1442) | `public_guard::` same names (`PublicMatch` enum for a path's `match`) | `public_config_vectors` |
 | `_TOKEN_CHARS_RE`, `_PUBLIC_PATH_RE`, `_NAME_RE`, `_HEADER_NAME_RE`, `_EXT_RE`, `_LOG_SEG_RE` (1443–1447, 1669) | private character checks `token_chars`, `public_path_re`, `name_re`, `header_name_re`, `ext_re`, `log_seg` | `public_config_vectors`, `public_guard_request_vectors` |
 | `PublicConfig` (1450) | `public_guard::PublicConfig` (`paths: Vec<(String, PublicMatch)>`, `token_re: Option<PyPattern>`, `exts`, `headers` / `cookies` / `query: BTreeSet<String>`) | `public_config_vectors` |
@@ -233,7 +233,9 @@ This document tracks the porting progress from the Python implementation to Rust
 - Exact port, no behaviour difference. Order as Python: `#` anywhere in the URI → `?` split → absolute form /
   `"/" + path` → ONE strict decode (`unquote(errors="strict")`) → encoded `/` `\` NUL check → `#` check → control
   check (`< 0x20` or 0x7F) → up to 3 more `unquote` rounds (errors='replace') while `%XX` remains → control check
-  (`< 0x20` only) → `[once, full]` + backslash forms + `;`-stripped forms → dot segments resolved, de-duplicated.
+  (`< 0x20` only) → still `%XX` → `#` / DEL / more `?` than `once` → more U+FFFD than `once` (#164) →
+  `[once, full]` + backslash forms + `;`-stripped forms + each form holding `?` / `#` cut before the first of
+  them (#164) → dot segments resolved, de-duplicated.
 - UTF-8: CPython's decoder and `String::from_utf8_lossy` both substitute maximal subparts; proved byte for byte by
   the `utf8` vectors (truncated, overlong `c0 ae` / `c0 af` / `e0 80 ae` / `f0 80 80 ae`, surrogates `ed a0 80`,
   above U+10FFFF `f4 90…`, `f5`–`ff`, 400 random sequences; each strict, double-encoded for the replace decode, and
@@ -245,10 +247,11 @@ This document tracks the porting progress from the Python implementation to Rust
   Everything is iterative (no recursion).
 - Seams: `signin_path` takes the main domain (`Config::domain`); `path_rules_for` takes the validated `&Policy`
   (Python's `policy_doc` is always `load_policy_file()`'s validated dict) and a `log` sink for its `print`.
-- Bound worth knowing (Python's, ported as is): the "fully decoded" candidate is at most 4 decodes deep (once + 3).
-  A path encoded 5 times (`/static/%252525252e%252525252e/api/directory`) still has `%2e%2e` in its last
-  candidate, so it counts as a Sign-in path and a `/x/<5×-encoded ..>/admin` misses an `/admin` rule. Only a
-  backend that decodes 5 times would read it as a traversal (vectors `hostile`).
+- Decode depth and `#` / `?` / DEL after the repeated decode: fixed upstream in #164, ported. A path still
+  percent-encoded after the last round (5× encoded) is `PathError::StillEncoded`; a `#`, DEL or extra `?` that only
+  the repeated decoding produced is `DelimiterRepeated`; new U+FFFD from it is `NotUtf8Repeated` (texts verbatim);
+  each form also yields its cut at the first `?` / `#`. Vectors: group `pr164` (every literal of #164's tests,
+  mixed-case escapes, then 2000 seeded paths, own seed 164), plus the earlier groups regenerated.
 
 ### public guard notes (Task 7)
 

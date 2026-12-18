@@ -9,7 +9,10 @@
   form, paths far longer than anything Python limits), UTF-8 byte
   sequences percent-encoded once (strict decode) and twice (the
   errors='replace' repeated decode: U+FFFD boundaries), and SEEDED paths
-  built from an alphabet of path pieces;
+  built from an alphabet of path pieces; group `pr164`: #164's refusals
+  after the repeated decode (still encoded, a decoded '#' / '?' / DEL,
+  new U+FFFD) and the candidates cut at '?' / '#', every literal of its
+  tests plus seeded paths of the pieces that reach them;
 - for each path that normalises: `required_path_groups` over RULE_SETS,
   and `signin_path("people.example.com", raw, impersonated)` for both
   values of `impersonated`;
@@ -198,6 +201,68 @@ def _signin_generated(rng, seen):
     return out
 
 
+def _enc(s, times, upper=False):
+    """PathGroupsTest._enc: percent-encode every character `times` times."""
+    out = "".join((f"%{ord(c):02X}" if upper else f"%{ord(c):02x}") for c in s)
+    for _ in range(times - 1):
+        out = out.replace("%", "%25")
+    return out
+
+
+# #164 (refusals after the repeated decode; candidates cut at '?' / '#'):
+# every literal of the PR's new tests, then the edges of each new check.
+PR164_PATHS = [
+    # still percent-encoded after the last round (5×), 4× still resolved
+    f"/static/{_enc('..', 5)}/api/directory", f"/x/{_enc('..', 5)}/admin", f"/x/{_enc('..', 4)}/admin",
+    f"/static/{_enc('..', 4)}/api/directory", f"/x/{_enc('..', 5, True)}/admin", f"/x/{_enc('..', 4, True)}/admin",
+    f"/x/{_enc('../', 5)}admin", f"/{_enc('admin', 5)}", f"/{_enc('admin', 4)}", f"/{_enc('admin', 6)}",
+    "/%2525252525", "/%25252525", "/%25252541", "/%2525252541", "/%25252e%2525252E", "/%252525252F",
+    "/%2525252%", "/%25252525zz", "/%25252525%", "/%2525252g", "/static/%252525252E%252525252e/api/directory",
+    # '#' / '?' / DEL that only repeated decoding produced
+    "/admin%2523", "/admin%253f", "/admin%253F", "/admin%253fx=1", "/admin%257f", "/admin%25253f",
+    "/a%3Fb%25253f", "/admin%25%33%66", "/admin%25%33%46", "/admin%25%32%33", "/admin%2525%32%33",
+    "/admin%25257F", "/admin%25257f", "/a%25%37%46", "/a%25%37%66b", "/a%252523", "/a%2525252523",
+    "/a%3F%253F", "/a%3Fb%3F%253f", "/a%3F%3F", "/a%3Fb%3Fc", "/a%3F%2525", "/a%253F%3F",
+    "/files/a?x=1&y=%253f", "/admin?q=%2523", "/x?next=%252e%252e%2fadmin", "/admin?x=1",
+    "/files/what%3F.txt", "/files/what%3F%2520now.txt", "/remote.php/dav/files/u/what%3F.txt",
+    # candidates cut at the first '?' / '#'
+    "/admin%3Fx", "/admin%3F", "/admin%3f", "/admin%3F/..", "/admin%3F/../x", "/admin%3F%2e%2e",
+    "/admin%3Fx=1?y=2", "/admin;p%3Fx", "/admin%5C%3Fx", "/x/../admin%3F", "/admin%3F%2523", "/admin%23",
+    "/admin%3F%23x", "/admin%23%3F", "/files/a%3Fb/c.txt", "/%3F", "/%3Fadmin", "%3Fx", "%3F/admin",
+    "http://h/admin%3Fx", "http://h/%3F", "/a%3F;b/c", "/a;b%3F/c", "/a%5c%3F%5cb", "/a\\%3F\\..\\b",
+    "/x%3F/../admin", "/x%3F%2F", "/x%3F%252e%252e/admin", "/x%3F%252e%252e%252fadmin", "/x/%3F../admin",
+    "/static/what%3F.js", "/signin%3F", "/static%3F/x", "/static/%3F", "/static/x%3F/../../api",
+    "/api/me/signin/%3F", "/api/me/signin%3F/x", "/signin%3F/..", "/impersonation/stop%3F",
+    "/vpn/x%3Fy", "/vpn%3F/x", "/public.php/dav/files/AbC123/what%3F.txt", "/s/AbC123/download%3Ffiles=a.txt",
+    "/s/AbC123?x=1&nc_tokens=2",
+    # invalid UTF-8 (U+FFFD) that only repeated decoding produced
+    "/x/%c0%ae%c0%ae/admin", "/x/%25c0%25ae%25c0%25ae/admin", "/x/%2525c0%2525ae/admin", "/a%25ff",
+    "/caf%25C3%25A9", "/caf%2525c3%2525a9", "/caf%252525C3%252525A9", "/a%25ef%25bf%25bd", "/a%ef%bf%bd",
+    "/a%ef%bf%bd%25ff", "/a%ef%bf%bd%2541", "/a\ufffd%25ff", "/a\ufffd%2541", "/a\ufffd\ufffd%25ff%25ff",
+    "/a%ef%bf%bd%25ef%25bf%25bd", "/a%25c3", "/a%25c3%25", "/a%25e2%2582", "/a%25F0%259F%2598%2580",
+    "/a%2525F0%2525259F", "/a%25ED%25A0%2580", "/a%25c3\u00e9%25a9",
+]
+
+PR164_PIECES = ["/", "admin", "x", "..", ".", "%2e", "%3f", "%3F", "%253f", "%253F", "%25253f", "%2523", "%23",
+                "%257f", "%257F", "%2525", "%25", "%2541", "%252e", "%25252e", "%2525252e", "%252525252e",
+                "%25c3%25a9", "%25ff", "%25c0", "%ef%bf%bd", "\ufffd", "?", ";", "%5c", "\\", "%25%33%66",
+                "static/", "signin", "%2f", "%252f", "=", "%2", "%"]
+PR164_SEED = 164
+PR164_GENERATED = 2000
+
+
+def _pr164_generated(seen):
+    rng = random.Random(PR164_SEED)
+    out = []
+    while len(out) < PR164_GENERATED:
+        p = "/" + "".join(rng.choice(PR164_PIECES) for _ in range(rng.randint(1, 8)))
+        if p in seen:
+            continue
+        seen.add(p)
+        out.append(p)
+    return out
+
+
 # Rules for required_path_groups (already normalised, as path_rules_for gives them).
 RULE_SETS = [
     [("/admin", "admin_vw"), ("/admin/super", "super_vw"), ("/api/admin", "admin_vw")],
@@ -325,6 +390,13 @@ def generate_paths_vectors():
         groups[name] = cases
     groups["generated"] = [_path_case(gg, p) for p in _generated(rng, seen)]
     groups["signin_generated"] = [_path_case(gg, p) for p in _signin_generated(rng, seen)]
+    # After the seeded groups (and on their own RNG), so the earlier vectors stay as they were.
+    pr164 = []
+    for p in PR164_PATHS:
+        if p not in seen:
+            seen.add(p)
+            pr164.append(p)
+    groups["pr164"] = [_path_case(gg, p) for p in pr164 + _pr164_generated(seen)]
     return {
         "seed": SEED,
         "rule_sets": [[list(r) for r in rs] for rs in RULE_SETS],

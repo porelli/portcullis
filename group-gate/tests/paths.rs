@@ -240,6 +240,119 @@ fn group_required_and_bypass_attempts() {
     assert_eq!(needs(&rules, ""), Some(vec![]));
 }
 
+/// PathGroupsTest._enc: every character percent-encoded `times` times.
+fn enc(s: &str, times: usize) -> String {
+    let mut out: String = s.chars().map(|c| format!("%{:02x}", c as u32)).collect();
+    for _ in 1..times {
+        out = out.replace('%', "%25");
+    }
+    out
+}
+
+fn admin_only(rules: &[(String, String)], uri: &str) -> bool {
+    needs(rules, uri) == Some(vec!["admin_vw".to_string()])
+}
+
+/// #164's PathGroupsTest cases, path part: refusals after the repeated
+/// decode and the candidates cut at '?' / '#'.
+#[test]
+fn pr164_refusals_and_cut_candidates() {
+    let rules = admin_rules();
+    let n = normalize_path_candidates;
+    let refused = |uri: &str| n(uri).is_err();
+    // test_still_encoded_after_repeated_decoding_refused
+    let dots5 = enc("..", 5);
+    assert_eq!(dots5, "%252525252e%252525252e");
+    for bad in [
+        format!("/static/{dots5}/api/directory"),
+        format!("/x/{dots5}/admin"),
+    ] {
+        assert_eq!(n(&bad), Err(PathError::StillEncoded), "{bad}");
+    }
+    let people = |p: &str| signin_path("example.com", "people.example.com", p, false);
+    assert!(!people(&format!("/static/{dots5}/api/directory")));
+    assert!(people("/static/app.js"));
+    // test_four_times_encoded_dots_still_resolved
+    let dots4 = enc("..", 4);
+    assert_eq!(dots4, "%2525252e%2525252e");
+    assert!(n(&format!("/x/{dots4}/admin"))
+        .unwrap()
+        .contains(&"/admin".to_string()));
+    assert!(admin_only(&rules, &format!("/x/{dots4}/admin")));
+    assert!(!people(&format!("/static/{dots4}/api/directory")));
+    // test_delimiter_or_del_from_repeated_decoding_refused
+    for bad in [
+        "/admin%2523",
+        "/admin%253f",
+        "/admin%253F",
+        "/admin%253fx=1",
+        "/admin%257f",
+        "/admin%25253f",
+        "/a%3Fb%25253f",
+    ] {
+        assert_eq!(n(bad), Err(PathError::DelimiterRepeated), "{bad}");
+    }
+    // test_normal_query_and_encoded_question_mark_unaffected
+    assert_eq!(n("/files/a?x=1&y=%253f").unwrap(), ["/files/a"]);
+    assert_eq!(n("/admin?q=%2523").unwrap()[0], "/admin");
+    assert_eq!(needs(&rules, "/x?next=%252e%252e%2fadmin"), Some(vec![]));
+    assert!(admin_only(&rules, "/admin?x=1"));
+    assert_eq!(n("/files/what%3F.txt").unwrap()[0], "/files/what?.txt");
+    assert!(n("/files/what%3F%2520now.txt")
+        .unwrap()
+        .contains(&"/files/what? now.txt".to_string()));
+    assert_eq!(needs(&rules, "/files/what%3F.txt"), Some(vec![]));
+    assert_eq!(
+        needs(&rules, "/remote.php/dav/files/u/what%3F.txt"),
+        Some(vec![])
+    );
+    // test_once_encoded_question_mark_cut_candidate
+    assert_eq!(n("/admin%3Fx").unwrap(), ["/admin?x", "/admin"]);
+    for uri in [
+        "/admin%3F",
+        "/admin%3f",
+        "/admin%3Fx",
+        "/admin%3F/..",
+        "/admin%3F/../x",
+        "/admin%3F%2e%2e",
+        "/admin%3Fx=1?y=2",
+        "/admin;p%3Fx",
+        "/admin%5C%3Fx",
+        "/x/../admin%3F",
+        "/admin%3F%2523",
+    ] {
+        let got = needs(&rules, uri);
+        assert!(
+            got.as_ref()
+                .is_none_or(|g| g.contains(&"admin_vw".to_string())),
+            "{uri}: {got:?}"
+        );
+    }
+    for uri in ["/admin%3F", "/admin%3Fx", "/admin%3F/.."] {
+        assert!(admin_only(&rules, uri), "{uri}");
+    }
+    for uri in ["/admin%23", "/admin%3F%23x", "/admin%23%3F"] {
+        assert!(refused(uri), "{uri}");
+    }
+    assert_eq!(needs(&rules, "/files/a%3Fb/c.txt"), Some(vec![]));
+    // test_cut_candidate_keeps_signin_and_vpn_paths (signin part)
+    assert!(people("/static/what%3F.js"));
+    assert!(!people("/signin%3F"));
+    assert!(!people("/static%3F/x"));
+    // test_invalid_utf8_from_repeated_decoding_refused
+    assert_eq!(n("/x/%c0%ae%c0%ae/admin"), Err(PathError::NotUtf8));
+    for bad in [
+        "/x/%25c0%25ae%25c0%25ae/admin",
+        "/x/%2525c0%2525ae/admin",
+        "/a%25ff",
+    ] {
+        assert_eq!(n(bad), Err(PathError::NotUtf8Repeated), "{bad}");
+    }
+    assert!(n("/caf%25C3%25A9")
+        .unwrap()
+        .contains(&"/caf\u{e9}".to_string()));
+}
+
 /// PathFragmentTest.test_hash_denied_on_path_rules.
 #[test]
 fn hash_denied_on_path_rules() {
