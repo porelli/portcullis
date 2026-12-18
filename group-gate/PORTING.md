@@ -38,7 +38,24 @@ This document tracks the porting progress from the Python implementation to Rust
 | `session_methods(amr, enabled, bound)` (515) | `rules::session_methods(&[String], MethodSet, MethodSet)`; `rules::amr_strings(&Value)` = `amr if isinstance(amr, list) else []` with non-strings dropped | `amr_vectors` (16 amr values incl. non-lists × 6 enabled × 4 bound), `signin_vectors_json` |
 | `held_cert_methods(amr)` (529) | `rules::held_cert_methods(&[String]) -> MethodSet` | `amr_vectors` |
 | `choose_stepup(node, have, set_up, held)` (535) | `rules::choose_stepup(&Rule, MethodSet, Option<MethodSet>, MethodSet) -> Option<String>` | `rules_vectors`, `alternatives_order_and_stepup` |
-| `repr()` of a `json.loads` value | `pyfmt::py_repr_value(&Value)` (iterative) | `messages_embed_python_repr`, `rules_vectors`, `hostile_depth` |
+| `repr()` of a `json.loads` value | `pyfmt::py_repr_value(&Value)` (iterative); numbers `pyfmt::py_number_repr` | `messages_embed_python_repr`, `rules_vectors`, `hostile_depth`, `version_messages_keep_python_numbers` |
+| `POLICY_VERSION`, `PUBLIC_GUARD_VERSION`, `HOST_MAPS`, `POLICY_REQUIRED_KEYS`, `POLICY_OPTIONAL_KEYS` (296–304) | `policy::` same names | `policy_vectors` |
+| `TEMPLATE_ID_RE` (335) | `policy::TEMPLATE_ID_RE` (anchored) | `policy_vectors` (mutated template ids) |
+| `validate_policy_doc(doc)` (567–653) | `policy::validate_policy_doc(&Value, domain) -> Result<Policy, String>` (the only constructor of `Policy`; same checks, same order, same text) | `policy_vectors` (3236 files: 225 accepted, 3011 refused), `policy_comes_only_from_validation`, `version_messages_keep_python_numbers` |
+| `VPN_POLICY_KEYS`, `VPN_DEVICES_FILE`, `VPN_VIA_MAX`, `VPN_PROVIDER_ID_RE` (1765–1769), `validate_vpn_section(v)` (1777) | `policy::` constants, private `validate_vpn_section` | `policy_vectors` (92 `'vpn': …` refusals) |
+| `_POLICY_CACHE`, `_read_policy_doc()` (563, 656) | `policy::PolicyLoader` (private `read`, cache keyed on inode / mtime s+ns / size, behind a `Mutex`) | `truncated_policy_denies_then_recovers`, `directory_and_unreadable_files` |
+| `load_policy_file()` (988) | `PolicyLoader::load() -> PolicyState` (`Ready(Arc<Policy>)` / `Unavailable(PolicyError)`), free fn `policy::load_policy_file(&PolicyLoader)` | `policy_vectors` (every case through a real file), `truncated_policy_denies_then_recovers` |
+| `json.load(open(path))` (text mode, `_json` C scanner) | `pyjson::py_json_load_bytes` / `py_json_loads` (iterative scanner = CPython's acceptance + `JSONDecodeError` / `ValueError` text; serde_json builds the value), `py_decode_utf8` (`UnicodeDecodeError` text), `py_translate_newlines` | `policy_vectors` (2582 JSON texts: truncations, edits, 2000 short fuzz texts, BOM, bad UTF-8, CRLF, the 4300-digit limit), `pyjson::tests` |
+| `str(OSError)` | private `policy::py_os_error` (`[Errno N] strerror: 'path'`) | `directory_and_unreadable_files` |
+| `extra_domains(doc)` (1007) | `Policy::extra_domains()` | `policy_vectors` |
+| `host_kind(host, extra)` (1012) | `policy::host_kind(domain, host, &[String]) -> Option<HostKind>`, `Policy::host_kind(host)` | `policy_vectors` (22 hosts per accepted file) |
+| `_RFC3339_RE`, `_parse_rfc3339(value)` (1034–1046) | `pydatetime::parse_rfc3339(&str) -> Result<f64, String>` (hand-written matcher with Python's `\d` = `str.isdecimal`, then `fromisoformat`'s checks in CPython 3.15's order and text, `.timestamp()` correctly rounded) | `rfc3339_vectors` (460), `pydatetime::tests` |
+| `_EXPIRING_CACHE`, `expiring_entries(doc)` (1035, 1049) | `Policy::expiring_entries() -> Result<&[ExpiringEntry], PolicyError>` (computed once per validated document; an error stays per request, like Python) | `policy_vectors` (54 accepted files with a bad `expiring`) |
+| `expired_groups(doc, username, now)` (1077) | `Policy::expired_groups(username, now: f64) -> Result<BTreeSet<String>, PolicyError>` | `policy_vectors` (25 queries per file) |
+| `rule_for_host(doc, host)` (3448) | `Policy::rule_for_host(host) -> Option<&Rule>` | `policy_vectors` |
+| `PORTAL_FILE` default (684) | `policy::portal_file(env, policy_file)` (`posixpath.dirname` + `join`) | `portal_vectors` |
+| `load_portal_apps()` (687) | `policy::load_portal_apps(path) -> (Option<Vec<Map>>, Vec<String>)` | `portal_vectors` (30 documents) |
+| `_deny_policy()`'s counter and log text (3947) | `policy::deny_policy(&Metrics, user, host, reason) -> String` (the `log` `_deny` prints after `group-gate: `; the HTTP part is the server task's) | `truncated_policy_denies_then_recovers` |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -74,15 +91,65 @@ This document tracks the porting progress from the Python implementation to Rust
   on hand-built rules Python never sees: a group deeper than `RULE_MAX_DEPTH` or an empty group is never met and has
   no alternative (Python: `all([])` is True). `validate_group` recurses only into dicts, at most 5 frames (a dict at
   level 5 is refused before its items are read); `py_repr_value` is iterative (a 100 000-deep list item is fine).
-  serde_json's parser refuses input nested past 128 levels (test `hostile_depth`; Python's `json.loads` raises
-  `RecursionError` only at ~1000 — Task 5's loader concern: Python's `_read_policy_doc` doesn't catch it).
-- Numbers in `{x!r}` messages follow serde_json's reading (no `arbitrary_precision`): a JSON integer outside the
-  i64 / u64 range and the literal `-0` become f64 in Rust, so `"op": 1e30`-style messages print `1e+30` where Python
-  prints the integer's digits (`-0` → `-0.0` vs `0`). Message-only, both refuse; not in the vectors. NaN / Infinity
-  and lone surrogates (accepted by `json.loads`) are refused by serde_json at parse time (Task 5).
+  serde_json's parser refuses input nested 128 levels or deeper (test `hostile_depth`); the policy loader's
+  handling is in the Task 5 notes.
+- Numbers in `{x!r}` messages: since Task 5 serde_json has `arbitrary_precision` and `py_repr_value` prints a number
+  from its JSON text (`pyfmt::py_number_repr`): big ints in full, `-0` → `0`, floats through `float()` +
+  `py_float_repr` (`1e400` → `inf`). Python's text exactly (policy vectors' mutations, `version_messages_keep_python_numbers`).
 - Vectors: `oracle.py rules` (`tests/gate_diff/oracle_rules.py`, seed 4004): every literal rule in
   `SigninV6Test` / `SigninPart2Test` (found with `ast`) + the computed ones + `tests/signin_vectors.json`'s `rule` /
   `compiled` + 2000 generated trees (depth ≤ 5, items ≤ 9; 1054 valid, 1142 refused across all messages).
+
+### policy notes (Task 5)
+
+- Structure (controller ruling 4): `Policy`'s fields are private, it derives only `Debug` (no `Default` / `Clone`),
+  and `validate_policy_doc` is its only constructor. `PolicyState::Ready` holds an `Arc<Policy>`, so the only way to
+  a `&Policy` on the request path is a validated document. `PolicyState::Unavailable` carries a `PolicyError`
+  (not the brief's `&'static str`): Python's reasons hold the policy path and validation text, which the deny log
+  prints verbatim.
+- Reload (ruling 3), exactly `_read_policy_doc`: `stat` (ENOENT = no file; any other error = `cannot read policy
+  file: [Errno …] …: '<path>'`), the cache hit on (inode, mtime ns, size), else open + read + parse + validate. Only a
+  file that parsed is cached (valid or refused); a read / parse failure is not cached and there is **no fall-back to
+  the last good file** — every request re-reads and denies until the file parses again (`truncated_policy_denies_
+  then_recovers`). A file that is JSON `null` reads as "no policy file" (`load_policy_file`'s `doc is None`), as in
+  Python. The counter `group_gate_policy_load_errors_total` is counted per denied request, as Python's `_deny_policy`
+  does (not per load): `deny_policy()`.
+- JSON (ruling 2): `pyjson` runs an iterative scanner with CPython 3.15 `_json`'s grammar and error texts first
+  (`Expecting value: line 1 column 1 (char 0)`, `Invalid \uXXXX escape`, the trailing-comma texts, `Unexpected UTF-8
+  BOM …`, the int 4300-digit `ValueError`, `'utf-8' codec can't decode …` with Python's byte positions, line/column
+  on the newline-translated text), then serde_json builds the value. 2582 JSON texts in the vectors, all equal.
+- Difference (stricter, availability only): files `json.loads` accepts but serde_json can't hold →
+  `PolicyError::JsonUnsupported` (every request denied, log reason `cannot read policy file: <what> (json.loads
+  accepts it, this gate does not)`):
+  - `NaN`, `Infinity`, `-Infinity` anywhere. Python: loaded as float nan / ±inf; in a validated place the file is
+    refused (`policy file version nan …`), in an unvalidated one (a `groups` value, …) Python serves the file.
+  - a lone surrogate escape (`"\ud800"`, `"\udc00"`, a high surrogate not followed by a low one). Python: a `str`
+    with a lone surrogate; served if it sits in an unvalidated value (it can never equal a header-derived group).
+  - nesting deeper than 127 (serde_json's limit). Python: accepted up to its C stack (~10⁵–10⁶ levels on the
+    16 MB main thread here; less on a request thread), beyond that `RecursionError: Stack overflow … while
+    decoding a JSON array` — not caught by `_read_policy_doc`, so the handler dies and the connection closes (deny).
+  - Vectors: 36 such files; 7 are files Python serves (`groups` holding `NaN`, `-Infinity`, `"\udc00"`, `"\ud800x"`,
+    130-deep lists / 127-deep objects), 29 are files Python refuses with its own message (Rust: the Rust text).
+  No Python path found where these inputs make Python allow more than its intent: every such value lands either in
+  a check that refuses it or in a value no check reads.
+- `1e400`, `-0`, ints of ≤ 4300 digits are accepted by both (arbitrary_precision keeps the text; they parse
+  identically). serde_json's `arbitrary_precision` changed no earlier accept/refuse decision: every earlier vector
+  and `oracle.py --check` output is unchanged.
+- Portal file: the same reader; any `JsonError` (incl. Unsupported) = (None, []) — the portal shows "not available"
+  where Python would list the apps of a NaN / surrogate / deep document (stricter, display only; 2 vectors).
+- `expiring`: validated lazily like Python (a bad entry denies the requests that read it, not the file), computed once
+  per validated document. `_parse_rfc3339`: `\d` is `str.isdecimal()` (so `٢٠٣٠-…` passes the regex and fails in
+  `fromisoformat` with `Invalid isoformat string: '…'`); `fromisoformat`'s order: syntax, tz hour / minute, the
+  hour-24 roll-over (only for a valid month and day), year, month, day, hour, minute, second. `.timestamp()` =
+  micros / 10⁶ correctly rounded (Python's int true division). Python raises no `OverflowError` for year 1 / 9999
+  with any offset (the timedelta is fine), so neither does Rust.
+- OS error texts: `[Errno N] <strerror>: '<path>'` from Rust's `io::Error` text minus ` (os error N)`. strerror comes
+  from the platform's libc: the static musl binary and Python's glibc image agree on the common ones (ENOENT is no
+  file; EACCES, EISDIR, ENOTDIR) but may word rare ones differently (ELOOP, ENAMETOOLONG). Log text only.
+- Seams: `validate_policy_doc` / `PolicyLoader::new` take the main domain (`Config::domain`) and the path
+  (`Config::policy_file`); `portal_file(env, policy_file)` takes `GATE_PORTAL_FILE`'s value (the env read is the
+  server task's); `expired_groups` takes `now` (Python's default `time.time()` is the caller's); `people()` takes
+  `username.lower()` from the caller. The VPN binding / public guard / path groups read `Policy::doc()` (later tasks).
 
 ## Error type
 
@@ -146,5 +213,8 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 ## Oracle outputs
 
 `/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
-(`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `pyprintable`,
-`pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte.
+(`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `pyprintable`,
+`pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `policy`
+(`tests/gate_diff/oracle_policy.py`, seed 5005) runs `record_policy_docs.py` in a subprocess: it runs the Python
+suite's PolicyHostsTest, PolicyExpiringTest, SigninV6Test and BrandingTest (164 tests with the inherited GateTest
+ones) and records every policy file `write_policy` left and every portal document (it fails if a test fails).

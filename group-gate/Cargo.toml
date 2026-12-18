@@ -11,7 +11,10 @@ path = "src/main.rs"
 regex = "1.13.2"
 # preserve_order: object keys iterate in document order, like a Python dict
 # (log lines that walk a policy-file map come out in Python's order).
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# arbitrary_precision: a number keeps its JSON text, so `repr()` in refusal
+# messages prints Python's int / float (big ints in full, `-0` as `0`,
+# `1e400` as `inf`) — see src/pyjson.rs.
+serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
 
 [dev-dependencies]
 serde_norway = "0.9.42"

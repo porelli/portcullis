@@ -15,6 +15,12 @@ pub enum PolicyError {
     /// process dies with a traceback). Rust denies / refuses to start
     /// instead: both sides refuse, only the shape differs.
     MapUnreadable { path: String, reason: String },
+    /// Rust only: the policy file is JSON Python's `json.loads` accepts but
+    /// serde_json can't hold (`NaN` / `Infinity`, a lone surrogate escape,
+    /// nesting past 127 levels; `pyjson::JsonError::Unsupported`). Python
+    /// would load it; Rust denies every request (stricter, availability
+    /// only — PORTING.md).
+    JsonUnsupported { what: &'static str },
 }
 
 impl fmt::Display for PolicyError {
@@ -22,6 +28,10 @@ impl fmt::Display for PolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PolicyError::Python(text) => f.write_str(text),
+            PolicyError::JsonUnsupported { what } => write!(
+                f,
+                "cannot read policy file: {what} (json.loads accepts it, this gate does not)"
+            ),
             PolicyError::MapUnreadable { path, reason } => {
                 write!(f, "cannot read map file {}: {reason}", py_repr_str(path))
             }

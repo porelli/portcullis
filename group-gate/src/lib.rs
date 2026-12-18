@@ -4,9 +4,12 @@
 pub mod config;
 pub mod hosts;
 pub mod metrics;
+pub mod policy;
 pub mod policy_error;
+pub mod pydatetime;
 pub mod pyfmt;
 pub mod pyipaddress;
+pub mod pyjson;
 pub mod pynum;
 pub mod pyprintable;
 pub mod pyunicode;

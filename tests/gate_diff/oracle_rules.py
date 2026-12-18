@@ -16,9 +16,10 @@ Deterministic (fixed seed), so `oracle.py --check` compares byte for byte.
 
 Method sets are bit masks in METHOD_IDS order (bit 0 = password).
 
-Not generated (serde_json reads them differently from json.loads, see
-group-gate/PORTING.md): integers outside the i64/u64 range, the literal
-`-0`, NaN / Infinity, lone surrogates.
+Not generated here: NaN / Infinity and lone surrogates (json.loads accepts
+them, the Rust gate refuses the whole file; oracle_policy.py covers them).
+Big integers, `-0` and `1e400` in messages: oracle_policy.py's mutations
+(serde_json `arbitrary_precision` keeps their text).
 """
 
 import ast
