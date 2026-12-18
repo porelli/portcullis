@@ -42,6 +42,13 @@ fn raw(segments: &Value) -> Vec<u8> {
 /// Serves `/` and `/next` (404 elsewhere) once per connection, then
 /// half-closes and drains (no reset), like the oracle's server.
 fn serve(first: Vec<u8>, next: Option<Vec<u8>>) -> String {
+    serve_with(first, next, false)
+}
+
+/// `serve`; with `keep_open` there's no half-close: the connection stays
+/// open until the client closes it (or 10 s pass), like the oracle's
+/// `keep_open` vectors.
+fn serve_with(first: Vec<u8>, next: Option<Vec<u8>>, keep_open: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -67,7 +74,11 @@ fn serve(first: Vec<u8>, next: Option<Vec<u8>>) -> String {
                     _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
                 };
                 let _ = conn.write_all(&answer);
-                let _ = conn.shutdown(std::net::Shutdown::Write);
+                if keep_open {
+                    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+                } else {
+                    let _ = conn.shutdown(std::net::Shutdown::Write);
+                }
                 while matches!(conn.read(&mut buf), Ok(n) if n > 0) {}
             });
         }
@@ -196,6 +207,16 @@ const EXPECT: &[(&str, Expect)] = &[
     ("redirect_two_locations", Loads),
     ("redirect_no_location", Shared),
     ("redirect_location_after_garbage", Shared),
+    // Fix round 4: served without the half-close. Where hyper frames the
+    // body otherwise it waits for an end that never comes: Rust-only.
+    ("keep_open_status_ok", Loads),
+    ("keep_open_te_chunked", Loads),
+    ("keep_open_cl_te_identity", RustOnly),
+    ("keep_open_te_chunked_te_gzip", RustOnly),
+    ("keep_open_cl_none", Shared),
+    ("keep_open_redirect_ok", Loads),
+    ("keep_open_redirect_cl_te_identity", RustOnly),
+    ("keep_open_redirect_te_chunked_te_gzip", RustOnly),
 ];
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -239,8 +260,12 @@ async fn answers_urllib_refuses_never_load() {
     let mut problems = Vec::new();
     for vec in v["vectors"].as_array().unwrap() {
         let name = vec["name"].as_str().unwrap();
-        let url = serve(raw(&vec["raw"]), vec.get("next").map(raw));
-        let got = fetch_with(&url, Duration::from_secs(5), Duration::from_secs(60)).await;
+        let keep_open = vec.get("keep_open").is_some_and(|k| k == true);
+        let url = serve_with(raw(&vec["raw"]), vec.get("next").map(raw), keep_open);
+        // A kept-open answer that waits for the stream's end waits a whole
+        // socket timeout: 1 s there (the outcome is the same as with 5 s).
+        let per_op = Duration::from_secs(if keep_open { 1 } else { 5 });
+        let got = fetch_with(&url, per_op, Duration::from_secs(60)).await;
         let python = &vec["python"];
         let invariant = match (python.get("ok"), &got) {
             (Some(want), Ok(body)) => body_matches(want, body),
@@ -290,7 +315,9 @@ fn http_client_read_matches_python() {
         }
         let name = vec["name"].as_str().unwrap();
         let bytes = raw(&vec["raw"]);
-        let got = http_client_read(&bytes, true, Some(max));
+        // Kept open: the stream's end is never seen.
+        let keep_open = vec.get("keep_open").is_some_and(|k| k == true);
+        let got = http_client_read(&bytes, !keep_open, Some(max));
         let python = &vec["python"];
         let same = match (&got, python.get("ok"), python.get("fails")) {
             (PyRead::Body { status, body, .. }, Some(want), _) => {
@@ -301,6 +328,12 @@ fn http_client_read_matches_python() {
                     && text.as_str().unwrap() == format!("HTTPError: HTTP Error {status}: {reason}")
             }
             (PyRead::Fails(t), None, Some(text)) => t == text.as_str().unwrap(),
+            // Kept open, waiting for the end: urllib's socket timeout. The
+            // bytes alone don't decide it (the fetch then goes by hyper's
+            // error, the same timeout).
+            (PyRead::Unknown, None, Some(text)) => {
+                keep_open && text.as_str().unwrap() == "TimeoutError: timed out"
+            }
             _ => false,
         };
         if !same {

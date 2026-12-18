@@ -1147,8 +1147,9 @@ async fn read_followed(mut pending: Pending) -> Result<(), FetchError> {
 /// - both fail: Shared, with http.client's text (urllib fails the same);
 /// - http.client fails, hyper read it: Rust-only (the answer never loads);
 /// - the bytes don't decide it: hyper's error, else Rust-only;
-/// - http.client reads it: hyper's error as classified, or hyper's answer
-///   when `same` says the two read it alike, else Rust-only.
+/// - http.client reads it: hyper's answer when `same` says the two read it
+///   alike, else Rust-only — a hyper error included, whatever its kind
+///   (fix round 4: urllib went on there).
 fn agree<P, R>(
     python: PyStep<P>,
     rust: Result<R, FetchError>,
@@ -1159,7 +1160,16 @@ fn agree<P, R>(
         (PyStep::Fails(t), Ok(_)) => Err(FetchError::RustOnly(format!(
             "{t} (http.client refuses this answer; hyper read it)"
         ))),
-        (PyStep::Unknown, Err(e)) | (PyStep::Done(_), Err(e)) => Err(e),
+        (PyStep::Unknown, Err(e)) => Err(e),
+        // http.client got through this step, so urllib went on (and, at a
+        // body, loaded the list): whatever hyper's error — a socket
+        // timeout while it frames the body otherwise and waits on a
+        // kept-open connection, a reset — it is never the keep-last-good
+        // kind.
+        (PyStep::Done(_), Err(e)) => Err(FetchError::RustOnly(format!(
+            "{} (http.client read this; hyper failed)",
+            e.text()
+        ))),
         (PyStep::Unknown, Ok(_)) => Err(FetchError::RustOnly(
             "ValueError: the bytes read don't show how http.client reads this answer".to_string(),
         )),

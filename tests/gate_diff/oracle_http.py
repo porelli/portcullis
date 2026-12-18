@@ -23,7 +23,10 @@ def raw_bytes(segments):
     return b"".join(text.encode("latin-1") * count for text, count in segments)
 
 
-def _serve(listener, answers, stop):
+def _serve(listener, answers, stop, keep_open=False):
+    """Answers each request once. Normally the server then half-closes
+    (SHUT_WR); with `keep_open` it doesn't, and the connection stays open
+    until the client closes it (or 10 s pass)."""
     while not stop.is_set():
         try:
             conn, _ = listener.accept()
@@ -42,14 +45,17 @@ def _serve(listener, answers, stop):
             path = parts[1] if len(parts) > 1 else ""
             try:
                 conn.sendall(answers.get(path, raw_bytes(NOT_FOUND)))
-                conn.shutdown(socket.SHUT_WR)
+                if keep_open:
+                    conn.settimeout(10)
+                else:
+                    conn.shutdown(socket.SHUT_WR)
                 while conn.recv(65536):
                     pass
             except OSError:
                 pass
 
 
-def run(segments, next_segments=None):
+def run(segments, next_segments=None, keep_open=False):
     """urlopen + read(16 MiB) of the answer; ("ok", body) or ("fails", text)."""
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -59,7 +65,7 @@ def run(segments, next_segments=None):
     if next_segments is not None:
         answers["/next"] = raw_bytes(next_segments)
     stop = threading.Event()
-    thread = threading.Thread(target=_serve, args=(listener, answers, stop), daemon=True)
+    thread = threading.Thread(target=_serve, args=(listener, answers, stop, keep_open), daemon=True)
     thread.start()
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
@@ -233,6 +239,28 @@ def redirect_vectors():
     return r
 
 
+def keep_open_vectors():
+    """Served without the half-close (fix round 4): http.client stops where
+    its own framing ends; a reader that frames the body otherwise waits for
+    the end of a stream that never comes."""
+    nxt = H(OK, CL4, body="NEXT")
+    te_identity = "Transfer-Encoding: identity"
+    two_te = (CHUNKED, "Transfer-Encoding: gzip")
+    k = {}
+    k["keep_open_status_ok"] = (H(OK, CL4, body="BODY"), None)
+    k["keep_open_te_chunked"] = (chunked("4\r\nBODY\r\n0\r\n\r\n"), None)
+    k["keep_open_cl_te_identity"] = (H(OK, CL4, te_identity, body="BODY"), None)
+    k["keep_open_te_chunked_te_gzip"] = (H(OK, *two_te, body="4\r\nBODY\r\n0\r\n\r\n"), None)
+    # Read to EOF by both: urllib's socket timeout too.
+    k["keep_open_cl_none"] = (H(OK, body="BODY"), None)
+    k["keep_open_redirect_ok"] = (H("HTTP/1.1 302 Found", "Location: /next", "Content-Length: 0"), nxt)
+    k["keep_open_redirect_cl_te_identity"] = (
+        H("HTTP/1.1 302 Found", "Location: /next", CL4, te_identity, body="BODY"), nxt)
+    k["keep_open_redirect_te_chunked_te_gzip"] = (
+        H("HTTP/1.1 302 Found", "Location: /next", *two_te, body="4\r\nBODY\r\n0\r\n\r\n"), nxt)
+    return k
+
+
 def generate_http_client_vectors():
     out = []
     for name, segments in vectors().items():
@@ -241,11 +269,16 @@ def generate_http_client_vectors():
     for name, (segments, next_segments) in redirect_vectors().items():
         kind, value = run(segments, next_segments)
         out.append(_vector(name, segments, next_segments, kind, value))
+    for name, (segments, next_segments) in keep_open_vectors().items():
+        kind, value = run(segments, next_segments, keep_open=True)
+        out.append(_vector(name, segments, next_segments, kind, value, keep_open=True))
     return {"body_max": BODY_MAX, "vectors": out}
 
 
-def _vector(name, segments, next_segments, kind, value):
+def _vector(name, segments, next_segments, kind, value, keep_open=False):
     vec = {"name": name, "raw": segments}
+    if keep_open:
+        vec["keep_open"] = True
     if next_segments is not None:
         vec["next"] = next_segments
     if kind == "ok":

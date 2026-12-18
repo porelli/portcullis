@@ -48,6 +48,9 @@ enum Answer {
     Redirect(u16, String),
     /// These bytes exactly, then the connection closes.
     Raw(Vec<u8>),
+    /// These bytes exactly; the connection stays open (no shutdown) until
+    /// the client closes it or 10 s pass.
+    RawKeepOpen(Vec<u8>),
     /// 200 with the body sent in this many pieces, this long apart.
     Trickle(Vec<u8>, usize, Duration),
 }
@@ -119,6 +122,15 @@ impl Vault {
                         }
                         Answer::Raw(bytes) => {
                             let _ = conn.write_all(&bytes);
+                        }
+                        Answer::RawKeepOpen(bytes) => {
+                            let _ = conn.write_all(&bytes);
+                            let _ = conn.flush();
+                            let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+                            let mut buf = [0u8; 4096];
+                            while matches!(std::io::Read::read(&mut conn, &mut buf), Ok(n) if n > 0)
+                            {
+                            }
                         }
                         Answer::Trickle(body, pieces, gap) => {
                             let _ = conn.write_all(head(200, body.len()).as_bytes());
@@ -1251,6 +1263,93 @@ async fn transfer_encoding_other_than_chunked_is_rust_only() {
             other => panic!("{te:?}: {other:?}"),
         }
     }
+}
+
+/// Fix round 4: http.client finished reading an answer (a body framed by
+/// Content-Length or by the first Transfer-Encoding: chunked) while hyper
+/// frames it otherwise and waits on the kept-open connection until its
+/// socket timeout. urllib loaded the new list, so the timeout must be
+/// Rust-only (not ready), never the keep-last-good kind — at the 2xx body
+/// and at a followed redirect's body.
+#[tokio::test]
+async fn python_finished_and_hyper_failed_is_rust_only() {
+    let body = crl("ready-empty");
+    let n = body.len();
+    let with = |head: String, tail: &[u8]| {
+        let mut out = head.into_bytes();
+        out.extend_from_slice(tail);
+        out
+    };
+    let mut chunked_body = format!("{n:x}\r\n").into_bytes();
+    chunked_body.extend_from_slice(&body);
+    chunked_body.extend_from_slice(b"\r\n0\r\n\r\n");
+    let cases = [
+        (
+            "cl+te-identity",
+            "/crl",
+            with(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nTransfer-Encoding: identity\r\n\r\n"
+                ),
+                &body,
+            ),
+        ),
+        (
+            "te-chunked+te-gzip",
+            "/crl",
+            with(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n"
+                    .to_string(),
+                &chunked_body,
+            ),
+        ),
+        (
+            "redirect-cl+te-identity",
+            "/old",
+            with(
+                "HTTP/1.1 302 Found\r\nLocation: /crl-next\r\nContent-Length: 4\r\nTransfer-Encoding: identity\r\n\r\n"
+                    .to_string(),
+                b"BODY",
+            ),
+        ),
+        (
+            "redirect-te-chunked+te-gzip",
+            "/old",
+            with(
+                "HTTP/1.1 302 Found\r\nLocation: /crl-next\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n"
+                    .to_string(),
+                b"4\r\nBODY\r\n0\r\n\r\n",
+            ),
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (name, path, raw) in cases {
+        let v = Vault::start();
+        v.set(path, ok("ready-revoked"));
+        let cache = CrlCache::new(&[v.url(path)], 60.0, &[])
+            .with_fetch_limits(Duration::from_secs(1), Duration::from_secs(30));
+        let m = Metrics::new();
+        assert!(cache.refresh(&m, &fixed(100.0), &quiet).await, "{name}");
+        v.set("/crl-next", ok("ready-empty"));
+        v.set(path, Answer::RawKeepOpen(raw));
+        let got = fetch_with(
+            &v.url(path),
+            Duration::from_secs(1),
+            Duration::from_secs(30),
+        )
+        .await;
+        if !matches!(got, Err(FetchError::RustOnly(_))) {
+            problems.push(format!("{name}: fetch {got:?}"));
+        }
+        let loaded = cache.refresh(&m, &fixed(200.0), &quiet).await;
+        if loaded || cache.ready(200.0) {
+            problems.push(format!(
+                "{name}: loaded {loaded}, ready {} (urllib loaded a newer list)",
+                cache.ready(200.0)
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// An interval that can't be slept ends the loop with a log line (no
