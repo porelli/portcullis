@@ -27,6 +27,18 @@ This document tracks the porting progress from the Python implementation to Rust
 | `load_static_map()` (357–381) | `hosts::load_static_map(path, env_map, log) -> Result<StaticMap, PolicyError>`; `StaticMap` keeps dict order (first position, last value) and `py_repr()` for the start-up line | `static_map_vectors` (35 map.conf / GATE_MAP variants), `shipped_static_map_repr`, `unreadable_map_is_an_error` |
 | `build_group_map()` (384–415) | `hosts::build_group_map(domain, map_file, env_map, policy_doc, log) -> Result<BTreeMap, PolicyError>` (re-reads map.conf per call, like Python) | `group_map_vectors` (38 cases), `core_hosts_from_map`, `domain_required` |
 | `os.environ.get("GATE_MAP", "")` (in `load_static_map`) | `Config::gate_map` | `startup_matches_oracle` (`gate_map_set`), `non_utf8_value_refuses_to_start` |
+| `METHOD_IDS`, `AMR_TO_METHOD`, `METHOD_TENTHS`, `PASSKEY_KINDS` (318–327) | `rules::Method` (`id`, `from_id`, `from_amr`, `amr`, `strength_tenths`), `METHODS`, `METHOD_IDS`, `PASSKEY_KINDS`; sets of ids → `MethodSet(u8)` (bit n = `METHOD_IDS[n]`) | `tests/rules.rs` `tables_match_python` (`rules.json`), `rules::tests::tables` |
+| `STEPUP_METHODS` (330) | `rules::STEPUP_METHODS: &[&str]` (alpha.yaml's order; Python's is a frozenset) | `stepup_methods_match_oauth2_proxy_allowlist` (reads `oauth2-proxy/alpha.yaml` with `serde_norway`; moved from `test_alpha_pc_method_allowlist`) |
+| `RULE_MAX_DEPTH` / `_ITEMS` / `_LEAVES` (332–334) | `rules::RULE_MAX_*` | `tables_match_python` |
+| `_rule_leaves`, `validate_rule(node, methods)` (418–461) | `rules::validate_rule(&Value, MethodSet) -> Result<Rule, String>` (Python's message, the same check first; `{x!r}` via `pyfmt::py_repr_value`) | `rules_vectors` (2196 rules × all-on + one other `on` set), `rule_shapes_fail_closed`, `messages_embed_python_repr`, `hostile_depth` |
+| `CODE_ONLY` (465) | `rules::CODE_ONLY` | `rules_vectors` (460 code-only refusals) |
+| `rule_satisfied` (467) | `rules::rule_satisfied(&Rule, MethodSet)` | `rules_vectors` (20 evals per valid rule), `signin_vectors_json` |
+| `_RANK`, `_minimal`, `_alternative_masks`, `alternatives` (475–508) | `rules::alternatives(&Rule) -> Vec<MethodSet>` (same masks, same order) | `rules_vectors` (exact order), `alternatives_order_and_stepup`, `signin_vectors_json` |
+| `CERT_METHODS`, `CERT_AMR` (511–512) | `rules::CERT_METHODS`, `Method::amr` | `amr_vectors` |
+| `session_methods(amr, enabled, bound)` (515) | `rules::session_methods(&[String], MethodSet, MethodSet)`; `rules::amr_strings(&Value)` = `amr if isinstance(amr, list) else []` with non-strings dropped | `amr_vectors` (16 amr values incl. non-lists × 6 enabled × 4 bound), `signin_vectors_json` |
+| `held_cert_methods(amr)` (529) | `rules::held_cert_methods(&[String]) -> MethodSet` | `amr_vectors` |
+| `choose_stepup(node, have, set_up, held)` (535) | `rules::choose_stepup(&Rule, MethodSet, Option<MethodSet>, MethodSet) -> Option<String>` | `rules_vectors`, `alternatives_order_and_stepup` |
+| `repr()` of a `json.loads` value | `pyfmt::py_repr_value(&Value)` (iterative) | `messages_embed_python_repr`, `rules_vectors`, `hostile_depth` |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -51,6 +63,26 @@ This document tracks the porting progress from the Python implementation to Rust
   `json.dumps` without `sort_keys`). Later tasks that emit JSON must sort explicitly where Python sorts.
 - Log lines go to the `log` sink in Python's order (map.conf's lines after the whole input was read, then the
   policy file's); the server task wires the sink to stdout.
+
+### rules notes (Task 4)
+
+- Seam: `validate_rule` takes the switched-on methods as a `MethodSet` (Python: a set of strings; only a method id's
+  membership is ever asked, after `it in METHOD_IDS`). `session_methods` / `held_cert_methods` take the amr claim's
+  strings (`amr_strings` does Python's non-list / non-string handling); `bound` (Task 9's `cert_method()`) and
+  `set_up` (Task 5's `people` entry) are plain `MethodSet`s.
+- `Rule` comes from `validate_rule` only in the gate. The evaluators still bound their own recursion and fail closed
+  on hand-built rules Python never sees: a group deeper than `RULE_MAX_DEPTH` or an empty group is never met and has
+  no alternative (Python: `all([])` is True). `validate_group` recurses only into dicts, at most 5 frames (a dict at
+  level 5 is refused before its items are read); `py_repr_value` is iterative (a 100 000-deep list item is fine).
+  serde_json's parser refuses input nested past 128 levels (test `hostile_depth`; Python's `json.loads` raises
+  `RecursionError` only at ~1000 — Task 5's loader concern: Python's `_read_policy_doc` doesn't catch it).
+- Numbers in `{x!r}` messages follow serde_json's reading (no `arbitrary_precision`): a JSON integer outside the
+  i64 / u64 range and the literal `-0` become f64 in Rust, so `"op": 1e30`-style messages print `1e+30` where Python
+  prints the integer's digits (`-0` → `-0.0` vs `0`). Message-only, both refuse; not in the vectors. NaN / Infinity
+  and lone surrogates (accepted by `json.loads`) are refused by serde_json at parse time (Task 5).
+- Vectors: `oracle.py rules` (`tests/gate_diff/oracle_rules.py`, seed 4004): every literal rule in
+  `SigninV6Test` / `SigninPart2Test` (found with `ast`) + the computed ones + `tests/signin_vectors.json`'s `rule` /
+  `compiled` + 2000 generated trees (depth ≤ 5, items ≤ 9; 1054 valid, 1142 refused across all messages).
 
 ## Error type
 
@@ -114,5 +146,5 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 ## Oracle outputs
 
 `/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
-(`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `pyprintable`,
+(`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `pyprintable`,
 `pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte.

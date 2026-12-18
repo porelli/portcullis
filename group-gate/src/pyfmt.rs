@@ -73,6 +73,74 @@ pub fn py_repr_list(items: &[&str]) -> String {
     result
 }
 
+/// `repr(x)` of the Python value `json.loads` gives for a JSON value:
+/// `None`, `True` / `False`, an int's digits, `py_float_repr` for a float,
+/// `py_repr_str`, `[a, b]` and `{'k': v}` (keys in the map's order).
+///
+/// Iterative (an explicit stack), so any nesting depth is safe.
+///
+/// Numbers follow serde_json's reading: a JSON integer within i64 / u64 is
+/// an int; one outside that range and the literal `-0` reach Rust as f64
+/// (Python: an int), so their repr differs (see PORTING.md).
+pub fn py_repr_value(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+
+    enum Work<'a> {
+        Val(&'a Value),
+        Key(&'a str),
+        Text(&'static str),
+    }
+
+    let mut out = String::new();
+    let mut stack = vec![Work::Val(value)];
+    while let Some(work) = stack.pop() {
+        match work {
+            Work::Text(t) => out.push_str(t),
+            Work::Key(k) => {
+                out.push_str(&py_repr_str(k));
+                out.push_str(": ");
+            }
+            Work::Val(v) => match v {
+                Value::Null => out.push_str("None"),
+                Value::Bool(true) => out.push_str("True"),
+                Value::Bool(false) => out.push_str("False"),
+                Value::Number(n) => {
+                    if let Some(i) = n.as_i64() {
+                        out.push_str(&i.to_string());
+                    } else if let Some(u) = n.as_u64() {
+                        out.push_str(&u.to_string());
+                    } else if let Some(f) = n.as_f64() {
+                        out.push_str(&py_float_repr(f));
+                    }
+                }
+                Value::String(s) => out.push_str(&py_repr_str(s)),
+                Value::Array(items) => {
+                    out.push('[');
+                    stack.push(Work::Text("]"));
+                    for (i, item) in items.iter().enumerate().rev() {
+                        stack.push(Work::Val(item));
+                        if i > 0 {
+                            stack.push(Work::Text(", "));
+                        }
+                    }
+                }
+                Value::Object(map) => {
+                    out.push('{');
+                    stack.push(Work::Text("}"));
+                    for (i, (k, item)) in map.iter().enumerate().rev() {
+                        stack.push(Work::Val(item));
+                        stack.push(Work::Key(k));
+                        if i > 0 {
+                            stack.push(Work::Text(", "));
+                        }
+                    }
+                }
+            },
+        }
+    }
+    out
+}
+
 /// Format an Option<&str> in Python's repr() style.
 ///
 /// Examples:

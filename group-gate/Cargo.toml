@@ -14,6 +14,7 @@ regex = "1.13.2"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]
+serde_norway = "0.9.42"
 
 [profile.release]
 overflow-checks = true

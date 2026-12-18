@@ -11,3 +11,4 @@ pub mod pynum;
 pub mod pyprintable;
 pub mod pyunicode;
 mod pyunicode_tables;
+pub mod rules;
