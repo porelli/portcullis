@@ -772,7 +772,9 @@ Options:
                (service health, Vault active, the passkey and OTP
                policies, the clock, CA and
                per-user YubiKey / browser certificate expiry, per-name DNS
-               checks and DNSSEC state); run after every scheduled backup
+               checks and DNSSEC state); run after every scheduled backup.
+               Also writes backup_config.prom: whether offsite (restic)
+               is configured and portcullis-backup.timer's next run
 EOF
 }
 
@@ -796,6 +798,10 @@ cmd_status() {
     return
   fi
   need_env
-  if [ "$textfile" = true ]; then status_textfile; return; fi
+  if [ "$textfile" = true ]; then
+    backup_config_metrics || true
+    status_textfile
+    return
+  fi
   status_run "$json"
 }
