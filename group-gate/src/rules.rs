@@ -8,7 +8,7 @@
 //! only ever sees validated rules there).
 
 use crate::pyfmt::{py_repr_str, py_repr_value};
-use serde_json::Value;
+use crate::pyjson::PyValue as Value;
 
 /// A sign-in method, in canonical order (contract §8.1; `METHOD_IDS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

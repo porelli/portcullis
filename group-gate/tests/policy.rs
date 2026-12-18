@@ -21,6 +21,7 @@ use group_gate::policy::{
 use group_gate::policy_error::PolicyError;
 use group_gate::pydatetime::parse_rfc3339;
 use group_gate::pyfmt::{py_float_repr, py_repr_value};
+use group_gate::pyjson::{py_json_loads, PyValue};
 use group_gate::rules::{Rule, METHOD_IDS};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -267,8 +268,11 @@ fn portal_vectors() {
             assert!(apps.is_none(), "{what}");
             continue;
         }
-        let got =
-            apps.map(|a| py_repr_value(&Value::Array(a.into_iter().map(Value::Object).collect())));
+        let got = apps.map(|a| {
+            py_repr_value(&PyValue::Array(
+                a.into_iter().map(PyValue::Object).collect(),
+            ))
+        });
         assert_eq!(json!(got), case["apps"], "{what}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -407,7 +411,7 @@ fn directory_and_unreadable_files() {
 #[test]
 fn policy_comes_only_from_validation() {
     assert_eq!(POLICY_VERSION, 7);
-    let doc: Value = serde_json::from_str(&full_text()).unwrap();
+    let doc = py_json_loads(&full_text()).unwrap();
     let policy = validate_policy_doc(&doc, "example.com").unwrap();
     assert_eq!(policy.doc(), &doc);
     assert_eq!(policy.domain(), "example.com");
@@ -436,10 +440,62 @@ fn version_messages_keep_python_numbers() {
         ("true", "True"),
         ("\"7\"", "'7'"),
     ] {
-        let doc: Value = serde_json::from_str(&format!("{{\"version\": {text}}}")).unwrap();
+        let doc = py_json_loads(&format!("{{\"version\": {text}}}")).unwrap();
         assert_eq!(
             validate_policy_doc(&doc, "example.com").unwrap_err(),
             format!("policy file version {want} is not supported (only 7)")
         );
     }
+}
+
+/// Fix round 1 (C1): serde_json's `arbitrary_precision` read an object
+/// whose only key is `"$serde_json::private::Number"` as a number; here it
+/// is the dict json.loads gives, so the version check refuses it.
+#[test]
+fn serde_magic_key_is_a_dict() {
+    for key in [
+        "$serde_json::private::Number",
+        "$serde_json::private::\\u004eumber",
+    ] {
+        let doc = py_json_loads(&format!("{{\"version\": {{\"{key}\": \"7\"}}}}")).unwrap();
+        assert_eq!(
+            validate_policy_doc(&doc, "example.com").unwrap_err(),
+            "policy file version {'$serde_json::private::Number': '7'} \
+             is not supported (only 7)"
+        );
+    }
+}
+
+/// The crate rule: every JSON parse in src/ goes through pyjson (Python
+/// `json.loads` semantics); no `serde_json::from_*` in production code.
+/// Test modules (after a file's first `#[cfg(test)]`) may read vectors.
+#[test]
+fn no_serde_json_parse_in_src() {
+    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let mut stack = vec![PathBuf::from(src)];
+    let mut checked = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let prod = text.split("#[cfg(test)]").next().unwrap();
+            checked += 1;
+            // pyjson.rs included: it has its own scanner, no serde parse.
+            for needle in ["serde_json::from_", "from_str::<", "Deserializer"] {
+                assert!(
+                    !prod.contains(needle),
+                    "{}: `{needle}` outside a test module (parse through pyjson)",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(checked >= 10, "{checked} files");
 }

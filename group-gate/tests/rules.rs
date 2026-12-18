@@ -12,6 +12,7 @@
 )]
 
 use group_gate::pyfmt::py_repr_value;
+use group_gate::pyjson::{py_json_loads, JsonError, PyMap, PyValue};
 use group_gate::rules::{
     alternatives, amr_strings, choose_stepup, held_cert_methods, rule_satisfied, session_methods,
     validate_rule, Method, MethodSet, Rule, METHODS, METHOD_IDS, RULE_MAX_DEPTH, RULE_MAX_ITEMS,
@@ -21,6 +22,15 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+
+/// A vector / `json!` value as the gate sees it (`json.loads`' value).
+fn py(v: &Value) -> PyValue {
+    PyValue::from_serde(v).unwrap()
+}
+
+fn validate(v: &Value, methods: MethodSet) -> Result<Rule, String> {
+    validate_rule(&py(v), methods)
+}
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("vectors/rules.json")).unwrap()
@@ -37,7 +47,7 @@ fn set(ids: &[&str]) -> MethodSet {
 }
 
 fn valid(rule: Value) -> Rule {
-    validate_rule(&rule, MethodSet::ALL).unwrap()
+    validate(&rule, MethodSet::ALL).unwrap()
 }
 
 #[test]
@@ -98,14 +108,14 @@ fn rules_vectors() {
     let (mut ok, mut refused, mut evaluated) = (0, 0, 0);
     for (n, c) in cases.iter().enumerate() {
         let rule = &c["rule"];
-        let got = validate_rule(rule, MethodSet::ALL);
+        let got = validate(rule, MethodSet::ALL);
         let want = c["error"].as_str();
         assert_eq!(
             got.as_ref().err().map(String::as_str),
             want,
             "case {n}: {rule}"
         );
-        let got_on = validate_rule(rule, mask(&c["on"]));
+        let got_on = validate(rule, mask(&c["on"]));
         assert_eq!(
             got_on.as_ref().err().map(String::as_str),
             c["error_on"].as_str(),
@@ -157,7 +167,7 @@ fn amr_vectors() {
     let enabled: Vec<MethodSet> = a["enabled"].as_array().unwrap().iter().map(mask).collect();
     let bound: Vec<MethodSet> = a["bound"].as_array().unwrap().iter().map(mask).collect();
     for c in a["cases"].as_array().unwrap() {
-        let amr = amr_strings(&c["amr"]);
+        let amr = amr_strings(&py(&c["amr"]));
         assert_eq!(held_cert_methods(&amr), mask(&c["held"]), "{}", c["amr"]);
         for (i, e) in enabled.iter().enumerate() {
             for (j, b) in bound.iter().enumerate() {
@@ -183,10 +193,7 @@ fn signin_vectors_json() {
         let name = c["name"].as_str().unwrap();
         if c.get("reject").and_then(Value::as_bool) == Some(true) {
             rejects += 1;
-            assert!(
-                validate_rule(&c["compiled"], MethodSet::ALL).is_err(),
-                "{name}"
-            );
+            assert!(validate(&c["compiled"], MethodSet::ALL).is_err(), "{name}");
             continue;
         }
         if c.get("error").is_some() {
@@ -199,7 +206,7 @@ fn signin_vectors_json() {
             .iter()
             .map(|m| Method::from_id(m.as_str().unwrap()).unwrap())
             .collect();
-        let rule = validate_rule(&c["compiled"], on).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let rule = validate(&c["compiled"], on).unwrap_or_else(|e| panic!("{name}: {e}"));
         let have_amr: Vec<String> = c["have"]
             .as_array()
             .unwrap()
@@ -304,10 +311,10 @@ fn rule_shapes_fail_closed() {
         deep.clone(),
         json!({"op": "any", "items": vec![eight.clone(); 7]}),
     ] {
-        assert!(validate_rule(&bad, MethodSet::ALL).is_err(), "{bad}");
+        assert!(validate(&bad, MethodSet::ALL).is_err(), "{bad}");
     }
     assert_eq!(
-        validate_rule(&deep, MethodSet::ALL).unwrap_err(),
+        validate(&deep, MethodSet::ALL).unwrap_err(),
         "groups nest at most 4 levels"
     );
     valid(json!({"op": "all", "items": [{"op": "any", "items": [{"op": "all", "items": [ok]}]}]}));
@@ -320,13 +327,13 @@ fn rule_shapes_fail_closed() {
         json!({"op": "all", "items": [{"op": "any", "items": ["totp", "password"]},
                                       {"op": "any", "items": ["totp", "security_key"]}]}),
     ] {
-        assert_eq!(validate_rule(&bad, MethodSet::ALL).unwrap_err(), code_only);
+        assert_eq!(validate(&bad, MethodSet::ALL).unwrap_err(), code_only);
     }
     let pt = json!({"op": "all", "items": ["password", "totp"]});
     valid(pt.clone());
     let no_totp = MethodSet::ALL.difference(set(&["totp"]));
     assert_eq!(
-        validate_rule(&pt, no_totp).unwrap_err(),
+        validate(&pt, no_totp).unwrap_err(),
         "'totp' is not switched on"
     );
 }
@@ -445,50 +452,53 @@ fn messages_embed_python_repr() {
         ),
     ];
     for (rule, msg) in cases {
-        assert_eq!(validate_rule(&rule, MethodSet::ALL).unwrap_err(), msg);
+        assert_eq!(validate(&rule, MethodSet::ALL).unwrap_err(), msg);
     }
     // Duplicate keys: the last value wins (json.loads), so this one is valid.
-    let dup: Value = serde_json::from_str(
-        r#"{"op": "all", "items": ["x"], "op": "any", "items": ["password"]}"#,
-    )
-    .unwrap();
+    let dup = py_json_loads(r#"{"op": "all", "items": ["x"], "op": "any", "items": ["password"]}"#)
+        .unwrap();
     assert_eq!(
         validate_rule(&dup, MethodSet::ALL),
         Ok(Rule::Any(vec![Rule::Method(Method::Password)]))
     );
-    let dup_order: Value = serde_json::from_str(r#"{"items": 1, "op": 2, "items": [3]}"#).unwrap();
+    let dup_order = py_json_loads(r#"{"items": 1, "op": 2, "items": [3]}"#).unwrap();
     assert_eq!(py_repr_value(&dup_order), "{'items': [3], 'op': 2}");
 }
 
-fn nested_list(depth: usize) -> Value {
-    let mut v = json!("x");
+fn nested_list(depth: usize) -> PyValue {
+    let mut v = PyValue::String("x".to_string());
     for _ in 0..depth {
-        v = Value::Array(vec![v]);
+        v = PyValue::Array(vec![v]);
     }
     v
 }
 
-/// Hostile depth: serde_json refuses past 128 levels; anything the
+/// Hostile depth: the parser refuses past 127 levels; anything the
 /// validator gets is handled without recursion on items, and groups stop
 /// at depth 5.
 #[test]
 fn hostile_depth() {
     let deep_text = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
-    let err = serde_json::from_str::<Value>(&deep_text).unwrap_err();
-    assert!(err.to_string().contains("recursion limit"), "{err}");
+    assert!(matches!(
+        py_json_loads(&deep_text),
+        Err(JsonError::Unsupported(_))
+    ));
     let deep_groups = format!(
         "{}\"password\"{}",
         r#"{"op": "any", "items": ["#.repeat(10_000),
         "]}".repeat(10_000)
     );
-    assert!(serde_json::from_str::<Value>(&deep_groups).is_err());
+    assert!(matches!(
+        py_json_loads(&deep_groups),
+        Err(JsonError::Unsupported(_))
+    ));
     // 60 nested groups parse (120 levels) and stop at level 5.
     let groups60 = format!(
         "{}\"password\"{}",
         r#"{"op": "any", "items": ["#.repeat(60),
         "]}".repeat(60)
     );
-    let v: Value = serde_json::from_str(&groups60).unwrap();
+    let v = py_json_loads(&groups60).unwrap();
     assert_eq!(
         validate_rule(&v, MethodSet::ALL).unwrap_err(),
         "groups nest at most 4 levels"
@@ -496,13 +506,13 @@ fn hostile_depth() {
     // An item that is a 100 000-deep list (built in memory, past any
     // parser): the message's repr is iterative.
     let item = nested_list(100_000);
-    let rule = Value::Object(
+    let rule = PyValue::Object(
         [
-            ("op".to_string(), json!("any")),
-            ("items".to_string(), Value::Array(vec![item])),
+            ("op".to_string(), PyValue::String("any".to_string())),
+            ("items".to_string(), PyValue::Array(vec![item])),
         ]
         .into_iter()
-        .collect(),
+        .collect::<PyMap>(),
     );
     let msg = validate_rule(&rule, MethodSet::ALL).unwrap_err();
     assert!(msg.starts_with("an item must be a method id or a group, not [[["));
@@ -510,7 +520,7 @@ fn hostile_depth() {
         msg.len(),
         "an item must be a method id or a group, not ".len() + 200_000 + 3
     );
-    // serde_json's Value drop recurses; leak the hostile value instead.
+    // The value's derived Drop recurses; leak the hostile value instead.
     std::mem::forget(rule);
 }
 

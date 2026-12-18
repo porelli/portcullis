@@ -16,7 +16,7 @@ pub enum PolicyError {
     /// instead: both sides refuse, only the shape differs.
     MapUnreadable { path: String, reason: String },
     /// Rust only: the policy file is JSON Python's `json.loads` accepts but
-    /// serde_json can't hold (`NaN` / `Infinity`, a lone surrogate escape,
+    /// this gate refuses (`NaN` / `Infinity`, a lone surrogate escape,
     /// nesting past 127 levels; `pyjson::JsonError::Unsupported`). Python
     /// would load it; Rust denies every request (stricter, availability
     /// only — PORTING.md).

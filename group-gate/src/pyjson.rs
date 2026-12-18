@@ -1,34 +1,214 @@
-//! Reading a JSON file the way group-gate.py does: `open(path)` in text
-//! mode (strict UTF-8, universal newlines) then `json.load(f)` (CPython's
-//! C scanner, `_json.c`), with Python's exact error texts.
+//! Reading JSON the way group-gate.py does: `open(path)` in text mode
+//! (strict UTF-8, universal newlines) then `json.load(f)` (CPython's C
+//! scanner, `_json.c`), with Python's exact error texts, into `PyValue`:
+//! the Python value `json.loads` returns (None, bool, int, float, str,
+//! list, dict).
 //!
-//! serde_json builds the value; an iterative scanner that mirrors
-//! CPython's decoder runs first and decides acceptance and the message:
+//! **Crate rule: every JSON parse in `src/` goes through this module**
+//! (`py_json_loads` / `py_json_load_bytes`); no serde_json parse function
+//! (`from_str`, `from_slice`, `from_reader`, `from_value`) in production
+//! code (test `no_serde_json_parse_in_src` in tests/policy.rs). serde_json is
+//! built without any feature that gives keys or values a special meaning
+//! (`arbitrary_precision`, `raw_value`): its `arbitrary_precision` reads
+//! an object whose only key is `"$serde_json::private::Number"` as a
+//! number, which json.loads reads as a dict (fix round 1).
+//!
+//! The parser is one iterative scanner (an explicit stack, no recursion)
+//! that mirrors CPython's decoder for acceptance and messages and builds
+//! the value as it goes:
 //!
 //! - a document `json.loads` refuses → `JsonError::Python(str(e))`, the
 //!   `JSONDecodeError` / `ValueError` text (`Expecting value: line 1
 //!   column 1 (char 0)`, the 4300-digit int limit, the UTF-8 BOM);
-//! - a document `json.loads` accepts but serde_json can't hold →
-//!   `JsonError::Unsupported`: `NaN` / `Infinity` / `-Infinity`, a lone
-//!   surrogate escape (`"\ud800"`), nesting deeper than serde_json's 127
-//!   levels. Every caller treats that as unreadable (fail closed; Python
-//!   would have accepted the document — PORTING.md).
+//! - a document `json.loads` accepts but this gate refuses →
+//!   `JsonError::Unsupported` (controller ruling 2): `NaN` / `Infinity` /
+//!   `-Infinity`, a lone surrogate escape (`"\ud800"`: a Rust `String`
+//!   can't hold it), nesting deeper than `MAX_DEPTH` (the value's derived
+//!   `Drop` / `Clone` recurse). Every caller treats that as unreadable
+//!   (fail closed; Python would have accepted the document — PORTING.md).
 //!
-//! No recursion: the scanner keeps an explicit stack.
+//! Numbers keep Python's value: an int is its repr (`-0` → `0`, big ints in
+//! full), a float is `float(text)` (Rust's correctly rounded parse: `1e400`
+//! → inf, `1e-400` → 0.0).
 
-use serde_json::Value;
+use std::collections::BTreeMap;
 
-/// serde_json's parser refuses documents nested deeper than this.
-pub const SERDE_MAX_DEPTH: usize = 127;
+/// Deepest nesting accepted (also the limit serde_json had).
+pub const MAX_DEPTH: usize = 127;
 /// `sys.get_int_max_str_digits()`'s default.
 pub const INT_MAX_STR_DIGITS: usize = 4300;
+
+/// The Python value `json.loads` returns. Variant names follow
+/// serde_json's `Value` (so `PyValue::String` is a `str`, `Array` a
+/// `list`, `Object` a `dict`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PyValue {
+    Null,
+    Bool(bool),
+    /// A Python int, as its repr: canonical decimal digits (JSON `-0` = `0`).
+    Int(String),
+    Float(f64),
+    String(String),
+    Array(Vec<PyValue>),
+    Object(PyMap),
+}
+
+/// A Python dict from `json.loads`: keys in insertion order; a duplicate
+/// key keeps its first position and takes the last value.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PyMap {
+    entries: Vec<(String, PyValue)>,
+    index: BTreeMap<String, usize>,
+}
+
+type PyMapIter<'a> = std::iter::Map<
+    std::slice::Iter<'a, (String, PyValue)>,
+    fn(&'a (String, PyValue)) -> (&'a String, &'a PyValue),
+>;
+
+fn entry_ref(e: &(String, PyValue)) -> (&String, &PyValue) {
+    (&e.0, &e.1)
+}
+
+impl PyMap {
+    pub fn new() -> PyMap {
+        PyMap::default()
+    }
+
+    /// `d[key] = value`.
+    pub fn insert(&mut self, key: String, value: PyValue) {
+        match self.index.get(&key).and_then(|&i| self.entries.get_mut(i)) {
+            Some(entry) => entry.1 = value,
+            None => {
+                self.index.insert(key.clone(), self.entries.len());
+                self.entries.push((key, value));
+            }
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&PyValue> {
+        self.index
+            .get(key)
+            .and_then(|&i| self.entries.get(i))
+            .map(|e| &e.1)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.index.contains_key(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// (key, value) in dict order.
+    pub fn iter(&self) -> PyMapIter<'_> {
+        let f: fn(&'_ (String, PyValue)) -> (&'_ String, &'_ PyValue) = entry_ref;
+        self.entries.iter().map(f)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.entries.iter().map(|e| &e.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a PyMap {
+    type Item = (&'a String, &'a PyValue);
+    type IntoIter = PyMapIter<'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl FromIterator<(String, PyValue)> for PyMap {
+    fn from_iter<I: IntoIterator<Item = (String, PyValue)>>(iter: I) -> PyMap {
+        let mut m = PyMap::new();
+        for (k, v) in iter {
+            m.insert(k, v);
+        }
+        m
+    }
+}
+
+impl PyValue {
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            PyValue::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_object(&self) -> Option<&PyMap> {
+        match self {
+            PyValue::Object(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(&self) -> Option<&Vec<PyValue>> {
+        match self {
+            PyValue::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            PyValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, PyValue::Null)
+    }
+
+    /// `d.get(key)` on a dict; None for anything else.
+    pub fn get(&self, key: &str) -> Option<&PyValue> {
+        self.as_object().and_then(|m| m.get(key))
+    }
+
+    /// Test support: the `PyValue` of an in-memory serde_json value (a
+    /// `json!` literal, a vector file). Production values come from
+    /// `py_json_loads` only. None past `MAX_DEPTH` levels.
+    pub fn from_serde(v: &serde_json::Value) -> Option<PyValue> {
+        from_serde_at(v, 1)
+    }
+}
+
+fn from_serde_at(v: &serde_json::Value, depth: usize) -> Option<PyValue> {
+    use serde_json::Value;
+    let deeper = depth.checked_add(1)?;
+    Some(match v {
+        Value::Null => PyValue::Null,
+        Value::Bool(b) => PyValue::Bool(*b),
+        Value::Number(n) if n.is_f64() => PyValue::Float(n.as_f64()?),
+        Value::Number(n) => PyValue::Int(n.to_string()),
+        Value::String(s) => PyValue::String(s.clone()),
+        Value::Array(_) | Value::Object(_) if depth > MAX_DEPTH => return None,
+        Value::Array(a) => PyValue::Array(
+            a.iter()
+                .map(|x| from_serde_at(x, deeper))
+                .collect::<Option<_>>()?,
+        ),
+        Value::Object(m) => PyValue::Object(
+            m.iter()
+                .map(|(k, x)| Some((k.clone(), from_serde_at(x, deeper)?)))
+                .collect::<Option<_>>()?,
+        ),
+    })
+}
 
 /// Why a JSON text could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonError {
     /// Python refuses it too: `str(e)` of its exception, exactly.
     Python(String),
-    /// Python accepts it; Rust can't represent it (refused, fail closed).
+    /// Python accepts it; this gate refuses it (fail closed).
     Unsupported(&'static str),
 }
 
@@ -73,7 +253,7 @@ pub fn py_translate_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// What a successful scan saw that serde_json can't hold.
+/// What a successful scan saw that this gate refuses.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Seen {
     constant: bool,
@@ -115,8 +295,7 @@ fn is_digit(c: Option<char>) -> bool {
     c.is_some_and(|c| c.is_ascii_digit())
 }
 
-/// `s[i..]` starts with `word` and the C scanner's length test
-/// (`idx + len(word) - 1 < length`) holds.
+/// `s[i..]` starts with `word` (the C scanner's `idx + n - 1 < length`).
 fn has_word(s: &[char], i: usize, word: &str) -> bool {
     let n = word.chars().count();
     i.checked_add(n).is_some_and(|end| end <= s.len())
@@ -136,11 +315,13 @@ fn hex4(s: &[char], i: usize) -> Option<u32> {
 }
 
 /// `scanstring_unicode(pystr, end, strict=1)`: `end` is the index after
-/// the opening quote; returns the index after the closing quote.
-fn scan_string(s: &[char], end: usize, seen: &mut Seen) -> Result<usize, String> {
+/// the opening quote; returns the decoded string and the index after the
+/// closing quote. A lone surrogate is noted (and kept as U+FFFD).
+fn scan_string(s: &[char], end: usize, seen: &mut Seen) -> Result<(String, usize), String> {
     let len = s.len();
     let begin = end.saturating_sub(1);
     let unterminated = || decode_error(s, "Unterminated string starting at", begin);
+    let mut out = String::new();
     let mut end = end;
     loop {
         let mut next = end;
@@ -154,11 +335,12 @@ fn scan_string(s: &[char], end: usize, seen: &mut Seen) -> Result<usize, String>
             if (d as u32) <= 0x1f {
                 return Err(decode_error(s, "Invalid control character at", next));
             }
+            out.push(d);
             next = next.saturating_add(1);
         }
         match found {
             None => return Err(unterminated()),
-            Some('"') => return Ok(next.saturating_add(1)),
+            Some('"') => return Ok((out, next.saturating_add(1))),
             Some(_) => {}
         }
         // A backslash at `next`.
@@ -169,9 +351,18 @@ fn scan_string(s: &[char], end: usize, seen: &mut Seen) -> Result<usize, String>
         let c = at(s, next).unwrap_or_default();
         if c != 'u' {
             end = next.saturating_add(1);
-            if !matches!(c, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') {
-                return Err(decode_error(s, "Invalid \\escape", end.saturating_sub(2)));
-            }
+            let decoded = match c {
+                '"' => '"',
+                '\\' => '\\',
+                '/' => '/',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                _ => return Err(decode_error(s, "Invalid \\escape", end.saturating_sub(2))),
+            };
+            out.push(decoded);
             continue;
         }
         let u_pos = next;
@@ -180,10 +371,9 @@ fn scan_string(s: &[char], end: usize, seen: &mut Seen) -> Result<usize, String>
         if end > len {
             return Err(decode_error(s, "Invalid \\uXXXX escape", u_pos));
         }
-        let Some(u) = hex4(s, next) else {
+        let Some(mut u) = hex4(s, next) else {
             return Err(decode_error(s, "Invalid \\uXXXX escape", u_pos));
         };
-        let mut lone = (0xd800..=0xdfff).contains(&u);
         if (0xd800..=0xdbff).contains(&u)
             && end.saturating_add(6) < len
             && at(s, end) == Some('\\')
@@ -197,18 +387,28 @@ fn scan_string(s: &[char], end: usize, seen: &mut Seen) -> Result<usize, String>
                 ));
             };
             if (0xdc00..=0xdfff).contains(&u2) {
-                lone = false;
+                let hi = u.saturating_sub(0xd800);
+                let lo = u2.saturating_sub(0xdc00);
+                u = hi
+                    .checked_shl(10)
+                    .map(|h| h | lo)
+                    .and_then(|v| v.checked_add(0x10000))
+                    .unwrap_or(0xfffd);
                 end = end.saturating_add(6);
             }
         }
-        if lone {
-            seen.lone_surrogate = true;
+        match char::from_u32(u) {
+            Some(ch) => out.push(ch),
+            None => {
+                seen.lone_surrogate = true;
+                out.push('\u{fffd}');
+            }
         }
     }
 }
 
 /// `_match_number_unicode`: Err(None) = StopIteration at `start`.
-fn scan_number(s: &[char], start: usize) -> Result<usize, Option<String>> {
+fn scan_number(s: &[char], start: usize) -> Result<(PyValue, usize), Option<String>> {
     let len = s.len();
     let end_idx = len.saturating_sub(1);
     let mut idx = start;
@@ -252,29 +452,105 @@ fn scan_number(s: &[char], start: usize) -> Result<usize, Option<String>> {
             idx = e_start;
         }
     }
-    if !is_float {
-        let digits = idx
-            .saturating_sub(start)
-            .saturating_sub(usize::from(negative));
-        if digits > INT_MAX_STR_DIGITS {
-            return Err(Some(format!(
-                "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
-                 value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
-            )));
-        }
+    let text: String = s.get(start..idx).unwrap_or_default().iter().collect();
+    if is_float {
+        // float(text): every JSON float text parses; correctly rounded.
+        let f = text.parse::<f64>().map_err(|_| None)?;
+        return Ok((PyValue::Float(f), idx));
     }
-    Ok(idx)
+    let digits = idx
+        .saturating_sub(start)
+        .saturating_sub(usize::from(negative));
+    if digits > INT_MAX_STR_DIGITS {
+        return Err(Some(format!(
+            "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
+             value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
+        )));
+    }
+    let text = if text == "-0" { "0".to_string() } else { text };
+    Ok((PyValue::Int(text), idx))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Frame {
-    Array,
-    Object,
+/// An open container within `MAX_DEPTH`.
+struct Frame {
+    object: bool,
+    items: Vec<PyValue>,
+    map: PyMap,
+    key: Option<String>,
+}
+
+/// The open containers. Past `MAX_DEPTH` only each container's kind is
+/// kept (one byte; the document is refused anyway), so no deep value is
+/// built and a 100000-deep file costs little memory.
+#[derive(Default)]
+struct Stack {
+    frames: Vec<Frame>,
+    deep: Vec<bool>,
+}
+
+impl Stack {
+    fn depth(&self) -> usize {
+        self.frames.len().saturating_add(self.deep.len())
+    }
+
+    /// The innermost container is an object (None: no container open).
+    fn top_object(&self) -> Option<bool> {
+        match self.deep.last() {
+            Some(&object) => Some(object),
+            None => self.frames.last().map(|f| f.object),
+        }
+    }
+
+    fn open(&mut self, object: bool) {
+        if !self.deep.is_empty() || self.frames.len() >= MAX_DEPTH {
+            self.deep.push(object);
+        } else {
+            self.frames.push(Frame {
+                object,
+                items: Vec::new(),
+                map: PyMap::new(),
+                key: None,
+            });
+        }
+    }
+
+    fn set_key(&mut self, key: String) {
+        if self.deep.is_empty() {
+            if let Some(frame) = self.frames.last_mut() {
+                frame.key = Some(key);
+            }
+        }
+    }
+
+    fn add(&mut self, v: PyValue) {
+        if !self.deep.is_empty() {
+            return;
+        }
+        if let Some(frame) = self.frames.last_mut() {
+            if frame.object {
+                frame.map.insert(frame.key.take().unwrap_or_default(), v);
+            } else {
+                frame.items.push(v);
+            }
+        }
+    }
+
+    /// Close the innermost container: its value.
+    fn close(&mut self) -> PyValue {
+        if self.deep.pop().is_some() {
+            return PyValue::Null;
+        }
+        match self.frames.pop() {
+            Some(f) if f.object => PyValue::Object(f.map),
+            Some(f) => PyValue::Array(f.items),
+            None => PyValue::Null,
+        }
+    }
 }
 
 /// After `{` (and whitespace) or `,`: a key, `:` and whitespace; returns
-/// where the value starts.
-fn scan_key(s: &[char], idx: usize, seen: &mut Seen) -> Result<usize, String> {
+/// the key and where the value starts.
+fn scan_key(s: &[char], idx: usize, seen: &mut Seen) -> Result<(String, usize), String> {
     if at(s, idx) != Some('"') {
         return Err(decode_error(
             s,
@@ -282,16 +558,16 @@ fn scan_key(s: &[char], idx: usize, seen: &mut Seen) -> Result<usize, String> {
             idx,
         ));
     }
-    let idx = skip_ws(s, scan_string(s, idx.saturating_add(1), seen)?);
+    let (key, idx) = scan_string(s, idx.saturating_add(1), seen)?;
+    let idx = skip_ws(s, idx);
     if at(s, idx) != Some(':') {
         return Err(decode_error(s, "Expecting ':' delimiter", idx));
     }
-    Ok(skip_ws(s, idx.saturating_add(1)))
+    Ok((key, skip_ws(s, idx.saturating_add(1))))
 }
 
-/// `json.loads(text)`'s acceptance and error message, without building
-/// the value.
-fn scan(s: &[char]) -> Result<Seen, String> {
+/// `json.loads(text)`: the value, or Python's message.
+fn scan(s: &[char]) -> Result<(PyValue, Seen), String> {
     let mut seen = Seen::default();
     if at(s, 0) == Some('\u{feff}') {
         return Err(decode_error(
@@ -301,77 +577,84 @@ fn scan(s: &[char]) -> Result<Seen, String> {
         ));
     }
     let len = s.len();
-    let mut stack: Vec<Frame> = Vec::new();
+    let mut stack = Stack::default();
     let mut idx = skip_ws(s, 0);
     'value: loop {
-        // scan_once at idx.
+        // scan_once at idx: a complete value, or open a container.
         let expecting = |i: usize| decode_error(s, "Expecting value", i);
-        match at(s, idx) {
+        let mut value = match at(s, idx) {
             None => return Err(expecting(idx)),
-            Some('"') => idx = scan_string(s, idx.saturating_add(1), &mut seen)?,
-            Some('{') => {
-                idx = skip_ws(s, idx.saturating_add(1));
-                if at(s, idx) == Some('}') {
-                    idx = idx.saturating_add(1);
-                } else {
-                    stack.push(Frame::Object);
-                    seen.max_depth = seen.max_depth.max(stack.len());
-                    idx = scan_key(s, idx, &mut seen)?;
-                    continue 'value;
-                }
+            Some('"') => {
+                let (text, next) = scan_string(s, idx.saturating_add(1), &mut seen)?;
+                idx = next;
+                PyValue::String(text)
             }
-            Some('[') => {
+            Some(open @ ('{' | '[')) => {
+                let object = open == '{';
+                let close = if object { '}' } else { ']' };
                 idx = skip_ws(s, idx.saturating_add(1));
-                if at(s, idx) == Some(']') {
+                stack.open(object);
+                seen.max_depth = seen.max_depth.max(stack.depth());
+                if at(s, idx) == Some(close) {
                     idx = idx.saturating_add(1);
+                    stack.close()
                 } else {
-                    stack.push(Frame::Array);
-                    seen.max_depth = seen.max_depth.max(stack.len());
+                    if object {
+                        let (key, next) = scan_key(s, idx, &mut seen)?;
+                        stack.set_key(key);
+                        idx = next;
+                    }
                     continue 'value;
                 }
             }
             Some(c) => {
                 let word = match c {
-                    'n' => Some("null"),
-                    't' => Some("true"),
-                    'f' => Some("false"),
-                    'N' => Some("NaN"),
-                    'I' => Some("Infinity"),
-                    '-' => Some("-Infinity"),
+                    'n' => Some(("null", PyValue::Null)),
+                    't' => Some(("true", PyValue::Bool(true))),
+                    'f' => Some(("false", PyValue::Bool(false))),
+                    'N' => Some(("NaN", PyValue::Float(f64::NAN))),
+                    'I' => Some(("Infinity", PyValue::Float(f64::INFINITY))),
+                    '-' => Some(("-Infinity", PyValue::Float(f64::NEG_INFINITY))),
                     _ => None,
                 };
-                match word.filter(|w| has_word(s, idx, w)) {
-                    Some(w) => {
+                match word.filter(|(w, _)| has_word(s, idx, w)) {
+                    Some((w, v)) => {
                         if matches!(c, 'N' | 'I' | '-') {
                             seen.constant = true;
                         }
                         idx = idx.saturating_add(w.len());
+                        v
                     }
                     None => match scan_number(s, idx) {
-                        Ok(next) => idx = next,
+                        Ok((v, next)) => {
+                            idx = next;
+                            v
+                        }
                         Err(None) => return Err(expecting(idx)),
                         Err(Some(msg)) => return Err(msg),
                     },
                 }
             }
-        }
-        // After a value: close containers or move to the next item.
+        };
+        // After a value: attach it, close containers or move on.
         loop {
-            let Some(&frame) = stack.last() else {
+            let Some(object) = stack.top_object() else {
                 idx = skip_ws(s, idx);
                 if idx != len {
                     return Err(decode_error(s, "Extra data", idx));
                 }
-                return Ok(seen);
+                return Ok((value, seen));
             };
-            let (close, trailing) = match frame {
-                Frame::Array => (']', "Illegal trailing comma before end of array"),
-                Frame::Object => ('}', "Illegal trailing comma before end of object"),
+            stack.add(value);
+            let (close, trailing) = if object {
+                ('}', "Illegal trailing comma before end of object")
+            } else {
+                (']', "Illegal trailing comma before end of array")
             };
             idx = skip_ws(s, idx);
             if at(s, idx) == Some(close) {
-                stack.pop();
                 idx = idx.saturating_add(1);
+                value = stack.close();
                 continue;
             }
             if at(s, idx) != Some(',') {
@@ -382,8 +665,10 @@ fn scan(s: &[char]) -> Result<Seen, String> {
             if at(s, idx) == Some(close) {
                 return Err(decode_error(s, trailing, comma));
             }
-            if frame == Frame::Object {
-                idx = scan_key(s, idx, &mut seen)?;
+            if object {
+                let (key, next) = scan_key(s, idx, &mut seen)?;
+                idx = next;
+                stack.set_key(key);
             }
             continue 'value;
         }
@@ -391,26 +676,27 @@ fn scan(s: &[char]) -> Result<Seen, String> {
 }
 
 /// `json.loads(text)` for a `str`.
-pub fn py_json_loads(text: &str) -> Result<Value, JsonError> {
+pub fn py_json_loads(text: &str) -> Result<PyValue, JsonError> {
     let chars: Vec<char> = text.chars().collect();
-    let seen = scan(&chars).map_err(JsonError::Python)?;
+    let (value, seen) = scan(&chars).map_err(JsonError::Python)?;
+    // json.loads accepted the text; refuse what this gate doesn't serve.
     if seen.constant {
         return Err(JsonError::Unsupported("NaN or Infinity"));
     }
     if seen.lone_surrogate {
         return Err(JsonError::Unsupported("a lone surrogate escape"));
     }
-    if seen.max_depth > SERDE_MAX_DEPTH {
+    if seen.max_depth > MAX_DEPTH {
         return Err(JsonError::Unsupported("nesting deeper than 127 levels"));
     }
-    serde_json::from_str(text).map_err(|_| JsonError::Unsupported("serde_json refused it"))
+    Ok(value)
 }
 
 /// `json.load(open(path))` minus the open: the file's bytes decoded as
 /// strict UTF-8 with universal newlines, then `json.loads`. A decode
 /// error is `str(UnicodeDecodeError)` (a `ValueError`, like
 /// `JSONDecodeError`).
-pub fn py_json_load_bytes(bytes: &[u8]) -> Result<Value, JsonError> {
+pub fn py_json_load_bytes(bytes: &[u8]) -> Result<PyValue, JsonError> {
     let text = py_decode_utf8(bytes).map_err(JsonError::Python)?;
     py_json_loads(&py_translate_newlines(&text))
 }
@@ -424,6 +710,7 @@ mod tests {
         clippy::panic
     )]
     use super::*;
+    use crate::pyfmt::py_repr_value;
 
     fn err(text: &str) -> String {
         match py_json_loads(text) {
@@ -464,17 +751,33 @@ mod tests {
         ));
         let ok = format!("{}{}", "[".repeat(127), "]".repeat(127));
         assert!(py_json_loads(&ok).is_ok());
-        // A million levels: no stack overflow.
-        let huge = "[".repeat(1_000_000);
-        assert!(matches!(py_json_loads(&huge), Err(JsonError::Python(_))));
+        // A million levels: no stack overflow (nothing deep is built).
+        let huge = format!("{}{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
+        assert!(matches!(
+            py_json_loads(&huge),
+            Err(JsonError::Unsupported(_))
+        ));
+        let open = "[".repeat(1_000_000);
+        assert!(matches!(py_json_loads(&open), Err(JsonError::Python(_))));
     }
 
     #[test]
-    fn numbers_keep_their_text() {
-        let v = py_json_loads("[1e400, -0, 123456789012345678901234567890]").unwrap();
+    fn values_are_pythons() {
+        let v = py_json_loads(
+            r#"[1e400, -0, -0.0, 123456789012345678901234567890, "\u00e9\ud83d\ude00\n", {"a": 1, "b": 2, "a": 3}, 1e-400, 7e0]"#,
+        )
+        .unwrap();
         assert_eq!(
-            crate::pyfmt::py_repr_value(&v),
-            "[inf, 0, 123456789012345678901234567890]"
+            py_repr_value(&v),
+            "[inf, 0, -0.0, 123456789012345678901234567890, 'é😀\\n', {'a': 3, 'b': 2}, 0.0, 7.0]"
         );
+        // serde_json's arbitrary_precision key is an ordinary dict here.
+        for text in [
+            r#"{"$serde_json::private::Number": "7"}"#,
+            r#"{"$serde_json::private::\u004eumber": "7"}"#,
+        ] {
+            let v = py_json_loads(text).unwrap();
+            assert_eq!(py_repr_value(&v), "{'$serde_json::private::Number': '7'}");
+        }
     }
 }

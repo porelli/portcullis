@@ -3,6 +3,7 @@
 //! This module provides formatting functions that match Python's output exactly,
 //! used for byte-identical comparison with the Python implementation.
 
+use crate::pyjson::PyValue;
 use crate::pyprintable::is_non_printable;
 
 /// Format a string in Python's repr() style.
@@ -79,10 +80,9 @@ pub fn py_repr_list(items: &[&str]) -> String {
 ///
 /// Iterative (an explicit stack), so any nesting depth is safe.
 ///
-/// Numbers: `py_number_repr` (serde_json keeps the JSON text,
-/// `arbitrary_precision`).
-pub fn py_repr_value(value: &serde_json::Value) -> String {
-    use serde_json::Value;
+/// Numbers: an int is its repr (`PyValue::Int`), a float `py_float_repr`.
+pub fn py_repr_value(value: &PyValue) -> String {
+    use PyValue as Value;
 
     enum Work<'a> {
         Val(&'a Value),
@@ -103,7 +103,8 @@ pub fn py_repr_value(value: &serde_json::Value) -> String {
                 Value::Null => out.push_str("None"),
                 Value::Bool(true) => out.push_str("True"),
                 Value::Bool(false) => out.push_str("False"),
-                Value::Number(n) => out.push_str(&py_number_repr(n)),
+                Value::Int(text) => out.push_str(text),
+                Value::Float(f) => out.push_str(&py_float_repr(*f)),
                 Value::String(s) => out.push_str(&py_repr_str(s)),
                 Value::Array(items) => {
                     out.push('[');
@@ -130,35 +131,6 @@ pub fn py_repr_value(value: &serde_json::Value) -> String {
         }
     }
     out
-}
-
-/// True when a JSON number's text is an integer (no fraction, no
-/// exponent): `json.loads` gives a Python `int`, else a `float`.
-pub fn py_number_is_int(n: &serde_json::Number) -> bool {
-    !n.as_str().contains(['.', 'e', 'E'])
-}
-
-/// `repr()` of the Python number `json.loads` gives for a JSON number
-/// (serde_json keeps its text, `arbitrary_precision`): an int prints its
-/// digits in full (JSON ints are canonical except `-0`, which is `0`); a
-/// float is `float(text)` (correctly rounded, `1e400` = `inf`) through
-/// `py_float_repr`.
-pub fn py_number_repr(n: &serde_json::Number) -> String {
-    let text = n.as_str();
-    if py_number_is_int(n) {
-        if text == "-0" {
-            "0".to_string()
-        } else {
-            text.to_string()
-        }
-    } else {
-        // Rust's f64 parse accepts every JSON float text and rounds
-        // correctly (overflow → ±inf, underflow → ±0.0), as float() does.
-        match text.parse::<f64>() {
-            Ok(f) => py_float_repr(f),
-            Err(_) => text.to_string(),
-        }
-    }
 }
 
 /// Format an Option<&str> in Python's repr() style.

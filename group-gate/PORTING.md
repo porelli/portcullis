@@ -38,14 +38,14 @@ This document tracks the porting progress from the Python implementation to Rust
 | `session_methods(amr, enabled, bound)` (515) | `rules::session_methods(&[String], MethodSet, MethodSet)`; `rules::amr_strings(&Value)` = `amr if isinstance(amr, list) else []` with non-strings dropped | `amr_vectors` (16 amr values incl. non-lists × 6 enabled × 4 bound), `signin_vectors_json` |
 | `held_cert_methods(amr)` (529) | `rules::held_cert_methods(&[String]) -> MethodSet` | `amr_vectors` |
 | `choose_stepup(node, have, set_up, held)` (535) | `rules::choose_stepup(&Rule, MethodSet, Option<MethodSet>, MethodSet) -> Option<String>` | `rules_vectors`, `alternatives_order_and_stepup` |
-| `repr()` of a `json.loads` value | `pyfmt::py_repr_value(&Value)` (iterative); numbers `pyfmt::py_number_repr` | `messages_embed_python_repr`, `rules_vectors`, `hostile_depth`, `version_messages_keep_python_numbers` |
+| `repr()` of a `json.loads` value | `pyfmt::py_repr_value(&PyValue)` (iterative); `PyValue::Int` prints its repr, `Float` `py_float_repr` | `messages_embed_python_repr`, `rules_vectors`, `hostile_depth`, `version_messages_keep_python_numbers` |
 | `POLICY_VERSION`, `PUBLIC_GUARD_VERSION`, `HOST_MAPS`, `POLICY_REQUIRED_KEYS`, `POLICY_OPTIONAL_KEYS` (296–304) | `policy::` same names | `policy_vectors` |
 | `TEMPLATE_ID_RE` (335) | `policy::TEMPLATE_ID_RE` (anchored) | `policy_vectors` (mutated template ids) |
-| `validate_policy_doc(doc)` (567–653) | `policy::validate_policy_doc(&Value, domain) -> Result<Policy, String>` (the only constructor of `Policy`; same checks, same order, same text) | `policy_vectors` (3236 files: 225 accepted, 3011 refused), `policy_comes_only_from_validation`, `version_messages_keep_python_numbers` |
+| `validate_policy_doc(doc)` (567–653) | `policy::validate_policy_doc(&Value, domain) -> Result<Policy, String>` (the only constructor of `Policy`; same checks, same order, same text) | `policy_vectors` (3294 files: 235 accepted, 3059 refused), `policy_comes_only_from_validation`, `version_messages_keep_python_numbers` |
 | `VPN_POLICY_KEYS`, `VPN_DEVICES_FILE`, `VPN_VIA_MAX`, `VPN_PROVIDER_ID_RE` (1765–1769), `validate_vpn_section(v)` (1777) | `policy::` constants, private `validate_vpn_section` | `policy_vectors` (92 `'vpn': …` refusals) |
 | `_POLICY_CACHE`, `_read_policy_doc()` (563, 656) | `policy::PolicyLoader` (private `read`, cache keyed on inode / mtime s+ns / size, behind a `Mutex`) | `truncated_policy_denies_then_recovers`, `directory_and_unreadable_files` |
 | `load_policy_file()` (988) | `PolicyLoader::load() -> PolicyState` (`Ready(Arc<Policy>)` / `Unavailable(PolicyError)`), free fn `policy::load_policy_file(&PolicyLoader)` | `policy_vectors` (every case through a real file), `truncated_policy_denies_then_recovers` |
-| `json.load(open(path))` (text mode, `_json` C scanner) | `pyjson::py_json_load_bytes` / `py_json_loads` (iterative scanner = CPython's acceptance + `JSONDecodeError` / `ValueError` text; serde_json builds the value), `py_decode_utf8` (`UnicodeDecodeError` text), `py_translate_newlines` | `policy_vectors` (2582 JSON texts: truncations, edits, 2000 short fuzz texts, BOM, bad UTF-8, CRLF, the 4300-digit limit), `pyjson::tests` |
+| `json.load(open(path))` (text mode, `_json` C scanner) | `pyjson::py_json_load_bytes` / `py_json_loads` (iterative scanner = CPython's acceptance + `JSONDecodeError` / `ValueError` text; it builds `pyjson::PyValue` itself, no serde_json parse), `py_decode_utf8` (`UnicodeDecodeError` text), `py_translate_newlines` | `policy_vectors` (2640 JSON texts: truncations, edits, 2000 short fuzz texts, BOM, bad UTF-8, CRLF, the 4300-digit limit, serde_json's magic number key), `serde_magic_key_is_a_dict`, `no_serde_json_parse_in_src`, `pyjson::tests` |
 | `str(OSError)` | private `policy::py_os_error` (`[Errno N] strerror: 'path'`) | `directory_and_unreadable_files` |
 | `extra_domains(doc)` (1007) | `Policy::extra_domains()` | `policy_vectors` |
 | `host_kind(host, extra)` (1012) | `policy::host_kind(domain, host, &[String]) -> Option<HostKind>`, `Policy::host_kind(host)` | `policy_vectors` (22 hosts per accepted file) |
@@ -91,11 +91,11 @@ This document tracks the porting progress from the Python implementation to Rust
   on hand-built rules Python never sees: a group deeper than `RULE_MAX_DEPTH` or an empty group is never met and has
   no alternative (Python: `all([])` is True). `validate_group` recurses only into dicts, at most 5 frames (a dict at
   level 5 is refused before its items are read); `py_repr_value` is iterative (a 100 000-deep list item is fine).
-  serde_json's parser refuses input nested 128 levels or deeper (test `hostile_depth`); the policy loader's
-  handling is in the Task 5 notes.
-- Numbers in `{x!r}` messages: since Task 5 serde_json has `arbitrary_precision` and `py_repr_value` prints a number
-  from its JSON text (`pyfmt::py_number_repr`): big ints in full, `-0` → `0`, floats through `float()` +
-  `py_float_repr` (`1e400` → `inf`). Python's text exactly (policy vectors' mutations, `version_messages_keep_python_numbers`).
+  `pyjson` refuses input nested deeper than 127 levels (test `hostile_depth`); the policy loader's handling is in
+  the Task 5 notes.
+- Numbers in `{x!r}` messages: rules and policies are `pyjson::PyValue`s (Task 5 fix round 1), whose numbers are
+  Python's: `Int` = the int's repr (big ints in full, `-0` → `0`), `Float` = `float(text)` printed by `py_float_repr`
+  (`1e400` → `inf`). Python's text exactly (policy vectors' mutations, `version_messages_keep_python_numbers`).
 - Vectors: `oracle.py rules` (`tests/gate_diff/oracle_rules.py`, seed 4004): every literal rule in
   `SigninV6Test` / `SigninPart2Test` (found with `ast`) + the computed ones + `tests/signin_vectors.json`'s `rule` /
   `compiled` + 2000 generated trees (depth ≤ 5, items ≤ 9; 1054 valid, 1142 refused across all messages).
@@ -117,24 +117,37 @@ This document tracks the porting progress from the Python implementation to Rust
 - JSON (ruling 2): `pyjson` runs an iterative scanner with CPython 3.15 `_json`'s grammar and error texts first
   (`Expecting value: line 1 column 1 (char 0)`, `Invalid \uXXXX escape`, the trailing-comma texts, `Unexpected UTF-8
   BOM …`, the int 4300-digit `ValueError`, `'utf-8' codec can't decode …` with Python's byte positions, line/column
-  on the newline-translated text), then serde_json builds the value. 2582 JSON texts in the vectors, all equal.
-- Difference (stricter, availability only): files `json.loads` accepts but serde_json can't hold →
+  on the newline-translated text), building the value as it goes (`PyValue` / `PyMap`: a dict keeps a key's first
+  position and its last value). 2640 JSON texts in the vectors, all equal.
+- **Crate rule: every JSON parse in the crate goes through `pyjson`** (Python `json.loads` semantics); no serde_json
+  parse function (`from_str`, `from_slice`, `from_reader`, `from_value`) outside test modules — test
+  `no_serde_json_parse_in_src` (tests/policy.rs) reads every `src/*.rs` up to its first `#[cfg(test)]` and fails on
+  `serde_json::from_`, `from_str::<` or `Deserializer`. serde_json stays a dependency for test vectors and output,
+  with no feature that gives keys or values a special meaning (`arbitrary_precision`, `raw_value`): Task 5 first
+  used `arbitrary_precision`, which reads an object whose only key is `"$serde_json::private::Number"` (also
+  `\u`-escaped) as a number — `{"version": {"$serde_json::private::Number": "7"}}` loaded as Ready where Python
+  refuses it (review C1, fixed in round 1). Vectors: the magic-key object (plain and escaped, values `"7"`, `"1"`,
+  `"x"`, `7`) as `version` (alone and in a valid file), a `groups` value (Python serves the file), a template item,
+  a method, a person's method, `add_stronger`, plus portal `version` / app / `domains` items — 58 policy files, 4
+  portal files, all as Python (a dict).
+- Difference (stricter, availability only): files `json.loads` accepts but this gate refuses →
   `PolicyError::JsonUnsupported` (every request denied, log reason `cannot read policy file: <what> (json.loads
   accepts it, this gate does not)`):
   - `NaN`, `Infinity`, `-Infinity` anywhere. Python: loaded as float nan / ±inf; in a validated place the file is
     refused (`policy file version nan …`), in an unvalidated one (a `groups` value, …) Python serves the file.
   - a lone surrogate escape (`"\ud800"`, `"\udc00"`, a high surrogate not followed by a low one). Python: a `str`
     with a lone surrogate; served if it sits in an unvalidated value (it can never equal a header-derived group).
-  - nesting deeper than 127 (serde_json's limit). Python: accepted up to its C stack (~10⁵–10⁶ levels on the
+  - nesting deeper than 127 (`pyjson::MAX_DEPTH`: the value's derived `Drop` / `Clone` recurse; past it the
+    scanner keeps one byte per open container and builds nothing). Python: accepted up to its C stack (~10⁵–10⁶ levels on the
     16 MB main thread here; less on a request thread), beyond that `RecursionError: Stack overflow … while
     decoding a JSON array` — not caught by `_read_policy_doc`, so the handler dies and the connection closes (deny).
   - Vectors: 36 such files; 7 are files Python serves (`groups` holding `NaN`, `-Infinity`, `"\udc00"`, `"\ud800x"`,
     130-deep lists / 127-deep objects), 29 are files Python refuses with its own message (Rust: the Rust text).
   No Python path found where these inputs make Python allow more than its intent: every such value lands either in
   a check that refuses it or in a value no check reads.
-- `1e400`, `-0`, ints of ≤ 4300 digits are accepted by both (arbitrary_precision keeps the text; they parse
-  identically). serde_json's `arbitrary_precision` changed no earlier accept/refuse decision: every earlier vector
-  and `oracle.py --check` output is unchanged.
+- `1e400`, `-0`, ints of ≤ 4300 digits are accepted by both and read as Python's values (`PyValue::Int` /
+  `Float`). Fix round 1 changed no earlier accept/refuse decision: every earlier vector and `oracle.py --check`
+  output is unchanged (policy.json only gained the magic-key cases).
 - Portal file: the same reader; any `JsonError` (incl. Unsupported) = (None, []) — the portal shows "not available"
   where Python would list the apps of a NaN / surrogate / deep document (stricter, display only; 2 vectors).
 - `expiring`: validated lazily like Python (a bad entry denies the requests that read it, not the file), computed once

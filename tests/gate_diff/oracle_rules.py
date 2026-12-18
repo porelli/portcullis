@@ -19,7 +19,7 @@ Method sets are bit masks in METHOD_IDS order (bit 0 = password).
 Not generated here: NaN / Infinity and lone surrogates (json.loads accepts
 them, the Rust gate refuses the whole file; oracle_policy.py covers them).
 Big integers, `-0` and `1e400` in messages: oracle_policy.py's mutations
-(serde_json `arbitrary_precision` keeps their text).
+(pyjson's `PyValue` keeps Python's int / float).
 """
 
 import ast

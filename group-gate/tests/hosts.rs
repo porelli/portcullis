@@ -14,6 +14,7 @@ use group_gate::hosts::{
     RESERVED_GROUP,
 };
 use group_gate::policy_error::PolicyError;
+use group_gate::pyjson::{py_json_loads, PyMap, PyValue};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -157,7 +158,7 @@ fn group_map_vectors() {
         let name = case["name"].as_str().unwrap();
         let dir = scratch();
         let path = place_file(&dir, &case["file"]);
-        let policy: Value = serde_json::from_str(case["policy"].as_str().unwrap()).unwrap();
+        let policy = py_json_loads(case["policy"].as_str().unwrap()).unwrap();
         let mut logs = Vec::new();
         let got = build_group_map(
             case["domain"].as_str().unwrap(),
@@ -191,7 +192,7 @@ fn shipped_map(env: Option<&str>) -> BTreeMap<String, String> {
         "example.com",
         SHIPPED_MAP,
         env,
-        &serde_json::json!({}),
+        &PyValue::Object(PyMap::new()),
         &mut |_| {},
     )
     .unwrap()
@@ -254,8 +255,11 @@ fn core_hosts_from_map() {
         .collect();
     assert_eq!(core_hosts("example.com"), want);
     // Hub entries: core hosts keep map.conf's group, apps are overridden.
-    let policy = serde_json::json!({"groups": {"hub.example.com": "users_x", "example.com": "users_x",
-                                               "grafana.example.com": "users_g2"}});
+    let policy = py_json_loads(
+        r#"{"groups": {"hub.example.com": "users_x", "example.com": "users_x",
+                       "grafana.example.com": "users_g2"}}"#,
+    )
+    .unwrap();
     let gate = build_group_map("example.com", SHIPPED_MAP, None, &policy, &mut |_| {}).unwrap();
     assert_eq!(gate["hub.example.com"], "lldap_admin");
     assert_eq!(gate["example.com"], "lldap_admin");
@@ -274,7 +278,8 @@ fn core_hosts_from_map() {
 fn domain_required() {
     assert!(core_hosts("").is_empty());
     assert!(gated_core_hosts("").is_empty());
-    let gate = build_group_map("", SHIPPED_MAP, None, &serde_json::json!({}), &mut |_| {}).unwrap();
+    let empty = PyValue::Object(PyMap::new());
+    let gate = build_group_map("", SHIPPED_MAP, None, &empty, &mut |_| {}).unwrap();
     assert!(gate.is_empty());
 }
 

@@ -15,12 +15,12 @@ use crate::hosts::{core_hosts, gated_core_hosts, valid_hostname, valid_label};
 use crate::metrics::Metrics;
 use crate::policy_error::PolicyError;
 use crate::pydatetime::parse_rfc3339;
-use crate::pyfmt::{py_number_is_int, py_repr_list, py_repr_str, py_repr_value};
+use crate::pyfmt::{py_repr_list, py_repr_str, py_repr_value};
 use crate::pyjson::{py_json_load_bytes, JsonError};
+use crate::pyjson::{PyMap, PyValue as Value};
 use crate::pyunicode::{py_lower, py_strip};
 use crate::rules::{validate_rule, Method, MethodSet, Rule};
 use regex::Regex;
-use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -233,7 +233,7 @@ pub fn host_kind(domain: &str, host: &str, extra: &[String]) -> Option<HostKind>
 }
 
 fn is_python_int(v: &Value, want: &str) -> bool {
-    matches!(v, Value::Number(n) if py_number_is_int(n) && n.as_str() == want)
+    matches!(v, Value::Int(text) if text == want)
 }
 
 /// `sorted(items)[:5]` as Python prints the list.
@@ -326,7 +326,7 @@ fn parse_expiring(raw: Option<&Value>) -> Result<Vec<ExpiringEntry>, String> {
     };
     for e in raw {
         let shape_ok = matches!(e, Value::Object(m)
-            if m.len() == 3 && ["user", "group", "at"].iter().all(|k| m.contains_key(*k)));
+            if m.len() == 3 && ["user", "group", "at"].iter().all(|k| m.contains_key(k)));
         if !shape_ok {
             return Err("'expiring' entry is not {user, group, at}".to_string());
         }
@@ -387,7 +387,7 @@ pub fn validate_policy_doc(doc: &Value, domain: &str) -> Result<Policy, String> 
     let missing: Vec<&str> = POLICY_REQUIRED_KEYS
         .iter()
         .copied()
-        .filter(|k| !map.contains_key(*k))
+        .filter(|k| !map.contains_key(k))
         .collect();
     if !missing.is_empty() {
         return Err(format!("missing keys {}", py_repr_list(&missing)));
@@ -771,18 +771,18 @@ pub fn portal_file(env: Option<&str>, policy_file: &str) -> String {
 fn py_equals_one(v: Option<&Value>) -> bool {
     match v {
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) if py_number_is_int(n) => n.as_str() == "1",
-        Some(Value::Number(n)) => n.as_str().parse::<f64>().is_ok_and(|f| f == 1.0),
+        Some(Value::Int(text)) => text == "1",
+        Some(Value::Float(f)) => *f == 1.0,
         _ => false,
     }
 }
 
 /// The portal file's apps (None = show nothing) and its valid `domains`.
-pub type PortalApps = (Option<Vec<Map<String, Value>>>, Vec<String>);
+pub type PortalApps = (Option<Vec<PyMap>>, Vec<String>);
 
 /// `load_portal_apps()`: (apps, domains) of portal-apps.json; apps None
-/// when the file is missing, unreadable, not JSON (or JSON serde_json
-/// can't hold, Rust only) or of an unknown version.
+/// when the file is missing, unreadable, not JSON (or JSON this gate
+/// refuses, `JsonError::Unsupported`, Rust only) or of an unknown version.
 pub fn load_portal_apps(path: &str) -> PortalApps {
     let Ok(bytes) = std::fs::read(path) else {
         return (None, Vec::new());

@@ -13,9 +13,9 @@
 
 use crate::policy_error::PolicyError;
 use crate::pyfmt::py_repr_str;
+use crate::pyjson::PyValue as Value;
 use crate::pyunicode::{py_lower, py_strip};
 use regex::Regex;
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 

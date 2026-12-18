@@ -11,7 +11,9 @@ FILES (bytes on disk, read through `load_policy_file()`):
   huge ints, nested breakage in every section, numbers whose repr matters),
 - JSON texts Python refuses (truncations, single-character edits, the
   BOM, bad UTF-8, CRLF positions, the 4300-digit limit) and ones it accepts
-  but serde_json can't hold (NaN / Infinity, lone surrogates, nesting).
+  but the Rust gate refuses (NaN / Infinity, lone surrogates, nesting),
+  and serde_json's `arbitrary_precision` magic key (a dict here, as in
+  Python; `_magic_cases`).
 
 Each case: the file (`text`, or `b64` for non-UTF-8 bytes), `unsupported`
 (json.loads accepts it but the Rust gate refuses: NaN / Infinity literals,
@@ -252,7 +254,39 @@ def _json_cases(rng):
         b"\xff{}", b'{"a": "\xe9"}', b'{"a": "\xe2\x82"}', b'{"a": "\xe2\x82x"}', b"{}\xe2\x82",
         b'"\xed\xa0\x80"', b'"\xf0\x9f\x98"', b'"\xf0\x9f\x98\x80"', b"\xef\xbb\xbf{}", b'"\xc0\xaf"',
         b'"\xf5\x80"', b'"\x80"', b'{"a":1}\r\n\xff', b'"\xe0\x80"', b'"\xf4\x90\x80\x80"',
-    ]
+    ] + [c.encode() for c in _magic_cases(full, groups)]
+
+
+# serde_json's `arbitrary_precision` reads an object whose only key is this
+# as a number (fix round 1, C1); json.loads reads a dict. Plain and escaped.
+MAGIC_KEYS = ('"$serde_json::private::Number"', '"$serde_json::private::\\u004eumber"')
+
+
+def _magic_cases(full, groups):
+    """The magic-key object everywhere a number would change the outcome:
+    as `version` (alone and in a valid file), as a group value (Python
+    serves the file), as a template item (Python refuses), as a method,
+    a person's method and `add_stronger`."""
+    out = []
+    version = '"version": 7'
+    assert version in full
+    standard = '"standard": {"op": "any", "items": ['
+    methods = '"methods": ['
+    person = '"people": {"bob": ['
+    for anchor in (standard, methods, person, '"add_stronger": true'):
+        assert anchor in full, anchor
+    for key in MAGIC_KEYS:
+        for value in ('"7"', '"1"', '"x"', "7"):
+            magic = "{" + key + ": " + value + "}"
+            out.append('{"version": ' + magic + "}")
+            out.append(full.replace(version, '"version": ' + magic, 1))
+            out.append(full.replace(groups, groups + f'"odd.example.com": {magic}, '))
+            out.append(full.replace(standard, standard + magic + ", ", 1))
+            out.append(full.replace('"add_stronger": true', '"add_stronger": ' + magic, 1))
+            out.append(full.replace(methods, methods + magic + ", ", 1))
+            out.append(full.replace(person, person + magic + ", ", 1))
+        out.append(full.replace(groups, groups + '"odd.example.com": {' + key + ': "7", "b": 1}, '))
+    return out
 
 
 def _unsupported(text):
@@ -384,6 +418,8 @@ PORTAL_EXTRA = [
     '{"version": 1, "apps": [{"id": NaN}]}', '{"version": 1, "apps": [{"id": "\\ud800"}]}', '{"version": -0, "apps": []}',
     '{"version": 10e-1, "apps": [{}]}', '{"version": 1.0000000000000001, "apps": [{}]}', '{"version": 1, "apps": [{"a": 1e400}]}',
     '{"version": 1, "apps": [' + "1" * 4301 + ']}', '\ufeff{"version": 1, "apps": []}', '{"version": false, "apps": []}',
+] + [f'{{"version": {{{k}: "1"}}, "apps": [{{"id": {{{k}: "7"}}}}]}}' for k in MAGIC_KEYS] + [
+    f'{{"version": 1, "apps": [{{"id": {{{k}: "7"}}}}], "domains": [{{{k}: "1"}}]}}' for k in MAGIC_KEYS
 ]
 
 
