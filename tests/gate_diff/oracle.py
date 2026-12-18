@@ -213,6 +213,8 @@ def generate_py_float_repr_vectors():
     - Otherwise plain positional with '.0' for integral values
     """
     import math
+    import struct
+    import random
 
     # Test values that exercise Python's float repr edge cases
     # Store as (value_str, value, repr) tuples to handle inf/nan
@@ -269,6 +271,98 @@ def generate_py_float_repr_vectors():
     }
 
 
+def generate_py_float_repr_property_vectors():
+    """Generate property test vectors for py_float_repr.
+
+    These test the half-to-even rounding issue for large values (> 2^50)
+    where the value can be exactly halfway between two decimal representations.
+
+    Uses bit patterns to avoid decimal round-trip issues.
+    """
+    import struct
+    import random
+
+    def float_to_bits(f):
+        """Convert float to its bit pattern as u64."""
+        return struct.unpack('>Q', struct.pack('>d', f))[0]
+
+    def bits_to_float(bits):
+        """Convert bit pattern to float."""
+        return struct.unpack('>d', struct.pack('>Q', bits))[0]
+
+    test_values = []
+
+    # Known mismatch example from the bug report
+    test_values.append(-2082555547958542.3)
+
+    # Additional large values that might have rounding issues
+    test_values.extend([
+        2082555547958542.3,
+        -2082555547958542.2,
+        2082555547958542.2,
+    ])
+
+    # Values near 2^50 boundary (where rounding issues start)
+    for i in range(50, 55):
+        power = float(2 ** i)  # Ensure it's a float, not int
+        test_values.extend([
+            power,
+            power + 0.5,
+            power + 1.5,
+            -power,
+            -power - 0.5,
+        ])
+
+    # Values near 1e-4 boundary (exponential notation threshold)
+    test_values.extend([
+        1e-4,
+        1e-4 + 1e-20,
+        1e-4 - 1e-20,
+        9.9999e-5,
+        1.0001e-4,
+    ])
+
+    # Values near 1e16 boundary (exponential notation threshold)
+    test_values.extend([
+        1e16,
+        1e16 + 1.0,
+        1e16 - 1.0,
+        9.9999999999999e15,
+        1.0000000000001e16,
+    ])
+
+    # Seeded random values for property testing (keep under 1MB)
+    # Use fixed seed for reproducibility
+    rng = random.Random(42)
+
+    # Generate 500 random bit patterns (keeps JSON reasonable size)
+    for _ in range(500):
+        # Random 64-bit pattern
+        bits = rng.randint(0, (1 << 64) - 1)
+        try:
+            f = bits_to_float(bits)
+            # Only include finite values
+            if not (f != f or f == float('inf') or f == float('-inf')):
+                test_values.append(f)
+        except:
+            pass
+
+    # Build result with bit patterns
+    result = []
+    for value in test_values:
+        try:
+            bits = float_to_bits(value)
+            repr_str = repr(value)
+            result.append({
+                "bits": bits,
+                "repr": repr_str,
+            })
+        except:
+            pass
+
+    return result
+
+
 def main():
     """Generate all oracle vectors."""
     # Check for --check mode
@@ -285,6 +379,7 @@ def main():
                 "metrics_no_crl": generate_metrics_no_crl_vectors(),
                 "metrics_unreadable": generate_metrics_unreadable_file_vectors(),
                 "py_float_repr": generate_py_float_repr_vectors(),
+                "py_float_repr_property": generate_py_float_repr_property_vectors(),
             }
         else:
             print(f"Unknown command: {cmd}", file=sys.stderr)
@@ -297,6 +392,7 @@ def main():
             "metrics_no_crl": generate_metrics_no_crl_vectors(),
             "metrics_unreadable": generate_metrics_unreadable_file_vectors(),
             "py_float_repr": generate_py_float_repr_vectors(),
+            "py_float_repr_property": generate_py_float_repr_property_vectors(),
         }
 
     # Write to vectors directory (repo root / group-gate / tests / vectors)
