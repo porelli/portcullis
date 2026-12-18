@@ -18,7 +18,13 @@ Checks, run in order:
          auto_rebuild Vault puts new revocations only there until the next
          full rebuild), re-fetched every GATE_CRL_REFRESH_SECONDS (default
          60) in the background; the union of all of them and the file is
-         enforced. While no list is configured, a list has never been read,
+         enforced. A fetched CRL counts only when it came without a
+         redirect, its issuer is GATE_YUBIKEY_CA_FILE's or
+         GATE_BROWSER_CA_FILE's subject and that CA's key verifies its
+         signature, it is its list's kind (delta or full) and it isn't
+         older than the last one that list accepted (CRL Number, else
+         thisUpdate; per process): anything else is a failed fetch
+         (CrlSource). While no list is configured, a list has never been read,
          or one is past its nextUpdate by more than an hour, no certificate
          counts as a sign-in method; otherwise fetch errors keep the last
          good CRL. GATE_CRL_URL / GATE_DELTA_CRL_URL (the old one-CA shape)
@@ -3062,19 +3068,87 @@ def load_crl(data: bytes) -> x509.CertificateRevocationList:
 
 def parse_crl(data: bytes) -> Tuple[FrozenSet[int], Optional[float]]:
     """(revoked serial numbers, nextUpdate epoch or None) from an X.509 CRL
-    (DER, or PEM). Malformed input raises ValueError.
-
-    The CRL signature is not verified: it is fetched from Vault over the
-    internal network, and it can only ever ADD denials.
-    """
+    (DER, or PEM). Malformed input raises ValueError. Parsing only: a
+    fetched CRL counts after CrlSource's checks (verify_crl, the order)."""
     crl = load_crl(data)
     next_update = crl.next_update_utc
     return (frozenset(entry.serial_number for entry in crl),
             next_update.timestamp() if next_update else None)
 
 
+class CrlRefused(Exception):
+    """A fetched CRL that must not replace the last good one."""
+
+
+def _crl_ext(crl: x509.CertificateRevocationList, cls) -> Optional[int]:
+    """The integer of a CRL Number / Delta CRL Indicator extension, or None."""
+    try:
+        ext = crl.extensions.get_extension_for_class(cls).value
+    except x509.ExtensionNotFound:
+        return None
+    return ext.crl_number
+
+
+def _key_id(cert: x509.Certificate) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+    return hashlib.sha256(cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).digest()
+
+
+def verify_crl(crl: x509.CertificateRevocationList, delta: bool) -> x509.Certificate:
+    """The configured CA certificate (GATE_YUBIKEY_CA_FILE /
+    GATE_BROWSER_CA_FILE, ca_certificate: an empty, missing or unreadable
+    file is no CA) whose subject is `crl`'s issuer AND whose key verifies
+    its signature. Vault signs each mount's CRLs with that mount's one
+    issuer — the CA certificate exported to the file. The list's kind must
+    match too: a delta list (GATE_DELTA_CRL_URLS) has a Delta CRL
+    Indicator, a full one none. Raises CrlRefused."""
+    base = _crl_ext(crl, x509.DeltaCRLIndicator)
+    if delta and base is None:
+        raise CrlRefused("not a delta CRL (no Delta CRL Indicator)")
+    if not delta and base is not None:
+        raise CrlRefused("a delta CRL where a full CRL is expected")
+    named = False
+    for path in (YUBIKEY_CA_FILE, BROWSER_CA_FILE):
+        ca = ca_certificate(path)
+        if ca is None or ca.subject != crl.issuer:
+            continue
+        named = True
+        if crl.is_signature_valid(ca.public_key()):
+            return ca
+    if named:
+        raise CrlRefused(f"signature doesn't verify with the CA {crl.issuer.rfc4514_string()!r}")
+    raise CrlRefused(f"issuer {crl.issuer.rfc4514_string()!r} is not a configured CA")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx answer is a failed fetch (HTTPError), never followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_CRL_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class CrlSource:
-    """One CRL URL: last good serials / nextUpdate, kept across fetch errors."""
+    """One CRL URL: last good serials / nextUpdate, kept across fetch errors.
+
+    A fetched CRL replaces the last good one only when (refuse more, never
+    allow more; anything else is a failed fetch):
+      - it came without a redirect;
+      - a configured CA issued and signed it, and it is the list's kind
+        (verify_crl);
+      - it isn't older than the last one this list accepted from the same
+        CA: by CRL Number when both have one (lower = refused), else by
+        thisUpdate (earlier = refused); equal is accepted; a list without a
+        number after a numbered one is refused (Vault always numbers them);
+        another configured CA's list (the other mount's, at this URL) is
+        refused; a CA certificate whose key changed (`pki setup --force`)
+        starts a new baseline. Kept in memory: a restart starts afresh.
+    A delta whose base CRL number is newer than every full list of the same
+    CA accepted so far keeps the previous delta's serials too (they moved
+    into a full list this gate hasn't read yet)."""
 
     def __init__(self, url: str, delta: bool = False):
         self.url = url
@@ -3084,13 +3158,45 @@ class CrlSource:
         self.last_error: Optional[str] = None
         self.last_success: float = 0.0      # epoch of the last good fetch (0 = never)
         self.next_update: Optional[float] = None  # the CRL's own nextUpdate
+        self.number: Optional[int] = None   # the last good CRL's CRL Number
+        self.this_update: Optional[float] = None  # ... and thisUpdate
+        self.ca_key: Optional[bytes] = None  # sha256 of the verifying CA's key
 
-    def refresh(self) -> bool:
+    def _check_order(self, ca_key: bytes, issuer: x509.Name, number: Optional[int], this_update: float) -> None:
+        if self.ca_key is None:
+            return
+        if ca_key != self.ca_key:
+            configured = {_key_id(ca) for ca in (ca_certificate(YUBIKEY_CA_FILE), ca_certificate(BROWSER_CA_FILE))
+                          if ca is not None}
+            if self.ca_key in configured:
+                raise CrlRefused(f"issuer {issuer.rfc4514_string()!r} is not this list's CA "
+                                 f"{self.issuer.rfc4514_string() if self.issuer else '?'!r}")
+            return  # that CA is gone (new CA files): a new baseline
+        if self.number is not None and number is None:
+            raise CrlRefused(f"no CRL number after CRL number {self.number}")
+        if self.number is not None and number is not None:
+            if number < self.number:
+                raise CrlRefused(f"older CRL number {number} < {self.number}")
+        elif self.this_update is not None and this_update < self.this_update:
+            raise CrlRefused("older thisUpdate than the last accepted CRL")
+
+    def refresh(self, full_number=None) -> bool:
+        """full_number(issuer): the newest CRL number of a full list of
+        that issuer accepted so far (None: none) — CrlCache's."""
         try:
-            with urllib.request.urlopen(self.url, timeout=5) as resp:
+            with _CRL_OPENER.open(self.url, timeout=5) as resp:
                 data = resp.read(16 * 1024 * 1024)
             serials, next_update = parse_crl(data)
-            issuer = load_crl(data).issuer
+            crl = load_crl(data)
+            ca = verify_crl(crl, self.delta)
+            ca_key, number = _key_id(ca), _crl_ext(crl, x509.CRLNumber)
+            this_update = crl.last_update_utc.timestamp()
+            self._check_order(ca_key, crl.issuer, number, this_update)
+            if self.delta and self.ca_key == ca_key:
+                base = _crl_ext(crl, x509.DeltaCRLIndicator)
+                have = full_number(crl.issuer) if full_number is not None else None
+                if have is None or base > have:
+                    serials = serials | self.serials
         except Exception as e:  # noqa: BLE001 — any failure keeps the last good CRL
             METRICS.inc("group_gate_crl_fetch_failures_total")
             err = f"{type(e).__name__}: {e}"
@@ -3103,7 +3209,8 @@ class CrlSource:
             print(f"group-gate: CRL loaded from {self.url}: {len(serials)} revoked serial(s)", flush=True)
         self.serials = serials
         self.next_update = next_update
-        self.issuer = issuer
+        self.issuer = crl.issuer
+        self.number, self.this_update, self.ca_key = number, this_update, ca_key
         self.last_success = time.time()
         self.last_error = None
         return True
@@ -3162,8 +3269,14 @@ class CrlCache:
         known = [src.next_update for src in self.sources if src.next_update]
         return min(known) if known else None
 
+    def full_number(self, issuer: x509.Name) -> Optional[int]:
+        """The newest CRL number among the accepted full lists of `issuer`."""
+        known = [src.number for src in self.sources
+                 if not src.delta and src.last_success > 0 and src.issuer == issuer and src.number is not None]
+        return max(known) if known else None
+
     def refresh(self) -> bool:
-        results = [src.refresh() for src in self.sources]
+        results = [src.refresh(self.full_number) for src in self.sources]
         return all(results)
 
     def run_forever(self, on_first_read=None):
