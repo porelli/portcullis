@@ -39,6 +39,18 @@ fn ip_int_from_string(s: &str) -> Option<u32> {
     Some(u32::from_be_bytes(octets))
 }
 
+/// `ipaddress.IPv4Address(text)` for a str: the address, None =
+/// `AddressValueError` (no '/', four octets as above).
+pub fn parse_ipv4_address(text: &str) -> Option<u32> {
+    ip_int_from_string(text)
+}
+
+/// `str(IPv4Address(n))`: dotted quad.
+pub fn ipv4_to_string(n: u32) -> String {
+    let [a, b, c, d] = n.to_be_bytes();
+    format!("{a}.{b}.{c}.{d}")
+}
+
 /// `_prefix_from_ip_int`: Some(prefix) when `n` is ones then zeros.
 fn prefix_from_ip_int(n: u32) -> Option<u8> {
     let ones = n.leading_ones();
@@ -96,6 +108,36 @@ impl IPv4Network {
             network: address & mask_of(prefixlen),
             prefixlen,
         })
+    }
+
+    /// `ipaddress.IPv4Network(text)` (strict=True): None = ValueError
+    /// (also host bits set).
+    pub fn parse_strict(text: &str) -> Option<IPv4Network> {
+        let mut parts = text.split('/');
+        let address = ip_int_from_string(parts.next()?)?;
+        let net = IPv4Network::parse_non_strict(text)?;
+        (net.network == address).then_some(net)
+    }
+
+    /// `IPv4Network(n)` for an int in 0–2**32-1: `n/32`.
+    pub fn from_int(n: u32) -> IPv4Network {
+        IPv4Network {
+            network: n,
+            prefixlen: 32,
+        }
+    }
+
+    /// The broadcast address (host bits set).
+    pub fn broadcast_address(&self) -> u32 {
+        self.network | !mask_of(self.prefixlen)
+    }
+
+    /// `self.overlaps(other)`.
+    pub fn overlaps(&self, other: &IPv4Network) -> bool {
+        self.contains(other.network)
+            || self.contains(other.broadcast_address())
+            || other.contains(self.network)
+            || other.contains(self.broadcast_address())
     }
 
     /// The network address (host bits cleared).

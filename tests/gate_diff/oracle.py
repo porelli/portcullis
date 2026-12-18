@@ -20,7 +20,10 @@ from collections import namedtuple
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle_attributes  # noqa: E402
 import oracle_config  # noqa: E402
+import oracle_impersonation  # noqa: E402
+import oracle_vpn  # noqa: E402
 import oracle_hosts  # noqa: E402
 import oracle_policy  # noqa: E402
 import oracle_paths  # noqa: E402
@@ -581,6 +584,10 @@ OUTPUTS = {
     "paths": (VECTORS / "paths.json", lambda: _json_text(oracle_paths.generate_paths_vectors())),
     "public_guard": (VECTORS / "public_guard.json",
                      lambda: _json_text(oracle_public_guard.generate_public_guard_vectors())),
+    "attributes": (VECTORS / "attributes.json", lambda: _json_text(oracle_attributes.generate_attributes_vectors())),
+    "vpn": (VECTORS / "vpn.json", lambda: _json_text(oracle_vpn.generate_vpn_vectors())),
+    "impersonation": (VECTORS / "impersonation.json",
+                      lambda: _json_text(oracle_impersonation.generate_impersonation_vectors())),
     "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),
     "pyunicode_tables": (SRC / "pyunicode_tables.rs", oracle_config.generate_pyunicode_tables_rs),
 }

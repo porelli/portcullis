@@ -78,6 +78,32 @@ This document tracks the porting progress from the Python implementation to Rust
 | `public_guard_check(doc, host, headers, raw_uri)` (1645) | `public_guard::public_guard_check(&Policy, …)`, `public_guard_check_doc(&PyValue, domain, …) -> Option<String>` | `public_guard_request_vectors` (4137 requests: 876 allowed, 511 credential denials) |
 | `log_uri(raw_uri, cfg)` (1672) | `public_guard::log_uri(&str, Option<&PublicConfig>) -> String` | `public_guard_request_vectors` (with and without the config), `log_uri_never_contains_query_values` |
 | `re.error` / `OverflowError` from `token_pattern` | `PolicyError::Python` (Python's text) / Rust-only `PolicyError::TokenPattern` | `public_config_vectors` |
+| `ATTRIBUTES_FILE` (1087) | `Config::attributes_file` (`policy::sibling_file(GATE_ATTRIBUTES_FILE, policy_file, "user-attributes.json")`) | `startup_matches_oracle` (`attributes_default_*`, `task8_files_set`) |
+| `ATTR_HEADER_PREFIX`, `ATTR_VALUE_MAX`, `_ATTR_FIELD_RE`, `_ATTR_HEADER_RE`, `_ATTR_CTRL_RE` (1089–1096) | `attributes::` constants, private character checks | `attributes_vectors` |
+| `AttributesError` (1101) | `attributes::AttributesError(String)` (`Display` = `str(e)`) | `attributes_vectors` (701 refusals) |
+| `attr_encode(value)` (1105) | `attributes::attr_encode` | `attr_encode_vectors` (212 values) |
+| `_attr_clean` (1111) | private `attr_clean` (log line to the sink) | `attributes_vectors` |
+| `parse_user_attributes(doc)` (1122) | `attributes::parse_user_attributes(&PyValue, path, log) -> Result<UserAttributes, AttributesError>` (`users` / `hosts` / `declared` as `PyDict`s: Python's dict order) | `attributes_vectors` (1621 documents: 911 parsed, 701 refused, 5 unsupported, 4 JSON errors) |
+| `_ATTR_CACHE`, `user_attribute_headers(username, host)` (1097, 1215) | `attributes::AttributesLoader::user_attribute_headers(username, host, log) -> Result<Vec<(String, String)>, AttributesUnreadable>` | `attributes_files_vectors` (18 scenarios) |
+| Python `dict` keyed by `str` | `pydict::PyDict<V>` (insertion order, `d[k] = v` keeps the position, `setdefault`) | `pydict::tests::dict_semantics` |
+| `VPN_FILE` (1725) | `Config::vpn_file` | `startup_matches_oracle` |
+| `VPN_*_PATH`, `VPN_DOC_VERSION`, `VPN_BUILTIN`, `VPN_SOURCES`, `VPN_EDGE_PORTS`, `VPN_MAX_STALE_SPAN`, `VPN_*_TEXT`, `CORE_HOST_CLASSES` (1733–1774), `VPN_MAX_VALID_AHEAD`, `VPN_MAX_CLOCK_SKEW` (1880) | `vpn::` constants, `VpnSource`, `CoreClass` | `vpn_vectors`, `core_class_vectors` |
+| `_vpn_pairs` (1815) | `pyjson::py_json_loads_unique_keys` / `py_json_load_bytes_unique_keys` (`duplicate key 'k'` raised as the object closes, as the hook) | `vpn_vectors` (duplicate keys at every depth) |
+| `_vpn_keys`, `_vpn_str`, `_vpn_time`, `_vpn_v4`, `_vpn_net`, `_vpn_key_ok` (1825–1874) | private `vpn_keys`, `vpn_str`, `vpn_time`, `vpn_v4`, `vpn_net`, `vpn_key_ok` (ints / bools as IPv4Address / IPv4Network(int) as Python) | `vpn_vectors`, `vpn::tests::wireguard_keys` |
+| `ipaddress.IPv4Network(text, strict=True)`, `IPv4Network(int)`, `.broadcast_address`, `.overlaps`, `IPv4Address(text)`, `str(IPv4Address)` | `IPv4Network::parse_strict`, `from_int`, `broadcast_address`, `overlaps`, `pyipaddress::parse_ipv4_address`, `ipv4_to_string` | `vpn_vectors`, `client_address_vectors` |
+| `parse_vpn_doc(doc, now)` (1884) | `vpn::parse_vpn_doc(&PyValue, now: f64, reserved: &[IPv4Network]) -> Result<VpnDoc, String>` (`reserved` = `Config::vpn_reserved`) | `vpn_vectors` (2712 documents: 340 parsed, 2368 refused, 4 unsupported; 27123 lookups), `vpn_json_vectors_shared` (`tests/vpn_json_vectors.json`, read only) |
+| `vpn_doc_valid`, `vpn_provider_fresh`, `vpn_provider_of`, `_vpn_device_state`, `vpn_device` (2016–2105) | `vpn::` same names (`_vpn_device_state` private `device_state`) | `vpn_vectors` lookups, `vpn_binding_vectors` |
+| `_VPN_CACHE`, `load_vpn_file(now)` (2022–2054) | `vpn::VpnLoader::load_vpn_file(now, reserved, log) -> Option<Arc<VpnDoc>>` | `vpn_file_vectors` (23 scenarios) |
+| `client_address(headers)` (2108) | `vpn::client_address(&[(String, String)]) -> Option<u32>` (first header whose name `str.lower()`s to `x-forwarded-for`, as `HTTPMessage.get`) | `client_address_vectors` (28) |
+| `core_class(host, raw_uri)` (2120) | `vpn::core_class(domain, host, Option<&str>) -> Option<CoreClass>` | `core_class_vectors` (308) |
+| `vpn_mode_from_env(env)` (2139) | `vpn::vpn_mode_from_env`, `vpn_mode_value`, `public_enrol_value` (Config uses the last two) | `vpn_mode_vectors`, `startup_matches_oracle` |
+| `_VPN_MODE_WARNED`, `_policy_mode`, `_vpn_required`, `vpn_binding`, `vpn_check` (2162–2228) | `vpn::VpnGate` (`new(domain, mode, public_enrol)`, `vpn_required`, `vpn_binding(…, vpn_path: bool, log) -> VpnBinding`, `vpn_check`) | `vpn_binding_vectors` (3000 calls: 4 policies × 6 modes × 5 documents) |
+| `IMPERSONATION_FILE`, `IMPERSONATION_STALE`, `IMPERSONATION_HEADERS`, `IMPERSONATION_VERSION`, `IMP_ID_RE`, `_IMP_REASON_BAD_RE` (2308–2318) | `Config::impersonation_file`, `impersonation::` constants, private `valid_imp_id`, `reason_bad` | `impersonation_vectors` |
+| `Impersonation` (2326) | `impersonation::Impersonation { id, admin, until: f64 }` | same |
+| `valid_username`, `valid_reason` (2333–2341) (`CERT_USER_RE` 3280) | `impersonation::valid_username`, `valid_reason` (character checks, code-point lengths) | `usernames_and_reasons` (426 + 489) |
+| `impersonation_claims(claims)` (2344) | `impersonation::impersonation_claims(&PyValue) -> Result<(bool, Option<Impersonation>), ClaimsOverflow>` | `impersonation_vectors` (358 claim sets: incl. 3 `OverflowError`) |
+| `parse_impersonation_doc(doc)` (2366) | `impersonation::parse_impersonation_doc(&PyValue) -> Result<ImpDoc, String>` | `impersonation_vectors` (1537 documents: 274 parsed, 1259 refused) |
+| `_IMP_CACHE`, `load_impersonation_file(now)`, `live_impersonation(imp, username, now)` (2404–2466) | `impersonation::ImpersonationLoader::{load_impersonation_file, live_impersonation}` (`now: f64`, `log`) | `impersonation_file_vectors` (21 scenarios, 300+ live answers) |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -246,6 +272,46 @@ This document tracks the porting progress from the Python implementation to Rust
 - Not a Python bug, a limit of forward-auth (recorded, not ported differently): the guard never sees a request
   body, so a credential sent as a POST form field passes it.
 
+### attributes / VPN / impersonation notes (Task 8)
+
+- Clock: every function that reads the clock takes `now: f64` (`vpn_binding`, `vpn_device`, `load_vpn_file`,
+  `load_impersonation_file`, `live_impersonation`). Python's `load_vpn_file` ignores its `now` and calls
+  `parse_vpn_doc` with `time.time()`; the oracle patches `time` so both see the same `now`. Floats are compared as
+  Python does (`not now < until`, `min(a, b)` = `b if b < a else a`, NaN never `<`); the only ints (`version`,
+  `edge_port`) are compared as their exact decimal text, never through a float.
+- Env reads moved here: `GATE_ATTRIBUTES_FILE` (default `user-attributes.json` next to `GATE_POLICY_FILE`,
+  `policy::sibling_file`, the generalised `portal_file`), `GATE_VPN_FILE` (`/vpn-doc/vpn.json`),
+  `GATE_IMPERSONATION_FILE` (`/hub-data/impersonation.json`), read in Python's module order (after `GATE_DENY_USERS`,
+  and after `GATE_VPN_PUBLIC_ENROL`); a non-UTF-8 value refuses (`ERROR: <NAME>: value is not valid UTF-8`).
+- JSON: pyjson only. `_vpn_pairs` is `py_json_loads_unique_keys`: the hook runs as each object closes, so a
+  duplicate key is reported after the errors inside that object and before any later one (Python's order).
+- Loaders' texts are Python's: `can't be read (<OSError class>)` (stat or open; `policy::py_os_error_name` maps
+  `io::ErrorKind`; opening a directory = `IsADirectoryError`), `is invalid (<str(e)[:160] code points>)`, the stale
+  line `was written more than 300 s ago …` once per stamp (cleared when the file changes), the VPN mode WARNING
+  once per disagreement per `VpnGate`. Python 3.15.3 parses 100 000-deep JSON without `RecursionError` (observed),
+  so its `is invalid (RecursionError)` branch has no vector.
+- Difference (deny side, the pyjson class of Task 5): a file `json.loads` accepts but pyjson refuses (NaN /
+  Infinity, a lone surrogate escape, nesting past 127):
+  - `user-attributes.json`: `AttributesUnreadable` — the caller must deny the request (Python serves the file's
+    headers, or none when a value holds a lone surrogate). Logged once per file version:
+    `group-gate: refusing <path>: <what> (json.loads accepts it, this gate does not): requests that would get
+    attribute headers are denied` (Rust-only). Python never denies on this file; Rust denying instead of sending
+    different identity headers is the fail-closed choice. 5 documents + scenario writes.
+  - `vpn.json`: `is invalid (<what>: json.loads accepts it, this gate does not)` → None → every VPN-only request
+    denied. Python refuses NaN / deep values with its own text anyway; a lone surrogate in a `label` / `name` /
+    `device_id` Python would load (4 vectors). Rust-only text.
+  - `impersonation.json`: the same Rust-only text → no impersonation counts (Python: a lone surrogate in
+    `reason` would load; everything else it refuses too).
+  - Vectors: for such inputs the oracle keeps only `python_outcome` (result / error / none): their values can hold
+    lone surrogates, which a strict JSON reader of the vectors refuses.
+- Difference (`impersonation_claims`): an int `until` beyond a float's range makes Python raise `OverflowError`
+  (`math.isfinite`), uncaught: the handler dies and the connection closes (deny). Rust returns `Err(ClaimsOverflow)`;
+  the server task maps it to the R8 class (500, deny). 3 vectors.
+- Python behaviours ported as they are (recorded, review): `impersonation.json` whose `written` is in the future is
+  never stale (a Hub clock ahead keeps the file live past 300 s); a NaN / -inf `now` makes the stale check false
+  (unreachable: `now` is the system clock); `vpn.json` addresses may be JSON ints / booleans (`IPv4Address(5)` is
+  `0.0.0.5`), as Python; `valid_until` / `refreshed_at` are bounded by the clock but `expires` is not.
+
 ## Error type
 
 `Config::from_env(get: &dyn Fn(&str) -> Option<OsString>) -> Result<Config, ConfigError>`,
@@ -300,8 +366,11 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 - `Config::crl_refresh_seconds` is Python's raw value; the CRL task must clamp with `max(v, 1.0)`.
 - `Config::log_port` / `opened_prune_days` keep the stripped text (log lines print it, e.g. `08091`);
   `log_port_number()` / `opened_prune_days_number()` give `int()`.
-- Env reads outside lines 226–345 (`GATE_MAP`, `GATE_PORTAL_FILE`, `GATE_ATTRIBUTES_FILE`,
-  `GATE_VPN_FILE`, `GATE_IMPERSONATION_FILE`) belong to their tasks.
+- Env reads outside lines 226–345 (`GATE_MAP`, `GATE_PORTAL_FILE`) belong to their tasks;
+  `GATE_ATTRIBUTES_FILE`, `GATE_VPN_FILE`, `GATE_IMPERSONATION_FILE` are in `Config` (Task 8).
+- Task 8 seams for the server task: `AttributesLoader` / `VpnLoader` / `ImpersonationLoader` are built once from
+  `Config`'s paths; `Err(AttributesUnreadable)` and `Err(ClaimsOverflow)` must deny; `VpnGate` is built from
+  `Config::domain`, `vpn_mode`, `vpn_public_enrol`; `load_vpn_file` takes `Config::vpn_reserved`.
 - Lone surrogates can appear in Python strings (surrogateescape) but never in a Rust `str`;
   config refuses non-UTF-8 values, so `py_repr_str` never needs them.
 
@@ -309,7 +378,7 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 
 `/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
 (`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `paths`, `public_guard`,
-`pyprintable`,
+`attributes`, `vpn`, `impersonation`, `pyprintable`,
 `pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `paths`
 (`tests/gate_diff/oracle_paths.py`, seed 6006): PathGroupsTest / PathFragmentTest's literal paths, 171 hostile
 paths, 10 long ones, 1662 UTF-8 byte-sequence paths, 5000 seeded paths from the brief's alphabet (+ overlong / fullwidth
@@ -325,3 +394,7 @@ hand-picked and 3000 seeded patterns against 898 probes; `public_config_for` ove
 requests (PublicGuardTest's, then seeded: credential names in query, cookie and header positions with `&` / `;` /
 `,` separators, `+`, duplicates, empty names, malformed `%`, published and unpublished paths) →
 `public_guard_check`, `credential_problem`, `public_path_allowed` per candidate, `log_uri` with and without the config.
+`attributes` (`oracle_attributes.py`, seed 8008), `vpn` (`oracle_vpn.py`, seed 9009, `now` fixed at
+2025-11-13T12:00:00Z per document plus edge clocks incl. NaN / ±inf) and `impersonation` (`oracle_impersonation.py`):
+the Python suite's documents plus seeded mutations → parse results / errors, lookups, and file scenarios (write,
+remove, mkdir, a path under a file) with every log line (`{DIR}` for the temp directory).

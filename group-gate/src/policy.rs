@@ -595,8 +595,25 @@ impl PolicyState {
     }
 }
 
+/// `type(e).__name__` of the `OSError` Python raises for `e` (its errno
+/// mapping, PEP 3151); `OSError` for an errno without a subclass.
+pub fn py_os_error_name(e: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::NotFound => "FileNotFoundError",
+        K::PermissionDenied => "PermissionError",
+        K::NotADirectory => "NotADirectoryError",
+        K::IsADirectory => "IsADirectoryError",
+        K::AlreadyExists => "FileExistsError",
+        K::Interrupted => "InterruptedError",
+        K::WouldBlock => "BlockingIOError",
+        K::TimedOut => "TimeoutError",
+        _ => "OSError",
+    }
+}
+
 /// `str(OSError)`: `[Errno N] <strerror>[: '<filename>']`.
-fn py_os_error(e: &std::io::Error, filename: Option<&str>) -> String {
+pub fn py_os_error(e: &std::io::Error, filename: Option<&str>) -> String {
     let Some(code) = e.raw_os_error() else {
         return e.to_string();
     };
@@ -746,6 +763,13 @@ pub fn deny_policy(metrics: &Metrics, user: &str, host: &str, reason: &str) -> S
 /// `GATE_PORTAL_FILE`'s default: `os.path.join(os.path.dirname(POLICY_FILE),
 /// "portal-apps.json")`; `env` = the variable's value when set.
 pub fn portal_file(env: Option<&str>, policy_file: &str) -> String {
+    sibling_file(env, policy_file, "portal-apps.json")
+}
+
+/// `os.environ.get(VAR, os.path.join(os.path.dirname(POLICY_FILE), name))`
+/// (`posixpath.dirname` + `join`); `env` = the variable's value when set.
+/// PORTAL_FILE and ATTRIBUTES_FILE.
+pub fn sibling_file(env: Option<&str>, policy_file: &str, name: &str) -> String {
     if let Some(v) = env {
         return v.to_string();
     }
@@ -759,11 +783,11 @@ pub fn portal_file(env: Option<&str>, policy_file: &str) -> String {
     } else {
         head
     };
-    // posixpath.join(head, "portal-apps.json")
+    // posixpath.join(head, name)
     if head.is_empty() || head.ends_with('/') {
-        format!("{head}portal-apps.json")
+        format!("{head}{name}")
     } else {
-        format!("{head}/portal-apps.json")
+        format!("{head}/{name}")
     }
 }
 

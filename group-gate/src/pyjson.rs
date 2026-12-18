@@ -477,6 +477,8 @@ struct Frame {
     items: Vec<PyValue>,
     map: PyMap,
     key: Option<String>,
+    /// The first key seen twice in this object (unique-keys mode).
+    dup: Option<String>,
 }
 
 /// The open containers. Past `MAX_DEPTH` only each container's kind is
@@ -510,6 +512,7 @@ impl Stack {
                 items: Vec::new(),
                 map: PyMap::new(),
                 key: None,
+                dup: None,
             });
         }
     }
@@ -528,11 +531,28 @@ impl Stack {
         }
         if let Some(frame) = self.frames.last_mut() {
             if frame.object {
-                frame.map.insert(frame.key.take().unwrap_or_default(), v);
+                let key = frame.key.take().unwrap_or_default();
+                if frame.dup.is_none() && frame.map.contains_key(&key) {
+                    frame.dup = Some(key.clone());
+                }
+                frame.map.insert(key, v);
             } else {
                 frame.items.push(v);
             }
         }
+    }
+
+    /// Close the innermost container: its value. With `unique`, an object
+    /// that holds a key twice is `object_pairs_hook`'s `ValueError`
+    /// (`duplicate key 'k'`, the first key seen again), raised as the
+    /// object closes — after every error inside it, before any later one.
+    fn close_checked(&mut self, unique: bool) -> Result<PyValue, String> {
+        if unique && self.deep.is_empty() {
+            if let Some(Frame { dup: Some(k), .. }) = self.frames.last() {
+                return Err(format!("duplicate key {}", crate::pyfmt::py_repr_str(k)));
+            }
+        }
+        Ok(self.close())
     }
 
     /// Close the innermost container: its value.
@@ -567,7 +587,7 @@ fn scan_key(s: &[char], idx: usize, seen: &mut Seen) -> Result<(String, usize), 
 }
 
 /// `json.loads(text)`: the value, or Python's message.
-fn scan(s: &[char]) -> Result<(PyValue, Seen), String> {
+fn scan(s: &[char], unique: bool) -> Result<(PyValue, Seen), String> {
     let mut seen = Seen::default();
     if at(s, 0) == Some('\u{feff}') {
         return Err(decode_error(
@@ -597,7 +617,7 @@ fn scan(s: &[char]) -> Result<(PyValue, Seen), String> {
                 seen.max_depth = seen.max_depth.max(stack.depth());
                 if at(s, idx) == Some(close) {
                     idx = idx.saturating_add(1);
-                    stack.close()
+                    stack.close_checked(unique)?
                 } else {
                     if object {
                         let (key, next) = scan_key(s, idx, &mut seen)?;
@@ -654,7 +674,7 @@ fn scan(s: &[char]) -> Result<(PyValue, Seen), String> {
             idx = skip_ws(s, idx);
             if at(s, idx) == Some(close) {
                 idx = idx.saturating_add(1);
-                value = stack.close();
+                value = stack.close_checked(unique)?;
                 continue;
             }
             if at(s, idx) != Some(',') {
@@ -677,8 +697,25 @@ fn scan(s: &[char]) -> Result<(PyValue, Seen), String> {
 
 /// `json.loads(text)` for a `str`.
 pub fn py_json_loads(text: &str) -> Result<PyValue, JsonError> {
+    loads(text, false)
+}
+
+/// `json.loads(text, object_pairs_hook=h)` where `h` raises
+/// `ValueError(f"duplicate key {k!r}")` on a key seen twice in one object
+/// (group-gate.py's `_vpn_pairs`); the hook's error is `JsonError::Python`.
+pub fn py_json_loads_unique_keys(text: &str) -> Result<PyValue, JsonError> {
+    loads(text, true)
+}
+
+/// `py_json_load_bytes` with `py_json_loads_unique_keys`.
+pub fn py_json_load_bytes_unique_keys(bytes: &[u8]) -> Result<PyValue, JsonError> {
+    let text = py_decode_utf8(bytes).map_err(JsonError::Python)?;
+    py_json_loads_unique_keys(&py_translate_newlines(&text))
+}
+
+fn loads(text: &str, unique: bool) -> Result<PyValue, JsonError> {
     let chars: Vec<char> = text.chars().collect();
-    let (value, seen) = scan(&chars).map_err(JsonError::Python)?;
+    let (value, seen) = scan(&chars, unique).map_err(JsonError::Python)?;
     // json.loads accepted the text; refuse what this gate doesn't serve.
     if seen.constant {
         return Err(JsonError::Unsupported("NaN or Infinity"));

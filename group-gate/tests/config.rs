@@ -58,8 +58,22 @@ fn compare_config(name: &str, config: Config, py: &Value) {
         vpn_reserved,
         vpn_mode,
         vpn_public_enrol,
+        attributes_file,
+        vpn_file,
+        impersonation_file,
     } = config;
     let s = |k: &str| py[k].as_str().unwrap().to_string();
+    assert_eq!(
+        attributes_file,
+        s("attributes_file"),
+        "{name}: attributes_file"
+    );
+    assert_eq!(vpn_file, s("vpn_file"), "{name}: vpn_file");
+    assert_eq!(
+        impersonation_file,
+        s("impersonation_file"),
+        "{name}: impersonation_file"
+    );
     assert_eq!(py["domain_ok"], Value::Bool(true), "{name}: domain_ok");
     assert_eq!(
         u64::from(listen_port),
@@ -198,7 +212,7 @@ fn r9_https_crl_url_refused() {
 }
 
 /// Every variable config reads, in read order.
-const READ_VARS: [&str; 21] = [
+const READ_VARS: [&str; 24] = [
     "GATE_PORT",
     "GATE_POLICY_FILE",
     "GATE_MAP_FILE",
@@ -214,9 +228,12 @@ const READ_VARS: [&str; 21] = [
     "GATE_OPENED_PRUNE_DAYS",
     "GATE_CRL_REFRESH_SECONDS",
     "GATE_DENY_USERS",
+    "GATE_ATTRIBUTES_FILE",
+    "GATE_VPN_FILE",
     "GATE_CORE_SUBNETS",
     "GATE_VPN_MODE",
     "GATE_VPN_PUBLIC_ENROL",
+    "GATE_IMPERSONATION_FILE",
     "GATE_CRL_URL",
     "GATE_DELTA_CRL_URL",
     "GATE_MAP",

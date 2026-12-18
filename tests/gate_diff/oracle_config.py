@@ -301,6 +301,9 @@ def _run_python_startup(env):
             "vpn_reserved": [str(n) for n in module.VPN_RESERVED],
             "vpn_mode": module.VPN_MODE,
             "vpn_public_enrol": module.VPN_PUBLIC_ENROL,
+            "attributes_file": module.ATTRIBUTES_FILE,
+            "vpn_file": module.VPN_FILE,
+            "impersonation_file": module.IMPERSONATION_FILE,
         }}
     finally:
         os.environ.clear()
@@ -379,6 +382,12 @@ def _startup_cases():
     add("other_paths", {"GATE_POLICY_FILE": "/p/policy.json", "GATE_MAP_FILE": "", "GATE_REVOKED_FILE": "r",
                         "GATE_YUBIKEY_CA_FILE": " y ", "GATE_BROWSER_CA_FILE": "/b\u00e9", "GATE_OPENED_DIR": "/o"})
     add("gate_map_set", {"GATE_MAP": " wiki=users_w , x.y=z,"})
+    # Task 8: the attribute / VPN / impersonation files (ATTRIBUTES_FILE
+    # defaults to POLICY_FILE's directory).
+    for i, p in enumerate(["p.json", "/p.json", "//a//p.json", "/a/b/", "", "/a/b/c.json", "a/b"]):
+        add(f"attributes_default_{i}", {"GATE_POLICY_FILE": p})
+    add("task8_files_set", {"GATE_ATTRIBUTES_FILE": "/x/attrs.json", "GATE_VPN_FILE": " /v/vpn.json",
+                            "GATE_IMPERSONATION_FILE": ""})
 
     # PORTCULLIS_DOMAIN: required, strip().lower().rstrip("."), then HOSTNAME_RE.
     add("domain_missing", drop=["PORTCULLIS_DOMAIN"])

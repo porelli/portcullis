@@ -12,10 +12,12 @@
 //! UTF-8 is refused as it is read (I3).
 
 use crate::hosts::valid_hostname;
+use crate::policy::sibling_file;
 use crate::pyfmt::py_repr_str;
 use crate::pyipaddress::IPv4Network;
 use crate::pynum::{py_float, py_int, PyInt};
 use crate::pyunicode::{py_lower, py_split, py_strip};
+use crate::vpn::{public_enrol_value, vpn_mode_value};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
@@ -132,6 +134,14 @@ pub struct Config {
     pub vpn_mode: VpnMode,
     /// VPN_PUBLIC_ENROL.
     pub vpn_public_enrol: bool,
+    /// ATTRIBUTES_FILE: GATE_ATTRIBUTES_FILE, default `user-attributes.json`
+    /// in POLICY_FILE's directory.
+    pub attributes_file: String,
+    /// VPN_FILE (GATE_VPN_FILE, default /vpn-doc/vpn.json).
+    pub vpn_file: String,
+    /// IMPERSONATION_FILE (GATE_IMPERSONATION_FILE, default
+    /// /hub-data/impersonation.json).
+    pub impersonation_file: String,
 }
 
 impl Config {
@@ -188,6 +198,15 @@ impl Config {
             .map(py_lower)
             .collect();
 
+        // ATTRIBUTES_FILE (~1087), VPN_FILE (~1725): plain reads.
+        let attributes_env = read_opt(get, "GATE_ATTRIBUTES_FILE")?;
+        let attributes_file = sibling_file(
+            attributes_env.as_deref(),
+            &policy_file,
+            "user-attributes.json",
+        );
+        let vpn_file = read("GATE_VPN_FILE", "/vpn-doc/vpn.json")?;
+
         // _reserved_nets()
         let mut vpn_reserved = Vec::new();
         let core_subnets = read("GATE_CORE_SUBNETS", "")?;
@@ -205,28 +224,15 @@ impl Config {
             vpn_reserved.push(net);
         }
 
-        // vpn_mode_from_env()
-        let vpn_mode = match read("GATE_VPN_MODE", "apps")?.as_str() {
-            "apps" => VpnMode::Apps,
-            "admin" => VpnMode::Admin,
-            "server" => VpnMode::Server,
-            _ => {
-                return Err(ImportError(
-                    "group-gate: GATE_VPN_MODE must be apps, admin or server".to_string(),
-                )
-                .into())
-            }
-        };
-        let vpn_public_enrol = match read("GATE_VPN_PUBLIC_ENROL", "true")?.as_str() {
-            "true" => true,
-            "false" => false,
-            _ => {
-                return Err(ImportError(
-                    "group-gate: GATE_VPN_PUBLIC_ENROL must be true or false".to_string(),
-                )
-                .into())
-            }
-        };
+        // vpn_mode_from_env(): the mode is checked before the second read.
+        let import = |e: String| ImportError(format!("group-gate: {e}"));
+        let vpn_mode =
+            vpn_mode_value(read_opt(get, "GATE_VPN_MODE")?.as_deref()).map_err(import)?;
+        let vpn_public_enrol =
+            public_enrol_value(read_opt(get, "GATE_VPN_PUBLIC_ENROL")?.as_deref())
+                .map_err(import)?;
+        // IMPERSONATION_FILE (~2308).
+        let impersonation_file = read("GATE_IMPERSONATION_FILE", "/hub-data/impersonation.json")?;
 
         // startup_problem()
         let mut old = Vec::new();
@@ -300,6 +306,9 @@ impl Config {
             vpn_reserved,
             vpn_mode,
             vpn_public_enrol,
+            attributes_file,
+            vpn_file,
+            impersonation_file,
         })
     }
 }
