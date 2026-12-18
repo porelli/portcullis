@@ -8,7 +8,7 @@ fn main() {
         Some(cmd) => cmd,
         None => {
             // No args = serve (not yet implemented)
-            eprintln!("usage: group-gate [healthcheck|policy-version|policy-check <file>]");
+            eprintln!("not yet implemented");
             process::exit(2);
         }
     };
@@ -16,21 +16,21 @@ fn main() {
     match subcommand.as_str() {
         "healthcheck" => {
             // Not yet implemented
-            eprintln!("usage: group-gate [healthcheck|policy-version|policy-check <file>]");
+            eprintln!("not yet implemented");
             process::exit(2);
         }
         "policy-version" => {
             // Not yet implemented
-            eprintln!("usage: group-gate [healthcheck|policy-version|policy-check <file>]");
+            eprintln!("not yet implemented");
             process::exit(2);
         }
         "policy-check" => {
             // Not yet implemented
-            eprintln!("usage: group-gate [healthcheck|policy-version|policy-check <file>]");
+            eprintln!("not yet implemented");
             process::exit(2);
         }
         _ => {
-            // Unknown subcommand -> exit 2 with usage on stderr
+            // Unknown subcommand -> exit 2 with usage on stderr (R11)
             eprintln!("usage: group-gate [healthcheck|policy-version|policy-check <file>]");
             process::exit(2);
         }
