@@ -1426,6 +1426,44 @@ class PathGroupsTest(GateTest):
         self.assertEqual(n("/files/what%3F.txt")[0], "/files/what?.txt")
         self.assertIn("/files/what? now.txt", n("/files/what%3F%2520now.txt"))
         self.assertEqual(self.r("/files/what%3F.txt", groups="users_vw"), 200)
+        self.assertEqual(self.r("/remote.php/dav/files/u/what%3F.txt", groups="users_vw"), 200)
+
+    def test_once_encoded_question_mark_cut_candidate(self):
+        # A backend that decodes once and then splits on '?' reads '/admin'.
+        n = gg.normalize_path_candidates
+        self.assertEqual(n("/admin%3Fx"), ["/admin?x", "/admin"])
+        for uri in ("/admin%3F", "/admin%3f", "/admin%3Fx", "/admin%3F/..", "/admin%3F/../x", "/admin%3F%2e%2e",
+                    "/admin%3Fx=1?y=2", "/admin;p%3Fx", "/admin%5C%3Fx", "/x/../admin%3F", "/admin%3F%2523"):
+            with self.subTest(uri=uri):
+                self.assertEqual(self.r(uri, groups="users_vw"), 403)
+        for uri in ("/admin%3F", "/admin%3Fx", "/admin%3F/.."):
+            with self.subTest(uri=uri, admin=True):
+                self.assertEqual(self.r(uri, groups="users_vw,admin_vw"), 200)
+        for uri in ("/admin%23", "/admin%3F%23x", "/admin%23%3F"):   # '#' after one decode: refused
+            with self.subTest(uri=uri):
+                with self.assertRaises(gg.PathError):
+                    n(uri)
+                self.assertEqual(self.r(uri, groups="users_vw,admin_vw"), 403)
+        # Elsewhere a once-encoded '?' in a file name still works for members.
+        self.assertEqual(self.r("/files/a%3Fb/c.txt", groups="users_vw"), 200)
+
+    def test_cut_candidate_keeps_signin_and_vpn_paths(self):
+        self.assertTrue(gg.signin_path("people.example.com", "/static/what%3F.js"))
+        self.assertFalse(gg.signin_path("people.example.com", "/signin%3F"))
+        self.assertFalse(gg.signin_path("people.example.com", "/static%3F/x"))
+        self.assertEqual(gg.core_class("people.example.com", "/vpn/x%3Fy"), "enrol")
+        self.assertEqual(gg.core_class("people.example.com", "/vpn%3F/x"), "core")
+
+    def test_invalid_utf8_from_repeated_decoding_refused(self):
+        n = gg.normalize_path_candidates
+        with self.assertRaises(gg.PathError):          # depth 1: the strict decode
+            n("/x/%c0%ae%c0%ae/admin")
+        for bad in ("/x/%25c0%25ae%25c0%25ae/admin", "/x/%2525c0%2525ae/admin", "/a%25ff"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(gg.PathError):
+                    n(bad)
+                self.assertEqual(self.r(bad, groups="users_vw,admin_vw"), 403)
+        self.assertIn("/caf\u00e9", n("/caf%25C3%25A9"))   # valid UTF-8 at depth 2 still decodes
 
 
 
@@ -1538,7 +1576,8 @@ class PublicGuardTest(GateTest):
     def test_allowed(self):
         for uri in ["/s/AbC123", "/s/AbC123/", "/s/AbC123/download?files=a.txt", "/public.php/dav/files/AbC123/x.txt",
                     "/dist/core-common.js", "/dist/x/y.min.css", "/core/mimeicon?mime=text", "/apps/text/public/session/1",
-                    "/s/AbC123?x=1&nc_tokens=2", "/s/AbC123?nc=token"]:
+                    "/s/AbC123?x=1&nc_tokens=2", "/s/AbC123?nc=token",
+                    "/public.php/dav/files/AbC123/what%3F.txt", "/s/AbC123/download%3Ffiles=a.txt"]:
             with self.subTest(uri=uri):
                 self.assertEqual(self.guard(uri, headers=[("Cookie", "oc123=sess; nc_sameSiteCookielax=true")]), 200)
 

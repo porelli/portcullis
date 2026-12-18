@@ -1325,9 +1325,11 @@ def normalize_path_candidates(raw_uri: str) -> List[str]:
     Extra candidates cover how some backends read the same bytes
     differently: fully percent-decoded (double-decoding backends),
     backslash as separator, and ';' path parameters stripped (servlet
-    containers). A rule applies if it matches ANY candidate. The fully
-    decoded form is denied too when it is still percent-encoded after the
-    last round, or when the repeated decoding produced a '#', '?' or DEL.
+    containers), and each form cut at its first '?' / '#' (backends that
+    decode once, then split). A rule applies if it matches ANY candidate.
+    The fully decoded form is denied too when it is still percent-encoded
+    after the last round, or when the repeated decoding produced a '#',
+    '?', DEL or invalid UTF-8 (U+FFFD).
     """
     uri = raw_uri or "/"
     if "#" in uri:
@@ -1367,9 +1369,17 @@ def normalize_path_candidates(raw_uri: str) -> List[str]:
         # the part before it as the path). A '?' already in the once-
         # decoded path (an encoded '%3F' in a file name) is left alone.
         raise PathError("encoded '#', '?' or DEL after repeated decoding")
+    if full.count("\ufffd") > once.count("\ufffd"):
+        # Invalid UTF-8 that only repeated decoding produced (the first,
+        # strict decode refuses it): backends replace or reinterpret it.
+        raise PathError("path is not valid UTF-8 after repeated decoding")
     forms.append(full)
     forms += [f.replace("\\", "/") for f in list(forms)]
     forms += [re.sub(r";[^/]*", "", f) for f in list(forms)]
+    # A backend that decodes once and then splits on '?' or '#' reads only
+    # what comes before it ('/admin%3Fx' -> '/admin'): add that cut form
+    # too (only adds rule matches; the every-candidate checks get stricter).
+    forms += [re.split(r"[?#]", f, maxsplit=1)[0] for f in list(forms) if "?" in f or "#" in f]
     out: List[str] = []
     for f in forms:
         n = _resolve_dot_segments(f if f.startswith("/") else "/" + f)
