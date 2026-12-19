@@ -152,6 +152,14 @@ This document tracks the porting progress from the Python implementation to Rust
 | `urlsplit(...).path` / `.query` / `.fragment` | `pyurl::SplitUrl::{path, query, fragment}` | `urlsplit_path_and_query_match_python` |
 | `json.dumps(str)` (the line's strings, `ensure_ascii=False`) | `pyjson::py_json_dumps_str` | `dumps_and_fields_match_python` |
 | `datetime` date arithmetic / `strftime` / `email.utils.formatdate(usegmt=True)` | `pydatetime::{valid_date, civil_from_days, utc_fields, utc_iso_seconds, http_date}` | through the line / answer vectors |
+| `PORTAL_FILE` (`GATE_PORTAL_FILE`, default beside `POLICY_FILE`) | `Config::portal_file` | `startup_matches_oracle` (`portal_file_set`, `portal_file_empty`) |
+| `Handler` module state (the loaders, `CRL`, `OPENED`, the CSPs computed once at import) | `handler::State::new(cfg, metrics, log)`, `State::render_metrics` | `tests/handler.rs` (all) |
+| `Handler.do_GET` (routing ~4349–4400), `_gate`, `_load_request_policy` | `handler::decide(req, st, now) -> Decision`, `Handler::{do_get, gate, load_request_policy}` | `tests/handler.rs`; differential `/tmp`-run of 6698 requests (see notes) |
+| `_deny`, `_allow`, `_deny_policy`, `_signin_answer`, `_impersonation`, `_app_name`, `_signin_check`, `_vpn_answer`, `_vpn_gate`, `_page`, `_signout_guard`, `_vpn_required_page`, `_record_opened`, `_request_cert_serials`, `_cert_ok`, `_portal`, `_public_links_reason`, `_public_guard` | `Handler::` the same names without `_` (one fn each) | `tests/handler.rs` |
+| `BaseHTTPRequestHandler.send_error(501)` for non-GET methods | `decision::unsupported_method_body`, `decide` (HEAD: no body) | `unsupported_method_body_matches_python`, `unsupported_methods_get_501` |
+| `self.headers` (latin-1 decoded, `.get` = first copy) | `decision::{GateRequest, latin1_decode, latin1_encode}` | `latin1_round_trip`, `non_utf8_username_matches_python` |
+| `ThreadingHTTPServer` + `__main__` start-up prints | `server::{serve, run, answer, to_response, py_format_g}` (hyper http1, R6 limits, R8 panic answer) | `tests/server.rs`, `format_g_matches_python` |
+| status.sh / Dockerfile snippets (healthcheck, policy version, policy check) | `main.rs` `healthcheck`, `policy-version`, `policy-check` (R11 / R12) | `tests/cli.rs` |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -671,6 +679,52 @@ This document tracks the porting progress from the Python implementation to Rust
   the entry, `app_name` from `pages`), the start-up prints for the log port / pruning, and `LogServer::serve` on
   `Config::log_port_number()` with `OpenedLog`'s `generation = true` then.
 
+### server / handler / Decision notes (Task 14)
+
+- `Decision` = `Allow { headers }`, `Page { status, headers, body }` (every deny / step-up / static page: Python
+  never sends 3xx, so no `Redirect` variant), `Plain { status, content_type, body }` (healthz, metrics, 501) and
+  `Internal { endpoint }` (a path Python answers with an exception: `Raised` = Crash, PageError, ClaimsOverflow,
+  NotStepupMethod, urlsplit ValueError, a header value above U+00FF on the way out). `Internal` is answered as
+  R8: 500 `internal error\n` text/plain; charset=utf-8, `group_gate_panics_total` +1, the log line
+  `group-gate: ERROR: request handler panicked (<endpoint>)` — never the panic or error text. A real panic in
+  `decide` (caught by `catch_unwind`, the panic hook silent on handler threads) is answered the same way. Never
+  an allow.
+- Deny-side classes (Rust denies where Python wouldn't decide the same way):
+  - **Duplicate `X-Auth-Request-Preferred-Username`** — Python's `self.headers.get` takes the first copy and
+    ALLOWS (probe: 200, `X-Forwarded-User` = the first). Rust denies 403 reason `unauthenticated`, log
+    `DENIED host=<host> reason=more than one X-Auth-Request-Preferred-Username` (in `do_get` after the
+    no-username check, in `portal` after the empty-user check). **Pending the user's ruling** (test
+    `duplicate_username_header_denies`).
+  - `claims_unreadable` (an access token whose JSON Rust can't hold, Task 10): 403 reason `claims_unreadable`,
+    log `... reason=access token claims unreadable`.
+  - `attributes_unreadable` in `allow` (Task 8's `Err(AttributesUnreadable)`): deny reason
+    `attributes_unreadable`, log `... reason=user attributes unreadable (every signed-in request is denied)`.
+- Matches Python (plan expected "denies"): a username that isn't UTF-8 (`b"b\xe9b"`) is latin-1 decoded as
+  Python does, allowed with the same rules, and echoed back as the same bytes (`non_utf8_username_matches_python`).
+- `needs-stronger` / set-up log lines print Python's sets in a canonical sorted order (`{'a', 'b'}`, `set()`):
+  Python's set order is hash order (random per process), so the differential harness must compare them as sets.
+- `DOMAIN_OK` branches are dropped: `Config` refuses to start without a valid domain.
+- Server (R6): 1024 connections (extra ones closed), header read timeout 10 s, head ≤ 64 KiB
+  (`max_header_size` + `max_buf_size`), ≤ 100 headers, title-case header names, request bodies never read
+  (`Connection: close` when one is sent). Framing differences from Python's HTTP/1.0 server (the harness must
+  ignore them): HTTP/1.1 status line, `Content-Length` always sent, no `Server` (R7), the 501 reason phrase,
+  hyper trims trailing OWS of header values.
+- Start-up (`server::run`) prints Python's lines in Python's order (listening, the static map `repr`, revocation
+  with the refresh as `:g`, the CRL WARNING, the certificate kinds, the pruning line); the CRL refresh runs on its
+  own thread with `warn_crl_coverage` as the first-read hook; the log port's `LogServer` starts when
+  `GATE_LOG_PORT` is set.
+- Subcommands: `healthcheck` (GET 127.0.0.1:8080/healthz, 3 s, exit 0 on 200 else 1), `policy-version` (`7`),
+  `policy-check <file>` (R12: the version as `print` shows it, `None`, `missing`, `unreadable`; a document pyjson
+  can't hold is `unreadable`); anything else: the usage on stderr, exit 2.
+- Differential check (scratch, not in CI): 6698 requests through the Python gate and the Rust binary (hosts /
+  users / amr / groups / URIs, portal, `/auth/vpn`, the public guard incl. `/vpn`, the sign-out guard, static
+  pages, certificate headers incl. the fixture leaves, garbage and a revoked file, impersonation claim shapes):
+  0 differences in status, headers (minus the framing ones above) and bodies; 7214 log lines identical. Not
+  covered there: CRL-ready certificate binding over the wire (covered by the RevocationGateTest ports and
+  `yubikey_cert_needs_bound_cert` in `tests/handler.rs`), VPN-only hosts with a vpn.json and a live
+  impersonation (not covered at request level yet: VpnTest / ImpersonationTest are `pending`).
+- **Left for the Task 14 remainder**: the request-level ports marked `pending` in the test mapping below.
+
 ## Error type
 
 `Config::from_env(get: &dyn Fn(&str) -> Option<OsString>, names: &[OsString]) -> Result<Config, ConfigError>`
@@ -793,3 +847,266 @@ plus `html.escape` / `_svg_url` over the hostile corpus, 701 `urlsplit`s, 46 IPv
 `parse_rfc3339`, cursor encode / decode, ~800 `log_query`, urlsplit path / query, the LogHandler's raw answers
 (`Server` / `Date` stripped) and printed lines for every request spec over 9 directory layouts, and prune
 scenarios. ~1.07 MB.
+
+## Python test mapping
+
+Every `def test_` in `tests/test_group_gate.py` (one row per name; `tests/gate_diff/check_porting_tests.py`
+fails when a name is missing here, `--strict` also on `pending`). `ported` = a Rust test with the same
+assertions; `pending` = the request-level case isn't ported as a `decide()` test yet (the unit-level
+parts it drives are covered where the Rust column says). 84 ported, 169 pending.
+
+| Python test | Class | Rust | Status |
+|-------------|-------|------|--------|
+| `test_hub_case_and_port_variants_denied_for_non_admin` | GateTest | `tests/handler.rs` `hub_case_and_port_variants_denied_for_non_admin` | ported |
+| `test_hub_allowed_for_admin` | GateTest | `tests/handler.rs` `hub_allowed_for_admin` | ported |
+| `test_foreign_or_nested_host_denied` | GateTest | `tests/handler.rs` `foreign_or_nested_host_denied` | ported |
+| `test_group_exact_match_comma_split` | GateTest | `tests/handler.rs` `group_exact_match_comma_split` | ported |
+| `test_unmapped_allows_authenticated` | GateTest | `tests/handler.rs` `unmapped_allows_authenticated` | ported |
+| `test_no_username_fails_closed_everywhere` | GateTest | `tests/handler.rs` `no_username_fails_closed_everywhere` | ported |
+| `test_policy_groups_merge_but_cannot_override_core` | GateTest | `tests/handler.rs` `policy_groups_merge_but_cannot_override_core` | ported |
+| `test_metrics_subdomain_is_core_admin_only` | GateTest | `tests/handler.rs` `metrics_subdomain_is_core_admin_only` | ported |
+| `test_policy_file_without_groups_ok` | GateTest | `tests/handler.rs` `policy_file_without_groups_ok` | ported |
+| `test_malformed_policy_fails_closed` | GateTest | `tests/handler.rs` `malformed_policy_fails_closed` | ported |
+| `test_hub_default_standard` | GateTest | `tests/handler.rs` `hub_default_standard` | ported |
+| `test_hub_service_account_is_denied` | GateTest | `tests/handler.rs` `hub_service_account_is_denied` | ported |
+| `test_portal_filters_and_escapes` | GateTest | `tests/handler.rs` `portal_filters_and_escapes` | ported |
+| `test_portal_entry_without_url` | GateTest | `tests/handler.rs` `portal_entry_without_url` | ported |
+| `test_portal_entry_without_url_or_note` | GateTest | `tests/handler.rs` `portal_entry_without_url_or_note` | ported |
+| `test_portal_strict_csp_allows_only_its_inline_style` | GateTest | `tests/handler.rs` `portal_strict_csp_allows_only_its_inline_style` | ported |
+| `test_allow_forwards_username_not_email_or_sub` | GateTest | `tests/handler.rs` `allow_forwards_username_not_email_or_sub` | ported |
+| `test_email_or_sub_alone_is_no_identity` | GateTest | `tests/handler.rs` `email_or_sub_alone_is_no_identity` | ported |
+| `test_identity_headers_mapping` | GateTest | `tests/handler.rs` `identity_headers_mapping` | ported |
+| `test_deny_sentinel_group_denies_everyone` | GateTest | `tests/handler.rs` `deny_sentinel_group_denies_everyone` | ported |
+| `test_deny_sentinel_cannot_be_satisfied_by_membership` | GateTest | `tests/handler.rs` `deny_sentinel_cannot_be_satisfied_by_membership` | ported |
+| `test_user_claiming_deny_group_is_denied_everywhere` | GateTest | `tests/handler.rs` `user_claiming_deny_group_is_denied_everywhere` | ported |
+| `test_deny_sentinel_in_path_groups` | GateTest | `tests/handler.rs` `deny_sentinel_in_path_groups` | ported |
+| `test_policy_version` | GateTest | `tests/handler.rs` `policy_version` | ported |
+| `test_healthz` | GateTest | `tests/handler.rs` `healthz` | ported |
+| `test_no_authenticated_endpoint` | GateTest | `tests/handler.rs` `no_authenticated_endpoint` | ported |
+| `test_policy_host_keys` | PolicyHostsTest | oracle `policy` (its policy files); `tests/policy.rs`, `tests/hosts.rs` | pending |
+| `test_host_normalisation` | PolicyHostsTest | `tests/hosts.rs` `host_normalisation` | ported |
+| `test_core_hosts_from_map` | PolicyHostsTest | `tests/hosts.rs` `core_hosts_from_map` | ported |
+| `test_v4_refused` | PolicyHostsTest | oracle `policy` (its policy files); `tests/policy.rs`, `tests/hosts.rs` | pending |
+| `test_extra_domains_malformed_denies` | PolicyHostsTest | oracle `policy` (its policy files); `tests/policy.rs`, `tests/hosts.rs` | pending |
+| `test_stepup_url_on_extra_domain` | PolicyHostsTest | oracle `policy` (its policy files); `tests/policy.rs`, `tests/hosts.rs` | pending |
+| `test_attribute_headers_on_extra_domain_host` | PolicyHostsTest | oracle `policy` (its policy files); `tests/policy.rs`, `tests/hosts.rs` | pending |
+| `test_public_guard_on_extra_domain_host` | PolicyHostsTest | oracle `policy` (its policy files); `tests/policy.rs`, `tests/hosts.rs` | pending |
+| `test_portal_lists_enrolled_domains_only` | PolicyHostsTest | oracle `policy` (its policy files); `tests/policy.rs`, `tests/hosts.rs` | pending |
+| `test_domain_required` | PolicyHostsTest | `tests/hosts.rs` `domain_required` | ported |
+| `test_v6_only` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_unknown_leaf_denies` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_rule_shapes_fail_closed` | SigninV6Test | `tests/rules.rs` `rule_shapes_fail_closed` | ported |
+| `test_shared_vectors` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_alternatives_order_is_the_rules` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_switched_off_method_amr_ignored` | SigninV6Test | `tests/handler.rs` `switched_off_method_amr_ignored` | ported |
+| `test_leaf_outside_methods_denies` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_inv_session_meets_nothing` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_yubikey_cert_needs_bound_cert` | SigninV6Test | `tests/handler.rs` `yubikey_cert_needs_bound_cert` | ported |
+| `test_core_host_uses_core_map` | SigninV6Test | `tests/handler.rs` `core_host_uses_core_map` | ported |
+| `test_membership_checks_run_before_the_template` | SigninV6Test | `tests/handler.rs` `membership_checks_run_before_the_template` | ported |
+| `test_request_metric_names_each_page` | SigninV6Test | `tests/handler.rs` `request_metric_names_each_page` | ported |
+| `test_portal_uses_its_core_template` | SigninV6Test | `tests/handler.rs` `portal_uses_its_core_template` | ported |
+| `test_stepup_returns_to_page` | SigninV6Test | `tests/handler.rs` `stepup_returns_to_page` | ported |
+| `test_stepup_return_rejects_offhost_paths` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_stepup_one_method` | SigninV6Test | `tests/handler.rs` `stepup_one_method` | ported |
+| `test_people_and_add_stronger_never_decide_access` | SigninV6Test | `tests/handler.rs` `people_and_add_stronger_never_decide_access` | ported |
+| `test_needs_page_escapes` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_needs_page_matches_the_extension` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_alpha_pc_method_allowlist` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_totp_amr_and_tenths` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_validate_rule_code_only` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_stepup_totp` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_needs_page_authenticator_link` | SigninV6Test | oracle `policy` (its policy files); `tests/rules.rs` | pending |
+| `test_normalisation` | PathGroupsTest | `tests/paths.rs` `normalisation` | ported |
+| `test_prefix_segment_boundary_and_longest_wins` | PathGroupsTest | `tests/paths.rs` `prefix_segment_boundary_and_longest_wins` | ported |
+| `test_group_required_in_addition_to_subdomain_group` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_bypass_attempts_denied` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_missing_uri_is_root` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_malformed_rules_fail_closed` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_key_that_is_not_a_valid_hostname_denies` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_core_subdomains_ignore_hub_path_rules` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_still_encoded_after_repeated_decoding_refused` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_four_times_encoded_dots_still_resolved` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_delimiter_or_del_from_repeated_decoding_refused` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_normal_query_and_encoded_question_mark_unaffected` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_once_encoded_question_mark_cut_candidate` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_cut_candidate_keeps_signin_and_vpn_paths` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_invalid_utf8_from_repeated_decoding_refused` | PathGroupsTest | oracle `paths` (its literal paths); `tests/paths.rs` `group_required_and_bypass_attempts`, `pr164_refusals_and_cut_candidates`, `malformed_rules_and_core_hosts` | pending |
+| `test_mangling` | PhpVarNameTest | `tests/public_guard.rs` `php_var_name_vectors` (oracle `public_guard`) | ported |
+| `test_allowed` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_path_outside` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_credential_headers` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_credential_cookies` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_credential_query` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_fail_closed` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_fragment_and_encoded_hash` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_logs_hide_tokens_values_and_credentials` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_no_identity_headers_returned` | PublicGuardTest | oracle `public_guard` (its requests); `tests/public_guard.rs` `public_guard_request_vectors`, `log_uri_never_contains_query_values` | pending |
+| `test_policy_v4_and_older_refused` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_expired_membership_stripped` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_token_headers_echoed_unless_membership_expired` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_not_yet_expired_kept` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_malformed_expiring_fails_closed` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_star_any_signed_in` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_star_ignored_in_policy_file` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_attribute_headers` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_invalid_attribute_field_skipped_not_file` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_attribute_field_or_header_with_trailing_newline_skipped` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_rfc3339_rejects_trailing_newline` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_attribute_headers_missing_or_corrupt_file_never_denies` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_no_attribute_headers_on_public_guard` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_attributes_v2_host_headers` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_host_header_only_on_its_host` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_attributes_v1_refused` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_host_header_replaces_field_header` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_host_header_replaces_field_header_for_everybody_on_the_host` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_host_header_invalid_name_skipped` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_host_header_value_limits` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_host_keys_normalised` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_host_headers_malformed_file_means_none` | PolicyExpiringTest | oracle `policy` / `attributes` (its documents); `tests/policy.rs`, `tests/attributes.rs` | pending |
+| `test_hash_denied_on_path_rules` | PathFragmentTest | `tests/paths.rs` `hash_denied_on_path_rules` | ported |
+| `test_parse_hex_serial` | RevocationUnitTest | `tests/crl.rs` `parse_hex_serial_cases` | ported |
+| `test_format_serial_roundtrip` | RevocationUnitTest | `tests/crl.rs` `format_serial_roundtrip` | ported |
+| `test_cert_serials_from_info` | RevocationUnitTest | `tests/crl.rs` `cert_serials_from_info_cases` | ported |
+| `test_parse_crl_serials_variants` | RevocationUnitTest | `tests/crl.rs` `parse_crl_serials_variants` | ported |
+| `test_parse_real_openssl_crl` | RevocationUnitTest | `tests/crl.rs` `parse_crl_serials_variants`, `parse_crl_next_update` (fixtures in `tests/fixtures/pki`) | ported |
+| `test_revoked_file_missing_and_reload` | RevocationUnitTest | `tests/crl.rs` `revoked_file_missing_and_reload` | ported |
+| `test_mtls_token_without_cert_asks_for_the_certificate` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_mtls_token_with_matching_cert` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_mtls_token_with_foreign_user_cert` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_mtls_binding_uses_the_session_username` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_mtls_token_with_revoked_cert` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_cert_info_without_serial_does_not_satisfy_binding` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_any_rule_met_by_another_method_needs_no_cert` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_all_rule_with_the_certificate_always_needs_it` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_rule_without_the_certificate_unaffected` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_yubikey_cert_switched_off_never_counts` | MtlsBindingTest | oracle `certs` (binding cases); `tests/certs.rs` `certs_vectors_bound` | pending |
+| `test_leaf_cert_cn` | MtlsBindingTest | `tests/crl.rs` `leaf_cert_cn_cases` | ported |
+| `test_no_cert_unaffected_by_revocations` | RevocationGateTest | `tests/handler.rs` `no_cert_unaffected_by_revocations` | ported |
+| `test_revoked_serial_from_file_denied` | RevocationGateTest | `tests/handler.rs` `revoked_serial_from_file_denied` | ported |
+| `test_unreadable_revocation_file_fails_closed_for_cert_requests` | RevocationGateTest | `tests/handler.rs` `unreadable_revocation_file_fails_closed_for_cert_requests` | ported |
+| `test_cert_info_without_serial_is_not_blocked` | RevocationGateTest | `tests/handler.rs` `cert_info_without_serial_is_not_blocked` | ported |
+| `test_revoked_serial_from_crl_denied` | RevocationGateTest | `tests/handler.rs` `revoked_serial_from_crl_denied` | ported |
+| `test_union_of_full_and_delta` | DeltaCrlTest | `tests/crl.rs` `union_of_full_and_delta` | ported |
+| `test_delta_failure_keeps_last_good_delta_and_reports_staleness` | DeltaCrlTest | `tests/crl.rs` `delta_failure_keeps_last_good_delta_and_reports_staleness` | ported |
+| `test_never_fetched_delta_means_never_fresh` | DeltaCrlTest | `tests/crl.rs` `never_fetched_delta_means_never_fresh` | ported |
+| `test_counters_by_result_and_reason` | MetricsTest | `tests/handler.rs` `metrics_endpoint`, `request_metric_names_each_page`; `src/metrics.rs` | pending |
+| `test_revoked_cert_reason_and_unreadable_file_gauge` | MetricsTest | `tests/handler.rs` `metrics_endpoint`, `request_metric_names_each_page`; `src/metrics.rs` | pending |
+| `test_metrics_endpoint_needs_no_auth_headers_and_is_not_a_decision` | MetricsTest | `tests/handler.rs` `metrics_endpoint`, `request_metric_names_each_page`; `src/metrics.rs` | pending |
+| `test_crl_freshness_gauges` | MetricsTest | `tests/crl.rs` `crl_freshness_gauges` | ported |
+| `test_parse_crl_next_update` | MetricsTest | `tests/crl.rs` `parse_crl_next_update` | ported |
+| `test_forwarded_leaf_traefik_format` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_ca_subject_cn` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_cert_method` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_crafted_cn_never_fakes_the_issuer` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_cn_must_be_the_username_exactly` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_browser_leaf_never_binds_yubikey` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_yubikey_leaf_binds_only_yubikey` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_browser_cert_binds_with_file` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_equal_or_missing_ca_files_count_nothing` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_step_up_never_asks_held_cert_method` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_revoked_browser_cert_denied_by_pki_file_crl` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_crl_lists_union` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_crl_never_read_counts_no_certificate` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_no_crl_list_counts_no_certificate` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_stale_crl_counts_no_certificate` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_crl_coverage_warning` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_crl_coverage_checked_once_after_first_read` | SigninPart2Test | `tests/crl.rs` `crl_coverage_checked_once_after_first_read` | ported |
+| `test_old_crl_variables_refuse_to_start` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_crl_env_lists` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_signin_paths_exact_after_normalising` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_signin_paths_any_switched_on_method` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_enroll_not_gated_but_reserved` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_opened_log_first_request_per_session_host` | SigninPart2Test | `tests/log_port.rs` `opened_log_first_request_per_session_host` | ported |
+| `test_opened_log_lru_and_bounds` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_opened_log_never_blocks_on_a_hung_volume` | SigninPart2Test | `tests/log_port.rs` `opened_log_never_blocks_on_a_hung_volume` | ported |
+| `test_opened_log_failure_logs_are_rate_limited` | SigninPart2Test | `tests/log_port.rs` `opened_log_failure_logs_are_rate_limited` | ported |
+| `test_pages_link_to_signin_page` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_no_enroll_links` | SigninPart2Test | oracles `certs`, `session`, `pages` | pending |
+| `test_imp_claims_parse` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_malformed_claims_denied` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_live_allows_with_headers` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_ended_denied_at_once` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_ended_logged_before_the_403` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_portal_path` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_ended_field_validated` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_file_shape_validated` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_file_cached_and_failure_logged_once` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_file_too_deep_cached_and_logged_once` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_needs_page_without_missing_methods` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_claims_from_access_token_only` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_until_claim_wins` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_stale_file_denies` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_admin_or_person_mismatch` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_cert_binds_admin_only` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_never_steps_up` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_signin_paths` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_banner_reason_escaped` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_banner_names_validated` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_imp_opened_log_act` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_client_sent_imp_headers_ignored` | ImpersonationTest | oracle `impersonation`; `tests/impersonation.rs` | pending |
+| `test_crl_first_read_failure_logged` | ImpersonationTest | `tests/crl.rs` `crl_first_read_failure_logged` | ported |
+| `test_bytes_pinned` | BrandingTest | oracle `policy` / `pages`; `tests/pages.rs` | pending |
+| `test_every_page_has_mark_and_favicon` | BrandingTest | oracle `policy` / `pages`; `tests/pages.rs` | pending |
+| `test_csp_allows_data_images` | BrandingTest | oracle `policy` / `pages`; `tests/pages.rs` | pending |
+| `test_no_external_loads` | BrandingTest | oracle `policy` / `pages`; `tests/pages.rs` | pending |
+| `test_each_core_page_form_allowed` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_get_shows_the_confirmation` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_refused` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_refusal_unit` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_signed_out_page` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_signin_unavailable_page` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_arch_and_gate_are_the_theme_copies` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_portal_site_bar` | SignOutTest | oracle `session` (`signout_refusal`); `tests/session.rs` `signout_vectors` | pending |
+| `test_claims_without_verification` | JwtClaimsTest | `tests/session.rs` `session_vectors` (oracle `session`) | ported |
+| `test_malformed_gives_no_claims` | JwtClaimsTest | `tests/session.rs` `session_vectors`, `unreadable_json_is_err_under_every_encoding` (Rust: Err, denied) | ported |
+| `test_vectors_vpn_json` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_parse_refusals` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_policy_v6_denies` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_vpn_unknown_key_denies` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_devices_file_other_denies` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_outside_ranges` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_stale_provider` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_via_mismatch` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_via_empty_means_no_provider` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_valid_until` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_unknown_device` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_expired` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_other_owner` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_disabled_owner` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_no_doc_denies_every_vpn_request` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_another_providers_address_never_counts` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_expired_device_denied_by_clock` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_reasons` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_last_xff_wins` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_internet_app_via_vpn_needs_no_binding` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_admin_only` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_server_mode` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_env_mode_is_authoritative` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_env_mode_parsing` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_normal_path_never_satisfies_a_binding` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_reserved_ranges_refused` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_core_hosts_never_vpn_host_keys` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_public_guard_vpn_steps_1_2` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_public_guard_websecure_public_paths_on_a_vpn_host` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_vpn_required_page` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_reason_pages_hide_owner` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_metrics_reasons` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_opened_log_via_fields` | VpnTest | oracle `vpn`; `tests/vpn.rs` | pending |
+| `test_log_endpoint_get_only` | LogPortTest | `tests/log_port.rs` `log_endpoint_get_only` | ported |
+| `test_log_endpoint_serves_the_gates_lines` | LogPortTest | `tests/log_port.rs` `log_endpoint_serves_the_gates_lines` | ported |
+| `test_log_endpoint_file_order_and_from` | LogPortTest | `tests/log_port.rs` `log_endpoint_file_order_and_from` | ported |
+| `test_log_paging_lines_sharing_one_second` | LogPortTest | `tests/log_port.rs` `log_paging_lines_sharing_one_second` | ported |
+| `test_log_paging_4_mib_cut` | LogPortTest | `tests/log_port.rs` `log_paging_4_mib_cut` | ported |
+| `test_log_cursor_follows_new_lines_and_days` | LogPortTest | `tests/log_port.rs` `log_cursor_follows_new_lines_and_days` | ported |
+| `test_log_cursor_that_no_longer_holds_is_expired` | LogPortTest | `tests/log_port.rs` `log_cursor_that_no_longer_holds_is_expired` | ported |
+| `test_log_cursor_expires_on_every_new_generation` | LogPortTest | `tests/log_port.rs` `log_cursor_expires_on_every_new_generation` | ported |
+| `test_log_endpoint_bad_queries` | LogPortTest | `tests/log_port.rs` `log_endpoint_bad_queries` | ported |
+| `test_log_endpoint_refuses_a_symlinked_day` | LogPortTest | `tests/log_port.rs` `log_endpoint_refuses_a_symlinked_day` | ported |
+| `test_log_port_connection_cap` | LogPortTest | `tests/log_port.rs` `log_port_connection_cap` | ported |
+| `test_log_port_whole_request_deadline` | LogPortTest | `tests/log_port.rs` `log_port_whole_request_deadline` | ported |
+| `test_prune_days` | LogPortTest | `tests/log_port.rs` `prune_days` | ported |
+| `test_prune_symlinks` | LogPortTest | `tests/log_port.rs` `prune_symlinks` | ported |
+| `test_prune_at_start_and_daily` | LogPortTest | `tests/log_port.rs` `prune_at_start_and_daily` | ported |
+| `test_prune_survives_an_unexpected_failure` | LogPortTest | `tests/log_port.rs` `prune_survives_an_unexpected_failure` | ported |
+| `test_startup_refuses_bad_values` | LogPortTest | `tests/config.rs` `startup_matches_oracle` (oracle `startup`) | ported |
