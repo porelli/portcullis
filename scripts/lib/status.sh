@@ -587,11 +587,20 @@ hub_policy_check() {
     fi
     [ "$i" -eq "$tries" ] || sleep 3
   done
-  [ -n "$want" ] || return 0
+  # The deny log is read even when the gate never answered (an exec path
+  # broken while the gate itself runs and denies): never a quiet return.
   denied="$(rt_logs group-gate --no-color --since 10m 2>/dev/null | grep -c 'is not supported (only' || true)"
+  fix="run ./portcullis up (it pulls the Hub image this core expects)"
+  [ -z "${HUB_IMAGE:-}" ] || fix="remove HUB_IMAGE=$HUB_IMAGE from .env (or set a Hub release that matches this core), then $fix"
+  if [ -z "$want" ]; then
+    if [ "${denied:-0}" -gt 0 ]; then
+      warn "group-gate is denying every app host: its log says the Hub's policy file version is not supported (group-gate did not answer policy-version, so the versions are unknown). Fix: $fix."
+    else
+      warn "the Hub's policy file version was not checked: group-gate did not answer policy-version after $tries tries (see ./portcullis status)."
+    fi
+    return 0
+  fi
   if { [ -n "$got" ] && [ "$got" != missing ] && [ "$got" != "$want" ]; } || [ "${denied:-0}" -gt 0 ]; then
-    fix="run ./portcullis up (it pulls the Hub image this core expects)"
-    [ -z "${HUB_IMAGE:-}" ] || fix="remove HUB_IMAGE=$HUB_IMAGE from .env (or set a Hub release that matches this core), then $fix"
     warn "group-gate is denying every app host: the Hub's policy file is version ${got:-unknown}, this core's group-gate serves only version $want. Fix: $fix."
     return 0
   fi

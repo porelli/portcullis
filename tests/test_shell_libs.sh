@@ -1313,7 +1313,7 @@ expect_eq "status --json: a failing pki_file list leaves certs_issued unknown" \
 pv() { (dc() { case "$1" in
     exec) echo "$*" >> "$STUB_DIR/pvcalls"
           case "$*" in
-            "exec -T group-gate /usr/local/bin/group-gate policy-version") echo 7 ;;
+            "exec -T group-gate /usr/local/bin/group-gate policy-version") [ -z "${PV_DEAD:-}" ] || return 1; echo 7 ;;
             "exec -T group-gate /usr/local/bin/group-gate policy-check /hub-data/group-gate-policy.json") cat "$STUB_DIR/pv" 2>/dev/null ;;
             *) return 1 ;;
           esac ;;
@@ -1333,6 +1333,13 @@ OUT="$(pv export HUB_IMAGE=ghcr.io/porelli/portcullis-hub:v0.1)"
 expect_ok "upgrade: old policy version names the pinned image and the fix" sh -c "printf '%s' \"\$1\" | grep -q 'version 6, this core' && printf '%s' \"\$1\" | grep -q 'remove HUB_IMAGE=ghcr.io/porelli/portcullis-hub:v0.1'" _ "$OUT"
 echo 7 > "$STUB_DIR/pv"; echo "group-gate: deny host=x: policy file version 8 is not supported (only 7)" > "$STUB_DIR/gglog"
 expect_ok "upgrade: group-gate deny log is reported" sh -c "printf '%s' \"\$1\" | grep -q 'denying every app host'" _ "$(pv unset HUB_IMAGE)"
+# M3: a gate that never answers policy-version still has its deny log read,
+# and the check never ends quietly.
+expect_ok "upgrade: no policy-version answer + deny log still warns 'denying every app host'" sh -c "printf '%s' \"\$1\" | grep -q 'denying every app host.*did not answer policy-version'" _ "$(PV_DEAD=1 pv unset HUB_IMAGE)"
+: > "$STUB_DIR/gglog"; rm -f "$STUB_DIR/pvcalls"
+OUT="$(PV_DEAD=1 pv unset HUB_IMAGE)"
+expect_eq "upgrade: no policy-version answer warns that the version was not checked (tries times, no policy-check)" \
+  "$(printf '%s' "$OUT" | grep -c 'was not checked: group-gate did not answer policy-version after 2 tries' || true):$(grep -c 'policy-version' "$STUB_DIR/pvcalls"):$(grep -c 'policy-check' "$STUB_DIR/pvcalls" || true)" "1:2:0"
 rm -f "$STUB_DIR/pv" "$STUB_DIR/gglog"
 # ── upgrade: the Hub syncs its template sources (SIGHUP, status file) ──
 # dc stub: exec cat prints $STUB_DIR/sync (or, after a kill, $STUB_DIR/sync2);
@@ -5296,10 +5303,21 @@ expect_eq "restore (kubernetes): the CRL order state deleted from group-gate-dat
 OUT="$(kdrop "data-group-gate-0 data-group-gate-1 data-group-gate-2" no data-group-gate-0)"
 expect_eq "restore (kubernetes HA): one claim failing → the other claims still dropped, rc 1" \
   "$(grep -c 'exec h-data-group-gate-[12] -- rm -f /vol/crl-order.json' "$KDROP/k"):${OUT##*rc=}" "2:1"
-case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"run crl-drop --rm -i --restart=Never --image=helper-img --overrides="*'"claimName":"data-group-gate-0"'*"delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (a helper pod on the claim, then the replica restarted)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
+case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"Delete it by hand: echo '"*'"claimName":"data-group-gate-0"'*"' | kubectl --context ci -n portcullis create -f - && kubectl --context ci -n portcullis wait --for=jsonpath='{.status.phase}'=Succeeded pod/crl-drop-data-group-gate-0 --timeout=180s && kubectl --context ci -n portcullis delete pod crl-drop-data-group-gate-0 && kubectl --context ci -n portcullis delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (the helper pod on the claim, waited for, removed, then the replica restarted)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
 case "$OUT" in *"data-group-gate-1"*|*"data-group-gate-2"*) t_fail "kube drop: a claim that worked is reported as failed: $OUT" ;; *) t_pass "restore (kubernetes HA): only the failed claim is reported" ;; esac
 OUT="$(kdrop "" yes group-gate-data)"
-case "$OUT" in *"group-gate-data"*"run crl-drop --rm -i --restart=Never --image=helper-img --overrides="*'"command":["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"]'*'"claimName":"group-gate-data"'*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
+case "$OUT" in *"group-gate-data"*"Delete it by hand: echo '"*'"command":["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"]'*'"claimName":"group-gate-data"'*"pod/crl-drop-group-gate-data"*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
+# M2: the hint's pod is the automatic path's helper pod (_kube_helper_pod_json:
+# resources, priorityClass, label, owner from kube_volume_owner, tolerations,
+# restricted securityContext), only its name and command differ; no attach.
+KHINT='k=K; h="$(_kube_crl_drop_hint data-group-gate-0)"; j="${h#echo ?}"; j="${j%%? | *}"
+spec() { jq -c "del(.metadata.name, .spec.containers[0].command)"; }
+[ "$(printf %s "$j" | spec)" = "$(_kube_helper_pod_json x data-group-gate-0 "$(kube_volume_owner group_gate_data "$CT_UID_GROUP_GATE" "$CT_UID_HUB")" rw helper-img volume-helper sleep 3600 | spec)" ] && echo same
+printf %s "$j" | jq -c "[.metadata.name, .spec.containers[0].command, .spec.priorityClassName, .spec.containers[0].resources, .spec.securityContext.runAsUser, .spec.securityContext.runAsGroup, .metadata.labels]"
+case "$h" in *" -i"*|*" run "*|*attach*) echo attach ;; esac'
+expect_eq "restore (kubernetes): the CRL-drop hint runs _kube_helper_pod's own pod spec with rm as its command, no attach" \
+  "$(kt "PORTCULLIS_HELPER_IMAGE=helper-img; $KHINT" | paste -sd'|' -)" \
+  'same|["crl-drop-data-group-gate-0",["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"],"portcullis-core",{"limits":{"memory":"256Mi"},"requests":{"memory":"256Mi"}},10003,10001,{"portcullis.io/component":"volume-helper"}]|rc=0'
 # The join listener's TLS (review M1): a private CA here, one server
 # certificate for every voter's name, the CA key never synced.
 JT="$WORK/jtls"; rm -rf "$JT"; mkdir -p "$JT/secrets"

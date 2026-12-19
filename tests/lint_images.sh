@@ -27,6 +27,10 @@ for f in */Dockerfile tests/gate_diff/python/Dockerfile "$@"; do
   while IFS=: read -r n line; do
     # shellcheck disable=SC2086
     set -- $line
+    shift
+    # FROM's own flags (--platform=$BUILDPLATFORM: the Rust gate's cross builder).
+    while [ $# -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
+    set -- FROM "$@"
     ref="${2:-}"
     [ "${3:-}" = AS ] || [ "${3:-}" = as ] && stages+="${4:-} "
     case "$stages" in *" $ref "*) continue ;; esac

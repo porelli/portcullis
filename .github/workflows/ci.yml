@@ -865,6 +865,8 @@ jobs:
       - name: Build Docker image
         working-directory: group-gate
         run: docker build -t portcullis-group-gate:test .
+      - name: The image's /data is 10003:10001 0750
+        run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
       # The image's own static binary (exactly what ships) for gate-diff.
       - name: Copy the binary out of the image
         run: |

@@ -1060,21 +1060,39 @@ _kube_restore_volume_t26() {
   return "$rc"
 }
 
+# _kube_helper_pod_json <name> <pvc|""> <uid:gid> ro|rw <image> <component> <argv…> — the helper
+# pod's manifest, which _kube_helper_pod runs with sleep and restore's CRL hint below with rm
+# (here, not in kube.sh: plan R8 caps kube.sh).
+_kube_helper_pod_json() {
+  [ "${3%%:*}" != 0 ] || fail "a helper pod never runs as root on Kubernetes (PSA restricted)"
+  # The argv as JSON through the environment: jq would take rm's -f as its own option.
+  CMD="$(printf '%s\n' "${@:7}" | jq -Rsc 'split("\n")[:-1]')" N="$1" NS="$(kube_ns)" P="$2" U="${3%%:*}" G="${3#*:}" RO="$4" IMG="$5" C="$6" jq -cn '
+    {apiVersion: "v1", kind: "Pod",
+     metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": env.C}},
+     spec: {restartPolicy: "Never", priorityClassName: "portcullis-core", automountServiceAccountToken: false, enableServiceLinks: false,
+       securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.G | tonumber), seccompProfile: {type: "RuntimeDefault"}},
+       # Wherever its node-local PVC is, the small node too (a Vault voter: Task 25).
+       tolerations: [{key: "portcullis.io/small", operator: "Exists", effect: "NoSchedule"}],
+       containers: [{name: "helper", image: env.IMG, command: (env.CMD | fromjson),
+         resources: {limits: {memory: "256Mi"}, requests: {memory: "256Mi"}},
+         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
+         volumeMounts: ([{name: "tmp", mountPath: "/tmp"}] + (if env.P == "" then [] else [{name: "vol", mountPath: "/vol", readOnly: (env.RO == "ro")}] end))}],
+       volumes: ([{name: "tmp", emptyDir: {medium: "Memory"}}] + (if env.P == "" then [] else [{name: "vol", persistentVolumeClaim: {claimName: env.P, readOnly: (env.RO == "ro")}}] end))}}'
+}
+
 # _kube_crl_drop_hint <claim> — the manual removal of group-gate's CRL order
-# state on one claim: a one-shot pod as group-gate (restricted, offline)
-# with the claim at /vol, never an exec into the gate (its scratch image
-# has no rm). Uses the caller's $k (kubectl --context … -n <ns>).
+# state on one claim: the automatic path's own helper pod
+# (_kube_helper_pod_json: restricted, offline, 256Mi, portcullis-core, the
+# volume's owner from kube_volume_owner) running `rm -f` as its command,
+# created from stdin, waited for until it Succeeded, then deleted; never an
+# exec into the gate (its scratch image has no rm) and no attach. Uses the
+# caller's $k (kubectl --context … -n <ns>).
 _kube_crl_drop_hint() {
-  local o
-  o="$(C="$1" I="$PORTCULLIS_HELPER_IMAGE" U="$CT_UID_GROUP_GATE" G="$CT_UID_HUB" jq -cn '
-    {spec: {restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false,
-      securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.G | tonumber), seccompProfile: {type: "RuntimeDefault"}},
-      tolerations: [{key: "portcullis.io/small", operator: "Exists", effect: "NoSchedule"}],
-      containers: [{name: "crl-drop", image: env.I, command: ["rm", "-f", "/vol/crl-order.json", "/vol/crl-order.json.tmp"],
-        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
-        volumeMounts: [{name: "vol", mountPath: "/vol"}]}],
-      volumes: [{name: "vol", persistentVolumeClaim: {claimName: env.C}}]}}')"
-  printf "%s run crl-drop --rm -i --restart=Never --image=%s --overrides='%s'" "$k" "$PORTCULLIS_HELPER_IMAGE" "$o"
+  local n="crl-drop-$1" j
+  j="$(_kube_helper_pod_json "$n" "$1" "$(kube_volume_owner group_gate_data "$CT_UID_GROUP_GATE" "$CT_UID_HUB")" rw \
+    "$PORTCULLIS_HELPER_IMAGE" volume-helper rm -f /vol/crl-order.json /vol/crl-order.json.tmp)"
+  printf "echo '%s' | %s create -f - && %s wait --for=jsonpath='{.status.phase}'=Succeeded pod/%s --timeout=180s && %s delete pod %s" \
+    "$j" "$k" "$k" "$n" "$k" "$n"
 }
 
 # _kube_drop_crl_state — restore's _restore_drop_crl_state on kubernetes
