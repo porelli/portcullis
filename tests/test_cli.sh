@@ -1787,9 +1787,12 @@ dirs = ["scripts", "portcullis", ".github", "charts", "tests", "kube", "monitori
 SKIP = {"tests/test_cli.sh", "tests/test_shell_libs.sh", "tests/admission_vectors.json"}
 GATE = "/usr/local/bin/group-gate"
 # The gate as an exec target: group-gate, quoted or not, inside a container
-# / pod name (portcullis-group-gate-1, group-gate-0, deploy/group-gate,
-# component=group-gate); never a path (/group-gate-data) or another file.
-GG = r'(?<![\w/.])group-gate(?![\w.]|-map|-data|-policy)'
+# / pod name (portcullis-group-gate-1, group-gate-0, component=group-gate)
+# or a kubectl <kind>/ reference (deploy/, deployment/, statefulset/, sts/,
+# pod/, po/, pods/group-gate…); never another path (/usr/local/bin/group-gate,
+# /group-gate-data) or another file (group-gate-map.conf).
+KIND = r'(?:(?<=\bdeploy/)|(?<=\bdeployment/)|(?<=\bstatefulset/)|(?<=\bsts/)|(?<=\bpod/)|(?<=\bpo/)|(?<=\bpods/))'
+GG = r'(?:(?<![\w/.])|' + KIND + r')group-gate(?![\w.]|-map|-data|-policy)'
 TGT = r'["\']?[\w.${}:/=-]*' + GG + r'[\w.${}-]*["\']?'
 OPT = r'\s+-[\w-]+(?:=\S+|\s+(?!-)["\']?[^\s"\']+["\']?)?'
 ROPT = r'(?:\s+-i|\s+-T|\s+-e\s+\S+)*'
@@ -1798,8 +1801,8 @@ PATS = [
     re.compile(r'\b(?:rt_exec|_rt[dk]_exec)\b' + ROPT + r'\s+["\']?group-gate["\']?' + ROPT + r'(?:\s+--)?\s+(\S+)'),
     # docker / podman / compose exec [options, with values] <container> argv.
     re.compile(r'\b(?:docker|podman|dc|compose)\s+(?:[^\n|;&]*?\s)?exec\b(?:' + OPT + r')*?\s+' + TGT + r'\s+(?!-)(\S+)'),
-    # kubectl-style: exec … any group-gate reference (pod name, -c, a label
-    # selector) … -- argv.
+    # kubectl-style: exec … any group-gate reference (pod name, a <kind>/
+    # reference, -c, a label selector) … -- argv.
     re.compile(r'\bexec\b(?:(?!\s--\s)[^\n|;&])*?' + GG + r'(?:(?!\s--\s)[^\n|;&])*?\s--\s+(\S+)'),
     re.compile(r'pods/(?!group-gate-portcullis-admission-probe/)group-gate[^/\s]*/exec\?command=([^&"\s]+)'),
     # argv lists: [..., "exec", ..., "group-gate…", ..., "--", "cmd"] and the
@@ -1900,6 +1903,16 @@ GGX="$WORK/ggexec2"; mkdir -p "$GGX/scripts" "$GGX/tests/e2e"
 } > "$GGX/tests/e2e/g.py"
 expect_eq "the gate-exec guard catches -e before --, quoted names, podman, option values, _rtk_exec, label selectors and multi-line calls" \
   "$(gg_exec_cmds "$GGX" | paste -sd' ' -)" "scripts/f.sh:1: sh scripts/f.sh:2: cat scripts/f.sh:3: cat scripts/f.sh:4: sh scripts/f.sh:5: sh scripts/f.sh:6: cat scripts/f.sh:7: rm tests/e2e/g.py:1: cat tests/e2e/g.py:3: sh"
+# kubectl's <kind>/ targets (re-review N1): deploy/, deployment/,
+# statefulset/, sts/, pod/, po/ — with or without -c; not the binary.
+GGK="$WORK/ggexec3"; mkdir -p "$GGK/scripts"
+{
+  printf '%s\n' 'kube_ctl -n "$ns" exec deploy/group-gate -- cat /etc/group-gate/map.conf' 'kubectl exec deployment/group-gate -- ls'
+  printf '%s\n' 'kubectl exec statefulset/group-gate -- rm -f /data/x' 'kubectl -n x exec sts/group-gate -- sh' 'kubectl exec pod/group-gate-0 -- grep x /y'
+  printf '%s\n' 'kubectl exec po/group-gate-1 -c group-gate -- id' 'kubectl exec deploy/group-gate -- /usr/local/bin/group-gate policy-version'
+} > "$GGK/scripts/k.sh"
+expect_eq "the gate-exec guard catches kubectl <kind>/group-gate targets (deploy, deployment, statefulset, sts, pod, po), not the binary" \
+  "$(gg_exec_cmds "$GGK" | paste -sd' ' -)" "scripts/k.sh:1: cat scripts/k.sh:2: ls scripts/k.sh:3: rm scripts/k.sh:4: sh scripts/k.sh:5: grep scripts/k.sh:6: id"
 # R2: the gate's healthcheck is the binary's own probe, in compose and the
 # chart alike (k8s_parity holds the chart to compose's probe); no python3
 # or shell probe for group-gate in any compose file or the chart template.
@@ -1915,13 +1928,18 @@ for f in sorted(glob.glob(os.path.join(root, "docker-compose*.yml"))):
     if not m:
         continue
     block, name = m.group(1), os.path.basename(f)
-    tests = [l.strip() for l in block.split("\n") if re.match(r'\s+test:', l)]
+    tests = [l.strip() for l in block.split("\n")
+             if not l.lstrip().startswith("#") and re.search(r'(?:^\s+|[{,]\s*)test\s*:', l)]
     if name == "docker-compose.yml" and tests != [want]:
         out.append(f"{name}: healthcheck {tests}")
     elif name != "docker-compose.yml" and tests:
         out.append(f"{name}: overrides the healthcheck {tests}")
     for l in block.split("\n"):
-        if re.search(r'python3|CMD-SHELL', l) and not l.lstrip().startswith("#"):
+        if l.lstrip().startswith("#"):
+            continue
+        # A shell / python3 probe, or the check switched off (disable: true,
+        # test: ["NONE"]) in any file, overlays included.
+        if re.search(r'python3|CMD-SHELL|\bdisable\s*:|["\']?NONE["\']?\s*[\]},]', l):
             out.append(f"{name}: {l.strip()}")
 chart = os.path.join(root, "charts/portcullis/templates/group-gate.yaml")
 text = open(chart, encoding="utf-8").read() if os.path.isfile(chart) else ""
@@ -1939,8 +1957,10 @@ GGH="$WORK/gghealth"; mkdir -p "$GGH/charts/portcullis/templates"
 printf '  group-gate:\n    healthcheck:\n      test: ["CMD-SHELL", "python3 -c x"]\n  hub:\n    image: x\n' > "$GGH/docker-compose.yml"
 printf '  group-gate:\n    healthcheck:\n      test: ["CMD", "python3", "/x"]\n' > "$GGH/docker-compose.podman.yml"
 printf '{{- "health" (dict "test" (list "python3" "-c" "x")) }}\n' > "$GGH/charts/portcullis/templates/group-gate.yaml"
-expect_eq "the healthcheck check bites: a shell / python3 probe in compose, an overlay override, the chart" \
-  "$(gg_health "$GGH" | cut -d: -f1 | paste -sd' ' -)" "docker-compose.podman.yml docker-compose.podman.yml docker-compose.yml docker-compose.yml group-gate.yaml group-gate.yaml"
+printf '  group-gate:\n    healthcheck:\n      disable: true\n' > "$GGH/docker-compose.podman-selinux.yml"
+printf '  group-gate:\n    healthcheck: {test: ["NONE"]}\n' > "$GGH/docker-compose.test.yml"
+expect_eq "the healthcheck check bites: a shell / python3 probe in compose, overlay overrides, disable: true, test NONE, the chart" \
+  "$(gg_health "$GGH" | cut -d: -f1 | paste -sd' ' -)" "docker-compose.podman-selinux.yml docker-compose.podman.yml docker-compose.podman.yml docker-compose.test.yml docker-compose.test.yml docker-compose.yml docker-compose.yml group-gate.yaml group-gate.yaml"
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
   "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \

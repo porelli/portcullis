@@ -3,17 +3,18 @@
 # natively on an amd64 runner (and the other way round), never under QEMU.
 FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-alpine3.25@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
 
-# Cross target only (the triple that isn't the build host's): clang
-# compiles ring's C / assembly for it (cc-rs passes --target) and rust-lld
-# (shipped with the toolchain) links against Rust's self-contained musl. Pinned to the exact package version: apk checks it
-# against the signed APKINDEX of the image's Alpine release, and a version
-# the release no longer carries fails the build instead of floating.
-# musl-dev, binutils and gcc come with the image.
-RUN apk add --no-cache clang23=23.1.6-r0
-
 WORKDIR /build
 
-# Map TARGETARCH to Rust target triple
+# Map TARGETARCH to Rust target triple. A native target (the build host's
+# own) installs nothing and keeps the image's gcc (musl-dev, binutils and
+# gcc come with the image). Only a cross target (the other triple) gets:
+# clang for ring's C / assembly (cc-rs passes --target) and rust-lld
+# (shipped with the toolchain) to link against Rust's self-contained musl,
+# both named for that triple alone — never the host's, whose proc-macros and
+# build scripts link as host dylibs. clang is pinned by minor
+# (clang23~23.1, apk's fuzzy match against the signed APKINDEX of the
+# image's Alpine release): Alpine's point releases / rebuilds still install,
+# another minor or major fails the build naming the package.
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
       amd64) TARGET="x86_64-unknown-linux-musl" ;; \
@@ -21,16 +22,14 @@ RUN case "$TARGETARCH" in \
       *) echo "Unsupported architecture: $TARGETARCH" && exit 1 ;; \
     esac && \
     echo "$TARGET" > /build/target-triple && \
-    rustup target add "$TARGET" && \
     HOST="$(rustc -vV | sed -n 's/^host: //p')" && \
     if [ "$TARGET" != "$HOST" ]; then \
+      apk add --no-cache 'clang23~23.1' && \
+      rustup target add "$TARGET" && \
       mkdir -p .cargo && \
       printf '[target.%s]\nlinker = "rust-lld"\n\n[env]\nCC_%s = "clang"\n' \
         "$TARGET" "$(echo "$TARGET" | tr - _)" > .cargo/config.toml; \
     fi
-# A native target (the build host's own) keeps the image's gcc: the
-# cross settings above name only the other triple, never the host's,
-# whose proc-macros and build scripts link as host dylibs.
 
 # Copy dependency manifests
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
