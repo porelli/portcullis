@@ -1,6 +1,7 @@
 //! `urllib.parse.urlsplit(url)` (CPython 3.15.3, str input,
 //! `missing_as_none` False) as far as group-gate reads it: `scheme`,
-//! `netloc`, `username`, `hostname`, and every `ValueError` it raises.
+//! `netloc`, `username`, `hostname`, `path`, `query`, `fragment`, and
+//! every `ValueError` it raises.
 //!
 //! - leading C0 controls and spaces stripped, every `\t` `\r` `\n` removed;
 //! - a scheme = up to the first `:` when that is past position 0, the
@@ -36,6 +37,12 @@ pub struct UrlValueError;
 pub struct SplitUrl {
     pub scheme: String,
     pub netloc: String,
+    /// `.path` (the log port's `parts.path`).
+    pub path: String,
+    /// `.query` ("" when there is no `?`).
+    pub query: String,
+    /// `.fragment` ("" when there is no `#`).
+    pub fragment: String,
 }
 
 fn scheme_char(c: char) -> bool {
@@ -119,6 +126,7 @@ pub fn urlsplit(url: &str) -> Result<SplitUrl, UrlValueError> {
     if let Some(after) = rest.strip_prefix("//") {
         let end = after.find(['/', '?', '#']).unwrap_or(after.len());
         netloc = after.get(..end).unwrap_or("").to_string();
+        rest = after.get(end..).unwrap_or("");
         let open = netloc.contains('[');
         let close = netloc.contains(']');
         if open != close {
@@ -128,10 +136,21 @@ pub fn urlsplit(url: &str) -> Result<SplitUrl, UrlValueError> {
             return Err(UrlValueError);
         }
     }
+    // url.split('#', 1), then url.split('?', 1).
+    let (before_fragment, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let (path, query) = before_fragment
+        .split_once('?')
+        .unwrap_or((before_fragment, ""));
     if !netloc_nfkc_ok(&netloc) {
         return Err(UrlValueError);
     }
-    Ok(SplitUrl { scheme, netloc })
+    Ok(SplitUrl {
+        scheme,
+        netloc,
+        path: path.to_string(),
+        query: query.to_string(),
+        fragment: fragment.to_string(),
+    })
 }
 
 impl SplitUrl {

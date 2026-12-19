@@ -76,8 +76,86 @@ fn days_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
+/// `datetime.date(y, m, d)` would be accepted (year 1–9999).
+pub fn valid_date(y: i64, m: i64, d: i64) -> bool {
+    (1..=9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)
+}
+
+/// The proleptic Gregorian (year, month, day) `days` after 1970-01-01
+/// (Howard Hinnant's `civil_from_days`).
+pub fn civil_from_days(days: i64) -> Option<(i64, i64, i64)> {
+    let z = days.checked_add(719_468)?;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = doe
+        .checked_sub(doe.checked_div(1460)?)?
+        .checked_add(doe.checked_div(36_524)?)?
+        .checked_sub(doe.checked_div(146_096)?)?
+        .checked_div(365)?;
+    let doy = doe.checked_sub(
+        yoe.checked_mul(365)?
+            .checked_add(yoe.checked_div(4)?)?
+            .checked_sub(yoe.checked_div(100)?)?,
+    )?;
+    let mp = doy.checked_mul(5)?.checked_add(2)?.checked_div(153)?;
+    let d = doy
+        .checked_sub(mp.checked_mul(153)?.checked_add(2)?.checked_div(5)?)?
+        .checked_add(1)?;
+    let m = if mp < 10 {
+        mp.checked_add(3)?
+    } else {
+        mp.checked_sub(9)?
+    };
+    let mut y = yoe.checked_add(era.checked_mul(400)?)?;
+    if m <= 2 {
+        y = y.checked_add(1)?;
+    }
+    Some((y, m, d))
+}
+
+/// UTC fields (year, month, day, hour, minute, second) of a unix time in
+/// whole seconds; None outside years 1–9999 (Python's `OverflowError` /
+/// `ValueError` there).
+pub fn utc_fields(unix: i64) -> Option<(i64, i64, i64, i64, i64, i64)> {
+    let days = unix.div_euclid(86_400);
+    let rem = unix.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days)?;
+    if !(1..=9999).contains(&y) {
+        return None;
+    }
+    Some((
+        y,
+        m,
+        d,
+        rem.checked_div(3600)?,
+        rem.checked_rem(3600)?.checked_div(60)?,
+        rem.checked_rem(60)?,
+    ))
+}
+
+/// `datetime.fromtimestamp(unix, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")`.
+pub fn utc_iso_seconds(unix: i64) -> Option<String> {
+    let (y, m, d, hh, mm, ss) = utc_fields(unix)?;
+    Some(format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z"))
+}
+
+/// `email.utils.formatdate(unix, usegmt=True)` (http.server's
+/// `date_time_string()`), e.g. `Fri, 18 Dec 2026 10:00:00 GMT`.
+pub fn http_date(unix: i64) -> Option<String> {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (y, m, d, hh, mm, ss) = utc_fields(unix)?;
+    let weekday = DAYS.get(usize::try_from(unix.div_euclid(86_400).rem_euclid(7)).ok()?)?;
+    let month = MONTHS.get(usize::try_from(m.checked_sub(1)?).ok()?)?;
+    Some(format!(
+        "{weekday}, {d:02} {month} {y:04} {hh:02}:{mm:02}:{ss:02} GMT"
+    ))
+}
+
 /// Days from 1970-01-01 to y-m-d (proleptic Gregorian; valid fields).
-pub(crate) fn days_from_epoch(y: i64, m: i64, d: i64) -> Option<i64> {
+pub fn days_from_epoch(y: i64, m: i64, d: i64) -> Option<i64> {
     let y1 = y.checked_sub(1)?;
     let mut days = y1
         .checked_mul(365)?

@@ -141,6 +141,17 @@ This document tracks the porting progress from the Python implementation to Rust
 | `_signin_page`, `render_stepup_page`, `CERTIFICATE_PAGE`, `render_certificate_page`, `render_needs_page`, `render_ended_page`, `render_signout_page` (3611–3783) | private `signin_page`; `pages::render_stepup_page(…) -> Result<String, PageError>`, `render_certificate_page(…) -> Result<…>` (KeyError for a method without words), `render_needs_page(app, MethodSet, &Rule, Option<MethodSet>, add_stronger, domain, Option<&ImpSession>, now) -> String`, `render_ended_page`, `render_signout_page` | `pages_byte_identical` (needs: SigninPart2Test / ImpersonationTest rules + seeded rules, sessions, set-up sets; stepup / certificate over every method and bogus ones) |
 | `SIGNIN_UNAVAILABLE_*`, `render_signin_unavailable_page`, `render_signed_out_page` (3842–3877) | `pages::` same names | `pages_byte_identical` |
 | `_deny`'s body (3945) | `pages::render_deny_page(title, body_html, banner)` | `pages_byte_identical` |
+| `_log_field(value, limit)` (2518) | `opened_log::log_field(&str, limit)` | `dumps_and_fields_match_python` |
+| `OpenedLog` constants, `__init__` (2524–2576) | `opened_log::{DAY_FILE_MAX, FIELD_MAX, QUEUE_MAX, LOG_EVERY}`, `OpenedLog::start(dir, gid, prune_days, generation, metrics, log)` / `start_with(OpenedLogOptions, …)` | `constants_match_python` |
+| `seen`, `record` (2577, 2674) | `OpenedLog::seen`, `record(&OpenedEntry)` (line built by `entry_line`; LRU `Lru`) | `lines_match_python_byte_for_byte` (206 entries), `lru_matches_python`, `opened_log_first_request_per_session_host` |
+| `_failed`, `_ensure_dir`, `_write`, `_run`, `flush` (2583–2673), `_write_gen` (2827) | `Shared::{failed, ensure_dir, write, write_gen, run}`, `OpenedLog::flush(timeout) -> bool`, `last_error()` | `failure_texts_match_python`, `opened_log_never_blocks_on_a_hung_volume`, `opened_log_failure_logs_are_rate_limited`, `unwritable_dir_counts_failure_without_blocking`, `opened_log_symlinked_day_file_never_written_through` |
+| `read(from_key, cursor, limit, max_bytes)` (2865) | `OpenedDir::read(…) -> Result<(Vec<u8>, Cursor, bool), ReadError>` | `log_port_answers_match_python` (9 layouts × the request list), `log_paging_*`, `log_cursor_*` |
+| `prune`, `prune_forever` (2928, 2974) | `OpenedDir::prune(days, today, metrics, log)`, `opened_log::prune_loop` (prune thread `opened-prune`, stops when the `OpenedLog` drops) | `prune_matches_python`, `prune_days`, `prune_symlinks`, `prune_at_start_and_daily`, `prune_survives_an_unexpected_failure` |
+| `CursorExpired`, `parse_rfc3339`, `encode_cursor`, `decode_cursor`, `log_query` (4602–4708) | `opened_log::ReadError::Expired`, `log_server::{parse_rfc3339 -> Option<AwareTime>, encode_cursor, decode_cursor, log_query -> Result<LogQuery, String>}` | `rfc3339_matches_python` (~650), `cursors_match_python`, `log_query_matches_python` (~800) |
+| `LogServer`, `LogHandler` (4709–4820, http.server's `BaseHTTPRequestHandler` parsing / `send_error`) | `log_server::LogServer::{bind, bind_with(LogServerLimits), serve, serve_forever}` | `log_port_answers_match_python` (byte compare, `Date` stripped), `log_endpoint_*`, `log_port_connection_cap`, `log_port_whole_request_deadline` |
+| `urlsplit(...).path` / `.query` / `.fragment` | `pyurl::SplitUrl::{path, query, fragment}` | `urlsplit_path_and_query_match_python` |
+| `json.dumps(str)` (the line's strings, `ensure_ascii=False`) | `pyjson::py_json_dumps_str` | `dumps_and_fields_match_python` |
+| `datetime` date arithmetic / `strftime` / `email.utils.formatdate(usegmt=True)` | `pydatetime::{valid_date, civil_from_days, utc_fields, utc_iso_seconds, http_date}` | through the line / answer vectors |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -619,6 +630,47 @@ This document tracks the porting progress from the Python implementation to Rust
   Python loads it and then may fail encoding the page (a lone surrogate) or print `nan` / `inf`. Display only: no
   access decision reads the portal file.
 
+### opened log / log port notes (Task 12)
+
+- Threads: one std writer thread `opened-log` on `mpsc::sync_channel(QUEUE_MAX = 1000)` — one line in flight
+  plus 1000 waiting, the same as Python's `queue.Queue(1000)` + its writer — and `record` only `try_send`s.
+  Full queue = the line dropped and counted (`group_gate_opened_log_failures_total`), as Python's `put_nowait`
+  `queue.Full`. Under normal load the written entries are exactly Python's. Python starts its writer lazily
+  on the first record; Rust starts it in `start` (no observable difference).
+- Dedup = Python's: key (the cleaned session, the lowercased cut host); an LRU of 10000 (`move_to_end` on a hit,
+  insert keeps an existing key's place); a queued key is pending and isn't queued again; remembered only after
+  its line is written (a failed write is retried on a later request). No reset at midnight (a pair seen on day 1
+  isn't logged again on day 2), nothing kept across a restart (a new process logs every pair again).
+- `flush(timeout)` waits on a condvar for the count of unfinished entries (incremented before `try_send`).
+- Lines: byte-equal to `json.dumps(ensure_ascii=False, separators=(",", ":"))` in Python's field order; the
+  `_log_field` cuts in code points. Lone surrogates can't reach `record` (Rust `str`; Task 10's ruling).
+- Writes: `O_WRONLY|O_APPEND|O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC` 0640, one write; the dir mkdir 2770 +
+  lstat + lchown + chmod; generation files `.<day>.gen` (32 lowercase hex) only with `generation` (the log
+  port on), as Python's `generation=` argument. Reads and prunes go through the directory's fd
+  (`rustix` openat / statat / unlinkat — new dependency, safe wrappers, no `unsafe`).
+- Error texts are Python's `OSError` str (`policy::py_os_error_name` / `py_os_error`). Rust-only texts: a
+  panicking writer / prune counts as `RuntimeError: the opened log writer panicked` / `opened log prune
+  failed (RuntimeError: prune panicked)` (Python has no panic; its unexpected exceptions print their own text).
+  The prune "is not a directory" line for a symlinked directory and `listdir` errors approximate the errno text
+  (vectors were made on macOS; errno-sensitive texts aren't pinned).
+- Serving lines: acceptance uses pyjson (`json.loads` equivalent) and Python's LINE_HEAD_RE / `_unix`; a line
+  whose time `_unix` can't read answers 500 as Python's ValueError does.
+- HTTP: http.server's HTTP/1.0 behaviour byte for byte (status line, `Date`, headers, HTTP/0.9 body-only,
+  HEAD without a body, `send_error`'s HTML for 400 / 414 / 431 / 505, 405 + `Allow: GET` for every other method,
+  urlsplit ValueError = connection closed without an answer, 4 connections then close, 30 s whole-request
+  deadline, 10 s socket timeout, the read lock with a timeout → 503 `busy`). **One difference: no `Server`
+  header** (ruling R7); the vectors strip `Server` / `Date` and the tests assert Rust sends no `Server`.
+- Python's `fromisoformat` quirks kept: hour 24 rolls over to the next day, `$` matches before a final `\n`,
+  `\d` takes Unicode digits where fromisoformat then refuses them.
+- Tests: the process's own gid stands in for 10001 (as Python's tests pass `gid=os.getgid()`); the mode / gid
+  assertions use it. `unwritable_dir_counts_failure_without_blocking` skips as root.
+- `OpenedLog::start` takes `generation` and a `LogSink` (log line printer, `stdout_log()` in production) beyond
+  the brief's `(dir, gid, prune_days, metrics)`: Python's constructor has `generation`, and the tests capture the
+  printed lines.
+- Seams for the server task (Task 14): `_record_opened` (`log_session_id` from `session`, `seen` before building
+  the entry, `app_name` from `pages`), the start-up prints for the log port / pruning, and `LogServer::serve` on
+  `Config::log_port_number()` with `OpenedLog`'s `generation = true` then.
+
 ## Error type
 
 `Config::from_env(get: &dyn Fn(&str) -> Option<OsString>, names: &[OsString]) -> Result<Config, ConfigError>`
@@ -702,7 +754,7 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 
 `/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
 (`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `paths`, `public_guard`,
-`attributes`, `vpn`, `impersonation`, `certs`, `http_client`, `session`, `pages`, `pki:<name>`, `pyprintable`,
+`attributes`, `vpn`, `impersonation`, `certs`, `http_client`, `session`, `pages`, `opened_log`, `pki:<name>`, `pyprintable`,
 `pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `paths`
 (`tests/gate_diff/oracle_paths.py`, seed 6006): PathGroupsTest / PathFragmentTest's literal paths, 171 hostile
 paths, 10 long ones, 1662 UTF-8 byte-sequence paths, 5000 seeded paths from the brief's alphabet (+ overlong / fullwidth
@@ -736,3 +788,8 @@ and 2080 `stepup_url` calls, the URL helpers for 6 domains, 4480 `signout_refusa
 page (example.com in full, a seeded 24 of each list on the others) as UTF-8 bytes (base64) or the exception class;
 plus `html.escape` / `_svg_url` over the hostile corpus, 701 `urlsplit`s, 46 IPv6 texts, the NFKC netloc table and
 49 portal files × 12 hosts through `app_name`. 13.8 MB.
+`opened_log` (`oracle_opened_log.py`, seed 1212, clock 2026-11-18T10:00:00.123456Z): the constants, `_log_field` /
+`json.dumps` strings, 6 hand-made + 200 seeded entries' lines, LRU scenarios, failure texts (`{DIR}`), ~650
+`parse_rfc3339`, cursor encode / decode, ~800 `log_query`, urlsplit path / query, the LogHandler's raw answers
+(`Server` / `Date` stripped) and printed lines for every request spec over 9 directory layouts, and prune
+scenarios. ~1.07 MB.

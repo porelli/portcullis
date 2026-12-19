@@ -27,6 +27,7 @@ import oracle_impersonation  # noqa: E402
 import oracle_vpn  # noqa: E402
 import oracle_hosts  # noqa: E402
 import oracle_http  # noqa: E402
+import oracle_opened_log  # noqa: E402
 import oracle_policy  # noqa: E402
 import oracle_pages  # noqa: E402
 import oracle_paths  # noqa: E402
@@ -596,6 +597,8 @@ OUTPUTS = {
     "http_client": (VECTORS / "http_client.json", lambda: _json_text(oracle_http.generate_http_client_vectors())),
     "session": (VECTORS / "session.json", lambda: _json_text(oracle_session.generate_session_vectors())),
     "pages": (VECTORS / "pages.json", lambda: _json_text(oracle_pages.generate_pages_vectors())),
+    "opened_log": (VECTORS / "opened_log.json",
+                   lambda: _json_text(oracle_opened_log.generate_opened_log_vectors())),
     **{f"pki:{n}": (oracle_certs.FIXTURES / n, (lambda n=n: oracle_certs.fixture_texts()[n]))
        for n in oracle_certs.FIXTURE_NAMES},
     "pyprintable": (SRC / "pyprintable.rs", generate_pyprintable_rs),

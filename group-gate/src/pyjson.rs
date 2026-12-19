@@ -253,6 +253,31 @@ pub fn py_translate_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// `json.dumps(s, ensure_ascii=False)` for a `str` (`_json`'s
+/// `c_encode_basestring`): `"` and `\` backslash-escaped, `\n` `\r` `\t`
+/// `\b` `\f` by name, every other code point below U+0020 as `\u00XX`
+/// (lowercase hex), everything else as is. The only JSON serialiser of
+/// `src/` besides serde_json's test-side use (the opened log's lines).
+pub fn py_json_dumps_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().saturating_add(2));
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// What a successful scan saw that this gate refuses.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Seen {
