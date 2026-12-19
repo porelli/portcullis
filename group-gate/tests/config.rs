@@ -64,7 +64,9 @@ fn compare_config(name: &str, config: Config, py: &Value) {
         vpn_file,
         impersonation_file,
         portal_file,
+        shadow_upstream,
     } = config;
+    assert_eq!(shadow_upstream, None, "{name}: shadow_upstream");
     assert_eq!(
         portal_file,
         py["portal_file"].as_str().unwrap(),

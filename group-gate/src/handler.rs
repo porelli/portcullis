@@ -143,14 +143,22 @@ impl State {
         log: LogSink,
         crl: Option<Arc<CrlCache>>,
     ) -> State {
-        let opened = OpenedLog::start(
-            &cfg.opened_dir,
-            cfg.opened_gid,
-            cfg.opened_prune_days_number(),
-            !cfg.log_port.is_empty(),
-            metrics.clone(),
-            log.clone(),
-        );
+        let opened = if cfg.shadow_upstream.is_some() {
+            // Shadow mode: no line, no pruning (the upstream gate's job).
+            let mut opts =
+                crate::opened_log::OpenedLogOptions::new(&cfg.opened_dir, cfg.opened_gid);
+            opts.disabled = true;
+            OpenedLog::start_with(opts, metrics.clone(), log.clone())
+        } else {
+            OpenedLog::start(
+                &cfg.opened_dir,
+                cfg.opened_gid,
+                cfg.opened_prune_days_number(),
+                !cfg.log_port.is_empty(),
+                metrics.clone(),
+                log.clone(),
+            )
+        };
         State {
             policy: PolicyLoader::new(&cfg.policy_file, &cfg.domain),
             attributes: AttributesLoader::new(&cfg.attributes_file),

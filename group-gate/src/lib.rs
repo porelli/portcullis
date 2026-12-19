@@ -38,5 +38,6 @@ pub mod pyurl;
 pub mod rules;
 pub mod server;
 pub mod session;
+pub mod shadow;
 pub mod vpn;
 pub mod x509;

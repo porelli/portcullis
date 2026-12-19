@@ -19,6 +19,7 @@ use crate::log_server::{LogServer, LOG_PATH};
 use crate::metrics::Metrics;
 use crate::opened_log::{stdout_log, LogSink};
 use crate::pyfmt::py_repr_opt;
+use crate::shadow::Shadow;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
@@ -92,7 +93,28 @@ fn status(code: u16) -> StatusCode {
 
 /// The HTTP answer for a decision (the server adds Date and the length).
 pub fn to_response(d: Decision) -> Response<Full<Bytes>> {
-    let (code, headers, body): (u16, Vec<(String, String)>, Vec<u8>) = match d {
+    let (code, headers, body) = decision_parts(d);
+    let mut resp = Response::new(Full::new(Bytes::from(body)));
+    *resp.status_mut() = status(code);
+    let map = resp.headers_mut();
+    for (k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes());
+        let value = latin1_encode(&v).and_then(|b| HeaderValue::from_bytes(&b).ok());
+        match (name, value) {
+            (Ok(n), Some(v)) => {
+                map.append(n, v);
+            }
+            // A header line hyper can't carry (a CR / LF in it): Python
+            // would send it broken; never send a partial answer.
+            _ => return internal_response(),
+        }
+    }
+    resp
+}
+
+/// A decision's status, headers (in order, no framing ones) and body.
+pub fn decision_parts(d: Decision) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    match d {
         Decision::Allow { headers } => (200, headers, Vec::new()),
         Decision::Page {
             status,
@@ -116,23 +138,7 @@ pub fn to_response(d: Decision) -> Response<Full<Bytes>> {
             )],
             INTERNAL_BODY.as_bytes().to_vec(),
         ),
-    };
-    let mut resp = Response::new(Full::new(Bytes::from(body)));
-    *resp.status_mut() = status(code);
-    let map = resp.headers_mut();
-    for (k, v) in headers {
-        let name = HeaderName::from_bytes(k.as_bytes());
-        let value = latin1_encode(&v).and_then(|b| HeaderValue::from_bytes(&b).ok());
-        match (name, value) {
-            (Ok(n), Some(v)) => {
-                map.append(n, v);
-            }
-            // A header line hyper can't carry (a CR / LF in it): Python
-            // would send it broken; never send a partial answer.
-            _ => return internal_response(),
-        }
     }
-    resp
 }
 
 fn internal_response() -> Response<Full<Bytes>> {
@@ -309,6 +315,28 @@ pub async fn serve_with(
     decider: Decider,
     limits: ServerLimits,
 ) {
+    serve_inner(listener, st, decider, limits, None).await;
+}
+
+/// `serve_with` in shadow mode (`crate::shadow`): every answer is the
+/// upstream's, differences logged to `shadow.sink`.
+pub async fn serve_shadow(
+    listener: TcpListener,
+    st: Arc<State>,
+    decider: Decider,
+    limits: ServerLimits,
+    shadow: Arc<Shadow>,
+) {
+    serve_inner(listener, st, decider, limits, Some(shadow)).await;
+}
+
+async fn serve_inner(
+    listener: TcpListener,
+    st: Arc<State>,
+    decider: Decider,
+    limits: ServerLimits,
+    shadow: Option<Arc<Shadow>>,
+) {
     let slots = Arc::new(Semaphore::new(limits.max_connections));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -322,6 +350,7 @@ pub async fn serve_with(
         };
         let st = Arc::clone(&st);
         let decider = Arc::clone(&decider);
+        let shadow = shadow.clone();
         let head = Arc::new(Mutex::new(Vec::new()));
         let io = HeadTee {
             inner: stream,
@@ -333,6 +362,7 @@ pub async fn serve_with(
                 let st = Arc::clone(&st);
                 let decider = Arc::clone(&decider);
                 let head = Arc::clone(&head);
+                let shadow = shadow.clone();
                 async move {
                     let close = has_body(&req);
                     let raw = head.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -341,6 +371,7 @@ pub async fn serve_with(
                         gate_path(&req.uri().to_string()).map_or("gate", |p| endpoint_for(&p));
                     drop(req);
                     let now = unix_now();
+                    let kept = shadow.as_ref().and(greq.clone());
                     let d = match greq {
                         None => internal(&st, endpoint),
                         Some(greq) => {
@@ -355,7 +386,15 @@ pub async fn serve_with(
                             }
                         }
                     };
-                    let mut resp = to_response(d);
+                    let mut resp = match &shadow {
+                        None => to_response(d),
+                        Some(sh) => {
+                            let parts = decision_parts(d.clone());
+                            let rust_response = to_response(d);
+                            sh.answer(&raw, kept.as_ref(), endpoint, parts, rust_response)
+                                .await
+                        }
+                    };
                     if close {
                         resp.headers_mut()
                             .insert(CONNECTION, HeaderValue::from_static("close"));
@@ -534,12 +573,27 @@ pub fn run() -> i32 {
                 rt.block_on(run_crl(&cache, &st2.metrics, cas, log, hook));
             });
     }
-    if let Some(days) = cfg.opened_prune_days_number() {
+    let shadow = cfg.shadow_upstream.clone().map(|upstream| {
+        let sink: LogSink = Arc::new(|line: String| {
+            use std::io::Write;
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "{line}");
+            let _ = err.flush();
+        });
+        Arc::new(Shadow { upstream, sink })
+    });
+    if let Some(sh) = &shadow {
+        // The upstream keeps the opened log, its pruning and the log port.
+        print(format!(
+            "group-gate: SHADOW mode: answering with http://{}:{}'s answers, differences on stderr (SHADOW-DIFF); no opened log, no pruning, no log port",
+            sh.upstream.host, sh.upstream.port
+        ));
+    } else if let Some(days) = cfg.opened_prune_days_number() {
         print(format!(
             "group-gate: pruning the opened log to {days} days (daily)"
         ));
     }
-    if let Some(port) = cfg.log_port_number() {
+    if let Some(port) = cfg.log_port_number().filter(|_| shadow.is_none()) {
         let addr = SocketAddr::from(([0, 0, 0, 0], port));
         match LogServer::serve(addr, &cfg.opened_dir, log.clone()) {
             Ok(_) => print(format!("group-gate: log port :{port} (GET {LOG_PATH})")),
@@ -554,7 +608,12 @@ pub fn run() -> i32 {
     rt.block_on(async move {
         match TcpListener::bind(addr).await {
             Ok(listener) => {
-                serve(listener, st, decider).await;
+                match shadow {
+                    None => serve(listener, st, decider).await,
+                    Some(sh) => {
+                        serve_shadow(listener, st, decider, ServerLimits::default(), sh).await
+                    }
+                }
                 0
             }
             Err(e) => {

@@ -174,6 +174,9 @@ pub struct Config {
     /// PORTAL_FILE (GATE_PORTAL_FILE, default `portal-apps.json` in
     /// POLICY_FILE's directory).
     pub portal_file: String,
+    /// Shadow mode (branch shadow/group-gate-rust only, never merged):
+    /// GATE_SHADOW_UPSTREAM `http://<host>:<port>`, None = off.
+    pub shadow_upstream: Option<crate::shadow::Upstream>,
 }
 
 impl Config {
@@ -228,7 +231,7 @@ impl Config {
         let refresh_text = read("GATE_CRL_REFRESH_SECONDS", "60")?;
         let crl_refresh_seconds = py_float(&refresh_text)
             .ok_or_else(|| not_a_number("GATE_CRL_REFRESH_SECONDS", &refresh_text))?;
-        let crl_state_file = read("GATE_CRL_STATE_FILE", crate::crl::CRL_STATE_FILE_DEFAULT)?;
+        let mut crl_state_file = read("GATE_CRL_STATE_FILE", crate::crl::CRL_STATE_FILE_DEFAULT)?;
         let deny_users: BTreeSet<String> = read("GATE_DENY_USERS", "portcullis-hub")?
             .split(',')
             .map(py_strip)
@@ -317,6 +320,20 @@ impl Config {
             ))
             .into());
         }
+        // Shadow mode: the upstream gate owns /data (its opened log and
+        // CRL order state); this gate keeps its CRL order in memory only.
+        let shadow_text = read("GATE_SHADOW_UPSTREAM", "")?;
+        let shadow_upstream = if shadow_text.is_empty() {
+            None
+        } else {
+            crl_state_file = String::new();
+            Some(crate::shadow::Upstream::parse(&shadow_text).ok_or_else(|| {
+                ImportError(
+                    "ERROR: GATE_SHADOW_UPSTREAM must be http://<host>:<port> — refusing to start"
+                        .to_string(),
+                )
+            })?)
+        };
         // GATE_MAP: Python reads it only at request time, so its only
         // refusal (not UTF-8, I3) comes after every Python check.
         let gate_map = read("GATE_MAP", "")?;
@@ -373,6 +390,7 @@ impl Config {
             vpn_file,
             impersonation_file,
             portal_file,
+            shadow_upstream,
         })
     }
 }

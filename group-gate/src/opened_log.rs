@@ -325,6 +325,8 @@ pub struct OpenedLogOptions {
     pub prune_every: Duration,
     pub log_every: Duration,
     pub before_write: Option<WriteHook>,
+    /// Shadow mode: `record` writes nothing (the upstream gate keeps the log).
+    pub disabled: bool,
 }
 
 impl OpenedLogOptions {
@@ -340,6 +342,7 @@ impl OpenedLogOptions {
             prune_every: PRUNE_EVERY,
             log_every: LOG_EVERY,
             before_write: None,
+            disabled: false,
         }
     }
 }
@@ -458,6 +461,9 @@ impl OpenedLog {
     /// `record(...)`: queue the line for (session, host) unless this process
     /// already wrote or queued it. Never blocks on the disk, never fails.
     pub fn record(&self, entry: &OpenedEntry) {
+        if self.shared.opts.disabled {
+            return;
+        }
         let (key, now, line) = match entry_line(entry) {
             Ok(Some(x)) => x,
             Ok(None) => return,
