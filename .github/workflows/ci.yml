@@ -6860,7 +6860,7 @@ jobs:
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
           permission-administration: write
       - name: AWS credentials (GitHub OIDC, no keys)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
           aws-region: ${{ env.EC2_REGION }}
@@ -7050,7 +7050,7 @@ jobs:
         with:
           sparse-checkout: .github/ci/ec2-runner/
       - name: AWS credentials (GitHub OIDC, no keys)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
           aws-region: ${{ env.EC2_REGION }}
@@ -7178,7 +7178,7 @@ jobs:
         run: bash .github/ci/e2e-ha-vm-golden.sh tools
       - name: AWS credentials for the golden restore (GitHub OIDC, no keys)
         if: env.E2E_HA_VM_BASE == 'golden'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
           aws-region: us-west-2
@@ -7241,7 +7241,7 @@ jobs:
       # session taken before it.
       - name: AWS credentials for the golden save (GitHub OIDC, no keys)
         if: env.E2E_HA_VM_BASE == 'refresh'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
           aws-region: us-west-2
