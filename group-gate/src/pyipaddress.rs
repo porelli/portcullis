@@ -51,6 +51,97 @@ pub fn ipv4_to_string(n: u32) -> String {
     format!("{a}.{b}.{c}.{d}")
 }
 
+/// `ipaddress.IPv6Address(text)` for a str succeeds (CPython 3.15's
+/// `_split_scope_id` + `_ip_int_from_string`): no '/', an optional
+/// `%<zone>` (non-empty, no second '%'), at most 45 code points, 3–9
+/// colon-separated parts (an IPv4 dotted quad may end it), at most one
+/// `::`, hextets of 1–4 ASCII hex digits. Only validity is needed
+/// (`urllib.parse`'s bracketed-host check).
+pub fn is_ipv6_address(text: &str) -> bool {
+    if text.contains('/') {
+        return false;
+    }
+    let addr = match text.split_once('%') {
+        None => text,
+        Some((addr, zone)) => {
+            if zone.is_empty() || zone.contains('%') {
+                return false;
+            }
+            addr
+        }
+    };
+    ipv6_valid(addr)
+}
+
+fn hextet_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn ipv6_valid(s: &str) -> bool {
+    if s.is_empty() || s.chars().count() > 45 {
+        return false;
+    }
+    // ip_str.split(':', maxsplit=9)
+    let mut parts: Vec<String> = s.splitn(10, ':').map(str::to_string).collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    if parts.last().is_some_and(|p| p.contains('.')) {
+        let Some(v4) = parts.pop().and_then(|p| parse_ipv4_address(&p)) else {
+            return false;
+        };
+        parts.push(format!("{:x}", v4 >> 16));
+        parts.push(format!("{:x}", v4 & 0xffff));
+    }
+    let n = parts.len();
+    if n > 9 {
+        return false;
+    }
+    let mut skip: Option<usize> = None;
+    for (i, p) in parts.iter().enumerate() {
+        if i == 0 || i.checked_add(1) == Some(n) || !p.is_empty() {
+            continue;
+        }
+        if skip.is_some() {
+            return false;
+        }
+        skip = Some(i);
+    }
+    let first_empty = parts.first().is_some_and(|p| p.is_empty());
+    let last_empty = parts.last().is_some_and(|p| p.is_empty());
+    let (hi, lo) = match skip {
+        Some(si) => {
+            let mut hi = si;
+            let mut lo = n.saturating_sub(si).saturating_sub(1);
+            if first_empty {
+                hi = hi.saturating_sub(1);
+                if hi != 0 {
+                    return false;
+                }
+            }
+            if last_empty {
+                lo = lo.saturating_sub(1);
+                if lo != 0 {
+                    return false;
+                }
+            }
+            if hi.saturating_add(lo) >= 8 {
+                return false;
+            }
+            (hi, lo)
+        }
+        None => {
+            if n != 8 || first_empty || last_empty {
+                return false;
+            }
+            (n, 0)
+        }
+    };
+    let head = parts.iter().take(hi);
+    let tail = parts.iter().skip(n.saturating_sub(lo));
+    head.chain(tail).all(|p| hextet_ok(p))
+}
+
 /// `_prefix_from_ip_int`: Some(prefix) when `n` is ones then zeros.
 fn prefix_from_ip_int(n: u32) -> Option<u8> {
     let ones = n.leading_ones();

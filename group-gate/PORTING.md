@@ -4,7 +4,7 @@ This document tracks the porting progress from the Python implementation to Rust
 
 | Python | Rust | Tests |
 |--------|------|-------|
-| `Metrics` class (lines 2236-2299) | `src/metrics.rs` | `metrics::tests` (10 tests), oracle-based `metrics_text_matches_python` |
+| `Metrics` class (lines 2258-2321) | `src/metrics.rs` | `metrics::tests` (10 tests), oracle-based `metrics_text_matches_python` |
 | `py_float_repr` | `src/pyfmt.rs` `py_float_repr` | oracle-based (25+ cases, 500+ property tests) |
 | `str.isprintable()` | `src/pyprintable.rs` (generated: `oracle.py pyprintable`) | `oracle.py --check` byte for byte; `pyprintable::tests` |
 | `repr(str)` / `repr(list)` | `src/pyfmt.rs` `py_repr_str`, `py_repr_list`, `py_repr_opt` | `test_py_repr_str_from_oracle` (3000+ cases), `test_py_repr_list_from_oracle` (hostile items) |
@@ -13,12 +13,12 @@ This document tracks the porting progress from the Python implementation to Rust
 | `int(str)` / `float(str)` | `src/pynum.rs` `py_int`, `py_float` | `pynum::tests::int_and_float_match_python` (`pynum.json`, 3000+ cases) |
 | `ipaddress.IPv4Network(text, strict=False)` | `src/pyipaddress.rs` `IPv4Network::parse_non_strict` | `pyipaddress::tests::matches_python_ipaddress` (`ipv4.json`, 3000+ cases) |
 | Module-level env reads (lines 226-310) | `src/config.rs` `Config::from_env` | `tests/config.rs` `startup_matches_oracle` (`startup.json`, every Config field) |
-| `_reserved_nets()` (1746) → `VPN_RESERVED` | `Config::vpn_reserved` | same |
-| `vpn_mode_from_env()` (2139) | `Config::vpn_mode`, `vpn_public_enrol` | same |
-| `startup_problem()` (4802) | `config::startup_problem` → `ConfigError::Startup` | same |
+| `_reserved_nets()` (1768) → `VPN_RESERVED` | `Config::vpn_reserved` | same |
+| `vpn_mode_from_env()` (2161) | `Config::vpn_mode`, `vpn_public_enrol` | same |
+| `startup_problem()` (4824) | `config::startup_problem` → `ConfigError::Startup` | same |
 | `HOSTNAME_RE` / `valid_hostname()` (259–264) | `hosts::valid_hostname` (`regex` `^…$`; the lookahead `(?=.{1,253}\Z)` = 1–253 code points; explicit no-`\n` check, Python uses `fullmatch`) | `tests/hosts.rs` `hosts_vectors` (`hosts.json`, 524 strings); `config::tests::hostnames` |
 | `LABEL_RE` (260) | `hosts::valid_label` | `static_map_vectors` (not-a-label entries) |
-| `_PORT_RE` / `normalize_host()` (3420–3430) | `hosts::normalize_host` → `String` (Python returns a str for every input; callers still check `valid_hostname`) | `hosts_vectors`, `host_normalisation` |
+| `_PORT_RE` / `normalize_host()` (3442–3452) | `hosts::normalize_host` → `String` (Python returns a str for every input; callers still check `valid_hostname`) | `hosts_vectors`, `host_normalisation` |
 | `CORE_SUBDOMAINS`, `CORE_DEFAULT_GROUP`, `core_hosts()` (278–288) | `hosts::CORE_SUBDOMAINS`, `CORE_DEFAULT_GROUP`, `core_hosts(domain)` | `hosts_vectors` (9 domains), `core_hosts_from_map`, `domain_required` |
 | `GATED_CORE_SUBDOMAINS`, `gated_core_hosts()` (342–350) | `hosts::GATED_CORE_SUBDOMAINS`, `gated_core_hosts(domain)` | same |
 | `ANY_SIGNED_IN` (290), `DENY_GROUP` (307) | `hosts::ANY_SIGNED_IN`, `DENY_GROUP` (= `RESERVED_GROUP`) | `constants_and_deny_users` |
@@ -42,7 +42,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `POLICY_VERSION`, `PUBLIC_GUARD_VERSION`, `HOST_MAPS`, `POLICY_REQUIRED_KEYS`, `POLICY_OPTIONAL_KEYS` (296–304) | `policy::` same names | `policy_vectors` |
 | `TEMPLATE_ID_RE` (335) | `policy::TEMPLATE_ID_RE` (anchored) | `policy_vectors` (mutated template ids) |
 | `validate_policy_doc(doc)` (567–653) | `policy::validate_policy_doc(&Value, domain) -> Result<Policy, String>` (the only constructor of `Policy`; same checks, same order, same text) | `policy_vectors` (3294 files: 235 accepted, 3059 refused), `policy_comes_only_from_validation`, `version_messages_keep_python_numbers` |
-| `VPN_POLICY_KEYS`, `VPN_DEVICES_FILE`, `VPN_VIA_MAX`, `VPN_PROVIDER_ID_RE` (1765–1769), `validate_vpn_section(v)` (1777) | `policy::` constants, private `validate_vpn_section` | `policy_vectors` (92 `'vpn': …` refusals) |
+| `VPN_POLICY_KEYS`, `VPN_DEVICES_FILE`, `VPN_VIA_MAX`, `VPN_PROVIDER_ID_RE` (1787–1791), `validate_vpn_section(v)` (1799) | `policy::` constants, private `validate_vpn_section` | `policy_vectors` (92 `'vpn': …` refusals) |
 | `_POLICY_CACHE`, `_read_policy_doc()` (563, 656) | `policy::PolicyLoader` (private `read`, cache keyed on inode / mtime s+ns / size, behind a `Mutex`) | `truncated_policy_denies_then_recovers`, `directory_and_unreadable_files` |
 | `load_policy_file()` (988) | `PolicyLoader::load() -> PolicyState` (`Ready(Arc<Policy>)` / `Unavailable(PolicyError)`), free fn `policy::load_policy_file(&PolicyLoader)` | `policy_vectors` (every case through a real file), `truncated_policy_denies_then_recovers` |
 | `json.load(open(path))` (text mode, `_json` C scanner) | `pyjson::py_json_load_bytes` / `py_json_loads` (iterative scanner = CPython's acceptance + `JSONDecodeError` / `ValueError` text; it builds `pyjson::PyValue` itself, no serde_json parse), `py_decode_utf8` (`UnicodeDecodeError` text), `py_translate_newlines` | `policy_vectors` (2640 JSON texts: truncations, edits, 2000 short fuzz texts, BOM, bad UTF-8, CRLF, the 4300-digit limit, serde_json's magic number key), `serde_magic_key_is_a_dict`, `no_serde_json_parse_in_src`, `pyjson::tests` |
@@ -52,10 +52,10 @@ This document tracks the porting progress from the Python implementation to Rust
 | `_RFC3339_RE`, `_parse_rfc3339(value)` (1034–1046) | `pydatetime::parse_rfc3339(&str) -> Result<f64, String>` (hand-written matcher with Python's `\d` = `str.isdecimal`, then `fromisoformat`'s checks in CPython 3.15's order and text, `.timestamp()` correctly rounded) | `rfc3339_vectors` (460), `pydatetime::tests` |
 | `_EXPIRING_CACHE`, `expiring_entries(doc)` (1035, 1049) | `Policy::expiring_entries() -> Result<&[ExpiringEntry], PolicyError>` (computed once per validated document; an error stays per request, like Python) | `policy_vectors` (54 accepted files with a bad `expiring`) |
 | `expired_groups(doc, username, now)` (1077) | `Policy::expired_groups(username, now: f64) -> Result<BTreeSet<String>, PolicyError>` | `policy_vectors` (25 queries per file) |
-| `rule_for_host(doc, host)` (3448) | `Policy::rule_for_host(host) -> Option<&Rule>` | `policy_vectors` |
+| `rule_for_host(doc, host)` (3470) | `Policy::rule_for_host(host) -> Option<&Rule>` | `policy_vectors` |
 | `PORTAL_FILE` default (684) | `policy::portal_file(env, policy_file)` (`posixpath.dirname` + `join`) | `portal_vectors` |
 | `load_portal_apps()` (687) | `policy::load_portal_apps(path) -> (Option<Vec<Map>>, Vec<String>)` | `portal_vectors` (30 documents) |
-| `_deny_policy()`'s counter and log text (3947) | `policy::deny_policy(&Metrics, user, host, reason) -> String` (the `log` `_deny` prints after `group-gate: `; the HTTP part is the server task's) | `truncated_policy_denies_then_recovers` |
+| `_deny_policy()`'s counter and log text (3969) | `policy::deny_policy(&Metrics, user, host, reason) -> String` (the `log` `_deny` prints after `group-gate: `; the HTTP part is the server task's) | `truncated_policy_denies_then_recovers` |
 | `urllib.parse.unquote(s, errors=…)` (CPython 3.15.3) | `paths::py_unquote(&str, DecodeErrors::{Strict, Replace})` (no `%` → unchanged; ASCII runs unquoted to bytes and decoded on their own, non-ASCII passes through; invalid `%` escapes literal; `Replace` = `String::from_utf8_lossy`) | `paths_vectors` (`utf8` group: 1662 paths, 622 with U+FFFD), `unquote_details` |
 | `_normalize_prefix` (1251) | `paths::normalize_prefix` | `path_rules_vectors`, `unquote_details` |
 | `path_rules_for(doc, host)` (1256) | `paths::path_rules_for(&Policy, host, log) -> Result<Vec<(String, String)>, PolicyError>` (same checks, order and text; the core-host line to `log`) | `path_rules_vectors` (392 documents, 388 valid, 3104 host queries: 209 errors, 378 log lines), `malformed_rules_and_core_hosts` |
@@ -65,18 +65,18 @@ This document tracks the porting progress from the Python implementation to Rust
 | `normalize_path_candidates(raw_uri)` (1316) | `paths::normalize_path_candidates(&str) -> Result<Vec<String>, PathError>` (missing header = `""`) | `paths_vectors` (10002 paths), `normalisation`, `group_required_and_bypass_attempts`, `hash_denied_on_path_rules`, `pr164_refusals_and_cut_candidates` |
 | `SIGNIN_EXACT`, `SIGNIN_IMPERSONATION_EXACT`, `SIGNIN_PREFIXES` (1393–1399), `signin_path(host, raw_path, impersonated)` (1402) | `paths::` same constants, `signin_path(domain, host, raw_path, impersonated)` (`DOMAIN_OK` = `valid_hostname(domain)`) | `paths_vectors` (both `impersonated` values per path; 1000 generated Sign-in paths), `signin_needs_the_people_host_and_a_domain` |
 | `_prefix_matches`, `required_path_groups(rules, candidates)` (1427–1447) | private `prefix_matches`, `paths::required_path_groups(&[(String, String)], &[String])` (`str.lower()` = `py_lower`; longest = code-point length, first on a tie) | `paths_vectors` (3 rule sets per normalised path), `prefix_segment_boundary_and_longest_wins` |
-| `PUBLIC_MATCHES`, `PUBLIC_KEYS`, `ALWAYS_CREDENTIAL_HEADERS`, `_PUBLIC_TOKEN` (1438–1442) | `public_guard::` same names (`PublicMatch` enum for a path's `match`) | `public_config_vectors` |
-| `_TOKEN_CHARS_RE`, `_PUBLIC_PATH_RE`, `_NAME_RE`, `_HEADER_NAME_RE`, `_EXT_RE`, `_LOG_SEG_RE` (1443–1447, 1669) | private character checks `token_chars`, `public_path_re`, `name_re`, `header_name_re`, `ext_re`, `log_seg` | `public_config_vectors`, `public_guard_request_vectors` |
-| `PublicConfig` (1450) | `public_guard::PublicConfig` (`paths: Vec<(String, PublicMatch)>`, `token_re: Option<PyPattern>`, `exts`, `headers` / `cookies` / `query: BTreeSet<String>`) | `public_config_vectors` |
-| `_str_list`, `public_config_for(doc, host)` (1460–1525) | private `str_list`; `public_config_for(&Policy, host)`, `public_config_for_doc(&PyValue, domain, host) -> Result<Option<PublicConfig>, PolicyError>` (same checks, order, text) | `public_config_vectors` (87 documents × 9 hosts: 157 errors) |
+| `PUBLIC_MATCHES`, `PUBLIC_KEYS`, `ALWAYS_CREDENTIAL_HEADERS`, `_PUBLIC_TOKEN` (1460–1464) | `public_guard::` same names (`PublicMatch` enum for a path's `match`) | `public_config_vectors` |
+| `_TOKEN_CHARS_RE`, `_PUBLIC_PATH_RE`, `_NAME_RE`, `_HEADER_NAME_RE`, `_EXT_RE`, `_LOG_SEG_RE` (1465–1469, 1691) | private character checks `token_chars`, `public_path_re`, `name_re`, `header_name_re`, `ext_re`, `log_seg` | `public_config_vectors`, `public_guard_request_vectors` |
+| `PublicConfig` (1472) | `public_guard::PublicConfig` (`paths: Vec<(String, PublicMatch)>`, `token_re: Option<PyPattern>`, `exts`, `headers` / `cookies` / `query: BTreeSet<String>`) | `public_config_vectors` |
+| `_str_list`, `public_config_for(doc, host)` (1482–1547) | private `str_list`; `public_config_for(&Policy, host)`, `public_config_for_doc(&PyValue, domain, host) -> Result<Option<PublicConfig>, PolicyError>` (same checks, order, text) | `public_config_vectors` (87 documents × 9 hosts: 157 errors) |
 | `re.compile(token_pattern)`, `.fullmatch` | `pyre::compile(&str) -> Result<PyPattern, PyReError>`, `PyPattern::fullmatch` (subset of `re/_parser.py`, see notes) | `token_pattern_vectors` (3132 patterns: 1124 compile in Python, 2003 `re.error`, 5 `OverflowError`; 28 hand-labelled Rust-unsupported), `pyre::tests` |
-| `php_var_name(name)` (1528) | `public_guard::php_var_name(&str) -> String` | `php_var_name_vectors` (1694 names: PhpVarNameTest + every mangled spelling + 1500 seeded), `php_mangling_suite` |
-| `CredentialError` (1555) | `public_guard::CredentialError` (`Header`, `Cookie`, `Query`, `NotUtf8`, `Control`; `Display` = Python's text) | `public_guard_request_vectors` |
-| `_name_candidates(raw, url_decoded)` (1560) | private `name_candidates` (`unquote_to_bytes` ported on bytes; `url_decoded` is unused in Python too) | same |
-| `credential_problem(cfg, headers, raw_uri)` (1580) | `public_guard::credential_problem(&PublicConfig, &[(String, String)], &str) -> Option<CredentialError>` | `public_guard_request_vectors` (1524 requests with a config) |
-| `_static_ok`, `public_path_allowed(cfg, path)` (1606–1642) | private `static_ok`; `public_guard::public_path_allowed(&PublicConfig, &str)` | same (every candidate of every request) |
-| `public_guard_check(doc, host, headers, raw_uri)` (1645) | `public_guard::public_guard_check(&Policy, …)`, `public_guard_check_doc(&PyValue, domain, …) -> Option<String>` | `public_guard_request_vectors` (4137 requests: 876 allowed, 511 credential denials) |
-| `log_uri(raw_uri, cfg)` (1672) | `public_guard::log_uri(&str, Option<&PublicConfig>) -> String` | `public_guard_request_vectors` (with and without the config), `log_uri_never_contains_query_values` |
+| `php_var_name(name)` (1550) | `public_guard::php_var_name(&str) -> String` | `php_var_name_vectors` (1694 names: PhpVarNameTest + every mangled spelling + 1500 seeded), `php_mangling_suite` |
+| `CredentialError` (1578) | `public_guard::CredentialError` (`Header`, `Cookie`, `Query`, `NotUtf8`, `Control`; `Display` = Python's text) | `public_guard_request_vectors` |
+| `_name_candidates(raw, url_decoded)` (1582) | private `name_candidates` (`unquote_to_bytes` ported on bytes; `url_decoded` is unused in Python too) | same |
+| `credential_problem(cfg, headers, raw_uri)` (1602) | `public_guard::credential_problem(&PublicConfig, &[(String, String)], &str) -> Option<CredentialError>` | `public_guard_request_vectors` (1524 requests with a config) |
+| `_static_ok`, `public_path_allowed(cfg, path)` (1628–1664) | private `static_ok`; `public_guard::public_path_allowed(&PublicConfig, &str)` | same (every candidate of every request) |
+| `public_guard_check(doc, host, headers, raw_uri)` (1667) | `public_guard::public_guard_check(&Policy, …)`, `public_guard_check_doc(&PyValue, domain, …) -> Option<String>` | `public_guard_request_vectors` (4137 requests: 876 allowed, 511 credential denials) |
+| `log_uri(raw_uri, cfg)` (1694) | `public_guard::log_uri(&str, Option<&PublicConfig>) -> String` | `public_guard_request_vectors` (with and without the config), `log_uri_never_contains_query_values` |
 | `re.error` / `OverflowError` from `token_pattern` | `PolicyError::Python` (Python's text) / Rust-only `PolicyError::TokenPattern` | `public_config_vectors` |
 | `ATTRIBUTES_FILE` (1087) | `Config::attributes_file` (`policy::sibling_file(GATE_ATTRIBUTES_FILE, policy_file, "user-attributes.json")`) | `startup_matches_oracle` (`attributes_default_*`, `task8_files_set`) |
 | `ATTR_HEADER_PREFIX`, `ATTR_VALUE_MAX`, `_ATTR_FIELD_RE`, `_ATTR_HEADER_RE`, `_ATTR_CTRL_RE` (1089–1096) | `attributes::` constants, private character checks | `attributes_vectors` |
@@ -86,39 +86,39 @@ This document tracks the porting progress from the Python implementation to Rust
 | `parse_user_attributes(doc)` (1122) | `attributes::parse_user_attributes(&PyValue, path, log) -> Result<UserAttributes, AttributesError>` (`users` / `hosts` / `declared` as `PyDict`s: Python's dict order) | `attributes_vectors` (1621 documents: 911 parsed, 701 refused, 5 unsupported, 4 JSON errors) |
 | `_ATTR_CACHE`, `user_attribute_headers(username, host)` (1097, 1215) | `attributes::AttributesLoader::user_attribute_headers(username, host, log) -> Result<Vec<(String, String)>, AttributesUnreadable>` | `attributes_files_vectors` (18 scenarios) |
 | Python `dict` keyed by `str` | `pydict::PyDict<V>` (insertion order, `d[k] = v` keeps the position, `setdefault`) | `pydict::tests::dict_semantics` |
-| `VPN_FILE` (1725) | `Config::vpn_file` | `startup_matches_oracle` |
-| `VPN_*_PATH`, `VPN_DOC_VERSION`, `VPN_BUILTIN`, `VPN_SOURCES`, `VPN_EDGE_PORTS`, `VPN_MAX_STALE_SPAN`, `VPN_*_TEXT`, `CORE_HOST_CLASSES` (1733–1774), `VPN_MAX_VALID_AHEAD`, `VPN_MAX_CLOCK_SKEW` (1880) | `vpn::` constants, `VpnSource`, `CoreClass` | `vpn_vectors`, `core_class_vectors` |
-| `_vpn_pairs` (1815) | `pyjson::py_json_loads_unique_keys` / `py_json_load_bytes_unique_keys` (`duplicate key 'k'` raised as the object closes, as the hook) | `vpn_vectors` (duplicate keys at every depth) |
-| `_vpn_keys`, `_vpn_str`, `_vpn_time`, `_vpn_v4`, `_vpn_net`, `_vpn_key_ok` (1825–1874) | private `vpn_keys`, `vpn_str`, `vpn_time`, `vpn_v4`, `vpn_net`, `vpn_key_ok` (ints / bools as IPv4Address / IPv4Network(int) as Python) | `vpn_vectors`, `vpn::tests::wireguard_keys` |
+| `VPN_FILE` (1747) | `Config::vpn_file` | `startup_matches_oracle` |
+| `VPN_*_PATH`, `VPN_DOC_VERSION`, `VPN_BUILTIN`, `VPN_SOURCES`, `VPN_EDGE_PORTS`, `VPN_MAX_STALE_SPAN`, `VPN_*_TEXT`, `CORE_HOST_CLASSES` (1755–1796), `VPN_MAX_VALID_AHEAD`, `VPN_MAX_CLOCK_SKEW` (1902) | `vpn::` constants, `VpnSource`, `CoreClass` | `vpn_vectors`, `core_class_vectors` |
+| `_vpn_pairs` (1837) | `pyjson::py_json_loads_unique_keys` / `py_json_load_bytes_unique_keys` (`duplicate key 'k'` raised as the object closes, as the hook) | `vpn_vectors` (duplicate keys at every depth) |
+| `_vpn_keys`, `_vpn_str`, `_vpn_time`, `_vpn_v4`, `_vpn_net`, `_vpn_key_ok` (1847–1896) | private `vpn_keys`, `vpn_str`, `vpn_time`, `vpn_v4`, `vpn_net`, `vpn_key_ok` (ints / bools as IPv4Address / IPv4Network(int) as Python) | `vpn_vectors`, `vpn::tests::wireguard_keys` |
 | `ipaddress.IPv4Network(text, strict=True)`, `IPv4Network(int)`, `.broadcast_address`, `.overlaps`, `IPv4Address(text)`, `str(IPv4Address)` | `IPv4Network::parse_strict`, `from_int`, `broadcast_address`, `overlaps`, `pyipaddress::parse_ipv4_address`, `ipv4_to_string` | `vpn_vectors`, `client_address_vectors` |
-| `parse_vpn_doc(doc, now)` (1884) | `vpn::parse_vpn_doc(&PyValue, now: f64, reserved: &[IPv4Network]) -> Result<VpnDoc, String>` (`reserved` = `Config::vpn_reserved`) | `vpn_vectors` (2712 documents: 340 parsed, 2368 refused, 4 unsupported; 27123 lookups), `vpn_json_vectors_shared` (`tests/vpn_json_vectors.json`, read only) |
-| `vpn_doc_valid`, `vpn_provider_fresh`, `vpn_provider_of`, `_vpn_device_state`, `vpn_device` (2016–2105) | `vpn::` same names (`_vpn_device_state` private `device_state`) | `vpn_vectors` lookups, `vpn_binding_vectors` |
-| `_VPN_CACHE`, `load_vpn_file(now)` (2022–2054) | `vpn::VpnLoader::load_vpn_file(now, reserved, log) -> Option<Arc<VpnDoc>>` | `vpn_file_vectors` (23 scenarios) |
-| `client_address(headers)` (2108) | `vpn::client_address(&[(String, String)]) -> Option<u32>` (first header whose name `str.lower()`s to `x-forwarded-for`, as `HTTPMessage.get`) | `client_address_vectors` (28) |
-| `core_class(host, raw_uri)` (2120) | `vpn::core_class(domain, host, Option<&str>) -> Option<CoreClass>` | `core_class_vectors` (308) |
-| `vpn_mode_from_env(env)` (2139) | `vpn::vpn_mode_from_env`, `vpn_mode_value`, `public_enrol_value` (Config uses the last two) | `vpn_mode_vectors`, `startup_matches_oracle` |
-| `_VPN_MODE_WARNED`, `_policy_mode`, `_vpn_required`, `vpn_binding`, `vpn_check` (2162–2228) | `vpn::VpnGate` (`new(domain, mode, public_enrol)`, `vpn_required`, `vpn_binding(…, vpn_path: bool, log) -> VpnBinding`, `vpn_check`) | `vpn_binding_vectors` (3000 calls: 4 policies × 6 modes × 5 documents) |
-| `IMPERSONATION_FILE`, `IMPERSONATION_STALE`, `IMPERSONATION_HEADERS`, `IMPERSONATION_VERSION`, `IMP_ID_RE`, `_IMP_REASON_BAD_RE` (2308–2318) | `Config::impersonation_file`, `impersonation::` constants, private `valid_imp_id`, `reason_bad` | `impersonation_vectors` |
-| `Impersonation` (2326) | `impersonation::Impersonation { id, admin, until: f64 }` | same |
-| `valid_username`, `valid_reason` (2333–2341) (`CERT_USER_RE` 3280) | `impersonation::valid_username`, `valid_reason` (character checks, code-point lengths) | `usernames_and_reasons` (426 + 489) |
-| `impersonation_claims(claims)` (2344) | `impersonation::impersonation_claims(&PyMap) -> Result<(bool, Option<Impersonation>), ClaimsOverflow>` (the map `session::decode_jwt_payload` returns; Python's non-dict branch has no caller, the vectors' non-dict texts are checked as (False, None)) | `impersonation_vectors` (358 claim sets: incl. 3 `OverflowError`) |
-| `parse_impersonation_doc(doc)` (2366) | `impersonation::parse_impersonation_doc(&PyValue) -> Result<ImpDoc, String>` | `impersonation_vectors` (1537 documents: 274 parsed, 1259 refused) |
-| `_IMP_CACHE`, `load_impersonation_file(now)`, `live_impersonation(imp, username, now)` (2404–2466) | `impersonation::ImpersonationLoader::{load_impersonation_file, live_impersonation}` (`now: f64`, `log`) | `impersonation_file_vectors` (21 scenarios, 300+ live answers) |
+| `parse_vpn_doc(doc, now)` (1906) | `vpn::parse_vpn_doc(&PyValue, now: f64, reserved: &[IPv4Network]) -> Result<VpnDoc, String>` (`reserved` = `Config::vpn_reserved`) | `vpn_vectors` (2712 documents: 340 parsed, 2368 refused, 4 unsupported; 27123 lookups), `vpn_json_vectors_shared` (`tests/vpn_json_vectors.json`, read only) |
+| `vpn_doc_valid`, `vpn_provider_fresh`, `vpn_provider_of`, `_vpn_device_state`, `vpn_device` (2038–2127) | `vpn::` same names (`_vpn_device_state` private `device_state`) | `vpn_vectors` lookups, `vpn_binding_vectors` |
+| `_VPN_CACHE`, `load_vpn_file(now)` (2044–2076) | `vpn::VpnLoader::load_vpn_file(now, reserved, log) -> Option<Arc<VpnDoc>>` | `vpn_file_vectors` (23 scenarios) |
+| `client_address(headers)` (2130) | `vpn::client_address(&[(String, String)]) -> Option<u32>` (first header whose name `str.lower()`s to `x-forwarded-for`, as `HTTPMessage.get`) | `client_address_vectors` (28) |
+| `core_class(host, raw_uri)` (2142) | `vpn::core_class(domain, host, Option<&str>) -> Option<CoreClass>` | `core_class_vectors` (308) |
+| `vpn_mode_from_env(env)` (2161) | `vpn::vpn_mode_from_env`, `vpn_mode_value`, `public_enrol_value` (Config uses the last two) | `vpn_mode_vectors`, `startup_matches_oracle` |
+| `_VPN_MODE_WARNED`, `_policy_mode`, `_vpn_required`, `vpn_binding`, `vpn_check` (2184–2250) | `vpn::VpnGate` (`new(domain, mode, public_enrol)`, `vpn_required`, `vpn_binding(…, vpn_path: bool, log) -> VpnBinding`, `vpn_check`) | `vpn_binding_vectors` (3000 calls: 4 policies × 6 modes × 5 documents) |
+| `IMPERSONATION_FILE`, `IMPERSONATION_STALE`, `IMPERSONATION_HEADERS`, `IMPERSONATION_VERSION`, `IMP_ID_RE`, `_IMP_REASON_BAD_RE` (2330–2340) | `Config::impersonation_file`, `impersonation::` constants, private `valid_imp_id`, `reason_bad` | `impersonation_vectors` |
+| `Impersonation` (2348) | `impersonation::Impersonation { id, admin, until: f64 }` | same |
+| `valid_username`, `valid_reason` (2355–2363) (`CERT_USER_RE` 3302) | `impersonation::valid_username`, `valid_reason` (character checks, code-point lengths) | `usernames_and_reasons` (426 + 489) |
+| `impersonation_claims(claims)` (2366) | `impersonation::impersonation_claims(&PyMap) -> Result<(bool, Option<Impersonation>), ClaimsOverflow>` (the map `session::decode_jwt_payload` returns; Python's non-dict branch has no caller, the vectors' non-dict texts are checked as (False, None)) | `impersonation_vectors` (358 claim sets: incl. 3 `OverflowError`) |
+| `parse_impersonation_doc(doc)` (2388) | `impersonation::parse_impersonation_doc(&PyValue) -> Result<ImpDoc, String>` | `impersonation_vectors` (1537 documents: 274 parsed, 1259 refused) |
+| `_IMP_CACHE`, `load_impersonation_file(now)`, `live_impersonation(imp, username, now)` (2426–2488) | `impersonation::ImpersonationLoader::{load_impersonation_file, live_impersonation}` (`now: f64`, `log`) | `impersonation_file_vectors` (21 scenarios, 300+ live answers) |
 | pyca/cryptography 51.0.1: `load_der_x509_certificate`, `load_pem_x509_certificate`, `load_der/pem_x509_crl`, `Certificate.serial_number` / `.subject` / `.extensions` / `.not_valid_*_utc`, `x509.Name` equality, `verify_directly_issued_by` | `src/x509.rs` on `vendor/cryptography-x509` (cryptography's own Rust parser, unchanged, `asn1` =0.25.1, `pem` =4.0.0); the binding's checks ported (version, names, every extension `cert.extensions` builds); signatures with `ring` | `certs_ca_files` (81 CA files), `certs_vectors_leaves` (100 leaves × 13 configs), `certs_vectors_mutations` (1567 leaf + 1428 CRL mutations), `certs_vectors_crls` (50) |
-| `RevocationError` (2985) | `certs::RevocationError(String)` (the exact `str(e)`) | `certs_vectors_revoked_files` |
-| `parse_hex_serial` (2989), `format_serial` (3219) | `certs::parse_hex_serial(&str) -> Option<BigInt>`, `format_serial(&BigInt)` (`pynum::py_int_hex` = `int(t, 16)`) | `certs_vectors_hex_serials` (445 + 110), `crl::parse_hex_serial_cases`, `format_serial_roundtrip` |
-| `load_revoked_file(path)` (3004) | `certs::RevokedFile::{new(path), load() -> Result<Arc<HashSet<BigInt>>, RevocationError>}` (stat-keyed cache; UTF-8 text mode: TextIOWrapper's 8192-byte chunks for the decode error's position, universal newlines) | `certs_vectors_revoked_files` (30 incl. chunk-boundary errors), `crl::revoked_file_missing_and_reload` |
-| `parse_crl_serials`, `load_crl`, `parse_crl` (3028–3052) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `issuer: Result<PyName, PyExc>`; CRL signature NOT verified, as Python) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
-| `CrlSource`, `CrlCache` (3054–3165) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` / `fetch_using(…, &Resolver)` (hyper HTTP/1.1, connect like `socket.create_connection`, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects and request headers; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`, `http_client_chunked`; `CrlCache::with_resolver` for tests); http.client's reading of the same bytes: `pyhttp::{py_head, py_body, http_client_read, PyStep, PyHead, PyRead}` | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `connect_is_like_create_connection`, `userinfo_urls_never_load`, `request_headers_are_urllibs`, `informational_answers_other_than_100_are_shared`, `transfer_encoding_other_than_chunked_is_rust_only`, `python_finished_and_hyper_failed_is_rust_only`, `raw_heads_read_like_http_client`, `run_forever_with_an_infinite_interval_ends`; `http_client::answers_urllib_refuses_never_load`, `http_client_read_matches_python` (`http_client.json`, 112 vectors served to urllib by `oracle_http.py`: 97 one-hop answers and 15 redirects, each with its `/next` hop; 8 of them kept open), `reads_cut_short_are_undecided`, `hyper_refuses_a_bare_cr_in_a_head`; `certs_vectors_bound`; `lockstep::*` |
-| `revoked_serials()`, `crl_ready()` (3167–3181) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(now)}` | `certs_vectors_bound` |
-| `crl_coverage_problems(cache)`, `warn_crl_coverage()` (3183–3214) | `crl::crl_coverage_problems(Option<&CrlCache>, &CaFiles, &CaPaths, log) -> Vec<String>`, `warn_crl_coverage` | `certs_vectors_coverage` (10 scenarios) |
-| `_SERIAL_RE`, `cert_serials_from_info` (3216–3235) | `certs::cert_serials_from_info(&str) -> Result<Vec<BigInt>, Crash>` (`\d` = Unicode Nd; > 4300 digits = Python's `ValueError`, uncaught) | `certs_vectors_info` (126), `crl::cert_serials_from_info_cases` |
-| `_SUBJECT_RE`, `_decode_cert_info`, `leaf_cert_cn` (3237–3270) | `certs::decode_cert_info`, `leaf_cert_cn(&str) -> Option<String>` | `certs_vectors_info`, `crl::leaf_cert_cn_cases` |
-| `CERT_PEM_HEADER`, `CERT_INFO_HEADER`, `CERT_PEM_MAX`, `_B64_RE`, `forwarded_leaf(raw)` (3276–3302) | `certs::` constants, `forwarded_leaf_raw(&str) -> Result<Option<Cert>, Crash>`, `forwarded_leaf(headers)` (first header whose `str.lower()`ed name matches) | `certs_vectors_headers` (43), `certs_vectors_leaves` |
-| `_CA_CACHE`, `ca_certificate(path)`, `ca_subject_cn(path)` (3304–3349) | `certs::CaFiles::{ca_certificate, ca_subject_cn}` (`(path, log)`; stat-keyed cache, one log line per file version) | `certs_ca_files` |
-| `leaf_method(leaf)`, `cert_method(cert_pem)` (3351–3380) | `certs::leaf_method(Option<&Cert>, &CaFiles, &CaPaths, log) -> Option<Method>`, `cert_method(raw, …) -> Result<Option<Method>, Crash>` | `certs_vectors_leaves`, `certs_vectors_mutations` |
-| `leaf_user(leaf)` (3382) | `certs::leaf_user(Option<&Cert>) -> Result<Option<String>, Crash>` | `certs_vectors_leaves` |
-| `bound_cert_method(leaf, username)` (3397) | `certs::bound_cert_method(Option<&Cert>, &str, now: f64, &Revocation, log) -> Result<Option<Method>, Crash>` | `certs_vectors_bound` (3024: 7 revocation states × users × clocks × 2 configs), `crl_slow_server_does_not_block_requests` |
+| `RevocationError` (3007) | `certs::RevocationError(String)` (the exact `str(e)`) | `certs_vectors_revoked_files` |
+| `parse_hex_serial` (3011), `format_serial` (3241) | `certs::parse_hex_serial(&str) -> Option<BigInt>`, `format_serial(&BigInt)` (`pynum::py_int_hex` = `int(t, 16)`) | `certs_vectors_hex_serials` (445 + 110), `crl::parse_hex_serial_cases`, `format_serial_roundtrip` |
+| `load_revoked_file(path)` (3026) | `certs::RevokedFile::{new(path), load() -> Result<Arc<HashSet<BigInt>>, RevocationError>}` (stat-keyed cache; UTF-8 text mode: TextIOWrapper's 8192-byte chunks for the decode error's position, universal newlines) | `certs_vectors_revoked_files` (30 incl. chunk-boundary errors), `crl::revoked_file_missing_and_reload` |
+| `parse_crl_serials`, `load_crl`, `parse_crl` (3050–3074) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `issuer: Result<PyName, PyExc>`; CRL signature NOT verified, as Python) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
+| `CrlSource`, `CrlCache` (3076–3187) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` / `fetch_using(…, &Resolver)` (hyper HTTP/1.1, connect like `socket.create_connection`, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects and request headers; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`, `http_client_chunked`; `CrlCache::with_resolver` for tests); http.client's reading of the same bytes: `pyhttp::{py_head, py_body, http_client_read, PyStep, PyHead, PyRead}` | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `connect_is_like_create_connection`, `userinfo_urls_never_load`, `request_headers_are_urllibs`, `informational_answers_other_than_100_are_shared`, `transfer_encoding_other_than_chunked_is_rust_only`, `python_finished_and_hyper_failed_is_rust_only`, `raw_heads_read_like_http_client`, `run_forever_with_an_infinite_interval_ends`; `http_client::answers_urllib_refuses_never_load`, `http_client_read_matches_python` (`http_client.json`, 112 vectors served to urllib by `oracle_http.py`: 97 one-hop answers and 15 redirects, each with its `/next` hop; 8 of them kept open), `reads_cut_short_are_undecided`, `hyper_refuses_a_bare_cr_in_a_head`; `certs_vectors_bound`; `lockstep::*` |
+| `revoked_serials()`, `crl_ready()` (3189–3203) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(now)}` | `certs_vectors_bound` |
+| `crl_coverage_problems(cache)`, `warn_crl_coverage()` (3205–3236) | `crl::crl_coverage_problems(Option<&CrlCache>, &CaFiles, &CaPaths, log) -> Vec<String>`, `warn_crl_coverage` | `certs_vectors_coverage` (10 scenarios) |
+| `_SERIAL_RE`, `cert_serials_from_info` (3238–3257) | `certs::cert_serials_from_info(&str) -> Result<Vec<BigInt>, Crash>` (`\d` = Unicode Nd; > 4300 digits = Python's `ValueError`, uncaught) | `certs_vectors_info` (126), `crl::cert_serials_from_info_cases` |
+| `_SUBJECT_RE`, `_decode_cert_info`, `leaf_cert_cn` (3259–3292) | `certs::decode_cert_info`, `leaf_cert_cn(&str) -> Option<String>` | `certs_vectors_info`, `crl::leaf_cert_cn_cases` |
+| `CERT_PEM_HEADER`, `CERT_INFO_HEADER`, `CERT_PEM_MAX`, `_B64_RE`, `forwarded_leaf(raw)` (3298–3324) | `certs::` constants, `forwarded_leaf_raw(&str) -> Result<Option<Cert>, Crash>`, `forwarded_leaf(headers)` (first header whose `str.lower()`ed name matches) | `certs_vectors_headers` (43), `certs_vectors_leaves` |
+| `_CA_CACHE`, `ca_certificate(path)`, `ca_subject_cn(path)` (3326–3371) | `certs::CaFiles::{ca_certificate, ca_subject_cn}` (`(path, log)`; stat-keyed cache, one log line per file version) | `certs_ca_files` |
+| `leaf_method(leaf)`, `cert_method(cert_pem)` (3373–3402) | `certs::leaf_method(Option<&Cert>, &CaFiles, &CaPaths, log) -> Option<Method>`, `cert_method(raw, …) -> Result<Option<Method>, Crash>` | `certs_vectors_leaves`, `certs_vectors_mutations` |
+| `leaf_user(leaf)` (3404) | `certs::leaf_user(Option<&Cert>) -> Result<Option<String>, Crash>` | `certs_vectors_leaves` |
+| `bound_cert_method(leaf, username)` (3419) | `certs::bound_cert_method(Option<&Cert>, &str, now: f64, &Revocation, log) -> Result<Option<Method>, Crash>` | `certs_vectors_bound` (3024: 7 revocation states × users × clocks × 2 configs), `crl_slow_server_does_not_block_requests` |
 | `/metrics` CRL and revoked-file gauges | `crl::gauges(Option<&CrlCache>, &RevokedFile) -> metrics::Gauges` (unreadable file → `None` → `-1`) | `crl::crl_freshness_gauges`, `revoked_file_gauge` |
 | `decode_jwt_payload(token)` (3455) = PyJWT 2.15.1 `jwt.decode(token, options={"verify_signature": False})` | `session::decode_jwt_payload(&str) -> Result<PyMap, ClaimsUnreadable>` (PyJWS `_load` / `_decode_base64url_segment` / `_validate_headers` / `decode_complete` and PyJWT `_decode_payload` ported step by step; own base64url, no crate) | `session_vectors` (2359 tokens: JwtClaimsTest's, hand-made PyJWT edge cases, 2000 seeded mutations), `unreadable_claims_with_impersonation_deny`, `jwt_payload_secret_never_logged` |
 | `json.loads(bytes)` (`detect_encoding`, `decode(enc, 'surrogatepass')`) | `pyjson::py_json_loads_bytes_marked` (surrogates kept as U+FFFD + a flag), `py_json_loads_bytes` (flag → Unsupported) | `session_vectors` (UTF-8 / -sig / UTF-16 / UTF-32 payloads, raw and escaped surrogates) |
@@ -127,6 +127,20 @@ This document tracks the porting progress from the Python implementation to Rust
 | `RETURN_PATH_MAX`, `return_path(raw_uri, method)` (3492) | `session::RETURN_PATH_MAX`, `return_path(&str, &str) -> &str` | `return_path_and_stepup_vectors` (5224) |
 | `stepup_url(host, method, extra, path)` (3512) | `session::stepup_url(domain, host, method, extra, path) -> Result<String, NotStepupMethod>` (`urlencode` = `quote_plus` of UTF-8 bytes; `Display` = the ValueError text) | same (2080 incl. 520 refused methods) |
 | `SIGNOUT_PATH` … `signout_refusal` (814–885), `signin_page_url` (3586) | `session::` same names (`signout_origins` → `BTreeSet<String>`, `header_values` = `get_all`) | `signout_vectors` (6 domains, 4480 refusal cases) |
+| `html.escape(s, quote=True)` (= `html.escape(s)`) | `pages::html_escape` | `pages_escape_hostile_input` (`pages.json` corpus: `<script>`, quotes, `&`, RTL / bidi, emoji, 4 KiB) |
+| `MARK_SVG`, `FAVICON_SVG`, `FAVICON_LINK`, `MARK_HTML`, `PORTAL_CSS` (723–787), `ARCH_SVG`, `GATE_SVG`, `_svg_url`, `SIGNED_OUT_CSS` (3786–3827), `SIGNIN_CSS` (3558) | `pages::` same names (`*_CSS` / `FAVICON_LINK` / `MARK_HTML` `LazyLock<String>` where Python computes them), `svg_url`, own `b64encode` | `constants_and_csp_match_python` (byte compare of each sheet and SVG) |
+| `_form_action`, `PORTAL_CSP` (790–800), `SIGNIN_CSP`, `SIGNOUT_CSP` (3567–3572), `SIGNED_OUT_CSP` (3829) | `pages::form_action(domain)`, `portal_csp(domain)`, `signin_csp()`, `signout_csp(domain)`, `signed_out_csp()` (sha256 via `ring::digest` over the same bytes the pages inline) | same, 5 domains (3 invalid: `form-action 'none'`) |
+| `urllib.parse.urlsplit` (`.scheme`, `.netloc`, `.username`, `.hostname`, its ValueErrors) | `pyurl::urlsplit(&str) -> Result<SplitUrl, UrlValueError>`, `SplitUrl::{username, hostname}`, `NFKC_NETLOC` | `urlsplit_ipv6_and_nfkc_match_python` (701 URLs, 78 ValueErrors; the NFKC table vs `unicodedata` 17.0.0) |
+| `ipaddress.IPv6Address(text)` (validity only) | `pyipaddress::is_ipv6_address` | same (46 texts) |
+| `_safe_url(u, domains)` (704) | `pages::safe_url(Option<&PyValue>, domain, &[String]) -> Result<String, PageError>` (`DOMAIN` = `domain`) | `safe_url_matches_python` (3775 calls, 252 ValueErrors) |
+| `impersonation_stop_url`, `render_banner(rec, now, domain)` (2491–2512) | `pages::impersonation_stop_url`, `render_banner(&ImpSession, now, domain) -> String` | `pages_byte_identical` (banner: 14 records × 14 clocks, minutes up to a 299-digit int) |
+| `render_vpn_page(text)` (2253) | `pages::render_vpn_page(&str) -> String` | `pages_byte_identical` |
+| `signout_form`, `render_site_bar`, `render_portal` (890–985) | `pages::signout_form(domain, label, el_id, cls)`, `render_site_bar(user, domain, admin, impersonated, current)`, `render_portal(user, &BTreeSet<String>, Option<&[PyMap]>, domain, &[String], banner, impersonated) -> Result<String, PageError>` | `pages_byte_identical` (portal: 386 on example.com + 96 on the other domains: BrandingTest / SignOutTest / ImpersonationTest inputs, 140 seeded documents with every JSON type in every field; 43 Python exceptions) |
+| `METHOD_WORDS`, `_canonical`, `_methods_html` (3553–3583) | `pages::method_words(&str) -> Option<&str>`, `methods_html(&[Method], bold)` (`MethodSet` iterates in canonical order) | `pages_byte_identical` |
+| `app_name(host)` (3592) | `pages::app_name(Option<&[PyMap]>, host) -> Result<String, PageError>` (the caller passes `load_portal_apps`'s apps) | `app_name_matches_python` (49 portal files × 12 hosts through `policy::load_portal_apps`, 24 TypeErrors) |
+| `_signin_page`, `render_stepup_page`, `CERTIFICATE_PAGE`, `render_certificate_page`, `render_needs_page`, `render_ended_page`, `render_signout_page` (3611–3783) | private `signin_page`; `pages::render_stepup_page(…) -> Result<String, PageError>`, `render_certificate_page(…) -> Result<…>` (KeyError for a method without words), `render_needs_page(app, MethodSet, &Rule, Option<MethodSet>, add_stronger, domain, Option<&ImpSession>, now) -> String`, `render_ended_page`, `render_signout_page` | `pages_byte_identical` (needs: SigninPart2Test / ImpersonationTest rules + seeded rules, sessions, set-up sets; stepup / certificate over every method and bogus ones) |
+| `SIGNIN_UNAVAILABLE_*`, `render_signin_unavailable_page`, `render_signed_out_page` (3842–3877) | `pages::` same names | `pages_byte_identical` |
+| `_deny`'s body (3945) | `pages::render_deny_page(title, body_html, banner)` | `pages_byte_identical` |
 
 ### hosts / map.conf notes (Task 3)
 
@@ -554,6 +568,48 @@ This document tracks the porting progress from the Python implementation to Rust
   `public_guard.rs` (`get` = first match by `str.lower()`ed name, `get_all` = all); values are returned unchanged
   (latin-1 chars), `strip()` / `lower()` are `py_strip` / `py_lower`.
 
+### pages notes (Task 11)
+
+- Every `render_*` returns the `str` Python builds; the handler sends `page.encode()` = the String's UTF-8 bytes
+  (no surrogate can be in a Rust `str`; Python's pages hold none either: every input is a header's latin-1 str, a
+  constant, or a pyjson-held value). `pages.json` stores the bytes (base64) and `pages_byte_identical` compares them,
+  printing the first differing bytes.
+- One escaper: `html.escape(v, quote=True)`; Python's `html.escape(text)` defaults to `quote=True`, so every escape
+  site is the same function (hrefs included: no `urllib.parse.quote` anywhere in the pages; no script blocks, no
+  JSON in pages). Unescaped interpolations are exactly Python's: constants, `{k}` / `{t}` of the fixed nav and
+  admin lists, `banner` (render_banner's HTML), `body_html` of `_deny`, the page's own sub-parts.
+- The CSPs hash the style bytes with sha256 (`ring::digest`); the sheets are byte copies (Rust literals; each
+  compared with Python's in the test, and the CSP strings too, per domain).
+- Python `str(v)` of a portal field (`label`, `description`, `note`, `name` / `id` may be any JSON value) =
+  `py_repr_value` for non-strings (ints printed from pyjson's canonical text, floats `py_float_repr`); `x or default`
+  uses Python truthiness (`0`, `0.0`, `""`, `[]`, `{}`, `false`, `null` are falsy). `icon[:4]` = the first 4 code
+  points.
+- Python exceptions the pages raise → `Err(PageError::{KeyError, TypeError, ValueError})`; the server task answers
+  them as it answers a handler exception (R8: 500): `render_portal` (urlsplit's ValueError in `_safe_url`, a truthy
+  number / `true` as `urls` → TypeError), `app_name` (the same TypeError; urlsplit's ValueError is caught there as in
+  Python), `render_stepup_page` / `render_certificate_page` (KeyError for a method without words).
+- `render_needs_page` takes `now` (Python reads `time.time()` for the impersonated form's banner); the oracle pins
+  `time.time` to the vectors' clock.
+- `render_banner` takes the validated `ImpSession` (typed fields; Python's checks on `None` / non-str / bool
+  `until` are unreachable from it, its name / reason checks are kept). Minutes = `max(1, ceil((until - now) / 60))`
+  printed as Python's int, exactly (big ints via `num_bigint`). Difference (deny side, unreachable): a non-finite
+  `until` / `now` (Python: `math.ceil` raises → handler exception) returns `""`, which the caller denies.
+- `urlsplit` (CPython 3.15.3) ported for what the pages read. `_checknetloc`'s NFKC test is reduced to a 19-code-point
+  table: with `@ : # ?` removed, NFKC of a netloc contains `/ ? # @ :` exactly when one of its characters' NFKC
+  forms does (composition never produces or absorbs those ASCII characters), and `unicodedata.normalize` of each
+  character is pinned by `pages.json` (`nfkc_netloc_chars`, Unicode 17.0.0). A Python whose `unicodedata` changes
+  regenerates the table (`oracle.py --check` fails first). Bracketed hosts: IPvFuture `v<hex>.<any>` or an IPv6
+  address (`pyipaddress::is_ipv6_address`, CPython's `_ip_int_from_string` checks; an IPv4 address in brackets is a
+  ValueError). `.hostname` lowercases with `py_lower`; `_safe_url` / `app_name` lower it again, as Python does.
+- Seams for the server task: `render_portal(…, DOMAIN, …)` (its `_safe_url` uses `DOMAIN` = the `domain` argument,
+  `DOMAIN_OK` = `valid_hostname(domain)`), `app_name(load_portal_apps(path).0.as_deref(), host)`; the CSP header
+  values come from `portal_csp(Config::domain)` / `signin_csp()` / `signout_csp(Config::domain)` /
+  `signed_out_csp()` (Python computes them once at import; compute once at start-up too).
+- Inherited difference (Task 5, not new): a portal file holding something pyjson refuses (a lone surrogate escape,
+  NaN / Infinity) gives `apps` None in Rust ("The app list is not available yet.", `app_name` = the host) where
+  Python loads it and then may fail encoding the page (a lone surrogate) or print `nan` / `inf`. Display only: no
+  access decision reads the portal file.
+
 ## Error type
 
 `Config::from_env(get: &dyn Fn(&str) -> Option<OsString>, names: &[OsString]) -> Result<Config, ConfigError>`
@@ -617,7 +673,7 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 - Task 9 seams for the server task: one `CaFiles` (paths `GATE_YUBIKEY_CA_FILE` / `GATE_BROWSER_CA_FILE` as
   `CaPaths`), one `RevokedFile` (`GATE_REVOKED_FILE`) and `CrlCache::from_config` (None without lists); `run_forever`
   on its own tokio task with `warn_crl_coverage` as `on_first_read`; requests build a `Revocation` and only read.
-  Handler `_request_cert_serials` / `_cert_ok` (4214–4230) and the revocation block of `do_GET` are not ported here;
+  Handler `_request_cert_serials` / `_cert_ok` (4236–4252) and the revocation block of `do_GET` are not ported here;
   every `Err(Crash)` must be answered as Python's handler answers an exception, `Err(RevocationError)` as Python's
   `except RevocationError` (fail closed).
 - `Config::log_port` / `opened_prune_days` keep the stripped text (log lines print it, e.g. `08091`);
@@ -637,7 +693,7 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 
 `/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
 (`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `paths`, `public_guard`,
-`attributes`, `vpn`, `impersonation`, `certs`, `http_client`, `session`, `pki:<name>`, `pyprintable`,
+`attributes`, `vpn`, `impersonation`, `certs`, `http_client`, `session`, `pages`, `pki:<name>`, `pyprintable`,
 `pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `paths`
 (`tests/gate_diff/oracle_paths.py`, seed 6006): PathGroupsTest / PathFragmentTest's literal paths, 171 hostile
 paths, 10 long ones, 1662 UTF-8 byte-sequence paths, 5000 seeded paths from the brief's alphabet (+ overlong / fullwidth
@@ -666,3 +722,8 @@ fixtures in `tests/fixtures/pki/` (public certificates and CRLs only; `.gitignor
 `session` (`oracle_session.py`, seed 1111): 2359 tokens through `decode_jwt_payload` and PyJWT itself (exception
 class, `header_unsupported`, `unsupported`, else `repr(claims)`), 1352 identity-header cases, 5224 `return_path`
 and 2080 `stepup_url` calls, the URL helpers for 6 domains, 4480 `signout_refusal` cases, 114 `log_session_id`.
+`pages` (`oracle_pages.py`, seed 1112): per module loaded with PORTCULLIS_DOMAIN `example.com`, `a-b.example.org`,
+`""`, `bad_domain`, `<b>"x'&.com` — the constants and CSPs, `_safe_url` over 755 URLs × 3 `domains` lists, and every
+page (example.com in full, a seeded 24 of each list on the others) as UTF-8 bytes (base64) or the exception class;
+plus `html.escape` / `_svg_url` over the hostile corpus, 701 `urlsplit`s, 46 IPv6 texts, the NFKC netloc table and
+49 portal files × 12 hosts through `app_name`. 13.8 MB.
