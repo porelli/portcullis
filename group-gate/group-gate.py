@@ -18,14 +18,22 @@ Checks, run in order:
          auto_rebuild Vault puts new revocations only there until the next
          full rebuild), re-fetched every GATE_CRL_REFRESH_SECONDS (default
          60) in the background; the union of all of them and the file is
-         enforced. While no list is configured, a list has never been read,
-         or one is past its nextUpdate by more than an hour, no certificate
-         counts as a sign-in method; otherwise fetch errors keep the last
-         good CRL. GATE_CRL_URL / GATE_DELTA_CRL_URL (the old one-CA shape)
-         make the gate refuse to start. Once every list has first been
-         read, a CA file none of whose full (or delta) lists that CA issued
-         is logged as a WARNING (its certificates still count; start-up
-         only, never a refusal).
+         enforced. A fetched CRL counts only when it came without a
+         redirect, its issuer is GATE_YUBIKEY_CA_FILE's or
+         GATE_BROWSER_CA_FILE's subject and that CA's key verifies its
+         signature, it is its list's kind (delta or full) and it isn't
+         older than the last one that list accepted (CRL Number, else
+         thisUpdate; per process): anything else is a failed fetch
+         (CrlSource); a CA already bound to another list of the same kind
+         is refused too (one list per mount). Readiness is per CA: a
+         certificate counts as a sign-in method only while its own CA has
+         an accepted full AND delta list, none of them more than an hour
+         past its nextUpdate (no list configured: none counts); otherwise
+         fetch errors keep the last good CRL. GATE_CRL_URL /
+         GATE_DELTA_CRL_URL (the old one-CA shape) make the gate refuse to
+         start. Once every list has first been read, a CA file none of
+         whose full (or delta) lists that CA issued is logged as a WARNING
+         naming why its certificates don't count.
      Traefik's entrypoint deletes client-supplied X-Forwarded-Tls-Client-*
      headers, so the header only ever describes a cert Traefik verified.
   1. Sign-in template (policy file v6; checked LAST, after 2. and 3., so a
@@ -251,6 +259,11 @@ CRL_STALE_GRACE = 3600.0
 # start while one is set).
 OLD_CRL_VARIABLES = ("GATE_CRL_URL", "GATE_DELTA_CRL_URL")
 CRL_REFRESH_SECONDS = float(os.environ.get("GATE_CRL_REFRESH_SECONDS", "60"))
+# Each list's last accepted CRL Number / thisUpdate and CA key (CrlCache):
+# on group_gate_data, so a rolled-back list is refused across restarts too;
+# `./portcullis restore` deletes it (the restored Vault numbers again from
+# its snapshot). "" = kept in memory only.
+CRL_STATE_FILE = os.environ.get("GATE_CRL_STATE_FILE", "/data/crl-order.json")
 CERT_INFO_HEADER = "X-Forwarded-Tls-Client-Cert-Info"
 
 # A valid hostname (contract §4): lowercase, at least two labels, no port,
@@ -701,14 +714,44 @@ def load_portal_apps():
     return [a for a in doc["apps"] if isinstance(a, dict)], domains
 
 
+# A portal link's authority (_safe_url): an ASCII hostname, optionally
+# ":<digits>"; nothing else (no userinfo, brackets, "%", non-ASCII).
+SAFE_URL_AUTHORITY_RE = re.compile(r"([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?")
+
+
 def _safe_url(u, domains=()) -> str:
-    """https URLs on the main domain or one of `domains` only (anything
-    else is dropped)."""
+    """A portal link: `u` itself when it is an https URL on the main domain
+    or one of `domains`, else "" (the link is dropped). Fail closed: the
+    rule is narrow so that Python's urlsplit and a browser's (WHATWG) URL
+    parser can't see different hosts in a kept URL.
+
+    Kept only when all of these hold:
+    - `u` has no "\\" (WHATWG reads it as "/"), no C0 control or DEL
+      (0x00-0x1F, 0x7F: WHATWG drops tab/LF/CR anywhere) and no whitespace
+      (str.isspace(), Unicode spaces too);
+    - urlsplit's scheme is "https" (any case) and its authority is exactly
+      an ASCII host [A-Za-z0-9.-]+ with an optional ":<1-5 digits>" port
+      <= 65535: no userinfo ("@"), no "[...]", no "%", no non-ASCII
+      (full-width dots, IDNA mapping), no empty port;
+    - the host, lowercased, is a valid hostname (valid_hostname: no empty
+      label, no trailing dot) equal to the main domain or one of
+      `domains`, or under one of them ("." + domain).
+    The kept URL is returned unchanged."""
     if not isinstance(u, str) or not DOMAIN_OK:
         return ""
-    parts = urllib.parse.urlsplit(u)
-    host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or parts.username or not host:
+    if any(c == "\\" or ord(c) < 0x20 or c == "\x7f" or c.isspace() for c in u):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(u)
+    except ValueError:
+        return ""
+    if parts.scheme != "https":
+        return ""
+    m = SAFE_URL_AUTHORITY_RE.fullmatch(parts.netloc)
+    if m is None or (m.group(2) is not None and int(m.group(2)) > 65535):
+        return ""
+    host = m.group(1).lower()
+    if not valid_hostname(host):
         return ""
     if not any(host == d or host.endswith("." + d) for d in (DOMAIN, *domains)):
         return ""
@@ -3062,19 +3105,92 @@ def load_crl(data: bytes) -> x509.CertificateRevocationList:
 
 def parse_crl(data: bytes) -> Tuple[FrozenSet[int], Optional[float]]:
     """(revoked serial numbers, nextUpdate epoch or None) from an X.509 CRL
-    (DER, or PEM). Malformed input raises ValueError.
+    (DER, or PEM). Malformed input raises ValueError. Parsing only: a
+    fetched CRL counts after CrlSource's checks (verify_crl, the order)."""
+    return _crl_content(load_crl(data))
 
-    The CRL signature is not verified: it is fetched from Vault over the
-    internal network, and it can only ever ADD denials.
-    """
-    crl = load_crl(data)
+
+def _crl_content(crl: x509.CertificateRevocationList) -> Tuple[FrozenSet[int], Optional[float]]:
     next_update = crl.next_update_utc
     return (frozenset(entry.serial_number for entry in crl),
             next_update.timestamp() if next_update else None)
 
 
+class CrlRefused(Exception):
+    """A fetched CRL that must not replace the last good one."""
+
+
+def _crl_ext(crl: x509.CertificateRevocationList, cls) -> Optional[int]:
+    """The integer of a CRL Number / Delta CRL Indicator extension, or None."""
+    try:
+        ext = crl.extensions.get_extension_for_class(cls).value
+    except x509.ExtensionNotFound:
+        return None
+    return ext.crl_number
+
+
+def _key_id(cert: x509.Certificate) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+    return hashlib.sha256(cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).digest()
+
+
+def verify_crl(crl: x509.CertificateRevocationList, delta: bool) -> x509.Certificate:
+    """The configured CA certificate (GATE_YUBIKEY_CA_FILE /
+    GATE_BROWSER_CA_FILE, ca_certificate: an empty, missing or unreadable
+    file is no CA) whose subject is `crl`'s issuer AND whose key verifies
+    its signature. Vault signs each mount's CRLs with that mount's one
+    issuer — the CA certificate exported to the file. The list's kind must
+    match too: a delta list (GATE_DELTA_CRL_URLS) has a Delta CRL
+    Indicator, a full one none. Raises CrlRefused."""
+    base = _crl_ext(crl, x509.DeltaCRLIndicator)
+    if delta and base is None:
+        raise CrlRefused("not a delta CRL (no Delta CRL Indicator)")
+    if not delta and base is not None:
+        raise CrlRefused("a delta CRL where a full CRL is expected")
+    named = False
+    for path in (YUBIKEY_CA_FILE, BROWSER_CA_FILE):
+        ca = ca_certificate(path)
+        if ca is None or ca.subject != crl.issuer:
+            continue
+        named = True
+        if crl.is_signature_valid(ca.public_key()):
+            return ca
+    if named:
+        raise CrlRefused(f"signature doesn't verify with the CA {crl.issuer.rfc4514_string()!r}")
+    raise CrlRefused(f"issuer {crl.issuer.rfc4514_string()!r} is not a configured CA")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx answer is a failed fetch (HTTPError), never followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_CRL_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class CrlSource:
-    """One CRL URL: last good serials / nextUpdate, kept across fetch errors."""
+    """One CRL URL: last good serials / nextUpdate, kept across fetch errors.
+
+    A fetched CRL replaces the last good one only when (refuse more, never
+    allow more; anything else is a failed fetch):
+      - it came without a redirect;
+      - a configured CA issued and signed it, and it is the list's kind
+        (verify_crl);
+      - it isn't older than the last one this list accepted from the same
+        CA: by CRL Number when both have one (lower = refused), else by
+        thisUpdate (earlier = refused); equal is accepted; a list without a
+        number after a numbered one is refused (Vault always numbers them);
+        another configured CA's list (the other mount's, at this URL) is
+        refused; a CA certificate whose key changed (`pki setup --force`)
+        starts a new baseline. Kept across restarts in CrlCache's state
+        file (a restore deletes it: a fresh start);
+      - no other list of the same kind is bound to that CA already.
+    A delta whose base CRL number is newer than every full list of the same
+    CA accepted so far keeps the previous delta's serials too (they moved
+    into a full list this gate hasn't read yet)."""
 
     def __init__(self, url: str, delta: bool = False):
         self.url = url
@@ -3084,13 +3200,65 @@ class CrlSource:
         self.last_error: Optional[str] = None
         self.last_success: float = 0.0      # epoch of the last good fetch (0 = never)
         self.next_update: Optional[float] = None  # the CRL's own nextUpdate
+        self.number: Optional[int] = None   # the last good CRL's CRL Number
+        self.this_update: Optional[float] = None  # ... and thisUpdate
+        self.ca_key: Optional[bytes] = None  # sha256 of the verifying CA's key
+        self.issuer_text: str = "?"         # its issuer, for messages (also from the state file)
 
-    def refresh(self) -> bool:
+    @property
+    def state_key(self) -> str:
+        return f"{'delta' if self.delta else 'full'} {self.url}"
+
+    def order_state(self) -> Optional[dict]:
+        """The order this list keeps (CrlCache's state file), or None."""
+        if self.ca_key is None:
+            return None
+        return {"ca_key": self.ca_key.hex(), "issuer": self.issuer_text,
+                "number": self.number, "this_update": self.this_update}
+
+    def _check_order(self, ca_key: bytes, issuer: x509.Name, number: Optional[int], this_update: float) -> None:
+        if self.ca_key is None:
+            return
+        if ca_key != self.ca_key:
+            configured = {_key_id(ca) for ca in (ca_certificate(YUBIKEY_CA_FILE), ca_certificate(BROWSER_CA_FILE))
+                          if ca is not None}
+            if self.ca_key in configured:
+                raise CrlRefused(f"issuer {issuer.rfc4514_string()!r} is not this list's CA "
+                                 f"{self.issuer_text!r}")
+            return  # that CA is gone (new CA files): a new baseline
+        if self.number is not None and number is None:
+            raise CrlRefused(f"no CRL number after CRL number {self.number}")
+        if self.number is not None and number is not None:
+            if number < self.number:
+                raise CrlRefused(f"older CRL number {number} < {self.number}")
+        elif self.this_update is not None and this_update < self.this_update:
+            raise CrlRefused("older thisUpdate than the last accepted CRL")
+
+    def refresh(self, cache: Optional["CrlCache"] = None) -> bool:
+        """cache: the CrlCache this list belongs to (its other lists: the
+        one-list-per-CA rule and the delta's base check)."""
         try:
-            with urllib.request.urlopen(self.url, timeout=5) as resp:
+            with _CRL_OPENER.open(self.url, timeout=5) as resp:
                 data = resp.read(16 * 1024 * 1024)
-            serials, next_update = parse_crl(data)
-            issuer = load_crl(data).issuer
+            crl = load_crl(data)
+            serials, next_update = _crl_content(crl)
+            ca = verify_crl(crl, self.delta)
+            ca_key, number = _key_id(ca), _crl_ext(crl, x509.CRLNumber)
+            this_update = crl.last_update_utc.timestamp()
+            self._check_order(ca_key, crl.issuer, number, this_update)
+            # One list of each kind per CA (one per mount): a CA another list
+            # of this kind already has is refused here, so a duplicate (the
+            # other mount's list at this URL) never takes this list's place.
+            if cache is not None and ca_key != self.ca_key and any(
+                    o is not self and o.delta == self.delta and o.last_success > 0 and o.ca_key == ca_key
+                    for o in cache.sources):
+                raise CrlRefused(f"the CA {crl.issuer.rfc4514_string()!r} already has a "
+                                 f"{'delta' if self.delta else 'full'} list at another URL")
+            if self.delta and self.ca_key == ca_key:
+                base = _crl_ext(crl, x509.DeltaCRLIndicator)
+                have = cache.full_number(ca_key) if cache is not None else None
+                if have is None or base > have:
+                    serials = serials | self.serials
         except Exception as e:  # noqa: BLE001 — any failure keeps the last good CRL
             METRICS.inc("group_gate_crl_fetch_failures_total")
             err = f"{type(e).__name__}: {e}"
@@ -3103,7 +3271,8 @@ class CrlSource:
             print(f"group-gate: CRL loaded from {self.url}: {len(serials)} revoked serial(s)", flush=True)
         self.serials = serials
         self.next_update = next_update
-        self.issuer = issuer
+        self.issuer, self.issuer_text = crl.issuer, crl.issuer.rfc4514_string()
+        self.number, self.this_update, self.ca_key = number, this_update, ca_key
         self.last_success = time.time()
         self.last_error = None
         return True
@@ -3125,26 +3294,130 @@ class CrlCache:
     delta into the (about to be fetched) full CRL — never out of both.
 
     Freshness for /metrics is the WORST of the sources: oldest successful
-    fetch, earliest nextUpdate. `ready`: every list has been read at least
-    once — until then no certificate counts as a sign-in method (an
-    unreadable CRL list fails closed); afterwards a failed fetch keeps the
-    last good list.
+    fetch, earliest nextUpdate. Readiness is per CA (`ready_for`): a CA's
+    certificates count only while a full and a delta list of that CA are
+    accepted and fresh — so a list that is missing, unread, refused or
+    stale stops only its own CA's certificates (fail closed), and the other
+    mount's list served at this mount's URL can only deny. Afterwards a
+    failed fetch keeps the last good list. `ready` (every list read and
+    fresh) is diagnostic only.
     """
 
-    def __init__(self, urls: List[str], interval: float, delta_urls: List[str] = ()):
+    def __init__(self, urls: List[str], interval: float, delta_urls: List[str] = (),
+                 state_file: Optional[str] = None):
         self.sources = [CrlSource(u, delta=True) for u in delta_urls] + [CrlSource(u) for u in urls]
         self.urls = list(urls)
         self.interval = max(interval, 1.0)
+        # The order state (CRL_STATE_FILE): each list's last accepted CRL
+        # Number / thisUpdate and CA key, so a rolled-back list is refused
+        # after a restart too. None = in memory only.
+        self.state_file = state_file or None
+        self._saved: str = self._state_doc()  # nothing accepted yet: nothing to write
+        self._save_error: Optional[str] = None
+        if self.state_file:
+            self._load_state()
+
+    def _load_state(self) -> None:
+        """Each list's order from the state file. Missing = a fresh start;
+        unreadable or malformed = a fresh start with one WARNING (never a
+        refusal to start: the lists are still verified, only a rollback
+        across this restart goes unnoticed)."""
+        try:
+            # O_NOFOLLOW: a symlink in its place is refused; O_NONBLOCK: a
+            # FIFO there doesn't block the start (and isn't a regular file).
+            fd = os.open(self.state_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                         | getattr(os, "O_CLOEXEC", 0))
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise ValueError("not a regular file")
+                doc = json.loads(f.read(1024 * 1024).decode("utf-8"))
+            lists = doc["lists"] if isinstance(doc, dict) and doc.get("version") == 1 else None
+            if not isinstance(lists, dict):
+                raise ValueError("not a version 1 document with a lists object")
+            loaded = {}
+            for key, ent in lists.items():
+                if not (isinstance(ent, dict) and isinstance(ent.get("ca_key"), str)
+                        and re.fullmatch(r"[0-9a-f]{64}", ent["ca_key"]) and isinstance(ent.get("issuer"), str)
+                        and (ent.get("number") is None
+                             or (isinstance(ent["number"], int) and not isinstance(ent["number"], bool)
+                                 and ent["number"] >= 0))
+                        and isinstance(ent.get("this_update"), (int, float))
+                        and not isinstance(ent["this_update"], bool)
+                        and math.isfinite(ent["this_update"])):
+                    raise ValueError(f"malformed entry {key!r}")
+                loaded[key] = ent
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"group-gate: WARNING the CRL order state {self.state_file} is unreadable or corrupt "
+                  f"({type(e).__name__}: {e}); starting fresh", flush=True)
+            return
+        for src in self.sources:
+            ent = loaded.get(src.state_key)
+            if ent is not None:
+                src.ca_key, src.issuer_text = bytes.fromhex(ent["ca_key"]), ent["issuer"]
+                src.number, src.this_update = ent["number"], float(ent["this_update"])
+        self._saved = self._state_doc()
+
+    def _state_doc(self) -> str:
+        lists = {src.state_key: st for src in self.sources if (st := src.order_state()) is not None}
+        return json.dumps({"version": 1, "lists": lists}, sort_keys=True)
+
+    def _save_state(self) -> None:
+        """Writes the state when an accepted list changed it: atomically
+        (a temp file, then rename), mode 0640. A failure is logged once
+        (until it works again) and never stops a list counting."""
+        doc = self._state_doc()
+        if not self.state_file or doc == self._saved:
+            return
+        tmp = self.state_file + ".tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+                         | getattr(os, "O_CLOEXEC", 0), 0o640)
+            try:
+                os.fchmod(fd, 0o640)
+                os.write(fd, doc.encode())
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, self.state_file)
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            err = f"{type(e).__name__}: {e}"
+            if err != self._save_error:
+                print(f"group-gate: WARNING cannot save the CRL order state {self.state_file} ({err}); "
+                      f"a restart won't know the lists' order", flush=True)
+            self._save_error = err
+            return
+        self._saved, self._save_error = doc, None
+
+    @staticmethod
+    def _fresh(src: CrlSource, now: float) -> bool:
+        """Read, and not past its nextUpdate plus CRL_STALE_GRACE (Keycloak's
+        crl-abort-if-non-updated); a list without nextUpdate never is."""
+        return src.last_success > 0 and src.next_update is not None and now <= src.next_update + CRL_STALE_GRACE
 
     @property
     def ready(self) -> bool:
-        """Every list has been read, and none is past its nextUpdate plus
-        CRL_STALE_GRACE (Keycloak's crl-abort-if-non-updated); a list
-        without nextUpdate is never ready."""
+        """Every list has been read and none is stale (diagnostic; the
+        decision is ready_for)."""
         now = time.time()
-        return bool(self.sources) and all(
-            src.last_success > 0 and src.next_update is not None and now <= src.next_update + CRL_STALE_GRACE
-            for src in self.sources)
+        return bool(self.sources) and all(self._fresh(src, now) for src in self.sources)
+
+    def ready_for(self, ca: Optional[x509.Certificate]) -> bool:
+        """The certificates CA `ca` issued may count: a full list AND a
+        delta list issued and signed by this CA (its current key) are
+        accepted, and every accepted list of it is fresh. No CA: False."""
+        if ca is None:
+            return False
+        now, key = time.time(), _key_id(ca)
+        own = [src for src in self.sources
+               if src.last_success > 0 and src.ca_key == key and src.issuer == ca.subject]
+        return (any(not src.delta for src in own) and any(src.delta for src in own)
+                and all(self._fresh(src, now) for src in own))
 
     @property
     def serials(self) -> FrozenSet[int]:
@@ -3162,8 +3435,17 @@ class CrlCache:
         known = [src.next_update for src in self.sources if src.next_update]
         return min(known) if known else None
 
+    def full_number(self, ca_key: bytes) -> Optional[int]:
+        """The newest CRL number among the full lists accepted (since this
+        start) from the CA with key `ca_key` (by key, not name: a CA file
+        changed by `pki setup --force` keeps its name)."""
+        known = [src.number for src in self.sources
+                 if not src.delta and src.last_success > 0 and src.ca_key == ca_key and src.number is not None]
+        return max(known) if known else None
+
     def refresh(self) -> bool:
-        results = [src.refresh() for src in self.sources]
+        results = [src.refresh(self) for src in self.sources]
+        self._save_state()
         return all(results)
 
     def run_forever(self, on_first_read=None):
@@ -3182,7 +3464,8 @@ class CrlCache:
             time.sleep(self.interval)
 
 
-CRL_CACHE: Optional[CrlCache] = (CrlCache(CRL_URLS, CRL_REFRESH_SECONDS, DELTA_CRL_URLS)
+CRL_CACHE: Optional[CrlCache] = (CrlCache(CRL_URLS, CRL_REFRESH_SECONDS, DELTA_CRL_URLS,
+                                          state_file=CRL_STATE_FILE)
                                  if CRL_URLS or DELTA_CRL_URLS else None)
 
 
@@ -3195,22 +3478,29 @@ def revoked_serials() -> FrozenSet[int]:
     return serials
 
 
-def crl_ready() -> bool:
-    """Certificates may count: CRL lists are configured, every one has been
-    read and none is stale (CrlCache.ready). No list configured: no
-    certificate counts (fail closed)."""
-    return CRL_CACHE is not None and CRL_CACHE.ready
+CERT_METHOD_CA_FILES = {"yubikey_cert": lambda: YUBIKEY_CA_FILE, "browser_cert": lambda: BROWSER_CA_FILE}
+
+
+def crl_ready(method: Optional[str] = None) -> bool:
+    """Certificates of `method` (yubikey_cert: GATE_YUBIKEY_CA_FILE's,
+    browser_cert: GATE_BROWSER_CA_FILE's) may count: that CA has an
+    accepted, fresh full and delta list of its own (CrlCache.ready_for).
+    No method: every certificate kind may (both CAs; diagnostics). No list
+    configured: no certificate counts (fail closed)."""
+    if CRL_CACHE is None:
+        return False
+    methods = [method] if method is not None else list(CERT_METHOD_CA_FILES)
+    return all(m in CERT_METHOD_CA_FILES and CRL_CACHE.ready_for(ca_certificate(CERT_METHOD_CA_FILES[m]()))
+               for m in methods)
 
 
 def crl_coverage_problems(cache: Optional[CrlCache] = None) -> List[str]:
     """For each CA file whose certificate loads: the configured lists
     (full: GATE_CRL_URLS, delta: GATE_DELTA_CRL_URLS) none of whose last
-    good CRLs that CA issued (compared by issuer name). crl_ready() needs
-    every configured list, not one per CA, so such a CA's certificates
-    still count, revoked through GATE_REVOKED_FILE alone (and the delta
-    for a missing full list): worth a start-up warning, never a refusal.
-    Meaningful once every list has been read; no cache = no lists (warned
-    about separately)."""
+    good CRLs that CA issued (compared by issuer name). Readiness is per
+    CA (CrlCache.ready_for), so such a CA's certificates don't count: the
+    start-up warning names why. Meaningful once every list has been read;
+    no cache = no lists (warned about separately)."""
     cache = CRL_CACHE if cache is None else cache
     if cache is None:
         return []
@@ -3222,11 +3512,8 @@ def crl_coverage_problems(cache: Optional[CrlCache] = None) -> List[str]:
         missing = [var for var, delta in (("GATE_CRL_URLS", False), ("GATE_DELTA_CRL_URLS", True))
                    if not any(src.delta == delta and src.issuer == ca.subject for src in cache.sources)]
         if missing:
-            left = {2: "GATE_REVOKED_FILE alone",
-                    1: ("its delta CRL and GATE_REVOKED_FILE only" if "GATE_CRL_URLS" in missing
-                        else "its full CRL and GATE_REVOKED_FILE only (until a full rebuild)")}[len(missing)]
             out.append(f"no list in {' / '.join(missing)} is a CRL of the {label} CA {ca_subject_cn(path)!r} "
-                       f"({path}): its certificates count with revocations from {left}")
+                       f"({path}): its certificates don't count until one is")
     return out
 
 
@@ -3421,15 +3708,16 @@ def bound_cert_method(leaf: Optional[x509.Certificate], username: str,
     """The certificate method `leaf` binds for `username` on this request,
     or None: its kind (leaf_method), its CN exactly the username
     (leaf_user), inside its validity, its serial in no revocation list
-    (an unreadable serial file: None) and every CRL list ready
-    (crl_ready: configured, read, not past nextUpdate + grace)."""
+    (an unreadable serial file: None) and its own CA's lists ready
+    (crl_ready(method): a full and a delta list of that CA accepted, not
+    past nextUpdate + grace)."""
     method = leaf_method(leaf)
     if method is None or not username or leaf_user(leaf) != username:
         return None
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if not leaf.not_valid_before_utc <= now <= leaf.not_valid_after_utc:
         return None
-    if not crl_ready():
+    if not crl_ready(method):
         return None
     try:
         if leaf.serial_number in revoked_serials():
@@ -4109,7 +4397,7 @@ class Handler(BaseHTTPRequestHandler):
             self._signin_answer(render_certificate_page(app, ask), "present_certificate",
                                 f"PRESENT-CERTIFICATE {what} method={ask} cert_kind={kind_of_cert} "
                                 f"cert_cn={cert_cn!r} token_user={claims.get('preferred_username')!r} "
-                                f"cert_ok={cert_ok} crl_ready={crl_ready()}")
+                                f"cert_ok={cert_ok} crl_ready={crl_ready(ask)}")
             return True
         # A setup-link session (amr `inv`) is treated as not known in
         # `people` (contract §5): it has just registered a passkey the

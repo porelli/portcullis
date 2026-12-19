@@ -1060,6 +1060,38 @@ _kube_restore_volume_t26() {
   return "$rc"
 }
 
+# _kube_drop_crl_state — restore's _restore_drop_crl_state on kubernetes
+# (called by _backup_restore_kube after the volumes): crl-order.json
+# deleted, as group-gate, from the group-gate-data PVC and from every HA
+# replica's `data` claim (StatefulSet claims labelled
+# portcullis.io/component=group-gate, which restore doesn't otherwise touch).
+# Every claim is tried (one on a node that is down doesn't keep the others'
+# state); each failure is a warning naming the claim and its manual
+# removal, and the result is 1 when any failed.
+_kube_drop_crl_state() {
+  local ns pvcs p pod rc=0 k
+  ns="$(kube_ns)"
+  k="kubectl --context ${PORTCULLIS_KUBE_CONTEXT:-<context>} -n $ns"
+  info "Starting group-gate's CRL order afresh..."
+  if ! pvcs="$(kube_ctl -n "$ns" get pvc -l portcullis.io/component=group-gate -o jsonpath='{.items[*].metadata.name}')"; then
+    warn "cannot list group-gate's HA data claims: /data/crl-order.json on them was not deleted. For each replica group-gate-<n>: $k exec group-gate-<n> -- rm -f /data/crl-order.json && $k delete pod group-gate-<n>"
+    pvcs="" rc=1
+  fi
+  ! _kube_volume_exists group_gate_data || pvcs="$(kube_pvc_name group_gate_data) $pvcs"
+  for p in $pvcs; do
+    if pod="$(_kube_helper_pod "$p" "$(kube_volume_owner group_gate_data "$CT_UID_GROUP_GATE" "$CT_UID_HUB")" rw "$PORTCULLIS_HELPER_IMAGE")"; then
+      kube_ctl -n "$ns" exec "$pod" -- rm -f /vol/crl-order.json /vol/crl-order.json.tmp && { _kube_helper_done "$pod"; continue; }
+      _kube_helper_done "$pod"
+    fi
+    rc=1
+    case "$p" in
+      data-*) warn "the claim $p: could not delete group-gate's /data/crl-order.json there. Once ${p#data-} runs: $k exec ${p#data-} -- rm -f /data/crl-order.json && $k delete pod ${p#data-}" ;;
+      *) warn "the PVC $p: could not delete group-gate's /data/crl-order.json there. Once group-gate runs: $k exec deploy/group-gate -- rm -f /data/crl-order.json && $k rollout restart deploy/group-gate" ;;
+    esac
+  done
+  return "$rc"
+}
+
 # _kube_quantity_kib <quantity> — a Kubernetes storage quantity (Ki Mi Gi Ti
 # Pi, k M G T P, or bytes) in KiB, rounded down; nothing for anything else.
 _kube_quantity_kib() {
