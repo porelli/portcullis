@@ -1663,15 +1663,17 @@
     {
       "alternatives": [
         64,
+        8,
         32
       ],
       "error": null,
       "error_on": "'yubikey_cert' is not switched on",
-      "evals": "0/yubikey_cert 1/- 0/yubikey_cert 0/security_key 0/- 0/security_key 0/security_key 0/yubikey_cert 0/- 0/yubikey_cert 0/security_key 0/yubikey_cert 0/yubikey_cert 0/yubikey_cert 0/yubikey_cert 0/- 0/yubikey_cert 0/yubikey_cert 0/- 1/security_key",
+      "evals": "0/yubikey_cert 1/- 0/yubikey_cert 0/security_key 0/- 0/security_key 0/browser_cert 0/yubikey_cert 0/- 0/yubikey_cert 1/security_key 0/yubikey_cert 0/yubikey_cert 0/yubikey_cert 0/yubikey_cert 0/browser_cert 0/yubikey_cert 0/yubikey_cert 0/- 1/browser_cert",
       "on": 13,
       "rule": {
         "items": [
           "yubikey_cert",
+          "browser_cert",
           "security_key"
         ],
         "op": "any"

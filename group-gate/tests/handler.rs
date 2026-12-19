@@ -704,7 +704,9 @@ fn portal_doc() -> Value {
          "urls": [{"label": "Open", "url": "https://wiki.example.com/"}], "access_group": "users_wiki"},
         {"id": "open", "name": "Open app", "urls": [{"label": "Go", "url": "https://open.example.com/"},
                                                      {"label": "bad", "url": "javascript:alert(1)"},
-                                                     {"label": "foreign", "url": "https://evil.org/"}],
+                                                     {"label": "foreign", "url": "https://evil.org/"},
+                                                     {"label": "slash", "url": "https://evil.org\\.example.com/"},
+                                                     {"label": "ipv6", "url": "https://[::1].example.com/"}],
          "access_group": ""},
         {"id": "secret", "name": "Secret", "urls": [{"label": "S", "url": "https://secret.example.com/"}],
          "access_group": "users_secret"}]})
@@ -720,6 +722,8 @@ fn portal_filters_and_escapes() {
     assert!(body.contains("https://open.example.com/"));
     assert!(!body.contains("javascript:"));
     assert!(!body.contains("evil.org"));
+    assert!(!body.contains(">slash<"));
+    assert!(!body.contains("[::1]")); // dropped, and the page still renders
     assert!(!body.contains("Secret"));
     assert!(!body.contains("hub.example.com"));
     assert!(body.contains("Signed in as <strong>bob</strong>"));

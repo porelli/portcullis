@@ -1,7 +1,7 @@
 //! pages.rs against the oracle's vectors (tests/vectors/pages.json):
 //! every page group-gate.py renders, as the UTF-8 bytes its handler
-//! writes, plus the CSP values, urlsplit / _safe_url, IPv6 validity and
-//! the NFKC netloc table.
+//! writes, plus the CSP values, urlsplit / _safe_url (and the code points
+//! it refuses), IPv6 validity and the NFKC netloc table.
 
 #![allow(
     clippy::unwrap_used,
@@ -251,13 +251,172 @@ fn safe_url_matches_python() {
         for case in d["safe_url"].as_array().unwrap() {
             let u = PyValue::from_serde(&case["url"]).unwrap();
             let got = safe_url(Some(&u), domain, &strings(&case["domains"]));
+            // Python's _safe_url never raises (PR #166 catches urlsplit's ValueError).
             check_page(
-                got,
+                Ok(got),
                 &case["out"],
                 &format!("_safe_url({}) on {domain:?}", case["url"]),
             );
         }
     }
+}
+
+// SafeUrlTest (tests/test_group_gate.py, PR #166), on example.com with
+// the enrolled domain team-b.test.
+
+fn safe(u: &str) -> String {
+    safe_url(
+        Some(&PyValue::String(u.to_string())),
+        "example.com",
+        &["team-b.test".to_string()],
+    )
+}
+
+#[test]
+fn safe_url_ordinary_urls_kept_unchanged() {
+    for u in [
+        "https://wiki.example.com/",
+        "https://example.com",
+        "https://example.com/",
+        "https://WIKI.Example.COM/Path?q=1#frag",
+        "HTTPS://wiki.example.com/",
+        "https://a.b.example.com:8443/x/%2e%2e/y?next=https://evil.org/#@evil.org",
+        "https://wiki.example.com:443/",
+        "https://wiki.example.com:65535/",
+        "https://xn--e1afmkfd.example.com/",
+        "https://app.team-b.test/",
+        "https://team-b.test/x",
+    ] {
+        assert_eq!(safe(u), u, "{u:?}");
+    }
+}
+
+#[test]
+fn safe_url_backslash_refused() {
+    for u in [
+        "https://evil.example\\.example.com/",
+        "https://evil.org\\.example.com/",
+        "https://wiki.example.com\\@evil.org/",
+        "https://wiki.example.com/\\evil.org",
+        "https:\\\\wiki.example.com/",
+        "https:/\\wiki.example.com/",
+    ] {
+        assert_eq!(safe(u), "", "{u:?}");
+    }
+}
+
+#[test]
+fn safe_url_controls_and_whitespace_refused() {
+    let chars: Vec<char> = (0u8..0x20)
+        .map(char::from)
+        .chain([
+            '\x7f', ' ', '\u{a0}', '\u{85}', '\u{1680}', '\u{2000}', '\u{2028}', '\u{2029}',
+            '\u{202f}', '\u{205f}', '\u{3000}',
+        ])
+        .collect();
+    for c in chars {
+        for u in [
+            format!("https://evil.org{c}.example.com/"),
+            format!("https://wiki.example.com{c}/"),
+            format!("{c}https://wiki.example.com/"),
+            format!("https://wiki.example.com/{c}"),
+            format!("https:/{c}/wiki.example.com/"),
+            format!("https://wiki.example.com/x{c}"),
+        ] {
+            assert_eq!(safe(&u), "", "{u:?}");
+        }
+    }
+}
+
+#[test]
+fn safe_url_non_ascii_and_encoded_hosts_refused() {
+    for u in [
+        "https://wiki.example\u{ff0e}com/",
+        "https://wiki\u{3002}example.com/",
+        "https://evil.org\u{ff3c}.example.com/",
+        "https://evil.org\u{ff0f}.example.com/",
+        "https://evil.org\u{ff20}wiki.example.com/",
+        "https://\u{ff57}iki.example.com/",
+        "https://wiki.exampl\u{e9}.com/",
+        "https://wi\u{ad}ki.example.com/",
+        "https://wi\u{200b}ki.example.com/",
+        "https://evil.org%5C.example.com/",
+        "https://evil.org%5c.example.com/",
+        "https://evil.org%2F.example.com/",
+        "https://evil%2Eorg.example.com/",
+        "https://wiki.example%2Ecom/",
+        "https://evil.org%40wiki.example.com/",
+        "https://wiki.example.com%3A443/",
+        "https://%77iki.example.com/",
+    ] {
+        assert_eq!(safe(u), "", "{u:?}");
+    }
+}
+
+#[test]
+fn safe_url_authority_tricks_refused() {
+    for u in [
+        "https://user@wiki.example.com/",
+        "https://user:pw@wiki.example.com/",
+        "https://@wiki.example.com/",
+        "https://example.com@evil.org/",
+        "https://[::1]/",
+        "https://[::1].example.com/",
+        "https://x[::1].example.com/",
+        "https://wiki.example.com]/",
+        "https://wiki.example.com[/",
+        "https://wiki.example.com:/",
+        "https://wiki.example.com:65536/",
+        "https://wiki.example.com::443/",
+        "https://wiki.example.com:+443/",
+        "https://wiki.example.com./",
+        "https://wiki..example.com/",
+        "https://.wiki.example.com/",
+        "https://_wiki.example.com/",
+        "https://example.com.evil.org/",
+        "https://evilexample.com/",
+        "https:wiki.example.com/",
+        "https:/wiki.example.com/",
+        "https:///wiki.example.com/",
+        "//wiki.example.com/",
+        "http://wiki.example.com/",
+        "javascript:alert(1)//wiki.example.com/",
+        "https://evil.org#@wiki.example.com/",
+        "https://evil.org?@wiki.example.com/",
+        "https://evil.org/.example.com",
+    ] {
+        assert_eq!(safe(u), "", "{u:?}");
+    }
+    let team = ["team-b.test".to_string()];
+    assert_eq!(safe_url(None, "example.com", &team), "");
+    assert_eq!(
+        safe_url(Some(&PyValue::Int("7".to_string())), "example.com", &team),
+        ""
+    );
+}
+
+/// Every code point `_safe_url` refuses after a kept URL (`\`, C0, DEL,
+/// `str.isspace()`), over the whole code-point range.
+#[test]
+fn safe_url_refused_chars_match_python() {
+    let probe = s(&VECTORS["safe_url_probe"]);
+    let want: Vec<u32> = VECTORS["safe_url_refused_chars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| u32::try_from(c.as_u64().unwrap()).unwrap())
+        .collect();
+    let domain = s(&VECTORS["domains"][0]["domain"]);
+    assert_eq!(domain, "example.com");
+    let got: Vec<u32> = (0..0x11_0000u32)
+        .filter_map(char::from_u32)
+        .filter(|&c| {
+            let u = PyValue::String(format!("{probe}{c}"));
+            safe_url(Some(&u), domain, &[]).is_empty()
+        })
+        .map(u32::from)
+        .collect();
+    assert_eq!(got, want);
 }
 
 #[test]

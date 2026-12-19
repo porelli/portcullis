@@ -132,10 +132,10 @@ This document tracks the porting progress from the Python implementation to Rust
 | `_form_action`, `PORTAL_CSP` (790–800), `SIGNIN_CSP`, `SIGNOUT_CSP` (3567–3572), `SIGNED_OUT_CSP` (3829) | `pages::form_action(domain)`, `portal_csp(domain)`, `signin_csp()`, `signout_csp(domain)`, `signed_out_csp()` (sha256 via `ring::digest` over the same bytes the pages inline) | same, 5 domains (3 invalid: `form-action 'none'`) |
 | `urllib.parse.urlsplit` (`.scheme`, `.netloc`, `.username`, `.hostname`, its ValueErrors) | `pyurl::urlsplit(&str) -> Result<SplitUrl, UrlValueError>`, `SplitUrl::{username, hostname}`, `NFKC_NETLOC` | `urlsplit_ipv6_and_nfkc_match_python` (701 URLs, 78 ValueErrors; the NFKC table vs `unicodedata` 17.0.0) |
 | `ipaddress.IPv6Address(text)` (validity only) | `pyipaddress::is_ipv6_address` | same (46 texts) |
-| `_safe_url(u, domains)` (704) | `pages::safe_url(Option<&PyValue>, domain, &[String]) -> Result<String, PageError>` (`DOMAIN` = `domain`) | `safe_url_matches_python` (3775 calls, 252 ValueErrors) |
+| `SAFE_URL_AUTHORITY_RE`, `_safe_url(u, domains)` (719–758, PR #166) | `pages::safe_url(Option<&PyValue>, domain, &[String]) -> String` (`DOMAIN` = `domain`; Python's order: `\` / C0 / DEL / `py_isspace` → `urlsplit` ValueError = "" → scheme `https` → private `safe_authority` = the regex's fullmatch + port ≤ 65535 → `valid_hostname` of the ASCII-lowercased host → domain match; never raises) | `safe_url_matches_python` (8525 calls: 1705 per domain = 251 URLs × 3 `domains` lists, 475 `SAFE_URL_HOSTILE` × 2, 2 non-strings), `safe_url_refused_chars_match_python` (every code point after a kept URL, whole range), the five `safe_url_*` SafeUrlTest ports; differential fuzz 2,782,208 URLs (PR #166's 1,086,682-URL corpus + Task 11 review's + 400k random authorities), 0 mismatches |
 | `impersonation_stop_url`, `render_banner(rec, now, domain)` (2491–2512) | `pages::impersonation_stop_url`, `render_banner(&ImpSession, now, domain) -> String` | `pages_byte_identical` (banner: 14 records × 14 clocks, minutes up to a 299-digit int) |
 | `render_vpn_page(text)` (2253) | `pages::render_vpn_page(&str) -> String` | `pages_byte_identical` |
-| `signout_form`, `render_site_bar`, `render_portal` (890–985) | `pages::signout_form(domain, label, el_id, cls)`, `render_site_bar(user, domain, admin, impersonated, current)`, `render_portal(user, &BTreeSet<String>, Option<&[PyMap]>, domain, &[String], banner, impersonated) -> Result<String, PageError>` | `pages_byte_identical` (portal: 386 on example.com + 96 on the other domains: BrandingTest / SignOutTest / ImpersonationTest inputs, 140 seeded documents with every JSON type in every field; 43 Python exceptions) |
+| `signout_form`, `render_site_bar`, `render_portal` (890–985) | `pages::signout_form(domain, label, el_id, cls)`, `render_site_bar(user, domain, admin, impersonated, current)`, `render_portal(user, &BTreeSet<String>, Option<&[PyMap]>, domain, &[String], banner, impersonated) -> Result<String, PageError>` | `pages_byte_identical` (portal: 386 on example.com + 96 on the other domains: BrandingTest / SignOutTest / ImpersonationTest inputs, 140 seeded documents with every JSON type in every field; 5 Python exceptions, all TypeError — the 39 ValueErrors before PR #166 now render) |
 | `METHOD_WORDS`, `_canonical`, `_methods_html` (3553–3583) | `pages::method_words(&str) -> Option<&str>`, `methods_html(&[Method], bold)` (`MethodSet` iterates in canonical order) | `pages_byte_identical` |
 | `app_name(host)` (3592) | `pages::app_name(Option<&[PyMap]>, host) -> Result<String, PageError>` (the caller passes `load_portal_apps`'s apps) | `app_name_matches_python` (49 portal files × 12 hosts through `policy::load_portal_apps`, 24 TypeErrors) |
 | `_signin_page`, `render_stepup_page`, `CERTIFICATE_PAGE`, `render_certificate_page`, `render_needs_page`, `render_ended_page`, `render_signout_page` (3611–3783) | private `signin_page`; `pages::render_stepup_page(…) -> Result<String, PageError>`, `render_certificate_page(…) -> Result<…>` (KeyError for a method without words), `render_needs_page(app, MethodSet, &Rule, Option<MethodSet>, add_stronger, domain, Option<&ImpSession>, now) -> String`, `render_ended_page`, `render_signout_page` | `pages_byte_identical` (needs: SigninPart2Test / ImpersonationTest rules + seeded rules, sessions, set-up sets; stepup / certificate over every method and bogus ones) |
@@ -612,10 +612,11 @@ This document tracks the porting progress from the Python implementation to Rust
   `py_repr_value` for non-strings (ints printed from pyjson's canonical text, floats `py_float_repr`); `x or default`
   uses Python truthiness (`0`, `0.0`, `""`, `[]`, `{}`, `false`, `null` are falsy). `icon[:4]` = the first 4 code
   points.
-- Python exceptions the pages raise → `Err(PageError::{KeyError, TypeError, ValueError})`; the server task answers
-  them as it answers a handler exception (R8: 500): `render_portal` (urlsplit's ValueError in `_safe_url`, a truthy
-  number / `true` as `urls` → TypeError), `app_name` (the same TypeError; urlsplit's ValueError is caught there as in
-  Python), `render_stepup_page` / `render_certificate_page` (KeyError for a method without words).
+- Python exceptions the pages raise → `Err(PageError::{KeyError, TypeError})`; the server task answers
+  them as it answers a handler exception (R8: 500): `render_portal` (a truthy number / `true` as `urls` →
+  TypeError), `app_name` (the same TypeError), `render_stepup_page` / `render_certificate_page` (KeyError for a
+  method without words). urlsplit's ValueError is caught by `_safe_url` (since PR #166: the link is dropped, the
+  portal renders) and by `app_name`, as in Python; `PageError::ValueError` is gone.
 - `render_needs_page` takes `now` (Python reads `time.time()` for the impersonated form's banner); the oracle pins
   `time.time` to the vectors' clock.
 - `render_banner` takes the validated `ImpSession` (typed fields; Python's checks on `None` / non-str / bool
@@ -628,7 +629,9 @@ This document tracks the porting progress from the Python implementation to Rust
   character is pinned by `pages.json` (`nfkc_netloc_chars`, Unicode 17.0.0). A Python whose `unicodedata` changes
   regenerates the table (`oracle.py --check` fails first). Bracketed hosts: IPvFuture `v<hex>.<any>` or an IPv6
   address (`pyipaddress::is_ipv6_address`, CPython's `_ip_int_from_string` checks; an IPv4 address in brackets is a
-  ValueError). `.hostname` lowercases with `py_lower`; `_safe_url` / `app_name` lower it again, as Python does.
+  ValueError). `.hostname` lowercases with `py_lower`; `app_name` lowers it again, as Python does (`_safe_url` reads
+  `.netloc` instead since PR #166; its kept hosts are ASCII, so the NFKC table no longer decides a kept link —
+  `urlsplit` still runs first there, as in Python).
 - Seams for the server task: `render_portal(…, DOMAIN, …)` (its `_safe_url` uses `DOMAIN` = the `domain` argument,
   `DOMAIN_OK` = `valid_hostname(domain)`), `app_name(load_portal_apps(path).0.as_deref(), host)`; the CSP header
   values come from `portal_csp(Config::domain)` / `signin_csp()` / `signout_csp(Config::domain)` /
@@ -920,10 +923,11 @@ fixtures in `tests/fixtures/pki/` (public certificates and CRLs only; `.gitignor
 class, `header_unsupported`, `payload_unsupported`, `rust_err`, `unsupported`, else `repr(claims)`), 1352 identity-header cases, 5224 `return_path`
 and 2080 `stepup_url` calls, the URL helpers for 6 domains, 4480 `signout_refusal` cases, 114 `log_session_id`.
 `pages` (`oracle_pages.py`, seed 1112): per module loaded with PORTCULLIS_DOMAIN `example.com`, `a-b.example.org`,
-`""`, `bad_domain`, `<b>"x'&.com` — the constants and CSPs, `_safe_url` over 755 URLs × 3 `domains` lists, and every
+`""`, `bad_domain`, `<b>"x'&.com` — the constants and CSPs, `_safe_url` over 251 URLs × 3 `domains` lists and PR
+#166's 475 `SAFE_URL_HOSTILE` URLs × 2, the code points `_safe_url` refuses (`safe_url_refused_chars`), and every
 page (example.com in full, a seeded 24 of each list on the others) as UTF-8 bytes (base64) or the exception class;
 plus `html.escape` / `_svg_url` over the hostile corpus, 701 `urlsplit`s, 46 IPv6 texts, the NFKC netloc table and
-49 portal files × 12 hosts through `app_name`. 13.8 MB.
+49 portal files × 12 hosts through `app_name`. 14.9 MB.
 `opened_log` (`oracle_opened_log.py`, seed 1212, clock 2026-11-18T10:00:00.123456Z): the constants, `_log_field` /
 `json.dumps` strings, 6 hand-made + 200 seeded entries' lines, LRU scenarios, failure texts (`{DIR}`), ~650
 `parse_rfc3339`, cursor encode / decode, ~800 `log_query`, urlsplit path / query, the LogHandler's raw answers
@@ -941,7 +945,7 @@ Every `def test_` in `tests/test_group_gate.py` (one row per name). `tests/gate_
   same answer, log lines and counter deltas (`tests/vectors/requests.json`, see the Task 14 notes).
 
 A name inherited by several classes counts the requests of every class that ran it.
-253 ported, 0 pending.
+279 Python tests: 258 ported, 21 pending (PR #165's CrlVerifyTest, Task 9b).
 
 | Python test | Class | Rust | Status |
 |-------------|-------|------|--------|
@@ -1021,6 +1025,11 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_cut_candidate_keeps_signin_and_vpn_paths` | PathGroupsTest | `tests/python_unit.rs` `cut_candidate_keeps_signin_and_vpn_paths`; `tests/python_unit.rs` `cut_candidate_keeps_signin_and_vpn_paths` | ported |
 | `test_invalid_utf8_from_repeated_decoding_refused` | PathGroupsTest | `tests/replay.rs` (3 requests) | ported |
 | `test_mangling` | PhpVarNameTest | `tests/public_guard.rs` `php_var_name_vectors` (oracle `public_guard`) | ported |
+| `test_ordinary_urls_kept_unchanged` | SafeUrlTest | `tests/pages.rs` `safe_url_ordinary_urls_kept_unchanged`; `safe_url_matches_python` (oracle `pages`, `SAFE_URL_HOSTILE`) | ported |
+| `test_backslash_refused` | SafeUrlTest | `tests/pages.rs` `safe_url_backslash_refused`; `safe_url_matches_python` | ported |
+| `test_controls_and_whitespace_refused` | SafeUrlTest | `tests/pages.rs` `safe_url_controls_and_whitespace_refused`; `safe_url_refused_chars_match_python` (whole code-point range) | ported |
+| `test_non_ascii_and_encoded_hosts_refused` | SafeUrlTest | `tests/pages.rs` `safe_url_non_ascii_and_encoded_hosts_refused`; `safe_url_matches_python` | ported |
+| `test_authority_tricks_refused` | SafeUrlTest | `tests/pages.rs` `safe_url_authority_tricks_refused`; `safe_url_matches_python` | ported |
 | `test_allowed` | PublicGuardTest | `tests/replay.rs` (14 requests) | ported |
 | `test_path_outside` | PublicGuardTest | `tests/replay.rs` (21 requests) | ported |
 | `test_credential_headers` | PublicGuardTest | `tests/replay.rs` (6 requests) | ported |
@@ -1078,6 +1087,27 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_union_of_full_and_delta` | DeltaCrlTest | `tests/crl.rs` `union_of_full_and_delta`; `tests/replay.rs` (4 requests) | ported |
 | `test_delta_failure_keeps_last_good_delta_and_reports_staleness` | DeltaCrlTest | `tests/crl.rs` `delta_failure_keeps_last_good_delta_and_reports_staleness` | ported |
 | `test_never_fetched_delta_means_never_fresh` | DeltaCrlTest | `tests/crl.rs` `never_fetched_delta_means_never_fresh` | ported |
+| `test_vault_like_lists_accepted` | CrlVerifyTest | Task 9b (PR #165, CRL authenticity) | pending |
+| `test_forged_signature_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_unknown_issuer_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_older_crl_number_refused_equal_and_newer_accepted` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_older_this_update_refused_without_numbers` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_redirect_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_empty_or_missing_ca_file_refuses_its_lists` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_list_kind_must_match` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_list_keeps_its_issuer` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_new_ca_key_starts_a_new_baseline` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_mount_swap_at_first_fetch_only_denies` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_duplicate_issuer_first_fetch_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_leaf_of_a_ca_without_lists_doesnt_count` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_stale_list_of_one_ca_leaves_the_other` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_delta_newer_than_the_full_list_keeps_the_old_delta` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_delta_base_checked_against_full_lists_of_the_same_ca_key` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_order_kept_across_a_restart` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_order_state_written_only_after_a_list_is_accepted` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_unreadable_or_corrupt_state_starts_fresh_with_one_warning` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_state_write_failure_logged_once_lists_still_count` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_vault_shaped_rsa_lists` | CrlVerifyTest | Task 9b (PR #165) | pending |
 | `test_counters_by_result_and_reason` | MetricsTest | `tests/replay.rs` (6 requests) | ported |
 | `test_revoked_cert_reason_and_unreadable_file_gauge` | MetricsTest | `tests/replay.rs` (3 requests) | ported |
 | `test_metrics_endpoint_needs_no_auth_headers_and_is_not_a_decision` | MetricsTest | `tests/replay.rs` (1 request) | ported |

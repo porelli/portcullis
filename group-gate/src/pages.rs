@@ -16,8 +16,9 @@
 //! pages inline.
 //!
 //! Where Python raises (a `KeyError` for a method without words, a
-//! `ValueError` from `urllib.parse.urlsplit`, a `TypeError` iterating a
-//! JSON number as a URL list) the function returns `Err(PageError)`: the
+//! `TypeError` iterating a JSON number as a URL list; `_safe_url` catches
+//! urlsplit's `ValueError` since PR #166, `app_name` always did) the
+//! function returns `Err(PageError)`: the
 //! server answers as for any handler exception (R8, a 500). A banner whose
 //! `until` makes `math.ceil` raise (never from a parsed record: both
 //! bounds are finite) is `""` here, which the caller denies.
@@ -26,7 +27,7 @@ use crate::hosts::{valid_hostname, DENY_GROUP};
 use crate::impersonation::{valid_reason, valid_username, ImpSession};
 use crate::pyfmt::py_repr_value;
 use crate::pyjson::{PyMap, PyValue};
-use crate::pyunicode::{py_lower, py_strip};
+use crate::pyunicode::{py_isspace, py_lower, py_strip};
 use crate::pyurl::urlsplit;
 use crate::rules::{alternatives, Method, MethodSet, Rule, PASSKEY_KINDS};
 use crate::session::{sign_out_url, signin_page_url};
@@ -39,7 +40,6 @@ use std::sync::LazyLock;
 pub enum PageError {
     KeyError,
     TypeError,
-    ValueError,
 }
 
 impl fmt::Display for PageError {
@@ -47,7 +47,6 @@ impl fmt::Display for PageError {
         f.write_str(match self {
             PageError::KeyError => "KeyError",
             PageError::TypeError => "TypeError",
-            PageError::ValueError => "ValueError",
         })
     }
 }
@@ -354,30 +353,74 @@ pub fn signed_out_csp() -> String {
 
 // ── portal ───────────────────────────────────────────────────────────
 
-/// `_safe_url(u, domains)` with `DOMAIN` = `domain`: the URL when it is
-/// an https URL without a username on the domain or one of `domains`,
-/// else "". Err = urlsplit's ValueError (Python doesn't catch it).
-pub fn safe_url(
-    u: Option<&PyValue>,
-    domain: &str,
-    domains: &[String],
-) -> Result<String, PageError> {
+/// `SAFE_URL_AUTHORITY_RE.fullmatch(netloc)`
+/// (`([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?`) with the port ≤ 65535: the host
+/// (group 1), else None.
+fn safe_authority(netloc: &str) -> Option<&str> {
+    let (host, port) = match netloc.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (netloc, None),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    if let Some(p) = port {
+        if !(1..=5).contains(&p.len()) || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // 1–5 ASCII digits: always fits a u32.
+        if p.parse::<u32>().ok()? > 65535 {
+            return None;
+        }
+    }
+    Some(host)
+}
+
+/// `_safe_url(u, domains)` with `DOMAIN` = `domain` (PR #166): `u`
+/// unchanged when, in Python's order, it has no `\`, C0 control, DEL or
+/// `str.isspace()` character; `urlsplit` doesn't raise (its ValueError is
+/// caught: ""); the scheme is `https`; the netloc is exactly an ASCII
+/// `[A-Za-z0-9.-]+` host with an optional `:<1–5 digits>` port ≤ 65535;
+/// the lowercased host passes `valid_hostname` and is the domain, a
+/// `domains` entry, or under one of them. Else "".
+pub fn safe_url(u: Option<&PyValue>, domain: &str, domains: &[String]) -> String {
     let Some(PyValue::String(u)) = u else {
-        return Ok(String::new());
+        return String::new();
     };
     if !valid_hostname(domain) {
-        return Ok(String::new());
+        return String::new();
     }
-    let parts = urlsplit(u).map_err(|_| PageError::ValueError)?;
-    let host = py_lower(&parts.hostname().unwrap_or_default());
-    if parts.scheme != "https" || parts.username().is_some_and(|n| !n.is_empty()) || host.is_empty()
+    if u.chars()
+        .any(|c| c == '\\' || u32::from(c) < 0x20 || c == '\x7f' || py_isspace(c))
     {
-        return Ok(String::new());
+        return String::new();
+    }
+    let Ok(parts) = urlsplit(u) else {
+        return String::new();
+    };
+    if parts.scheme != "https" {
+        return String::new();
+    }
+    let Some(host) = safe_authority(&parts.netloc) else {
+        return String::new();
+    };
+    // ASCII only (the authority check): str.lower() is to_ascii_lowercase.
+    let host = host.to_ascii_lowercase();
+    if !valid_hostname(&host) {
+        return String::new();
     }
     let ok = std::iter::once(domain)
         .chain(domains.iter().map(String::as_str))
         .any(|d| host == d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')));
-    Ok(if ok { u.clone() } else { String::new() })
+    if ok {
+        u.clone()
+    } else {
+        String::new()
+    }
 }
 
 /// `impersonation_stop_url(domain)`.
@@ -459,7 +502,7 @@ fn portal_card(
         let PyValue::Object(u) = u else {
             continue;
         };
-        let href = safe_url(u.get("url"), domain, domains)?;
+        let href = safe_url(u.get("url"), domain, domains);
         if !href.is_empty() {
             links.push(format!(
                 "<a href=\"{}\">{}</a>",

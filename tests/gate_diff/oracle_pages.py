@@ -12,8 +12,10 @@ ones: `DOMAIN_OK` false, `form_action` 'none'):
 - `urllib.parse.urlsplit(u)`'s `scheme`, `username`, `hostname` (or the
   ValueError) and `_safe_url(u, domains)` over hand-made and SEEDED URLs
   (brackets, IPv6 / IPvFuture, userinfo, NFKC-hostile netlocs, case,
-  C0 / tab / newline clean-up); `ipaddress.ip_address` (IPv6) validity;
-  the code points whose NFKC holds one of `/?#@:`;
+  C0 / tab / newline clean-up) and PR #166's hostile classes
+  (SAFE_URL_HOSTILE); `ipaddress.ip_address` (IPv6) validity; the code
+  points whose NFKC holds one of `/?#@:`; every code point `_safe_url`
+  refuses anywhere in a URL (`safe_url_refused_chars`);
 - `signout_form`, `render_site_bar`, `render_portal` (BrandingTest /
   SignOutTest / ImpersonationTest inputs plus SEEDED portal documents
   with every JSON value type in every field), `render_banner`,
@@ -135,6 +137,63 @@ IPV6 = ["::1", "::", "1::", "::1:", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8:9", "1::
         "0:0:0:0:0:0:0:0", "0000:0000:0000:0000:0000:0000:0000:0000", "00000::", "\u0661::",
         "1:" * 22 + "1", "1:" * 7 + ":", "::%x", "a::b%x/y", "::\u00e9", "1:2:3:4:5:6:7::", "::2:3:4:5:6:7:8",
         "1::3:4:5:6:7:8", "1:2:3:4::5:6:7:8", "%x", "::ffff:1.2.3.4%z", "::1.2.3.4.5", "1:2:3:4:5:6:7:8%"]
+
+
+# PR #166's classes (SafeUrlTest's inputs plus each class at each place):
+# backslash, tab / CR / LF, C0 controls and DEL, Unicode spaces, full-width
+# dots / slash / backslash / at, percent-encoded authority bytes,
+# brackets, userinfo, empty / signed / long / > 65535 ports, `_` in a
+# label, empty labels, trailing dot, ordinary URLs (kept unchanged).
+_SPACES = [chr(c) for c in range(0x20)] + ["\x7f", " ", "\u00a0", "\u0085", "\u1680", "\u2000", "\u200a",
+                                         "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\u180e", "\u200b",
+                                         "\ufeff", "\u00ad"]
+SAFE_URL_HOSTILE = [
+    "https://wiki.example.com/", "https://example.com", "https://example.com/",
+    "https://WIKI.Example.COM/Path?q=1#frag", "HTTPS://wiki.example.com/",
+    "https://a.b.example.com:8443/x/%2e%2e/y?next=https://evil.org/#@evil.org",
+    "https://wiki.example.com:443/", "https://wiki.example.com:65535/", "https://wiki.example.com:0/",
+    "https://wiki.example.com:00443/", "https://wiki.example.com:000000/", "https://wiki.example.com:65536/",
+    "https://wiki.example.com:99999/", "https://wiki.example.com:123456/", "https://wiki.example.com:+443/",
+    "https://wiki.example.com:-1/", "https://wiki.example.com::443/", "https://wiki.example.com:/",
+    "https://wiki.example.com:443:443/", "https://wiki.example.com:\u0664\u0664\u0663/",
+    "https://wiki.example.com:\uff14\uff14\uff13/", "https://xn--e1afmkfd.example.com/",
+    "https://app.team-b.test/", "https://team-b.test/x", "https://x.a-b.example.org/",
+    "https://evil.example\\.example.com/", "https://evil.org\\.example.com/", "https://wiki.example.com\\@evil.org/",
+    "https://wiki.example.com/\\evil.org", "https:\\\\wiki.example.com/", "https:/\\wiki.example.com/",
+    "https://wiki.example\uff0ecom/", "https://wiki\u3002example.com/", "https://wiki\uff61example.com/",
+    "https://evil.org\uff3c.example.com/", "https://evil.org\uff0f.example.com/",
+    "https://evil.org\uff20wiki.example.com/", "https://\uff57iki.example.com/", "https://wiki.exampl\u00e9.com/",
+    "https://wi\u00adki.example.com/", "https://wi\u200bki.example.com/", "https://wi\u200dki.example.com/",
+    "https://evil.org%5C.example.com/", "https://evil.org%5c.example.com/", "https://evil.org%2F.example.com/",
+    "https://evil%2Eorg.example.com/", "https://wiki.example%2Ecom/", "https://evil.org%40wiki.example.com/",
+    "https://wiki.example.com%3A443/", "https://%77iki.example.com/", "https://evil.org%252F.example.com/",
+    "https://wiki.example.com/%5C%2F%40", "https://user@wiki.example.com/", "https://user:pw@wiki.example.com/",
+    "https://@wiki.example.com/", "https://:@wiki.example.com/", "https://example.com@evil.org/",
+    "https://[::1]/", "https://[::1].example.com/", "https://x[::1].example.com/", "https://wiki.example.com]/",
+    "https://wiki.example.com[/", "https://[wiki.example.com]/", "https://wiki.example.com./",
+    "https://wiki..example.com/", "https://.wiki.example.com/", "https://_wiki.example.com/",
+    "https://wi_ki.example.com/", "https://-wiki.example.com/", "https://wiki-.example.com/",
+    "https://" + "a" * 63 + ".example.com/", "https://" + "a" * 64 + ".example.com/",
+    "https://" + ("a" * 60 + ".") * 5 + "example.com/", "https://example.com.evil.org/", "https://evilexample.com/",
+    "https:wiki.example.com/", "https:/wiki.example.com/", "https:///wiki.example.com/", "//wiki.example.com/",
+    "http://wiki.example.com/", "javascript:alert(1)//wiki.example.com/", "https://evil.org#@wiki.example.com/",
+    "https://evil.org?@wiki.example.com/", "https://evil.org/.example.com", "https://", "https://:443/",
+    "https://1.2.3.4/", "https://127.0.0.1.example.com/", "https://WIKI.\u0130XAMPLE.COM/",
+    "https://wiki.\u212aexample.com/", "https://wiki.example.com\u2047/",
+] + [u for c in _SPACES for u in (
+    f"https://evil.org{c}.example.com/", f"https://wiki.example.com{c}/", f"{c}https://wiki.example.com/",
+    f"https://wiki.example.com/{c}", f"https:/{c}/wiki.example.com/", f"https://wiki.example.com/x{c}",
+    f"ht{c}tps://wiki.example.com/", f"https://wiki.example.com:4{c}43/")]
+
+# The URL every refused-character probe starts from (a kept one).
+SAFE_URL_PROBE = "https://wiki.example.com/"
+
+
+def _safe_url_refused_chars(gg):
+    """Every code point c (surrogates aside) for which `_safe_url` drops
+    SAFE_URL_PROBE + c on the main domain: `\\`, C0, DEL, str.isspace()."""
+    return [c for c in range(0x110000) if not 0xD800 <= c < 0xE000
+            and gg._safe_url(SAFE_URL_PROBE + chr(c)) == ""]
 
 
 def _rand_url(rng):
@@ -486,6 +545,9 @@ def generate_pages_vectors():
         for u in URLS + [_rand_url(rng) for _ in range(150)]:
             for doms in ([], ["team-b.test"], ["a-b.example.org"]):
                 entry["safe_url"].append({"url": u, "domains": doms, "out": _page(lambda: gg._safe_url(u, doms))})
+        for u in SAFE_URL_HOSTILE:
+            for doms in ([], ["team-b.test"]):
+                entry["safe_url"].append({"url": u, "domains": doms, "out": _page(lambda: gg._safe_url(u, doms))})
         entry["safe_url"].append({"url": 5, "domains": [], "out": _page(lambda: gg._safe_url(5, []))})
         entry["safe_url"].append({"url": None, "domains": [], "out": _page(lambda: gg._safe_url(None, []))})
         entry.update(_simple_cases(gg, gg.DOMAIN, rng))
@@ -505,6 +567,8 @@ def generate_pages_vectors():
         "urlsplit": [_urlsplit_case(u) for u in URLS + [_rand_url(rng) for _ in range(600)]],
         "ipv6": [[t, _ipv6_ok(t)] for t in IPV6],
         "nfkc_netloc_chars": _nfkc_chars(),
+        "safe_url_probe": SAFE_URL_PROBE,
+        "safe_url_refused_chars": _safe_url_refused_chars(gg),
         "unidata_version": unicodedata.unidata_version,
         "domains": per_domain,
     }
