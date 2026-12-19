@@ -21,8 +21,7 @@ use group_gate::certs::{
     leaf_cert_cn, leaf_method, leaf_user, parse_hex_serial, CaFiles, CaPaths, Revocation,
     RevokedFile,
 };
-use group_gate::crl::{crl_coverage_problems, CrlCache};
-use group_gate::metrics::Metrics;
+use group_gate::crl::{crl_coverage_problems, CrlCache, SourceState};
 use group_gate::pyfmt::py_float_repr;
 use group_gate::x509::{parse_crl, Cert};
 use num_bigint::BigInt;
@@ -180,8 +179,8 @@ fn certs_vectors_leaves() {
     let dir = ca_dir();
     let cas = CaFiles::new();
     let now: f64 = s(&v["now"]).parse().unwrap();
-    let mut crl = CrlCache::new(&["http://x/full".to_string()], 60.0, &[]);
-    apply_named_crl(&mut crl, "ready-empty", now);
+    let main = paths(&dir, "main");
+    let crl = common::ready_cache(&[&main.yubikey, &main.browser], &[], now);
     let revoked = RevokedFile::new(&format!("{dir}/no-revoked-file"));
     let mut deny_side_seen = Vec::new();
     for l in v["leaves"].as_array().unwrap() {
@@ -257,20 +256,6 @@ fn certs_vectors_leaves() {
     }
 }
 
-fn crl_named(name: &str) -> Vec<u8> {
-    let c = vectors()["crls"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"] == name)
-        .unwrap();
-    b64decode(s(&c["data"]))
-}
-
-fn apply_named_crl(cache: &mut CrlCache, name: &str, now: f64) {
-    assert!(cache.apply(0, Ok(crl_named(name)), now, &Metrics::new(), &mut nolog()));
-}
-
 #[test]
 fn certs_vectors_bound() {
     let v = vectors();
@@ -287,7 +272,9 @@ fn certs_vectors_bound() {
             );
         }
     }
-    // One revoked file and CRL cache per state.
+    // One revoked file and CRL cache per (state, config): the oracle's
+    // `_Stub` is ready for every CA or none; here a full and a delta list
+    // of each CA of the config.
     let mut states = std::collections::HashMap::new();
     for st in b["states"].as_array().unwrap() {
         let name = s(&st["name"]).to_string();
@@ -297,28 +284,36 @@ fn certs_vectors_bound() {
             Some(text) => std::fs::write(&path, text).unwrap(),
             None => {}
         }
-        let cache = match st["ready"].as_bool() {
-            None => None,
-            Some(ready) => {
-                let mut c = CrlCache::new(&["http://x/full".to_string()], 60.0, &[]);
-                if ready {
-                    let serials = st["serials"].as_array().unwrap();
-                    let which = if serials.is_empty() {
-                        "ready-empty"
+        for config in ["main", "vault"] {
+            let p = paths(&dir, config);
+            let cache = match st["ready"].as_bool() {
+                None => None,
+                Some(ready) => {
+                    let serials: Vec<u64> = st["serials"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| s(x).parse().unwrap())
+                        .collect();
+                    Some(if ready {
+                        common::ready_cache(&[&p.yubikey, &p.browser], &serials, now0)
                     } else {
-                        "ready-revoked"
-                    };
-                    apply_named_crl(&mut c, which, now0);
+                        CrlCache::new(&["http://x/full".to_string()], 60.0, &[])
+                    })
                 }
-                Some(c)
-            }
-        };
-        states.insert(name, (RevokedFile::new(&path), cache));
+            };
+            states.insert((name.clone(), config), (RevokedFile::new(&path), cache));
+        }
     }
     let mut n = 0;
     for case in b["cases"].as_array().unwrap() {
         let leaf = &leaves[s(&case["leaf"])];
-        let (file, cache) = &states[s(&case["state"])];
+        let config = if s(&case["config"]) == "main" {
+            "main"
+        } else {
+            "vault"
+        };
+        let (file, cache) = &states[&(s(&case["state"]).to_string(), config)];
         let p = paths(&dir, s(&case["config"]));
         let rev = Revocation {
             cas: &cas,
@@ -469,19 +464,18 @@ fn certs_vectors_coverage() {
             .filter(|i| sources[*i]["delta"].as_bool().unwrap())
             .map(|i| format!("http://x/{i}"))
             .collect();
-        let cache = CrlCache::new(&full, 60.0, &delta);
-        // `sources` is in the cache's order (every delta first).
-        for (index, src) in sources.iter().enumerate() {
-            if let Some(data) = src["crl"].as_str() {
-                assert!(cache.apply(
-                    index,
-                    Ok(b64decode(data)),
-                    1.0,
-                    &Metrics::new(),
-                    &mut nolog()
-                ));
-            }
-        }
+        // `sources` is in the cache's order (every delta first); as the
+        // oracle does, only each list's issuer is set (`src.issuer = …`).
+        let states = sources
+            .iter()
+            .map(|src| SourceState {
+                issuer: src["crl"]
+                    .as_str()
+                    .map(|data| parse_crl(&b64decode(data)).unwrap().issuer.unwrap()),
+                ..SourceState::default()
+            })
+            .collect();
+        let cache = CrlCache::new(&full, 60.0, &delta).with_states(states);
         let p = CaPaths {
             yubikey: format!("{dir}/{}", s(&sc["yubikey"])),
             browser: format!("{dir}/{}", s(&sc["browser"])),

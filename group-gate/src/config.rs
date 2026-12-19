@@ -148,6 +148,9 @@ pub struct Config {
     /// CRL_REFRESH_SECONDS (GATE_CRL_REFRESH_SECONDS, default 60), as Python
     /// keeps it (CrlCache clamps to ≥ 1.0 itself).
     pub crl_refresh_seconds: f64,
+    /// CRL_STATE_FILE (GATE_CRL_STATE_FILE, default /data/crl-order.json;
+    /// "" = the lists' order kept in memory only).
+    pub crl_state_file: String,
     /// DENY_USERS.
     pub deny_users: BTreeSet<String>,
     /// GATE_MAP (default ""), the map.conf override `load_static_map()`
@@ -225,6 +228,7 @@ impl Config {
         let refresh_text = read("GATE_CRL_REFRESH_SECONDS", "60")?;
         let crl_refresh_seconds = py_float(&refresh_text)
             .ok_or_else(|| not_a_number("GATE_CRL_REFRESH_SECONDS", &refresh_text))?;
+        let crl_state_file = read("GATE_CRL_STATE_FILE", crate::crl::CRL_STATE_FILE_DEFAULT)?;
         let deny_users: BTreeSet<String> = read("GATE_DENY_USERS", "portcullis-hub")?
             .split(',')
             .map(py_strip)
@@ -359,6 +363,7 @@ impl Config {
             log_port,
             opened_prune_days,
             crl_refresh_seconds,
+            crl_state_file,
             deny_users,
             gate_map,
             vpn_reserved,

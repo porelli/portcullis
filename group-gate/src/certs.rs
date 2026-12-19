@@ -601,9 +601,30 @@ impl Revocation<'_> {
         Ok(serials)
     }
 
-    /// `crl_ready()`.
-    pub fn crl_ready(&self, now: f64) -> bool {
-        self.crl.is_some_and(|c| c.ready(now))
+    /// `crl_ready(method)`: certificates of `method` (yubikey_cert:
+    /// GATE_YUBIKEY_CA_FILE's, browser_cert: GATE_BROWSER_CA_FILE's) may
+    /// count — that CA has an accepted, fresh full and delta list of its own
+    /// (`CrlCache.ready_for`). Any other method, or no list configured:
+    /// false (fail closed).
+    pub fn crl_ready(&self, method: Method, now: f64, log: &mut dyn FnMut(String)) -> bool {
+        let Some(cache) = self.crl else {
+            return false;
+        };
+        let path = match method {
+            Method::YubikeyCert => &self.paths.yubikey,
+            Method::BrowserCert => &self.paths.browser,
+            _ => return false,
+        };
+        let ca = self.cas.ca_certificate(path, log);
+        cache.ready_for(ca.as_deref(), now)
+    }
+
+    /// The CA files a CRL refresh checks lists against.
+    pub fn crl_cas(&self) -> crate::crl::Cas<'_> {
+        crate::crl::Cas {
+            cas: self.cas,
+            paths: self.paths,
+        }
     }
 }
 
@@ -638,7 +659,7 @@ pub fn bound_cert_method(
     if !before_end {
         return Ok(None);
     }
-    if !rev.crl_ready(now) {
+    if !rev.crl_ready(method, now, log) {
         return Ok(None);
     }
     match rev.revoked_serials() {

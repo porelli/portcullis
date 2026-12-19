@@ -408,9 +408,14 @@ def _b64(b):
 
 
 class _Stub:
+    """A CRL cache whose every CA is ready (or none), like the suite's ReadyCrl."""
+
     def __init__(self, ready, serials):
         self.ready = ready
         self.serials = frozenset(serials)
+
+    def ready_for(self, ca):
+        return self.ready
 
 
 def _raise_name(e):
@@ -1085,6 +1090,817 @@ def gen_mutations(gg, p, d):
     return out, crl_out
 
 
+# ── CRL refresh scenarios (PR #165: authenticity, order, state file) ──────
+#
+# Each scenario mirrors one CrlVerifyTest test (same name) or adds a case of
+# the Task 9b brief, run through the real CrlCache / CrlSource with a fake
+# `_CRL_OPENER` (answers per URL) and a frozen clock (`gg.time.time()`).
+# Keys and signatures are fixed, so the bytes are the same at every run.
+
+CRL_NUMBER_OID, DELTA_OID, IDP_OID = "2.5.29.20", "2.5.29.27", "2.5.29.28"
+FRESH = gen("20991231235959Z")
+BASE = "http://crl.test"
+INT, INT_D, FILE, FILE_D = "/v1/pki_int/crl", "/v1/pki_int/crl/delta", "/v1/pki_file/crl", "/v1/pki_file/crl/delta"
+E = ("ecdsa", "sha256")
+R = ("rsa", "sha256")
+
+
+def _utc_at(t):
+    return utc(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%y%m%d%H%M%SZ"))
+
+
+def scrl(key, alg, issuer, serials, number=None, delta_base=None, this_update=T_UPD, next_update=FRESH,
+         delta_critical=True, aki=None, extra=(), number_raw=None):
+    """A signed v2 CRL (Vault's shape: AKI, CRL Number, critical Delta CRL
+    Indicator) — every byte written here."""
+    exts = []
+    if aki is not None:
+        exts.append(ext(AKI_OID, seq(tlv(0x80, aki))))
+    if number_raw is not None:
+        exts.append(ext(CRL_NUMBER_OID, number_raw))
+    elif number is not None:
+        exts.append(ext(CRL_NUMBER_OID, int_(number)))
+    if delta_base is not None:
+        exts.append(ext(DELTA_OID, int_(delta_base), critical=delta_critical))
+    exts.extend(extra)
+    tbs = int_(1) + sig_alg(alg) + issuer + this_update + (next_update if next_update is not None else b"")
+    if serials:
+        tbs += seq(*[seq(int_(sn), T_UPD) for sn in serials])
+    if exts:
+        tbs += explicit(0, seq(*exts))
+    tbs = seq(tbs)
+    return seq(tbs, sig_alg(alg), bitstring(sign(key, alg, tbs)))
+
+
+class _Resp:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, n):
+        return self.data[:n]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+_BODIES = {}
+
+
+def _body_ref(data):
+    """A fetched body's key in the vectors' `bodies` table (sha256, 16 hex)."""
+    key = hashlib.sha256(data).hexdigest()[:16]
+    _BODIES[key] = _b64(data)
+    return key
+
+
+def _reason(code):
+    import http.client
+    return http.client.responses.get(code, "")
+
+
+class _Opener:
+    """`_CRL_OPENER`: an answer per URL — ("body", bytes) or ("status", code)."""
+
+    def __init__(self):
+        self.answers = {}
+
+    def open(self, url, timeout=None):
+        import http.client
+        import urllib.error
+        kind, value = self.answers.get(url, ("status", 404))
+        if kind == "body":
+            return _Resp(value)
+        raise urllib.error.HTTPError(url, value, http.client.responses.get(value, ""), {}, None)
+
+
+class _Clock:
+    def __init__(self, real):
+        self._real = real
+        self.now = NOW
+
+    def time(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _utf8_text(text):
+    """`text`, or its repr when it holds a lone surrogate (JSON readers
+    refuse those; only a deny-side scenario has one)."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return "repr:" + repr(text)
+    return text
+
+
+def _src_snap(src):
+    return {"url": src.url, "delta": src.delta, "serials": sorted(format(s, "x") for s in src.serials),
+            "issuer": None if src.issuer is None else src.issuer.rfc4514_string(),
+            "issuer_text": _utf8_text(src.issuer_text),
+            "number": None if src.number is None else format(src.number, "x"),
+            "this_update": None if src.this_update is None else repr(src.this_update),
+            "ca_key": None if src.ca_key is None else src.ca_key.hex(), "last_success": repr(src.last_success),
+            "next_update": None if src.next_update is None else repr(src.next_update),
+            "last_error": src.last_error}
+
+
+class _Run:
+    """One scenario: its steps as the Rust replay re-runs them, with what
+    Python answered at each."""
+
+    def __init__(self, gg, d, name, cas, answers):
+        self.gg, self.d, self.name, self.cas = gg, d, name, cas
+        self.dir = os.path.join(d, name)
+        os.makedirs(self.dir)
+        self.steps = []
+        self.cache = None
+        self.answers = dict(answers)
+        self.set_cas("yk", "br")
+
+    def norm(self, text):
+        return text.replace(self.dir, "{DIR}")
+
+    def _ca_path(self, which, ca):
+        return os.path.join(self.dir, "nope.crt" if ca == "missing" else f"{which}-ca.pem")
+
+    def set_cas(self, yk, br):
+        """Each CA file rewritten (a new inode: `ca_certificate` reads it again)."""
+        for which, ca in (("yubikey", yk), ("browser", br)):
+            path = self._ca_path(which, ca)
+            if ca != "missing":
+                with open(path + ".tmp", "wb") as f:
+                    f.write(b"" if ca == "empty" else pem("CERTIFICATE", self.cas[ca]).encode())
+                os.replace(path + ".tmp", path)
+            if which == "yubikey":
+                self.gg.YUBIKEY_CA_FILE = path
+            else:
+                self.gg.BROWSER_CA_FILE = path
+        self.steps.append({"op": "cas", "yubikey": yk, "browser": br})
+
+    def state_file(self, rel, kind, data=b""):
+        """Prepares `rel` (under the scenario directory) as `kind`. `data`:
+        bytes, or [(bytes, count)] segments (kept short in the JSON)."""
+        segments = data if isinstance(data, list) else [(data, 1)]
+        data = b"".join(b * n for b, n in segments)
+        path = os.path.join(self.dir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if kind == "bytes":
+            with open(path, "wb") as f:
+                f.write(data)
+        elif kind == "dir":
+            os.mkdir(path)
+        elif kind == "symlink":
+            os.symlink(os.path.join(self.dir, data.decode()), path)
+        self.steps.append({"op": "state_file", "path": rel, "kind": kind,
+                           "data": [[_b64(b), n] for b, n in segments]})
+
+    def _capture(self, fn):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                got = ("ok", fn())
+            except Exception as e:  # noqa: BLE001
+                got = ("raise", f"{type(e).__name__}: {e}")
+        return got, [self.norm(x) for x in out.getvalue().splitlines()]
+
+    def new(self, full=(INT, FILE), delta=(INT_D, FILE_D), state=None):
+        state_path = None if state is None else os.path.join(self.dir, state)
+        got, logs = self._capture(lambda: self.gg.CrlCache([BASE + u for u in full], 60,
+                                                           delta_urls=[BASE + u for u in delta],
+                                                           state_file=state_path))
+        step = {"op": "new", "full": list(full), "delta": list(delta), "state": state, "logs": logs}
+        if got[0] == "raise":
+            step["crash"] = got[1]
+            self.cache = None
+        else:
+            self.cache = got[1]
+            step["sources"] = [_src_snap(s) for s in self.cache.sources]
+        self.steps.append(step)
+
+    def answer(self, path, value):
+        """value: bytes (a 200 answer) or an int status."""
+        self.answers[path] = value
+
+    def refresh(self, now=NOW):
+        gg = self.gg
+        gg._CRL_OPENER.answers = {BASE + k: (("body", v) if isinstance(v, bytes) else ("status", v))
+                                  for k, v in self.answers.items()}
+        gg.time.now = now
+        before = gg.METRICS.get("group_gate_crl_fetch_failures_total")
+        got, logs = self._capture(self.cache.refresh)
+        step = {"op": "refresh", "now": repr(now),
+                "answers": {k: ({"body": _body_ref(v)} if isinstance(v, bytes) else
+                                {"status": v, "error": f"HTTPError: HTTP Error {v}: {_reason(v)}"})
+                            for k, v in sorted(self.answers.items())},
+                "unanswered": f"HTTPError: HTTP Error 404: {_reason(404)}",
+                "logs": logs, "sources": [_src_snap(s) for s in self.cache.sources],
+                "failures": int(gg.METRICS.get("group_gate_crl_fetch_failures_total") - before)}
+        if got[0] == "raise":
+            step["crash"] = got[1]
+        else:
+            step["result"] = got[1]
+        state = self.cache.state_file
+        if state:
+            if os.path.isfile(state) and not os.path.islink(state):
+                with open(state, "rb") as f:
+                    step["state_doc"] = _b64(f.read())
+                step["state_mode"] = oct(os.stat(state).st_mode & 0o777)
+            else:
+                step["state_doc"] = None
+            step["state_tmp_left"] = os.path.exists(state + ".tmp")
+        self.steps.append(step)
+
+    def ready(self, now=NOW):
+        gg = self.gg
+        gg.time.now = now
+        res = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            for which, path in (("yubikey", gg.YUBIKEY_CA_FILE), ("browser", gg.BROWSER_CA_FILE)):
+                res[which] = bool(self.cache.ready_for(gg.ca_certificate(path)))
+        self.steps.append({"op": "ready", "now": repr(now), **res, "ready": bool(self.cache.ready)})
+
+    def coverage(self):
+        got, logs = self._capture(lambda: self.gg.crl_coverage_problems(self.cache))
+        self.steps.append({"op": "coverage", "problems": [self.norm(x) for x in got[1]]})
+
+    def record(self, note=None):
+        rec = {"name": self.name, "steps": self.steps}
+        if note:
+            rec["note"] = note
+        return rec
+
+
+def _crl_answers(p):
+    yk, br = p.yk_name, p.br_name
+    return {
+        INT: scrl(p.yk_key, E, yk, [0x10], number=5),
+        INT_D: scrl(p.yk_key, E, yk, [0x11], number=6, delta_base=5),
+        FILE: scrl(p.br_key, E, br, [0x20], number=3),
+        FILE_D: scrl(p.br_key, E, br, [0x21], number=4, delta_base=3),
+    }
+
+
+def _state_doc_entry(key_hex, this_update, number="null", issuer='"x"'):
+    k = f"full {BASE}{INT}"
+    return (f'{{"version": 1, "lists": {{"{k}": {{"ca_key": "{key_hex}", "issuer": {issuer}, '
+            f'"number": {number}, "this_update": {this_update}}}}}}}').encode()
+
+
+def crl_refresh_scenarios(gg, p, d):
+    """(name, deny_side) list of every scenario's record. deny_side: Python
+    reads a list this gate refuses on purpose (PORTING.md "Task 9b"): the
+    Rust replay checks only that Rust never counts more."""
+    yk, br = p.yk_name, p.br_name
+    new_key = ec_key(ec.SECP256R1(), 0x8888_9999_AAAA_BBBB_CCCC_DDDD_EEEE_FFFF)
+    rsa_forger = rsa_key(2048, SEED + 4)
+    p384 = p.p384
+    cas = dict(p.cas)
+    cas["yk_new"] = ca_cert(yk, new_key, E, serial=1003)
+    cas["br_p384"] = ca_cert(br, p384, ("ecdsa", "sha384"), serial=1004)
+    cas["br_pss"] = ca_cert(br, p.rsa2048b, ("pss", "sha256", 32, "sha256"), serial=1005)
+    cas["br_ed25519"] = ca_cert(br, p.ed, ("ed25519",), serial=1006)
+    cas["br_p521"] = ca_cert(br, p.p521, ("ecdsa", "sha512"), serial=1007)
+    base = _crl_answers(p)
+    out = []
+
+    def run(name):
+        r = _Run(gg, d, name, cas, base)
+        return r
+
+    # test_vault_like_lists_accepted
+    r = run("test_vault_like_lists_accepted")
+    r.new()
+    r.refresh()
+    r.ready()
+    r.coverage()
+    r.answer(INT, pem("X509 CRL", scrl(p.yk_key, E, yk, [0x12], number=5)).encode())
+    r.refresh()
+    out.append((r.record(), False))
+
+    # test_forged_signature_refused
+    r = run("test_forged_signature_refused")
+    r.new()
+    r.refresh()
+    r.answer(INT, scrl(p.evil_key, E, yk, [], number=9))
+    r.refresh()
+    r.answer(INT, scrl(p.br_key, E, yk, [], number=9))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_unknown_issuer_refused
+    r = run("test_unknown_issuer_refused")
+    r.new()
+    r.answer(INT, scrl(p.evil_key, E, cn_name("Test CA"), [], number=1))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_older_crl_number_refused_equal_and_newer_accepted
+    r = run("test_older_crl_number_refused_equal_and_newer_accepted")
+    r.new()
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [], number=4, this_update=_utc_at(NOW)))
+    r.refresh()
+    r.answer(INT_D, scrl(p.yk_key, E, yk, [], number=5, delta_base=5))
+    r.refresh()
+    r.answer(INT, base[INT])
+    r.answer(INT_D, base[INT_D])
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x13], number=7))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # Equal number, different content: accepted (Vault re-serves a number
+    # only with the same list; the order check can't tell).
+    r = run("equal_number_different_content")
+    r.new()
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10, 0x99], number=5))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [], number=5, this_update=utc("240101000000Z")))
+    r.refresh()
+    out.append((r.record(), False))
+
+    # test_older_this_update_refused_without_numbers
+    r = run("test_older_this_update_refused_without_numbers")
+    r.new()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], this_update=_utc_at(NOW)))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [], this_update=_utc_at(NOW - 3600)))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x14], this_update=_utc_at(NOW)))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x15], number=8, this_update=_utc_at(NOW)))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [], this_update=_utc_at(NOW + 60)))
+    r.refresh()
+    out.append((r.record(), False))
+
+    # test_redirect_refused (the answer as `_CRL_OPENER` raises it; the
+    # fetch itself is http_client.json's `redirect_*`)
+    r = run("test_redirect_refused")
+    r.new()
+    r.refresh()
+    for code in (301, 302, 303, 307, 308):
+        r.answer(INT, code)
+        r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_empty_or_missing_ca_file_refuses_its_lists
+    r = run("test_empty_or_missing_ca_file_refuses_its_lists")
+    r.set_cas("empty", "empty")
+    r.new()
+    for _ in range(3):
+        r.refresh()
+    r.ready()
+    r.coverage()
+    r.set_cas("yk", "br")
+    r.refresh()
+    r.ready()
+    r.set_cas("yk", "missing")
+    r.answer(FILE, scrl(p.br_key, E, br, [], number=9))
+    r.refresh()
+    r.ready()
+    r.coverage()
+    out.append((r.record(), False))
+
+    # test_list_kind_must_match (+ a delta whose indicator isn't critical)
+    r = run("test_list_kind_must_match")
+    r.new()
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [], number=9, delta_base=5))
+    r.refresh()
+    r.answer(INT_D, scrl(p.yk_key, E, yk, [], number=9))
+    r.refresh()
+    r.answer(INT_D, scrl(p.yk_key, E, yk, [0x16], number=10, delta_base=5, delta_critical=False))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_list_keeps_its_issuer
+    r = run("test_list_keeps_its_issuer")
+    r.new()
+    r.refresh()
+    r.answer(INT, scrl(p.br_key, E, br, [], number=50))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_new_ca_key_starts_a_new_baseline
+    r = run("test_new_ca_key_starts_a_new_baseline")
+    r.new()
+    r.refresh()
+    r.set_cas("yk_new", "br")
+    r.answer(INT, scrl(new_key, E, yk, [], number=1))
+    r.refresh()
+    r.answer(INT, base[INT])
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_mount_swap_at_first_fetch_only_denies
+    r = run("test_mount_swap_at_first_fetch_only_denies")
+    r.new()
+    r.answer(FILE, base[INT])
+    r.refresh()
+    r.ready()
+    r.answer(FILE, base[FILE])
+    r.answer(FILE_D, base[INT_D])
+    r.new()
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_duplicate_issuer_first_fetch_refused
+    r = run("test_duplicate_issuer_first_fetch_refused")
+    r.new()
+    r.answer(FILE, base[INT])
+    r.answer(FILE_D, base[INT_D])
+    r.refresh()
+    r.answer(FILE, base[FILE])
+    r.answer(FILE_D, base[FILE_D])
+    r.new()
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_leaf_of_a_ca_without_lists_doesnt_count
+    r = run("test_leaf_of_a_ca_without_lists_doesnt_count")
+    r.new(full=(INT,), delta=(INT_D,))
+    r.refresh()
+    r.ready()
+    r.new(full=(INT, FILE), delta=(INT_D,))
+    r.refresh()
+    r.ready()
+    r.coverage()
+    for path in (INT, INT_D, FILE, FILE_D):
+        r.answer(path, 404)
+    r.new(full=(INT,), delta=(INT_D,))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_stale_list_of_one_ca_leaves_the_other
+    r = run("test_stale_list_of_one_ca_leaves_the_other")
+    r.new()
+    r.answer(FILE, scrl(p.br_key, E, br, [0x20], number=3, next_update=_utc_at(NOW - 3700)))
+    r.refresh()
+    r.ready()
+    r.ready(now=NOW - 200)
+    r.answer(FILE, base[FILE])
+    r.answer(FILE_D, 500)
+    r.new()
+    r.refresh()
+    r.ready()
+    r.answer(FILE_D, base[FILE_D])
+    r.new()
+    r.refresh()
+    r.ready()
+    r.ready(now=4102444799.0 + 3600)
+    r.ready(now=4102444799.0 + 3601)
+    out.append((r.record(), False))
+
+    # test_delta_newer_than_the_full_list_keeps_the_old_delta
+    r = run("test_delta_newer_than_the_full_list_keeps_the_old_delta")
+    r.new()
+    r.refresh()
+    r.answer(INT_D, scrl(p.yk_key, E, yk, [0x30], number=8, delta_base=7))
+    r.answer(INT, 503)
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10, 0x11], number=7))
+    r.refresh()
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_delta_base_checked_against_full_lists_of_the_same_ca_key
+    r = run("test_delta_base_checked_against_full_lists_of_the_same_ca_key")
+    r.new()
+    r.refresh()
+    r.set_cas("yk_new", "br")
+    r.answer(INT, 503)
+    r.answer(INT_D, scrl(new_key, E, yk, [0x40], number=2, delta_base=1))
+    r.refresh()
+    r.answer(INT_D, scrl(new_key, E, yk, [0x41], number=3, delta_base=2))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_order_kept_across_a_restart
+    r = run("test_order_kept_across_a_restart")
+    r.new(state="s/crl-order.json")
+    r.refresh()
+    r.new(state="s/crl-order.json")
+    r.answer(INT, scrl(p.yk_key, E, yk, [], number=4, this_update=_utc_at(NOW)))
+    r.answer(FILE_D, scrl(p.br_key, E, br, [], number=3, delta_base=3))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], this_update=_utc_at(NOW)))
+    r.new(full=(INT,), delta=(), state="s/b.json")
+    r.refresh()
+    r.new(full=(INT,), delta=(), state="s/b.json")
+    r.answer(INT, scrl(p.yk_key, E, yk, [], this_update=_utc_at(NOW - 60)))
+    r.refresh()
+    r.answer(INT, scrl(p.br_key, E, br, [], number=50))
+    r.new(state="s/crl-order.json")
+    r.refresh()
+    for path in (INT, FILE_D):
+        r.answer(path, base[path])
+    r.new(state="s/crl-order.json")
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # test_order_state_written_only_after_a_list_is_accepted
+    r = run("test_order_state_written_only_after_a_list_is_accepted")
+    for path in (INT, INT_D, FILE, FILE_D):
+        r.answer(path, scrl(p.evil_key, E, cn_name("Test CA"), [], number=99))
+    r.new(state="s/crl-order.json")
+    r.refresh()
+    for path in (INT, INT_D, FILE, FILE_D):
+        r.answer(path, base[path])
+    r.new(state="s/crl-order.json")
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [], number=4, this_update=_utc_at(NOW)))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=9))
+    r.refresh()
+    r.refresh()  # nothing changed: nothing written
+    r.new(state="s/crl-order.json")
+    r.answer(INT, scrl(p.yk_key, E, yk, [], number=8, this_update=_utc_at(NOW)))
+    r.refresh()
+    out.append((r.record(), False))
+
+    # test_unreadable_or_corrupt_state_starts_fresh_with_one_warning (+ the
+    # brief's state-file states): each a fresh start with one WARNING, a
+    # loaded order, or (Python dies at import) a crash.
+    key_hex = "ab" * 32
+    docs = [
+        ("garbage", b"{not json"), ("shape", b'{"version": 1, "lists": []}'),
+        ("types", b'{"version": 1, "lists": {"x": {"number": "5"}}}'), ("binary", b"\xff\xfe\x00"),
+        ("nan", _state_doc_entry(key_hex, "NaN")), ("inf", _state_doc_entry(key_hex, "Infinity")),
+        ("minus-inf", _state_doc_entry(key_hex, "-Infinity")), ("float-overflow", _state_doc_entry(key_hex, "1e400")),
+        ("empty", b""), ("bom", b"\xef\xbb\xbf" + _state_doc_entry(key_hex, "0")),
+        ("trailing", _state_doc_entry(key_hex, "0") + b" x"), ("not-object", b"[1]"),
+        ("version-2", b'{"version": 2, "lists": {}}'), ("version-true", b'{"version": true, "lists": {}}'),
+        ("version-float", b'{"version": 1.0, "lists": {}}'), ("version-string", b'{"version": "1", "lists": {}}'),
+        ("no-lists", b'{"version": 1}'), ("no-version", b'{"lists": {}}'),
+        ("entry-not-object", b'{"version": 1, "lists": {"x": 5}}'),
+        ("key-upper", _state_doc_entry("AB" * 32, "0")), ("key-short", _state_doc_entry("ab" * 31, "0")),
+        ("key-not-str", _state_doc_entry("ab" * 32, "0").replace(b'"' + b"ab" * 32 + b'"', b"5")),
+        ("issuer-not-str", _state_doc_entry(key_hex, "0", issuer="5")),
+        ("number-negative", _state_doc_entry(key_hex, "0", number="-1")),
+        ("number-minus-zero", _state_doc_entry(key_hex, "0", number="-0")),
+        ("number-bool", _state_doc_entry(key_hex, "0", number="true")),
+        ("number-float", _state_doc_entry(key_hex, "0", number="5.0")),
+        ("number-string", _state_doc_entry(key_hex, "0", number='"5"')),
+        ("this-update-bool", _state_doc_entry(key_hex, "true")),
+        ("this-update-string", _state_doc_entry(key_hex, '"0"')),
+        ("this-update-null", _state_doc_entry(key_hex, "null")),
+        ("this-update-int", _state_doc_entry(key_hex, "1767225600")),
+        ("number-big", _state_doc_entry(key_hex, "0", number="1" * 60)),
+        ("number-4301-digits", _state_doc_entry(key_hex, "0", number="1" * 4301)),
+        ("other-keys", b'{"version": 1, "lists": {}, "extra": [1, {"a": null}]}'),
+        ("duplicate-key", b'{"version": 1, "lists": {"x": 5}, "lists": {}}'),
+        ("escaped-issuer", _state_doc_entry(key_hex, "0", issuer='"a\\u00e9\\n\\"b\\ud83d\\ude00"')),
+        ("over-1mib", [(b'{"version": 1, "lists": {}', 1), (b" ", 1024 * 1024), (b"}", 1)]),
+        ("crlf", b'{"version": 1,\r\n "lists": {}}\r\n'),
+    ]
+    r = run("test_unreadable_or_corrupt_state_starts_fresh_with_one_warning")
+    for nm, content in docs:
+        r.state_file(f"s/{nm}", "bytes", content)
+        r.new(state=f"s/{nm}")
+        if r.cache is not None:
+            r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=1))
+            r.refresh()
+    r.state_file("s/dir", "dir")
+    r.new(state="s/dir")
+    r.state_file("s/good-target.json", "bytes", _state_doc_entry(key_hex, "0"))
+    r.state_file("s/symlink", "symlink", b"s/good-target.json")
+    r.new(state="s/symlink")
+    r.refresh()
+    # A loaded entry of another (gone) CA key: a new baseline.
+    r.new(state="s/good-target.json")
+    r.refresh()
+    # Valid entries of a CA key no longer configured: a new baseline.
+    r.answer(INT, base[INT])
+    r.new(state="s/ok.json")
+    r.refresh()
+    r.set_cas("yk_new", "br")
+    r.new(state="s/ok.json")
+    r.answer(INT, scrl(new_key, E, yk, [0x50], number=1))
+    r.refresh()
+    out.append((r.record(), False))
+
+    # Python dies at import on these (the gate never starts): a matched
+    # entry without "number", an int thisUpdate too large for a float.
+    r = run("state_file_crashes_python")
+    k = f"full {BASE}{INT}"
+    r.state_file("s/no-number", "bytes",
+                 f'{{"version": 1, "lists": {{"{k}": {{"ca_key": "{key_hex}", "issuer": "x", "this_update": 0}}}}}}'
+                 .encode())
+    r.new(state="s/no-number")
+    r.state_file("s/no-number-unmatched", "bytes",
+                 f'{{"version": 1, "lists": {{"full other": {{"ca_key": "{key_hex}", "issuer": "x", '
+                 f'"this_update": 0}}}}}}'.encode())
+    r.new(state="s/no-number-unmatched")
+    r.refresh()
+    r.state_file("s/big-int-time", "bytes", _state_doc_entry(key_hex, "1" + "0" * 400))
+    r.new(state="s/big-int-time")
+    out.append((r.record(), False))
+
+    # A lone surrogate in a matched issuer: Python reads it; this gate
+    # refuses to start (deny side: a start refusal).
+    r = run("state_file_lone_surrogate")
+    r.state_file("s/surrogate", "bytes", _state_doc_entry(key_hex, "0", issuer='"\\ud800"'))
+    r.new(state="s/surrogate")
+    out.append((r.record(), True))
+
+    # test_state_write_failure_logged_once_lists_still_count
+    r = run("test_state_write_failure_logged_once_lists_still_count")
+    r.new(state="missing-dir/crl-order.json")
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=6))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=7))
+    r.refresh()
+    r.ready()
+    r.state_file("s/x", "dir")
+    r.new(state="s/x")  # the state path is a directory: unreadable, and the save fails
+    r.refresh()
+    out.append((r.record(), False))
+
+    # test_vault_shaped_rsa_lists
+    rk, rb = p.rsa2048, p.rsa2048b
+    rsa_base = {
+        INT: scrl(rk, R, yk, [0x10], number=5, aki=b"\x0a" * 20),
+        INT_D: scrl(rk, R, yk, [0x11], number=6, delta_base=5, aki=b"\x0a" * 20),
+        FILE: scrl(rb, R, br, [0x20], number=3, aki=b"\x0b" * 20),
+        FILE_D: scrl(rb, R, br, [0x21], number=4, delta_base=3, aki=b"\x0b" * 20),
+    }
+    r = _Run(gg, d, "test_vault_shaped_rsa_lists", cas, rsa_base)
+    r.set_cas("vault_yk", "vault_br")
+    r.new()
+    r.refresh()
+    r.ready()
+    r.answer(INT, scrl(rsa_forger, R, yk, [], number=9, aki=b"\x0a" * 20))
+    r.refresh()
+    r.answer(INT, scrl(rk, R, yk, [], number=4, aki=b"\x0a" * 20))
+    r.refresh()
+    r.answer(INT_D, scrl(rk, R, yk, [], number=7, aki=b"\x0a" * 20))
+    r.refresh()
+    r.answer(INT, scrl(rk, R, yk, [0x12], number=7, aki=b"\x0a" * 20))
+    r.answer(INT_D, scrl(rk, R, yk, [], number=8, delta_base=7, aki=b"\x0a" * 20))
+    r.refresh()
+    r.answer(INT, scrl(rk, ("rsa", "sha512"), yk, [0x12], number=9))
+    r.answer(INT_D, scrl(rk, ("rsa", "sha384"), yk, [], number=10, delta_base=9))
+    r.refresh()
+    # A key-type mismatch (an ECDSA signature for an RSA CA): refused.
+    r.answer(INT, scrl(p.yk_key, E, yk, [], number=11))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+
+    # Key / algorithm kinds: P-384 and RSA-PSS (ring verifies both).
+    r = run("browser_ca_p384_and_pss")
+    r.set_cas("yk", "br_p384")
+    r.answer(FILE, scrl(p384, ("ecdsa", "sha384"), br, [0x20], number=3))
+    r.answer(FILE_D, scrl(p384, ("ecdsa", "sha256"), br, [0x21], number=4, delta_base=3))
+    r.new()
+    r.refresh()
+    r.ready()
+    r.set_cas("yk", "br_pss")
+    r.answer(FILE, scrl(p.rsa2048b, ("pss", "sha256", 32, "sha256"), br, [0x20], number=5))
+    r.answer(FILE_D, scrl(p.rsa2048b, ("pss", "sha512", 64, "sha512"), br, [0x21], number=6, delta_base=5))
+    r.new()
+    r.refresh()
+    r.ready()
+    # A wrong salt / MGF hash: Python verifies these too (PSS's salt is
+    # recovered); ring takes only salt = hash length with MGF1 of that hash.
+    out.append((r.record(), False))
+
+    for nm, ca, key, alg in (
+            ("pss_salt_not_hash_length", "br_pss", p.rsa2048b, ("pss", "sha256", 48, "sha256")),
+            ("pss_mgf_hash_differs", "br_pss", p.rsa2048b, ("pss", "sha256", 32, "sha512")),
+            ("pss_default_params_encoded", "br_pss", p.rsa2048b, ("pss", "sha256", 20, "sha1")),
+            ("rsa_sha1_signature", "vault_br", p.rsa2048b, ("rsa", "sha1")),
+            ("ecdsa_sha512_signature", "br", p.br_key, ("ecdsa", "sha512")),
+            ("ed25519_ca", "br_ed25519", p.ed, ("ed25519",)),
+            ("p521_ca", "br_p521", p.p521, ("ecdsa", "sha512"))):
+        r = run(nm)
+        r.set_cas("yk", ca)
+        r.answer(FILE, scrl(key, alg, br, [0x20], number=3))
+        r.answer(FILE_D, scrl(key, alg, br, [0x21], number=4, delta_base=3))
+        r.new()
+        r.refresh()
+        r.ready()
+        # Deny side only where Python reads them (P-521, Ed25519, P-256 with
+        # SHA-512, the PSS shapes ring lacks); where Python refuses too
+        # (RSA SHA-1, explicitly encoded default PSS parameters) both must
+        # refuse alike.
+        out.append((r.record(), r.steps[-1]["browser"]))
+
+    # Extensions Python parses that this gate doesn't hold.
+    r = run("issuing_distribution_point")
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=5, extra=[ext(IDP_OID, seq(), critical=True)]))
+    r.new()
+    r.refresh()
+    r.ready()
+    out.append((r.record(), True))
+    r = run("crl_number_over_4300_digits")
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=10 ** 4400 - 1))
+    r.new()
+    r.refresh()
+    r.ready()
+    out.append((r.record(), True))
+    r = run("crl_number_extensions_shared")
+    r.new()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=5, extra=[ext(CRL_NUMBER_OID, int_(6))]))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number_raw=int_(-1)))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number_raw=octet(b"x")))
+    r.refresh()
+    r.answer(INT, scrl(p.yk_key, E, yk, [0x10], number=2 ** 159 + 1))
+    r.refresh()
+    r.answer(INT_D, scrl(p.yk_key, E, yk, [0x11], number=2 ** 160, delta_base=2 ** 159 + 2))
+    r.refresh()
+    r.ready()
+    out.append((r.record(), False))
+    return out, cas
+
+
+def crl_verify_mutations(gg, p, d):
+    """Seeded byte mutations of signed CRLs, each the first fetch of a fresh
+    one-list cache: what Python's refresh makes of it."""
+    rng = random.Random(SEED + 21)
+    yk = p.yk_name
+    bases = [(INT, "main", scrl(p.yk_key, E, yk, [0x10, 0x11], number=5)),
+             (INT_D, "main", scrl(p.yk_key, E, yk, [0x12], number=6, delta_base=5)),
+             (INT, "vault", scrl(p.rsa2048, R, yk, [0x10], number=5, aki=b"\x0a" * 20))]
+    out = []
+    seen = set()
+    run = _Run(gg, d, "mutations", p.cas, {})
+    for i in range(600):
+        path, cfg, m = bases[i % len(bases)]
+        for _ in range(rng.randrange(1, 3)):
+            m = _mutate(rng, m) if m else m
+        if m in seen:
+            continue
+        seen.add(m)
+        if cfg == "main":
+            run.set_cas("yk", "br")
+        else:
+            run.set_cas("vault_yk", "vault_br")
+        run.answers = {path: m}
+        run.new(full=(INT,) if path == INT else (), delta=(INT_D,) if path == INT_D else ())
+        run.refresh()
+        last = run.steps[-1]
+        src = last["sources"][0]
+        out.append({"config": cfg, "path": path, "body": _body_ref(m), "result": last["result"],
+                    "serials": src["serials"], "last_error": src["last_error"]})
+        run.steps = []
+    return out
+
+
+def gen_crl_refresh(gg, p, d):
+    real_time, real_opener = gg.time, gg._CRL_OPENER
+    gg.time, gg._CRL_OPENER = _Clock(real_time), _Opener()
+    _BODIES.clear()
+    try:
+        scenarios, cas = crl_refresh_scenarios(gg, p, d)
+        mutations = crl_verify_mutations(gg, p, d)
+    finally:
+        gg.time, gg._CRL_OPENER = real_time, real_opener
+    # Signed lists of the fixture CAs (fixtures/pki/yubikey-ca.pem,
+    # browser-ca.pem) for the Rust unit tests' fake Vault.
+    yk, br = p.yk_name, p.br_name
+    signed = {
+        "fixture-full": scrl(p.yk_key, E, yk, [0x10], number=1, next_update=T_UPD),
+        "fixture-delta": scrl(p.yk_key, E, yk, [0x20], number=2, delta_base=1, next_update=T_UPD),
+        "ready-empty": scrl(p.yk_key, E, yk, [], number=1),
+        "ready-revoked": scrl(p.yk_key, E, yk, [0x10, 0x12, 0x60], number=1),
+        "ready-empty-delta": scrl(p.yk_key, E, yk, [], number=2, delta_base=1),
+        "ready-revoked-delta": scrl(p.yk_key, E, yk, [0x10, 0x12, 0x60], number=2, delta_base=1),
+        "no-next-update": scrl(p.yk_key, E, yk, [], number=2, next_update=None),
+        "revoked-77": scrl(p.yk_key, E, yk, [0x77], number=1),
+        "br-ready-empty": scrl(p.br_key, E, br, [], number=1),
+        "br-ready-empty-delta": scrl(p.br_key, E, br, [], number=2, delta_base=1),
+        "br-ready-revoked-delta": scrl(p.br_key, E, br, [0x10, 0x12, 0x60], number=2, delta_base=1),
+    }
+    return {"base": BASE, "cas": {k: _b64(v) for k, v in sorted(cas.items())},
+            "signed": {k: _b64(v) for k, v in signed.items()},
+            "bodies": dict(sorted(_BODIES.items())),
+            "scenarios": [dict(rec, deny_side=deny) for rec, deny in scenarios], "mutations": mutations}
+
+
 def generate_certs_vectors():
     gg = _load()
     p = Pki()
@@ -1095,6 +1911,7 @@ def generate_certs_vectors():
         coverage = gen_coverage(gg, p, d)
         mut, crl_mut = gen_mutations(gg, p, d)
         revoked = gen_revoked(gg, d)
+        crl_refresh = gen_crl_refresh(gg, p, d)
     gg.CRL_CACHE = None
     return {
         "now": repr(NOW),
@@ -1110,6 +1927,7 @@ def generate_certs_vectors():
         "coverage": coverage,
         "leaf_mutations": mut,
         "crl_mutations": crl_mut,
+        "crl_refresh": crl_refresh,
     }
 
 
@@ -1129,8 +1947,10 @@ def fixture_texts():
         "leaf-not-yet-valid.pem": pem("CERTIFICATE", leaves["yk-not-yet"]),
         "leaf-wrong-ca.pem": pem("CERTIFICATE", leaves["wrong-ca"]),
         "leaf-vault-bob-yubikey.pem": pem("CERTIFICATE", leaves["vault-yk-bob"]),
-        "crl-full.pem": pem("X509 CRL", crl([0x10], issuer=cn_name(YK_CN), next_update=gen("20991231235959Z"))),
-        "crl-delta.pem": pem("X509 CRL", crl([0x20], issuer=cn_name(YK_CN), next_update=gen("20991231235959Z"))),
+        # Signed by the YubiKey CA, Vault's shape (CRL Number; the delta's
+        # critical Delta CRL Indicator).
+        "crl-full.pem": pem("X509 CRL", scrl(p.yk_key, E, p.yk_name, [0x10], number=1)),
+        "crl-delta.pem": pem("X509 CRL", scrl(p.yk_key, E, p.yk_name, [0x20], number=2, delta_base=1)),
     }
     return out
 

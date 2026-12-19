@@ -116,9 +116,51 @@ impl State {
     /// from the configured lists (its refresh loop is the server's), the
     /// opened log started (`generation` = a log port is set).
     pub fn new(cfg: Config, metrics: Metrics, log: LogSink) -> State {
-        let crl =
-            CrlCache::from_config(&cfg.crl_urls, cfg.crl_refresh_seconds, &cfg.delta_crl_urls)
-                .map(Arc::new);
+        let crl = match State::crl_from(&cfg, &log) {
+            Ok(crl) => crl,
+            // The server refuses to start here (`server::run` builds the
+            // cache first); this path keeps a cache with no list read, so
+            // no certificate counts.
+            Err(e) => {
+                (log)(format!(
+                    "group-gate: ERROR the CRL order state can't be used ({e})"
+                ));
+                CrlCache::from_config(
+                    &cfg.crl_urls,
+                    cfg.crl_refresh_seconds,
+                    &cfg.delta_crl_urls,
+                    "",
+                    &mut |l| (log)(l),
+                )
+                .ok()
+                .flatten()
+                .map(Arc::new)
+            }
+        };
+        State::with_crl(cfg, metrics, log, crl)
+    }
+
+    /// `CRL_CACHE` for `cfg` (built at import in Python: its state-file
+    /// WARNING comes before the listening line). Err: Python dies at import
+    /// or this gate can't hold the state file — refuse to start.
+    pub fn crl_from(cfg: &Config, log: &LogSink) -> Result<Option<Arc<CrlCache>>, String> {
+        CrlCache::from_config(
+            &cfg.crl_urls,
+            cfg.crl_refresh_seconds,
+            &cfg.delta_crl_urls,
+            &cfg.crl_state_file,
+            &mut |l| (log)(l),
+        )
+        .map(|c| c.map(Arc::new))
+    }
+
+    /// `State::new` with the CRL cache already built (`crl_from`).
+    pub fn with_crl(
+        cfg: Config,
+        metrics: Metrics,
+        log: LogSink,
+        crl: Option<Arc<CrlCache>>,
+    ) -> State {
         let opened = OpenedLog::start(
             &cfg.opened_dir,
             cfg.opened_gid,
@@ -660,7 +702,10 @@ impl<'a> Handler<'a> {
         if let Some(ask) = ask {
             let body = render_certificate_page(&app, ask.id(), "")?;
             let token_repr = token_user.map_or_else(|| "None".to_string(), py_repr_value);
-            let crl_ready = self.st.revocation().crl_ready(self.now);
+            let crl_ready = self
+                .st
+                .revocation()
+                .crl_ready(ask, self.now, &mut self.out());
             let log = format!(
                 "PRESENT-CERTIFICATE {what} method={} cert_kind={kind_text} cert_cn={cn_repr} \
                  token_user={token_repr} cert_ok={} crl_ready={}",

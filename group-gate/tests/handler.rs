@@ -13,7 +13,9 @@
 )]
 
 use group_gate::config::Config;
-use group_gate::crl::CrlCache;
+mod common;
+
+use group_gate::crl::{Cas, FetchError};
 use group_gate::decision::{Decision, GateRequest};
 use group_gate::handler::{decide, State};
 use group_gate::hosts::DENY_GROUP;
@@ -149,69 +151,12 @@ fn cert_headers(leaf: &str, cn: &str, serial: u64, issuer: &str) -> Vec<(String,
     ]
 }
 
-/// tests/test_group_gate.py `build_crl(serials, next_update=FRESH)`.
-fn der(tag: u8, content: &[u8]) -> Vec<u8> {
-    let n = content.len();
-    let mut out = vec![tag];
-    if n < 0x80 {
-        out.push(n as u8);
-    } else {
-        let b: Vec<u8> = n
-            .to_be_bytes()
-            .iter()
-            .copied()
-            .skip_while(|&x| x == 0)
-            .collect();
-        out.push(0x80 | b.len() as u8);
-        out.extend(b);
-    }
-    out.extend_from_slice(content);
-    out
-}
-
-fn der_int(n: u64) -> Vec<u8> {
-    let mut b: Vec<u8> = n
-        .to_be_bytes()
-        .iter()
-        .copied()
-        .skip_while(|&x| x == 0)
-        .collect();
-    if b.first().is_none_or(|&x| x & 0x80 != 0) {
-        b.insert(0, 0);
-    }
-    der(0x02, &b)
-}
-
-fn build_crl(serials: &[u64]) -> Vec<u8> {
-    let alg = der(
-        0x30,
-        &der(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
-    );
-    let issuer = der(
-        0x30,
-        &der(
-            0x31,
-            &der(
-                0x30,
-                &[der(0x06, b"\x55\x04\x03"), der(0x0C, b"Test CA")].concat(),
-            ),
-        ),
-    );
-    let t = der(0x17, b"250101000000Z");
-    let fresh = der(0x18, b"20991231235959Z");
-    let mut tbs = [der_int(1), alg.clone(), issuer, t.clone(), fresh].concat();
-    if !serials.is_empty() {
-        let entries: Vec<u8> = serials
-            .iter()
-            .flat_map(|&sn| der(0x30, &[der_int(sn), t.clone()].concat()))
-            .collect();
-        tbs.extend(der(0x30, &entries));
-    }
-    tbs.extend(der(0xA0, &der(0x30, b"")));
-    der(
-        0x30,
-        &[der(0x30, &tbs), alg, der(0x03, b"\x00\x01\x02")].concat(),
-    )
+/// The gate's two CA files (the fixture CAs, copied into its directory).
+fn ca_files(dir: &Path) -> [String; 2] {
+    [
+        dir.join("yubikey-ca.crt").to_str().unwrap().to_string(),
+        dir.join("browser-ca.crt").to_str().unwrap().to_string(),
+    ]
 }
 
 // ── the gate ──────────────────────────────────────────────────────────
@@ -286,14 +231,9 @@ impl Gate {
         let sink_logs = Arc::clone(&logs);
         let log: LogSink = Arc::new(move |l: String| sink_logs.lock().unwrap().push(l));
         let mut st = State::new(cfg, Metrics::new(), log);
-        // READY_CRL: every list read and fresh, revoking nothing.
-        let cache = CrlCache::new(
-            &["http://127.0.0.1:9/v1/pki_int/crl".to_string()],
-            60.0,
-            &[],
-        );
-        assert!(cache.apply(0, Ok(build_crl(&[])), NOW, &Metrics::new(), &mut |_| {}));
-        st.crl = Some(Arc::new(cache));
+        // READY_CRL: both CAs' lists read and fresh, revoking nothing.
+        let [yk, br] = ca_files(&dir);
+        st.crl = Some(Arc::new(common::ready_cache(&[&yk, &br], &[], NOW)));
         let g = Gate { dir, st, logs };
         g.write_policy(json!({}));
         g
@@ -1137,13 +1077,8 @@ fn cert_info_without_serial_is_not_blocked() {
 #[test]
 fn revoked_serial_from_crl_denied() {
     let mut g = Gate::new();
-    let cache = CrlCache::new(
-        &["http://127.0.0.1:9/v1/pki_int/crl".to_string()],
-        60.0,
-        &[],
-    );
-    assert!(cache.apply(0, Ok(build_crl(&[0x77])), NOW, &g.st.metrics, &mut |_| {}));
-    g.st.crl = Some(Arc::new(cache));
+    let [yk, br] = ca_files(&g.dir);
+    g.st.crl = Some(Arc::new(common::ready_cache(&[&yk, &br], &[0x77], NOW)));
     assert_eq!(
         g.req_x(
             "random.example.com",
@@ -1162,10 +1097,26 @@ fn revoked_serial_from_crl_denied() {
     );
     // Vault down / garbage: the last good list stays.
     let c = g.st.crl.clone().unwrap();
+    let cas = Cas {
+        cas: &g.st.cas,
+        paths: &g.st.ca_paths,
+    };
+    // Source 2: the YubiKey CA's full list (every delta comes first).
     assert!(!c.apply(
-        0,
+        2,
         Ok(b"not a crl".to_vec()),
         NOW,
+        cas,
+        &g.st.metrics,
+        &mut |_| {}
+    ));
+    assert!(!c.apply(
+        2,
+        Err(FetchError::Shared(
+            "HTTPError: HTTP Error 503: Service Unavailable".into()
+        )),
+        NOW,
+        cas,
         &g.st.metrics,
         &mut |_| {}
     ));

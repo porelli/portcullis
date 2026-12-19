@@ -108,9 +108,10 @@ This document tracks the porting progress from the Python implementation to Rust
 | `RevocationError` (3007) | `certs::RevocationError(String)` (the exact `str(e)`) | `certs_vectors_revoked_files` |
 | `parse_hex_serial` (3011), `format_serial` (3241) | `certs::parse_hex_serial(&str) -> Option<BigInt>`, `format_serial(&BigInt)` (`pynum::py_int_hex` = `int(t, 16)`) | `certs_vectors_hex_serials` (445 + 110), `crl::parse_hex_serial_cases`, `format_serial_roundtrip` |
 | `load_revoked_file(path)` (3026) | `certs::RevokedFile::{new(path), load() -> Result<Arc<HashSet<BigInt>>, RevocationError>}` (stat-keyed cache; UTF-8 text mode: TextIOWrapper's 8192-byte chunks for the decode error's position, universal newlines) | `certs_vectors_revoked_files` (30 incl. chunk-boundary errors), `crl::revoked_file_missing_and_reload` |
-| `parse_crl_serials`, `load_crl`, `parse_crl` (3050–3074) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `issuer: Result<PyName, PyExc>`; CRL signature NOT verified, as Python) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
-| `CrlSource`, `CrlCache` (3076–3187) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, metrics, log)`, async `refresh`, async `run_forever(…, on_first_read)`), `crl::fetch` / `fetch_with` / `fetch_using(…, &Resolver)` (hyper HTTP/1.1, connect like `socket.create_connection`, 5 s per socket operation, 60 s in all, 16 MiB, urllib's redirects and request headers; `FetchError::{Shared, RustOnly}`, `join_redirect -> RedirectTarget`, `http_client_chunked`; `CrlCache::with_resolver` for tests); http.client's reading of the same bytes: `pyhttp::{py_head, py_body, http_client_read, PyStep, PyHead, PyRead}` | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_targets_match_urllib`, `redirects_are_followed_like_urllib`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `connect_is_like_create_connection`, `userinfo_urls_never_load`, `request_headers_are_urllibs`, `informational_answers_other_than_100_are_shared`, `transfer_encoding_other_than_chunked_is_rust_only`, `python_finished_and_hyper_failed_is_rust_only`, `raw_heads_read_like_http_client`, `run_forever_with_an_infinite_interval_ends`; `http_client::answers_urllib_refuses_never_load`, `http_client_read_matches_python` (`http_client.json`, 112 vectors served to urllib by `oracle_http.py`: 97 one-hop answers and 15 redirects, each with its `/next` hop; 8 of them kept open), `reads_cut_short_are_undecided`, `hyper_refuses_a_bare_cr_in_a_head`; `certs_vectors_bound`; `lockstep::*` |
-| `revoked_serials()`, `crl_ready()` (3189–3203) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(now)}` | `certs_vectors_bound` |
+| `parse_crl_serials`, `load_crl`, `parse_crl` (3050–3074) | `x509::parse_crl(&[u8]) -> Result<CrlInfo, PyExc>` (`serials`, `next_update`, `this_update`, `issuer: Result<PyName, PyExc>`, the DER; `extensions()` = `_crl_content`'s CRL Number / Delta CRL Indicator, `signature_by(&Cert) -> CrlSignature::{Valid, Invalid, Unsupported}` with ring) | `certs_vectors_crls`, `crl::parse_crl_serials_variants`, `parse_crl_next_update` |
+| `verify_crl(crl, delta)`, `_key_id(ca)`, `_check_order`, `CrlSource.refresh(cache)` / `_issuer_ok`, `CrlCache.ready_for(ca)`, `_load_state` / `_state_doc` / `_save_state` (PR #165, 3138–3530) | `crl::verify_crl`, `x509::crl_key_id(&Cert) -> Option<[u8; 32]>`, `CrlCache::{with_state_file, ready_for(Option<&Cert>, now), state_doc, save_state}` (`accept`, `check_order`, `full_number`, `load_state` / `read_state` / `write_state` private); `SourceState::{issuer, issuer_text, number, this_update, ca_key}` | `crl_refresh::crl_refresh_scenarios` (35 scenarios of `certs.json` `crl_refresh`, 27 compared exactly, 8 deny side), `crl_verify_mutations` (596 mutated signed CRLs), `crl::redirect_refused`, `stale_crl_is_not_ready` |
+| `CrlSource`, `CrlCache` (3076–3187) | `crl::CrlCache` (`new(urls, interval, delta_urls)` — deltas first, interval `max(v, 1.0)` —, `from_config`, `ready(now)`, `serials()`, `last_success()`, `next_update()`, `all_read()`, `apply(index, fetched, now, cas, metrics, log)`, async `refresh(metrics, now, cas, log)`, async `run_forever(…, cas, …, on_first_read)`; `cas` = `crl::Cas { cas, paths }`, the CA files lists are checked against), `crl::fetch` / `fetch_with` / `fetch_using(…, &Resolver)` (hyper HTTP/1.1, connect like `socket.create_connection`, 5 s per socket operation, 60 s in all, 16 MiB, urllib's request headers, no redirect: every 3xx is `HTTPError` as `_CRL_OPENER`; `FetchError::{Shared, RustOnly}`, `http_client_chunked`; `CrlCache::with_resolver` for tests); http.client's reading of the same bytes: `pyhttp::{py_head, py_body, http_client_read, PyStep, PyHead, PyRead}` | `crl::union_of_full_and_delta`, `delta_failure_keeps_last_good_delta_and_reports_staleness`, `never_fetched_delta_means_never_fresh`, `crl_lists_union_and_order`, `garbage_keeps_the_last_good_list`, `stale_crl_is_not_ready`, `crl_coverage_checked_once_after_first_read`, `crl_first_read_failure_logged`, `crl_body_cap`, `crl_slow_server_does_not_block_requests`, `redirect_refused`, `answers_http_client_accepts_never_keep_an_older_list`, `timeouts_are_per_socket_operation`, `the_whole_fetch_is_capped`, `connect_is_like_create_connection`, `userinfo_urls_never_load`, `request_headers_are_urllibs`, `informational_answers_other_than_100_are_shared`, `transfer_encoding_other_than_chunked_is_rust_only`, `python_finished_and_hyper_failed_is_rust_only`, `raw_heads_read_like_http_client`, `run_forever_with_an_infinite_interval_ends`; `http_client::answers_urllib_refuses_never_load`, `http_client_read_matches_python` (`http_client.json`, 121 vectors served to urllib (`_CRL_OPENER`) by `oracle_http.py`: 97 one-hop answers and 24 3xx answers, each with a `/next` hop that is never fetched; 8 of them kept open), `reads_cut_short_are_undecided`, `hyper_refuses_a_bare_cr_in_a_head`; `certs_vectors_bound`; `lockstep::*` |
+| `revoked_serials()`, `crl_ready(method)` (PR #165: per CA) | `certs::Revocation { cas, paths, revoked_file, crl: Option<&CrlCache> }::{revoked_serials, crl_ready(method, now, log), crl_cas}` | `certs_vectors_bound`, `tests/replay.rs` |
 | `crl_coverage_problems(cache)`, `warn_crl_coverage()` (3205–3236) | `crl::crl_coverage_problems(Option<&CrlCache>, &CaFiles, &CaPaths, log) -> Vec<String>`, `warn_crl_coverage` | `certs_vectors_coverage` (10 scenarios) |
 | `_SERIAL_RE`, `cert_serials_from_info` (3238–3257) | `certs::cert_serials_from_info(&str) -> Result<Vec<BigInt>, Crash>` (`\d` = Unicode Nd; > 4300 digits = Python's `ValueError`, uncaught) | `certs_vectors_info` (126), `crl::cert_serials_from_info_cases` |
 | `_SUBJECT_RE`, `_decode_cert_info`, `leaf_cert_cn` (3259–3292) | `certs::decode_cert_info`, `leaf_cert_cn(&str) -> Option<String>` | `certs_vectors_info`, `crl::leaf_cert_cn_cases` |
@@ -394,16 +395,19 @@ This document tracks the porting progress from the Python implementation to Rust
   Ed448, DSA, other curves and PSS parameters). Vault issues P-256 / RSA ≥ 2048 with SHA-256, so real certificates
   are unaffected. A CA file whose certificate carries an extension whose Python object isn't ported (SCT list, MS
   certificate template, Admissions, private key usage period) can't be used here (its kind never counts).
-- CRL fetch (`crl::fetch`, fix round 1 + the controller's "Ruling (CRL fetch …)"): as urllib, http:// redirects
-  are followed (targets = `HTTPRedirectHandler` + `urljoin`, 4 repeats / 10 URLs), 16 MiB read and that prefix
-  parsed, 5 s per socket operation (connect, each read, each write: `TimeoutIo`). Fix round 2:
+- CRL fetch (`crl::fetch`, fix round 1 + the controller's "Ruling (CRL fetch …)"): as `_CRL_OPENER` (PR #165,
+  Task 9b: the redirect following of Task 9 is gone), every non-2xx answer — every 3xx included — is a Shared
+  `HTTPError: HTTP Error <code>: <reason>` read from the head alone (the body is never read, the Location never
+  fetched); 16 MiB read and that prefix parsed, 5 s per socket operation (connect, each read, each write:
+  `TimeoutIo`). urllib's `HTTPRedirectHandler` text for a refused scheme (`… - Redirection to url '…' is not
+  allowed`) isn't reproduced: P5 compares the parenthesised error. Fix round 2:
   - Connect = `socket.create_connection`: the name is resolved (`Resolver`, tokio's `lookup_host`; no timeout of
     its own, only the 60 s cap), then each address in order gets its own 5 s connect; the last error is kept and,
     when every address fails, returned as Shared (`URLError: <urlopen error …>`; an empty list = `getaddrinfo
     returns an empty list`).
   - Request headers = urllib's: `Accept-Encoding: identity`, `Host: host[:port]`, `User-Agent: Python-urllib/3.15`
     (`URLLIB_USER_AGENT`), `Connection: close`.
-  - A URL or redirect Location whose authority holds `@` never loads: http.client passes `user:pw@host` to
+  - A URL whose authority holds `@` never loads: http.client passes `user:pw@host` to
     getaddrinfo, which fails. Rust ports `_get_hostport` (`InvalidURL: nonnumeric port: '…'`) and resolves the whole
     `…@host` with the resolver: an error is Shared `URLError: <urlopen error <resolver's text>>` (platform-dependent,
     e.g. `[Errno 8] nodename nor servname provided, or not known` on macOS, `[Errno -2] Name or service not known`
@@ -426,8 +430,7 @@ This document tracks the porting progress from the Python implementation to Rust
   line ends the headers, `From ` lines skipped, a first-line continuation dropped, values `lstrip(' \t\r\n')` /
   `rstrip('\r\n')`, `get` = the first of that name). Its outcome is `Done`, `Fails(<Python's text>)` or `Unknown`
   (the bytes end before http.client would stop and the stream's end wasn't seen, or the capture overflowed).
-  `crl::agree` puts it against hyper's, at the head, at the 2xx body (`read(16 MiB)`) and at a followed redirect's
-  body (`read()`):
+  `crl::agree` puts it against hyper's, at the head and at the 2xx body (`read(16 MiB)`):
   - both fail → **Shared**, with http.client's text (urllib fails the same; the last good list is kept);
   - http.client fails, hyper read it → **RustOnly** (never loads);
   - undecided → hyper's error as classified, else RustOnly;
@@ -443,9 +446,9 @@ This document tracks the porting progress from the Python implementation to Rust
   Shared outcome for urllib: it keeps the last good list). Rust is then not ready where Python stays ready on
   its older list: stricter, never looser.
 
-  A redirect's Location (else URI) is email's value (trailing whitespace kept, so `/next ` becomes `/next%20`
-  as in urllib), and its body is read in full once `fetch_following` decides to follow (urllib's `fp.read()`), over
-  16 MiB RustOnly. The 30x's reason in HTTPError texts is the server's (http.client's `reason.strip()`).
+  A 3xx (Task 9b) is decided at its head: http.client and hyper both read the status, so it is Shared
+  `HTTPError` whatever its body or framing (a head hyper refuses stays RustOnly, as above). The reason in
+  HTTPError texts is the server's (http.client's `reason.strip()`).
 
   The audit of every way http.client / urllib refuse (or read differently) a GET answer, Python 3.15.3; "both"
   = Shared, "Rust" = RustOnly. Each row has a vector in `tests/vectors/http_client.json` (name in brackets)
@@ -461,7 +464,7 @@ This document tracks the porting progress from the Python implementation to Rust
   | `HTTP/1.5`, `HTTP/0.9`, `+200`, `2_00`, two spaces, tabs [status_http15 …] | reads | error | Rust |
   | status < 100 or > 999 [status_099, status_1000] | BadStatusLine | error | both |
   | EOF inside the status line / head [status_eof_mid_*] | reads (empty body) | error | Rust |
-  | non-2xx, not a followed 30x [status_404, redirect_no_location] | HTTPError | — | both |
+  | non-2xx [status_404], every 3xx (Task 9b) [redirect_*] | HTTPError | — | both |
   | 1xx other than 100 [interim_103, interim_101] | HTTPError | skips / 101 final | both |
   | 100 interim heads [interim_100_x100] | got more than 100 interim responses | skips | both |
   | a 100 head's line > 65536 [interim_100_long_header] ⚑ | LineTooLong | reads | Rust |
@@ -488,13 +491,10 @@ This document tracks the porting progress from the Python implementation to Rust
   | over 100 trailer lines [chunk_trailers_101] | got more than 100 trailers | error | both |
   | non-header trailer line [chunk_trailer_garbage] | reads | error | Rust |
   | framing after the 16 MiB read [chunk_16mib_then_garbage, chunk_over_16mib_split] | not read | not read | loads (same) |
-  | followed redirect's body short / bad chunks [redirect_body_cl_short, redirect_body_chunked_bad] ⚑ | IncompleteRead | not read before (error now) | both |
-  | followed redirect's chunk-size line > 65536 [redirect_body_chunk_line_65537] ⚑ | LineTooLong | not read before (reads now) | Rust |
-  | Location with trailing space [redirect_location_trailing_space] ⚑ | `/next%20` (here 404) | trims | both (email's value used) |
-  | Location after a non-header line [redirect_location_after_garbage] | HTTPError 302 | error | both |
-  | connection kept open (no close), framed alike [keep_open_status_ok, keep_open_te_chunked, keep_open_redirect_ok] | reads | reads | loads (same) |
-  | kept open, `Content-Length` + `TE: identity` [keep_open_cl_te_identity, keep_open_redirect_cl_te_identity] ⚑⁴ | reads by length | waits for EOF, times out | Rust |
-  | kept open, `TE: chunked` then `TE: gzip` [keep_open_te_chunked_te_gzip, keep_open_redirect_te_chunked_te_gzip] ⚑⁴ | decodes chunks (first header) | waits for EOF, times out | Rust |
+  | a 3xx, whatever its body, framing, Location or connection [redirect_*, keep_open_redirect_*] (Task 9b; Task 9 followed them) | HTTPError | head read | both |
+  | connection kept open (no close), framed alike [keep_open_status_ok, keep_open_te_chunked] | reads | reads | loads (same) |
+  | kept open, `Content-Length` + `TE: identity` [keep_open_cl_te_identity] ⚑⁴ | reads by length | waits for EOF, times out | Rust |
+  | kept open, `TE: chunked` then `TE: gzip` [keep_open_te_chunked_te_gzip] ⚑⁴ | decodes chunks (first header) | waits for EOF, times out | Rust |
   | kept open, no length [keep_open_cl_none] | TimeoutError | times out | both |
 
   ⚑⁴ = allow-side at 92f04f8d (Shared there: the last good list kept and still ready), red there first. The
@@ -511,13 +511,15 @@ This document tracks the porting progress from the Python implementation to Rust
   group-gate's `mem_limit: 128m`. Real Vault CRLs are KBs.
 - Every failure is classified (`FetchError`):
   - `Shared` — urllib fails too: connect errors (refused, unreachable, no such host, the 5 s connect timeout), a
-    socket timeout / reset / abort / broken pipe where http.client hasn't finished that step either, a redirect loop, a redirect to a scheme urllib refuses, a body
-    that isn't a CRL, and every "both" row above. Python's behaviour: the last good list is kept (it stops
-    counting an hour past its nextUpdate).
-  - `RustOnly` — urllib would have read a list, or reads the answer differently: a redirect to https / ftp (no TLS
-    client; ruling (b)), the "Rust" rows above, any other socket error kind, a URL hyper can't use, and the 60 s
-    cap on the whole fetch (urllib has none, ruling (c)). The source is marked (`SourceState::rust_only_failure`):
-    `ready` is false — no certificate counts — until that list is read again (its serials still revoke; a later
+    socket timeout / reset / abort / broken pipe where http.client hasn't finished that step either, every 3xx,
+    a body that isn't a CRL or that `verify_crl` / `_check_order` refuses (`CrlRefused: …`, Task 9b), and every
+    "both" row above. Python's behaviour: the last good list is kept (it stops counting an hour past its
+    nextUpdate).
+  - `RustOnly` — urllib would have read a list, or reads the answer differently: the "Rust" rows above, any other
+    socket error kind, a URL hyper can't use, the 60 s cap on the whole fetch (urllib has none, ruling (c)), and a
+    list Python accepts that this gate can't verify or hold (Task 9b deny-side classes below). The source is
+    marked (`SourceState::rust_only_failure`): `ready` and every CA's `ready_for` are false — no certificate of
+    either CA counts — until that list is read again (its serials still revoke; a later
     shared failure doesn't clear it); logged `group-gate: CRL fetch from <url> failed (<error>) where Python's
     urllib would have read it; no certificate counts until it is read again (<n> serials kept)` (Rust-only line).
     Deny-side class (proof bar B).
@@ -551,6 +553,63 @@ This document tracks the porting progress from the Python implementation to Rust
   leaf still counts); a PrintableString vs UTF8String issuer differs for `verify_directly_issued_by` but `Name ==`
   says the two CAs are the same subject (both CAs then refused); explicit DER defaults (PSS salt 20, MGF-SHA1)
   fail to parse everywhere, as in cryptography.
+
+### CRL authenticity / order / per-CA readiness notes (Task 9b, PR #165)
+
+- Ported 1:1 (`crl::CrlCache::accept` = `CrlSource.refresh`'s steps in order: `load_crl`, `_crl_content`,
+  `verify_crl` — the kind first (`not a delta CRL (no Delta CRL Indicator)` / `a delta CRL where a full CRL is
+  expected`), then each configured CA whose subject is the issuer and whose key verifies (`signature doesn't verify
+  with the CA '<issuer>'` / `issuer '<issuer>' is not a configured CA`) —, `_key_id`, the CRL Number, thisUpdate,
+  `_check_order` (`issuer … is not this list's CA …`, `no CRL number after CRL number N`, `older CRL number a < b`,
+  `older thisUpdate than the last accepted CRL`), the duplicate check (`the CA '…' already has a <kind> list at
+  another URL`) and the delta's base against the full lists of the same CA key; then the state is saved). Every
+  refusal is a failed fetch (`CrlRefused: <reason>`, Shared: the last good list is kept) logged with the fetch
+  failure line verbatim. Signatures: ring + the vendored cryptography-x509, on the TBS bytes as written.
+- **Readiness is per CA** (`CrlCache::ready_for(ca, now)`, `Revocation::crl_ready(method, …)` = `crl_ready(method)`):
+  it reaches both places Python uses it — `certs::bound_cert_method` (a certificate counts only while its own CA
+  is ready) and the handler's PRESENT-CERTIFICATE `crl_ready=` log (`handler.rs`). Nothing else read the old global
+  readiness: `CrlCache::ready(now)` stays a diagnostic (tests), the gauges read `last_success` / `next_update` /
+  `serials` as before.
+- **Order state file** (`GATE_CRL_STATE_FILE`, default `/data/crl-order.json`, `Config::crl_state_file`; "" = in
+  memory): read at start (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` with rustix, 1 MiB, UTF-8, `pyjson` with Python's
+  `NaN` / `Infinity` constants; version `1`, `1.0` or `true`; Python's exception texts in the one WARNING `the CRL
+  order state <path> is unreadable or corrupt (<Type>: <e>); starting fresh`, a directory's `[Errno 21] Is a
+  directory: <fd>` with this process's fd), written after every refresh that changed it as `json.dumps(…,
+  sort_keys=True)` byte for byte (`json_ascii`, `py_float_repr`; `<path>.tmp` 0640, fchmod, fsync, rename; a
+  failure's WARNING `cannot save the CRL order state <path> (<err>); a restart won't know the lists' order` once per
+  distinct error). `server::run` reads it before `listening on`; a state this gate can't use is a start refusal
+  (start-up difference 6).
+- Deny-side classes (proof bar B; each a `deny_side` scenario of `certs.json` `crl_refresh`, where the replay checks
+  only that Rust never counts a CA Python doesn't, and that Rust does differ):
+  1. Signatures ring doesn't verify but cryptography does: P-521, Ed25519 (and Ed448, DSA, other curves), ECDSA
+     P-256 / P-384 with SHA-224 / SHA-512 / SHA3, RSA-PSS with salt ≠ hash length or an MGF1 hash ≠ the hash, RSA
+     outside 2048–8192 bits or with an exponent outside 3 ≤ e < 2^33, RSA SHA-224 / SHA3
+     [`ed25519_ca`, `p521_ca`, `ecdsa_sha512_signature`, `pss_salt_not_hash_length`, `pss_mgf_hash_differs`]:
+     `CrlSignature::Unsupported` → RustOnly. Vault signs with P-256 / RSA ≥ 2048 and SHA-256: real lists verify.
+     Both refuse alike (compared exactly): RSA SHA-1 (`cryptography` 51 has no SHA-1 signatures:
+     `rsa_sha1_signature`) and PSS with explicitly encoded default parameters (a parse error in both:
+     `pss_default_params_encoded`).
+  2. A CRL with an extension this port doesn't parse as Python does (Issuing Distribution Point:
+     `issuing_distribution_point`) → `PyExc` kind `Unsupported` → RustOnly.
+  3. A CRL Number over 4300 decimal digits (`crl_number_over_4300_digits`): Python accepts it, then
+     `_state_doc`'s `json.dumps` raises and its refresh thread dies (no list refreshes again); Rust refuses that list
+     (RustOnly).
+  4. Any RustOnly failure makes NO CA ready (`ready_for` is false while any list has `rust_only_failure`), not only
+     the list's own CA: stricter than needed, never looser.
+  5. A state file Python reads that Rust can't hold — a lone surrogate in a string (`state_file_lone_surrogate`),
+     nesting deeper than `pyjson`'s 127 levels — and the documents that crash Python at import (`KeyError:
+     'number'` for a matched entry without `number`, `OverflowError` for an int `this_update` beyond a float:
+     `state_file_crashes_python`): Rust refuses to start (start-up difference 6).
+  6. A configured CA whose key this gate doesn't read for CRLs (`crl_key_id` None): never ready, and a list it would
+     sign is RustOnly.
+- Redirects: Task 9's redirect following is removed (`fetch_following`, `join_redirect`, `RedirectTarget`); a 3xx
+  is Shared `HTTPError: HTTP Error <code>: <reason>`. urllib's refused-scheme text is longer (`… - Redirection to url
+  '<url>' is not allowed`, `redirect_scheme_not_allowed`): P5.
+- Tests: `tests/crl_refresh.rs` replays every scenario step (CA files, state files, new, refresh with the
+  oracle's answers, ready, coverage) and the 596 mutations; `tests/common/mod.rs` `ready_cache` gives the handler,
+  certs and replay tests per-CA-ready caches; `tests/replay.rs` rebuilds each recorded cache from
+  `ready_yubikey` / `ready_browser` (recorded quietly, without warming the gate's CA cache) and reads the suite's
+  `ReadyCrl` stub's `ready_for(None) = True` as the real cache's False (`stub_ready`, log lines only).
 
 ### session / identity headers / step-up notes (Task 10)
 
@@ -866,6 +925,12 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
    but group-gate fetches its CRLs without a proxy (Python's urllib would use it): unset it`, after every other
    check. Python sends its CRL fetches through the proxy. Tests `proxy_environment_refused`,
    `proxy_names_in_any_case_refused`.
+6. **The CRL order state file** (`GATE_CRL_STATE_FILE`, Task 9b): a document Python reads but this gate can't
+   hold (a lone surrogate in a string, nesting past 127 levels) or one that kills Python at import (`KeyError:
+   'number'` for a matched entry without it, `OverflowError` for an int `this_update` beyond a float) →
+   `group-gate: the CRL order state <path> can't be used (<why>) — refusing to start` on stderr, exit 1, before
+   `listening on`. Every other unreadable / corrupt state is Python's one WARNING and a fresh start. Scenarios
+   `state_file_lone_surrogate`, `state_file_crashes_python` (`certs.json` `crl_refresh`).
 
 ## Notes for later tasks
 
@@ -917,8 +982,13 @@ remove, mkdir, a path under a file) with every log line (`{DIR}` for the temp di
 fixed salt; DER built by hand so malformed shapes are possible): 81 CA files (with their log lines), 13 CA
 configurations, 100 leaves (parse / serial / validity / `leaf_user` / `leaf_method` per config / `bound_cert_method`),
 3024 binding cases over 7 revocation states, 43 header encodings, 126 Info headers, 445 + 110 hex serials, 30
-revoked files, 50 CRLs, 10 coverage scenarios, 1567 leaf and 1428 CRL byte mutations. `pki:<name>`: 13 PEM
-fixtures in `tests/fixtures/pki/` (public certificates and CRLs only; `.gitignore` lets them in).
+revoked files, 50 CRLs, 10 coverage scenarios, 1567 leaf and 1428 CRL byte mutations; and `crl_refresh` (Task 9b):
+Python's real `CrlCache` with a fake `_CRL_OPENER` (an answer per URL: a body, or an `HTTPError` status) and a
+frozen clock, 35 step-by-step scenarios (the 21 CrlVerifyTest tests by name plus signature / key kinds, the state
+file's crash and surrogate cases, IDP, a 4400-digit CRL Number, equal numbers with other content), 596 mutated
+signed CRLs, the signed lists the Rust unit tests serve (`signed`), and a `bodies` table (sha256 → bytes). 3.6 MB.
+`pki:<name>`: 13 PEM fixtures in `tests/fixtures/pki/` (public certificates and CRLs only; `.gitignore` lets them
+in; `crl-full.pem` / `crl-delta.pem` are signed by the YubiKey fixture CA since Task 9b).
 `session` (`oracle_session.py`, seed 1111): 3047 tokens through `decode_jwt_payload` and PyJWT itself (exception
 class, `header_unsupported`, `payload_unsupported`, `rust_err`, `unsupported`, else `repr(claims)`), 1352 identity-header cases, 5224 `return_path`
 and 2080 `stepup_url` calls, the URL helpers for 6 domains, 4480 `signout_refusal` cases, 114 `log_session_id`.
@@ -945,7 +1015,7 @@ Every `def test_` in `tests/test_group_gate.py` (one row per name). `tests/gate_
   same answer, log lines and counter deltas (`tests/vectors/requests.json`, see the Task 14 notes).
 
 A name inherited by several classes counts the requests of every class that ran it.
-279 Python tests: 258 ported, 21 pending (PR #165's CrlVerifyTest, Task 9b).
+279 Python tests: 279 ported, 0 pending.
 
 | Python test | Class | Rust | Status |
 |-------------|-------|------|--------|
@@ -1087,27 +1157,27 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_union_of_full_and_delta` | DeltaCrlTest | `tests/crl.rs` `union_of_full_and_delta`; `tests/replay.rs` (4 requests) | ported |
 | `test_delta_failure_keeps_last_good_delta_and_reports_staleness` | DeltaCrlTest | `tests/crl.rs` `delta_failure_keeps_last_good_delta_and_reports_staleness` | ported |
 | `test_never_fetched_delta_means_never_fresh` | DeltaCrlTest | `tests/crl.rs` `never_fetched_delta_means_never_fresh` | ported |
-| `test_vault_like_lists_accepted` | CrlVerifyTest | Task 9b (PR #165, CRL authenticity) | pending |
-| `test_forged_signature_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_unknown_issuer_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_older_crl_number_refused_equal_and_newer_accepted` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_older_this_update_refused_without_numbers` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_redirect_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_empty_or_missing_ca_file_refuses_its_lists` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_list_kind_must_match` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_list_keeps_its_issuer` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_new_ca_key_starts_a_new_baseline` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_mount_swap_at_first_fetch_only_denies` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_duplicate_issuer_first_fetch_refused` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_leaf_of_a_ca_without_lists_doesnt_count` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_stale_list_of_one_ca_leaves_the_other` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_delta_newer_than_the_full_list_keeps_the_old_delta` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_delta_base_checked_against_full_lists_of_the_same_ca_key` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_order_kept_across_a_restart` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_order_state_written_only_after_a_list_is_accepted` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_unreadable_or_corrupt_state_starts_fresh_with_one_warning` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_state_write_failure_logged_once_lists_still_count` | CrlVerifyTest | Task 9b (PR #165) | pending |
-| `test_vault_shaped_rsa_lists` | CrlVerifyTest | Task 9b (PR #165) | pending |
+| `test_vault_like_lists_accepted` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`), `crl_verify_mutations` | ported |
+| `test_forged_signature_refused` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_unknown_issuer_refused` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_older_crl_number_refused_equal_and_newer_accepted` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_older_this_update_refused_without_numbers` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_redirect_refused` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`); `tests/crl.rs` `redirect_refused` (a real socket); `http_client.rs` (24 3xx vectors) | ported |
+| `test_empty_or_missing_ca_file_refuses_its_lists` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_list_kind_must_match` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_list_keeps_its_issuer` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_new_ca_key_starts_a_new_baseline` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_mount_swap_at_first_fetch_only_denies` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_duplicate_issuer_first_fetch_refused` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_leaf_of_a_ca_without_lists_doesnt_count` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_stale_list_of_one_ca_leaves_the_other` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`); `tests/crl.rs` `stale_crl_is_not_ready` | ported |
+| `test_delta_newer_than_the_full_list_keeps_the_old_delta` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_delta_base_checked_against_full_lists_of_the_same_ca_key` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_order_kept_across_a_restart` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_order_state_written_only_after_a_list_is_accepted` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_unreadable_or_corrupt_state_starts_fresh_with_one_warning` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_state_write_failure_logged_once_lists_still_count` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
+| `test_vault_shaped_rsa_lists` | CrlVerifyTest | `tests/crl_refresh.rs` `crl_refresh_scenarios` (its scenario in `certs.json` `crl_refresh`) | ported |
 | `test_counters_by_result_and_reason` | MetricsTest | `tests/replay.rs` (6 requests) | ported |
 | `test_revoked_cert_reason_and_unreadable_file_gauge` | MetricsTest | `tests/replay.rs` (3 requests) | ported |
 | `test_metrics_endpoint_needs_no_auth_headers_and_is_not_a_decision` | MetricsTest | `tests/replay.rs` (1 request) | ported |

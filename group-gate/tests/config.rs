@@ -54,6 +54,7 @@ fn compare_config(name: &str, config: Config, py: &Value) {
         log_port,
         opened_prune_days,
         crl_refresh_seconds,
+        crl_state_file,
         deny_users,
         gate_map,
         vpn_reserved,
@@ -70,6 +71,11 @@ fn compare_config(name: &str, config: Config, py: &Value) {
         "{name}: portal_file"
     );
     let s = |k: &str| py[k].as_str().unwrap().to_string();
+    assert_eq!(
+        crl_state_file,
+        s("crl_state_file"),
+        "{name}: crl_state_file"
+    );
     assert_eq!(
         attributes_file,
         s("attributes_file"),

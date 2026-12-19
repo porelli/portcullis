@@ -8,7 +8,8 @@ wrapped, and writes argv[1] (JSON) with, per request in the order handled:
 - `path`, `headers` ([name, latin-1 text] in wire order);
 - the state the request saw: every file the gate reads (`files`: kind,
   content hash, identity = path / inode / mtime / size, mtime), the CRL
-  cache (`crl`: ready, serials, last_success, next_update or None), the core
+  cache (`crl`: ready, per-CA ready_yubikey / ready_browser, stub = the
+  suite's ReadyCrl, serials, last_success, next_update or None), the core
   VPN mode, and how often the test cleared `_IMP_CACHE` /
   `_VPN_MODE_WARNED`;
 - the answer: `raised` (exception class) or status, headers, the body's
@@ -131,11 +132,34 @@ def main():
         contents.setdefault(h, base64.b64encode(data).decode())
         return {"kind": "file", "sha": h, "ident": ident, "mtime_ns": st.st_mtime_ns}
 
+    def quiet_ca(path):
+        """`ca_certificate(path)` without its cache or its log line (the
+        request must still see a cold cache and print its own warning)."""
+        try:
+            with open(path, "rb") as f:
+                data = f.read(1 << 20)
+            if data.lstrip().startswith(b"-----BEGIN"):
+                cert = gg.x509.load_pem_x509_certificate(data)
+            else:
+                cert = gg.x509.load_der_x509_certificate(data)
+            if not cert.extensions.get_extension_for_class(gg.x509.BasicConstraints).value.ca:
+                return None
+            names = cert.subject.get_attributes_for_oid(gg.x509.NameOID.COMMON_NAME)
+            if len(names) != 1 or not isinstance(names[0].value, str) or not names[0].value:
+                return None
+            return cert
+        except Exception:  # noqa: BLE001
+            return None
+
     def crl_state():
         c = gg.CRL_CACHE
         if c is None:
             return None
-        return {"ready": bool(c.ready), "serials": sorted(format(s, "x") for s in c.serials),
+        # crl_ready(method) per CA (ready_for of its CA file), read quietly.
+        return {"ready": bool(c.ready), "stub": type(c).__name__ != "CrlCache",
+                "ready_yubikey": bool(c.ready_for(quiet_ca(gg.YUBIKEY_CA_FILE))),
+                "ready_browser": bool(c.ready_for(quiet_ca(gg.BROWSER_CA_FILE))),
+                "serials": sorted(format(s, "x") for s in c.serials),
                 "last_success": float(c.last_success),
                 "next_update": None if c.next_update is None else float(c.next_update)}
 

@@ -103,7 +103,10 @@ LEAVES = {
     "bob-not-yet-valid": ("bob", 0x16, "yubikey", 2 * 86400, 60 * 86400),
     "bob-wrong-ca": ("bob", 0x19, "wrong", -30 * 86400, 30 * 86400),
 }
-CRL_REVOKED = {"full": [0x60], "delta": [0x60, 0x61]}
+# Each CA's own full and delta list (readiness is per CA since PR #165):
+# "full" / "delta" signed by the YubiKey CA, "bfull" / "bdelta" by the
+# browser CA (its delta revokes alice-browser).
+CRL_REVOKED = {"full": [0x60], "delta": [0x60, 0x61], "bfull": [0x62], "bdelta": [0x62, 0x13]}
 
 
 def mint_pki(outdir: str, now: float) -> None:
@@ -146,16 +149,17 @@ def mint_pki(outdir: str, now: float) -> None:
                 .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
                 .sign(ikey, hashes.SHA256()))
         Path(outdir, f"leaf-{leaf}.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    ikey, icert = cas["yubikey"]
     for kind, serials in CRL_REVOKED.items():
+        ikey, icert = cas["browser" if kind.startswith("b") else "yubikey"]
         b = (x509.CertificateRevocationListBuilder().issuer_name(icert.subject)
              .last_update(at(-MARGIN)).next_update(at(7 * 86400)))
         for s in serials:
             b = b.add_revoked_certificate(x509.RevokedCertificateBuilder().serial_number(s)
                                           .revocation_date(at(-2 * MARGIN)).build())
-        if kind == "delta":
+        delta = kind.endswith("delta")
+        if delta:
             b = b.add_extension(x509.DeltaCRLIndicator(1), critical=True)
-        b = b.add_extension(x509.CRLNumber(2 if kind == "delta" else 1), critical=False)
+        b = b.add_extension(x509.CRLNumber(2 if delta else 1), critical=False)
         Path(outdir, f"crl-{kind}.pem").write_bytes(b.sign(ikey, hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
 
 
@@ -196,7 +200,7 @@ def cert_info(cn: str, serial) -> str:
 # --- CRL server ----------------------------------------------------------------
 
 class CrlServer:
-    """A local fake Vault serving the CRLs (paths /full, /delta)."""
+    """A local fake Vault serving the CRLs (paths /full, /delta, /bfull, /bdelta)."""
 
     def __init__(self, files):
         self.files = dict(files)
@@ -359,7 +363,7 @@ class Tree:
         root.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(MAP_CONF, root / "map.conf")
         self.pki = Pki(interp, root / "pki", now)
-        self.crl = CrlServer({"/full": self.pki.crl["full"], "/delta": self.pki.crl["delta"]})
+        self.crl = CrlServer({f"/{k}": self.pki.crl[k] for k in CRL_REVOKED})
         self.files = {}
         self.opened = {}
         for side in ("python", "rust"):
@@ -426,8 +430,8 @@ class Tree:
                "GATE_VPN_PUBLIC_ENROL": "true" if public_enrol else "false",
                "GATE_DENY_USERS": "portcullis-hub svc"}
         if crl:
-            env["GATE_CRL_URLS"] = self.crl.url("/full")
-            env["GATE_DELTA_CRL_URLS"] = self.crl.url("/delta")
+            env["GATE_CRL_URLS"] = f"{self.crl.url('/full')} {self.crl.url('/bfull')}"
+            env["GATE_DELTA_CRL_URLS"] = f"{self.crl.url('/delta')} {self.crl.url('/bdelta')}"
         env.update(extra or {})
         return env
 

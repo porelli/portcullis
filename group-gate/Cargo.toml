@@ -13,8 +13,9 @@ regex = "1.13.2"
 # semantics, its own value type); serde_json serves tests and output.
 # preserve_order: object keys iterate in document order (test vectors).
 # Never enable a feature that gives keys or values a special meaning
-# (arbitrary_precision, raw_value): see src/pyjson.rs.
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# (arbitrary_precision, raw_value): see src/pyjson.rs. float_roundtrip:
+# a recorded float (repr) parses back to the same f64 (the replay's clocks).
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
 # Certificates and CRLs (src/x509.rs): parsed with pyca/cryptography's own
 # ASN.1 definitions (vendor/cryptography-x509, see its Cargo.toml) on the
 # asn1 / pem versions cryptography 51.0.1 locks; leaf signatures verified

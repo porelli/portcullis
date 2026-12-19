@@ -100,12 +100,16 @@ DEFERRED = [re.compile(p) for p in (
     r"^group-gate: WARNING: the policy's VPN mode ",
     r"^group-gate: \S+ .*: no impersonation counts",
     r"^group-gate: \S+ was written more than ",
+    # The attributes file's once-per-version line: loaded only for an allowed
+    # request, so an accepted Python-allows / Rust-denies case moves it.
+    r"^group-gate: ignoring corrupt \S+: .* \(no attribute headers\)$",
 )]
 MODE_WARNING = "group-gate: WARNING: the policy's VPN mode "
 # Lines of other threads: compared as one set per run (finish).
 BACKGROUND = [re.compile(p) for p in (
     r"^group-gate: CRL (loaded from|fetch from) ",
-    r"^group-gate: WARNING no list in GATE_CRL_URLS",
+    r"^group-gate: WARNING no list in GATE_(DELTA_)?CRL_URLS",
+    r"^group-gate: WARNING cannot save the CRL order state ",
     r"^group-gate: the first-read check failed",
     r"^group-gate: opened log (write failed|prune)",
     r"^group-gate: pruned \d+ opened log",
@@ -288,6 +292,9 @@ class Gate:
         self.port = free_port()
         self.env["GATE_PORT"] = str(self.port)
         self.env["GATE_OPENED_DIR"] = str(self.opened)
+        # Each gate's own CRL order state (the default /data/crl-order.json
+        # isn't writable here), fresh per start.
+        self.env.setdefault("GATE_CRL_STATE_FILE", f"{self.opened}.crl-order-{self.port}.json")
         self.proc = subprocess.Popen(self.cmd, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT)
         threading.Thread(target=self._read, daemon=True).start()

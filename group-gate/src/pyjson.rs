@@ -725,6 +725,22 @@ pub fn py_json_loads(text: &str) -> Result<PyValue, JsonError> {
     loads(text, false)
 }
 
+/// `json.loads(text)` for a `str`, `NaN` / `Infinity` / `-Infinity` kept
+/// as floats (for a reader that checks `math.isfinite` itself: the CRL
+/// order state). A lone surrogate escape and deep nesting are still
+/// `Unsupported`.
+pub fn py_json_loads_with_constants(text: &str) -> Result<PyValue, JsonError> {
+    let chars: Vec<char> = text.chars().collect();
+    let (value, seen) = scan(&chars, false).map_err(JsonError::Python)?;
+    if seen.lone_surrogate {
+        return Err(JsonError::Unsupported("a lone surrogate escape"));
+    }
+    if seen.max_depth > MAX_DEPTH {
+        return Err(JsonError::Unsupported("nesting deeper than 127 levels"));
+    }
+    Ok(value)
+}
+
 /// `json.loads(text, object_pairs_hook=h)` where `h` raises
 /// `ValueError(f"duplicate key {k!r}")` on a key seen twice in one object
 /// (group-gate.py's `_vpn_pairs`); the hook's error is `JsonError::Python`.

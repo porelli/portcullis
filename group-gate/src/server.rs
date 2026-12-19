@@ -419,6 +419,18 @@ pub fn run() -> i32 {
     };
     let log = stdout_log();
     let print = |s: String| (log)(s);
+    // CRL_CACHE is built at import (its state-file WARNING first); an
+    // exception there ends Python's start.
+    let crl = match State::crl_from(&cfg, &log) {
+        Ok(crl) => crl,
+        Err(e) => {
+            eprintln!(
+                "group-gate: the CRL order state {} can't be used ({e}) — refusing to start",
+                cfg.crl_state_file
+            );
+            return 1;
+        }
+    };
     print(format!(
         "group-gate: listening on :{}, policy_file={}, map_file={}, domain={}",
         cfg.listen_port, cfg.policy_file, cfg.map_file, cfg.domain
@@ -463,7 +475,7 @@ pub fn run() -> i32 {
         );
     }
     let metrics = Metrics::new();
-    let st = Arc::new(State::new(cfg, metrics, log.clone()));
+    let st = Arc::new(State::with_crl(cfg, metrics, log.clone(), crl));
     let cfg = &st.cfg;
     let mut lines = Vec::new();
     let yk = st
@@ -515,7 +527,11 @@ pub fn run() -> i32 {
                     warn_crl_coverage(s.crl.as_deref(), &s.cas, &s.ca_paths, &mut out);
                     Ok(())
                 });
-                rt.block_on(run_crl(&cache, &st2.metrics, log, hook));
+                let cas = crate::crl::Cas {
+                    cas: &st2.cas,
+                    paths: &st2.ca_paths,
+                };
+                rt.block_on(run_crl(&cache, &st2.metrics, cas, log, hook));
             });
     }
     if let Some(days) = cfg.opened_prune_days_number() {
@@ -552,12 +568,13 @@ pub fn run() -> i32 {
 async fn run_crl(
     cache: &CrlCache,
     metrics: &Metrics,
+    cas: crate::crl::Cas<'_>,
     log: LogSink,
     hook: Box<dyn FnOnce() -> Result<(), String> + Send>,
 ) {
     let sink = move |l: String| (log)(l);
     cache
-        .run_forever(metrics, &unix_now, &sink, Some(hook))
+        .run_forever(metrics, &unix_now, cas, &sink, Some(hook))
         .await;
 }
 

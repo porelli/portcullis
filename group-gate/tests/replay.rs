@@ -28,8 +28,9 @@
     clippy::arithmetic_side_effects
 )]
 
+use group_gate::certs::{CaFiles, CaPaths};
 use group_gate::config::{Config, VpnMode};
-use group_gate::crl::CrlCache;
+use group_gate::crl::{CrlCache, SourceState};
 use group_gate::decision::{Decision, GateRequest};
 use group_gate::handler::{decide, State};
 use group_gate::impersonation::ImpersonationLoader;
@@ -37,7 +38,10 @@ use group_gate::metrics::Metrics;
 use group_gate::opened_log::LogSink;
 use group_gate::policy::{HostKind, PolicyLoader, PolicyState};
 use group_gate::vpn::VpnGate;
+use group_gate::x509::crl_key_id;
+use num_bigint::BigInt;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -118,154 +122,89 @@ fn latin1(s: &str) -> Vec<u8> {
         .collect()
 }
 
-// ── a CRL with given serials and nextUpdate ───────────────────────────
+// ── the recorded CRL cache ────────────────────────────────────────────
 
-fn der(tag: u8, content: &[u8]) -> Vec<u8> {
-    let n = content.len();
-    let mut out = vec![tag];
-    if n < 0x80 {
-        out.push(n as u8);
-    } else {
-        let b: Vec<u8> = n
-            .to_be_bytes()
-            .iter()
-            .copied()
-            .skip_while(|&x| x == 0)
-            .collect();
-        out.push(0x80 | b.len() as u8);
-        out.extend(b);
-    }
-    out.extend_from_slice(content);
-    out
-}
-
-fn der_int_hex(hex: &str) -> Vec<u8> {
-    let hex = if hex.len() % 2 == 1 {
-        format!("0{hex}")
-    } else {
-        hex.to_string()
-    };
-    let mut b: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect();
-    while b.len() > 1 && b[0] == 0 && b[1] & 0x80 == 0 {
-        b.remove(0);
-    }
-    if b.first().is_none_or(|&x| x & 0x80 != 0) {
-        b.insert(0, 0);
-    }
-    der(0x02, &b)
-}
-
-/// Civil date of a Unix day (Howard Hinnant's algorithm).
-fn civil(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
-fn generalized_time(t: f64) -> Vec<u8> {
-    let t = t as i64;
-    let (y, m, d) = civil(t.div_euclid(86_400));
-    let s = t.rem_euclid(86_400);
-    let text = format!(
-        "{y:04}{m:02}{d:02}{:02}{:02}{:02}Z",
-        s / 3600,
-        s / 60 % 60,
-        s % 60
-    );
-    der(0x18, text.as_bytes())
-}
-
-fn build_crl(serials: &[String], next_update: Option<f64>) -> Vec<u8> {
-    let alg = der(
-        0x30,
-        &der(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
-    );
-    let issuer = der(
-        0x30,
-        &der(
-            0x31,
-            &der(
-                0x30,
-                &[der(0x06, b"\x55\x04\x03"), der(0x0C, b"Test CA")].concat(),
-            ),
-        ),
-    );
-    let t = der(0x17, b"250101000000Z");
-    let mut tbs = [der_int_hex("1"), alg.clone(), issuer, t.clone()].concat();
-    if let Some(n) = next_update {
-        tbs.extend(generalized_time(n));
-    }
-    if !serials.is_empty() {
-        let entries: Vec<u8> = serials
-            .iter()
-            .flat_map(|sn| der(0x30, &[der_int_hex(sn), t.clone()].concat()))
-            .collect();
-        tbs.extend(der(0x30, &entries));
-    }
-    tbs.extend(der(0xA0, &der(0x30, b"")));
-    der(
-        0x30,
-        &[der(0x30, &tbs), alg, der(0x03, b"\x00\x01\x02")].concat(),
-    )
-}
-
-/// A cache in the recorded state (`ReadyCrl`, a real `CrlCache`).
-fn crl_from(snap: &Value, now: f64) -> Option<Arc<CrlCache>> {
+/// A cache in the recorded state (`ReadyCrl` or a real `CrlCache`): the
+/// recorded serials, oldest success and earliest nextUpdate on one list
+/// bound to no CA, plus a fresh full and delta list of each CA the record
+/// says was ready (`crl_ready(method)`), bound to that CA's current file.
+fn crl_from(snap: &Value, now: f64, ca_paths: &CaPaths) -> Option<Arc<CrlCache>> {
     if snap.is_null() {
         return None;
     }
-    let serials: Vec<String> = snap["serials"]
+    let serials: HashSet<BigInt> = snap["serials"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| s.as_str().unwrap().to_string())
+        .map(|s| BigInt::parse_bytes(s.as_str().unwrap().as_bytes(), 16).unwrap())
         .collect();
     let last = snap["last_success"].as_f64().unwrap();
     let next = snap["next_update"].as_f64();
-    let urls = ["http://127.0.0.1:9/v1/pki_int/crl".to_string()];
-    let delta = ["http://127.0.0.1:9/v1/pki_int/crl/delta".to_string()];
-    let quiet = &mut |_: String| {};
-    let cache = if last == 0.0 {
-        if serials.is_empty() && next.is_none() {
-            CrlCache::new(&urls, 60.0, &[])
-        } else {
-            // One list read, the other never: oldest success 0.
-            let c = CrlCache::new(&urls, 60.0, &delta);
-            assert!(c.apply(
-                0,
-                Ok(build_crl(&serials, next)),
-                1.0,
-                &Metrics::new(),
-                quiet
-            ));
-            c
-        }
-    } else {
-        let c = CrlCache::new(&urls, 60.0, &[]);
-        assert!(c.apply(
-            0,
-            Ok(build_crl(&serials, next)),
-            last,
-            &Metrics::new(),
-            quiet
-        ));
-        c
+    let rest = SourceState {
+        serials: Arc::new(serials),
+        last_success: last,
+        next_update: next,
+        ..SourceState::default()
     };
-    assert_eq!(
-        cache.ready(now),
-        snap["ready"].as_bool().unwrap(),
-        "CRL readiness for {snap}"
-    );
+    let mut bound_states: Vec<SourceState> = Vec::new();
+    let mut urls = vec!["http://127.0.0.1:9/v1/rest/crl".to_string()];
+    let mut deltas = Vec::new();
+    // Its own CaFiles: the gate's cache (and its once-per-change log) stays
+    // as the requests leave it.
+    let cas = CaFiles::new();
+    for (key, path) in [
+        ("ready_yubikey", &ca_paths.yubikey),
+        ("ready_browser", &ca_paths.browser),
+    ] {
+        if !snap[key].as_bool().unwrap() {
+            continue;
+        }
+        let Some(ca) = cas.ca_certificate(path, &mut |_| {}) else {
+            continue; // ReadyCrl says ready with no CA: no certificate of it counts anyway
+        };
+        let (Some(ca_key), Ok(subject)) = (crl_key_id(&ca), ca.subject()) else {
+            panic!("a ready CA this gate doesn't read for CRLs: {path}");
+        };
+        let bound = SourceState {
+            issuer: Some(subject.clone()),
+            last_success: if last > 0.0 { last } else { 1.0 },
+            // The earliest nextUpdate stays the recorded one.
+            next_update: Some(if next.is_some() { 4.0e12 } else { now }),
+            ca_key: Some(ca_key),
+            ..SourceState::default()
+        };
+        urls.push(format!("http://127.0.0.1:9/v1/{key}/crl"));
+        deltas.push(format!("http://127.0.0.1:9/v1/{key}/crl/delta"));
+        bound_states.push(bound);
+    }
+    // Source order: every delta first, then the full lists.
+    let mut all = bound_states.clone();
+    all.push(rest);
+    all.extend(bound_states);
+    let cache = CrlCache::new(&urls, 60.0, &deltas).with_states(all);
     Some(Arc::new(cache))
+}
+
+/// The suite's `ReadyCrl` stub is ready for any CA, even none (a missing
+/// CA file); a real `CrlCache.ready_for(None)` is False. Its
+/// PRESENT-CERTIFICATE `crl_ready=True` for a method whose CA file is
+/// missing is the stub's, not the gate's: read as the real cache's False.
+fn stub_ready(rec: &Value, line: String) -> String {
+    if rec["crl"]["stub"] != Value::Bool(true) || !line.contains("PRESENT-CERTIFICATE") {
+        return line;
+    }
+    for (method, file) in [
+        ("yubikey_cert", "yubikey_ca"),
+        ("browser_cert", "browser_ca"),
+    ] {
+        if line.contains(&format!(" method={method} "))
+            && rec["files"][file]["kind"] != "file"
+            && line.ends_with(" crl_ready=True")
+        {
+            return format!("{}False", line.trim_end_matches("True"));
+        }
+    }
+    line
 }
 
 // ── the replay ────────────────────────────────────────────────────────
@@ -277,6 +216,7 @@ struct Replay {
     contents: HashMap<String, Vec<u8>>,
     idents: HashMap<&'static str, (Value, Value)>,
     crl: Value,
+    crl_cas: (Value, Value),
     vpn: (String, bool),
     imp_clears: u64,
     vpn_warned_clears: u64,
@@ -336,6 +276,7 @@ impl Replay {
             contents,
             idents: HashMap::new(),
             crl: Value::String("unset".into()),
+            crl_cas: (Value::Null, Value::Null),
             vpn: ("apps".into(), true),
             imp_clears: 0,
             vpn_warned_clears: 0,
@@ -419,9 +360,16 @@ impl Replay {
         for (key, _, _) in FILES {
             self.apply_file(key, &rec["files"][*key]);
         }
-        if rec["crl"] != self.crl {
+        // Rebuilt whenever the record or a CA file changes (a list is
+        // bound to its CA's current key).
+        let cas = (
+            rec["files"]["yubikey_ca"].clone(),
+            rec["files"]["browser_ca"].clone(),
+        );
+        if rec["crl"] != self.crl || cas != self.crl_cas {
             self.crl = rec["crl"].clone();
-            self.st.crl = crl_from(&rec["crl"], now);
+            self.crl_cas = cas;
+            self.st.crl = crl_from(&rec["crl"], now, &self.st.ca_paths);
         }
         let vpn = (
             rec["vpn_mode"].as_str().unwrap().to_string(),
@@ -705,6 +653,7 @@ fn python_suite_requests_replay() {
             .iter()
             .map(|l| canon_sets(l.as_str().unwrap()))
             .filter(|l| !is_background_log(l))
+            .map(|l| stub_ready(rec, l))
             .collect();
         if py_logs != logs {
             diff.push(format!("logs py {py_logs:?} rust {logs:?}"));

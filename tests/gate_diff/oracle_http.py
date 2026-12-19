@@ -2,7 +2,8 @@
 
 Each vector is a raw HTTP answer (and, for redirects, the answer at
 `/next`) served over a real socket to exactly what group-gate's
-`CrlSource.refresh` does: `urllib.request.urlopen(url, timeout=5)` then
+`CrlSource.refresh` does: `_CRL_OPENER.open(url, timeout=5)` (the gate's
+own opener: a 3xx answer is an HTTPError, never followed — PR #165) then
 `resp.read(16 MiB)`. The outcome recorded is urllib's: the body read, or the
 exception's `Type: message`. The CRL parse that follows isn't part of it.
 
@@ -13,9 +14,14 @@ Raw answers are written as segments `[text, count]` (latin-1 text repeated
 import hashlib
 import socket
 import threading
-import urllib.request
 
 BODY_MAX = 16 * 1024 * 1024
+
+
+def _opener():
+    """group-gate.py's `_CRL_OPENER`."""
+    import oracle_certs
+    return oracle_certs._load()._CRL_OPENER
 NOT_FOUND = [["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 1]]
 
 
@@ -68,7 +74,7 @@ def run(segments, next_segments=None, keep_open=False):
     thread = threading.Thread(target=_serve, args=(listener, answers, stop, keep_open), daemon=True)
     thread.start()
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+        with _opener().open(f"http://127.0.0.1:{port}/", timeout=5) as resp:
             data = resp.read(BODY_MAX)
         return ("ok", data)
     except Exception as e:  # noqa: BLE001 — the outcome is the exception
@@ -236,6 +242,16 @@ def redirect_vectors():
     r["redirect_no_location"] = (H("HTTP/1.1 302 Found", "Content-Length: 0"), nxt)
     r["redirect_location_after_garbage"] = (H("HTTP/1.1 302 Found", "Content-Length: 0", "garbage",
                                               "Location: /next"), nxt)
+    for code, reason in ((301, "Moved Permanently"), (303, "See Other"), (307, "Temporary Redirect"),
+                         (308, "Permanent Redirect")):
+        r[f"redirect_{code}"] = (H(f"HTTP/1.1 {code} {reason}", "Location: /next", "Content-Length: 0"), nxt)
+    r["redirect_absolute_url"] = (H("HTTP/1.1 302 Found", "Location: http://127.0.0.1:1/next",
+                                    "Content-Length: 0"), nxt)
+    r["redirect_scheme_not_allowed"] = (H("HTTP/1.1 302 Found", "Location: file:///etc/passwd",
+                                          "Content-Length: 0"), nxt)
+    r["redirect_body_crl_like"] = (H("HTTP/1.1 302 Found", "Location: /next", CL4, body="BODY"), nxt)
+    r["redirect_300"] = (H("HTTP/1.1 300 Multiple Choices", "Location: /next", "Content-Length: 0"), nxt)
+    r["redirect_304"] = (H("HTTP/1.1 304 Not Modified", "Location: /next", "Content-Length: 0"), nxt)
     return r
 
 

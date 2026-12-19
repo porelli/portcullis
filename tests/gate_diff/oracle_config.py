@@ -295,6 +295,7 @@ def _run_python_startup(env):
             "opened_prune_days": module.OPENED_PRUNE_DAYS,
             # repr: the value may be nan/inf, which JSON can't carry.
             "crl_refresh_seconds": repr(module.CRL_REFRESH_SECONDS),
+            "crl_state_file": module.CRL_STATE_FILE,
             "deny_users": sorted(module.DENY_USERS),
             # Read by load_static_map() at every call, not at import.
             "gate_map": os.environ.get("GATE_MAP", ""),
@@ -426,6 +427,10 @@ def _startup_cases():
                            "6_0", " 60 ", "\u0661\u0660\u0660.\u0665", "1e400", "1e-400", "1_.5", "\x1c60",
                            "\u200360", "5e-324", "1.7976931348623157e308"]):
         add(f"crl_refresh_{i:02d}", {"GATE_CRL_REFRESH_SECONDS": v})
+    # GATE_CRL_STATE_FILE: read as is ("" = in memory only). The paths
+    # don't exist here: the cache starts fresh without a word.
+    for i, v in enumerate(["", "/nonexistent/crl-order.json", " /nonexistent/x ", "relative-nonexistent.json"]):
+        add(f"crl_state_file_{i:02d}", {"GATE_CRL_STATE_FILE": v})
 
     # GATE_LOG_PORT / GATE_OPENED_PRUNE_DAYS (startup_problem()).
     for i, v in enumerate(["not_a_port", "99999", "8080", "0", "123456", "9080", " 9080 ", "08091",

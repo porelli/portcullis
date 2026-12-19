@@ -161,6 +161,88 @@ impl PyName {
     pub fn common_names(&self) -> Vec<&AttrValue> {
         self.attributes_for_oid(&oid::COMMON_NAME_OID)
     }
+
+    /// `Name.rfc4514_string()`: the RDNs reversed, joined by `,`; an RDN's
+    /// attributes in order, joined by `+`; each `<short name or dotted
+    /// OID>=<_escape_dn_value(value)>`.
+    pub fn rfc4514_string(&self) -> String {
+        self.0
+            .iter()
+            .rev()
+            .map(|rdn| {
+                rdn.0
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            "{}={}",
+                            rfc4514_attribute_name(&a.oid),
+                            escape_dn_value(&a.value)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("+")
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+/// `NameAttribute.rfc4514_attribute_name` (`_NAMEOID_TO_NAME`).
+fn rfc4514_attribute_name(id: &ObjectIdentifier) -> String {
+    let dotted = id.to_string();
+    let short = match dotted.as_str() {
+        "2.5.4.3" => "CN",
+        "2.5.4.7" => "L",
+        "2.5.4.8" => "ST",
+        "2.5.4.10" => "O",
+        "2.5.4.11" => "OU",
+        "2.5.4.6" => "C",
+        "2.5.4.9" => "STREET",
+        "0.9.2342.19200300.100.1.25" => "DC",
+        "0.9.2342.19200300.100.1.1" => "UID",
+        _ => return dotted,
+    };
+    short.to_string()
+}
+
+/// `_escape_dn_value(val)`.
+fn escape_dn_value(val: &AttrValue) -> String {
+    let s = match val {
+        AttrValue::Bytes(b) if b.is_empty() => return String::new(),
+        AttrValue::Bytes(b) => {
+            return format!(
+                "#{}",
+                b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+            )
+        }
+        AttrValue::Str(s) => s,
+    };
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut v = String::new();
+    for c in s.chars() {
+        match c {
+            '\\' => v.push_str("\\\\"),
+            '"' => v.push_str("\\\""),
+            '+' => v.push_str("\\+"),
+            ',' => v.push_str("\\,"),
+            ';' => v.push_str("\\;"),
+            '<' => v.push_str("\\<"),
+            '>' => v.push_str("\\>"),
+            '\0' => v.push_str("\\00"),
+            c => v.push(c),
+        }
+    }
+    let first = v.chars().next();
+    if first == Some('#') || (first == Some(' ') && v.chars().count() > 1) {
+        v.insert(0, '\\');
+    }
+    if v.ends_with(' ') {
+        v.pop();
+        v.push_str("\\ ");
+    }
+    v
 }
 
 /// `_ASN1Type`'s values: the tags `ASN1_TYPE_TO_ENUM` knows.
@@ -677,15 +759,7 @@ fn check_cert_ext(ext: &Extension<'_>) -> Result<(), PyExc> {
             return Err(PyExc::value("path_length must be None when ca is False"));
         }
     } else if *id == oid::AUTHORITY_KEY_IDENTIFIER_OID {
-        let aki = ext_value::<AuthorityKeyIdentifier<'_, Asn1Read>>(ext)?;
-        if let Some(issuer) = &aki.authority_cert_issuer {
-            check_general_names(issuer)?;
-        }
-        if aki.authority_cert_issuer.is_none() != aki.authority_cert_serial_number.is_none() {
-            return Err(PyExc::value(
-                "authority_cert_issuer and authority_cert_serial_number must both be present or both None",
-            ));
-        }
+        check_authority_key_identifier(ext)?;
     } else if *id == oid::CRL_DISTRIBUTION_POINTS_OID || *id == oid::FRESHEST_CRL_OID {
         check_distribution_points(ext)?;
     } else if *id == oid::NAME_CONSTRAINTS_OID {
@@ -876,6 +950,249 @@ pub struct CrlInfo {
     pub next_update: Option<f64>,
     /// `.issuer` (raises separately: CrlSource.refresh reads it after the parse).
     pub issuer: Result<PyName, PyExc>,
+    /// `last_update_utc.timestamp()` (thisUpdate; read after `verify_crl`).
+    pub this_update: Result<f64, PyExc>,
+    /// The CRL's DER (the PEM block's contents for a PEM CRL).
+    der: Vec<u8>,
+}
+
+/// The two extensions `CrlSource` reads from `crl.extensions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrlExts {
+    /// `CRLNumber.crl_number`.
+    pub number: Option<num_bigint::BigUint>,
+    /// `DeltaCRLIndicator.crl_number` (the base CRL's number).
+    pub delta_base: Option<num_bigint::BigUint>,
+}
+
+/// What `crl.is_signature_valid(ca.public_key())` answers, as far as this
+/// port can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrlSignature {
+    /// ring verified it with the CA's key (OpenSSL verifies it too).
+    Valid,
+    /// Python answers False: the algorithm doesn't fit the key's type, or
+    /// ring verified an algorithm it has and the signature doesn't hold.
+    Invalid,
+    /// The key or algorithm isn't one ring has (P-521, Ed25519, SHA-224,
+    /// RSA < 2048 bits, other PSS parameters, …), or `ca.public_key()`
+    /// may raise: Python's answer is unknown here (deny side).
+    Unsupported,
+}
+
+impl CrlInfo {
+    /// `crl.extensions` (every extension built, as cryptography does: a
+    /// duplicate, a malformed value or a constructor's refusal raises),
+    /// then its CRL Number and Delta CRL Indicator. An Issuing
+    /// Distribution Point is `Unsupported` (its Python object isn't
+    /// ported; Vault doesn't write one).
+    pub fn extensions(&self) -> Result<CrlExts, PyExc> {
+        let crl =
+            asn1::parse_single::<CertificateRevocationList<'_>>(&self.der).map_err(PyExc::parse)?;
+        let exts = Extensions::from_raw_extensions(crl.tbs_cert_list.raw_crl_extensions.as_ref())
+            .map_err(|e| {
+            PyExc::new(
+                "DuplicateExtension",
+                format!("Duplicate {} extension found", e.0),
+            )
+        })?;
+        let mut out = CrlExts {
+            number: None,
+            delta_base: None,
+        };
+        let big = |ext: &Extension<'_>| -> Result<num_bigint::BigUint, PyExc> {
+            Ok(num_bigint::BigUint::from_bytes_be(
+                ext_value::<asn1::BigUint<'_>>(ext)?.as_bytes(),
+            ))
+        };
+        for ext in exts.iter() {
+            let id = &ext.extn_id;
+            if *id == oid::CRL_NUMBER_OID {
+                out.number = Some(big(&ext)?);
+            } else if *id == oid::DELTA_CRL_INDICATOR_OID {
+                out.delta_base = Some(big(&ext)?);
+            } else if *id == oid::ISSUER_ALTERNATIVE_NAME_OID {
+                check_general_names(&ext_value::<IssuerAlternativeName<'_>>(&ext)?)?;
+            } else if *id == oid::AUTHORITY_INFORMATION_ACCESS_OID {
+                for ad in ext_value::<SequenceOfAccessDescriptions<'_, Asn1Read>>(&ext)? {
+                    check_general_name(ad.access_location)?;
+                }
+            } else if *id == oid::AUTHORITY_KEY_IDENTIFIER_OID {
+                check_authority_key_identifier(&ext)?;
+            } else if *id == oid::ISSUING_DISTRIBUTION_POINT_OID {
+                return Err(PyExc::unported("an Issuing Distribution Point extension"));
+            } else if *id == oid::FRESHEST_CRL_OID {
+                check_distribution_points(&ext)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `crl.is_signature_valid(ca.public_key())`, classified.
+    pub fn signature_by(&self, ca: &Cert) -> CrlSignature {
+        let (Ok(crl), Some(c)) = (
+            asn1::parse_single::<CertificateRevocationList<'_>>(&self.der),
+            ca.parsed(),
+        ) else {
+            return CrlSignature::Unsupported;
+        };
+        let Some(key) = crl_ca_key(&c.tbs_cert.spki) else {
+            return CrlSignature::Unsupported;
+        };
+        let Some(ring_ok) = ring_has(&key, &crl.signature_algorithm.params) else {
+            return CrlSignature::Unsupported;
+        };
+        if !ring_ok {
+            return CrlSignature::Invalid;
+        }
+        let Ok(tbs) = asn1::write_single(&crl.tbs_cert_list) else {
+            return CrlSignature::Unsupported;
+        };
+        if verify_signature(
+            &key,
+            &crl.signature_algorithm.params,
+            crl.signature_value.as_bytes(),
+            &tbs,
+        ) {
+            CrlSignature::Valid
+        } else {
+            CrlSignature::Invalid
+        }
+    }
+}
+
+/// `parse_authority_key_identifier` + `AuthorityKeyIdentifier(...)`.
+fn check_authority_key_identifier(ext: &Extension<'_>) -> Result<(), PyExc> {
+    let aki = ext_value::<AuthorityKeyIdentifier<'_, Asn1Read>>(ext)?;
+    if let Some(issuer) = &aki.authority_cert_issuer {
+        check_general_names(issuer)?;
+    }
+    if aki.authority_cert_issuer.is_none() != aki.authority_cert_serial_number.is_none() {
+        return Err(PyExc::value(
+            "authority_cert_issuer and authority_cert_serial_number must both be present or both None",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether ring has `alg` for `key`: Some(true) = it verifies here,
+/// Some(false) = Python's answer is False (the algorithm is another key
+/// type's, or PSS parameters cryptography raises on), None = Python may
+/// verify it and ring can't.
+fn ring_has(key: &CaKey<'_>, alg: &AlgorithmParameters<'_>) -> Option<bool> {
+    use AlgorithmParameters as A;
+    match key {
+        CaKey::Ec(curve, _) => match (curve, alg) {
+            (Curve::P256 | Curve::P384, A::EcDsaWithSha256 | A::EcDsaWithSha384) => Some(true),
+            (
+                _,
+                A::EcDsaWithSha224
+                | A::EcDsaWithSha512
+                | A::EcDsaWithSha3_224
+                | A::EcDsaWithSha3_256
+                | A::EcDsaWithSha3_384
+                | A::EcDsaWithSha3_512,
+            ) => None,
+            _ => Some(false),
+        },
+        CaKey::Rsa(..) => match alg {
+            A::RsaWithSha256(_) | A::RsaWithSha384(_) | A::RsaWithSha512(_) => Some(true),
+            A::RsaPss(None) => Some(false),
+            A::RsaPss(Some(pss)) => {
+                if pss.mask_gen_algorithm.oid != oid::MGF1_OID {
+                    return Some(false);
+                }
+                let hash = pss.hash_algorithm.oid();
+                let same = pss.mask_gen_algorithm.params.oid() == hash;
+                let ring = same
+                    && ((*hash == oid::SHA256_OID && pss.salt_length == 32)
+                        || (*hash == oid::SHA384_OID && pss.salt_length == 48)
+                        || (*hash == oid::SHA512_OID && pss.salt_length == 64));
+                if ring {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            // cryptography (the pinned 4x) has no SHA-1 signatures at all:
+            // `is_signature_valid` is False (oracle `rsa_sha1_signature`).
+            A::RsaWithSha1(_) | A::RsaWithSha1Alt(_) => Some(false),
+            A::RsaWithSha224(_)
+            | A::RsaWithSha3_224(_)
+            | A::RsaWithSha3_256(_)
+            | A::RsaWithSha3_384(_)
+            | A::RsaWithSha3_512(_) => None,
+            _ => Some(false),
+        },
+    }
+}
+
+/// The CA key for CRL checks: only keys ring verifies with AND whose
+/// `public_key().public_bytes(DER, SubjectPublicKeyInfo)` this port
+/// reproduces — EC P-256 / P-384 (named curve, uncompressed point on the
+/// curve) and rsaEncryption RSA of 2048–8192 bits with an odd exponent
+/// 3 ≤ e < 2^33. Anything else: None (Python's key id and answer unknown).
+fn crl_ca_key<'a>(spki: &SubjectPublicKeyInfo<'a>) -> Option<CaKey<'a>> {
+    let key = ca_key(spki)?;
+    match (&key, &spki.algorithm.params) {
+        (CaKey::Ec(curve, point), AlgorithmParameters::Ec(_)) => {
+            let (len, alg) = match curve {
+                Curve::P256 => (65, &ring::agreement::ECDH_P256),
+                Curve::P384 => (97, &ring::agreement::ECDH_P384),
+            };
+            if point.len() != len || point.first() != Some(&4) {
+                return None;
+            }
+            // ring checks the point is on the curve when it agrees on a key.
+            let rng = ring::rand::SystemRandom::new();
+            let mine = ring::agreement::EphemeralPrivateKey::generate(alg, &rng).ok()?;
+            let peer = ring::agreement::UnparsedPublicKey::new(alg, *point);
+            ring::agreement::agree_ephemeral(mine, &peer, |_| ()).ok()?;
+            Some(key)
+        }
+        (CaKey::Rsa(n, e), AlgorithmParameters::Rsa(_)) => {
+            let n_bits = n
+                .len()
+                .checked_mul(8)?
+                .checked_sub(usize::try_from(n.first()?.leading_zeros()).ok()?)?;
+            let e_odd = e.last().is_some_and(|b| b & 1 == 1);
+            let e_bits = e
+                .len()
+                .checked_mul(8)?
+                .checked_sub(usize::try_from(e.first()?.leading_zeros()).ok()?)?;
+            let e_small = (2..=33).contains(&e_bits);
+            if (2048..=8192).contains(&n_bits) && e_odd && e_small {
+                Some(key)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `_key_id(ca)`: sha256 of `ca.public_key().public_bytes(DER,
+/// SubjectPublicKeyInfo)`, for the keys `crl_ca_key` takes (the EC SPKI as
+/// it is in the certificate — DER, so OpenSSL writes the same bytes —, the
+/// RSA one with rsaEncryption's NULL parameters, as OpenSSL writes it).
+/// None: a key this port doesn't read for CRLs.
+pub fn crl_key_id(ca: &Cert) -> Option<[u8; 32]> {
+    let c = ca.parsed()?;
+    let spki = &c.tbs_cert.spki;
+    crl_ca_key(spki)?;
+    let der = match &spki.algorithm.params {
+        AlgorithmParameters::Rsa(None) => asn1::write_single(&SubjectPublicKeyInfo {
+            algorithm: common::AlgorithmIdentifier {
+                oid: asn1::DefinedByMarker::marker(),
+                params: AlgorithmParameters::Rsa(Some(())),
+            },
+            subject_public_key: spki.subject_public_key.clone(),
+        })
+        .ok()?,
+        _ => asn1::write_single(spki).ok()?,
+    };
+    let digest = ring::digest::digest(&ring::digest::SHA256, &der);
+    digest.as_ref().try_into().ok()
 }
 
 /// `load_der_x509_crl(data)` + what `parse_crl` reads.
@@ -912,10 +1229,13 @@ fn load_der_crl(data: &[u8]) -> Result<CrlInfo, PyExc> {
         }
     }
     let issuer = read_name(&crl.tbs_cert_list.issuer);
+    let this_update = time_stamp(&crl.tbs_cert_list.this_update);
     Ok(CrlInfo {
         serials,
         next_update,
         issuer,
+        this_update,
+        der: data.to_vec(),
     })
 }
 
@@ -929,8 +1249,8 @@ pub fn bytes_lstrip(data: &[u8]) -> &[u8] {
 }
 
 /// `parse_crl(data)` with `load_crl(data).issuer`: DER, or PEM when the
-/// data starts (after whitespace) with `-----BEGIN`. The CRL signature is
-/// not verified (it can only add denials).
+/// data starts (after whitespace) with `-----BEGIN`. Parsing only: a
+/// fetched CRL counts after `CrlCache`'s checks (signature, kind, order).
 pub fn parse_crl(data: &[u8]) -> Result<CrlInfo, PyExc> {
     let stripped = bytes_lstrip(data);
     if stripped.starts_with(b"-----BEGIN") {

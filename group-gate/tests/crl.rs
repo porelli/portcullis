@@ -20,8 +20,8 @@ use group_gate::certs::{
     CaFiles, CaPaths, Revocation, RevokedFile,
 };
 use group_gate::crl::{
-    fetch, fetch_using, fetch_with, gauges, http_client_chunked, join_redirect, CrlCache,
-    FetchError, RedirectTarget, Resolver,
+    fetch, fetch_using, fetch_with, gauges, http_client_chunked, Cas, CrlCache, FetchError,
+    Resolver,
 };
 use group_gate::metrics::Metrics;
 use group_gate::rules::Method;
@@ -199,8 +199,36 @@ fn crl(name: &str) -> Vec<u8> {
     b64decode(c["data"].as_str().unwrap())
 }
 
+/// A list the fixture CAs signed (`crl_refresh.signed`): `fixture-full` /
+/// `fixture-delta` ([0x10] / [0x20], nextUpdate 2025-01-01), `ready-empty`,
+/// `ready-revoked` ([0x10, 0x12, 0x60]) and their `-delta`s (fresh until
+/// 2099), `no-next-update`, `br-…` (the browser CA's).
+fn signed(name: &str) -> Vec<u8> {
+    let c = &vectors()["crl_refresh"]["signed"][name];
+    b64decode(c.as_str().unwrap_or_else(|| panic!("no signed CRL {name}")))
+}
+
 fn ok(name: &str) -> Answer {
-    Answer::Body(200, crl(name))
+    Answer::Body(200, signed(name))
+}
+
+/// The fixture CA files (fixtures/pki/yubikey-ca.pem, browser-ca.pem).
+fn fx() -> Cas<'static> {
+    static F: std::sync::OnceLock<(CaFiles, CaPaths)> = std::sync::OnceLock::new();
+    let f = F.get_or_init(|| {
+        let dir = format!("{}/tests/fixtures/pki", env!("CARGO_MANIFEST_DIR"));
+        (
+            CaFiles::new(),
+            CaPaths {
+                yubikey: format!("{dir}/yubikey-ca.pem"),
+                browser: format!("{dir}/browser-ca.pem"),
+            },
+        )
+    });
+    Cas {
+        cas: &f.0,
+        paths: &f.1,
+    }
 }
 
 fn serials(v: &[u64]) -> HashSet<BigInt> {
@@ -357,7 +385,7 @@ async fn union_of_full_and_delta() {
     v.set("/v1/pki_int/crl/delta", ok("fixture-delta"));
     let cache = delta_cache(&v);
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     // Delta first: a full rebuild in between can only move serials into
     // the full CRL.
     assert_eq!(
@@ -374,7 +402,7 @@ async fn delta_failure_keeps_last_good_delta_and_reports_staleness() {
     v.set("/v1/pki_int/crl/delta", ok("fixture-delta"));
     let cache = delta_cache(&v);
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     assert_eq!(cache.last_success(), 100.0);
     v.set(
         "/v1/pki_int/crl/delta",
@@ -382,7 +410,7 @@ async fn delta_failure_keeps_last_good_delta_and_reports_staleness() {
     );
     let logs = Mutex::new(Vec::new());
     let log = |s: String| logs.lock().unwrap().push(s);
-    assert!(!cache.refresh(&m, &fixed(200.0), &log).await);
+    assert!(!cache.refresh(&m, &fixed(200.0), fx(), &log).await);
     assert_eq!(cache.serials(), serials(&[0x10, 0x20]));
     // Freshness = the oldest source: the delta's last good fetch.
     assert_eq!(cache.last_success(), 100.0);
@@ -398,7 +426,7 @@ async fn delta_failure_keeps_last_good_delta_and_reports_staleness() {
     let again = Mutex::new(Vec::new());
     assert!(
         !cache
-            .refresh(&m, &fixed(300.0), &|s| again.lock().unwrap().push(s))
+            .refresh(&m, &fixed(300.0), fx(), &|s| again.lock().unwrap().push(s))
             .await
     );
     assert!(again.into_inner().unwrap().is_empty());
@@ -407,7 +435,7 @@ async fn delta_failure_keeps_last_good_delta_and_reports_staleness() {
     let back = Mutex::new(Vec::new());
     assert!(
         cache
-            .refresh(&m, &fixed(400.0), &|s| back.lock().unwrap().push(s))
+            .refresh(&m, &fixed(400.0), fx(), &|s| back.lock().unwrap().push(s))
             .await
     );
     assert_eq!(
@@ -425,7 +453,11 @@ async fn never_fetched_delta_means_never_fresh() {
     v.set("/v1/pki_int/crl", ok("fixture-full"));
     v.set("/v1/pki_int/crl/delta", Answer::Body(500, Vec::new()));
     let cache = delta_cache(&v);
-    assert!(!cache.refresh(&Metrics::new(), &fixed(100.0), &quiet).await);
+    assert!(
+        !cache
+            .refresh(&Metrics::new(), &fixed(100.0), fx(), &quiet)
+            .await
+    );
     assert_eq!(cache.last_success(), 0.0);
     assert_eq!(cache.serials(), serials(&[0x10]));
     assert!(!cache.all_read());
@@ -441,9 +473,16 @@ async fn crl_lists_union_and_order() {
         "/v1/pki_file/crl",
         "/v1/pki_file/crl/delta",
     ] {
-        v.set(p, ok("ready-empty"));
+        // Each list of its own CA and kind (pki_int: the YubiKey CA,
+        // pki_file: the browser CA).
+        let name = match p {
+            "/v1/pki_int/crl" => "ready-empty",
+            "/v1/pki_int/crl/delta" => "ready-empty-delta",
+            "/v1/pki_file/crl" => "br-ready-empty",
+            _ => "br-ready-revoked-delta",
+        };
+        v.set(p, ok(name));
     }
-    v.set("/v1/pki_file/crl/delta", ok("ready-revoked"));
     let cache = CrlCache::new(
         &[v.url("/v1/pki_int/crl"), v.url("/v1/pki_file/crl")],
         60.0,
@@ -453,7 +492,7 @@ async fn crl_lists_union_and_order() {
         ],
     );
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     // Every delta before every full CRL.
     assert_eq!(
         v.take_fetched(),
@@ -471,7 +510,7 @@ async fn crl_lists_union_and_order() {
         "/v1/pki_file/crl/delta",
         Answer::Body(503, b"sealed".to_vec()),
     );
-    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(200.0), fx(), &quiet).await);
     assert!(cache.serials().contains(&BigInt::from(0x60)));
     assert!(cache.ready(200.0));
 }
@@ -482,11 +521,11 @@ async fn garbage_keeps_the_last_good_list() {
     v.set("/crl", ok("ready-revoked"));
     let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     v.set("/crl", Answer::Body(503, b"sealed".to_vec()));
-    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(200.0), fx(), &quiet).await);
     v.set("/crl", Answer::Body(200, b"not a crl".to_vec()));
-    assert!(!cache.refresh(&m, &fixed(300.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(300.0), fx(), &quiet).await);
     assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
     assert_eq!(cache.last_success(), 100.0);
 }
@@ -494,22 +533,42 @@ async fn garbage_keeps_the_last_good_list() {
 #[test]
 fn stale_crl_is_not_ready() {
     // Past nextUpdate + 1 h (Keycloak's crl-abort-if-non-updated): not ready.
-    let cache = CrlCache::new(&["http://x/crl".to_string()], 60.0, &[]);
+    let cache = CrlCache::new(
+        &["http://x/crl".to_string()],
+        60.0,
+        &["http://x/delta".to_string()],
+    );
+    let yk = fx().cas.ca_certificate(&fx().paths.yubikey, &mut quiet);
     assert!(!cache.ready(1.0), "never read");
+    assert!(!cache.ready_for(yk.as_deref(), 1.0), "never read");
     let next = 4102444799.0;
-    assert!(cache.apply(0, Ok(crl("ready-empty")), 1.0, &Metrics::new(), &mut quiet));
-    assert!(cache.ready(next + 3000.0));
-    assert!(cache.ready(next + 3600.0));
-    assert!(!cache.ready(next + 3700.0));
-    // No nextUpdate at all: never ready.
+    let m = Metrics::new();
     assert!(cache.apply(
         0,
-        Ok(crl("no-next-update")),
-        2.0,
-        &Metrics::new(),
+        Ok(signed("ready-empty-delta")),
+        1.0,
+        fx(),
+        &m,
         &mut quiet
     ));
+    assert!(!cache.ready_for(yk.as_deref(), 1.0), "no full list yet");
+    assert!(cache.apply(1, Ok(signed("ready-empty")), 1.0, fx(), &m, &mut quiet));
+    for (now, ready) in [
+        (next + 3000.0, true),
+        (next + 3600.0, true),
+        (next + 3700.0, false),
+    ] {
+        assert_eq!(cache.ready(now), ready, "{now}");
+        assert_eq!(cache.ready_for(yk.as_deref(), now), ready, "{now}");
+    }
+    // Another CA (or none): never ready with the YubiKey CA's lists.
+    let br = fx().cas.ca_certificate(&fx().paths.browser, &mut quiet);
+    assert!(!cache.ready_for(br.as_deref(), 2.0));
+    assert!(!cache.ready_for(None, 2.0));
+    // No nextUpdate at all: never ready.
+    assert!(cache.apply(1, Ok(signed("no-next-update")), 2.0, fx(), &m, &mut quiet));
     assert!(!cache.ready(2.0));
+    assert!(!cache.ready_for(yk.as_deref(), 2.0));
 }
 
 #[test]
@@ -533,7 +592,7 @@ async fn crl_freshness_gauges() {
         text.contains("group_gate_crl_last_success_timestamp_seconds 0\n"),
         "{text}"
     );
-    assert!(cache.refresh(&m, &fixed(1767225600.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(1767225600.0), fx(), &quiet).await);
     let text = m.render(&gauges(Some(&cache), &revoked));
     assert!(text.contains("group_gate_crl_enabled 1"), "{text}");
     assert!(text.contains("group_gate_crl_revoked_serials 1"), "{text}");
@@ -544,7 +603,7 @@ async fn crl_freshness_gauges() {
     assert!(text.contains("group_gate_revoked_file_serials 0"), "{text}");
     let failures = counter(&m, "group_gate_crl_fetch_failures_total");
     v.set("/crl", Answer::Body(500, Vec::new()));
-    assert!(!cache.refresh(&m, &fixed(1767225700.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(1767225700.0), fx(), &quiet).await);
     assert_eq!(cache.last_success(), 1767225600.0);
     assert_eq!(
         counter(&m, "group_gate_crl_fetch_failures_total"),
@@ -582,7 +641,7 @@ async fn run_for(
     let log = |s: String| logs.lock().unwrap().push(s);
     let m = Metrics::new();
     let now = fixed(100.0);
-    let run = cache.run_forever(&m, &now, &log, Some(hook));
+    let run = cache.run_forever(&m, &now, fx(), &log, Some(hook));
     assert!(tokio::time::timeout(Duration::from_secs_f64(secs), run)
         .await
         .is_err());
@@ -658,12 +717,12 @@ async fn crl_body_cap() {
     v.set("/crl", ok("ready-revoked"));
     let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     // 1 GB: read up to 16 MiB, which is no CRL; the fetch fails in time.
     v.set("/crl", Answer::Stream(1 << 30));
     let failures = counter(&m, "group_gate_crl_fetch_failures_total");
     let start = Instant::now();
-    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(200.0), fx(), &quiet).await);
     assert!(
         start.elapsed() <= Duration::from_secs(5),
         "{:?}",
@@ -683,11 +742,17 @@ async fn crl_body_cap() {
 async fn crl_slow_server_does_not_block_requests() {
     let v = Vault::start();
     v.set("/crl", ok("ready-revoked"));
-    let cache = Arc::new(CrlCache::new(&[v.url("/crl")], 60.0, &[]));
-    assert!(cache.refresh(&Metrics::new(), &fixed(100.0), &quiet).await);
+    v.set("/delta", ok("ready-empty-delta"));
+    // Readiness is per CA: the YubiKey CA's full AND delta list.
+    let cache = Arc::new(CrlCache::new(&[v.url("/crl")], 60.0, &[v.url("/delta")]));
+    assert!(
+        cache
+            .refresh(&Metrics::new(), &fixed(100.0), fx(), &quiet)
+            .await
+    );
     v.set(
         "/crl",
-        Answer::Slow(Duration::from_secs(30), crl("ready-empty")),
+        Answer::Slow(Duration::from_secs(30), signed("ready-empty")),
     );
     v.take_fetched();
     let c = cache.clone();
@@ -696,13 +761,13 @@ async fn crl_slow_server_does_not_block_requests() {
         let logs = Mutex::new(Vec::new());
         let start = Instant::now();
         let ok = c
-            .refresh(&m, &fixed(200.0), &|s| logs.lock().unwrap().push(s))
+            .refresh(&m, &fixed(200.0), fx(), &|s| logs.lock().unwrap().push(s))
             .await;
         (ok, start.elapsed(), logs.into_inner().unwrap())
     });
     // Let the fetch start, then decide while it is pending.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(v.take_fetched(), ["/crl"]);
+    assert_eq!(v.take_fetched(), ["/delta", "/crl"]);
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pki");
     let load = |n: &str| {
         load_pem_x509_certificate(&std::fs::read(format!("{fixtures}/{n}")).unwrap()).unwrap()
@@ -769,124 +834,60 @@ async fn only_http_urls_are_fetched() {
     assert!(err.text().starts_with("URLError: "), "{err:?}");
 }
 
-/// urllib's redirect targets (`HTTPRedirectHandler.http_error_302`:
-/// urlparse, the empty-path fix, quote, urljoin), from Python 3.15;
-/// None = refused by urllib; https / ftp: urllib follows them, this fetch
-/// can't (`Unsupported`).
-#[test]
-fn redirect_targets_match_urllib() {
-    let base = "http://vault:8200/v1/pki_int/crl";
-    for location in ["https://v/x", "ftp://v/x", "HTTPS://v/x"] {
-        assert_eq!(
-            join_redirect(base, location),
-            RedirectTarget::Unsupported,
-            "{location}"
+/// CrlVerifyTest.test_redirect_refused over a real socket: a 3xx is a
+/// failed fetch (HTTPError, shared), never followed — the target is never
+/// fetched and the last good list stays (PR #165).
+#[tokio::test]
+async fn redirect_refused() {
+    let v = Vault::start();
+    v.set("/crl", ok("ready-revoked"));
+    v.set("/elsewhere", ok("ready-empty"));
+    let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
+    let m = Metrics::new();
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
+    v.take_fetched();
+    for (code, location) in [
+        (301, v.url("/elsewhere")),
+        (302, "/elsewhere".to_string()),
+        (303, v.url("/elsewhere")),
+        (307, v.url("/elsewhere")),
+        (308, v.url("/elsewhere")),
+        (302, "file:///etc/passwd".to_string()),
+        (301, "https://127.0.0.1:1/crl".to_string()),
+    ] {
+        v.set("/crl", Answer::Redirect(code, location.clone()));
+        let err = fetch(&v.url("/crl")).await.unwrap_err();
+        assert!(
+            matches!(err, FetchError::Shared(_)),
+            "{code} {location}: {err:?}"
+        );
+        assert!(
+            err.text()
+                .starts_with(&format!("HTTPError: HTTP Error {code}: ")),
+            "{err:?}"
+        );
+        let logs = Mutex::new(Vec::new());
+        assert!(
+            !cache
+                .refresh(&m, &fixed(200.0), fx(), &|s| logs.lock().unwrap().push(s))
+                .await
+        );
+        let logs = logs.into_inner().unwrap();
+        assert!(
+            logs.iter().all(|l| l.starts_with(&format!(
+                "group-gate: CRL fetch from {} failed (HTTPError: HTTP Error {code}: ",
+                v.url("/crl")
+            ))),
+            "{logs:?}"
+        );
+        assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
+        assert!(cache.states()[0].last_error.is_some());
+        assert!(
+            !cache.states()[0].rust_only_failure,
+            "urllib fails the same"
         );
     }
-    let cases: &[(&str, Option<&str>)] = &[
-        ("http://other:8200/v1/x", Some("http://other:8200/v1/x")),
-        ("http://other", Some("http://other/")),
-        ("HTTP://Other/x", Some("http://Other/x")),
-        (
-            "/v1/pki_int/crl/pem",
-            Some("http://vault:8200/v1/pki_int/crl/pem"),
-        ),
-        ("crl/delta", Some("http://vault:8200/v1/pki_int/crl/delta")),
-        ("../a", Some("http://vault:8200/v1/a")),
-        ("../../../../b", Some("http://vault:8200/b")),
-        ("./c", Some("http://vault:8200/v1/pki_int/c")),
-        (".", Some("http://vault:8200/v1/pki_int/")),
-        ("..", Some("http://vault:8200/v1/")),
-        ("?q=1", Some("http://vault:8200/v1/pki_int/crl?q=1")),
-        ("#f", Some("http://vault:8200/v1/pki_int/crl#f")),
-        ("", Some("http://vault:8200/v1/pki_int/crl")),
-        ("a b", Some("http://vault:8200/v1/pki_int/a%20b")),
-        ("//other/x", Some("http://other/x")),
-        ("sub/./d/../e", Some("http://vault:8200/v1/pki_int/sub/e")),
-        ("/abs/../z", Some("http://vault:8200/z")),
-        ("a?b=c#d", Some("http://vault:8200/v1/pki_int/a?b=c#d")),
-        ("file:///etc", None),
-        ("mailto:x", None),
-        ("x:y", None),
-        ("javascript:alert(1)", None),
-    ];
-    for (location, want) in cases {
-        let want = match want {
-            Some(url) => RedirectTarget::Http(url.to_string()),
-            None => RedirectTarget::Refused,
-        };
-        assert_eq!(join_redirect(base, location), want, "{location:?}");
-    }
-}
-
-#[tokio::test]
-async fn redirects_are_followed_like_urllib() {
-    let v = Vault::start();
-    v.set("/v1/crl", ok("ready-revoked"));
-    v.set("/old", Answer::Redirect(307, "/v1/crl".to_string()));
-    let cache = CrlCache::new(&[v.url("/old")], 60.0, &[]);
-    let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
-    assert_eq!(v.take_fetched(), ["/old", "/v1/crl"]);
-    assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
-    // A loop ends (a URL seen 4 times), the last good list is kept.
-    v.set("/old", Answer::Redirect(302, v.url("/old")));
-    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
-    assert_eq!(v.take_fetched().len(), 5);
-    assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
-    assert!(cache.ready(200.0), "a loop fails in urllib too");
-    // A scheme urllib refuses: shared, still ready.
-    v.set(
-        "/old",
-        Answer::Redirect(302, "file:///etc/passwd".to_string()),
-    );
-    let err = fetch(&v.url("/old")).await.unwrap_err();
-    assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
-    assert!(!cache.refresh(&m, &fixed(250.0), &quiet).await);
-    assert!(cache.ready(250.0));
-    // A redirect without Location is the HTTPError itself (shared).
-    v.set("/old", Answer::Body(302, Vec::new()));
-    let err = fetch(&v.url("/old")).await.unwrap_err();
-    assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
-    assert!(
-        err.text().starts_with("HTTPError: HTTP Error 302"),
-        "{err:?}"
-    );
-    // Ruling (b): to https urllib would follow, this fetch can't — the
-    // source failed and no certificate counts (the serials still revoke).
-    v.set(
-        "/old",
-        Answer::Redirect(301, "https://127.0.0.1:1/crl".to_string()),
-    );
-    let err = fetch(&v.url("/old")).await.unwrap_err();
-    assert!(matches!(err, FetchError::RustOnly(_)), "{err:?}");
-    assert!(
-        err.text().starts_with("HTTPError: HTTP Error 301"),
-        "{err:?}"
-    );
-    let logs = Mutex::new(Vec::new());
-    assert!(
-        !cache
-            .refresh(&m, &fixed(300.0), &|s| logs.lock().unwrap().push(s))
-            .await
-    );
-    assert!(!cache.ready(300.0));
-    assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
-    let logs = logs.into_inner().unwrap();
-    assert_eq!(logs.len(), 1, "{logs:?}");
-    assert!(
-        logs[0].ends_with("where Python's urllib would have read it; no certificate counts until it is read again (3 serials kept)"),
-        "{}",
-        logs[0]
-    );
-    // A shared failure afterwards doesn't make it ready again …
-    v.set("/old", Answer::Body(503, Vec::new()));
-    assert!(!cache.refresh(&m, &fixed(350.0), &quiet).await);
-    assert!(!cache.ready(350.0));
-    // … a good read does.
-    v.set("/old", ok("ready-empty"));
-    assert!(cache.refresh(&m, &fixed(400.0), &quiet).await);
-    assert!(cache.ready(400.0));
+    assert!(!v.take_fetched().iter().any(|p| p == "/elsewhere"));
 }
 
 /// Review I1: answers http.client accepts and hyper may refuse. Whatever
@@ -894,7 +895,7 @@ async fn redirects_are_followed_like_urllib() {
 /// and the cache stops being ready.
 #[tokio::test]
 async fn answers_http_client_accepts_never_keep_an_older_list() {
-    let crl_bytes = crl("ready-empty");
+    let crl_bytes = signed("ready-empty");
     let with_head = |head: &str| {
         let mut out = head.as_bytes().to_vec();
         out.extend_from_slice(&crl_bytes);
@@ -931,19 +932,28 @@ async fn answers_http_client_accepts_never_keep_an_older_list() {
         v.set("/crl", ok("ready-revoked"));
         let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
         let m = Metrics::new();
-        assert!(cache.refresh(&m, &fixed(100.0), &quiet).await, "{name}");
+        assert!(
+            cache.refresh(&m, &fixed(100.0), fx(), &quiet).await,
+            "{name}"
+        );
         v.set("/crl", Answer::Raw(raw));
         match fetch(&v.url("/crl")).await {
             Ok(body) => {
                 // hyper read it: it must be the list Python reads.
                 assert_eq!(body, crl_bytes, "{name}");
-                assert!(cache.refresh(&m, &fixed(200.0), &quiet).await, "{name}");
+                assert!(
+                    cache.refresh(&m, &fixed(200.0), fx(), &quiet).await,
+                    "{name}"
+                );
                 assert!(cache.ready(200.0), "{name}");
                 assert!(cache.serials().is_empty(), "{name}");
             }
             Err(err) => {
                 assert!(matches!(err, FetchError::RustOnly(_)), "{name}: {err:?}");
-                assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await, "{name}");
+                assert!(
+                    !cache.refresh(&m, &fixed(200.0), fx(), &quiet).await,
+                    "{name}"
+                );
                 assert!(!cache.ready(200.0), "{name}: no certificate may count");
                 assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]), "{name}");
             }
@@ -961,20 +971,20 @@ async fn timeouts_are_per_socket_operation() {
     let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[])
         .with_fetch_limits(Duration::from_secs(1), Duration::from_secs(30));
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     // 4 pieces 0.6 s apart: 2.4 s in all, never 1 s without a byte.
     v.set(
         "/crl",
-        Answer::Trickle(crl("ready-empty"), 4, Duration::from_millis(600)),
+        Answer::Trickle(signed("ready-empty"), 4, Duration::from_millis(600)),
     );
     let start = Instant::now();
-    assert!(cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(200.0), fx(), &quiet).await);
     assert!(start.elapsed() > Duration::from_secs(2));
     assert!(cache.serials().is_empty());
     // A 1.5 s stall: urllib's socket timeout too.
     v.set(
         "/crl",
-        Answer::Trickle(crl("ready-revoked"), 2, Duration::from_millis(1500)),
+        Answer::Trickle(signed("ready-revoked"), 2, Duration::from_millis(1500)),
     );
     let err = fetch_with(
         &v.url("/crl"),
@@ -987,7 +997,7 @@ async fn timeouts_are_per_socket_operation() {
         err,
         FetchError::Shared("TimeoutError: timed out".to_string())
     );
-    assert!(!cache.refresh(&m, &fixed(300.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(300.0), fx(), &quiet).await);
     assert!(
         cache.ready(300.0),
         "a shared failure keeps the last good list"
@@ -1003,13 +1013,13 @@ async fn the_whole_fetch_is_capped() {
     let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[])
         .with_fetch_limits(Duration::from_secs(1), Duration::from_millis(1500));
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     v.set(
         "/crl",
-        Answer::Trickle(crl("ready-empty"), 6, Duration::from_millis(500)),
+        Answer::Trickle(signed("ready-empty"), 6, Duration::from_millis(500)),
     );
     let start = Instant::now();
-    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(200.0), fx(), &quiet).await);
     assert!(start.elapsed() < Duration::from_millis(2500));
     assert!(!cache.ready(200.0));
     assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
@@ -1053,7 +1063,7 @@ async fn connect_is_like_create_connection() {
     let r = resolver(Duration::ZERO, vec![blackhole, good]);
     assert_eq!(
         fetch_using(url, per_op, total, &r).await.unwrap(),
-        crl("ready-empty")
+        signed("ready-empty")
     );
     // A refused one first: read.
     let r = resolver(Duration::ZERO, vec![refused, good]);
@@ -1065,7 +1075,11 @@ async fn connect_is_like_create_connection() {
     let cache = CrlCache::new(&[url.to_string()], 60.0, &[])
         .with_fetch_limits(per_op, total)
         .with_resolver(resolver(Duration::from_millis(1500), vec![blackhole, good]));
-    assert!(cache.refresh(&Metrics::new(), &fixed(100.0), &quiet).await);
+    assert!(
+        cache
+            .refresh(&Metrics::new(), &fixed(100.0), fx(), &quiet)
+            .await
+    );
     assert!(cache.ready(100.0));
     // Every address fails: the last error, shared (urllib's URLError).
     let r = resolver(Duration::ZERO, vec![blackhole, refused]);
@@ -1112,7 +1126,11 @@ async fn userinfo_urls_never_load() {
             "{url}: {err:?}"
         );
         let cache = CrlCache::new(std::slice::from_ref(&url), 60.0, &[]);
-        assert!(!cache.refresh(&Metrics::new(), &fixed(100.0), &quiet).await);
+        assert!(
+            !cache
+                .refresh(&Metrics::new(), &fixed(100.0), fx(), &quiet)
+                .await
+        );
         assert!(!cache.ready(100.0), "{url}");
     }
     let err = fetch("http://user:secret@127.0.0.1/crl").await.unwrap_err();
@@ -1155,7 +1173,7 @@ async fn userinfo_urls_never_load() {
     );
     let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     let err = fetch(&v.url("/old")).await.unwrap_err();
     assert!(matches!(err, FetchError::Shared(_)), "{err:?}");
     assert_eq!(v.take_fetched(), ["/crl", "/old"]);
@@ -1186,7 +1204,7 @@ async fn request_headers_are_urllibs() {
 /// is kept, as Python keeps it).
 #[tokio::test]
 async fn informational_answers_other_than_100_are_shared() {
-    let body = crl("ready-empty");
+    let body = signed("ready-empty");
     let raw = |interim: &str| {
         let mut out = format!(
             "{interim}HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
@@ -1216,9 +1234,9 @@ async fn informational_answers_other_than_100_are_shared() {
     v.set("/crl", ok("ready-revoked"));
     let cache = CrlCache::new(&[v.url("/crl")], 60.0, &[]);
     let m = Metrics::new();
-    assert!(cache.refresh(&m, &fixed(100.0), &quiet).await);
+    assert!(cache.refresh(&m, &fixed(100.0), fx(), &quiet).await);
     v.set("/crl", Answer::Raw(raw("HTTP/1.1 103 Early Hints\r\n\r\n")));
-    assert!(!cache.refresh(&m, &fixed(200.0), &quiet).await);
+    assert!(!cache.refresh(&m, &fixed(200.0), fx(), &quiet).await);
     assert!(cache.ready(200.0));
     assert_eq!(cache.serials(), serials(&[0x10, 0x12, 0x60]));
 }
@@ -1228,7 +1246,7 @@ async fn informational_answers_other_than_100_are_shared() {
 /// reads the raw bytes (no CRL), while hyper decodes `…, chunked`.
 #[tokio::test]
 async fn transfer_encoding_other_than_chunked_is_rust_only() {
-    let body = crl("ready-empty");
+    let body = signed("ready-empty");
     let chunked = |te: &str| {
         let mut out = format!("HTTP/1.1 200 OK\r\n{te}\r\n{:x}\r\n", body.len()).into_bytes();
         out.extend_from_slice(&body);
@@ -1269,11 +1287,11 @@ async fn transfer_encoding_other_than_chunked_is_rust_only() {
 /// Content-Length or by the first Transfer-Encoding: chunked) while hyper
 /// frames it otherwise and waits on the kept-open connection until its
 /// socket timeout. urllib loaded the new list, so the timeout must be
-/// Rust-only (not ready), never the keep-last-good kind — at the 2xx body
-/// and at a followed redirect's body.
+/// Rust-only (not ready), never the keep-last-good kind. (A 3xx with such
+/// framing is a failed fetch in both since #165: `redirect_refused`.)
 #[tokio::test]
 async fn python_finished_and_hyper_failed_is_rust_only() {
-    let body = crl("ready-empty");
+    let body = signed("ready-empty");
     let n = body.len();
     let with = |head: String, tail: &[u8]| {
         let mut out = head.into_bytes();
@@ -1329,7 +1347,10 @@ async fn python_finished_and_hyper_failed_is_rust_only() {
         let cache = CrlCache::new(&[v.url(path)], 60.0, &[])
             .with_fetch_limits(Duration::from_secs(1), Duration::from_secs(30));
         let m = Metrics::new();
-        assert!(cache.refresh(&m, &fixed(100.0), &quiet).await, "{name}");
+        assert!(
+            cache.refresh(&m, &fixed(100.0), fx(), &quiet).await,
+            "{name}"
+        );
         v.set("/crl-next", ok("ready-empty"));
         v.set(path, Answer::RawKeepOpen(raw));
         let got = fetch_with(
@@ -1338,10 +1359,24 @@ async fn python_finished_and_hyper_failed_is_rust_only() {
             Duration::from_secs(30),
         )
         .await;
+        if name.starts_with("redirect") {
+            // Never followed, its body never read: urllib's HTTPError too.
+            let want = "HTTPError: HTTP Error 302: Found";
+            if !matches!(&got, Err(FetchError::Shared(e)) if e == want) {
+                problems.push(format!("{name}: fetch {got:?}"));
+            }
+            if cache.refresh(&m, &fixed(200.0), fx(), &quiet).await {
+                problems.push(format!("{name}: loaded"));
+            }
+            if v.take_fetched().iter().any(|p| p == "/crl-next") {
+                problems.push(format!("{name}: followed"));
+            }
+            continue;
+        }
         if !matches!(got, Err(FetchError::RustOnly(_))) {
             problems.push(format!("{name}: fetch {got:?}"));
         }
-        let loaded = cache.refresh(&m, &fixed(200.0), &quiet).await;
+        let loaded = cache.refresh(&m, &fixed(200.0), fx(), &quiet).await;
         if loaded || cache.ready(200.0) {
             problems.push(format!(
                 "{name}: loaded {loaded}, ready {} (urllib loaded a newer list)",
@@ -1363,7 +1398,7 @@ async fn run_forever_with_an_infinite_interval_ends() {
     let log = |s: String| logs.lock().unwrap().push(s);
     let m = Metrics::new();
     let now = fixed(100.0);
-    let run = cache.run_forever(&m, &now, &log, None);
+    let run = cache.run_forever(&m, &now, fx(), &log, None);
     assert!(tokio::time::timeout(Duration::from_secs(5), run)
         .await
         .is_ok());

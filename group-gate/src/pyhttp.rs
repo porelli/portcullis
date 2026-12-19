@@ -422,8 +422,7 @@ fn begin(r: &mut Reader) -> Result<PyHead, Stop> {
     Ok(head)
 }
 
-/// `read(amt)` (`amt` None: `read()`, as urllib's redirect handler reads
-/// the answer it follows).
+/// `read(amt)` (`amt` None: `read()`, the whole body).
 pub fn py_body(raw: &[u8], complete: bool, head: &PyHead, amt: Option<usize>) -> PyStep<Vec<u8>> {
     let mut r = Reader {
         raw,
