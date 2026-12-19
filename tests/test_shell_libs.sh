@@ -2212,11 +2212,24 @@ expect_eq "backup: the group-gate image has no $BACKUP_PY_MOUNT (nothing to copy
 rm -f "$STUB_DIR/calls"
 ( PORTCULLIS_HELPER_IMAGE='helper-img'; _BACKUP_CFG='{"volumes":{"group_gate_data":{"name":"portcullis_group_gate_data"}}}'
   _restore_drop_crl_state ) >/dev/null 2>&1
-expect_eq "restore: group-gate's CRL order state deleted from group_gate_data (offline helper)" \
-  "$?:$(grep -c -- "run --rm --network none -v portcullis_group_gate_data:/data helper-img rm -f /data/crl-order.json /data/crl-order.json.tmp$" "$STUB_DIR/calls")" "0:1"
+expect_eq "restore: group-gate's CRL order state deleted from group_gate_data (offline helper, as group-gate, no capability)" \
+  "$?:$(grep -c -- "run --rm --network none --user 10003:10001 --cap-drop ALL -v portcullis_group_gate_data:/data helper-img rm -f /data/crl-order.json /data/crl-order.json.tmp$" "$STUB_DIR/calls")" "0:1"
 rm -f "$STUB_DIR/calls"
 ( _BACKUP_CFG='{"volumes":{}}'; _restore_drop_crl_state ) >/dev/null 2>&1
 expect_eq "restore: no group_gate_data volume = nothing to drop" "$?:$(cat "$STUB_DIR/calls" 2>/dev/null | grep -c -- ' run ' || true)" "0:0"
+# N4: only "no such volume" is nothing to drop; any other inspect error, or
+# a failed helper, warns naming the file, the volume and the manual removal.
+rdrop() { ( PORTCULLIS_HELPER_IMAGE='helper-img'; _BACKUP_CFG='{"name":"portcullis","volumes":{"group_gate_data":{"name":"portcullis_group_gate_data"}}}'
+  RD_INSPECT="$1" RD_RUN="$2"
+  docker() { case "$1 $2" in "volume inspect") [ "$RD_INSPECT" = ok ] || { echo "$RD_INSPECT" >&2; return 1; } ;; *) echo "docker $*" >> "$STUB_DIR/calls"; [ "$RD_RUN" = ok ] ;; esac; }
+  _restore_drop_crl_state; echo "rc=$?" ) 2>&1; }
+rm -f "$STUB_DIR/calls"
+OUT="$(rdrop 'Error response from daemon: get portcullis_group_gate_data: no such volume' ok)"
+expect_eq "restore: a missing group_gate_data volume = nothing to drop, silently" "${OUT##*rc=}:$(cat "$STUB_DIR/calls" 2>/dev/null | grep -c ' run ' || true):$(printf '%s' "$OUT" | grep -c 'crl-order' || true)" "0:0:0"
+OUT="$(rdrop 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock' ok)"
+case "$OUT" in *"portcullis_group_gate_data"*"Cannot connect"*"crl-order.json"*"docker exec portcullis-group-gate-1 rm -f /data/crl-order.json"*"rc=1") t_pass "restore: an inspect error (not 'no such volume') warns naming the file, the volume and the removal (N4)" ;; *) t_fail "restore drop inspect error: $OUT" ;; esac
+OUT="$(rdrop ok fail)"
+case "$OUT" in *"crl-order.json"*"portcullis_group_gate_data"*"docker exec portcullis-group-gate-1 rm -f /data/crl-order.json && docker restart portcullis-group-gate-1"*"rc=1") t_pass "restore: a failed helper warns with the manual removal (N3)" ;; *) t_fail "restore drop helper failure: $OUT" ;; esac
 expect_eq "restore drops the CRL order state (docker / podman and kubernetes restores call it)" \
   "$(grep -c '^ *_restore_drop_crl_state ||' "$HERE/../scripts/lib/backup.sh"):$(declare -f _backup_restore_kube | grep -c '_kube_drop_crl_state ||')" "1:1"
 
@@ -5223,13 +5236,22 @@ case "$OUT" in *"can't tell whether the dropped voter vault-1 still runs"*"rc=1"
 # restore on kubernetes: group-gate's CRL order state deleted from its
 # volume — the group-gate-data PVC, or every HA replica's `data` claim.
 KDROP="$WORK/kdrop"; mkdir -p "$KDROP"
-kdrop() { rm -f "$KDROP/k"; kt "PORTCULLIS_HELPER_IMAGE=helper-img; kube_ctl() { echo \"\$*\" >> '$KDROP/k'; case \"\$*\" in *' get pvc -l portcullis.io/component=group-gate '*) echo '$1' ;; *' get pvc group-gate-data') [ '$2' = yes ] ;; esac; }; _kube_helper_pod() { echo \"helper \$*\" >> '$KDROP/k'; echo \"h-\$1\"; }; _kube_helper_done() { echo \"done \$1\" >> '$KDROP/k'; }; _kube_drop_crl_state"; }
+kdrop() { rm -f "$KDROP/k"; kt "PORTCULLIS_HELPER_IMAGE=helper-img; kube_ctl() { echo \"\$*\" >> '$KDROP/k'; case \"\$*\" in *' get pvc -l portcullis.io/component=group-gate '*) echo '$1' ;; *' get pvc group-gate-data') [ '$2' = yes ] ;; esac; }; _kube_helper_pod() { echo \"helper \$*\" >> '$KDROP/k'; [ \"\$1\" != '${3:-}' ] || return 1; echo \"h-\$1\"; }; _kube_helper_done() { echo \"done \$1\" >> '$KDROP/k'; }; _kube_drop_crl_state"; }
 OUT="$(kdrop "data-group-gate-0 data-group-gate-1" no)"
 expect_eq "restore (kubernetes HA): the CRL order state deleted from each replica's claim, as group-gate, helpers removed" \
   "$(grep -c 'exec h-data-group-gate-[01] -- rm -f /vol/crl-order.json /vol/crl-order.json.tmp$' "$KDROP/k"):$(grep -c '^helper data-group-gate-[01] 10003:10001 rw helper-img$' "$KDROP/k"):$(grep -c '^done h-' "$KDROP/k"):${OUT##*rc=}" "2:2:2:0"
 OUT="$(kdrop "" yes)"
 expect_eq "restore (kubernetes): the CRL order state deleted from group-gate-data" \
   "$(grep -c 'exec h-group-gate-data -- rm -f /vol/crl-order.json' "$KDROP/k"):${OUT##*rc=}" "1:0"
+# N2 / N3: a claim that fails (its node down) doesn't stop the others; each
+# failure is named with its manual removal, and the result is a failure.
+OUT="$(kdrop "data-group-gate-0 data-group-gate-1 data-group-gate-2" no data-group-gate-0)"
+expect_eq "restore (kubernetes HA): one claim failing → the other claims still dropped, rc 1" \
+  "$(grep -c 'exec h-data-group-gate-[12] -- rm -f /vol/crl-order.json' "$KDROP/k"):${OUT##*rc=}" "2:1"
+case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"exec group-gate-0 -- rm -f /data/crl-order.json"*"delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (exec into its replica, then restart it)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
+case "$OUT" in *"data-group-gate-1"*|*"data-group-gate-2"*) t_fail "kube drop: a claim that worked is reported as failed: $OUT" ;; *) t_pass "restore (kubernetes HA): only the failed claim is reported" ;; esac
+OUT="$(kdrop "" yes group-gate-data)"
+case "$OUT" in *"group-gate-data"*"exec deploy/group-gate -- rm -f /data/crl-order.json"*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
 # The join listener's TLS (review M1): a private CA here, one server
 # certificate for every voter's name, the CA key never synced.
 JT="$WORK/jtls"; rm -rf "$JT"; mkdir -p "$JT/secrets"

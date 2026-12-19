@@ -3293,7 +3293,13 @@ class CrlCache:
         refusal to start: the lists are still verified, only a rollback
         across this restart goes unnoticed)."""
         try:
-            with open(self.state_file, "rb") as f:
+            # O_NOFOLLOW: a symlink in its place is refused; O_NONBLOCK: a
+            # FIFO there doesn't block the start (and isn't a regular file).
+            fd = os.open(self.state_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                         | getattr(os, "O_CLOEXEC", 0))
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise ValueError("not a regular file")
                 doc = json.loads(f.read(1024 * 1024).decode("utf-8"))
             lists = doc["lists"] if isinstance(doc, dict) and doc.get("version") == 1 else None
             if not isinstance(lists, dict):
@@ -3306,7 +3312,8 @@ class CrlCache:
                              or (isinstance(ent["number"], int) and not isinstance(ent["number"], bool)
                                  and ent["number"] >= 0))
                         and isinstance(ent.get("this_update"), (int, float))
-                        and not isinstance(ent["this_update"], bool)):
+                        and not isinstance(ent["this_update"], bool)
+                        and math.isfinite(ent["this_update"])):
                     raise ValueError(f"malformed entry {key!r}")
                 loaded[key] = ent
         except FileNotFoundError:

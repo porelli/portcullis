@@ -2847,17 +2847,31 @@ class CrlVerifyTest(unittest.TestCase):
         self.cache = self.state_cache(state)
         self.refused(self.INT, build_crl([], next_update=FRESH, number=8, this_update=time.time()), "older CRL number 8 < 9")
 
+    def bad_number_doc(self, this_update):
+        """A state document whose pki_int full entry has thisUpdate
+        `this_update` (raw JSON: NaN / Infinity are what json.dumps writes)."""
+        key = f"full {self.base}{self.INT}"
+        return (f'{{"version": 1, "lists": {{{json.dumps(key)}: {{"ca_key": "{"ab" * 32}", '
+                f'"issuer": "x", "number": null, "this_update": {this_update}}}}}}}').encode()
+
     def test_unreadable_or_corrupt_state_starts_fresh_with_one_warning(self):
         import contextlib
         import io
         d = tempfile.mkdtemp(dir=TMP)
         for name, content in (("garbage", b"{not json"), ("shape", b'{"version": 1, "lists": []}'),
                               ("types", b'{"version": 1, "lists": {"x": {"number": "5"}}}'),
-                              ("binary", b"\xff\xfe\x00"), ("dir", None)):
+                              ("binary", b"\xff\xfe\x00"), ("dir", None), ("symlink", "link"),
+                              ("nan", self.bad_number_doc("NaN")), ("inf", self.bad_number_doc("Infinity"))):
             with self.subTest(name=name):
                 state = os.path.join(d, name)
                 if content is None:
                     os.mkdir(state)
+                elif content == "link":
+                    # A symlink in its place (to a valid state file) is never followed.
+                    good = os.path.join(d, "good-target.json")
+                    with open(good, "wb") as f:
+                        f.write(self.bad_number_doc("0"))
+                    os.symlink(good, state)
                 else:
                     with open(state, "wb") as f:
                         f.write(content)
