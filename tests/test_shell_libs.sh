@@ -5299,7 +5299,7 @@ expect_eq "restore (kubernetes HA): one claim failing → the other claims still
 case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"run crl-drop --rm -i --restart=Never --image=helper-img --overrides="*'"claimName":"data-group-gate-0"'*"delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (a helper pod on the claim, then the replica restarted)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
 case "$OUT" in *"data-group-gate-1"*|*"data-group-gate-2"*) t_fail "kube drop: a claim that worked is reported as failed: $OUT" ;; *) t_pass "restore (kubernetes HA): only the failed claim is reported" ;; esac
 OUT="$(kdrop "" yes group-gate-data)"
-case "$OUT" in *"group-gate-data"*"run crl-drop --rm -i --restart=Never --image=helper-img --overrides="*'"claimName":"group-gate-data"'*'"command":["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"]'*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
+case "$OUT" in *"group-gate-data"*"run crl-drop --rm -i --restart=Never --image=helper-img --overrides="*'"command":["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"]'*'"claimName":"group-gate-data"'*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
 # The join listener's TLS (review M1): a private CA here, one server
 # certificate for every voter's name, the CA key never synced.
 JT="$WORK/jtls"; rm -rf "$JT"; mkdir -p "$JT/secrets"
