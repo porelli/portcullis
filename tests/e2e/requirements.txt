@@ -1,2 +1,2 @@
 # Pinned: the e2e job installs exactly these (pip install -r).
-playwright==1.65.3
+playwright==1.66.0
