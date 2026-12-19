@@ -701,14 +701,44 @@ def load_portal_apps():
     return [a for a in doc["apps"] if isinstance(a, dict)], domains
 
 
+# A portal link's authority (_safe_url): an ASCII hostname, optionally
+# ":<digits>"; nothing else (no userinfo, brackets, "%", non-ASCII).
+SAFE_URL_AUTHORITY_RE = re.compile(r"([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?")
+
+
 def _safe_url(u, domains=()) -> str:
-    """https URLs on the main domain or one of `domains` only (anything
-    else is dropped)."""
+    """A portal link: `u` itself when it is an https URL on the main domain
+    or one of `domains`, else "" (the link is dropped). Fail closed: the
+    rule is narrow so that Python's urlsplit and a browser's (WHATWG) URL
+    parser can't see different hosts in a kept URL.
+
+    Kept only when all of these hold:
+    - `u` has no "\\" (WHATWG reads it as "/"), no C0 control or DEL
+      (0x00-0x1F, 0x7F: WHATWG drops tab/LF/CR anywhere) and no whitespace
+      (str.isspace(), Unicode spaces too);
+    - urlsplit's scheme is "https" (any case) and its authority is exactly
+      an ASCII host [A-Za-z0-9.-]+ with an optional ":<1-5 digits>" port
+      <= 65535: no userinfo ("@"), no "[...]", no "%", no non-ASCII
+      (full-width dots, IDNA mapping), no empty port;
+    - the host, lowercased, is a valid hostname (valid_hostname: no empty
+      label, no trailing dot) equal to the main domain or one of
+      `domains`, or under one of them ("." + domain).
+    The kept URL is returned unchanged."""
     if not isinstance(u, str) or not DOMAIN_OK:
         return ""
-    parts = urllib.parse.urlsplit(u)
-    host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or parts.username or not host:
+    if any(c == "\\" or ord(c) < 0x20 or c == "\x7f" or c.isspace() for c in u):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(u)
+    except ValueError:
+        return ""
+    if parts.scheme != "https":
+        return ""
+    m = SAFE_URL_AUTHORITY_RE.fullmatch(parts.netloc)
+    if m is None or (m.group(2) is not None and int(m.group(2)) > 65535):
+        return ""
+    host = m.group(1).lower()
+    if not valid_hostname(host):
         return ""
     if not any(host == d or host.endswith("." + d) for d in (DOMAIN, *domains)):
         return ""
