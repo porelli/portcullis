@@ -934,19 +934,27 @@ impl<'a> Handler<'a> {
         }
     }
 
-    /// Rust only, pending the user's ruling (Global Constraints: a code
-    /// path that looks like a security bug is raised, not ported): Python
-    /// reads the FIRST of several X-Auth-Request-Preferred-Username
-    /// headers and may allow with it; Rust denies.
-    fn duplicate_username(&self) -> bool {
-        header_values(&self.headers, USERNAME_HEADER).len() > 1
+    /// Rust only (user rulings, Task 14 completion round): Python reads the
+    /// FIRST of several X-Auth-Request-Preferred-Username headers and may
+    /// allow with it, and takes a username that isn't UTF-8 as its latin-1
+    /// text; Rust denies both. The values are latin-1 decoded, so encoding
+    /// them back gives the bytes on the wire.
+    fn username_problem(&self) -> Option<String> {
+        let values = header_values(&self.headers, USERNAME_HEADER);
+        if values.len() > 1 {
+            return Some(format!("more than one {USERNAME_HEADER}"));
+        }
+        let not_utf8 = values
+            .first()
+            .is_some_and(|v| latin1_encode(v).is_none_or(|b| std::str::from_utf8(&b).is_err()));
+        not_utf8.then(|| format!("{USERNAME_HEADER} is not UTF-8"))
     }
 
-    fn deny_duplicate_username(&self, host: &str) -> Decision {
+    fn deny_username_problem(&self, host: &str, problem: &str) -> Decision {
         self.deny(
             "Access Denied",
             "<p>Not signed in.</p>",
-            &format!("DENIED host={host} reason=more than one {USERNAME_HEADER}"),
+            &format!("DENIED host={host} reason={problem}"),
             "unauthenticated",
             &[],
         )
@@ -966,8 +974,8 @@ impl<'a> Handler<'a> {
                 &[],
             ));
         }
-        if self.duplicate_username() {
-            return Ok(self.deny_duplicate_username(&domain));
+        if let Some(problem) = self.username_problem() {
+            return Ok(self.deny_username_problem(&domain, &problem));
         }
         if is_deny_user(&self.st.cfg.deny_users, &user) {
             return Ok(self.deny(
@@ -1289,8 +1297,8 @@ impl<'a> Handler<'a> {
                 &[],
             ));
         }
-        if self.duplicate_username() {
-            return Ok(self.deny_duplicate_username(&host));
+        if let Some(problem) = self.username_problem() {
+            return Ok(self.deny_username_problem(&host, &problem));
         }
         if is_deny_user(&self.st.cfg.deny_users, &username) {
             return Ok(self.deny(

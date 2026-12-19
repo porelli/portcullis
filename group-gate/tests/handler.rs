@@ -1541,12 +1541,33 @@ fn duplicate_username_header_denies() {
         == "group-gate: DENIED host=random.example.com reason=more than one X-Auth-Request-Preferred-Username"));
 }
 
-/// Header bytes are latin-1 (http.client.parse_headers): a non-UTF-8
-/// username is the latin-1 text, echoed back byte for byte as Python does.
+/// Deny-side class (user ruling): Python takes a username that isn't UTF-8
+/// as its latin-1 text and allows; Rust denies. A UTF-8 non-ASCII name is
+/// still Python's latin-1 text (allowed, echoed byte for byte).
 #[test]
-fn non_utf8_username_matches_python() {
+fn non_utf8_username_denies() {
     let g = Gate::new();
     let t = token(json!({"amr": ["hwk"], "preferred_username": "b\u{e9}b"}));
+    for gate_path in ["/", "/portal"] {
+        let req = GateRequest {
+            method: "GET".into(),
+            path: gate_path.into(),
+            headers: vec![
+                ("X-Forwarded-Host".into(), b"random.example.com".to_vec()),
+                (
+                    "X-Auth-Request-Preferred-Username".into(),
+                    b"b\xe9b".to_vec(),
+                ),
+                ("X-Forwarded-Access-Token".into(), t.clone().into_bytes()),
+            ],
+        };
+        let r = g.decide(&req);
+        assert_eq!(r.status, 403, "{gate_path}");
+        assert_eq!(r.header("X-Forwarded-User"), None);
+    }
+    assert!(g.logs().iter().any(|l| l
+        == "group-gate: DENIED host=random.example.com reason=X-Auth-Request-Preferred-Username is not UTF-8"));
+    let t = token(json!({"amr": ["hwk"], "preferred_username": "b\u{c3}\u{a9}b"}));
     let req = GateRequest {
         method: "GET".into(),
         path: "/".into(),
@@ -1554,14 +1575,14 @@ fn non_utf8_username_matches_python() {
             ("X-Forwarded-Host".into(), b"random.example.com".to_vec()),
             (
                 "X-Auth-Request-Preferred-Username".into(),
-                b"b\xe9b".to_vec(),
+                "b\u{e9}b".as_bytes().to_vec(),
             ),
             ("X-Forwarded-Access-Token".into(), t.into_bytes()),
         ],
     };
     let r = g.decide(&req);
     assert_eq!(r.status, 200);
-    assert_eq!(r.header("X-Forwarded-User"), Some("b\u{e9}b"));
+    assert_eq!(r.header("X-Forwarded-User"), Some("b\u{c3}\u{a9}b"));
     // Not a deny-user, whatever its bytes (the service account is ASCII).
     let req = GateRequest {
         headers: vec![

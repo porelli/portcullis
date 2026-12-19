@@ -157,7 +157,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `Handler.do_GET` (routing ~4349–4400), `_gate`, `_load_request_policy` | `handler::decide(req, st, now) -> Decision`, `Handler::{do_get, gate, load_request_policy}` | `tests/handler.rs`; differential `/tmp`-run of 6698 requests (see notes) |
 | `_deny`, `_allow`, `_deny_policy`, `_signin_answer`, `_impersonation`, `_app_name`, `_signin_check`, `_vpn_answer`, `_vpn_gate`, `_page`, `_signout_guard`, `_vpn_required_page`, `_record_opened`, `_request_cert_serials`, `_cert_ok`, `_portal`, `_public_links_reason`, `_public_guard` | `Handler::` the same names without `_` (one fn each) | `tests/handler.rs` |
 | `BaseHTTPRequestHandler.send_error(501)` for non-GET methods | `decision::unsupported_method_body`, `decide` (HEAD: no body) | `unsupported_method_body_matches_python`, `unsupported_methods_get_501` |
-| `self.headers` (latin-1 decoded, `.get` = first copy) | `decision::{GateRequest, latin1_decode, latin1_encode}` | `latin1_round_trip`, `non_utf8_username_matches_python` |
+| `self.headers` (latin-1 decoded, `.get` = first copy) | `decision::{GateRequest, latin1_decode, latin1_encode}` | `latin1_round_trip`, `non_utf8_username_denies`, `duplicate_username_header_denies` |
 | `ThreadingHTTPServer` + `__main__` start-up prints | `server::{serve, run, answer, to_response, py_format_g}` (hyper http1, R6 limits, R8 panic answer) | `tests/server.rs`, `format_g_matches_python` |
 | status.sh / Dockerfile snippets (healthcheck, policy version, policy check) | `main.rs` `healthcheck`, `policy-version`, `policy-check` (R11 / R12) | `tests/cli.rs` |
 
@@ -693,14 +693,17 @@ This document tracks the porting progress from the Python implementation to Rust
   - **Duplicate `X-Auth-Request-Preferred-Username`** — Python's `self.headers.get` takes the first copy and
     ALLOWS (probe: 200, `X-Forwarded-User` = the first). Rust denies 403 reason `unauthenticated`, log
     `DENIED host=<host> reason=more than one X-Auth-Request-Preferred-Username` (in `do_get` after the
-    no-username check, in `portal` after the empty-user check). **Pending the user's ruling** (test
-    `duplicate_username_header_denies`).
+    no-username check, in `portal` after the empty-user check). **User ruling: keep the deny.** Vector: two
+    headers `bob`, `alice` on `/` and `/portal` → 403 (test `duplicate_username_header_denies`).
+  - **A username that isn't UTF-8** (its bytes on the wire, e.g. `b"b\xe9b"`) — Python decodes it as latin-1
+    (`béb`) and allows with the rules for that name, echoing the same bytes. Rust denies 403 reason
+    `unauthenticated`, log `DENIED host=<host> reason=X-Auth-Request-Preferred-Username is not UTF-8` (same
+    place as the duplicate check). **User ruling.** A UTF-8 non-ASCII name is still Python's latin-1 text
+    (`b"b\xc3\xa9b"` → `bÃ©b`, allowed). Test `non_utf8_username_denies`.
   - `claims_unreadable` (an access token whose JSON Rust can't hold, Task 10): 403 reason `claims_unreadable`,
     log `... reason=access token claims unreadable`.
   - `attributes_unreadable` in `allow` (Task 8's `Err(AttributesUnreadable)`): deny reason
     `attributes_unreadable`, log `... reason=user attributes unreadable (every signed-in request is denied)`.
-- Matches Python (plan expected "denies"): a username that isn't UTF-8 (`b"b\xe9b"`) is latin-1 decoded as
-  Python does, allowed with the same rules, and echoed back as the same bytes (`non_utf8_username_matches_python`).
 - `needs-stronger` / set-up log lines print Python's sets in a canonical sorted order (`{'a', 'b'}`, `set()`):
   Python's set order is hash order (random per process), so the differential harness must compare them as sets.
 - `DOMAIN_OK` branches are dropped: `Config` refuses to start without a valid domain.
