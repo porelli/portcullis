@@ -511,8 +511,8 @@ if python3 -c 'import yaml' 2>/dev/null; then
   expect_eq "gen-images-yaml.py --check: a stale file → exit 1" "$(python3 "$WORK/gen/scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "charts/portcullis/images.yaml is stale: run scripts/gen-images-yaml.py
 rc=1"
   expect_eq "charts/portcullis/images.yaml is current" "$(python3 "$HERE/../scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "rc=0"
-  expect_eq "images.yaml: the five core-built images, the Hub and Keycloak are tag_refs; no socket proxy" \
-    "$(grep -c 'tag_ref: ghcr.io/porelli/portcullis-' "$HERE/../charts/portcullis/images.yaml"):$(grep -c 'socket-proxy' "$HERE/../charts/portcullis/images.yaml")" "8:0"
+  expect_eq "images.yaml: the six core-built images (dns-tool on domains'), the Hub and Keycloak are tag_refs; no socket proxy" \
+    "$(grep -c 'tag_ref: ghcr.io/porelli/portcullis-' "$HERE/../charts/portcullis/images.yaml"):$(grep -c 'socket-proxy' "$HERE/../charts/portcullis/images.yaml"):$(grep -c 'tag_ref: ghcr.io/porelli/portcullis-pyhelper:edge$' "$HERE/../charts/portcullis/images.yaml")" "9:0:1"
 else
   t_fail "gen-images-yaml.py: python3 has no yaml module (pip install -r tests/k8s-requirements.txt)"
 fi
@@ -1716,6 +1716,16 @@ expect_eq "no other tls.options in docker-compose.yml" "$(grep -E 'tls\.options:
 # and default is never provider-qualified.
 expect_eq "no authaware option name or default@file reference in the tracked config, compose files, chart, scripts or CI" \
   "$(git -C "$ROOT_DIR" grep -nE 'authaware|default@file' -- traefik 'docker-compose*.yml' charts kube scripts portcullis .github tests/e2e ':!.github/ci/e2e-k3s-edge-admission.sh' || true)" ""
+# The CLI's and CI's python3 helpers run in the pyhelper image (compose
+# service pyhelper, profile tools; ghcr.io's portcullis-pyhelper on
+# Kubernetes), never the gate's: its image has no Python once it is Rust.
+# No helper pod of the group-gate image, no `python3` next to its image.
+expect_eq "no helper runs python3 in the group-gate image (helper pods: _kube_image_of pyhelper; docker run: portcullis-pyhelper)" \
+  "$(git -C "$ROOT_DIR" grep -nE '_kube_image_of group-gate|_svc_image group-gate|python3.*portcullis-group-gate|portcullis-group-gate.*python3' -- scripts portcullis .github/ci .github/workflows || true)" ""
+expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
+  "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
+expect_eq "CORE_SERVICE_NAMES has pyhelper" \
+  "$(bash -c "source '$ROOT_DIR/scripts/lib/common.sh' >/dev/null 2>&1; source '$ROOT_DIR/scripts/lib/network.sh'; case \" \$CORE_SERVICE_NAMES \" in *' pyhelper '*) echo yes ;; esac")" yes
 # VPN (contract §16, security ruling): every core router's entrypoints
 # label is literally its class: routers without group-gate take
 # PORTCULLIS_EP_* (websecure,vpnsecure or vpnsecure); routers through

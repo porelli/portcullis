@@ -1289,7 +1289,7 @@ kube_cluster_setup() {
 
 # ══ Task 15: images, sync, values, the release ════════════
 
-KUBE_CORE_BUILT="group-gate enroll domains mcp-gate wg"
+KUBE_CORE_BUILT="group-gate enroll domains mcp-gate wg pyhelper"
 KUBE_RELEASE="portcullis"
 
 kube_dir() { echo "$PORTCULLIS_ROOT/secrets/kube"; }
@@ -1963,11 +1963,11 @@ _kube_helper_pod() {
 _kube_helper_done() { kube_ctl -n "$(kube_ns)" delete pod "$1" --wait=false >/dev/null 2>&1 || true; }
 
 # _kube_backup_volume <key> <uid> <gid> — the volume's tar.gz on stdout:
-# group-gate's image (python3) runs the SQLite-aware snapshot as the
+# the pyhelper image (python3) runs the SQLite-aware snapshot as the
 # volume's owner with the PVC read-only at /vol, streamed over exec.
 _kube_backup_volume() {
   local pod rc=0
-  pod="$(_kube_helper_pod "$(kube_pvc_name "$1")" "$(kube_volume_owner "$1" "$2" "$3")" ro "$(_kube_image_of group-gate)" volume-backup)" \
+  pod="$(_kube_helper_pod "$(kube_pvc_name "$1")" "$(kube_volume_owner "$1" "$2" "$3")" ro "$(_kube_image_of pyhelper)" volume-backup)" \
     || { echo "could not start a backup helper for $1" >&2; return 1; }
   kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_SNAPSHOT" || rc=$?
   _kube_helper_done "$pod"

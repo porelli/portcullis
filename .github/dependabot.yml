@@ -49,6 +49,7 @@ updates:
       - /mailctl
       - /nodeadm
       - /group-gate
+      - /pyhelper
       - /tests/e2e/mail-fake
       - /kube/ha/fencing/snr-patch
     schedule:

@@ -394,7 +394,7 @@ def check_compose(docs, ha):
         pods[name] = Peer(name, ns, labels, ports)
     nets = {}
     for name, svc in comp["services"].items():
-        if name in K.ABSENT or name in K.REPLACED or name == "dns-tool":
+        if name in K.ABSENT or name in K.REPLACED or name in K.CLI_IMAGES or name == "dns-tool":
             continue
         n = svc.get("networks") or []
         nets[name] = set(n if isinstance(n, list) else n.keys()) - K.ABSENT_NETS - K.VPN_NETS

@@ -1,7 +1,8 @@
 name: Core images
 
-# The five images core builds locally on Docker (K1: group-gate, enroll,
-# domains — also the dns-tool —, mcp-gate, wg), and nodeadm (Kubernetes
+# The six images core builds locally on Docker (K1: group-gate, enroll,
+# domains — also the dns-tool —, mcp-gate, wg, pyhelper — the CLI's helper
+# pods' python —), and nodeadm (Kubernetes
 # only, contract §20.1: no compose service), published for Kubernetes,
 # where k3s has no builder: ghcr.io/porelli/portcullis-<svc>. `edge` from
 # main (a push touching the service's directory, or a dispatch), cosign
@@ -17,6 +18,7 @@ on:
       - 'domains/**'
       - 'mcp-gate/**'
       - 'wg/**'
+      - 'pyhelper/**'
       - 'nodeadm/**'
       - '.github/workflows/images.yml'
   workflow_dispatch:
@@ -34,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        svc: [group-gate, enroll, domains, mcp-gate, wg, nodeadm]
+        svc: [group-gate, enroll, domains, mcp-gate, wg, pyhelper, nodeadm]
     permissions:
       contents: read
       packages: write   # push to GHCR

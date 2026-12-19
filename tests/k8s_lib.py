@@ -25,6 +25,11 @@ ABSENT = {"socket-proxy-traefik", "socket-proxy-hub", "mail-cert"}
 # CNPG_NS (k8s_parity.py check_postgres, k8s_netpol_matrix.py
 # check_postgres hold it to its own rules).
 REPLACED = {"postgres"}
+# Compose services that are only an image for the CLI's own helper pods
+# (no chart workload): pyhelper, the python3 of the backup / restore / HA /
+# LLDAP-conversion helpers (scripts/lib/kube.sh _kube_helper_pod).
+# k8s_parity.py check_helper_images holds them to that shape.
+CLI_IMAGES = {"pyhelper"}
 CNPG_NS = "cnpg-system"
 PG_CLUSTER = "portcullis-pg"
 # Compose networks with no Kubernetes form (the link networks too: Servers

@@ -370,12 +370,12 @@ _kube_pg_lldap_count() {
 # ── moved from kube.sh (plan R8: kube.sh doesn't grow) ──
 
 # _kube_restore_lldap_count — LLDAP's users besides admin / portcullis-hub
-# from its PVC (group-gate's python, read-only, as LLDAP's uid), or "missing".
+# from its PVC (the pyhelper image's python, read-only, as LLDAP's uid), or "missing".
 _kube_restore_lldap_count() {
   local pod out
   # LLDAP on Postgres (plan Task 23): its database, not a PVC.
   if ! _kube_volume_exists lldap_data; then _kube_pg_lldap_count; return 0; fi
-  pod="$(_kube_helper_pod lldap-data "$CT_UID_LLDAP:$CT_UID_LLDAP" ro "$(_kube_image_of group-gate)")" || { echo missing; return 0; }
+  pod="$(_kube_helper_pod lldap-data "$CT_UID_LLDAP:$CT_UID_LLDAP" ro "$(_kube_image_of pyhelper)")" || { echo missing; return 0; }
   out="$(kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_COUNT_LLDAP" 2>/dev/null || echo missing)"
   _kube_helper_done "$pod"
   echo "$out"
@@ -383,7 +383,7 @@ _kube_restore_lldap_count() {
 
 # _backup_verify_dir_kube <dir> — backup_verify_dir on kubernetes: the
 # checksums, the raft snapshot, the dump (pg_restore --list in the running
-# Postgres, over exec stdin), LLDAP's database (group-gate's python in a
+# Postgres, over exec stdin), LLDAP's database (the pyhelper image's python in a
 # helper pod, the archive on stdin), every archive readable.
 _backup_verify_dir_kube() {
   local dir="$1" t rc=0 n f pod
@@ -409,7 +409,7 @@ _backup_verify_dir_kube() {
       rc=1; warn "lldap.dump does not list (pg_restore --list)"
     fi
   elif [ -f "$dir/lldap_data.tar.gz" ]; then
-    if pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of group-gate)")"; then
+    if pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of pyhelper)")"; then
       if f="$(kube_ctl -n "$(kube_ns)" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_CHECK_LLDAP" < "$dir/lldap_data.tar.gz")"; then
         ok "lldap: $f"
       else
@@ -1410,14 +1410,14 @@ _backup_dest_public_except() {
 # _backup_dest_dns_probe <host> — JSON {lookups: [{ips, ttl}], long} of the
 # name as the pods see it (review NM4): a restricted helper pod in the core
 # namespace (nobody, no volume, only kube-dns reachable: the namespace's
-# policies) of group-gate's image runs _BD_DNS_PROBE_PY against its
+# policies) of the pyhelper image runs _BD_DNS_PROBE_PY against its
 # resolv.conf's nameserver (CoreDNS), asking A records directly (no search
 # list). Each lookup waits past the previous answer's TTL (the caches of
 # CoreDNS and the node's resolver); a TTL that doesn't fit the window ends
 # it "long". The name isn't a secret (argv).
 _backup_dest_dns_probe() {
   local pod rc=0
-  pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of group-gate)" backup-dns-probe)" || { echo "could not start the DNS probe pod" >&2; return 1; }
+  pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of pyhelper)" backup-dns-probe)" || { echo "could not start the DNS probe pod" >&2; return 1; }
   kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -c "$_BD_DNS_PROBE_PY" "$1" "${BACKUP_DEST_PROBE_WINDOW:-150}" "${BACKUP_DEST_RESOLVE_TRIES:-5}" "${BACKUP_DEST_RESOLVE_WAIT:-2}" || rc=1
   _kube_helper_done "$pod"
   return "$rc"

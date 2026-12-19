@@ -478,12 +478,15 @@ runtime_require_host() {
 # `build` section (all of them, or the named ones) with `podman build`, each
 # tagged with its `image:` (else <project>-<service>), build args and target
 # from the merged compose config (so overrides' args survive). Never the
-# compat API's /build.
+# compat API's /build. Named services are looked up over every profile
+# (pyhelper is in profile tools: `docker compose build <svc>` builds a
+# named service of any profile too); with none, the active profiles' only.
 runtime_build_local() {
   local cfg svc img ctx df args target a n=0
-  local -a cmd
+  local -a cmd prof=()
   _rt_docker_only
-  cfg="$(dc config --format json)" || fail "docker compose config failed (is .env complete?)"
+  [ "$#" -eq 0 ] || prof=(--profile '*')
+  cfg="$(dc ${prof[@]+"${prof[@]}"} config --format json)" || fail "docker compose config failed (is .env complete?)"
   while IFS=$'\t' read -r svc img ctx df args target; do
     [ -n "$svc" ] || continue
     case "$df" in /*) ;; *) df="$ctx/$df" ;; esac

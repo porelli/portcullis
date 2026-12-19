@@ -65,14 +65,15 @@ _BACKUP_CFG=""
 _RESTIC_MOUNTS=()
 
 # The python helpers mount a volume at BACKUP_PY_MOUNT, a path the
-# group-gate image does NOT have: Docker copies an image's mountpoint owner
-# and mode onto an EMPTY named volume at every mount (its /data is
-# 10003:10001 0750), which turned an empty domains_data into group-gate's
-# and locked the domains service (uid 10004) out of it (test server,
-# 2026-11-13). Nothing at the path, nothing copied, on either runtime.
+# pyhelper image does NOT have: Docker copies an image's mountpoint owner
+# and mode onto an EMPTY named volume at every mount (group-gate's /data,
+# 10003:10001 0750, turned an empty domains_data into group-gate's and
+# locked the domains service (uid 10004) out of it when the helpers ran in
+# that image: test server, 2026-11-13). Nothing at the path, nothing
+# copied, on either runtime (pyhelper/Dockerfile has no /data, no /vol).
 BACKUP_PY_MOUNT="/vol"
 
-# Runs inside group-gate's (locally built) python image, as the volume owner:
+# Runs inside the (locally built) pyhelper image, as the volume owner:
 # the volume (BACKUP_PY_MOUNT) → gzipped tar on stdout; SQLite files via the
 # online backup API.
 read -r -d '' _BACKUP_PY_SNAPSHOT <<'PY' || true
@@ -204,15 +205,16 @@ _restore_drop_crl_state() {
   return 1
 }
 _svc_image() { printf '%s' "$_BACKUP_CFG" | jq -r --arg s "$1" '.services[$s].image // empty'; }
-# _py_image — group-gate's image (python3 for the SQLite helpers), built
-# first if this host does not have it yet (e.g. verify before the first `up`).
+# _py_image — the pyhelper image (python3 for the SQLite helpers; compose
+# service pyhelper, profile tools), built first if this host does not have
+# it yet (e.g. verify before the first `up`).
 _py_image() {
   local img
   _rt_docker_only
-  img="$(_svc_image group-gate)"
-  [ -n "$img" ] || fail "group-gate has no image name in the compose config"
-  docker image inspect "$img" >/dev/null 2>&1 || runtime_build_service group-gate >&2 \
-    || fail "cannot build the group-gate image ($img)"
+  img="$(_svc_image pyhelper)"
+  [ -n "$img" ] || fail "pyhelper has no image name in the compose config"
+  docker image inspect "$img" >/dev/null 2>&1 || runtime_build_service pyhelper >&2 \
+    || fail "cannot build the pyhelper image ($img)"
   printf '%s' "$img"
 }
 _project_name() { printf '%s' "$_BACKUP_CFG" | jq -r '.name // "portcullis"'; }

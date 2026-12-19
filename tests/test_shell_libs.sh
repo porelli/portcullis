@@ -2190,23 +2190,35 @@ expect_ok "backup: BACKUP_FILE_VOLUMES does not contain hub_secrets" bash -c '! 
 expect_eq "backup: the compose config of every profile" "$(cat "$WORK/bcfg-args")" "--profile * config --format json"
 # Test server 2026-11-13: an empty domains_data turned 10003:10001 0750
 # (group-gate's /data) at a backup — Docker copies the image's mountpoint
-# owner and mode onto an empty named volume. The python helpers (group-gate's
-# image) mount volumes at BACKUP_PY_MOUNT, which that image doesn't have.
+# owner and mode onto an empty named volume. The python helpers (the
+# pyhelper image) mount volumes at BACKUP_PY_MOUNT, which that image doesn't have.
 rm -f "$STUB_DIR/calls"
-( _py_image() { echo portcullis-group-gate; }
+( _py_image() { echo portcullis-pyhelper; }
   _backup_volume_files portcullis_domains_data 10004 10004 >/dev/null 2>&1
   _BACKUP_CFG='{"volumes":{"lldap_data":{"name":"portcullis_lldap_data"}}}'
   _restore_lldap_count >/dev/null 2>&1 ) || true
 expect_eq "backup: the snapshot helper mounts the volume at $BACKUP_PY_MOUNT, not /data" \
-  "$(grep -c -- "--user 10004:10004 .*-v portcullis_domains_data:$BACKUP_PY_MOUNT portcullis-group-gate python3 -c" "$STUB_DIR/calls")" 1
+  "$(grep -c -- "--user 10004:10004 .*-v portcullis_domains_data:$BACKUP_PY_MOUNT portcullis-pyhelper python3 -c" "$STUB_DIR/calls")" 1
 expect_eq "restore: the LLDAP user count mounts lldap_data read-only at $BACKUP_PY_MOUNT" \
-  "$(grep -c -- "-v portcullis_lldap_data:$BACKUP_PY_MOUNT:ro portcullis-group-gate python3 -c" "$STUB_DIR/calls")" 1
-expect_eq "backup: no CLI helper mounts a volume at /data of the group-gate (python) image" \
-  "$(grep -c -- ':/data.* portcullis-group-gate ' "$STUB_DIR/calls" || true)" 0
+  "$(grep -c -- "-v portcullis_lldap_data:$BACKUP_PY_MOUNT:ro portcullis-pyhelper python3 -c" "$STUB_DIR/calls")" 1
+expect_eq "backup: no CLI helper mounts a volume at /data of the pyhelper (python) image" \
+  "$(grep -c -- ':/data.* portcullis-pyhelper ' "$STUB_DIR/calls" || true)" 0
 expect_eq "backup: the python helpers read BACKUP_PY_MOUNT (snapshot SRC, LLDAP count URI)" \
   "$(printf '%s\n' "$_BACKUP_PY_SNAPSHOT" | grep -cx "SRC = \"$BACKUP_PY_MOUNT\""):$(printf '%s\n' "$_BACKUP_PY_COUNT_LLDAP" | grep -cF "file:$BACKUP_PY_MOUNT/users.db")" "1:1"
-expect_eq "backup: the group-gate image has no $BACKUP_PY_MOUNT (nothing to copy onto an empty volume)" \
-  "$(grep -cE "(^|[[:space:]=])$BACKUP_PY_MOUNT([/[:space:]]|$)" "$HERE/../group-gate/Dockerfile" || true)" 0
+expect_eq "backup: the pyhelper image has no $BACKUP_PY_MOUNT and no /data (nothing to copy onto an empty volume)" \
+  "$(grep -v '^[[:space:]]*#' "$HERE/../pyhelper/Dockerfile" | grep -cE "(^|[[:space:]=])($BACKUP_PY_MOUNT|/data)([/[:space:]]|$)" || true)" 0
+expect_eq "pyhelper/Dockerfile: the gate's pinned python base, no ENTRYPOINT, CMD python3, nothing installed or copied" \
+  "$(grep -c '^FROM docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd$' "$HERE/../pyhelper/Dockerfile"):$(grep -cE '^(ENTRYPOINT|RUN|COPY|ADD) ' "$HERE/../pyhelper/Dockerfile" || true):$(grep -cx 'CMD \["python3"\]' "$HERE/../pyhelper/Dockerfile")" "1:0:1"
+# _py_image names the pyhelper service's image (built when missing), never group-gate's.
+OUT="$( (_rt_docker_only() { :; }
+  docker() { echo "docker $*" >> "$WORK/pyimg-calls"; return 1; }
+  runtime_build_service() { echo "build $*" >> "$WORK/pyimg-calls"; }
+  rm -f "$WORK/pyimg-calls"
+  _BACKUP_CFG='{"services":{"group-gate":{"image":"portcullis-group-gate"},"pyhelper":{"image":"portcullis-pyhelper"}}}'
+  _py_image; echo; cat "$WORK/pyimg-calls") 2>&1)"
+expect_eq "_py_image: the pyhelper service's image, built when this host lacks it" "$OUT" "portcullis-pyhelper
+docker image inspect portcullis-pyhelper
+build pyhelper"
 # A restore starts group-gate's CRL order afresh: the restored Vault numbers
 # its CRLs from the snapshot again, which the kept order would refuse.
 rm -f "$STUB_DIR/calls"
@@ -6378,9 +6390,9 @@ echo '{"items":[{"metadata":{"name":"keycloak-abc"},"status":{"phase":"Running",
 OUT="$(kt "$K15_ENV; PATH='$KS/bin2':\$PATH PORTCULLIS_KUBE_IMAGES=local KUBE_HUB_IMAGE=; export STUB_HELM_FAIL=1; _kube_registry_digest() { echo \"\${1%:*}@sha256:$(printf '%064d' 3)\"; }; kube_netpol_probe() { :; }; _rtk_up")"
 case "$OUT" in *"keycloak-abc Running restarts=4 is not ready; its last events:"*"BackOff: Back-off restarting failed container"*"rc=1") t_pass "rt_up kubernetes: helm timeout → kube_health_report (pods, restarts, last events)" ;; *) t_fail "rt_up helm failure: $OUT" ;; esac
 expect_eq "K1 local: each import also tags its digest reference in containerd (the kubelet resolves localhost/…@sha256 only by that name)" \
-  "$(grep -c '^sudo k3s ctr -n k8s.io images tag --force localhost/portcullis-[a-z-]*:local localhost/portcullis-[a-z-]*@sha256:' "$KS/order")" 5
-expect_eq "rt_up kubernetes: every K1 local image built and imported before helm runs" \
-  "$(awk '/^docker build/ {b++} /^sudo k3s ctr -n k8s.io images import/ {i++} /^helm .*upgrade --install/ {print b ":" i; exit}' "$KS/order")" "5:5"
+  "$(grep -c '^sudo k3s ctr -n k8s.io images tag --force localhost/portcullis-[a-z-]*:local localhost/portcullis-[a-z-]*@sha256:' "$KS/order")" 6
+expect_eq "rt_up kubernetes: every K1 local image built and imported before helm runs (the six of KUBE_CORE_BUILT, pyhelper among them)" \
+  "$(awk '/^docker build/ {b++} /^sudo k3s ctr -n k8s.io images import/ {i++} /^helm .*upgrade --install/ {print b ":" i; exit}' "$KS/order"):$(grep -c '^docker build .*/pyhelper$' "$KS/order")" "6:6:1"
 expect_eq "rt_up kubernetes: helm failure → no digest cache" \
   "$(test -e "$K15/secrets/kube/digests.json" && echo cached || echo none)" "none"
 expect_eq "rt_up kubernetes: helm upgrade --install --wait --timeout 10m --skip-crds on the context" \
@@ -8224,10 +8236,10 @@ OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; _back
 expect_eq "backup egress: an IPv4 literal → pinned, no DNS probe" "$(printf '%s\n' "$OUT" | grep -c PROBED):$(printf '%s\n' "$OUT" | grep '^MODE=')" "0:MODE=pinned"
 OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _backup_dest_dns_probe() { return 1; }; backup_dest_egress_resolve")"
 case "$OUT" in *"couldn't be looked up from inside the cluster (CoreDNS)"*"rc=1") t_pass "backup egress: the in-cluster probe failing → refused" ;; *) t_fail "probe fails: $OUT" ;; esac
-OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _kube_image_of() { echo gg@sha256:x; }; _kube_helper_pod() { echo \"POD \$*\" >> '$BD/probe'; echo dns-pod; }; _kube_helper_done() { echo \"DONE \$1\" >> '$BD/probe'; }
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _kube_image_of() { echo \"img-\$1@sha256:x\"; }; _kube_helper_pod() { echo \"POD \$*\" >> '$BD/probe'; echo dns-pod; }; _kube_helper_done() { echo \"DONE \$1\" >> '$BD/probe'; }
   kube_ctl() { echo \"K \${*:1:10} | \${*: -4}\" >> '$BD/probe'; [ \"\${11}\" != \"\$_BD_DNS_PROBE_PY\" ] || echo SRC-OK >> '$BD/probe'; echo '{\"lookups\":[{\"ips\":[\"203.0.113.50\"],\"ttl\":5}],\"long\":false}'; }; unset -f _backup_dest_dns_probe; . '$HERE/../scripts/lib/ha.sh'; _backup_dest_dns_probe s3.example.org")"; PRB="$(cat "$BD/probe" 2>/dev/null)"; rm -f "$BD/probe"
-expect_eq "the DNS probe: a restricted helper pod (nobody, no volume) of group-gate's image, the Python on exec, the pod removed" \
-  "$(printf '%s\n' "$PRB" | grep -c '^POD  65534:65534 ro gg@sha256:x backup-dns-probe$'):$(printf '%s\n' "$PRB" | grep -c '^K -n portcullis exec dns-pod -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -c | s3.example.org 150 5 0$'):$(printf '%s\n' "$PRB" | grep -c '^SRC-OK$'):$(printf '%s\n' "$PRB" | grep -c '^DONE dns-pod$')" "1:1:1:1"
+expect_eq "the DNS probe: a restricted helper pod (nobody, no volume) of the pyhelper image, the Python on exec, the pod removed" \
+  "$(printf '%s\n' "$PRB" | grep -c '^POD  65534:65534 ro img-pyhelper@sha256:x backup-dns-probe$'):$(printf '%s\n' "$PRB" | grep -c '^K -n portcullis exec dns-pod -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -c | s3.example.org 150 5 0$'):$(printf '%s\n' "$PRB" | grep -c '^SRC-OK$'):$(printf '%s\n' "$PRB" | grep -c '^DONE dns-pod$')" "1:1:1:1"
 # The probe's Python against a fake DNS server (UDP): stable, rotating, a long TTL.
 PRD="$WORK/dnsprobe"; rm -rf "$PRD"; mkdir -p "$PRD"; echo 'nameserver 127.0.0.1' > "$PRD/resolv"
 cat > "$PRD/fakedns.py" <<'FDNS'

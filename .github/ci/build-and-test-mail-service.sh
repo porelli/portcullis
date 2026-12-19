@@ -279,7 +279,12 @@ setup)
   python3 "$ST/smtp.py" submit mailtest@portcullis.local "$ST/pw" own
   EGRESS_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"${PROJ}_egress\").IPAddress}}" "$(cid stalwart)")"
   [ -n "$EGRESS_IP" ] || fail "stalwart has no egress address"
-  docker run --rm --network "${PROJ}_egress" -v "$ST/smtp.py:/smtp.py:ro" --entrypoint python3 portcullis-group-gate /smtp.py relay25 "$EGRESS_IP" 10025
+  # The relay probe from the egress network: python3 in the CLI's helper
+  # image (pyhelper/Dockerfile; the gate's image has no Python, R3), built
+  # here when no backup has built it yet.
+  docker image inspect portcullis-pyhelper >/dev/null 2>&1 || docker build -q -t portcullis-pyhelper pyhelper >/dev/null \
+    || fail "cannot build the pyhelper image"
+  docker run --rm --network "${PROJ}_egress" -v "$ST/smtp.py:/smtp.py:ro" --entrypoint python3 portcullis-pyhelper /smtp.py relay25 "$EGRESS_IP" 10025
   echo "PASS: no AUTH and no relay on 25 (host and from the egress network), submission refuses a foreign envelope and a foreign From:, own mail accepted"
 
   # 8. The gate, for real (P3): the sentinel gone (as after a core restore

@@ -1526,6 +1526,27 @@ services:
     mem_limit: 128m
     pids_limit: 64
 
+  # The CLI's Python helpers' image (pyhelper/Dockerfile: the pinned python
+  # base, the standard library only). ./portcullis backup / restore / verify
+  # run their SQLite helpers as `docker run <this image> python3 -c ...`
+  # with the volume at /vol under its owner's uid (scripts/lib/backup.sh
+  # _py_image); on Kubernetes the helper pods run it (ghcr.io's
+  # portcullis-pyhelper). Declared for its build and image name; never
+  # started by `up` (profile tools), no network, no volumes.
+  pyhelper:
+    build:
+      context: ./pyhelper
+    image: portcullis-pyhelper
+    profiles: [tools]
+    <<: *hardening
+    read_only: true
+    user: "65534:65534"
+    network_mode: none
+    tmpfs:
+      - /tmp
+    mem_limit: 128m
+    pids_limit: 64
+
   # MCP gate (contract §15): terminates every MCP request — the Keycloak
   # access token for exactly this resource, the person's population, tool
   # policy, limits, confirmations, the access log — and forwards it with

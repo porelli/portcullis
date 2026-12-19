@@ -4,8 +4,8 @@
 Every compose service that exists on Kubernetes gets one entry:
   - a third-party image: its compose ref, fully qualified, tag@sha256;
   - a core-built image (group-gate, enroll, domains -- dns-tool shares it --,
-    mcp-gate, wg) and the Hub / Keycloak defaults: {tag_ref: <ref>:edge},
-    which the CLI resolves to a digest at up / upgrade, so the chart only
+    mcp-gate, wg, pyhelper -- the CLI's helper pods --) and the Hub /
+    Keycloak defaults: {tag_ref: <ref>:edge}, which the CLI resolves to a digest at up / upgrade, so the chart only
     ever sees name@sha256:... .
 The socket proxies have no Kubernetes form (the Roles replace them);
 Postgres takes CloudNativePG's image (KUBE_IMAGES).
@@ -27,7 +27,7 @@ OUT = ROOT / "charts" / "portcullis" / "images.yaml"
 OUT_JSON = ROOT / "charts" / "portcullis" / "images.json"
 
 REGISTRY = "ghcr.io/porelli/portcullis-"
-CORE_BUILT = ("group-gate", "enroll", "domains", "mcp-gate", "wg")
+CORE_BUILT = ("group-gate", "enroll", "domains", "mcp-gate", "wg", "pyhelper")
 # Mail is Docker / Podman only (contract §19.12): no chart images.
 ABSENT = ("socket-proxy-traefik", "socket-proxy-hub", "mail", "mailctl", "mail-resolver", "mail-cert")
 # Services whose Kubernetes form runs another image than compose's (plan
