@@ -477,6 +477,7 @@ fn crl_refresh_scenarios() {
 fn crl_verify_mutations() {
     let mut refused = 0;
     let mut same_text = 0;
+    let mut read = 0;
     for (i, m) in vectors()["mutations"]
         .as_array()
         .unwrap()
@@ -510,15 +511,15 @@ fn crl_verify_mutations() {
         let mut serials: Vec<String> = st.serials.iter().map(hex).collect();
         serials.sort();
         if m["result"] == Value::Bool(true) {
-            if ok {
-                assert_eq!(json!(serials), m["serials"], "mutation {i}");
-            } else {
-                assert!(
-                    st.rust_only_failure,
-                    "mutation {i}: Python reads it, Rust refuses it shared: {:?}",
-                    st.last_error
-                );
-            }
+            // Task 9b carry M1: a list production Python takes must never be
+            // one this gate refuses (it would keep an older list: allow side).
+            assert!(
+                ok,
+                "mutation {i}: Python reads it, Rust refuses it: {:?}",
+                st.last_error
+            );
+            assert_eq!(json!(serials), m["serials"], "mutation {i}");
+            read += 1;
         } else {
             assert!(
                 !ok,
@@ -544,5 +545,7 @@ fn crl_verify_mutations() {
         let _ = std::fs::remove_dir_all(&run.dir);
     }
     assert!(refused > 300, "{refused}");
-    eprintln!("{refused} refused, {same_text} with Python's exact text");
+    eprintln!(
+        "{read} read by both, {refused} refused by both, {same_text} with Python's exact text"
+    );
 }

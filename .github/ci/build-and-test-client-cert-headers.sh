@@ -5,7 +5,8 @@
 # X-Forwarded-Uri, attribute / impersonation headers come only from
 # group-gate, and directory.<domain> redirects to people.<domain>. Runs
 # from the workspace root with the job's environment (CI_TOKEN_HWK,
-# VAULT_ADDR, /tmp/ci-policy-v7.json).
+# VAULT_ADDR, /tmp/ci-policy-v7.json). Stricter than the step's old inline
+# shell (GitHub's default `bash -e {0}`, without pipefail).
 set -eo pipefail
 
 # (the gated router has no forward-auth: the username header is the test's)

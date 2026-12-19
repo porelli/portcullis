@@ -18,14 +18,16 @@ validity windows relative to now, so the harness never ages out.
 
 Secrets: every token, cookie, credential value and certificate the harness
 sends is registered in `SECRETS` (a `GDSECRET<nnnn>` marker for strings; for a
-certificate a slice of its base64 body). `run.py` fails when one shows up in a
-gate's log, its /metrics or the report.
+certificate two slices of its base64 body). `run.py` fails when one shows up
+in a gate's log, its answers (one only in the request line aside), its
+/metrics, the opened log, a candidate file or the report.
 """
 
 import base64
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -68,6 +70,15 @@ class Secrets:
             if s in text:
                 return s[:12] + "…"
         return None
+
+    def find_all(self, text: str) -> set:
+        """Every marker (`GDSECRET<nnnn>`, or the bare prefix) and every
+        registered literal in text."""
+        out = set(re.findall(SECRET_PREFIX + r"\d{4}", text))
+        if not out and SECRET_PREFIX in text:
+            out.add(SECRET_PREFIX)
+        out.update(s for s in self.literals if s in text)
+        return out
 
 
 SECRETS = Secrets()
@@ -179,11 +190,15 @@ class Pki:
         for leaf in LEAVES:
             body = "".join(line for line in (outdir / f"leaf-{leaf}.pem").read_text().splitlines()
                            if not line.startswith("-----"))
-            # A slice from the middle of the DER's base64 (the key and the
-            # signature, unique per run) in both the plain and URL-quoted form.
-            mid = body[len(body) // 3: len(body) // 3 + 40]
-            SECRETS.register(mid)
-            SECRETS.register(urllib.parse.quote_plus(mid))
+            # Two 24-character slices of the DER's base64 (the key and the
+            # signature, unique per run), 96 apart, in the plain and the
+            # URL-quoted form: a 64-column PEM wrap can split one of them,
+            # never both.
+            for at in (len(body) // 3, len(body) // 3 + 96):
+                piece = body[at: at + 24]
+                assert len(piece) == 24, leaf
+                SECRETS.register(piece)
+                SECRETS.register(urllib.parse.quote_plus(piece))
             self.leaf_header[leaf] = urllib.parse.quote_plus(body)
 
     def cert_header(self, *leaves) -> str:

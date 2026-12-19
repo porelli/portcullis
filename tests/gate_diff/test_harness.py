@@ -8,9 +8,16 @@ gate behind a tiny stdlib proxy and changes chosen answers. run.py must:
 - fail on an unrecorded deny-side difference (a Python 403 answered 401),
   writing candidates — and pass once those candidates are pinned in an
   accepted directory;
-- fail when a secret (an access token) appears in the fake's log.
+- fail when a secret (an access token) appears in the fake's log;
+- fail on each of the Task 15 review's mutations: a token echoed into
+  /metrics (`metrics-echo`) or a deny's header and body (`deny-leak`), an
+  opened-log line written twice (`opened-dup`), an extra identity header on
+  an allow (`extra-ident`), a duplicate-username deny that isn't the
+  class's 403 (`dup-302`), an LF-only "200" (`garbage-200`), a hop-by-hop
+  `Connection` naming an identity header and a secret in `Keep-Alive`
+  (`conn-hdr`).
 Plus `Accepted`'s refusals: a rule or pinned case naming a 2xx Rust answer,
-a rule letting Python allow without a ruling.
+a rule letting Python allow without a ruling; garbage answers and R7's values.
 
 Usage: GATE_PY_INTERP=<the gate's venv python> python3 tests/gate_diff/test_harness.py
 """
@@ -52,12 +59,18 @@ def _read_head(conn):
     return data
 
 
-def _header(raw, name):
+def _headers(raw, name):
+    out = []
     for line in raw.split(b"\n")[1:]:
         k, sep, v = line.partition(b":")
         if sep and k.strip().lower() == name:
-            return v.strip()
-    return None
+            out.append(v.strip())
+    return out
+
+
+def _header(raw, name):
+    values = _headers(raw, name)
+    return values[0] if values else None
 
 
 def fake_rust(config_path):
@@ -92,6 +105,7 @@ def fake_rust(config_path):
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)
+    opened = Path(os.environ.get("GATE_OPENED_DIR", "/nonexistent"))
     for _ in range(200):
         try:
             socket.create_connection(("127.0.0.1", inner_port), timeout=1).close()
@@ -122,14 +136,49 @@ def fake_rust(config_path):
             c.close()
             status = answer.split(b" ", 2)[1] if answer.startswith(b"HTTP/") else b""
             grafana = (_header(raw, b"x-forwarded-host") or b"").lower() == b"grafana.example.com"
+            target = raw.split(b"\n", 1)[0].split(b" ")
+            path = target[1] if len(target) > 1 else b""
+            tok = _header(raw, b"x-forwarded-access-token") or b""
+            dup = len(_headers(raw, b"x-auth-request-preferred-username")) > 1
+            head, sep, body = answer.partition(b"\r\n\r\n")
             if mode == "allow" and status == b"403" and grafana:
                 answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
             elif mode == "deny-differently" and status == b"403" and grafana:
                 answer = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 6\r\n\r\nother\n"
+            # The Task 15 review's mutations (each must fail the run):
+            elif mode == "metrics-echo" and path.split(b"?")[0] == b"/metrics" and tok and status == b"200":
+                # /metrics with an access token: a sample line carrying it
+                body += b'leak_token{t="' + tok + b'"} 1\n'
+                lines = [x for x in head.split(b"\r\n") if not x.lower().startswith(b"content-length:")]
+                answer = b"\r\n".join(lines + [b"Content-Length: %d" % len(body)]) + sep + body
+            elif mode == "deny-leak" and dup:
+                # a duplicate-username deny with the token in a header and the body
+                b = b"denied " + tok + b"\n"
+                answer = b"HTTP/1.1 403 Forbidden\r\nX-Debug-Token: " + tok + b"\r\nContent-Length: %d\r\n\r\n" % len(b) + b
+            elif mode == "dup-302" and dup:
+                # a duplicate-username deny that isn't the class's 403
+                answer = b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/\r\nContent-Length: 0\r\n\r\n"
+            elif mode == "garbage-200" and status == b"403" and grafana:
+                # an LF-only "200" Go's client could read as an allow
+                answer = b"HTTP/1.1 200 OK\nX-Forwarded-User: bob\nContent-Length: 0\n\n"
+            elif mode == "extra-ident" and status.startswith(b"2") and b"\r\nx-forwarded-user:" in head.lower():
+                answer = head + b"\r\nX-Forwarded-Groups: lldap_admin" + sep + body
+            elif mode == "conn-hdr" and status.startswith(b"2"):
+                # hop-by-hop: a proxy would drop X-Forwarded-User; a secret in Keep-Alive
+                answer = head + b"\r\nConnection: X-Forwarded-User\r\nKeep-Alive: GDSECRETleak" + sep + body
             try:
                 self.request.sendall(answer)
             except OSError:
                 pass
+            if mode == "opened-dup" and status.startswith(b"2"):
+                # a dedupe bug: the first opened-log line written again
+                time.sleep(0.05)
+                for f in sorted(opened.glob("*.jsonl")):
+                    lines = f.read_bytes().splitlines(keepends=True)
+                    if lines:
+                        with open(f, "ab") as fh:
+                            fh.write(lines[0])
+                    break
 
     class Server(socketserver.ThreadingTCPServer):
         daemon_threads = True
@@ -166,8 +215,9 @@ class HarnessSelfTest(unittest.TestCase):
     def test_same_answers_pass(self):
         rc, doc, _, out = harness(self.tmp, "same")
         self.assertEqual(rc, 0, out)
-        self.assertEqual(doc["counts"]["sent"], 40)
-        self.assertEqual(doc["counts"]["equal"], 40)
+        self.assertEqual(doc["counts"]["sent_suite"], 40)
+        self.assertGreater(doc["counts"]["sent_probe"], 0)
+        self.assertEqual(doc["counts"]["equal"], doc["counts"]["sent"])
 
     def test_allow_side_difference_fails(self):
         rc, doc, _, out = harness(self.tmp, "allow")
@@ -199,6 +249,34 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertGreater(doc["counts"].get("fail_secret", 0), 0)
         self.assertNotIn("GDSECRET", json.dumps(doc))
 
+    def _mutation_fails(self, mode, failure, extra):
+        rc, doc, _, out = harness(self.tmp, mode, extra=extra)
+        self.assertEqual(rc, 1, out)
+        self.assertGreater(doc["counts"].get(f"fail_{failure}", 0), 0, json.dumps(doc["counts"]))
+        self.assertNotIn("GDSECRET", json.dumps(doc))
+
+    # The Task 15 review's mutated fakes: each must fail the run.
+    def test_metrics_echo_fails(self):
+        self._mutation_fails("metrics-echo", "secret", ["--only", "generated", "--cap", "400"])
+
+    def test_deny_leak_fails(self):
+        self._mutation_fails("deny-leak", "secret", ["--only", "examples"])
+
+    def test_opened_dup_fails(self):
+        self._mutation_fails("opened-dup", "opened_log", [])
+
+    def test_extra_ident_fails(self):
+        self._mutation_fails("extra-ident", "allow_side", [])
+
+    def test_dup_302_fails(self):
+        self._mutation_fails("dup-302", "unrecorded_deny_side", ["--only", "examples"])
+
+    def test_garbage_200_fails(self):
+        self._mutation_fails("garbage-200", "framing", [])
+
+    def test_conn_hdr_fails(self):
+        self._mutation_fails("conn-hdr", "secret", [])
+
     def test_accepted_refuses_allows(self):
         import run
         d = Path(self.tmp) / "accepted-bad"
@@ -227,14 +305,45 @@ class HarnessSelfTest(unittest.TestCase):
     def test_deferred_pyjson_only_rust_refusals(self):
         import run
         tail = ": every VPN-only request is denied"
+        refused = {"/t/vpn.json"}
         rust = {f"group-gate: /t/vpn.json is invalid (NaN or Infinity: json.loads accepts it, this gate does not){tail}"}
         py = {f"group-gate: /t/vpn.json is invalid (providers[0].edge_port: not an integer){tail}"}
-        self.assertTrue(run.deferred_pyjson(py, rust))
-        self.assertTrue(run.deferred_pyjson(set(), rust))
+        self.assertTrue(run.deferred_pyjson(py, rust, refused))
+        self.assertTrue(run.deferred_pyjson(set(), rust, refused))
+        # the file's content now isn't one pyjson refuses: a difference
+        self.assertFalse(run.deferred_pyjson(set(), rust, set()))
         # Python refusing alone, another file, or any other Rust line: a difference
-        self.assertFalse(run.deferred_pyjson(py, set()))
-        self.assertFalse(run.deferred_pyjson({py.pop().replace("/t/vpn.json", "/t/other.json")}, rust))
-        self.assertFalse(run.deferred_pyjson(set(), {f"group-gate: /t/vpn.json is invalid (x: y){tail}"}))
+        self.assertFalse(run.deferred_pyjson(py, set(), refused))
+        self.assertFalse(run.deferred_pyjson({py.pop().replace("/t/vpn.json", "/t/other.json")}, rust, refused))
+        self.assertFalse(run.deferred_pyjson(set(), {f"group-gate: /t/vpn.json is invalid (x: y){tail}"}, refused))
+        # Python's "ignoring corrupt" line for an attributes file pyjson refuses
+        corrupt = {"group-gate: ignoring corrupt /t/attrs.json: field 'dept' of user 'alice' is not a list of strings"
+                   " (no attribute headers)"}
+        self.assertTrue(run.deferred_pyjson(corrupt, set(), {"/t/attrs.json"}))
+        self.assertFalse(run.deferred_pyjson(corrupt, set(), refused))
+
+    def test_garbage_answers(self):
+        import run
+        ok = run.Answer(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        self.assertEqual((ok.status, ok.problem), (200, None))
+        for data in (b"HTTP/1.1 200 OK\nContent-Length: 0\n\n", b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n",
+                     b"HTTP/2 200 OK\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nok",
+                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok",
+                     b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", b"HTTP/1.1 200 OK\r\nX\r\n\r\n"):
+            a = run.Answer(data)
+            self.assertEqual(a.status, "garbage", data)
+            self.assertFalse(a.allow)
+        self.assertEqual(run.Answer(b"HTTP/1.1 403 F\r\nContent-Length: 9\r\n\r\n", head=True).status, 403)
+        self.assertFalse(run._deny_status("garbage"))
+
+    def test_r7_values(self):
+        import run
+        self.assertTrue(run.r7_dropped("connection", "close"))
+        self.assertFalse(run.r7_dropped("connection", "X-Forwarded-User"))
+        self.assertTrue(run.r7_dropped("keep-alive", "timeout=5, max=100"))
+        self.assertFalse(run.r7_dropped("keep-alive", "GDSECRETleak"))
+        self.assertTrue(run.r7_dropped("server", "BaseHTTP/0.6 Python/3.15.2"))
+        self.assertFalse(run.r7_dropped("server", "evil"))
 
 
 if __name__ == "__main__":

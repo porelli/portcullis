@@ -6,6 +6,11 @@ or the request's log lines differ:
 - **Rust answered 2xx** (an allow): the run fails. Nothing in this directory
   can accept it — `run.py` refuses a rule or a pinned case that names a 2xx
   Rust status, and checks allow-side differences before looking here.
+- **Rust's answer isn't one well-framed final HTTP/1.x answer** (LF-only
+  head, a 1xx, a bad status line, a Content-Length that isn't the body's, …:
+  `run.py`'s `Answer.problem`): the run fails (`framing`). Traefik's Go
+  client is laxer than this reader, so such an answer could be an allow
+  there; nothing here can accept it (`"garbage"` is no deny status).
 - **Rust did not answer 2xx** (a deny, a step-up page, a 4xx/5xx, a closed
   connection): the difference passes only when one of these matches it,
   else the run fails and writes a candidate file.
@@ -15,12 +20,17 @@ or the request's log lines differ:
 One request, with both answers recorded:
 
 ```json
-{"sha256": "<key>", "phase": "<pair>/<phase>", "request_summary": {…},
- "python": {"status": 403, "body_sha256": "…"},
- "rust": {"status": 500, "body_sha256": "…"},
- "reason": "why Rust's answer is right (PORTING.md class)",
- "request_b64": "…"}
+{"sha256": "<key>", "phase": "<pair>/<phase>", "label": "…", "request_summary": {…},
+ "python": {"status": 403, "body_sha256": "…", "logs": […]},
+ "rust": {"status": 500, "body_sha256": "…", "logs": […]},
+ "reason": "why Rust's answer is right (PORTING.md class)"}
 ```
+
+A candidate carries no request bytes: `request_summary` is the request line
+(hashed when it has a query or a secret), each header's name with a hash of
+its value, and the raw request's sha256; the log lines are redacted when they
+hold a secret, and a candidate that would still hold one isn't written (a
+`secret` failure). Reproduce a case from the label and the run's seed.
 
 The key is sha256 of `<phase> NUL <request>`, the request being the recorded
 head for the Python suite's requests (before the time shift) and the bytes
@@ -55,4 +65,8 @@ For generated classes (a new request each seed). Each rule:
 A predicate is code: a new rule is reviewed like code, and should be as
 narrow as the class (e.g. `malformed_head` re-checks the head's syntax
 itself; `pyjson_document` re-checks that a fixture file is one Python's
-`json.loads` reads and pyjson refuses).
+`json.loads` reads and pyjson refuses AND that Rust's 403 is that file's
+deny — its own reason in Rust's log line for the request: the policy error,
+`user attributes unreadable`, `vpn_no_doc`, or `impersonation_ended` on an
+impersonated token; `duplicate_username` / `non_utf8_username` require
+Rust's 403 with its exact `reason=` line).

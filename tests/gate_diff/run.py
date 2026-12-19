@@ -7,29 +7,52 @@ rulings R5–R7. Stdlib only.
 Both gates start on free ports with the same environment and fixture tree
 (fixtures.py); every request goes to both, sequentially, as raw bytes on a
 new connection (duplicate headers, header-name case and wire mutations
-preserved). Compared per request: the status, every response header but
-Date / Server / Connection / Keep-Alive (R7), the body bytes, and the log
-lines the gate printed for that request. Every 16 requests (a segment): the
-/metrics counter deltas and the opened-log lines (time removed) of the
-segment, when no answer in it differed (an accepted difference moves both by
-design; an opened line only one side wrote is dropped when the other side's
-process wrote that (session, host) earlier: one line per pair per process).
-Per gate pair: the start-up lines. Per phase: the once-per-change lines of
-lazily loaded files (vpn.json, impersonation.json) and, per gate process,
-the VPN mode warning, as sets, in phases / processes without an accepted
-difference (which request first loads a file depends on the requests
-before it). At the end: lines other threads print (CRL refreshes, the
-coverage warning, opened-log writer lines) as a set, and the secret scan.
+preserved). Compared per request:
+- the status, every response header but the R7 framing ones below, the body
+  bytes, and the log lines the gate printed for that request;
+- the once-per-change lines of lazily loaded files (vpn.json,
+  impersonation.json, the attributes file) and the VPN mode warning, as a
+  set: strictly on every request of a phase until its first differing
+  request (whose path may load a file on one side only); from that request
+  to the phase end as one set, closed by the phase end's fixed probes
+  (`probes`: one request per lazy file, so both sides have loaded every
+  file);
+- the /metrics counters: a snapshot of both gates after every request. On an
+  equal request the per-request families' deltas (`PER_REQUEST`) must be
+  equal; a differing request's deltas are subtracted from that gate from
+  then on (`moff`), so a /metrics answer in the stream is compared in full
+  (HELP / TYPE lines, per-request series by value net of the subtracted
+  deltas, background counters by name, gauges by value,
+  `crl_last_success` by presence) and nothing is skipped;
+- the answers' secret scan (headers and bodies; a marker the request line
+  itself carries may come back, e.g. in a step-up URL);
+- a differing request Rust denied: Rust wrote no opened-log line for it.
+Every 16 requests (a segment): the opened-log lines (time removed) of both
+gates. A line only one side wrote passes only as the trace of an accepted
+difference: Python-only for a host of a request Python allowed and Rust
+denied in the segment, whose (session, host) neither side wrote before;
+Rust-only once for a (session, host) Python wrote before the segment and
+Rust never did (each gate writes one line per pair per process).
+Per gate pair: the start-up lines (with their once-per-change lines), and
+the lines other threads print (`BACKGROUND`) counted per pair (CRL fetch
+lines within max(2, 10 %) of each other and on both sides; the rest
+exactly). Per phase end: the background counters (opened-log failures
+exactly, CRL fetch failures within max(2, 10 %)). At the end: the secret
+scan of every log line, the opened logs and the report.
 
 Framing differences ignored, explicitly and narrowly (PORTING.md "server /
 handler / Decision notes"):
-- the status line's HTTP version (Rust answers HTTP/1.1, Python HTTP/1.0);
+- the status line's HTTP version within HTTP/1.0 and HTTP/1.1 (Rust answers
+  HTTP/1.1, Python HTTP/1.0; anything else is garbage, below);
 - the reason phrase of a 501;
 - `Content-Length` when only Rust sends it and it equals the body's length,
   and on a HEAD answer without a body (Python announces its error page's
   length; Traefik's forward-auth only sends GET);
-- `Connection`, `Keep-Alive`, `Date`, `Server` (R7; Rust sends
-  `Connection: close` on every answer and no `Server`);
+- `Connection: close` / `keep-alive`, `Keep-Alive: timeout=N[, max=N]`, an
+  HTTP `Date` and Python's `Server: BaseHTTP/… Python/…` (R7; Rust sends
+  `Connection: close` on every answer and no `Server`) — any other value of
+  these headers is compared (a `Connection` naming a header would make a
+  proxy drop it);
 - header-name case (hyper title-cases: `X-Stepup-Url`) and the order of
   differently named headers (same-named headers keep their order);
 - in log lines: Python's hash-ordered set literals (`{'b', 'a'}`) sorted, the
@@ -38,17 +61,24 @@ handler / Decision notes"):
   port and opened-log directory in its start-up lines, and a Python
   traceback (socketserver's handle_error block) collapsed into one
   `<python traceback: <exception class>>` line.
-/metrics: the Rust-only `group_gate_panics_total` family is dropped and
-`group_gate_crl_last_success_timestamp_seconds` compared by presence (each
-gate fetches on its own clock).
+/metrics: the Rust-only `group_gate_panics_total` family is dropped.
 
-A difference is classified (pass bar B):
+A Rust answer a strict reader can't take as one final HTTP/1.x answer
+(`Answer.problem`: no CRLF CRLF, a bare LF / CR in the head, a status line
+that isn't `HTTP/1.[01] NNN`, a 1xx, a header line without a colon, a
+Content-Length that isn't the body's, two of them, Transfer-Encoding, no
+length and the connection kept open) is its own failure (`framing`): Go's
+client in Traefik is laxer, so it could be an allow there. No rule or
+pinned case can accept it.
+
+Any other difference is classified (pass bar B):
 - allow-side — Rust answered 2xx and anything differs → FAIL, never acceptable;
 - deny-side (Rust did not answer 2xx) → accepted only by a pinned case
   `accepted/<sha256>.json` (that request, both answers recorded and equal) or
   by a reviewed class rule in `accepted/classes.json` (each names its
   PORTING.md class and a predicate here); else FAIL, and the candidate file
-  is written to `<report dir>/candidates/` for a human to review.
+  (the request's summary: header values hashed) is written to
+  `<report dir>/candidates/` for a human to review.
 A class rule that lets Python allow while Rust denies needs `ruling` (a user
 ruling); no rule or pinned case can name a 2xx Rust answer.
 
@@ -88,24 +118,18 @@ from fixtures import SECRETS  # noqa: E402
 
 REPO = HERE.parent.parent
 PARTS = ("suite", "signin", "examples", "generated", "documents")
-R7_DROPPED = {"date", "server", "connection", "keep-alive"}
 # The once-per-change lines of lazily loaded files and the once-per-process
-# VPN mode warning: which request first loads them depends on the requests
-# before it, and a request accepted as a deny-side difference (Rust denying
-# before the load, or a pyjson-refused document's own text) moves or changes
-# them. Compared as one set per phase (finish), and only in phases without
-# an accepted difference.
+# VPN mode warning: which request first loads them depends on the decision
+# path, so a differing request can load a file on one side only (module
+# docstring: compared as a set, with the probes).
 DEFERRED = [re.compile(p) for p in (
     r"^group-gate: \S+ (can't be read|is invalid).*: every VPN-only request is denied$",
     r"^group-gate: WARNING: the policy's VPN mode ",
     r"^group-gate: \S+ .*: no impersonation counts",
     r"^group-gate: \S+ was written more than ",
-    # The attributes file's once-per-version line: loaded only for an allowed
-    # request, so an accepted Python-allows / Rust-denies case moves it.
     r"^group-gate: ignoring corrupt \S+: .* \(no attribute headers\)$",
 )]
-MODE_WARNING = "group-gate: WARNING: the policy's VPN mode "
-# Lines of other threads: compared as one set per run (finish).
+# Lines of other threads: counted per gate pair (close_pair).
 BACKGROUND = [re.compile(p) for p in (
     r"^group-gate: CRL (loaded from|fetch from) ",
     r"^group-gate: WARNING no list in GATE_(DELTA_)?CRL_URLS",
@@ -115,11 +139,22 @@ BACKGROUND = [re.compile(p) for p in (
     r"^group-gate: pruned \d+ opened log",
     r"^group-gate: the CRL refresh interval",
 )]
+# Background lines whose count follows each gate's own refresh clock.
+BACKGROUND_TIMED = [re.compile(p) for p in (
+    r"^group-gate: CRL (loaded from|fetch from) ",
+    r"^group-gate: WARNING cannot save the CRL order state ",
+)]
+PER_REQUEST = ("group_gate_requests_total", "group_gate_denials_total", "group_gate_stepups_total",
+               "group_gate_policy_load_errors_total")
+BACKGROUND_COUNTERS = ("group_gate_crl_fetch_failures_total", "group_gate_opened_log_failures_total")
+PRESENCE_GAUGES = ("group_gate_crl_last_success_timestamp_seconds",)
 SET_RE = re.compile(r"\{'(?:[^'\\]|\\.)*'(?:, '(?:[^'\\]|\\.)*')*\}")
 SET_ITEM_RE = re.compile(r"'(?:[^'\\]|\\.)*'")
 P5_RE = re.compile(r"(failed|can't be used) \([A-Za-z_][A-Za-z0-9_.]*: .*?\)(?=: | —|;|$)")
 TB_DASHES = "-" * 40
 RUST_PANIC = "group-gate: ERROR: request handler panicked ("
+HTTP_DATE = re.compile(r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+                       r"\d{4} \d\d:\d\d:\d\d GMT")
 
 
 # --- wire ---------------------------------------------------------------------------
@@ -157,29 +192,71 @@ def send(port: int, raw: bytes, timeout: float = 10.0):
     return out, kept_open
 
 
+VERSIONS = ("HTTP/1.0", "HTTP/1.1")
+
+
 class Answer:
-    def __init__(self, data: bytes, kept_open: bool = False):
+    """One answer as bytes on the wire. `status` is the final status (int),
+    "closed" (nothing came back), or "garbage" with `problem` set: anything
+    a strict reader can't take as one final HTTP/1.x answer (module
+    docstring). A Rust garbage answer is its own failure, never a deny."""
+
+    def __init__(self, data: bytes, kept_open: bool = False, head: bool = False):
+        self.raw = data
         self.kept_open = kept_open
         self.version = self.reason = None
         self.headers = []
         self.body = b""
+        self.problem = None
         if not data:
             self.status = "closed"
             return
-        head, sep, body = data.partition(b"\r\n\r\n")
-        lines = head.split(b"\r\n")
+        hd, sep, body = data.partition(b"\r\n\r\n")
+        lines = hd.split(b"\r\n")
         first = lines[0].split(b" ", 2)
-        if not sep or len(first) < 2 or not first[0].startswith(b"HTTP/") or not first[1].isdigit():
+        bare = hd.replace(b"\r\n", b"")
+        if not sep:
+            self.problem = "no CRLF CRLF after the head"
+        elif b"\n" in bare or b"\r" in bare:
+            self.problem = "a bare LF / CR in the head"
+        elif len(first) < 2 or first[0].decode("latin-1") not in VERSIONS or not re.fullmatch(rb"\d{3}", first[1]):
+            self.problem = "status line"
+        elif int(first[1]) < 200:
+            self.problem = f"interim {int(first[1])} answer"
+        elif any(b":" not in line for line in lines[1:]):
+            self.problem = "a header line without a colon"
+        if not self.problem:
+            self.version = first[0].decode("latin-1")
+            self.status = int(first[1])
+            self.reason = first[2].decode("latin-1") if len(first) > 2 else ""
+            for line in lines[1:]:
+                k, _, v = line.partition(b":")
+                self.headers.append((k.decode("latin-1"), (v[1:] if v.startswith(b" ") else v).decode("latin-1")))
+            self.body = body
+            self.problem = self._length_problem(head)
+        if self.problem:
             self.status = "garbage"
+            self.version = self.reason = None
+            self.headers = []
             self.body = data
-            return
-        self.version = first[0].decode("latin-1")
-        self.status = int(first[1])
-        self.reason = first[2].decode("latin-1") if len(first) > 2 else ""
-        for line in lines[1:]:
-            k, _, v = line.partition(b":")
-            self.headers.append((k.decode("latin-1"), (v[1:] if v.startswith(b" ") else v).decode("latin-1")))
-        self.body = body
+
+    def _length_problem(self, head: bool):
+        lengths = self.header("content-length")
+        if self.header("transfer-encoding"):
+            return "Transfer-Encoding"
+        if len(lengths) > 1:
+            return "more than one Content-Length"
+        if lengths:
+            if not re.fullmatch(r"[0-9]+", lengths[0].strip(" \t")):
+                return "Content-Length not a number"
+            n = int(lengths[0].strip(" \t"))
+            if head and not self.body:
+                return None
+            if n != len(self.body):
+                return f"Content-Length {n} with a {len(self.body)}-byte body"
+        elif self.kept_open:
+            return "no Content-Length and the connection kept open"
+        return None
 
     @property
     def allow(self) -> bool:
@@ -189,7 +266,7 @@ class Answer:
         return [v for k, v in self.headers if k.lower() == name]
 
     def summary(self) -> dict:
-        return {"status": self.status, "reason": self.reason,
+        return {"status": self.status, "reason": self.reason, "problem": self.problem,
                 "headers": [[k, sha(v.encode("latin-1"))] for k, v in self.headers],
                 "body_sha256": sha(self.body), "body_len": len(self.body)}
 
@@ -207,32 +284,52 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def comparable(py: Answer, rs: Answer, metrics: bool = False, head: bool = False):
-    """Both answers with the framing differences removed (module docstring)."""
-    def one(a, other):
+def r7_dropped(name: str, value: str) -> bool:
+    """R7's framing headers, only with the values a gate legitimately sends."""
+    v = value.strip(" \t")
+    if name == "connection":
+        return v.lower() in ("close", "keep-alive")
+    if name == "keep-alive":
+        return re.fullmatch(r"timeout=\d+(, ?max=\d+)?", v) is not None
+    if name == "date":
+        return HTTP_DATE.fullmatch(v) is not None
+    if name == "server":
+        return re.fullmatch(r"BaseHTTP(/[0-9.]+)? Python/[0-9A-Za-z.+]+", v) is not None
+    return False
+
+
+def comparable(py: Answer, rs: Answer, mviews=None, head: bool = False):
+    """Both answers with the framing differences removed (module docstring);
+    `mviews` = both /metrics bodies as metrics_view gives them."""
+    def one(a, other, view):
         if not isinstance(a.status, int):
             return (a.status, a.body if a.status == "garbage" else b"")
         hs = []
         for k, v in a.headers:
             kl = k.lower()
-            if kl in R7_DROPPED:
+            if r7_dropped(kl, v):
                 continue
             if kl == "content-length":
                 if not other.header("content-length") and v == str(len(a.body)):
                     continue
-                if metrics or (head and not a.body and not other.body):
+                if view is not None or (head and not a.body and not other.body):
                     continue
             hs.append((kl, v))
         # Names case-insensitive (hyper title-cases: X-Stepup-Url) and the
         # order of differently named headers free; same-named ones keep theirs.
         hs.sort(key=lambda h: h[0])
-        body = metrics_names(a.body) if metrics else a.body
+        body = view if view is not None else a.body
         reason = None if a.status == 501 else a.reason
         return (a.status, reason, hs, body)
-    return one(py, rs), one(rs, py)
+    vp, vr = mviews or (None, None)
+    return one(py, rs, vp), one(rs, py, vr)
 
 
 # --- metrics --------------------------------------------------------------------------
+
+def family(series: str) -> str:
+    return series.split("{")[0]
+
 
 def parse_metrics(text: str) -> dict:
     out = {}
@@ -246,31 +343,61 @@ def parse_metrics(text: str) -> dict:
     return out
 
 
-def metrics_names(body: bytes):
-    """/metrics answered to a generated request: its HELP / TYPE lines (which
-    series exist and their values depend on every earlier answer, accepted
-    differences included; the values are compared per phase instead)."""
-    text = body.decode("utf-8", "replace")
-    keep = [line for line in text.splitlines() if line.startswith("#") and "group_gate_panics_total" not in line]
-    return "\n".join(keep).encode()
+def _num(v) -> str:
+    v = float(v)
+    return str(int(v)) if v.is_integer() else repr(v)
 
 
-def metrics_delta(before: dict, after: dict) -> dict:
+def metrics_view(body: bytes, moff: Counter, absorbed=frozenset()) -> bytes:
+    """A /metrics answer for comparison: HELP / TYPE lines as they are, the
+    per-request series net of the deltas of this gate's differing requests
+    (`moff`; a series either gate's differing requests moved — `absorbed` —
+    is dropped at a net 0 on both sides alike), background counters by
+    name, `crl_last_success` by presence, other gauges by value."""
+    out = []
+    for line in body.decode("utf-8", "replace").splitlines():
+        if "group_gate_panics_total" in line:
+            continue
+        if not line or line.startswith("#"):
+            out.append(line)
+            continue
+        name, _, value = line.rpartition(" ")
+        fam = family(name)
+        try:
+            float(value)
+        except ValueError:
+            out.append(line)
+            continue
+        if fam in PER_REQUEST:
+            v = float(value) - moff.get(name, 0)
+            if v == 0 and name in absorbed:
+                continue
+            out.append(f"{name} {_num(v)}")
+        elif fam in BACKGROUND_COUNTERS:
+            out.append(f"{name} <background>")
+        elif fam in PRESENCE_GAUGES:
+            out.append(f"{name} <present>")
+        else:
+            out.append(line)
+    return "\n".join(out).encode()
+
+
+def per_request_delta(before: dict, after: dict) -> dict:
     out = {}
     for k, v in after.items():
-        if k.startswith("group_gate_crl_last_success_timestamp_seconds"):
-            out[k] = "present"
+        if family(k) not in PER_REQUEST:
             continue
         try:
             d = float(v) - float(before.get(k, "0"))
         except ValueError:
             d = v
-        if k.split("{")[0].endswith("_total"):
-            if d:
-                out[k] = d
-        else:
-            out[k] = v  # gauges: the value itself
+        if d:
+            out[k] = d
     return out
+
+
+def within(a: float, b: float) -> bool:
+    return abs(a - b) <= max(2, 0.1 * max(a, b))
 
 
 # --- processes -------------------------------------------------------------------------
@@ -394,32 +521,44 @@ PYJSON_LINE = re.compile(r"^group-gate: (\S+) is invalid \([^()]*: json\.loads a
 FILE_LINE = re.compile(r"^group-gate: (\S+) (?:is invalid|can't be read) ")
 
 
-def deferred_pyjson(python_only, rust_only) -> bool:
-    """Every Rust-only line is its pyjson refusal of a file, and every
-    Python-only line is Python's own refusal of one of those files."""
+CORRUPT_LINE = re.compile(r"^group-gate: ignoring corrupt (\S+): .* \(no attribute headers\)$")
+
+
+def deferred_pyjson(python_only, rust_only, refused_paths) -> bool:
+    """Every Rust-only line is its pyjson refusal of a file whose content now
+    is one pyjson refuses (`refused_paths`), and every Python-only line is
+    Python's own refusal of one of those files, or Python's "ignoring
+    corrupt" line for such an attributes file (Rust refused that file with
+    a request line of its own and denies what needs it: pyjson_document)."""
     files = set()
     for line in rust_only:
         m = PYJSON_LINE.match(line)
-        if not m:
+        if not m or m.group(1) not in refused_paths:
             return False
         files.add(m.group(1))
     for line in python_only:
         m = FILE_LINE.match(line)
-        if not m or m.group(1) not in files:
-            return False
-    return bool(rust_only)
-
-
-def split_background(lines, gate, deferred=None):
-    """(request lines, background lines); DEFERRED lines go to `deferred`."""
-    fg, bg = [], []
-    for line in lines:
-        if any(p.search(line) for p in DEFERRED):
-            if deferred is not None:
-                deferred.append(normalise_line(line, gate))
+        if m and m.group(1) in files:
             continue
-        (bg if any(p.search(line) for p in BACKGROUND) else fg).append(normalise_line(line, gate))
-    return fg, bg
+        m = CORRUPT_LINE.match(line)
+        if m and m.group(1) in refused_paths:
+            continue
+        return False
+    return bool(rust_only or python_only)
+
+
+def split_lines(lines, gate):
+    """(request lines, background lines, once-per-change lines), normalised."""
+    fg, bg, dq = [], [], []
+    for line in lines:
+        n = normalise_line(line, gate)
+        if any(p.search(line) for p in DEFERRED):
+            dq.append(n)
+        elif any(p.search(line) for p in BACKGROUND):
+            bg.append(n)
+        else:
+            fg.append(n)
+    return fg, bg, dq
 
 
 # --- accepted cases and class rules -----------------------------------------------------
@@ -445,6 +584,38 @@ def header_fields(raw: bytes):
         name, sep, value = line.partition(b":")
         if sep:
             out.append((name, value.strip(b" \t")))
+    return out
+
+
+def request_hosts(raw: bytes) -> set:
+    """The X-Forwarded-Host values of a request as an opened-log line could
+    hold them (lowercase, with and without a port)."""
+    out = set()
+    for n, v in header_fields(raw):
+        if n.strip().lower() == b"x-forwarded-host":
+            h = v.decode("latin-1").strip().lower()
+            out |= {h, h.rsplit(":", 1)[0], h.rstrip(".")}
+    return out
+
+
+def request_sessions(raw: bytes) -> set:
+    """The opened-log sessions a request could get (group-gate.py
+    `log_session_id`: the token's sid, else <user>@<auth_time>)."""
+    out = set()
+    users = [v.decode("latin-1").lower() for n, v in header_fields(raw)
+             if n.strip().lower() == b"x-auth-request-preferred-username"]
+    for seg in _token_segments(raw):
+        try:
+            claims = json.loads(seg)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            continue
+        if not isinstance(claims, dict):
+            continue
+        sid = claims.get("sid")
+        if isinstance(sid, str) and sid.strip():
+            out.add(sid.strip())
+        if type(claims.get("auth_time")) is int:
+            out |= {f"{u}@{claims['auth_time']}" for u in users}
     return out
 
 
@@ -478,10 +649,14 @@ def malformed_head_reasons(raw: bytes):
     return reasons
 
 
+# The Rust gate's pyjson nesting limit (group-gate/src/pyjson.rs MAX_DEPTH).
+RUST_MAX_DEPTH = 127
+
+
 def pyjson_refused(data: bytes) -> bool:
     """json.loads accepts it, but it holds what the Rust gate's pyjson refuses
-    (NaN / ±Infinity, a lone surrogate, deep nesting — PORTING.md "the pyjson
-    class"), duplicates included."""
+    (NaN / ±Infinity, a lone surrogate, nesting deeper than 127 — PORTING.md
+    "the pyjson class"), duplicates included."""
     flag = []
 
     def const(_):
@@ -501,7 +676,7 @@ def pyjson_refused(data: bytes) -> bool:
     except (ValueError, UnicodeDecodeError):
         return False
     try:
-        if _walk_strings(doc) or _depth(doc) > 100:
+        if _walk_strings(doc) or _depth(doc) > RUST_MAX_DEPTH:
             flag.append("x")
     except RecursionError:
         return True
@@ -541,18 +716,42 @@ def _token_segments(raw: bytes):
                     continue
 
 
+def _impersonated(raw: bytes) -> bool:
+    """The access token's payload names act or pc_imp (an impersonated request)."""
+    for seg in _token_segments(raw):
+        try:
+            claims = json.loads(seg)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            continue
+        if isinstance(claims, dict) and ("act" in claims or "pc_imp" in claims):
+            return True
+    return False
+
+
+def _rust_log(c, pattern) -> bool:
+    return any(re.search(pattern, x) for x in c["rs_logs"])
+
+
+def _usernames(c):
+    return [v for n, v in header_fields(c["raw"]) if n.lower() == b"x-auth-request-preferred-username"]
+
+
 def p_duplicate_username(c):
-    return sum(1 for n, _ in header_fields(c["raw"]) if n.lower() == b"x-auth-request-preferred-username") > 1
+    return len(_usernames(c)) > 1 and c["rs"].status == 403 and _rust_log(
+        c, r"^group-gate: DENIED host=.* reason=more than one X-Auth-Request-Preferred-Username$")
 
 
 def p_non_utf8_username(c):
-    for n, v in header_fields(c["raw"]):
-        if n.lower() == b"x-auth-request-preferred-username":
-            try:
-                v.decode("utf-8")
-            except UnicodeDecodeError:
-                return True
-    return False
+    names = _usernames(c)
+    if len(names) != 1:
+        return False
+    try:
+        names[0].decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        pass
+    return c["rs"].status == 403 and _rust_log(
+        c, r"^group-gate: DENIED host=.* reason=X-Auth-Request-Preferred-Username is not UTF-8$")
 
 
 def p_malformed_head(c):
@@ -573,14 +772,29 @@ def p_rust_internal(c):
 
 
 def p_pyjson_document(c):
+    """A fixture file json.loads reads and pyjson refuses, and Rust's deny is
+    that file's: its own reason in Rust's log line for this request."""
     files = c["files"]
-    return any(isinstance(files.get(k), bytes) and pyjson_refused(files[k])
-               for k in ("policy", "attributes", "vpn", "impersonation"))
+
+    def refused(kind):
+        return isinstance(files.get(kind), bytes) and pyjson_refused(files[kind])
+
+    if c["rs"].status != 403:
+        return False
+    if refused("policy") and _rust_log(
+            c, r"reason=malformed policy: cannot read policy file: .*\(json\.loads accepts it, this gate does not\)$"):
+        return True
+    if refused("attributes") and _rust_log(c, r" reason=user attributes unreadable \(every signed-in request is denied\)$"):
+        return True
+    if refused("vpn") and _rust_log(c, r"^group-gate: DENIED .* reason=vpn_no_doc$"):
+        return True
+    return refused("impersonation") and _impersonated(c["raw"]) and _rust_log(
+        c, r"^group-gate: DENIED .* reason=impersonation_ended \(")
 
 
 def p_claims_unreadable(c):
-    return any(pyjson_refused(seg) for seg in _token_segments(c["raw"])) and any(
-        "reason=access token claims unreadable" in x for x in c["rs_logs"])
+    return any(pyjson_refused(seg) for seg in _token_segments(c["raw"])) and _rust_log(
+        c, r"reason=access token claims unreadable$")
 
 
 PREDICATES = {
@@ -657,10 +871,17 @@ class Accepted:
 
 
 def _deny_status(s) -> bool:
-    return s in ("closed", "garbage") or (isinstance(s, int) and not 200 <= s < 300)
+    """A deny: a non-2xx status or a closed connection. Never "garbage"
+    (an answer Traefik might read as an allow)."""
+    return s == "closed" or (isinstance(s, int) and not 200 <= s < 300)
 
 
 # --- the run ---------------------------------------------------------------------------------
+
+def secret_kind(hit: str) -> str:
+    """What leaked, never the secret itself (the report is scanned too)."""
+    return "a token / credential marker" if hit.startswith(fixtures.SECRET_PREFIX) else "a certificate slice"
+
 
 def redact_line(line: str) -> str:
     return "<redacted: the line held a secret>" if SECRETS.find(line) else line
@@ -681,6 +902,14 @@ def canonical_sha(phase: str, canonical: bytes) -> str:
     secret markers folded (they are numbered per run)."""
     folded = re.sub(rb"GDSECRET\d{4}", b"GDSECRET", canonical)
     return sha(phase.encode() + b"\0" + folded)
+
+
+def opened_key(line: str):
+    try:
+        e = json.loads(line)
+        return (e.get("session"), e.get("host"))
+    except (ValueError, AttributeError):
+        return None
 
 
 class Harness:
@@ -706,9 +935,15 @@ class Harness:
         self.candidates = []
         self.phases = []
         self.phase = None
-        self.bg = {"python": set(), "rust": set()}
-        # phase (or pair) name -> {"python": set, "rust": set, "accepted": bool}
-        self.deferred = {}
+        self.seg = None
+        self.pool = None
+        self.probing = False
+        self.prev_rs_allow = False
+        self.py_only = {"hosts": set(), "sessions": set()}
+        self.last_mviews = None
+        self.msnap = [{}, {}]
+        self.moff = {"python": Counter(), "rust": Counter()}
+        self.bgc = {"python": Counter(), "rust": Counter()}
         self.gates_seen = []
         self.notes = []
 
@@ -717,55 +952,76 @@ class Harness:
         if self.pair is not None and self.pair_key == key and not force:
             return self.pair
         self.end_phase()
-        if self.pair is not None:
-            self.pair.stop()
+        self.close_pair()
         env = self.tree.env(**(env_kw or {}))
         self.pair = Pair(self, key, env)
         self.pair_key = key
         ok_py, ok_rs = self.pair.start()
         self.pair_opened = self.opened_offsets(settle=True)
+        self.prev_rs_allow = False
+        # Sessions / hosts of this pair's requests Python allowed and Rust
+        # denied: the only Python-only opened lines that can pass.
+        self.py_only = {"hosts": set(), "sessions": set()}
         self.gates_seen += [self.pair.py, self.pair.rs]
         self.counts["pairs"] += 1
-        dp, dr = [], []
-        sp, bp = split_background(self.pair.py.take(), self.pair.py, dp)
-        sr, br = split_background(self.pair.rs.take(), self.pair.rs, dr)
-        self.add_deferred("python", dp)
-        self.add_deferred("rust", dr)
-        self.bg["python"].update(bp)
-        self.bg["rust"].update(br)
-        if (ok_py, ok_rs) != (True, True) or sp != sr:
+        sp, bp, dp = split_lines(self.pair.py.take(), self.pair.py)
+        sr, br, dr = split_lines(self.pair.rs.take(), self.pair.rs)
+        self.bgc = {"python": Counter(bp), "rust": Counter(br)}
+        if (ok_py, ok_rs) != (True, True) or sp != sr or set(dp) != set(dr):
             self.fail("startup", {"pair": key, "python_started": ok_py, "rust_started": ok_rs,
-                                  "python_lines": [redact_line(x) for x in sp],
-                                  "rust_lines": [redact_line(x) for x in sr]})
+                                  "python_lines": [redact_line(x) for x in sp + sorted(set(dp))],
+                                  "rust_lines": [redact_line(x) for x in sr + sorted(set(dr))]})
             if not (ok_py and ok_rs):
                 raise HarnessError(f"pair {key}: a gate did not start (python {ok_py}, rust {ok_rs})")
+        self.moff = {"python": Counter(), "rust": Counter()}
+        self.msnap = self.metrics_snapshot()
         return self.pair
+
+    def close_pair(self):
+        """The pair's background lines, counted (module docstring), and the
+        request lines nothing took."""
+        if self.pair is None:
+            return
+        time.sleep(0.05)
+        fp, bp, dp = split_lines(self.pair.py.take(), self.pair.py)
+        fr, br, dr = split_lines(self.pair.rs.take(), self.pair.rs)
+        self.bgc["python"].update(bp)
+        self.bgc["rust"].update(br)
+        if fp != fr or set(dp) != set(dr):
+            self.fail("trailing_lines", {"pair": self.pair_key,
+                                         "python": [redact_line(x) for x in fp + dp][:20],
+                                         "rust": [redact_line(x) for x in fr + dr][:20]})
+        cp, cr = self.bgc["python"], self.bgc["rust"]
+        bad = []
+        for line in sorted(set(cp) | set(cr)):
+            a, b = cp[line], cr[line]
+            if any(p.search(line) for p in BACKGROUND_TIMED):
+                ok = a > 0 and b > 0 and within(a, b)
+            else:
+                ok = a == b
+            if not ok:
+                bad.append([redact_line(line), a, b])
+        if bad:
+            self.fail("background_lines", {"pair": self.pair_key, "lines": bad[:20]})
+        self.pair.stop()
+        self.pair = None
 
     def stop(self):
         self.end_phase()
-        if self.pair is not None:
-            self.pair.stop()
-            self.pair = None
+        self.close_pair()
 
     # phases
-    # A phase is cut into segments of SEGMENT requests. The /metrics counter
-    # deltas and the opened-log lines of a segment are compared when every
-    # answer in it was equal (an accepted difference moves counters and
-    # opened lines by design; the next segment starts from fresh snapshots).
+    # A phase is cut into segments of SEGMENT requests; the opened-log lines
+    # of each segment are compared (close_segment).
     SEGMENT = 16
 
     def begin_phase(self, name):
         self.end_phase()
-        self.phase = {"name": f"{self.pair_key}/{name}", "requests": 0, "differences": 0,
-                      "segments": 0, "segments_compared": 0}
+        self.phase = {"name": f"{self.pair_key}/{name}", "requests": 0, "differences": 0, "segments": 0}
         self.open_segment()
 
-    def open_segment(self, snapshot=None):
-        # After a segment that wasn't compared (or a phase change) an opened
-        # line of its last requests may still be on its way: wait for both
-        # directories to stand still so it isn't counted in this segment.
-        opened = self.opened_offsets(settle=snapshot is None)
-        self.seg = {"metrics": snapshot or self.metrics_snapshot(), "opened": opened, "n": 0, "diff": 0}
+    def open_segment(self, offsets=None):
+        self.seg = {"opened": offsets or self.opened_offsets(settle=True), "n": 0}
 
     def count_in_segment(self, differed: bool):
         if self.phase is None:
@@ -774,47 +1030,77 @@ class Harness:
         self.seg["n"] += 1
         if differed:
             self.phase["differences"] += 1
-            self.seg["diff"] += 1
         if self.seg["n"] >= self.SEGMENT:
             self.open_segment(self.close_segment())
 
     def close_segment(self):
+        """Compare the segment's opened-log lines; the end offsets."""
         seg, ph = self.seg, self.phase
-        if seg["n"] == 0:
-            return seg["metrics"]
+        end = self.opened_offsets(settle=True)
+        if seg is None or seg["n"] == 0:
+            return end
         ph["segments"] += 1
-        if seg["diff"]:
-            return None
-        ph["segments_compared"] += 1
-        for wait in (0, 0.05, 0.2, 0.6):
-            time.sleep(wait)
-            after = self.metrics_snapshot()
-            dp = metrics_delta(seg["metrics"][0], after[0])
-            dr = metrics_delta(seg["metrics"][1], after[1])
-            op = self.opened_lines("python", seg["opened"][0])
-            orl = self.opened_lines("rust", seg["opened"][1])
-            op, orl = self.opened_carry(op, orl, seg["opened"])
-            if dp == dr and op == orl:
-                return after
-        if dp != dr:
-            keys = sorted(set(dp) | set(dr))
-            self.fail("metrics", {"phase": ph["name"], "series": [
-                [k, dp.get(k), dr.get(k)] for k in keys if dp.get(k) != dr.get(k)][:40]})
-        if op != orl:
-            self.fail("opened_log", {"phase": ph["name"], "python_only": sum((op - orl).values()),
-                                     "rust_only": sum((orl - op).values())})
-        return after
+        op = self.opened_lines("python", seg["opened"][0], end[0])
+        orl = self.opened_lines("rust", seg["opened"][1], end[1])
+        if op == orl:
+            return end
+        py_before = Counter(opened_key(x) for x in self.opened_lines("python", self.pair_opened[0], seg["opened"][0]).elements())
+        rs_before = Counter(opened_key(x) for x in self.opened_lines("rust", self.pair_opened[1], seg["opened"][1]).elements())
+        rs_all = Counter(opened_key(x) for x in self.opened_lines("rust", self.pair_opened[1], end[1]).elements())
+        py_seg = Counter(opened_key(x) for x in op.elements())
+        bad_p, bad_r = [], []
+        for line, n in (op - orl).items():
+            k = opened_key(line)
+            if (k is not None and n == 1 and (k[0] in self.py_only["sessions"] or k[1] in self.py_only["hosts"])
+                    and not py_before[k] and not rs_before[k]):
+                self.counts["opened_python_only_accepted"] += 1
+                continue
+            bad_p += [line] * n
+        for line, n in (orl - op).items():
+            k = opened_key(line)
+            if (k is not None and n == 1 and (py_before[k] or py_seg[k]) and not rs_before[k]
+                    and rs_all[k] == 1):
+                self.counts["opened_carried"] += 1
+                continue
+            bad_r += [line] * n
+        if bad_p or bad_r:
+            self.fail("opened_log", {"phase": ph["name"], "python_only": [redact_line(x) for x in bad_p][:10],
+                                     "rust_only": [redact_line(x) for x in bad_r][:10],
+                                     "python_allowed_rust_denied": len(self.py_only["sessions"])})
+        return end
 
     def end_phase(self):
         ph = self.phase
         if ph is None or self.pair is None:
             self.phase = None
             return
+        # The fixed probes: every lazy file loaded on both sides before the
+        # phase's files change (their once-per-change lines compared).
+        self.run_probes()
         self.close_segment()
+        self.background_counters(ph["name"])
         self.phase = None
+        self.seg = None
         self.counts["segments"] += ph["segments"]
-        self.counts["segments_compared"] += ph["segments_compared"]
-        self.phases.append({k: ph[k] for k in ("name", "requests", "differences", "segments", "segments_compared")})
+        self.phases.append({k: ph[k] for k in ("name", "requests", "differences", "segments")})
+
+    def background_counters(self, where):
+        for wait in (0, 0.05, 0.2, 0.6):
+            time.sleep(wait)
+            snap = self.metrics_snapshot()
+            bad = []
+            for name in sorted(set(snap[0]) | set(snap[1])):
+                fam = family(name)
+                if fam not in BACKGROUND_COUNTERS:
+                    continue
+                a, b = float(snap[0].get(name, 0)), float(snap[1].get(name, 0))
+                ok = a == b if fam == "group_gate_opened_log_failures_total" else within(a, b)
+                if not ok:
+                    bad.append([name, a, b])
+            self.msnap = snap
+            if not bad:
+                return
+        self.fail("metrics", {"phase": where, "background": bad})
 
     def metrics_snapshot(self):
         out = []
@@ -823,59 +1109,52 @@ class Harness:
             text = a.body.decode("utf-8", "replace")
             hit = SECRETS.find(text)
             if hit:
-                self.fail("secret", {"where": f"{g.side} /metrics", "secret": hit})
+                self.fail("secret", {"where": f"{g.side} /metrics", "secret": secret_kind(hit)})
             out.append(parse_metrics(text))
         return out
 
-    def opened_offsets(self, settle=False):
-        """Per gate: {day file: size} of its opened-log directory now (with
-        `settle`: once two readings 30 ms apart agree, at most ~1 s)."""
+    def metrics_step(self, equal: bool, ctx: dict):
+        """The snapshot after a request: per-request deltas equal on an equal
+        request; a differing request's deltas go into moff."""
+        waits = (0, 0.02, 0.1, 0.3) if equal else (0.005, 0.02, 0.05)
+        prev = None
+        for w in waits:
+            time.sleep(w)
+            snap = self.metrics_snapshot()
+            dp = per_request_delta(self.msnap[0], snap[0])
+            dr = per_request_delta(self.msnap[1], snap[1])
+            if equal and dp == dr:
+                break
+            if not equal and prev == (dp, dr):
+                break
+            prev = (dp, dr)
+        if equal and dp != dr:
+            keys = sorted(set(dp) | set(dr))
+            self.fail("metrics", dict(ctx, series=[[k, dp.get(k), dr.get(k)] for k in keys
+                                                   if dp.get(k) != dr.get(k)][:40]))
+        if not equal or dp != dr:
+            self.moff["python"].update(dp)
+            self.moff["rust"].update(dr)
+        self.msnap = snap
+
+    def side_offsets(self, side, settle=False):
+        d = self.tree.opened[side]
+
         def read():
-            out = []
-            for side in ("python", "rust"):
-                d = self.tree.opened[side]
-                out.append({f.name: f.stat().st_size for f in d.iterdir() if f.is_file()})
-            return out
+            return {f.name: f.stat().st_size for f in d.iterdir() if f.is_file()}
         now = read()
-        for _ in range(30 if settle else 0):
-            time.sleep(0.03)
+        for _ in range(100 if settle else 0):
+            time.sleep(0.01)
             again = read()
             if again == now:
                 break
             now = again
         return now
 
-    @staticmethod
-    def _opened_key(line: str):
-        try:
-            e = json.loads(line)
-            return (e.get("session"), e.get("host"))
-        except (ValueError, AttributeError):
-            return None
-
-    def opened_carry(self, op, orl, seg_offsets):
-        """Each gate writes one line per (session, host) per process. After
-        an accepted difference where only one gate allowed, that gate has
-        written the pair's line and the other writes it at its next allow:
-        a line only one side wrote in this segment is dropped when the
-        other side's process wrote that pair before the segment."""
-        op, orl = Counter(op), Counter(orl)
-        only_p, only_r = op - orl, orl - op
-        if not (only_p or only_r):
-            return op, orl
-        before = {}
-        for i, side in enumerate(("python", "rust")):
-            lines = self.opened_lines(side, self.pair_opened[i], seg_offsets[i])
-            before[side] = {self._opened_key(x) for x in lines}
-        for line in only_p:
-            if self._opened_key(line) in before["rust"]:
-                self.counts["opened_carried"] += only_p[line]
-                del op[line]
-        for line in only_r:
-            if self._opened_key(line) in before["python"]:
-                self.counts["opened_carried"] += only_r[line]
-                del orl[line]
-        return op, orl
+    def opened_offsets(self, settle=False):
+        """Per gate: {day file: size} of its opened-log directory now (with
+        `settle`: once two readings 10 ms apart agree, at most ~1 s)."""
+        return [self.side_offsets("python", settle), self.side_offsets("rust", settle)]
 
     def opened_lines(self, side, offsets: dict, until: dict = None):
         """The opened-log lines written since `offsets` (up to `until`; whole
@@ -900,63 +1179,194 @@ class Harness:
                 out[line.decode("utf-8", "replace")] += 1
         return out
 
+    def refused_paths(self) -> set:
+        return {str(self.tree.path(k)) for k in ("policy", "attributes", "vpn", "impersonation")
+                if isinstance(self.tree.files.get(k), bytes) and pyjson_refused(self.tree.files[k])}
+
+    def compare_deferred(self, py, rs, where):
+        """Once-per-change lines of one request or one pool, as sets."""
+        py, rs = set(py), set(rs)
+        if py == rs:
+            return
+        if deferred_pyjson(py - rs, rs - py, self.refused_paths()):
+            # the pyjson-document class on a file's own line: Rust refused a
+            # document json.loads reads (both fail closed: the lines say
+            # every VPN-only request is denied / no impersonation counts)
+            self.accepted_counts["pyjson-document-line"] += 1
+            return
+        self.fail("deferred_lines", dict(where, python_only=sorted(redact_line(x) for x in py - rs)[:20],
+                                         rust_only=sorted(redact_line(x) for x in rs - py)[:20]))
+
+    def request_lines(self):
+        pair = self.pair
+        fp, bp, dp = split_lines(pair.py.take(), pair.py)
+        fr, br, dr = split_lines(pair.rs.take(), pair.rs)
+        delay = 0.005
+        while (fp != fr or set(dp) != set(dr)) and delay < 0.5:
+            time.sleep(delay)
+            delay *= 2
+            for g, f, b, q in ((pair.py, fp, bp, dp), (pair.rs, fr, br, dr)):
+                a, bb, qq = split_lines(g.take(), g)
+                f += a
+                b += bb
+                q += qq
+        self.bgc["python"].update(bp)
+        self.bgc["rust"].update(br)
+        return fp, fr, dp, dr
+
+    # The token headers group-gate echoes unchanged on an allow
+    # (group-gate.py TOKEN_HEADERS: authResponseHeaders hand them to the app).
+    ECHOED = ("authorization", "x-forwarded-access-token")
+
+    def scan_answer(self, side, a: Answer, raw: bytes, ctx):
+        """The answer's secrets, but the request's own token headers echoed
+        unchanged in the head (`ECHOED`; also on Python's obs-fold answers,
+        which are garbage), and markers the client's own page carries (the
+        request line, X-Forwarded-Uri / -Host: a step-up URL names the
+        page). A token anywhere else — another header, the body — is a leak."""
+        text = a.raw.decode("latin-1")
+        if not SECRETS.find(text):
+            return
+        sent = {(n.strip().lower().decode("latin-1"), v.decode("latin-1")) for n, v in header_fields(raw)}
+        kept = []
+        hd, _, body = text.partition("\r\n\r\n")
+        for line in hd.split("\r\n"):
+            name, sep, value = line.partition(":")
+            if sep and name.lower() in self.ECHOED and (name.lower(), value.strip(" \t")) in sent:
+                continue
+            kept.append(line)
+        kept.append(body)
+        hits = SECRETS.find_all("\r\n".join(kept))
+        if not hits:
+            return
+        # The client's own page (the request line, X-Forwarded-Uri / -Host):
+        # a step-up URL or a page names it back to the same client.
+        page = [head_lines(raw)[0]] + [v for n, v in header_fields(raw)
+                                       if n.strip().lower() in (b"x-forwarded-uri", b"x-forwarded-host")]
+        own = SECRETS.find_all("\n".join(x.decode("latin-1") for x in page))
+        leaked = hits - own
+        if leaked:
+            at = "body"
+            for line in kept[:-1]:
+                if any(s in line for s in leaked):
+                    at = "header " + line.partition(":")[0][:40]
+                    break
+            self.fail("secret", dict(ctx, where=f"{side} answer {at}", secret=secret_kind(sorted(leaked)[0]),
+                                     request=request_summary(raw)))
+
     # one request
     def exchange(self, raw: bytes, kind: str, canonical: bytes = None, label: str = None):
         pair = self.pair
         minute_guard()
-        py = Answer(*send(pair.py.port, raw))
-        rs = Answer(*send(pair.rs.port, raw))
-        lp, lr = pair.py.take(), pair.rs.take()
-        dp, dr = [], []
-        fp, bp = split_background(lp, pair.py, dp)
-        fr, br = split_background(lr, pair.rs, dr)
-        delay = 0.005
-        while fp != fr and delay < 0.5:
-            time.sleep(delay)
-            delay *= 2
-            ap, bpp = split_background(pair.py.take(), pair.py, dp)
-            ar, brr = split_background(pair.rs.take(), pair.rs, dr)
-            fp += ap
-            fr += ar
-            bp += bpp
-            br += brr
-        self.bg["python"].update(bp)
-        self.bg["rust"].update(br)
-        self.add_deferred("python", dp)
-        self.add_deferred("rust", dr)
+        rs_before = self.side_offsets("rust", settle=self.prev_rs_allow)
+        target = head_lines(raw)[0].split(b" ")
+        is_head = target[0] == b"HEAD"
+        is_metrics = len(target) > 1 and target[1].split(b"?")[0] == b"/metrics"
+        py = Answer(*send(pair.py.port, raw), head=is_head)
+        rs = Answer(*send(pair.rs.port, raw), head=is_head)
+        phase = self.phase["name"] if self.phase else self.pair_key
+        ctx = {"phase": phase, "kind": kind, "label": label}
+        self.scan_answer("python", py, raw, ctx)
+        self.scan_answer("rust", rs, raw, ctx)
+        fp, fr, dp, dr = self.request_lines()
         self.counts["sent"] += 1
         self.counts[f"sent_{kind}"] += 1
-        target = head_lines(raw)[0].split(b" ")
-        is_metrics = len(target) > 1 and target[1].split(b"?")[0] == b"/metrics"
-        cp, cr = comparable(py, rs, metrics=is_metrics, head=target[0] == b"HEAD")
-        if cp == cr and fp == fr:
+        mviews = None
+        if is_metrics:
+            absorbed = {k for side in ("python", "rust") for k, v in self.moff[side].items() if v}
+            mviews = (metrics_view(py.body, self.moff["python"], absorbed),
+                      metrics_view(rs.body, self.moff["rust"], absorbed))
+        self.last_mviews = mviews
+        cp, cr = comparable(py, rs, mviews, head=is_head)
+        if rs.problem:
+            case = self.case(raw, kind, py, rs, fp, fr)
+            self.fail("framing", self.detail(case, label))
+            result = "fail"
+        elif cp == cr and fp == fr:
             if py.allow:
                 self.counts["equal_allow"] += 1
             self.counts["equal"] += 1
-            self.count_in_segment(False)
-            return "equal"
-        result = self.classify(raw, kind, canonical, label, py, rs, fp, fr)
-        self.count_in_segment(True)
+            result = "equal"
+        else:
+            result = self.classify(raw, kind, canonical, label, py, rs, fp, fr)
+        differed = result != "equal"
+        self.metrics_step(not differed, dict(ctx, request=request_summary(raw)))
+        if differed and not rs.allow:
+            # A Rust deny writes no opened-log line.
+            written = self.opened_lines("rust", rs_before, self.side_offsets("rust", settle=True))
+            if written:
+                self.fail("opened_on_deny", dict(ctx, lines=sum(written.values())))
+        if differed and py.allow and not rs.allow:
+            self.py_only["hosts"] |= request_hosts(raw)
+            self.py_only["sessions"] |= request_sessions(raw)
+        self.prev_rs_allow = rs.allow or rs.status == "garbage"
+        self.count_in_segment(differed)
+        if self.pool is not None:
+            self.pool["python"] += dp
+            self.pool["rust"] += dr
+        elif differed and self.phase is not None:
+            # From here to the phase end (whose probes load every lazy file
+            # on both sides) the once-per-change lines are one set.
+            self.pool = {"python": list(dp), "rust": list(dr), "from": dict(ctx)}
+        else:
+            self.compare_deferred(dp, dr, ctx)
         return result
 
-    def deferred_bucket(self, process=False):
-        """A file's once-per-change line: this phase's bucket. The VPN mode
-        warning (once per process): the gate pair's (`process`)."""
-        name = (f"{self.pair_key} (process #{self.counts['pairs']})" if process or not self.phase
-                else f"{self.phase['name']} #{self.counts['pairs']}")
-        return self.deferred.setdefault(name, {"python": set(), "rust": set(), "accepted": False})
+    def probes(self):
+        """One request per lazily loaded file, each a new session: the
+        policy (bob on grafana's admin path), the attributes file (alice on
+        grafana), vpn.json (bob's device on the VPN path of a VPN-only host)
+        and impersonation.json (an impersonated token of the live session)."""
+        D = fixtures.DOMAIN
+        now = time.time()
+        n = self.counts["sent_probe"]
+        tok = fixtures.token
 
-    def add_deferred(self, side, lines):
-        for line in lines:
-            self.deferred_bucket(process=line.startswith(MODE_WARNING))[side].add(line)
+        def t(user, extra=None, i=0):
+            claims = {"amr": ["hwk", "mtls"], "preferred_username": user, "sid": f"probe-{n}-{i}"}
+            claims.update(extra or {})
+            return tok(claims)
+        cert = self.tree.pki.cert_header("bob-yubikey")
+        return [
+            (f"GET / HTTP/1.1\r\nX-Forwarded-Host: grafana.{D}\r\nX-Forwarded-Uri: /admin/x\r\n"
+             f"X-Auth-Request-Preferred-Username: bob\r\nX-Auth-Request-Groups: users_grafana,admin_g\r\n"
+             f"X-Forwarded-Access-Token: {t('bob', i=0)}\r\nConnection: close\r\n\r\n"),
+            (f"GET / HTTP/1.1\r\nX-Forwarded-Host: grafana.{D}\r\nX-Forwarded-Uri: /\r\n"
+             f"X-Auth-Request-Preferred-Username: alice\r\nX-Auth-Request-Groups: users_grafana\r\n"
+             f"X-Forwarded-Access-Token: {t('alice', i=1)}\r\nConnection: close\r\n\r\n"),
+            (f"GET /auth/vpn HTTP/1.1\r\nX-Forwarded-Host: vpnapp.{D}\r\nX-Forwarded-Uri: /\r\n"
+             f"X-Forwarded-For: 10.213.0.5\r\nX-Auth-Request-Preferred-Username: bob\r\n"
+             f"X-Auth-Request-Groups: users_vpn\r\nX-Forwarded-Access-Token: {t('bob', i=2)}\r\n"
+             f"X-Forwarded-Tls-Client-Cert: {cert}\r\nConnection: close\r\n\r\n"),
+            (f"GET / HTTP/1.1\r\nX-Forwarded-Host: grafana.{D}\r\nX-Forwarded-Uri: /\r\n"
+             f"X-Auth-Request-Preferred-Username: alice\r\nX-Auth-Request-Groups: users_grafana\r\n"
+             f"X-Forwarded-Access-Token: {t('alice', fixtures.imp_claims(now), i=3)}\r\nConnection: close\r\n\r\n"),
+        ]
 
-    def mark_accepted(self):
-        self.deferred_bucket()["accepted"] = True
-        self.deferred_bucket(process=True)["accepted"] = True
+    def run_probes(self):
+        """The phase-end probes; then the pool (once-per-change lines since
+        the phase's first differing request, the probes' included) is
+        compared as one set. A phase without a difference compared them
+        request by request; the probes' own lines then too."""
+        if self.probing or self.pair is None:
+            return
+        self.probing = True
+        try:
+            for raw in self.probes():
+                self.exchange(raw.encode(), "probe", label="probe")
+        finally:
+            self.probing = False
+            if self.pool is not None:
+                pool, self.pool = self.pool, None
+                self.compare_deferred(pool["python"], pool["rust"],
+                                      dict(pool["from"], until="the phase end's probes"))
+
+    def case(self, raw, kind, py, rs, fp, fr):
+        return {"raw": raw, "py": py, "rs": rs, "py_logs": fp, "rs_logs": fr, "files": dict(self.tree.files),
+                "phase": self.phase["name"] if self.phase else self.pair_key, "kind": kind}
 
     def classify(self, raw, kind, canonical, label, py, rs, fp, fr):
-        case = {"raw": raw, "py": py, "rs": rs, "py_logs": fp, "rs_logs": fr, "files": dict(self.tree.files),
-                "phase": self.phase["name"] if self.phase else self.pair_key, "kind": kind}
+        case = self.case(raw, kind, py, rs, fp, fr)
         detail = self.detail(case, label)
         if rs.allow:
             self.fail("allow_side", detail)
@@ -968,7 +1378,6 @@ class Harness:
                     pinned["rust"]["status"], pinned["rust"]["body_sha256"]) == (
                     py.status, sha(py.body), rs.status, sha(rs.body)):
                 self.accepted_counts["pinned"] += 1
-                self.mark_accepted()
                 return "accepted"
             detail["pinned_case_changed"] = key
             self.fail("pinned_changed", detail)
@@ -976,29 +1385,43 @@ class Harness:
         rule = self.accepted.rule_for(case)
         if rule is not None:
             self.accepted_counts[rule["id"]] += 1
-            self.mark_accepted()
             return "accepted"
         self.fail("unrecorded_deny_side", detail)
         self.write_candidate(key, case, label)
         return "fail"
 
     def detail(self, case, label):
-        return {"phase": case["phase"], "kind": case["kind"], "label": label,
-                "request": request_summary(case["raw"]),
-                "python": dict(case["py"].summary(), logs=[redact_line(x) for x in case["py_logs"]]),
-                "rust": dict(case["rs"].summary(), logs=[redact_line(x) for x in case["rs_logs"]])}
+        out = {"phase": case["phase"], "kind": case["kind"], "label": label,
+               "request": request_summary(case["raw"]),
+               "python": dict(case["py"].summary(), logs=[redact_line(x) for x in case["py_logs"]]),
+               "rust": dict(case["rs"].summary(), logs=[redact_line(x) for x in case["rs_logs"]])}
+        if self.last_mviews is not None:
+            # /metrics carries no secret: the differing lines of both views
+            vp, vr = (v.decode().splitlines() for v in self.last_mviews)
+            out["metrics_python_only"] = [redact_line(x) for x in vp if x not in vr][:20]
+            out["metrics_rust_only"] = [redact_line(x) for x in vr if x not in vp][:20]
+        return out
 
     def write_candidate(self, key, case, label):
+        """The case for review: the request's summary (header values hashed,
+        no request bytes), both statuses and body hashes, Python's and
+        Rust's log lines (redacted)."""
         d = self.report_dir / "candidates"
         d.mkdir(exist_ok=True)
         if len(self.candidates) >= 200:
             return
         doc = {"sha256": key, "phase": case["phase"], "label": label,
                "request_summary": request_summary(case["raw"]),
-               "python": {"status": case["py"].status, "body_sha256": sha(case["py"].body)},
-               "rust": {"status": case["rs"].status, "body_sha256": sha(case["rs"].body)},
-               "reason": "", "request_b64": base64.b64encode(case["raw"]).decode()}
-        (d / f"{key}.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+               "python": {"status": case["py"].status, "body_sha256": sha(case["py"].body),
+                          "logs": [redact_line(x) for x in case["py_logs"]]},
+               "rust": {"status": case["rs"].status, "body_sha256": sha(case["rs"].body),
+                        "logs": [redact_line(x) for x in case["rs_logs"]]},
+               "reason": ""}
+        text = json.dumps(doc, indent=1) + "\n"
+        if SECRETS.find(text):
+            self.fail("secret", {"where": "candidate", "phase": case["phase"], "label": label, "secret": "<withheld>"})
+            return
+        (d / f"{key}.json").write_text(text, encoding="utf-8")
         self.candidates.append(f"{key}.json")
 
     def fail(self, kind, detail):
@@ -1062,6 +1485,7 @@ class Harness:
         cap = self.args.cap
         modes = [("apps", 0.6), ("admin", 0.2), ("server", 0.2)]
         sent = 0
+        stopped = False
         for mode, share in modes:
             now = time.time()
             gen = generators.RequestGen(rnd, self.tree.pki, now)
@@ -1074,7 +1498,9 @@ class Harness:
             self.use_pair(mode, {"vpn_mode": mode})
             self.tree.write_base(now)
             for name in names:
-                if self.out_of_budget() or sent >= cap:
+                if self.out_of_budget():
+                    stopped = True
+                if stopped or sent >= cap:
                     break
                 # Built now: a fresh impersonation file's age stays far below
                 # its 300 s limit (a mode's phases take seconds).
@@ -1089,14 +1515,18 @@ class Harness:
                         self.exchange(raw, "raw")
                         sent += 1
                 for _ in range(per_phase):
-                    if self.out_of_budget() or sent >= cap:
+                    if self.out_of_budget():
+                        stopped = True
+                    if stopped or sent >= cap:
                         break
                     self.exchange(gen.next(), "generated")
                     sent += 1
                 self.end_phase()
             self.tree.write_base(time.time())
-        if sent < cap:
-            self.notes.append(f"generated: {sent} of the {cap} cap sent (time budget)")
+        if stopped:
+            self.notes.append(f"generated: stopped by the time budget after {sent} requests (cap {cap})")
+        else:
+            self.notes.append(f"generated: {sent} requests (cap {cap}: the modes' shares, whole phases)")
 
     def run_documents(self):
         rnd = random.Random(self.args.seed + 1)
@@ -1146,31 +1576,12 @@ class Harness:
         self.finish()
 
     def finish(self):
-        # background lines (other threads): compared as sets
-        if self.bg["python"] != self.bg["rust"]:
-            self.fail("background_lines", {"python_only": sorted(redact_line(x) for x in self.bg["python"] - self.bg["rust"])[:20],
-                                           "rust_only": sorted(redact_line(x) for x in self.bg["rust"] - self.bg["python"])[:20]})
-        # once-per-change lines: per phase, where no difference was accepted
-        for name, dq in self.deferred.items():
-            if dq["accepted"]:
-                self.counts["deferred_skipped_phases"] += 1
-                continue
-            if dq["python"] != dq["rust"] and deferred_pyjson(dq["python"] - dq["rust"], dq["rust"] - dq["python"]):
-                # the pyjson-document class on a file's own line: Rust refused
-                # a document json.loads reads (both fail closed: the lines
-                # say every VPN-only request is denied / no impersonation)
-                self.accepted_counts["pyjson-document"] += 1
-                continue
-            if dq["python"] != dq["rust"]:
-                self.fail("deferred_lines", {"phase": name,
-                                             "python_only": sorted(redact_line(x) for x in dq["python"] - dq["rust"])[:20],
-                                             "rust_only": sorted(redact_line(x) for x in dq["rust"] - dq["python"])[:20]})
         for g in self.gates_seen:
             with g.lock:
                 text = "\n".join(g.raw_lines)
             hit = SECRETS.find(text)
             if hit:
-                self.fail("secret", {"where": f"{g.side} log", "secret": hit})
+                self.fail("secret", {"where": f"{g.side} log", "secret": secret_kind(hit)})
         for side, d in self.tree.opened.items():
             for f in d.iterdir():
                 if f.is_file() and SECRETS.find(f.read_bytes().decode("utf-8", "replace")):
@@ -1202,7 +1613,7 @@ def summary_line(h: Harness) -> str:
     fails = {k[5:]: v for k, v in c.items() if k.startswith("fail_") and v}
     return (f"gate-diff: seed={h.args.seed} sent={c['sent']} (suite {c['sent_suite']}, signin {c['sent_signin']}, "
             f"examples {c['sent_example']}, generated {c['sent_generated']}, raw {c['sent_raw']}, "
-            f"documents {c['sent_document']}) equal={c['equal']} (allows {c['equal_allow']}) "
+            f"documents {c['sent_document']}, probes {c['sent_probe']}) equal={c['equal']} (allows {c['equal_allow']}) "
             f"accepted={dict(h.accepted_counts)} failures={fails or 0} in {time.monotonic() - h.t0:.0f}s")
 
 

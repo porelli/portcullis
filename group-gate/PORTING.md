@@ -961,12 +961,67 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 - Lone surrogates can appear in Python strings (surrogateescape) but never in a Rust `str`;
   config refuses non-UTF-8 values, so `py_repr_str` never needs them.
 
+## Python version
+
+The authority is the production interpreter: `group-gate/Dockerfile`'s FROM
+(`python:3.15.2-alpine3.24@sha256:0f9552bb…`, musl), never a developer venv (Task 15 fix round 1, C1). Every
+vector in `tests/vectors/` and the generated tables (`src/pyprintable.rs`, `src/pyunicode_tables.rs`) are generated
+in that image, and CI runs `oracle.py --check` and `tests/test_group_gate.py` in it (`gate-diff` job,
+`.github/ci/unit-tests-group-gate.sh`). What the move from the 3.15.3 venv changed, each fixed here:
+- **`http.client`'s integer grammar** (CRL fetches): 3.15.2 reads `Content-Length` with a plain `int()` and a chunk
+  size with `int(line, 16)` — signs, `0x` / `0X`, underscores, Unicode whitespace around the digits (via
+  `str.strip` after latin-1), the 4300-digit limit (underscores excluded). A negative length is ignored (read to the
+  close); a chunk size of exactly −1 reads to the end and fails `IncompleteRead` with everything read, any other
+  negative one fails `ValueError: read length must be non-negative or -1`. `pyhttp::content_length` /
+  `chunk_size` (on `pynum::py_int` / `py_int_hex`); `http_client.json` gained the `cl_*` / `chunk_*` cases.
+- **`datetime.fromisoformat` hour 24** (`parse_rfc3339`, the log port's `since` / `until`): 3.15.2 rolls
+  `T24:00:00` over for day 0 to the month's last day (months 1–12; the minute / second / fraction check inside that
+  branch), so `2026-03-00T24:00:00Z` is `2026-03-01T00:00:00Z`; then the date must be valid.
+  `pydatetime::fromisoformat` and `log_server`'s copy (fitted on 8960 generated cases; `opened_log.json`'s day-0
+  RFC texts).
+- **ELOOP's text** differs between musl and macOS (`[Errno 40] Symbolic link loop` / `[Errno 62] Too many levels of
+  symbolic links`): `tests/crl_refresh.rs` puts the host's text in place of the vectors' before comparing (the gate
+  prints the OS text, as Python does on each host).
+- **`RecursionError`** past ~7015 nesting levels on the gate's handler threads (the venv's limit was another): see
+  "JSON nesting depth".
+- **mtime granularity** in the request recorder: the replayed fixture tree writes a same-sized file with a new
+  content in place when only its sha changed (`tests/replay.rs`), as the recorder's coarse mtimes saw it.
+
+## JSON nesting depth
+
+`tests/gate_diff/oracle_depth.py` measures, in the production image, where `json.loads` stops reading
+(`RecursionError`) per context — the main thread, a plain thread, a `ThreadingHTTPServer` handler thread — and
+parser (text, `object_pairs_hook`, bytes, the JWT path), arrays and objects: `tests/vectors/depth.json`. Measured:
+handler 7015 (7012 for objects through `object_pairs_hook`), thread 7028 (7025), main 7032 (7029); the log port's
+handler (through the real LogServer) 7024. The Python limit isn't a constant (it depends on the stack the context
+starts with), so this gate never tries to match it: it stops well below the smallest one in every context.
+- `pyjson` (every document, every token, the CRL state): refused past `MAX_DEPTH` = 127 (`DEPTH_UNSUPPORTED`).
+  Below 128 both read; 128 up to Python's limit Python reads and Rust refuses (deny side, the pyjson class);
+  past it both refuse. `tests/depth.rs` checks every row: limit > `PY_NESTING_FLOOR` (4096) > 127, Python reads
+  exactly n ≤ limit, Rust exactly n ≤ 127, so Rust reads ⇒ Python reads.
+- Per site: the policy file → Rust's policy error (every request denied); attributes → Rust denies `user attributes
+  unreadable` where Python reads it (and past its limit Python's handler raises: connection closed); vpn.json /
+  impersonation.json → Rust's `is invalid (nesting deeper than 127 levels: json.loads accepts it, this gate does
+  not)` line (Python past its limit: `is invalid (RecursionError)`), every VPN-only request denied / no
+  impersonation; the access token → `ClaimsUnreadable` (deny) where Python reads the claims (past its limit Python's
+  `decode_jwt_payload` gives `{}`); the CRL order state → Rust refuses to start ("Start-up differences" 6).
+- The log port (opened-log lines): only "json.loads accepts it" matters there (the line is served as its bytes),
+  so a line `pyjson` can't hold is still served, as Python serves it, up to `PY_NESTING_FLOOR` (4096) bracket levels
+  (`pyjson::nesting_depth`); deeper than that the query fails 500 `RecursionError: maximum recursion depth
+  exceeded`, as Python's does past its 7024. Between 4097 and 7024 Rust answers 500 where Python serves the line
+  (deny side: the Hub's sign-in history shows an error, nothing is let in). Vectors:
+  `opened_log.json` layouts `depth_4096`, `depth_4097`, `depth_7024`, `depth_7025` (`python_nesting_limit`,
+  `rust_nesting_floor`).
+
 ## Oracle outputs
 
-`/tmp/gg-venv/bin/python tests/gate_diff/oracle.py [name …]` regenerates
+Generated in the production image only (the "Python version" section): with the checkout at `/w`,
+`docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w <Dockerfile's FROM> sh -c 'python3 -m venv /tmp/v &&
+/tmp/v/bin/pip install --require-hashes --only-binary=:all: -r group-gate/requirements.txt &&
+/tmp/v/bin/python tests/gate_diff/oracle.py [name …]'` regenerates
 (`metrics`, `py_repr`, `startup`, `pynum`, `ipv4`, `pyunicode`, `hosts`, `rules`, `policy`, `paths`, `public_guard`,
-`attributes`, `vpn`, `impersonation`, `certs`, `http_client`, `session`, `pages`, `opened_log`, `pki:<name>`, `pyprintable`,
-`pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `paths`
+`attributes`, `vpn`, `impersonation`, `certs`, `http_client`, `session`, `pages`, `opened_log`, `depth`, `pki:<name>`,
+`pyprintable`, `pyunicode_tables`; none = all); `oracle.py --check` compares every one byte for byte. `paths`
 (`tests/gate_diff/oracle_paths.py`, seed 6006): PathGroupsTest / PathFragmentTest's literal paths, 171 hostile
 paths, 10 long ones, 1662 UTF-8 byte-sequence paths, 5000 seeded paths from the brief's alphabet (+ overlong / fullwidth
 / U+2215 / mixed `%2e%2E` pieces) and 1000 seeded Sign-in paths (7888 in all) → candidates or PathError, the
