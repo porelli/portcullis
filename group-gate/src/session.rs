@@ -33,16 +33,17 @@
 //!   `{}`), a dict; no claim is validated (every `verify_*` is off).
 //!
 //! `json.loads(bytes)` is `pyjson::py_json_loads_bytes_marked`
-//! (encoding detection, `surrogatepass`). Where Python returns claims this
-//! gate can't hold (NaN / Infinity, a lone surrogate, nesting past 127 —
-//! pyjson's Unsupported class) the answer is `Err(ClaimsUnreadable)`,
-//! which the caller must turn into a DENY, never into "no claims": `{}`
-//! would serve a token carrying `act` / `pc_imp` as the plain user.
-//! `Ok({})` exactly where Python returns `{}`, with one recorded deny-side
-//! difference: a header object pyjson refuses (NaN / Infinity / deep) whose
-//! token Python would refuse later for its `kid` / `crit` / `b64` is Err
-//! too (a header holding only lone surrogates is exact: they are never
-//! compared with `kid` / `crit` / `b64`).
+//! (encoding detection, `surrogatepass`). Whenever the header or the
+//! payload is JSON json.loads accepts and this gate can't hold (NaN /
+//! Infinity, a lone surrogate — raw or escaped, also in an overwritten
+//! duplicate key's value —, nesting past 127), whatever its top-level type
+//! and encoding, the answer is `Err(ClaimsUnreadable)` (fix round 1
+//! ruling), which the caller must turn into a DENY, never into "no
+//! claims": `{}` would serve a token carrying `act` / `pc_imp` as the
+//! plain user. Recorded deny-side difference: such a token Python answers
+//! with `{}` (a non-object, a header PyJWT refuses later) or with claims
+//! this gate could hold (only the header unreadable) is Err too.
+//! Otherwise `Ok({})` exactly where Python returns `{}`.
 
 use crate::hosts::valid_hostname;
 use crate::pyjson::{py_json_loads_bytes_marked, JsonError, PyMap, PyValue};
@@ -135,19 +136,18 @@ fn b64_segment(segment: &[u8]) -> Option<Vec<u8>> {
     (b64url_encode(&decoded) == stripped).then_some(decoded)
 }
 
-/// JSON's whitespace before the first value (`WHITESPACE`): an accepted
-/// text whose first other character is `{` is an object.
-fn starts_object(text: &[u8]) -> bool {
-    text.iter()
-        .find(|c| !matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
-        == Some(&b'{')
-}
-
-/// What PyJWS made of the header.
-enum Header {
-    Known(PyMap),
-    /// A dict json.loads accepts, pyjson refuses: its keys are unknown.
-    Unknown,
+/// `json.loads(data)` as PyJWT calls it: Ok(None) = it raises (PyJWT's
+/// DecodeError: `{}`); Ok(Some(value)) = the exact value; Err = json.loads
+/// accepts it and this gate can't hold it (NaN / Infinity, nesting past
+/// 127, a lone surrogate), whatever its top-level type (fix round 1
+/// ruling: no guessing from the bytes).
+fn jwt_json(data: &[u8]) -> Result<Option<PyValue>, ClaimsUnreadable> {
+    match py_json_loads_bytes_marked(data) {
+        Err(JsonError::Python(_)) => Ok(None),
+        Err(JsonError::Unsupported(_)) => Err(ClaimsUnreadable),
+        Ok(v) if v.surrogates => Err(ClaimsUnreadable),
+        Ok(v) => Ok(Some(v.value)),
+    }
 }
 
 /// `PyJWS._validate_headers(header)` (+ `b64` exactly false, which always
@@ -197,51 +197,23 @@ pub fn decode_jwt_payload(token: &str) -> Result<PyMap, ClaimsUnreadable> {
     let Some(header_data) = b64_segment(header_seg) else {
         return none();
     };
-    let header = match py_json_loads_bytes_marked(&header_data) {
-        Err(JsonError::Python(_)) => return none(),
-        Err(JsonError::Unsupported(_)) if !starts_object(&header_data) => return none(),
-        Err(JsonError::Unsupported(_)) => Header::Unknown,
-        // Surrogates (as U+FFFD) never meet `kid` / `crit` / `b64`'s tests.
-        Ok(v) => match v.value {
-            PyValue::Object(m) => Header::Known(m),
-            _ => return none(),
-        },
+    let Some(PyValue::Object(header)) = jwt_json(&header_data)? else {
+        return none();
     };
-    let b64_false =
-        matches!(&header, Header::Known(h) if h.get("b64") == Some(&PyValue::Bool(false)));
-    if b64_false {
+    if header.get("b64") == Some(&PyValue::Bool(false)) {
         // The payload segment must be empty, then decode_complete raises
         // (crit without b64, or no detached_payload): `{}` either way.
         return none();
     }
-    // An Unknown header with b64 false would refuse a non-empty payload
-    // segment and every empty one: `{}` too unless everything below holds.
     let Some(payload) = b64_segment(payload_seg) else {
         return none();
     };
-    if b64_segment(crypto).is_none() {
+    if b64_segment(crypto).is_none() || !header_ok(&header) {
         return none();
     }
-    if let Header::Known(h) = &header {
-        if !header_ok(h) {
-            return none();
-        }
-    } else if payload_seg.is_empty() {
-        return none();
-    }
-    let claims = match py_json_loads_bytes_marked(&payload) {
-        Err(JsonError::Python(_)) => return none(),
-        Err(JsonError::Unsupported(_)) if !starts_object(&payload) => return none(),
-        Err(JsonError::Unsupported(_)) => return Err(ClaimsUnreadable),
-        Ok(v) => match v.value {
-            PyValue::Object(_) if v.surrogates => return Err(ClaimsUnreadable),
-            PyValue::Object(m) => m,
-            _ => return none(),
-        },
-    };
-    match header {
-        Header::Known(_) => Ok(claims),
-        Header::Unknown => Err(ClaimsUnreadable),
+    match jwt_json(&payload)? {
+        Some(PyValue::Object(claims)) => Ok(claims),
+        _ => none(),
     }
 }
 

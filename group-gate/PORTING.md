@@ -120,7 +120,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `leaf_user(leaf)` (3404) | `certs::leaf_user(Option<&Cert>) -> Result<Option<String>, Crash>` | `certs_vectors_leaves` |
 | `bound_cert_method(leaf, username)` (3419) | `certs::bound_cert_method(Option<&Cert>, &str, now: f64, &Revocation, log) -> Result<Option<Method>, Crash>` | `certs_vectors_bound` (3024: 7 revocation states × users × clocks × 2 configs), `crl_slow_server_does_not_block_requests` |
 | `/metrics` CRL and revoked-file gauges | `crl::gauges(Option<&CrlCache>, &RevokedFile) -> metrics::Gauges` (unreadable file → `None` → `-1`) | `crl::crl_freshness_gauges`, `revoked_file_gauge` |
-| `decode_jwt_payload(token)` (3455) = PyJWT 2.15.1 `jwt.decode(token, options={"verify_signature": False})` | `session::decode_jwt_payload(&str) -> Result<PyMap, ClaimsUnreadable>` (PyJWS `_load` / `_decode_base64url_segment` / `_validate_headers` / `decode_complete` and PyJWT `_decode_payload` ported step by step; own base64url, no crate) | `session_vectors` (2359 tokens: JwtClaimsTest's, hand-made PyJWT edge cases, 2000 seeded mutations), `unreadable_claims_with_impersonation_deny`, `jwt_payload_secret_never_logged` |
+| `decode_jwt_payload(token)` (3455) = PyJWT 2.15.1 `jwt.decode(token, options={"verify_signature": False})` | `session::decode_jwt_payload(&str) -> Result<PyMap, ClaimsUnreadable>` (PyJWS `_load` / `_decode_base64url_segment` / `_validate_headers` / `decode_complete` and PyJWT `_decode_payload` ported step by step; own base64url, no crate) | `session_vectors` (3047 tokens: JwtClaimsTest's, hand-made PyJWT edge cases, 688 unreadable documents × encodings, 2000 seeded mutations), `unreadable_json_is_err_under_every_encoding`, `unreadable_claims_with_impersonation_deny`, `jwt_payload_secret_never_logged` |
 | `json.loads(bytes)` (`detect_encoding`, `decode(enc, 'surrogatepass')`) | `pyjson::py_json_loads_bytes_marked` (surrogates kept as U+FFFD + a flag), `py_json_loads_bytes` (flag → Unsupported) | `session_vectors` (UTF-8 / -sig / UTF-16 / UTF-32 payloads, raw and escaped surrogates) |
 | `log_session_id(claims, user)` (2992) | `session::log_session_id(&PyMap, &str) -> String` | `log_session_id_vectors` (114) |
 | `USERNAME_HEADER`, `session_username`, `TOKEN_HEADERS`, `identity_headers` (3880–3930) | `session::` same names; `identity_headers(&[(String, String)], Option<&str>, bool) -> Vec<(String, String)>` (dict order) | `identity_vectors` (1352: HTTPMessage lists, duplicates, case, latin-1 whitespace) |
@@ -549,18 +549,27 @@ This document tracks the porting progress from the Python implementation to Rust
   BOM is skipped; no str-path BOM check), `surrogatepass` (UTF-8 `ED A0..BF xx`, UTF-16 lone units, UTF-32 surrogate
   units pass into the str). Rust replaces each surrogate (raw or `\uXXXX`-escaped) by U+FFFD and flags it: the scanner
   treats U+FFFD like any other non-structural character, so acceptance and shape are Python's.
-- Difference (deny side, the pyjson class): claims Python returns but this gate can't hold — NaN / Infinity, a lone
-  surrogate, nesting past 127 — are `Err(ClaimsUnreadable)`, never `{}`. **The server task must deny on Err**
-  (else a token with `act` / `pc_imp` would be served as the plain user): both callers (`_impersonation_state`,
-  the claims read for `amr` / `preferred_username` / `sid`) answer the request with a denial, recorded Rust-only.
-  Vectors: 29 such tokens; `unreadable_claims_with_impersonation_deny` (NaN, Infinity, `\ud800`, `\udfff`, a raw
-  UTF-8 surrogate, depth 130, each next to valid `act` / `pc_imp`).
-- Difference (deny side): a header object json.loads accepts and pyjson refuses (NaN / Infinity / nesting past 127)
-  hides `kid` / `crit` / `b64`, so such a token whose segments and payload are otherwise fine is Err even where
-  PyJWT would refuse it (`{}`) or serve it: 33 vectors (22 Python `{}`, 11 Python claims), 178 of 80 718 in a
-  differential fuzz (two more seeds × 40 000 mutations: 0 other differences). A header holding only lone surrogates
-  is exact (they never compare equal to `kid` / `crit` / `b64`). Python 3.15.3 reads 100 000-deep JSON; a token
-  is bounded by the 64 KiB header block (R6), so Python's `RecursionError` (→ `{}`) is unreachable.
+- Rule (fix round 1 ruling): whenever the header or the payload JSON is one json.loads accepts and this gate can't
+  hold — NaN / Infinity, a lone surrogate (raw `surrogatepass` bytes or a `\uXXXX` escape), nesting past 127 —
+  the answer is `Err(ClaimsUnreadable)`, whatever its top-level type and its encoding (UTF-8 with or without BOM,
+  UTF-16 / UTF-32 LE / BE with or without BOM, leading whitespace). Nothing is decided from the raw bytes (fix round
+  1: a "starts with `{`" test on the raw bytes turned BOM / UTF-16 / UTF-32 / whitespace-led documents with NaN next
+  to `act` / `pc_imp` into `Ok({})` — an impersonated token served as the plain user). The header is read when
+  PyJWT reads it (after the dot and base64 checks); the payload only once the header, segments, `kid` / `crit` /
+  `b64` passed, like PyJWT. **The server task must deny on Err** (both callers: `_impersonation_state` and the
+  claims read for `amr` / `preferred_username` / `sid`), recorded Rust-only.
+- Difference (deny side, the pyjson class): where Python returns claims this gate can't hold, Rust's Err is the only
+  safe answer (253 vectors). Recorded deny-side classes where Rust is Err and Python is not: (a) a non-object
+  header / payload holding such a value (Python `{}`: "must be a json object"); (b) an unreadable header whose token
+  Python refuses later (`kid` / `crit` / `b64`, a bad payload / crypto segment: Python `{}`) or serves (only the
+  header unreadable: Python claims this gate could hold); (c) the value sits only in an overwritten duplicate key
+  (`{"z": NaN, "z": 1}`: Python's dict never holds it; pyjson's scan sees it). 509 of 3047 vectors (the oracle's
+  `rust_err` flag computes all of it over every pair, duplicates included); differential fuzz of two more seeds ×
+  40 000 mutations (82 094 tokens): 0 allow-side, 0 other differences, 1823 deny-side.
+  `unreadable_json_is_err_under_every_encoding` (NaN, ±Infinity, `\ud800`, depth 130 × ten encodings × leading
+  whitespace, header and payload, objects next to valid `act` / `pc_imp` and arrays; a raw surrogate behind a BOM)
+  and `unreadable_claims_with_impersonation_deny`. Python 3.15.3 reads 100 000-deep JSON; a token is bounded by the
+  64 KiB header block (R6), so Python's `RecursionError` (→ `{}`) is unreachable.
 - `ClaimsUnreadable` carries no token text (`jwt_payload_secret_never_logged`).
 - `stepup_url` takes `domain` (Python's `DOMAIN` global); `return_path` / `stepup_url` paths are the latin-1 str
   Python sees; `quote_plus` encodes UTF-8 bytes like `urlencode`.
@@ -719,8 +728,8 @@ configurations, 100 leaves (parse / serial / validity / `leaf_user` / `leaf_meth
 3024 binding cases over 7 revocation states, 43 header encodings, 126 Info headers, 445 + 110 hex serials, 30
 revoked files, 50 CRLs, 10 coverage scenarios, 1567 leaf and 1428 CRL byte mutations. `pki:<name>`: 13 PEM
 fixtures in `tests/fixtures/pki/` (public certificates and CRLs only; `.gitignore` lets them in).
-`session` (`oracle_session.py`, seed 1111): 2359 tokens through `decode_jwt_payload` and PyJWT itself (exception
-class, `header_unsupported`, `unsupported`, else `repr(claims)`), 1352 identity-header cases, 5224 `return_path`
+`session` (`oracle_session.py`, seed 1111): 3047 tokens through `decode_jwt_payload` and PyJWT itself (exception
+class, `header_unsupported`, `payload_unsupported`, `rust_err`, `unsupported`, else `repr(claims)`), 1352 identity-header cases, 5224 `return_path`
 and 2080 `stepup_url` calls, the URL helpers for 6 domains, 4480 `signout_refusal` cases, 114 `log_session_id`.
 `pages` (`oracle_pages.py`, seed 1112): per module loaded with PORTCULLIS_DOMAIN `example.com`, `a-b.example.org`,
 `""`, `bad_domain`, `<b>"x'&.com` — the constants and CSPs, `_safe_url` over 755 URLs × 3 `domains` lists, and every

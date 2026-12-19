@@ -66,36 +66,30 @@ fn session_vectors() {
     for c in v["jwt"].as_array().unwrap() {
         let t = s(&c["token"]);
         let got = decode_jwt_payload(t);
-        let header_unsupported = c["header_unsupported"].as_bool().unwrap();
-        if c["python_error"].is_null() {
-            if c["unsupported"].as_bool().unwrap() || header_unsupported {
-                assert!(got.is_err(), "{t:?}: {got:?}");
-                if !c["unsupported"].as_bool().unwrap() {
-                    deny_side += 1;
-                }
-                err += 1;
-            } else {
-                let m = got.unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
-                assert_eq!(py_repr_value(&PyValue::Object(m)), s(&c["repr"]), "{t:?}");
-                ok += 1;
+        let python_claims_unreadable =
+            c["python_error"].is_null() && c["unsupported"].as_bool().unwrap();
+        if c["rust_err"].as_bool().unwrap() {
+            // Fix round 1 ruling: any header / payload JSON json.loads
+            // accepts and pyjson can't hold is Err, whatever its type.
+            assert!(got.is_err(), "{t:?}: {got:?}");
+            err += 1;
+            if !python_claims_unreadable {
+                // Recorded deny-side class: Python returned {} or claims
+                // this gate could hold, Rust denies.
+                deny_side += 1;
             }
+        } else if c["python_error"].is_null() {
+            let m = got.unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+            assert_eq!(py_repr_value(&PyValue::Object(m)), s(&c["repr"]), "{t:?}");
+            ok += 1;
         } else {
-            match got {
-                Ok(m) => {
-                    assert!(m.is_empty(), "{t:?}");
-                    empty += 1;
-                }
-                Err(_) => {
-                    // Recorded deny-side class: a header object json.loads
-                    // accepts and pyjson refuses; Python failed later.
-                    assert!(header_unsupported, "{t:?}");
-                    deny_side += 1;
-                }
-            }
+            let m = got.unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+            assert!(m.is_empty(), "{t:?}");
+            empty += 1;
         }
     }
-    assert!(ok > 200 && empty > 1900 && err > 20, "{ok} {empty} {err}");
-    assert!(deny_side < 40, "{deny_side}");
+    assert!(ok > 200 && empty > 1900 && err > 500, "{ok} {empty} {err}");
+    assert!(deny_side > 0, "{deny_side}");
 }
 
 #[test]
@@ -124,6 +118,87 @@ fn unreadable_claims_with_impersonation_deny() {
     assert!(decode_jwt_payload(&token(&raw)).is_err());
     let deep = format!("{{{imp}, \"x\": {}{}}}", "[".repeat(130), "]".repeat(130));
     assert!(decode_jwt_payload(&token(deep.as_bytes())).is_err());
+}
+
+/// `text` as json.loads(bytes) may receive it: (name, bytes).
+fn encodings(text: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let u16s: Vec<u16> = text.encode_utf16().collect();
+    let le16: Vec<u8> = u16s.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let be16: Vec<u8> = u16s.iter().flat_map(|u| u.to_be_bytes()).collect();
+    let le32: Vec<u8> = text
+        .chars()
+        .flat_map(|c| u32::from(c).to_le_bytes())
+        .collect();
+    let be32: Vec<u8> = text
+        .chars()
+        .flat_map(|c| u32::from(c).to_be_bytes())
+        .collect();
+    let with = |bom: &[u8], body: &[u8]| [bom, body].concat();
+    vec![
+        ("utf-8", text.as_bytes().to_vec()),
+        ("utf-8 bom", with(b"\xef\xbb\xbf", text.as_bytes())),
+        ("utf-16-le", le16.clone()),
+        ("utf-16-be", be16.clone()),
+        ("utf-16 bom le", with(b"\xff\xfe", &le16)),
+        ("utf-16 bom be", with(b"\xfe\xff", &be16)),
+        ("utf-32-le", le32.clone()),
+        ("utf-32-be", be32.clone()),
+        ("utf-32 bom le", with(b"\xff\xfe\x00\x00", &le32)),
+        ("utf-32 bom be", with(b"\x00\x00\xfe\xff", &be32)),
+    ]
+}
+
+#[test]
+fn unreadable_json_is_err_under_every_encoding() {
+    // Fix round 1 (Critical): the test for "is it an object" read the raw
+    // bytes, so a BOM / UTF-16 / UTF-32 / leading-whitespace document with
+    // NaN next to act / pc_imp came back as Ok({}). Now any document
+    // json.loads accepts and pyjson can't hold is Err.
+    let imp = format!(
+        r#""act": {{"sub": "admin"}}, "pc_imp": {{"id": "0f3c{}", "until": 1800000000}}"#,
+        "a".repeat(28)
+    );
+    let hdr = b64(br#"{"alg": "RS256"}"#);
+    let deep = format!("{}{}", "[".repeat(130), "]".repeat(130));
+    for bad in ["NaN", "Infinity", "-Infinity", r#""\ud800""#, deep.as_str()] {
+        for lead in ["", " \n\t\r"] {
+            let payload = format!("{lead}{{{imp}, \"z\": {bad}}}");
+            let header = format!("{lead}{{\"alg\": \"RS256\", \"z\": {bad}}}");
+            let array = format!("{lead}[{bad}]");
+            let good_payload = b64(format!("{{{imp}}}").as_bytes());
+            for (enc, bytes) in encodings(&payload) {
+                let t = format!("{hdr}.{}.c2ln", b64(&bytes));
+                assert!(
+                    decode_jwt_payload(&t).is_err(),
+                    "payload {enc} {lead:?} {bad}"
+                );
+            }
+            for (enc, bytes) in encodings(&header) {
+                let t = format!("{}.{good_payload}.c2ln", b64(&bytes));
+                assert!(
+                    decode_jwt_payload(&t).is_err(),
+                    "header {enc} {lead:?} {bad}"
+                );
+            }
+            for (enc, bytes) in encodings(&array) {
+                let t = format!("{hdr}.{}.c2ln", b64(&bytes));
+                assert!(decode_jwt_payload(&t).is_err(), "array payload {enc} {bad}");
+                let t = format!("{}.{good_payload}.c2ln", b64(&bytes));
+                assert!(decode_jwt_payload(&t).is_err(), "array header {enc} {bad}");
+            }
+        }
+    }
+    // A raw UTF-8 surrogate (surrogatepass) behind a BOM.
+    let mut raw = b"\xef\xbb\xbf".to_vec();
+    raw.extend_from_slice(format!("{{{imp}, \"z\": \"").as_bytes());
+    raw.extend_from_slice(b"\xed\xa0\x80\"}");
+    assert!(decode_jwt_payload(&format!("{hdr}.{}.c2ln", b64(&raw))).is_err());
+    // The same documents without the unreadable value are read.
+    for (enc, bytes) in encodings(&format!(" {{{imp}}}")) {
+        let m = decode_jwt_payload(&format!("{hdr}.{}.c2ln", b64(&bytes)))
+            .unwrap_or_else(|e| panic!("{enc}: {e}"));
+        assert!(impersonation_claims(&m).unwrap().0, "{enc}");
+    }
 }
 
 #[test]

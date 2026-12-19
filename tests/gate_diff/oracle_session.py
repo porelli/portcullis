@@ -12,11 +12,14 @@
   Infinity, lone surrogate escapes, deep nesting, big ints, the
   4300-digit limit, duplicate keys) and SEEDED mutations of valid tokens
   (characters inserted / deleted / replaced, segments added / dropped,
-  padding). Per token: PyJWT's exception class (or none), whether the
-  header was a JSON object json.loads accepts but pyjson refuses
-  (NaN / Infinity / nesting past 127: `header_unsupported`), whether the
-  returned claims hold something pyjson refuses (`unsupported`: NaN /
-  Infinity, a lone surrogate, nesting past 127), else repr(claims);
+  padding), and (fix round 1) NaN / Infinity / deep nesting / lone
+  surrogates under every encoding json.loads(bytes) detects, in the header
+  and in the payload, next to valid act / pc_imp. Per token: PyJWT's
+  exception class (or none); whether the header JSON (any type) json.loads
+  accepts holds NaN / Infinity, nesting past 127 or a lone surrogate
+  (`header_unsupported`); the same for the payload JSON when PyJWT read it
+  (`payload_unsupported`); `rust_err` = either (Rust's answer is then Err);
+  else for accepted tokens repr(claims);
 - `session_username` / `identity_headers(headers, groups, omit_tokens)`
   over http.client.HTTPMessage header lists;
 - `return_path(raw_uri, method)` over SigninPart2Test's paths and SEEDED
@@ -91,7 +94,8 @@ IMP = '"act": {"sub": "root"}, "pc_imp": {"id": "' + IMP_ID + '", "until": 18000
 
 
 def _value_flags(v):
-    """(deep, surrogate): nesting past 127; a lone surrogate in any str."""
+    """(deep, surrogate): nesting past 127; a lone surrogate in any str.
+    Objects are dicts or `_Pairs` (every pair kept)."""
     deep = surrogate = False
     stack = [(v, 1 if isinstance(v, (dict, list)) else 0)]
     while stack:
@@ -100,8 +104,8 @@ def _value_flags(v):
             deep = True
         if isinstance(x, str):
             surrogate |= any(0xD800 <= ord(c) <= 0xDFFF for c in x)
-        elif isinstance(x, dict):
-            for k, y in x.items():
+        elif isinstance(x, (dict, _Pairs)):
+            for k, y in (x.items() if isinstance(x, dict) else x):
                 surrogate |= any(0xD800 <= ord(c) <= 0xDFFF for c in k)
                 stack.append((y, depth + 1 if isinstance(y, (dict, list)) else depth))
         elif isinstance(x, list):
@@ -110,15 +114,21 @@ def _value_flags(v):
     return deep, surrogate
 
 
+class _Pairs(list):
+    """Every (key, value) pair of an object, duplicates included."""
+
+
 def _loads_flags(data: bytes):
     """json.loads(data) as PyJWT calls it: None when it raises, else
-    (value, constant seen, deep, surrogate)."""
-    seen = []
+    (value, constant seen, deep, surrogate) — the flags over every pair,
+    overwritten duplicate keys' values included."""
     try:
-        v = json.loads(data, parse_constant=lambda c: seen.append(c) or float("nan"))
+        v = json.loads(data)
     except (ValueError, RecursionError):
         return None
-    deep, sur = _value_flags(v)
+    seen = []
+    tree = json.loads(data, parse_constant=lambda c: seen.append(c) or float("nan"), object_pairs_hook=_Pairs)
+    deep, sur = _value_flags(tree)
     return v, bool(seen), deep, sur
 
 
@@ -136,10 +146,13 @@ def _jwt_case(gg, token):
     claims = gg.decode_jwt_payload(token)
     try:
         jwt.decode(token, options={"verify_signature": False})
-        err = None
+        err, msg = None, ""
     except jwt.PyJWTError as e:
-        err = type(e).__name__
+        err, msg = type(e).__name__, str(e)
     case["python_error"] = err
+    # header_unsupported: the header segment decodes and json.loads accepts
+    # it, but it holds NaN / Infinity, nesting past 127 or a lone surrogate
+    # (any top-level type): Rust answers Err (fix round 1 ruling).
     hu = False
     segs = _segments(token)
     if segs is not None:
@@ -149,19 +162,59 @@ def _jwt_case(gg, token):
             hd = None
         if hd is not None:
             r = _loads_flags(hd)
-            if r is not None and isinstance(r[0], dict) and (r[1] or r[2]):
+            if r is not None and (r[1] or r[2] or r[3]):
                 hu = True
     case["header_unsupported"] = hu
+    # payload_unsupported: PyJWT reached json.loads(payload), which accepted
+    # it, and it holds the same (any top-level type).
+    pu = False
+    if err is None or msg == "Invalid payload string: must be a json object":
+        payload = jwt.api_jws._jws_global_obj._load(token)[0]
+        r = _loads_flags(payload)
+        pu = r is not None and (r[1] or r[2] or r[3])
+    case["payload_unsupported"] = pu
+    case["rust_err"] = hu or pu
     if err is not None:
         assert claims == {}, token
         return case
-    payload = jwt.api_jws._jws_global_obj._load(token)[0]
-    r = _loads_flags(payload)
-    unsupported = r[1] or r[2] or r[3]
-    case["unsupported"] = unsupported
-    if not unsupported:
+    case["unsupported"] = pu
+    if not pu:
         case["repr"] = repr(claims)
     return case
+
+
+ENCODINGS = ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"]
+BADS = ["NaN", "Infinity", "-Infinity", "[" * 130 + "]" * 130, '"\\ud800"', '"\ud800"', '"\udfff x"']
+LEADS = ["", " \n\t\r"]
+
+
+def _enc(text, enc):
+    return text.encode(enc, "surrogatepass")
+
+
+def _encoded_unsupported_tokens():
+    """Fix round 1: what json.loads(bytes) accepts and pyjson refuses, under
+    every encoding (BOM or not) and leading whitespace, in the header and in
+    the payload, each next to valid act / pc_imp; non-object ones too."""
+    hdr = json.dumps(HDR)
+    imp = "{" + IMP + "}"
+    out = []
+    for enc in ENCODINGS:
+        for lead in LEADS:
+            for bad in BADS:
+                payload = lead + "{" + IMP + ', "z": ' + bad + "}"
+                header = lead + '{"alg": "RS256", "z": ' + bad + "}"
+                out.append(f"{b64(hdr.encode())}.{b64(_enc(payload, enc))}.c2ln")
+                out.append(f"{b64(_enc(header, enc))}.{b64(imp.encode())}.c2ln")
+                out.append(f"{b64(_enc(header, enc))}.{b64(_enc(imp, enc))}.c2ln")
+                # Duplicate key: the unreadable value overwritten.
+                dup = lead + "{" + IMP + ', "z": ' + bad + ', "z": 1}'
+                out.append(f"{b64(hdr.encode())}.{b64(_enc(dup, enc))}.c2ln")
+                # Non-objects (Python: {}; Rust: Err).
+                out.append(f"{b64(hdr.encode())}.{b64(_enc(lead + '[' + bad + ']', enc))}.c2ln")
+                out.append(f"{b64(_enc(lead + '[' + bad + ']', enc))}.{b64(imp.encode())}.c2ln")
+            out.append(f"{b64(hdr.encode())}.{b64(_enc(lead + imp, enc))}.c2ln")
+    return out
 
 
 def _jwt_tokens(rng):
@@ -226,6 +279,7 @@ def _jwt_tokens(rng):
                 b'{"a": 1}\r\n', b'  {"a": 1}  ', b'{"a": 1}\x0b', b'\x0c{"a": 1}', b'{"a":"\t"}', b'{"a": [1,]}',
                 b'{"a": .5}', b'{"a": 01}', b'{"a": 1E5}', b'{"a": -1e-400}', b'{"a": "\\u00e9\\n\\/"}']:
         toks.append(f"{b64(json.dumps(HDR).encode())}.{b64(raw)}.c2ln")
+    toks += _encoded_unsupported_tokens()
     # Base64url rules on each segment.
     hb, pb = json.dumps(HDR).encode(), pj
     for hs in [b64(hb), b64p(hb), b64(hb) + "=", b64(hb) + "==", b64(hb) + "===", b64(hb) + "====",
