@@ -684,6 +684,92 @@ fn log_port_whole_request_deadline() {
     assert_eq!(Port::start(&format!("{root2}/opened")).get("").0, 200);
 }
 
+/// The raw answer to `req` on an open connection, `Date` dropped, and when
+/// it arrived.
+fn raw_answer(c: &mut TcpStream, req: &[u8]) -> (Vec<u8>, Instant) {
+    c.write_all(req).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut raw = Vec::new();
+    let _ = c.read_to_end(&mut raw);
+    let at = Instant::now();
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let kept: Vec<&str> = text
+        .split("\r\n")
+        .filter(|l| !l.starts_with("Date: "))
+        .collect();
+    (kept.join("\r\n").into_bytes(), at)
+}
+
+/// Fix round 1 (review Important 1): `_LOG_READ_LOCK` is held until the
+/// answer is written. A client that never reads a ~4 MB answer holds it; a
+/// request made meanwhile waits for it as long as Python's
+/// `acquire(timeout=deadline - now)` and is never served meanwhile; once the
+/// first client is gone the next request is served. The busy answer's bytes
+/// are pinned by `log_server`'s unit test `busy_answer_while_the_lock_is_held`.
+#[test]
+fn second_request_busy_while_first_answer_unread() {
+    const BUSY: &[u8] =
+        b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\n\
+Content-Length: 5\r\nCache-Control: no-store\r\n\r\nbusy\n";
+    let root = tmpdir("busy");
+    let dir = format!("{root}/opened");
+    let ua = "u".repeat(64000);
+    let docs: Vec<Value> = (0..62)
+        .map(|i| {
+            let mut d = line(
+                &format!("2026-11-18T10:{:02}:{:02}Z", i / 60, i % 60),
+                "a.example.com",
+            );
+            d["ua"] = json!(ua);
+            d
+        })
+        .collect();
+    write_day(&dir, "2026-11-18", &docs, b"");
+    let on_disk = std::fs::read(format!("{dir}/2026-11-18.jsonl")).unwrap();
+    assert!(on_disk.len() > 3_900_000 && on_disk.len() < 4 << 20);
+    let deadline = Duration::from_secs(3);
+    let limits = LogServerLimits {
+        deadline,
+        ..LogServerLimits::default()
+    };
+    let port = Port::start_with(&dir, limits);
+    let get = b"GET /v1/log HTTP/1.0\r\n\r\n";
+    // B connects first, so its deadline ends before A's; idle.
+    let mut b = TcpStream::connect(port.addr).unwrap();
+    let b_accepted = Instant::now();
+    std::thread::sleep(Duration::from_millis(200));
+    // A asks for the whole file and never reads: its answer can't be
+    // written, so it holds the lock until its own deadline.
+    let mut a = TcpStream::connect(port.addr).unwrap();
+    a.write_all(get).unwrap();
+    std::thread::sleep(Duration::from_millis(1300));
+    // B asks while A's answer is unread: Python's acquire(timeout=deadline -
+    // now) waits until B's deadline, which is also when B's deadline timer
+    // shuts B's connection down. Which of the two comes first is a race in
+    // Python too (measured with group-gate.py: 5 of 6 rounds nothing, 1 the
+    // busy answer), so either is Python's; served is never.
+    let sent = Instant::now();
+    let (answer, at) = raw_answer(&mut b, get);
+    let since_accept = at.duration_since(b_accepted);
+    assert!(
+        answer.is_empty() || answer == BUSY,
+        "while the first answer is unread, after {:?}: {:?}",
+        at.duration_since(sent),
+        String::from_utf8_lossy(&answer[..answer.len().min(200)])
+    );
+    assert!(
+        since_accept >= deadline - Duration::from_millis(150)
+            && since_accept < deadline + Duration::from_secs(1),
+        "answered {since_accept:?} after the accept, not at its deadline"
+    );
+    // A gone (its own deadline frees the lock): the next request is served.
+    drop(a);
+    std::thread::sleep(Duration::from_millis(700));
+    let (code, _, body) = port.get("");
+    assert_eq!(code, 200);
+    assert_eq!(body, on_disk);
+}
+
 fn day_ago(age: i64) -> String {
     let (y, m, d) = civil_from_days(unix_now().div_euclid(86400) - age).unwrap();
     format!("{y:04}-{m:02}-{d:02}")

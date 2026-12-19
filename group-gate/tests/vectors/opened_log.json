@@ -9409,6 +9409,38 @@
       "query": "from=2026-11-18T10:00:00.%D9%A5Z"
     },
     {
+      "cursor": null,
+      "from_key": "0001-01-01T00:00:00Z",
+      "limit": 1000,
+      "query": "from=0000-12-31T24:00:00Z"
+    },
+    {
+      "cursor": null,
+      "from_key": "0001-01-01T00:00:01Z",
+      "limit": 1000,
+      "query": "from=0000-12-31T24:00:00.5Z"
+    },
+    {
+      "cursor": null,
+      "from_key": "0001-01-01T05:00:00Z",
+      "limit": 1000,
+      "query": "from=0000-12-31T24:00:00-05:00"
+    },
+    {
+      "error": "from must be an RFC 3339 timestamp",
+      "query": "from=0000-12-31T24:00:00%2B05:00"
+    },
+    {
+      "cursor": null,
+      "from_key": "0001-01-01T00:00:00Z",
+      "limit": 1000,
+      "query": "from=0000-12-31T24:00:00%2B00:00"
+    },
+    {
+      "error": "from must be an RFC 3339 timestamp",
+      "query": "from=0000-12-30T24:00:00Z"
+    },
+    {
       "cursor": [
         "2026-11-18",
         0,
@@ -9444,15 +9476,17 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=1969-12-31T23%3A59%3A59.999999Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo&from=9.999-12-31T24%3A00%3A00Z&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=1969-12-31T23%3A59%3A59.999999Z"
     },
     {
       "error": "malformed query",
       "query": "limit=0&from=2026-11-18T10%3A00%3A00Z%0A&from=2026-11-18T10:00:00.000001Z&limit=0&from=2026-11-18T24%3A00%3A00Z"
     },
     {
-      "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z"
+      "cursor": null,
+      "from_key": "2024-03-01T00:00:00Z",
+      "limit": 1000,
+      "query": "from=2024-02-29T24%3A00%3A00Z"
     },
     {
       "error": "malformed query",
@@ -9468,11 +9502,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-13-40T10:00:00Z&from=2026-11-18T10:00:00 01:00&from=2026-11-18&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z"
+      "query": "from=2026-13-40T10:00:00Z&from=2026-11-18T10:00:00 01:00&from=2026-11-18&from=9.999-12-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00:00:00-00:01&from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z&from=2026-11-18T10:00:00.\u0665Z&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z"
+      "query": "from=0001-01-01T00:00:00-00:01&from=0001-01-01T00-%3A00%3A00-00%3A01&from=2026-11-18T10:00:00.\u0665Z&from=9.999-12-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -9480,7 +9514,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=226-11-18T10%3A00%3A00.5z&from=Z2026-11-18T-0%3A00%3A00.5Z&from=2026-11-18T10:00:00.0000001Z&from=2026-11-18"
+      "query": "from=0001-01-01T00%3A00%3A0%0A0-00601&from=0000-13-31T24%3A00%3A00Z&from=2026-11-18T10:00:00.0000001Z&from=2026-11-18"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -9488,19 +9522,19 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&from=2026-11-18T10:00:00.000000000Z&from=2026-11-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A00"
+      "query": "from=9.999-12-31T24%3A00%3A00Z&from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10:00:00.000000000Z&from=2026-11-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A00"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z"
+      "query": "from=0000-12-31T24%3A00%3A00%2B05%3A00"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwf&from=0001-01-01T00%3A00%3A00-.00%3A01&from=9999-12-31T23%3A59%3A59.5Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwf&from=Z2026-11-18T-0%3A00%3A00.5Z&from=9999-12-31T23%3A59%3A59.5Z"
     },
     {
       "error": "unknown parameter 'x'",
-      "query": "x=1&from=Z2026-11-18T-0%3A00%3A00.5Z"
+      "query": "x=1&from=0000-13-31T24%3A00%3A00Z"
     },
     {
       "error": "from and cursor together",
@@ -9508,11 +9542,11 @@
     },
     {
       "error": "malformed query",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=2026-11-18T10-%3A00%3A00.000001Z&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor="
+      "query": "from=0000-12-31T24%3A00%3A00-05%3A00&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=2025-02-29T24%3A00%3A00Z&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor="
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00.0000010Z&from=Z2026-11-18T-0%3A00%3A00.5Z"
+      "query": "from=2026-11-18T10:00:00.0000010Z&from=0000-13-31T24%3A00%3A00Z"
     },
     {
       "error": "malformed cursor",
@@ -9528,23 +9562,23 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=202602-29T10%3A00%3A0%3AZ&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z"
+      "query": "from=2026-11-18t10%3A00%0A%3A00z&from=0000-12-31T24%3A00%3A00-05%3A00"
     },
     {
       "error": "malformed query",
-      "query": "from=026-11-18T10%3A00%3A00000000000Z&from=2026-11-18T10:60:00Z&from=2026-12-31T24%3A00%3A00Z&from=2024-02-29T10:00:00Z&from=2026-11-18T10:00:00.0000001Z"
+      "query": "from=0000-12-31T24%3A00%3A00-23%3A59&from=2026-11-18T10:60:00Z&from=2026-12-31T24%3A00%3A00Z&from=2024-02-29T10:00:00Z&from=2026-11-18T10:00:00.0000001Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A60Z&from=9999-12-31T23%3A59%3A59.9999991Z&from=2026-11-18t10%3A00%0A%3A00z"
+      "query": "from=2026-11-18T10%3A00%3A60Z&from=9999-12-31T23%3A59%3A59.9999991Z&from=0000-12-31T24%3A00%3A00%2B00%3A01"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-13-40T10%3A00%3A00Z&from=2026-11-10T10%3A00%3A%C2%B200Z&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw&cursor=Z2cyfDIwMjYtMTEtMTh8MHww"
+      "query": "from=2026-13-40T10%3A00%3A00Z&from=0000-12-30T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw&cursor=Z2cyfDIwMjYtMTEtMTh8MHww"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-10T10%3A00%3A%C2%B200Z&from="
+      "query": "from=0000-12-30T24%3A00%3A00Z&from="
     },
     {
       "error": "a parameter given twice",
@@ -9552,11 +9586,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T24%3At0000.5Z&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
+      "query": "from=9999-12-31T3%3A59%3A59.5-&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00.000000000Z&from=2026-13-40T1.%3A00%3A00Z&from=9999-12-31T24:00:00Z&from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B23%3A60"
+      "query": "from=2026-11-18T10%3A00%3A00.000000000Z&from=0000-12-31T24%3A00%3A00.0000001Z&from=9999-12-31T24:00:00Z&from=0000-11-30T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B23%3A60"
     },
     {
       "error": "malformed cursor",
@@ -9564,7 +9598,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=0001-01-01T00:00:00%2B23:59&from=2026-11-18T10%3A00%3A00.0000001T&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ&from=2026-11-18T10%3A60%3A00Z&from=2026-11-18T24%3A00%3A01Z"
+      "query": "from=0001-01-01T00:00:00%2B23:59&from=0000-02-29T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ&from=2026-11-18T10%3A60%3A00Z&from=2026-11-18T24%3A00%3A01Z"
     },
     {
       "error": "malformed cursor",
@@ -9572,7 +9606,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=99999-1Z-31T23%3A59%3A59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=2025-04-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo"
     },
     {
       "error": "a parameter given twice",
@@ -9580,15 +9614,15 @@
     },
     {
       "error": "malformed query",
-      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z&from=9999-12-31T23%3A59%3A59.999999Z&from=0001-01-01T00:00:00%2B23:59&from=Z2026-11-18T-0%3A00%3A00.5Z&from"
+      "query": "from=0000-12-31T24%3A00%3A00%2B05%3A00&from=9999-12-31T23%3A59%3A59.999999Z&from=0001-01-01T00:00:00%2B23:59&from=0000-13-31T24%3A00%3A00Z&from"
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA==&from=2026-11-18%2010%3A00%3A00Z&from=99999-1Z-31T23%3A59%3A59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw="
+      "query": "cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA==&from=2026-11-18%2010%3A00%3A00Z&from=2025-04-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw="
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0&from=2026-11-18T10%3A00%3A00.123456789Z&from=2026-11-18T10%3A00%3A00%2B23%3A60&from"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&from=026-11-18T10%3A00%3A00000000000Z&from=2026-11-18T10%3A00%3A00.123456789Z&from=2026-11-18T10%3A00%3A00%2B23%3A60&from"
     },
     {
       "error": "a parameter given twice",
@@ -9596,7 +9630,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z"
+      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -9620,7 +9654,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=202-13-40T10%3A0%3A00Z&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z"
+      "query": "from=2026-13-40T1.%3A00%3A00Z&from=026-11-18T10%3A00%3A00000000000Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -9632,7 +9666,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=2026-11-1810%3A00%3A00.0000000006Z&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw"
+      "query": "from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw"
     },
     {
       "error": "a parameter given twice",
@@ -9676,7 +9710,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=20%C2%B226-%203-40T10%3A00%3A00Z&from=0000-01-01T00%3A00%3A00Z"
+      "query": "from=2025-04-30T24%3A00%3A00Z&from=0000-01-01T00%3A00%3A00Z"
     },
     {
       "error": "from and cursor together",
@@ -9684,7 +9718,7 @@
     },
     {
       "error": "from and cursor together",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA&from=226-11-18T10%3A00%3A00.5z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA&from=0001-01-01T00%3A00%3A0%0A0-00601"
     },
     {
       "error": "a parameter given twice",
@@ -9692,7 +9726,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.Z&from=2026-11-18t10%3A00%0A%3A00z&from=9999-12-31T3%3A59%3A59.5-"
+      "query": "from=2026-11-18T10%3A00%3A00.Z&from=0000-12-31T24%3A00%3A00%2B00%3A01&from=0000-12-32T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -9711,11 +9745,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB&from=2026-12-31T24%3A00%3A00Z"
+      "query": "from=0000-12-31T24%3A00%3A00.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB&from=2026-12-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18&from=2026-11-18T10%3A00%3A00.0000001Z&from=22026-11-18t10%3A00%3A0%D9%A9z&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ"
+      "query": "from=2026-11-18&from=2026-11-18T10%3A00%3A00.0000001Z&from=0000-12-31T24%3A00%3A00%2B05%3A00&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ"
     },
     {
       "error": "malformed query",
@@ -9735,7 +9769,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=2026-11-18T10-%3A00%3A00.000001Z&from=2026-11-18T10%3A00%3A00%2B24%3A00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=2025-02-29T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B24%3A00"
     },
     {
       "error": "limit must be 1-10000",
@@ -9771,7 +9805,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=***&from=2026-11-18t10%3A00%0A%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z"
+      "query": "cursor=***&from=0000-12-31T24%3A00%3A00%2B00%3A01&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=9.999-12-31T24%3A00%3A00Z"
     },
     {
       "cursor": null,
@@ -9781,23 +9815,23 @@
     },
     {
       "error": "malformed query",
-      "query": "limit=10000&from=2026-11-18T10%3A00%3A00%2001%3A00&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10T00%3A0%D9%A9Z&from=2026-11-18T10%3A00%3A00.5%0A&from=2026-11-18T10%3A00%3A00.5%0A"
+      "query": "limit=10000&from=2026-11-18T10%3A00%3A00%2001%3A00&from=2026-11-10T10%3A00%3A%C2%B200Z&from=2026-11-18T10%3A00%3A00.5%0A&from=2026-11-18T10%3A00%3A00.5%0A"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=2024-02-29T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA"
     },
     {
       "error": "malformed query",
-      "query": "from=9999-12-31T23%3A59%3A59.999999Z&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&from=9999-12-31T23:59:59-23:59&from=2026-11-18T10:00:00.000000000Z&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA"
+      "query": "from=9999-12-31T23%3A59%3A59.999999Z&from=2024-02-29T24%3A00%3A00Z&from=9999-12-31T23:59:59-23:59&from=2026-11-18T10:00:00.000000000Z&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18&from=2026-11-18T10%3A00%3A00Z%0A&from=9999-12-31T23%3A59%3A59-23%3A59&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&from=9999-12-31T23%3A59%3A59-23%3A59"
+      "query": "from=2026-11-18&from=2026-11-18T10%3A00%3A00Z%0A&from=9999-12-31T23%3A59%3A59-23%3A59&from=9.999-12-31T24%3A00%3A00Z&from=9999-12-31T23%3A59%3A59-23%3A59"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00.1234567890Z&from=2026-11-18T10:00:00Z\n&from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z"
+      "query": "from=2026-11-18T10:00:00.1234567890Z&from=2026-11-18T10:00:00Z\n&from=0001-01-01T00-%3A00%3A00-00%3A01"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -9813,15 +9847,15 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T24%3At0000.5Z&from=9999-12-31T23:59:59.999999Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
+      "query": "from=9999-12-31T3%3A59%3A59.5-&from=9999-12-31T23:59:59.999999Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00 01:00&from=2026-11-18T10%3A00%3A00.Z&from=99999-1Z-31T23%3A59%3A59.999999Z&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA&limit=10000"
+      "query": "from=2026-11-18T10:00:00 01:00&from=2026-11-18T10%3A00%3A00.Z&from=2025-04-31T24%3A00%3A00Z&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA&limit=10000"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-02-29T10%3A00%3A00Z&from=Z2026-11-18T-0%3A00%3A00.5Z&from=202-13-40T10%3A0%3A00Z"
+      "query": "from=2026-02-29T10%3A00%3A00Z&from=0000-13-31T24%3A00%3A00Z&from=2026-13-40T1.%3A00%3A00Z"
     },
     {
       "error": "from and cursor together",
@@ -9829,7 +9863,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=Z2026-11-18T-0%3A00%3A00.5Z&from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.5Z&cursor=AAAA"
+      "query": "from=0000-13-31T24%3A00%3A00Z&from=0000-11-30T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.5Z&cursor=AAAA"
     },
     {
       "error": "a parameter given twice",
@@ -9853,11 +9887,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&from=2026-11-18t10%3A00%3A00z&from=2026-11-1810%3A00%3A00.0000000006Z"
+      "query": "cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&from=2026-11-18t10%3A00%3A00z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw=&from=0001-01-01T00%3A00%3A0%0A0-00601&from=%202026-11-18T10%3A00%3A00Z"
+      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw=&from=0000-12-31T24%3A00%3A00Z&from=%202026-11-18T10%3A00%3A00Z"
     },
     {
       "error": "malformed cursor",
@@ -9885,15 +9919,15 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxAjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwf&from=202-13-40T10%3A0%3A00Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxAjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwf&from=2026-13-40T1.%3A00%3A00Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18t10%3A00%3A00z&from=2026-11-18T10%3A00%3A00.123456789Z&from=9999-12-31T3%3A59%3A59.5-&x"
+      "query": "from=2026-11-18t10%3A00%3A00z&from=2026-11-18T10%3A00%3A00.123456789Z&from=0000-12-32T24%3A00%3A00Z&x"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.5Z"
+      "query": "from=0000-12-31T24%3A00%3A00-05%3A00&from=2026-11-18T10%3A00%3A00.5Z"
     },
     {
       "error": "malformed query",
@@ -9901,11 +9935,11 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&from=026-11-18T10%3A00%3A00.0%D9%A5Z&from=2026-11-18T24:00:00Z&from=202602-29T10%3A00%3A0%3AZ&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&from=0000-12-31T23%3A59%3A59Z&from=2026-11-18T24:00:00Z&from=2026-11-18t10%3A00%0A%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00.000000\u0660Z&from=2026-11-10T10%3A00%3A%C2%B200Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg"
+      "query": "from=2026-11-18T10:00:00.000000\u0660Z&from=0000-12-30T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg"
     },
     {
       "error": "a parameter given twice",
@@ -9917,7 +9951,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "limit=0&from=2026-11-18T10%3A00%3A00%2B23%3A60&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwf&from=9.999-12-31T24%3A00%3A00Z"
+      "query": "limit=0&from=2026-11-18T10%3A00%3A00%2B23%3A60&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwf&from=0000-11-30T24%3A00%3A00Z"
     },
     {
       "error": "malformed cursor",
@@ -9935,7 +9969,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=\u0662\u0660\u0662\u0666-11-18T10:00:00Z&from=99999-1Z-31T23%3A59%3A59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=9999-12-31T23:59:59-23:59"
+      "query": "from=\u0662\u0660\u0662\u0666-11-18T10:00:00Z&from=2025-04-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=9999-12-31T23:59:59-23:59"
     },
     {
       "error": "malformed cursor",
@@ -9943,7 +9977,7 @@
     },
     {
       "error": "from and cursor together",
-      "query": "from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw=="
+      "query": "from=2024-02-29T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw=="
     },
     {
       "error": "malformed cursor",
@@ -9955,7 +9989,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&from=2026-11-18T10:00:00.0000010Z"
+      "query": "from=2024-02-29T24%3A00%3A00Z&from=2026-11-18T10:00:00.0000010Z"
     },
     {
       "error": "a parameter given twice",
@@ -9963,7 +9997,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00.00%0A01Z&cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&cursor=&from=2026-11-18T10%3A00%3A00.00%0A01Z"
+      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z&cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&cursor=&from=22026-11-18t10%3A00%3A0%D9%A9z"
     },
     {
       "error": "malformed query",
@@ -9971,7 +10005,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00.123456789Z&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&from=Z2026-11-18T-0%3A00%3A00.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-18T24%3At0000.5Z"
+      "query": "from=2026-11-18T10%3A00%3A00.123456789Z&from=2024-02-29T24%3A00%3A00Z&from=0000-13-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=9999-12-31T3%3A59%3A59.5-"
     },
     {
       "error": "a parameter given twice",
@@ -9987,11 +10021,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw&from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00&from=2026-1118T10%3A00%3A00.5%2B01%3A00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw&from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00&from=0000-12-31T24%3A00%3A01Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "limit=abc&from=2026-11-18T10%3A00%3A00&from=2026-11-18t10%3A00%0A%3A00z"
+      "query": "limit=abc&from=2026-11-18T10%3A00%3A00&from=0000-12-31T24%3A00%3A00%2B00%3A01"
     },
     {
       "error": "malformed query",
@@ -10007,15 +10041,15 @@
     },
     {
       "error": "from and cursor together",
-      "query": "from=026-11-18T10%3A00%3A00.0%D9%A5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw=="
+      "query": "from=0000-12-31T23%3A59%3A59Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw=="
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-1118T10%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00.000000000Z"
+      "query": "from=0000-12-31T24%3A00%3A01Z&from=2026-11-18T10%3A00%3A00.000000000Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=9999-12-31T3%3A59%3A59.5-"
+      "query": "from=0000-12-32T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -10053,11 +10087,11 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg==&cursor=&from=Z2026-11-18T-0%3A00%3A00.5Z&from=2026-11-18T10:00:00Z\n&from=2026-11-18T10:00:00Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg==&cursor=&from=0000-13-31T24%3A00%3A00Z&from=2026-11-18T10:00:00Z\n&from=2026-11-18T10:00:00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00.000000000Z&from=2026-11-18T10:00:00.5Z&from=2026-11-18T10%3A00%3A00.0000001T"
+      "query": "from=2026-11-18T10:00:00.000000000Z&from=2026-11-18T10:00:00.5Z&from=0000-02-29T24%3A00%3A00Z"
     },
     {
       "error": "malformed query",
@@ -10100,7 +10134,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00%3A00%3A00-00%3A01&from=2026-11-18T10-%3A00%3A00.000001Z&from=0001-01-01T00%3A00%3A00-00%3A01&cursor="
+      "query": "from=0001-01-01T00%3A00%3A00-00%3A01&from=2025-02-29T24%3A00%3A00Z&from=0001-01-01T00%3A00%3A00-00%3A01&cursor="
     },
     {
       "cursor": [
@@ -10123,7 +10157,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00%2001%3A00&from=&from=9999-12-31T23:59:59.9999991Z&from=2026-11-18T10%3A00%3A00.0000001T"
+      "query": "from=2026-11-18T10%3A00%3A00%2001%3A00&from=&from=9999-12-31T23:59:59.9999991Z&from=0000-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -10149,7 +10183,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.00%0A01Z&from=0001-01-01T00:00:00%2B23:59&from=9999-12-31T24%3A00%3A00Z"
+      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z&from=0001-01-01T00:00:00%2B23:59&from=9999-12-31T24%3A00%3A00Z"
     },
     {
       "error": "malformed cursor",
@@ -10169,11 +10203,11 @@
     },
     {
       "error": "malformed query",
-      "query": "&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z"
+      "query": "&from=026-11-18T10%3A00%3A00000000000Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=2024-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-12-31T24:00:00Z&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z"
+      "query": "from=2026-12-31T24:00:00Z&from=2024-02-29T24%3A00%3A00Z"
     },
     {
       "error": "from and cursor together",
@@ -10193,11 +10227,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=20%C2%B226-%203-40T10%3A00%3A00Z&from=20%C2%B226-%203-40T10%3A00%3A00Z"
+      "query": "from=2025-04-30T24%3A00%3A00Z&from=2025-04-30T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z&from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z&cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA=="
+      "query": "from=0000-12-31T24%3A00%3A00%2B05%3A00&from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA=="
     },
     {
       "error": "a parameter given twice",
@@ -10213,19 +10247,19 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=1969-12-31T23%3A59%3A59.999999Z&from=2026-11-18T10%3A00%3A00.000001Z&from=2026-11-18T10:00:00.5Z&from=9.999-12-31T24%3A00%3A00Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=1969-12-31T23%3A59%3A59.999999Z&from=2026-11-18T10%3A00%3A00.000001Z&from=2026-11-18T10:00:00.5Z&from=0000-11-30T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "limit=10001&from=202602-29T10%3A00%3A0%3AZ&from=2026-13-40T1.%3A00%3A00Z"
+      "query": "limit=10001&from=2026-11-18t10%3A00%0A%3A00z&from=0000-12-31T24%3A00%3A00.0000001Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=226-11-18T10%3A00%3A00.5z&from=026-11-18T10%3A00%3A00000000000Z"
+      "query": "from=0001-01-01T00%3A00%3A0%0A0-00601&from=0000-12-31T24%3A00%3A00-23%3A59"
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=9999-12-31T23:59:59.5Z&from=202602-29T10%3A00%3A0%3AZ&from=2026-11-18T10:00:00.0000001Z&from=2026-11-18t10:00:00z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=9999-12-31T23:59:59.5Z&from=2026-11-18t10%3A00%0A%3A00z&from=2026-11-18T10:00:00.0000001Z&from=2026-11-18t10:00:00z"
     },
     {
       "error": "a parameter given twice",
@@ -10237,7 +10271,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw&from=9999-12-31T3%3A59%3A59.5-&from=2026-11-18T10:00:00Z\n"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw&from=0000-12-32T24%3A00%3A00Z&from=2026-11-18T10:00:00Z\n"
     },
     {
       "cursor": null,
@@ -10255,7 +10289,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-11-18T10-%3A00%3A00.000001Z"
+      "query": "from=2025-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -10263,7 +10297,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:60:00Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
+      "query": "from=2026-11-18T10:60:00Z&from=0000-12-31T24%3A00%3A00-05%3A00&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
     },
     {
       "error": "malformed cursor",
@@ -10271,7 +10305,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.5%0A&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"
+      "query": "from=2026-11-18T10%3A00%3A00.5%0A&from=2024-02-29T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"
     },
     {
       "cursor": null,
@@ -10303,11 +10337,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-1118T10%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00.%D9%A5Z&from=2026-13-40T1.%3A00%3A00Z"
+      "query": "from=0000-12-31T24%3A00%3A01Z&from=2026-11-18T10%3A00%3A00.%D9%A5Z&from=0000-12-31T24%3A00%3A00.0000001Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18&limit=10000&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-10T10%3A00%3A%C2%B200Z"
+      "query": "from=2026-11-18&limit=10000&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=0000-12-30T24%3A00%3A00Z"
     },
     {
       "error": "from and cursor together",
@@ -10319,7 +10353,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo=&from=0001-01-01T00%3A00%3A0%0A0-00601&limit=&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw="
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo=&from=0000-12-31T24%3A00%3A00Z&limit=&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw="
     },
     {
       "error": "a parameter given twice",
@@ -10331,7 +10365,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T24:00:00.5Z&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=99999-1Z-31T23%3A59%3A59.999999Z"
+      "query": "from=2026-11-18T24:00:00.5Z&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=2025-04-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -10351,7 +10385,7 @@
     },
     {
       "error": "malformed query",
-      "query": "limit=&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10T00%3A0%D9%A9Z"
+      "query": "limit=&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=9.999-12-31T24%3A00%3A00Z&from=2026-11-10T10%3A00%3A%C2%B200Z"
     },
     {
       "error": "from and cursor together",
@@ -10363,7 +10397,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.000000000Z&from=2026-11-18T24%3At0000.5Z&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw"
+      "query": "from=2026-11-18T10%3A00%3A00.000000000Z&from=9999-12-31T3%3A59%3A59.5-&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw"
     },
     {
       "error": "malformed cursor",
@@ -10375,7 +10409,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&from=2026-11-18T10:00:00.5Z&from=2026-11-18T10%3A00%3A00.0000001T&cursor=AA"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&from=2026-11-18T10:00:00.5Z&from=0000-02-29T24%3A00%3A00Z&cursor=AA"
     },
     {
       "error": "malformed query",
@@ -10391,7 +10425,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=1969-12-31T23%3A59%3A59.999999Z&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&from=1969-12-31T23%3A59%3A59.999999Z&from=026-11-18T10%3A00%3A00000000000Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
     },
     {
       "error": "from and cursor together",
@@ -10399,7 +10433,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=2026-11-18T10:00:00.000000000Z&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0"
+      "query": "from=0000-12-31T24%3A00%3A00.5Z&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=2026-11-18T10:00:00.000000000Z&from=026-11-18T10%3A00%3A00000000000Z"
     },
     {
       "error": "a parameter given twice",
@@ -10423,7 +10457,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxAjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-18T10:00:00.123456789Z&from=2026-11-18T10%3A00%3A00Z%20&from=2026-11-18T10%3A00%3A00.00%0A01Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxAjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-18T10:00:00.123456789Z&from=2026-11-18T10%3A00%3A00Z%20&from=22026-11-18t10%3A00%3A0%D9%A9z"
     },
     {
       "error": "malformed cursor",
@@ -10431,7 +10465,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T24%3At0000.5Z&from=0001-01-01T00:00:00Z&from=2026-11-18T10:00:00%2B\u0660\u0661:00&x&from=2026-11-18T10%3A00%3A00.00%0A01Z"
+      "query": "from=9999-12-31T3%3A59%3A59.5-&from=0001-01-01T00:00:00Z&from=2026-11-18T10:00:00%2B\u0660\u0661:00&x&from=22026-11-18t10%3A00%3A0%D9%A9z"
     },
     {
       "error": "malformed query",
@@ -10439,7 +10473,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&from=202602-29T10%3A00%3A0%3AZ&from=2026-11-18T10:00:00.000001Z"
+      "query": "cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&from=2026-11-18t10%3A00%0A%3A00z&from=2026-11-18T10:00:00.000001Z"
     },
     {
       "cursor": null,
@@ -10449,7 +10483,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00 01:00&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&from=026-11-18T10%3A00%3A00.0%D9%A5Z&from=2026-11-18T10%3A00%3A00.5Z"
+      "query": "from=2026-11-18T10:00:00 01:00&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&from=0000-12-31T23%3A59%3A59Z&from=2026-11-18T10%3A00%3A00.5Z"
     },
     {
       "cursor": null,
@@ -10473,7 +10507,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=9999-12-31T23:59:59.5Z&from=202602-29T10%3A00%3A0%3AZ&from=0000-01-01T00%3A00%3A00Z&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z"
+      "query": "from=9999-12-31T23:59:59.5Z&from=2026-11-18t10%3A00%0A%3A00z&from=0000-01-01T00%3A00%3A00Z&from=2024-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -10481,11 +10515,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00&from=2026-11-18T10%3A00%3A00&from=2026-13-40T1.%3A00%3A00Z"
+      "query": "from=2026-11-18T10:00:00&from=2026-11-18T10%3A00%3A00&from=0000-12-31T24%3A00%3A00.0000001Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18%2010%3A00%3A00Z&from=20%C2%B226-%203-40T10%3A00%3A00Z"
+      "query": "from=2026-11-18%2010%3A00%3A00Z&from=2025-04-30T24%3A00%3A00Z"
     },
     {
       "error": "from and cursor together",
@@ -10501,7 +10535,7 @@
     },
     {
       "error": "unknown parameter 'x'",
-      "query": "x=1&from=2026-11-18T10%3A00%3A00.00%0A01Z&limit=05"
+      "query": "x=1&from=22026-11-18t10%3A00%3A0%D9%A9z&limit=05"
     },
     {
       "error": "unknown parameter 'x'",
@@ -10509,7 +10543,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&from=2026-02-29T10:00:00Z&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=202-13-40T10%3A0%3A00Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&from=2026-02-29T10:00:00Z&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=2026-13-40T1.%3A00%3A00Z"
     },
     {
       "error": "malformed query",
@@ -10533,11 +10567,11 @@
     },
     {
       "error": "malformed query",
-      "query": "from=9999-12-31T23%3A59%3A59.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA&from=026-11-18T10%3A00%3A00.0%D9%A5Z&limit&from=Z2026-11-18T-0%3A00%3A00.5Z"
+      "query": "from=9999-12-31T23%3A59%3A59.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA&from=0000-12-31T23%3A59%3A59Z&limit&from=0000-13-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T11:00:00.5%2B01:00&from=202602-29T10%3A00%3A0%3AZ&from=2026-11-18T11:00:00.5%2B01:00&cursor="
+      "query": "from=2026-11-18T11:00:00.5%2B01:00&from=2026-11-18t10%3A00%0A%3A00z&from=2026-11-18T11:00:00.5%2B01:00&cursor="
     },
     {
       "error": "a parameter given twice",
@@ -10545,7 +10579,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00%3A00%3A00-.00%3A01&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw="
+      "query": "from=Z2026-11-18T-0%3A00%3A00.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw=&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw="
     },
     {
       "error": "limit must be 1-10000",
@@ -10565,7 +10599,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.0000001T&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=0001-01-01T00-%3A00%3A00-00%3A01&from=026-11-18T10%3A00%3A00000000000Z"
+      "query": "from=0000-02-29T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=0000-12-31T24%3A00%3A00.5Z&from=0000-12-31T24%3A00%3A00-23%3A59"
     },
     {
       "cursor": null,
@@ -10575,15 +10609,15 @@
     },
     {
       "error": "malformed query",
-      "query": "from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.Z&cursor=Z2cyfDE-NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=9999-12-31T23:59:59.999999Z"
+      "query": "from=0000-11-30T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.Z&cursor=Z2cyfDE-NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=9999-12-31T23:59:59.999999Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00.000000\u0660Z&from=1969-12-31T23%3A59%3A59.999999Z&from=0001-01-01T00:00:00%2B23:59&from=026-11-18T10%3A00%3A00000000000Z&cursor=A"
+      "query": "from=2026-11-18T10:00:00.000000\u0660Z&from=1969-12-31T23%3A59%3A59.999999Z&from=0001-01-01T00:00:00%2B23:59&from=0000-12-31T24%3A00%3A00-23%3A59&cursor=A"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00-00%3A00&from=2026-11-18T10%3A00%3A00&from=2026-11-10T10%3A00%3A%C2%B200Z"
+      "query": "from=2026-11-18T10%3A00%3A00-00%3A00&from=2026-11-18T10%3A00%3A00&from=0000-12-30T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -10625,7 +10659,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=AAAA&from=2026-11-18T10:00:00.000000000Z&from=226-11-18T10%3A00%3A00.5z&from=2026-11-18T10:00:00.\u0665Z&from=2026-11-18T10:00:00.123456789Z"
+      "query": "cursor=AAAA&from=2026-11-18T10:00:00.000000000Z&from=0001-01-01T00%3A00%3A0%0A0-00601&from=2026-11-18T10:00:00.\u0665Z&from=2026-11-18T10:00:00.123456789Z"
     },
     {
       "error": "a parameter given twice",
@@ -10633,7 +10667,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=&from=026-11-18T10%3A00%3A00000000000Z&cursor=A&from=2026-11-18T10:00:00"
+      "query": "cursor=&from=0000-12-31T24%3A00%3A00-23%3A59&cursor=A&from=2026-11-18T10:00:00"
     },
     {
       "error": "from and cursor together",
@@ -10641,7 +10675,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB&from=99999-1Z-31T23%3A59%3A59.999999Z&from=2026-11-18T10:00:00Z\n"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB&from=2025-04-31T24%3A00%3A00Z&from=2026-11-18T10:00:00Z\n"
     },
     {
       "error": "from and cursor together",
@@ -10653,15 +10687,15 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00%2B01:00\n&from=2026-11-18t10%3A00%0A%3A00z&from=2026-11-18t10:00:00z&"
+      "query": "from=2026-11-18T10:00:00%2B01:00\n&from=0000-12-31T24%3A00%3A00%2B00%3A01&from=2026-11-18t10:00:00z&"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00.000001Z&&from=2026-11-18T10%3A00%3A00.0000001T"
+      "query": "from=2026-11-18T10:00:00.000001Z&&from=0000-02-29T24%3A00%3A00Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%0A&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw&from=2026-11-18T24%3A00%3A01Z&from=2026-11-18T24%3A00%3A00.5Z&from=2026-11-18T24%3At0000.5Z"
+      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%0A&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw&from=2026-11-18T24%3A00%3A01Z&from=2026-11-18T24%3A00%3A00.5Z&from=9999-12-31T3%3A59%3A59.5-"
     },
     {
       "error": "a parameter given twice",
@@ -10673,11 +10707,11 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=202602-29T10%3A00%3A0%3AZ"
+      "query": "from=2026-11-18t10%3A00%0A%3A00z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-10T10%3A00%3A%C2%B200Z&from=2026-11-18T10%3A00%3A00.00%0A01Z&cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=0001-01-01T00%3A00%3A00-00%3A01"
+      "query": "from=0000-12-30T24%3A00%3A00Z&from=22026-11-18t10%3A00%3A0%D9%A9z&cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=0001-01-01T00%3A00%3A00-00%3A01"
     },
     {
       "error": "malformed query",
@@ -10701,7 +10735,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00%2001%3A00&from=9999-12-31T24:00:00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=2026-11-18T10%3A00%3A00.00%0A01Z"
+      "query": "from=2026-11-18T10%3A00%3A00%2001%3A00&from=9999-12-31T24:00:00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=22026-11-18t10%3A00%3A0%D9%A9z"
     },
     {
       "error": "a parameter given twice",
@@ -10709,11 +10743,11 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=0001-01-01T00%3A00%3A00-.00%3A01"
+      "query": "from=Z2026-11-18T-0%3A00%3A00.5Z"
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw&from=9999-12-31T23:59:59.999999Z&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=0001-01-01T00-%3A00%3A00-00%3A01&from=2026-11-18T11%3A00%3A00.5%2B01%3A00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw&from=9999-12-31T23:59:59.999999Z&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=0000-12-31T24%3A00%3A00.5Z&from=2026-11-18T11%3A00%3A00.5%2B01%3A00"
     },
     {
       "cursor": null,
@@ -10778,12 +10812,14 @@
       "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ"
     },
     {
-      "error": "from must be an RFC 3339 timestamp",
-      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01"
+      "cursor": null,
+      "from_key": "0001-01-01T00:00:01Z",
+      "limit": 1000,
+      "query": "from=0000-12-31T24%3A00%3A00.5Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00.000001Z&from=2026-02-29T10:00:00Z&from=2026-11-18T10%3A00%3A00.00%0A01Z&from=0001-01-01T00:00:00%2B23:59&from=2026-11-18T11:00:00.5%2B01:00"
+      "query": "from=2026-11-18T10%3A00%3A00.000001Z&from=2026-02-29T10:00:00Z&from=22026-11-18t10%3A00%3A0%D9%A9z&from=0001-01-01T00:00:00%2B23:59&from=2026-11-18T11:00:00.5%2B01:00"
     },
     {
       "error": "a parameter given twice",
@@ -10791,7 +10827,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&from=2026-11-18T10:00:00%2B\u0660\u0661:00&from=9.999-12-31T24%3A00%3A00Z"
+      "query": "from=2026-11-18T10:00:00.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&from=2026-11-18T10:00:00%2B\u0660\u0661:00&from=0000-11-30T24%3A00%3A00Z"
     },
     {
       "error": "malformed cursor",
@@ -10813,15 +10849,15 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=\u0662\u0660\u0662\u0666-11-18T10:00:00Z&from=9999-12-31T3%3A59%3A59.5-&from=&from=2026-13-40T10:00:00Z"
+      "query": "from=\u0662\u0660\u0662\u0666-11-18T10:00:00Z&from=0000-12-32T24%3A00%3A00Z&from=&from=2026-13-40T10:00:00Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0"
+      "query": "from=026-11-18T10%3A00%3A00000000000Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-11-18T10-%3A00%3A00.000001Z"
+      "query": "from=2025-02-29T24%3A00%3A00Z"
     },
     {
       "cursor": null,
@@ -10831,11 +10867,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-10T10%3A00%3A%C2%B200Z&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&limit=05"
+      "query": "from=0000-12-30T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&limit=05"
     },
     {
       "error": "malformed query",
-      "query": "x&from=9.999-12-31T24%3A00%3A00Z&from=2026-13-40T1.%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.0000010Z"
+      "query": "x&from=0000-11-30T24%3A00%3A00Z&from=0000-12-31T24%3A00%3A00.0000001Z&from=2026-11-18T10%3A00%3A00.0000010Z"
     },
     {
       "error": "a parameter given twice",
@@ -10862,8 +10898,8 @@
       "query": "cursor="
     },
     {
-      "error": "from must be an RFC 3339 timestamp",
-      "query": "limit=0&from=026-11-18T10%3A00%3A00000000000Z"
+      "error": "limit must be 1-10000",
+      "query": "limit=0&from=0000-12-31T24%3A00%3A00-23%3A59"
     },
     {
       "error": "a parameter given twice",
@@ -10879,7 +10915,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&x&from=2026-13-40T1.%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&x&from=0000-12-31T24%3A00%3A00.0000001Z&from=2026-11-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A00"
     },
     {
       "cursor": [
@@ -10902,7 +10938,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw=&from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw=&from=9999-12-31T23:59:59.5Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw=&from=0000-12-31T24%3A00%3A00.5Z&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw=&from=9999-12-31T23:59:59.5Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -10922,11 +10958,11 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00&from=2026-11-18T10%3A60%3A00Z&from=9999-12-31T23%3A59%3A59.9999991Z&limit=1&from=2026-11-18T10%3A00%3A00.0000001T"
+      "query": "from=2026-11-18T10:00:00&from=2026-11-18T10%3A60%3A00Z&from=9999-12-31T23%3A59%3A59.9999991Z&limit=1&from=0000-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA&from=1969-12-31T23%3A59%3A59.999999Z&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z"
+      "query": "cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA&from=1969-12-31T23%3A59%3A59.999999Z&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&from=0001-01-01T00-%3A00%3A00-00%3A01"
     },
     {
       "cursor": null,
@@ -10944,7 +10980,7 @@
     },
     {
       "error": "from and cursor together",
-      "query": "cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=2026-11-18T24%3At0000.5Z"
+      "query": "cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=9999-12-31T3%3A59%3A59.5-"
     },
     {
       "error": "a parameter given twice",
@@ -10952,7 +10988,7 @@
     },
     {
       "error": "malformed query",
-      "query": "limit=05&cursor=Z2cyfDIwMjYtMTEtMTh8MawwfA&from=026-11-18T10%3A00%3A00000000000Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      "query": "limit=05&cursor=Z2cyfDIwMjYtMTEtMTh8MawwfA&from=0000-12-31T24%3A00%3A00-23%3A59&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     },
     {
       "cursor": null,
@@ -10962,7 +10998,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:60Z&from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10:00:00.000001Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw"
+      "query": "from=2026-11-18T10:00:60Z&from=0000-11-30T24%3A00%3A00Z&from=2026-11-18T10:00:00.000001Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw"
     },
     {
       "error": "malformed query",
@@ -10976,11 +11012,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw&from=Z2026-11-18T-0%3A00%3A00.5Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw&from=0000-13-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10T00%3A0%D9%A9Z&from=2026-11-18T10:00:60Z&from=2026-11-18T24%3At0000.5Z"
+      "query": "from=2026-11-10T10%3A00%3A%C2%B200Z&from=2026-11-18T10:00:60Z&from=9999-12-31T3%3A59%3A59.5-"
     },
     {
       "error": "a parameter given twice",
@@ -10996,7 +11032,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10-%3A00%3A00.000001Z&limit=100000&from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00&limit=05"
+      "query": "from=2025-02-29T24%3A00%3A00Z&limit=100000&from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00&limit=05"
     },
     {
       "error": "from and cursor together",
@@ -11004,7 +11040,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10T00%3A0%D9%A9Z"
+      "query": "from=2026-11-18T10%3A00%3A00.Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=2026-11-10T10%3A00%3A%C2%B200Z"
     },
     {
       "error": "a parameter given twice",
@@ -11012,7 +11048,7 @@
     },
     {
       "error": "malformed query",
-      "query": "limit=10001&from=2026-11-18T24%3At0000.5Z&from=9999-12-31T3%3A59%3A59.5-&from=2026-11-18T10%3A00%3A00%2001%3A00&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw"
+      "query": "limit=10001&from=9999-12-31T3%3A59%3A59.5-&from=0000-12-32T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2001%3A00&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw"
     },
     {
       "error": "a parameter given twice",
@@ -11060,7 +11096,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from&cursor=Z2cyfDE-NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0"
+      "query": "from&cursor=Z2cyfDE-NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=026-11-18T10%3A00%3A00000000000Z"
     },
     {
       "error": "from and cursor together",
@@ -11068,19 +11104,19 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18t10:00:00z&from=2026-11-18T24%3At0000.5Z"
+      "query": "from=2026-11-18t10:00:00z&from=9999-12-31T3%3A59%3A59.5-"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18&from=2026-11-18T10%3A00%3A00Z&limit=100000&from=2026-13-40T1.%3A00%3A00Z&from=0001-01-01T00-%3A00%3A00-00%3A01"
+      "query": "from=2026-11-18&from=2026-11-18T10%3A00%3A00Z&limit=100000&from=0000-12-31T24%3A00%3A00.0000001Z&from=0000-12-31T24%3A00%3A00.5Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=026-11-18T10%3A00%3A00.0%D9%A5Z"
+      "query": "from=0000-12-31T23%3A59%3A59Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T24%3A00%3A00Z&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA==&from=026-11-18T10%3A00%3A00.0%D9%A5Z&limit"
+      "query": "from=2026-11-18T24%3A00%3A00Z&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA==&from=0000-12-31T23%3A59%3A59Z&limit"
     },
     {
       "error": "a parameter given twice",
@@ -11088,7 +11124,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.00%0A01Z&from=0001-01-01T00:00:00-00:01"
+      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z&from=0001-01-01T00:00:00-00:01"
     },
     {
       "error": "a parameter given twice",
@@ -11096,7 +11132,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-11-18T10%3A00%3A00.0000001T"
+      "query": "from=0000-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -11116,11 +11152,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18t10:00:00z&from=0001-01-01T00:00:00%2B23:59&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=2026-11-18T24%3At0000.5Z"
+      "query": "from=2026-11-18t10:00:00z&from=0001-01-01T00:00:00%2B23:59&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=9999-12-31T3%3A59%3A59.5-"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=202602-29T10%3A00%3A0%3AZ&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&from=2026-11-18T24%3A00%3A00.5Z"
+      "query": "from=2026-11-18t10%3A00%0A%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw&from=2024-02-29T24%3A00%3A00Z&from=2026-11-18T24%3A00%3A00.5Z"
     },
     {
       "error": "a parameter given twice",
@@ -11128,7 +11164,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw=&from=2026-11-18T24%3At0000.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ&limit=10001"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw=&from=9999-12-31T3%3A59%3A59.5-&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ&limit=10001"
     },
     {
       "error": "malformed query",
@@ -11136,7 +11172,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z&cursor=Z2cyfDAwMDEtMDEtMDF8MHwwfA&from=0000-01-01T00%3A00%3A00Z&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0"
+      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cyfDAwMDEtMDEtMDF8MHwwfA&from=0000-01-01T00%3A00%3A00Z&from=026-11-18T10%3A00%3A00000000000Z"
     },
     {
       "error": "a parameter given twice",
@@ -11148,7 +11184,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=9999-12-31T24:00:00Z&from=2026-11-18T10%3A00%3A00%2B24%3A00&from=Z2026-11-18T-0%3A00%3A00.5Z"
+      "query": "from=9999-12-31T24:00:00Z&from=2026-11-18T10%3A00%3A00%2B24%3A00&from=0000-13-31T24%3A00%3A00Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11156,7 +11192,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo=&from=22026-11-18t10%3A00%3A0%D9%A9z&from=2026-11-18T10%3A00%3A00.123456789Z"
+      "query": "cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo=&from=0000-12-31T24%3A00%3A00%2B05%3A00&from=2026-11-18T10%3A00%3A00.123456789Z"
     },
     {
       "cursor": null,
@@ -11166,7 +11202,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.Z&from=2026-11-18T10%3A00%3A00.0000001T&from=2026-11-18T10:00:00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw"
+      "query": "from=2026-11-18T10%3A00%3A00.Z&from=0000-02-29T24%3A00%3A00Z&from=2026-11-18T10:00:00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw"
     },
     {
       "error": "a parameter given twice",
@@ -11178,7 +11214,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=9.999-12-31T24%3A00%3A00Z&cursor=&from=2026-11-18T10%3A00%3A00.%D9%A5Z&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0"
+      "query": "cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=0000-11-30T24%3A00%3A00Z&cursor=&from=2026-11-18T10%3A00%3A00.%D9%A5Z&from=026-11-18T10%3A00%3A00000000000Z"
     },
     {
       "error": "a parameter given twice",
@@ -11194,7 +11230,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&from=2026-1118T10%3A00%3A00.5%2B01%3A00&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw="
+      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&from=0000-12-31T24%3A00%3A01Z&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw="
     },
     {
       "error": "malformed query",
@@ -11226,7 +11262,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:60Z&from=&from=2026-11-18T10%3A00%3A00.000000000Z&from=2026-11-18T10%3A00%3A00.0000001T&from=2026-11-18T10:00:00.5Z"
+      "query": "from=2026-11-18T10:00:60Z&from=&from=2026-11-18T10%3A00%3A00.000000000Z&from=0000-02-29T24%3A00%3A00Z&from=2026-11-18T10:00:00.5Z"
     },
     {
       "cursor": null,
@@ -11240,7 +11276,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T24%3A00%3A00Z&from=2026-11-18T11%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00.5%0A&from=0001-01-01T00%3A00%3A00-.00%3A01"
+      "query": "from=2026-11-18T24%3A00%3A00Z&from=2026-11-18T11%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00.5%0A&from=Z2026-11-18T-0%3A00%3A00.5Z"
     },
     {
       "error": "a parameter given twice",
@@ -11252,7 +11288,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.Z"
+      "query": "from=0000-12-31T24%3A00%3A00-05%3A00&from=2026-11-18T10%3A00%3A00.Z"
     },
     {
       "error": "from and cursor together",
@@ -11268,7 +11304,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00%2B24:00&from=202602-29T10%3A00%3A0%3AZ&cursor=Z2cxfDIwMjYtMTEtMTh8MHww&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
+      "query": "from=2026-11-18T10:00:00%2B24:00&from=2026-11-18t10%3A00%0A%3A00z&cursor=Z2cxfDIwMjYtMTEtMTh8MHww&cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8"
     },
     {
       "error": "a parameter given twice",
@@ -11280,7 +11316,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.00%0A01Z&from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
+      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z&from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
     },
     {
       "error": "a parameter given twice",
@@ -11288,11 +11324,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&from=2026-11-18T10%3A00%3A00Z%0A"
+      "query": "from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00Z%0A"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=9.999-12-31T24%3A00%3A00Z"
+      "query": "from=0000-11-30T24%3A00%3A00Z"
     },
     {
       "error": "malformed query",
@@ -11312,7 +11348,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00:00:00-00:01&cursor=Z2cyfDIwMjYtMTEtMTh8MawwfA&from=2026-11-18T10-%3A00%3A00.000001Z"
+      "query": "from=0001-01-01T00:00:00-00:01&cursor=Z2cyfDIwMjYtMTEtMTh8MawwfA&from=2025-02-29T24%3A00%3A00Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11324,11 +11360,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-13-40T10:00:00Z&cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=20%C2%B226-%203-40T10%3A00%3A00Z"
+      "query": "from=2026-13-40T10:00:00Z&cursor=Z2cxfDIwMjYtMTEtMTh8MHww&from=2025-04-30T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.0000010Z&from=2026-11-18T10:00:00-00:00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo&from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.0000010Z&from=2026-11-18T10:00:00-00:00"
     },
     {
       "error": "from and cursor together",
@@ -11336,7 +11372,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.0000010Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&from=2026-11-18T10%3A60%3A00Z"
+      "query": "from=2026-11-18T10%3A00%3A00.0000010Z&from=0000-12-31T24%3A00%3A00-05%3A00&from=2026-11-18T10%3A60%3A00Z"
     },
     {
       "error": "from and cursor together",
@@ -11344,27 +11380,29 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18t10%3A00%0A%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw=&from=2026-1118T10%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00-00%3A00"
+      "query": "from=0000-12-31T24%3A00%3A00%2B00%3A01&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw=&from=0000-12-31T24%3A00%3A01Z&from=2026-11-18T10%3A00%3A00-00%3A00"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:60Z&from=2026-11-18T10%3A00%3A00.00%0A01Z"
+      "query": "from=2026-11-18T10:00:60Z&from=22026-11-18t10%3A00%3A0%D9%A9z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00Z%0A&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw&from=0001-01-01T00%3A00%3A0%0A0-00601&from=2026-11-18T10%3A00%3A00Z%0A"
+      "query": "from=2026-11-18T10%3A00%3A00Z%0A&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfHw&from=0000-12-31T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00Z%0A"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-18T10:00:00%2B01:00\n&from=2026-11-18t10%3A00%0A%3A00z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-18T10:00:00%2B01:00\n&from=0000-12-31T24%3A00%3A00%2B00%3A01"
     },
     {
       "error": "a parameter given twice",
       "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=2026-11-18T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.0000010Z"
     },
     {
-      "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-13-40T1.%3A00%3A00Z"
+      "cursor": null,
+      "from_key": "0001-01-01T00:00:01Z",
+      "limit": 1000,
+      "query": "from=0000-12-31T24%3A00%3A00.0000001Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11384,11 +11422,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-1118T10%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00.0000001Z&from=2026-11-18T24:00:00.5Z&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      "query": "from=0000-12-31T24%3A00%3A01Z&from=2026-11-18T10%3A00%3A00.0000001Z&from=2026-11-18T24:00:00.5Z&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-11-18T10-%3A00%3A00.000001Z"
+      "query": "from=2025-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -11408,7 +11446,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=026-11-18T10%3A00%3A00.0%D9%A5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=9999-12-31T23:59:59.999999Z"
+      "query": "from=0000-12-31T23%3A59%3A59Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=9999-12-31T23:59:59.999999Z"
     },
     {
       "error": "a parameter given twice",
@@ -11426,7 +11464,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=9999-12-31T23:59:59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&from=0001-01-01T00%3A00%3A0%0A0-00601&from=1969-12-31T23%3A59%3A59.999999Z"
+      "query": "from=9999-12-31T23:59:59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&from=0000-12-31T24%3A00%3A00Z&from=1969-12-31T23%3A59%3A59.999999Z"
     },
     {
       "error": "a parameter given twice",
@@ -11462,23 +11500,23 @@
     },
     {
       "error": "from and cursor together",
-      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA=="
+      "query": "from=0000-12-31T24%3A00%3A00.5Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA=="
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-13-40T10%3A00%3A00Z&from=2026-11-18T10:00:00Z\n&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA\n&from=2026-11-1810%3A00%3A00.0000000006Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-13-40T10%3A00%3A00Z&from=2026-11-18T10:00:00Z\n&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA\n&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=2024-02-29T24%3A00%3A00Z&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-10T10%3A00%3A%C2%B200Z&from=2026-11-18T10%3A00%3A00%2B23%3A60&from=2026-11-18T24%3A00%3A00Z&cursor=***"
+      "query": "from=0000-12-30T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B23%3A60&from=2026-11-18T24%3A00%3A00Z&cursor=***"
     },
     {
       "error": "from and cursor together",
-      "query": "cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA&from=2026-11-18T10%3A00%3A00.0000001T"
+      "query": "cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA&from=0000-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -11490,11 +11528,11 @@
     },
     {
       "error": "malformed query",
-      "query": "from=9999-12-31T23%3A59%3A59-23%3A59&&from=2026-11-18T10:00:00.0000010Z&from=2026-11-18T10%3A00%3A00.0000001T&from=2026-11-18T11%3A00%3A00.5%2B01%3A00"
+      "query": "from=9999-12-31T23%3A59%3A59-23%3A59&&from=2026-11-18T10:00:00.0000010Z&from=0000-02-29T24%3A00%3A00Z&from=2026-11-18T11%3A00%3A00.5%2B01%3A00"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=202-13-40T10%3A0%3A00Z"
+      "query": "from=2026-13-40T1.%3A00%3A00Z"
     },
     {
       "error": "malformed query",
@@ -11502,19 +11540,19 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01&from=1970-01-01T00%3A00%3A00Z"
+      "query": "from=0000-12-31T24%3A00%3A00.5Z&from=1970-01-01T00%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=99999-1Z-31T23%3A59%3A59.999999Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA&from=2026-11-18T10%3A00%3A00.0000010Z&from=2026-1118T10%3A00%3A00.5%2B01%3A00"
+      "query": "from=2025-04-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA&from=2026-11-18T10%3A00%3A00.0000010Z&from=0000-12-31T24%3A00%3A01Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18t10%3A00%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=99999-1Z-31T23%3A59%3A59.999999Z&limit=100000&from=2026-11-18"
+      "query": "from=2026-11-18t10%3A00%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw=&from=2025-04-31T24%3A00%3A00Z&limit=100000&from=2026-11-18"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw&from=2026-11-18T10%3A00%3A00.0000001T&from=9999-12-31T23%3A59%3A59.5Z&from=2026-11-18"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw&from=0000-02-29T24%3A00%3A00Z&from=9999-12-31T23%3A59%3A59.5Z&from=2026-11-18"
     },
     {
       "error": "a parameter given twice",
@@ -11526,7 +11564,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T11:00:00.5%2B01:00&from=2026-11-1810%3A00%3A00.0000000006Z&from=2026-11-18T10%3A00%3A00%2B24%3A00&from=\u0662\u0660\u0662\u0666-11-18T10:00:00Z"
+      "query": "from=2026-11-18T11:00:00.5%2B01:00&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B24%3A00&from=\u0662\u0660\u0662\u0666-11-18T10:00:00Z"
     },
     {
       "error": "a parameter given twice",
@@ -11550,7 +11588,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18t10%3A00%0A%3A00z&from=0001-01-01T00%3A00%3A0%0A0-00601&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw=&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=2026-11-18T10%3A00%3A00.Z"
+      "query": "from=0000-12-31T24%3A00%3A00%2B00%3A01&from=0000-12-31T24%3A00%3A00Z&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw=&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=2026-11-18T10%3A00%3A00.Z"
     },
     {
       "error": "malformed query",
@@ -11562,11 +11600,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18t10%3A00%0A%3A00z&from=2026-11-18T10:00:00.000000000Z"
+      "query": "from=0000-12-31T24%3A00%3A00%2B00%3A01&from=2026-11-18T10:00:00.000000000Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=1970-01-01T00%3A00%3A00Z&limit=10001&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw=&from=202-13-40T10%3A0%3A00Z"
+      "query": "from=1970-01-01T00%3A00%3A00Z&limit=10001&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw=&from=2026-13-40T1.%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -11582,15 +11620,15 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00%3A00%3A0%0A0-00601&from=1970-01-01T00%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw="
+      "query": "from=0000-12-31T24%3A00%3A00Z&from=1970-01-01T00%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw="
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00-00%3A00&from=2026-1118T10%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00.123456789Z"
+      "query": "from=2026-11-18T10%3A00%3A00-00%3A00&from=0000-12-31T24%3A00%3A01Z&from=2026-11-18T10%3A00%3A00.123456789Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA&from=2026-11-18T10%3A00%3A00.0000001T&from=2026-11-18T10:00:00.000000000Z&from=2026-1118T10%3A00%3A00.5%2B01%3A00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA&from=0000-02-29T24%3A00%3A00Z&from=2026-11-18T10:00:00.000000000Z&from=0000-12-31T24%3A00%3A01Z"
     },
     {
       "error": "from and cursor together",
@@ -11606,7 +11644,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&limit=&limit=&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&limit=10000"
+      "query": "from=9.999-12-31T24%3A00%3A00Z&limit=&limit=&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&limit=10000"
     },
     {
       "error": "malformed query",
@@ -11630,7 +11668,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=2026-11-18T10-%3A00%3A00.000001Z&from=026-11-18T10%3A00%3A00.0%D9%A5Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=2025-02-29T24%3A00%3A00Z&from=0000-12-31T23%3A59%3A59Z"
     },
     {
       "error": "malformed query",
@@ -11638,11 +11676,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z&from=2026-11-18T10:60:00Z"
+      "query": "from=0000-12-31T24%3A00%3A00%2B05%3A00&from=2026-11-18T10:60:00Z"
     },
     {
       "error": "malformed query",
-      "query": "from=0000-01-01T00:00:00Z&from=2026-11-18T10%3A00%3A00-00%3A00&limit=0&from=2026-11-18t10%3A00%0A%3A00z&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA"
+      "query": "from=0000-01-01T00:00:00Z&from=2026-11-18T10%3A00%3A00-00%3A00&limit=0&from=0000-12-31T24%3A00%3A00%2B00%3A01&cursor=Z2cyfDAwMDAtMDEtMDF8MHwwfA"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11650,27 +11688,27 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T11%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00%2B01%3A00%0A&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=99999-1Z-31T23%3A59%3A59.999999Z"
+      "query": "from=2026-11-18T11%3A00%3A00.5%2B01%3A00&from=2026-11-18T10%3A00%3A00%2B01%3A00%0A&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw=&from=2025-04-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z&from=2026-11-18T10%3A00%3A00.000000000Z&limit=10000"
+      "query": "cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&from=0001-01-01T00-%3A00%3A00-00%3A01&from=2026-11-18T10%3A00%3A00.000000000Z&limit=10000"
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw&cursor=***&from=2026-12-31T24%3A00%3A00Z&from=22026-11-18t10%3A00%3A0%D9%A9z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw&cursor=***&from=2026-12-31T24%3A00%3A00Z&from=0000-12-31T24%3A00%3A00%2B05%3A00&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
     },
     {
       "error": "malformed query",
-      "query": "&from=2026-11-18T10:00:00%2B23:60&from=2026-12-31T24:00:00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=20%C2%B226-%203-40T10%3A00%3A00Z"
+      "query": "&from=2026-11-18T10:00:00%2B23:60&from=2026-12-31T24:00:00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=2025-04-30T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01&from=2026-11-18T10%3A00%3A00%2001%3A00"
+      "query": "from=0000-12-31T24%3A00%3A00.5Z&from=2026-11-18T10%3A00%3A00%2001%3A00"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&from=2026-11-18T24:00:01Z"
+      "query": "from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T24:00:01Z"
     },
     {
       "error": "a parameter given twice",
@@ -11690,7 +11728,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw=&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw&from=%D9%A2%D9%A0%D9%A2%D9%A611-18T10%3A00%3A00Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA=="
+      "query": "cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw=&cursor=Z2cyfDIwMjYtMTEtMTh8LTF8MHw&from=9.999-12-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA=="
     },
     {
       "error": "malformed query",
@@ -11710,11 +11748,11 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T24%3At0000.5Z&from=2026-11-18T10:00:00.000001Z&from=202602-29T10%3A00%3A0%3AZ&from=2026-11-18T10:00:00 01:00"
+      "query": "from=9999-12-31T3%3A59%3A59.5-&from=2026-11-18T10:00:00.000001Z&from=2026-11-18t10%3A00%0A%3A00z&from=2026-11-18T10:00:00 01:00"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0&from=yesterday&from=2026-11-18T10%3A00%3A00.Z"
+      "query": "from=2026-11-18&from=026-11-18T10%3A00%3A00000000000Z&from=yesterday&from=2026-11-18T10%3A00%3A00.Z"
     },
     {
       "error": "a parameter given twice",
@@ -11740,7 +11778,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=9999-12-31T3%3A59%3A59.5-&from=2026-11-18T10:00:00-00:00"
+      "query": "from=0000-12-32T24%3A00%3A00Z&from=2026-11-18T10:00:00-00:00"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11758,15 +11796,17 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0000-01-01T00:00:00Z&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      "query": "from=0000-01-01T00:00:00Z&from=026-11-18T10%3A00%3A00000000000Z&cursor=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     },
     {
-      "error": "from must be an RFC 3339 timestamp",
-      "query": "from=026-11-18T10%3A00%3A00000000000Z"
+      "cursor": null,
+      "from_key": "0001-01-01T23:59:00Z",
+      "limit": 1000,
+      "query": "from=0000-12-31T24%3A00%3A00-23%3A59"
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA&from=2026-11-18T10:00:00%2B23:60&from=026-11-18T10%3A00%3A00000000000Z"
+      "query": "cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA&from=2026-11-18T10:00:00%2B23:60&from=0000-12-31T24%3A00%3A00-23%3A59"
     },
     {
       "error": "malformed query",
@@ -11778,11 +11818,11 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA\n&from=026-11-18T10%3A00%3A00000000000Z&from=2026-11-18T10%3A00%3A00.000001Z"
+      "query": "cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA\n&from=0000-12-31T24%3A00%3A00-23%3A59&from=2026-11-18T10%3A00%3A00.000001Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-1810%3A00%3A00.0000000006Z&from=2026-11-18t10%3A00%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8MawwfA&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z"
+      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&from=2026-11-18t10%3A00%3A00z&cursor=Z2cyfDIwMjYtMTEtMTh8MawwfA&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11790,7 +11830,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T24%3A00%3A01Z&from=0001-01-01T00-%3A00%3A00-00%3A01&from=9999-12-31T24:00:00Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10T00%3A0%D9%A9Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"
+      "query": "from=2026-11-18T24%3A00%3A01Z&from=0000-12-31T24%3A00%3A00.5Z&from=9999-12-31T24:00:00Z&from=2026-11-10T10%3A00%3A%C2%B200Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11810,15 +11850,15 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=AA&from=2026-13-40T1.%3A00%3A00Z&limit=10000&limit=&from=2026-11-18T10:00:00.000000\u0660Z"
+      "query": "cursor=AA&from=0000-12-31T24%3A00%3A00.0000001Z&limit=10000&limit=&from=2026-11-18T10:00:00.000000\u0660Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=9999-12-31T3%3A59%3A59.5-&from=9999-12-31T23%3A59%3A59-23%3A59&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&from=9999-12-31T24%3A00%3A00Z"
+      "query": "from=0000-12-32T24%3A00%3A00Z&from=9999-12-31T23%3A59%3A59-23%3A59&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw&from=9999-12-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00Z\n&from=2026-11-10T10%3A00%3A%C2%B200Z"
+      "query": "from=2026-11-18T10:00:00Z\n&from=0000-12-30T24%3A00%3A00Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11850,7 +11890,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=9999-12-31T23%3A59%3A59.5Z&cursor=Z2cyfDAwMDEtMDEtMDF8MHwwfA&from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z&from=2026-11-18T10%3A00%3A00%2B24%3A00"
+      "query": "from=9999-12-31T23%3A59%3A59.5Z&cursor=Z2cyfDAwMDEtMDEtMDF8MHwwfA&from=0001-01-01T00-%3A00%3A00-00%3A01&from=2026-11-18T10%3A00%3A00%2B24%3A00"
     },
     {
       "error": "a parameter given twice",
@@ -11858,7 +11898,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00-00%3A00&from=2026-11-18T10-%3A00%3A00.000001Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=2026-11-18T10%3A00%3A00.%D9%A5Z&from=2026-%0A1-18T10%3A00%3A00%2B%D9%A0%D9%A1%3A0"
+      "query": "from=2026-11-18T10%3A00%3A00-00%3A00&from=2025-02-29T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OTl8&from=2026-11-18T10%3A00%3A00.%D9%A5Z&from=026-11-18T10%3A00%3A00000000000Z"
     },
     {
       "error": "a parameter given twice",
@@ -11866,11 +11906,11 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&from=2026-11-18T24:00:00Z&limit=1&from=0001-01-01T00%3A00%3A00-.00%3A01&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw"
+      "query": "cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&from=2026-11-18T24:00:00Z&limit=1&from=Z2026-11-18T-0%3A00%3A00.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-11-18t10%3A00%0A%3A00z"
+      "query": "from=0000-12-31T24%3A00%3A00%2B00%3A01"
     },
     {
       "error": "a parameter given twice",
@@ -11878,7 +11918,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00&x&from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo="
+      "query": "from=2026-11-18T10%3A00%3A00&x&from=0000-12-31T24%3A00%3A00.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo="
     },
     {
       "error": "malformed query",
@@ -11910,7 +11950,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=2026-11-18t10%3A00%0A%3A00z&from=9999-12-31T23:59:59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHww&from=0000-12-31T24%3A00%3A00%2B00%3A01&from=9999-12-31T23:59:59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -11938,7 +11978,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxAjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T1%3A00%3A00Z&from="
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MXwyfDAxAjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm&from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=0000-12-31T24%3A00%3A00-05%3A00&from="
     },
     {
       "error": "malformed query",
@@ -11946,7 +11986,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=9999-12-31T3%3A59%3A59.5-"
+      "query": "from=0000-12-32T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -11958,7 +11998,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00%2B23%3A60&from=9999-12-31T3%3A59%3A59.5-"
+      "query": "from=2026-11-18T10%3A00%3A00%2B23%3A60&from=0000-12-32T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -11966,15 +12006,15 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00&from=Z2026-11-18T-0%3A00%3A00.5Z&from=0001-01-01T00:00:00%2B23:59"
+      "query": "from=2026-11-18T10:00:00&from=0000-13-31T24%3A00%3A00Z&from=0001-01-01T00:00:00%2B23:59"
     },
     {
       "error": "from and cursor together",
-      "query": "cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=9999-12-31T3%3A59%3A59.5-"
+      "query": "cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=0000-12-32T24%3A00%3A00Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-1118T10%3A00%3A00.5%2B01%3A00&from=20%C2%B226-%203-40T10%3A00%3A00Z&from=9999-12-31T23%3A59%3A59-23%3A59&from=2026-11-18T10:00:00%2B24:00&from=2026-11-18"
+      "query": "from=0000-12-31T24%3A00%3A01Z&from=2025-04-30T24%3A00%3A00Z&from=9999-12-31T23%3A59%3A59-23%3A59&from=2026-11-18T10:00:00%2B24:00&from=2026-11-18"
     },
     {
       "error": "malformed query",
@@ -11982,7 +12022,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=99999-1Z-31T23%3A59%3A59.999999Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.123456789Z"
+      "query": "from=2025-04-31T24%3A00%3A00Z&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.123456789Z"
     },
     {
       "error": "a parameter given twice",
@@ -12002,11 +12042,11 @@
     },
     {
       "error": "malformed query",
-      "query": "from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10T00%3A0%D9%A9Z&from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo=&limit=05"
+      "query": "from=2026-11-10T10%3A00%3A%C2%B200Z&from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&cursor=Z2cyfDk5OTktMTItMzF8OTk5OTk5OTk5OXw5OTk5OTk5OTk5OXwwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAo=&limit=05"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00.1234567890Z&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&from=2026-11-18%2010%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B24%3A00&from=9999-12-31T23:59:59-23:59"
+      "query": "from=2026-11-18T10:00:00.1234567890Z&from=2024-02-29T24%3A00%3A00Z&from=2026-11-18%2010%3A00%3A00Z&from=2026-11-18T10%3A00%3A00%2B24%3A00&from=9999-12-31T23:59:59-23:59"
     },
     {
       "error": "a parameter given twice",
@@ -12018,7 +12058,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-1118T10%3A00%3A00.5%2B01%3A00"
+      "query": "from=0000-12-31T24%3A00%3A01Z"
     },
     {
       "error": "from and cursor together",
@@ -12026,7 +12066,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&from=2026-11-18t10%3A00%0A%3A00z&from=2026-11-18T10%3A00%3A00.000000000Z&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&from=2026-11-18T10%3A00%3A00Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8OTk5OTk5OTk5OXwwfA==&from=0000-12-31T24%3A00%3A00%2B00%3A01&from=2026-11-18T10%3A00%3A00.000000000Z&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA&from=2026-11-18T10%3A00%3A00Z"
     },
     {
       "error": "malformed cursor",
@@ -12050,7 +12090,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-11-18T10%3A00%3A00.00%0A01Z"
+      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z"
     },
     {
       "error": "a parameter given twice",
@@ -12062,7 +12102,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10:00:00Z\n&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw&cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA&from=0001-01-01T00-%3A00%3A00-00%3A01&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw"
+      "query": "from=2026-11-18T10:00:00Z\n&cursor=Z2cyfDIwMjYtMTEtMTh8MHw5OTk5OTk5OTk5OXw&cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA&from=0000-12-31T24%3A00%3A00.5Z&cursor=Z2cyfNmiMDI2LTExLTE4fDB8MHw"
     },
     {
       "error": "a parameter given twice",
@@ -12070,7 +12110,7 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&from=2026-13-40T10:00:00Z&from=0001-01-01T00%3A00%3A0%0A0-00601&from=2026-1118T10%3A00%3A00.5%2B01%3A00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=%D9%A2%D9%A0%D9%A2%D9%A6-11-18T10%3A00%3A00Z&from=2026-13-40T10:00:00Z&from=0000-12-31T24%3A00%3A00Z&from=0000-12-31T24%3A00%3A01Z"
     },
     {
       "error": "malformed query",
@@ -12078,27 +12118,27 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01&from=2026-11-18T10%3A00%3A00.123456789Z"
+      "query": "from=0000-12-31T24%3A00%3A00.5Z&from=2026-11-18T10%3A00%3A00.123456789Z"
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&from=9999-12-31T23%3A59%3A59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA&from=0001-01-01T00%3A00%3A00-.00%3A01&from=2026-11-18T10%3A00%3A00.%D9%A5Z"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=YQ&from=9999-12-31T23%3A59%3A59.999999Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfA&from=Z2026-11-18T-0%3A00%3A00.5Z&from=2026-11-18T10%3A00%3A00.%D9%A5Z"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=2026-11-18T10%3A00%3A00.000000000Z&from=20%C2%B226-%203-40T10%3A00%3A00Z&from=026-11-18T10%3A00%3A00000000000Z&from"
+      "query": "from=2026-11-18T10%3A00%3A00.000000%D9%A0Z&from=2026-11-18T10%3A00%3A00.000000000Z&from=2025-04-30T24%3A00%3A00Z&from=0000-12-31T24%3A00%3A00-23%3A59&from"
     },
     {
       "error": "malformed query",
-      "query": "limit=&from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z&from=9999-12-31T23%3A59%3A59.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=2026-12-31T24:00:00Z"
+      "query": "limit=&from=0001-01-01T00-%3A00%3A00-00%3A01&from=9999-12-31T23%3A59%3A59.5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfAA&from=2026-12-31T24:00:00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=9999-12-31T23:59:59-23:59&from=2026-11-10T10%3A00%3A%C2%B200Z&cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA"
+      "query": "from=9999-12-31T23:59:59-23:59&from=0000-12-30T24%3A00%3A00Z&cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw==&from=99999-1Z-31T23%3A59%3A59.999999Z"
+      "query": "from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFCQw==&from=2025-04-31T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -12110,7 +12150,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=%3A026-11-18T10%3A00%3A00.0009000%D9%A0Z"
+      "query": "from=0001-01-01T00-%3A00%3A00-00%3A01"
     },
     {
       "error": "malformed cursor",
@@ -12136,7 +12176,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=026-11-18T10%3A00%3A00.0%D9%A5Z&cursor=Z2cyfDIwMjYtMS0xOHwwfDB8&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA"
+      "query": "from=0000-12-31T23%3A59%3A59Z&cursor=Z2cyfDIwMjYtMS0xOHwwfDB8&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -12179,12 +12219,14 @@
       "query": "from=2026-11-18T10%3A00%3A00Z%20&cursor=z2cyfDIwMjYtMTEtMTh8MHwwfA"
     },
     {
-      "error": "from must be an RFC 3339 timestamp",
-      "query": "from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z"
+      "cursor": null,
+      "from_key": "2024-03-01T00:00:00Z",
+      "limit": 1000,
+      "query": "from=2024-02-29T24%3A00%3A00Z"
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=9.999-12-31T24%3A00%3A00Z&from=2026-11-18T10:60:00Z&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MTJ8MTc2MzQ2MDAwMHxhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ&cursor=Z2cyfDE5NjAtMDEtMDF8MHwtMzE1NjE5MjAwfA&from=0000-11-30T24%3A00%3A00Z&from=2026-11-18T10:60:00Z&cursor=Z2cy+DAwMDEtMDEtMDF8MHwwfA"
     },
     {
       "error": "from and cursor together",
@@ -12220,11 +12262,11 @@
     },
     {
       "error": "malformed query",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw&from=2026-11-18T24%3At0000.5Z&limit=99999&from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&from=2026-11-18T10%3A00%3A00%2B23%3A60"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw&from=9999-12-31T3%3A59%3A59.5-&limit=99999&from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&from=2026-11-18T10%3A00%3A00%2B23%3A60"
     },
     {
       "error": "unknown parameter 'x'",
-      "query": "from=202602-29T10%3A00%3A0%3AZ&x=1&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw="
+      "query": "from=2026-11-18t10%3A00%0A%3A00z&x=1&cursor=Z2cyfDIwMjYtMTEtMTh8MTAwMDAwMDAwMDB8MHw&cursor=Z2cyfDIwMjYtMTEtMTh8MDF8MHw="
     },
     {
       "error": "malformed query",
@@ -12232,7 +12274,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00.5Z&from=026-11-18T10%3A00%3A00000000000Z"
+      "query": "from=2026-11-18T10:00:00.5Z&from=0000-12-31T24%3A00%3A00-23%3A59"
     },
     {
       "error": "a parameter given twice",
@@ -12244,7 +12286,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=22026-11-18t10%3A00%3A0%D9%A9z"
+      "query": "from=0000-12-31T24%3A00%3A00%2B05%3A00"
     },
     {
       "error": "malformed query",
@@ -12252,7 +12294,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=Z2026-11-18T-0%3A00%3A00.5Z"
+      "query": "from=0000-13-31T24%3A00%3A00Z"
     },
     {
       "error": "malformed cursor",
@@ -12260,7 +12302,7 @@
     },
     {
       "error": "a parameter given twice",
-      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg==&from=0001-01-01T00%3A00%3A0%0A0-00601&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw=&from=2026-11-18T10%3A00%3A00%2001%3A00"
+      "query": "cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhCg==&from=0000-12-31T24%3A00%3A00Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwtMXw=&from=2026-11-18T10%3A00%3A00%2001%3A00"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -12268,7 +12310,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from&from=2026-11-18T10%3A60%3A00Z&from=2026-11-18T10%3A00%3A00Z%20&from=0001-01-01T00:00:00Z&from=202-13-40T10%3A0%3A00Z"
+      "query": "from&from=2026-11-18T10%3A60%3A00Z&from=2026-11-18T10%3A00%3A00Z%20&from=0001-01-01T00:00:00Z&from=2026-13-40T1.%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -12276,7 +12318,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=026-11-18T10%3A00%3A00.0%D9%A5Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB&from=2026-11-18T10:00:00.1234567890Z&from=2026-13-40T10:00:00Z&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z"
+      "query": "from=0000-12-31T23%3A59%3A59Z&cursor=Z2cyfDIwMjYtMTEtMTh8MHwwfEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB&from=2026-11-18T10:00:00.1234567890Z&from=2026-13-40T10:00:00Z&from=2024-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
@@ -12292,7 +12334,7 @@
     },
     {
       "error": "from must be an RFC 3339 timestamp",
-      "query": "from=202602-29T10%3A00%3A0%3AZ"
+      "query": "from=2026-11-18t10%3A00%0A%3A00z"
     },
     {
       "error": "a parameter given twice",
@@ -12304,19 +12346,19 @@
     },
     {
       "error": "malformed query",
-      "query": "from=yesterday&from=026-11-18T10%3A00%3A00000000000Z&from=2026-11-18T10:00:00%2B24:00&limit=0&from=2026-11-18T24:00:01Z"
+      "query": "from=yesterday&from=0000-12-31T24%3A00%3A00-23%3A59&from=2026-11-18T10:00:00%2B24:00&limit=0&from=2026-11-18T24:00:01Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=2026-11-18T10:00:00.123456789Z&limit=100000&from=2026-11-18T10-%3A00%3A00.000001Z"
+      "query": "from=2026-11-18T10:00:00.123456789Z&limit=100000&from=2025-02-29T24%3A00%3A00Z"
     },
     {
       "error": "a parameter given twice",
-      "query": "from=202602-29T10%3A00%3A0%3AZ&from=2026-0%D9%A92-29T%D9%A910%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00"
+      "query": "from=2026-11-18t10%3A00%0A%3A00z&from=2024-02-29T24%3A00%3A00Z&from=2026-11-18T10%3A00%3A00.1234567890%2B01%3A00"
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-10T10%3A00%3A%C2%B200Z&from=99999-1Z-31T23%3A59%3A59.999999Z&cursor=A&from=9999-12-31T23:59:59.9999991Z&from=2026-11-18T10-%3A00%3A00.000001Z"
+      "query": "from=0000-12-30T24%3A00%3A00Z&from=2025-04-31T24%3A00%3A00Z&cursor=A&from=9999-12-31T23:59:59.9999991Z&from=2025-02-29T24%3A00%3A00Z"
     },
     {
       "error": "from must be an RFC 3339 timestamp",
@@ -12324,7 +12366,7 @@
     },
     {
       "error": "malformed query",
-      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&&from=99999-1Z-31T23%3A59%3A59.999999Z&limit=100000&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
+      "query": "from=2026-11-18T10%3A00%3A00%2B01%3A00%3A00&&from=2025-04-31T24%3A00%3A00Z&limit=100000&cursor=Z2cyfDIwMjYtMDItMzB8MHwwfA"
     }
   ],
   "lru": [
@@ -13344,6 +13386,78 @@
     {
       "iso": "1970-01-01T00:00:00+00:00",
       "text": "1970-01-01T00:00:00Z"
+    },
+    {
+      "iso": "0001-01-01T00:00:00+00:00",
+      "text": "0000-12-31T24:00:00Z"
+    },
+    {
+      "iso": "0001-01-01T00:00:00.500000+00:00",
+      "text": "0000-12-31T24:00:00.5Z"
+    },
+    {
+      "iso": "0001-01-01T00:00:00.000001+00:00",
+      "text": "0000-12-31T24:00:00.0000001Z"
+    },
+    {
+      "iso": "0001-01-01T00:00:00-05:00",
+      "text": "0000-12-31T24:00:00-05:00"
+    },
+    {
+      "iso": "0001-01-01T00:00:00+05:00",
+      "text": "0000-12-31T24:00:00+05:00"
+    },
+    {
+      "iso": "0001-01-01T00:00:00+00:01",
+      "text": "0000-12-31T24:00:00+00:01"
+    },
+    {
+      "iso": "0001-01-01T00:00:00-23:59",
+      "text": "0000-12-31T24:00:00-23:59"
+    },
+    {
+      "iso": null,
+      "text": "0000-12-30T24:00:00Z"
+    },
+    {
+      "iso": null,
+      "text": "0000-12-32T24:00:00Z"
+    },
+    {
+      "iso": null,
+      "text": "0000-13-31T24:00:00Z"
+    },
+    {
+      "iso": null,
+      "text": "0000-11-30T24:00:00Z"
+    },
+    {
+      "iso": null,
+      "text": "0000-12-31T24:00:01Z"
+    },
+    {
+      "iso": null,
+      "text": "0000-12-31T23:59:59Z"
+    },
+    {
+      "iso": null,
+      "text": "0000-02-29T24:00:00Z"
+    },
+    {
+      "iso": null,
+      "text": "2025-02-29T24:00:00Z"
+    },
+    {
+      "iso": "2024-03-01T00:00:00+00:00",
+      "text": "2024-02-29T24:00:00Z"
+    },
+    {
+      "iso": "2025-05-01T00:00:00+00:00",
+      "text": "2025-04-30T24:00:00Z"
+    },
+    {
+      "iso": null,
+      "text": "2025-04-31T24:00:00Z"
     },
     {
       "iso": null,

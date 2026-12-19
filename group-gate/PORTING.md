@@ -655,12 +655,19 @@ This document tracks the porting progress from the Python implementation to Rust
 - Writes: `O_WRONLY|O_APPEND|O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC` 0640, one write; the dir mkdir 2770 +
   lstat + lchown + chmod; generation files `.<day>.gen` (32 lowercase hex) only with `generation` (the log
   port on), as Python's `generation=` argument. Reads and prunes go through the directory's fd
-  (`rustix` openat / statat / unlinkat — new dependency, safe wrappers, no `unsafe`).
+  (`rustix` openat / statat / unlinkat — new dependency, safe wrappers, no `unsafe`; features `fs` + `std` only,
+  the tests' `getgid` takes `process` from a dev-dependency entry).
 - Error texts are Python's `OSError` str (`policy::py_os_error_name` / `py_os_error`). Rust-only texts: a
   panicking writer / prune counts as `RuntimeError: the opened log writer panicked` / `opened log prune
   failed (RuntimeError: prune panicked)` (Python has no panic; its unexpected exceptions print their own text).
-  The prune "is not a directory" line for a symlinked directory and `listdir` errors approximate the errno text
-  (vectors were made on macOS; errno-sensitive texts aren't pinned).
+  The prune "is not a directory" line for a symlinked directory approximates the errno text (vectors were made on
+  macOS; errno-sensitive texts aren't pinned). `os.listdir(dfd)`'s OSError names the descriptor as an int
+  (`PermissionError: [Errno 13] Permission denied: 3`, printed by `prune_forever`'s "opened log prune failed"
+  line); Rust prints the same format with its own descriptor number. The number is the process's and differs
+  between the two, so a harness comparing these lines must replace the trailing `: <digits>` with a placeholder
+  (none pins one today: a listdir failure on an fd that opened as a directory needs an I/O error).
+- EINTR: every single `os.write` / `os.read` (the line, the generation token, the gen file read, the cursor's
+  one-byte check) is retried on EINTR (PEP 475, `retry_eintr`); the log port's `sendall` likewise.
 - Serving lines: acceptance uses pyjson (`json.loads` equivalent) and Python's LINE_HEAD_RE / `_unix`; a line
   whose time `_unix` can't read answers 500 as Python's ValueError does.
 - HTTP: http.server's HTTP/1.0 behaviour byte for byte (status line, `Date`, headers, HTTP/0.9 body-only,
@@ -668,8 +675,22 @@ This document tracks the porting progress from the Python implementation to Rust
   urlsplit ValueError = connection closed without an answer, 4 connections then close, 30 s whole-request
   deadline, 10 s socket timeout, the read lock with a timeout → 503 `busy`). **One difference: no `Server`
   header** (ruling R7); the vectors strip `Server` / `Date` and the tests assert Rust sends no `Server`.
+- The read lock (`_LOG_READ_LOCK`) is held from the read until the answer is written (fix round 1): `do_get`
+  hands its guard to `connection`, which drops it after `send_all`. So at most one answer (≤ 4 MiB) is in
+  memory, and a second GET waits `deadline − now` for it as Python's `acquire(timeout=…)` does.
+  `send_all` = `sendall` with the socket timeout bounding the whole call (CPython ≥ 3.5); Python sends the
+  headers and the body in two sendalls, each with its own 10 s, Rust both in one — a slow reader can hold the
+  lock up to 10 s less in Rust; both are bounded by the 30 s deadline. When a waiting GET's deadline comes, its
+  lock timeout and its deadline timer's shutdown fall on the same instant: in Python as in Rust either the
+  busy 503 or nothing reaches the client (measured with group-gate.py: 5 of 6 rounds nothing). Tests:
+  `second_request_busy_while_first_answer_unread` (never served while the first answer is unread, answered at
+  its deadline, served once the first client is gone) and the unit test `busy_answer_while_the_lock_is_held`
+  (the busy answer's exact bytes; the guard handed out).
 - Python's `fromisoformat` quirks kept: hour 24 rolls over to the next day, `$` matches before a final `\n`,
-  `\d` takes Unicode digits where fromisoformat then refuses them.
+  `\d` takes Unicode digits where fromisoformat then refuses them. Year 0: refused, except `0000-12-31T24:00:00`
+  (any offset, any fraction), which CPython checks only after the roll and so accepts as 0001-01-01T00:00:00
+  (fix round 1; `log_query` then refuses an offset that puts the UTC time in year 0, as Python's `astimezone`
+  OverflowError does). In `opened_log.json`'s rfc3339 and log_query cases.
 - Tests: the process's own gid stands in for 10001 (as Python's tests pass `gid=os.getgid()`); the mode / gid
   assertions use it. `unwritable_dir_counts_failure_without_blocking` skips as root.
 - `OpenedLog::start` takes `generation` and a `LogSink` (log line printer, `stdout_log()` in production) beyond

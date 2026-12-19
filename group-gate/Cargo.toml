@@ -34,10 +34,12 @@ bytes = "1"
 # The opened log (src/opened_log.rs): openat / unlinkat / fstatat relative
 # to the directory's descriptor, as group-gate.py's dir_fd calls, without
 # unsafe code (the crate forbids it).
-rustix = { version = "1.1.6", features = ["fs", "process", "std"] }
+rustix = { version = "1.1.6", features = ["fs", "std"] }
 
 [dev-dependencies]
 serde_norway = "0.9.42"
+# The tests' own gid (getgid) stands in for 10001.
+rustix = { version = "1.1.6", features = ["process"] }
 
 [profile.release]
 overflow-checks = true

@@ -183,7 +183,17 @@ fn fromisoformat(c: &[char]) -> Option<AwareTime> {
     let (y, m, d) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
     let (hh, mm, ss) = (part(11, 13)?, part(14, 16)?, part(17, 19)?);
     let (oh, om) = (part(20, 22)?, part(23, 25)?);
-    if !valid_date(y, m, d) || mm > 59 || ss > 59 || oh > 23 || om > 59 {
+    if mm > 59 || ss > 59 || oh > 23 || om > 59 {
+        return None;
+    }
+    // CPython checks the year only after hour 24's roll: 0000-12-31T24:00:00
+    // is 0001-01-01T00:00:00, every other year-0 date is refused.
+    let (y, m, d, hh) = if (y, m, d, hh, mm, ss) == (0, 12, 31, 24, 0, 0) {
+        (1, 1, 1, 0)
+    } else {
+        (y, m, d, hh)
+    };
+    if !valid_date(y, m, d) {
         return None;
     }
     let mut days = days_from_epoch(y, m, d)?;
@@ -764,22 +774,26 @@ impl Inner {
         let _ = stream.set_write_timeout(Some(self.limits.socket_timeout));
         if let Ok(reader) = stream.try_clone() {
             let mut reader = BufReader::new(reader);
-            if let Some(bytes) = self.one_request(&mut reader, deadline) {
-                let mut w = &stream;
-                let _ = w.write_all(&bytes);
-                let _ = w.flush();
+            // The read lock, when do_GET took it: held until the answer is
+            // written (Python releases `_LOG_READ_LOCK` after `_answer`).
+            let mut held: Option<ReadGuard<'_>> = None;
+            if let Some(bytes) = self.one_request(&mut reader, deadline, &mut held) {
+                send_all(&stream, &bytes, self.limits.socket_timeout);
             }
+            drop(held);
         }
         let _ = stream.shutdown(Shutdown::Write);
         drop(stop);
     }
 
     /// `handle_one_request()`: the answer's bytes, None = nothing is sent
-    /// (an empty line, a timeout, a client gone, an exception).
-    fn one_request(
-        &self,
+    /// (an empty line, a timeout, a client gone, an exception). A GET that
+    /// took the read lock leaves its guard in `held`.
+    fn one_request<'a>(
+        &'a self,
         r: &mut BufReader<TcpStream>,
         deadline: Option<Instant>,
+        held: &mut Option<ReadGuard<'a>>,
     ) -> Option<Vec<u8>> {
         let raw = readline(r, 65537).ok()?;
         if raw.len() > 65536 {
@@ -875,11 +889,18 @@ impl Inner {
                 &[("Allow", "GET".to_string())],
             );
         }
-        self.do_get(&ex, &path, deadline)
+        self.do_get(&ex, &path, deadline, held)
     }
 
-    /// `LogHandler.do_GET()`.
-    fn do_get(&self, ex: &Exchange, path: &str, deadline: Option<Instant>) -> Option<Vec<u8>> {
+    /// `LogHandler.do_GET()`; the read lock's guard goes to `held` (the
+    /// caller drops it once the answer is written).
+    fn do_get<'a>(
+        &'a self,
+        ex: &Exchange,
+        path: &str,
+        deadline: Option<Instant>,
+        held: &mut Option<ReadGuard<'a>>,
+    ) -> Option<Vec<u8>> {
         // urlsplit's ValueError escapes do_GET: the connection closes.
         let parts = urlsplit(path).ok()?;
         if parts.path != LOG_PATH {
@@ -892,9 +913,10 @@ impl Inner {
         let wait = deadline
             .and_then(|d| d.checked_duration_since(Instant::now()))
             .unwrap_or(Duration::ZERO);
-        let Some(_guard) = self.read_lock.acquire(wait) else {
+        let Some(guard) = self.read_lock.acquire(wait) else {
             return ex.text(503, b"busy\n");
         };
+        *held = Some(guard);
         match self.dir.read(
             q.from_key.as_deref(),
             q.cursor.as_ref(),
@@ -922,6 +944,30 @@ impl Inner {
             }
         }
     }
+}
+
+/// `socket.sendall(data)` with the socket's timeout: the timeout bounds the
+/// whole call (CPython ≥ 3.5), EINTR is retried (PEP 475); any other error
+/// or the timeout ends it (the handler's `finish` swallows the OSError).
+fn send_all(stream: &TcpStream, data: &[u8], timeout: Duration) {
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return;
+    };
+    let mut w = stream;
+    let mut rest = data;
+    while !rest.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || w.set_write_timeout(Some(left)).is_err() {
+            return;
+        }
+        match w.write(rest) {
+            Ok(0) => return,
+            Ok(n) => rest = rest.get(n..).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+    let _ = w.flush();
 }
 
 /// parse_request's version check: `HTTP/<a>.<b>`, each 1–10 ASCII digits
@@ -967,6 +1013,58 @@ mod tests {
         assert_eq!(t.isoformat(), "2026-11-18T11:00:00.500000+01:00");
         assert!(parse_rfc3339("2026-11-18T10:00:00").is_none());
         assert!(parse_rfc3339("9999-12-31T24:00:00Z").is_none());
+    }
+
+    /// Fix round 1: while another answer holds the read lock, a GET whose
+    /// deadline has come gets `_answer(503, b"busy\n")` (Date dropped; no
+    /// Server header, R7); a served GET hands its guard out to be held
+    /// until the answer is written.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    fn busy_answer_while_the_lock_is_held() {
+        let server = LogServer::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            "/nonexistent-gg-t12/opened",
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+        let inner = &server.inner;
+        let ex = Exchange {
+            http09: false,
+            command: Some("GET".into()),
+        };
+        let strip = |b: Vec<u8>| -> Vec<u8> {
+            String::from_utf8(b)
+                .unwrap()
+                .split("\r\n")
+                .filter(|l| !l.starts_with("Date: "))
+                .collect::<Vec<_>>()
+                .join("\r\n")
+                .into_bytes()
+        };
+        let mut held = None;
+        let served = inner
+            .do_get(&ex, "/v1/log", Some(Instant::now()), &mut held)
+            .unwrap();
+        assert!(served.starts_with(b"HTTP/1.0 200 OK\r\n"));
+        assert!(held.is_some(), "the guard is handed out with the answer");
+        let mut other = None;
+        let busy = inner
+            .do_get(&ex, "/v1/log", Some(Instant::now()), &mut other)
+            .unwrap();
+        assert_eq!(
+            strip(busy),
+            b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\n\
+Content-Length: 5\r\nCache-Control: no-store\r\n\r\nbusy\n"
+                .to_vec()
+        );
+        assert!(other.is_none());
+        drop(held);
+        let mut again = None;
+        let served = inner
+            .do_get(&ex, "/v1/log", Some(Instant::now()), &mut again)
+            .unwrap();
+        assert!(served.starts_with(b"HTTP/1.0 200 OK\r\n"));
     }
 
     #[test]

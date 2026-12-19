@@ -113,6 +113,17 @@ fn os_err(e: &std::io::Error, filename: Option<&str>) -> String {
     format!("{}: {}", py_os_error_name(e), py_os_error(e, filename))
 }
 
+/// One `os.write` / `os.read`: retried while it fails with EINTR (PEP 475),
+/// as CPython does.
+fn retry_eintr<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    loop {
+        match f() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
 fn errno_err(e: rustix::io::Errno, filename: Option<&str>) -> String {
     os_err(&std::io::Error::from(e), filename)
 }
@@ -645,7 +656,7 @@ impl Shared {
             std::os::unix::fs::fchown(&file, None, Some(self.opts.gid))
                 .map_err(|e| os_err(&e, None))?;
         }
-        let n = file.write(line).map_err(|e| os_err(&e, None))?;
+        let n = retry_eintr(|| file.write(line)).map_err(|e| os_err(&e, None))?;
         if n != line.len() {
             return Err(format!("OSError: short write to {path}"));
         }
@@ -662,7 +673,7 @@ impl Shared {
             .map_err(|e| errno_err(e, Some(&tmp)))?;
         let mut file = File::from(fd);
         let token = token_hex16()?;
-        file.write(token.as_bytes()).map_err(|e| os_err(&e, None))?;
+        retry_eintr(|| file.write(token.as_bytes())).map_err(|e| os_err(&e, None))?;
         file.set_permissions(std::fs::Permissions::from_mode(0o640))
             .map_err(|e| os_err(&e, None))?;
         let st = file.metadata().map_err(|e| os_err(&e, None))?;
@@ -965,12 +976,16 @@ impl OpenedDir {
         }
     }
 
-    /// `os.listdir(dfd)`.
+    /// `os.listdir(dfd)`. Its OSError carries the descriptor as the
+    /// filename, an int: `PermissionError: [Errno 13] Permission denied: 3`
+    /// (the number is this process's own descriptor, as in Python).
     fn listdir(dfd: &OwnedFd) -> Result<Vec<String>, String> {
-        let dir = rustix::fs::Dir::read_from(dfd).map_err(|e| errno_err(e, None))?;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(dfd);
+        let fail = |e: rustix::io::Errno| format!("{}: {fd}", errno_err(e, None));
+        let dir = rustix::fs::Dir::read_from(dfd).map_err(fail)?;
         let mut out = Vec::new();
         for entry in dir {
-            let entry = entry.map_err(|e| errno_err(e, None))?;
+            let entry = entry.map_err(fail)?;
             let name = entry.file_name().to_bytes();
             if name == b"." || name == b".." {
                 continue;
@@ -1020,7 +1035,8 @@ impl OpenedDir {
             return Ok(String::new());
         };
         let mut buf = [0u8; 64];
-        let n = rustix::io::read(&fd, &mut buf).map_err(|e| errno_err(e, None))?;
+        let n = retry_eintr(|| rustix::io::read(&fd, &mut buf).map_err(std::io::Error::from))
+            .map_err(|e| os_err(&e, None))?;
         let text: String = buf
             .get(..n)
             .unwrap_or_default()
@@ -1099,7 +1115,7 @@ impl OpenedDir {
                         if ok && off > 0 {
                             r.seek(SeekFrom::Start(off.saturating_sub(1))).map_err(io)?;
                             let mut one = [0u8; 1];
-                            let n = r.read(&mut one).map_err(io)?;
+                            let n = retry_eintr(|| r.read(&mut one)).map_err(io)?;
                             ok = n == 1 && one == *b"\n";
                         }
                         if !ok {
