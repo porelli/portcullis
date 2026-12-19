@@ -1472,11 +1472,17 @@ def hub_lease_handover() -> None:
 
 
 def gate_policies() -> dict[str, str]:
-    """Each group-gate replica's mounted policy (the projected volume)."""
+    """Each group-gate replica's mounted policy (the projected volume),
+    read on its node (a k3d node is a container): the kubelet's copy of
+    the pod's `hub-data` volume, exactly what the gate's /hub-data shows.
+    Never an exec into the gate: its scratch image has no `cat`."""
     out = {}
     for p in pods(NS, "portcullis.io/component=group-gate"):
-        n = p["metadata"]["name"]
-        out[n] = K("-n", NS, "exec", n, "-c", "group-gate", "--", "cat", "/hub-data/group-gate-policy.json", timeout=15)
+        n, uid, node = p["metadata"]["name"], p["metadata"]["uid"], p["spec"].get("nodeName")
+        if not node:
+            continue
+        out[n] = docker("exec", node, "sh", "-c",
+                        f"cat /var/lib/kubelet/pods/{uid}/volumes/*/hub-data/group-gate-policy.json")
     return out
 
 

@@ -12,7 +12,7 @@ the Hub on :8091 and pruned by the gate itself (portcullis.haGate). */ -}}
   "name" "group-gate" "uid" .Values.uids.groupGate "gid" .Values.uids.groupGate "pin" true
   "memory" "128Mi" "nets" (list "portcullis") "egress" true
   "hashes" (list "config-group-gate" "certs" "certs-revocation")
-  "health" (dict "test" (list "sh" "-c" "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)\"") "interval" 10 "timeout" 5 "retries" 3)
+  "health" (dict "test" (list "/usr/local/bin/group-gate" "healthcheck") "interval" 10 "timeout" 5 "retries" 3)
   "ports" (list (dict "name" "http" "port" 8080))
   "env" (list
     (dict "name" "GATE_POLICY_FILE" "value" "/hub-data/group-gate-policy.json")

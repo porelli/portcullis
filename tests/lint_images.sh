@@ -9,7 +9,8 @@
 # kube/**/*.yaml; exit 1 when there is one. Qualified = the first path component is a registry host
 # (has a "." or ":", or is localhost): docker.io/library/alpine:…, not
 # alpine:…. Exempt: locally built images (portcullis-*), ${VAR:-…}
-# defaults (HUB_IMAGE / KEYCLOAK_IMAGE: ghcr.io), FROM <earlier stage>.
+# defaults (HUB_IMAGE / KEYCLOAK_IMAGE: ghcr.io), FROM <earlier stage>,
+# FROM scratch.
 # Used by CI unit-tests and tests/test_cli.sh. Run from anywhere.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -20,7 +21,7 @@ qualified() {
   case "${1%%/*}" in *.*|*:*|localhost) return 0 ;; esac
   return 1
 }
-for f in */Dockerfile "$@"; do
+for f in */Dockerfile tests/gate_diff/python/Dockerfile "$@"; do
   [ -f "$f" ] || continue
   stages=" "
   while IFS=: read -r n line; do
@@ -29,6 +30,8 @@ for f in */Dockerfile "$@"; do
     ref="${2:-}"
     [ "${3:-}" = AS ] || [ "${3:-}" = as ] && stages+="${4:-} "
     case "$stages" in *" $ref "*) continue ;; esac
+    # scratch: Docker's reserved empty base (the Rust gate's final stage), no registry.
+    [ "$ref" != scratch ] || continue
     qualified "$ref" || { echo "$f:$n: $ref"; bad=1; }
   done < <(grep -nE '^FROM[[:space:]]' "$f")
 done

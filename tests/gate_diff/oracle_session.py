@@ -45,7 +45,7 @@ import jwt
 from jwt.api_jws import PyJWS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
+GATE_PATH = REPO_ROOT / "tests" / "gate_diff" / "python" / "group-gate.py"
 SEED = 1111
 MUTATIONS = 2000
 DOMAIN = "example.com"

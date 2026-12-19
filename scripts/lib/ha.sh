@@ -1060,6 +1060,23 @@ _kube_restore_volume_t26() {
   return "$rc"
 }
 
+# _kube_crl_drop_hint <claim> — the manual removal of group-gate's CRL order
+# state on one claim: a one-shot pod as group-gate (restricted, offline)
+# with the claim at /vol, never an exec into the gate (its scratch image
+# has no rm). Uses the caller's $k (kubectl --context … -n <ns>).
+_kube_crl_drop_hint() {
+  local o
+  o="$(C="$1" I="$PORTCULLIS_HELPER_IMAGE" U="$CT_UID_GROUP_GATE" G="$CT_UID_HUB" jq -cn '
+    {spec: {restartPolicy: "Never", automountServiceAccountToken: false, enableServiceLinks: false,
+      securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.G | tonumber), seccompProfile: {type: "RuntimeDefault"}},
+      tolerations: [{key: "portcullis.io/small", operator: "Exists", effect: "NoSchedule"}],
+      containers: [{name: "crl-drop", image: env.I, command: ["rm", "-f", "/vol/crl-order.json", "/vol/crl-order.json.tmp"],
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
+        volumeMounts: [{name: "vol", mountPath: "/vol"}]}],
+      volumes: [{name: "vol", persistentVolumeClaim: {claimName: env.C}}]}}')"
+  printf "%s run crl-drop --rm -i --restart=Never --image=%s --overrides='%s'" "$k" "$PORTCULLIS_HELPER_IMAGE" "$o"
+}
+
 # _kube_drop_crl_state — restore's _restore_drop_crl_state on kubernetes
 # (called by _backup_restore_kube after the volumes): crl-order.json
 # deleted, as group-gate, from the group-gate-data PVC and from every HA
@@ -1074,7 +1091,7 @@ _kube_drop_crl_state() {
   k="kubectl --context ${PORTCULLIS_KUBE_CONTEXT:-<context>} -n $ns"
   info "Starting group-gate's CRL order afresh..."
   if ! pvcs="$(kube_ctl -n "$ns" get pvc -l portcullis.io/component=group-gate -o jsonpath='{.items[*].metadata.name}')"; then
-    warn "cannot list group-gate's HA data claims: /data/crl-order.json on them was not deleted. For each replica group-gate-<n>: $k exec group-gate-<n> -- rm -f /data/crl-order.json && $k delete pod group-gate-<n>"
+    warn "cannot list group-gate's HA data claims: /data/crl-order.json on them was not deleted. For each replica group-gate-<n>: $(_kube_crl_drop_hint "data-group-gate-<n>") && $k delete pod group-gate-<n>"
     pvcs="" rc=1
   fi
   ! _kube_volume_exists group_gate_data || pvcs="$(kube_pvc_name group_gate_data) $pvcs"
@@ -1085,8 +1102,8 @@ _kube_drop_crl_state() {
     fi
     rc=1
     case "$p" in
-      data-*) warn "the claim $p: could not delete group-gate's /data/crl-order.json there. Once ${p#data-} runs: $k exec ${p#data-} -- rm -f /data/crl-order.json && $k delete pod ${p#data-}" ;;
-      *) warn "the PVC $p: could not delete group-gate's /data/crl-order.json there. Once group-gate runs: $k exec deploy/group-gate -- rm -f /data/crl-order.json && $k rollout restart deploy/group-gate" ;;
+      data-*) warn "the claim $p: could not delete group-gate's /data/crl-order.json there. Delete it by hand: $(_kube_crl_drop_hint "$p") && $k delete pod ${p#data-}" ;;
+      *) warn "the PVC $p: could not delete group-gate's /data/crl-order.json there. Delete it by hand: $(_kube_crl_drop_hint "$p") && $k rollout restart deploy/group-gate" ;;
     esac
   done
   return "$rc"

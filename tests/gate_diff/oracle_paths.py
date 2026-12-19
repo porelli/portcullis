@@ -38,7 +38,7 @@ from pathlib import Path
 import oracle_policy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
+GATE_PATH = REPO_ROOT / "tests" / "gate_diff" / "python" / "group-gate.py"
 SEED = 6006
 GENERATED = 5000
 GENERATED_RULES = 300

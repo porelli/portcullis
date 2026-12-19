@@ -39,8 +39,8 @@ import oracle_session  # noqa: E402
 
 def load_group_gate_module():
     """Load the group-gate.py module by file path (name has a dash)."""
-    # From tests/gate_diff/oracle.py -> repo root -> group-gate/group-gate.py
-    gate_path = Path(__file__).parent.parent.parent / "group-gate" / "group-gate.py"
+    # From tests/gate_diff/oracle.py -> tests/gate_diff/python/group-gate.py
+    gate_path = Path(__file__).parent / "python" / "group-gate.py"
     if not gate_path.exists():
         print(f"Error: {gate_path} not found", file=sys.stderr)
         sys.exit(1)

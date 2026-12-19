@@ -42,7 +42,7 @@ import oracle_policy
 import pyjson_depth
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
+GATE_PATH = REPO_ROOT / "tests" / "gate_diff" / "python" / "group-gate.py"
 SHARED = REPO_ROOT / "tests" / "vpn_json_vectors.json"
 SEED = 9009
 MUTATIONS = 2500

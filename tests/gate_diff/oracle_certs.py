@@ -33,7 +33,7 @@ import urllib.parse
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
+GATE_PATH = REPO_ROOT / "tests" / "gate_diff" / "python" / "group-gate.py"
 FIXTURES = REPO_ROOT / "group-gate" / "tests" / "fixtures" / "pki"
 SEED = 909
 NOW = 1767225600.0  # 2026-01-01T00:00:00Z

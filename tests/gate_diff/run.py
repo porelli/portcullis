@@ -1709,7 +1709,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--rust", default=os.environ.get("GATE_RUST_BIN", ""))
     ap.add_argument("--rust-cmd", default="", help=argparse.SUPPRESS)  # JSON argv (the self-test's fake)
-    ap.add_argument("--python-gate", default=os.environ.get("GATE_PY", str(REPO / "group-gate" / "group-gate.py")))
+    ap.add_argument("--python-gate", default=os.environ.get("GATE_PY", str(REPO / "tests" / "gate_diff" / "python" / "group-gate.py")))
     ap.add_argument("--python", default=os.environ.get("GATE_PY_INTERP", sys.executable))
     ap.add_argument("--seed", type=int, default=int(os.environ.get("GATE_DIFF_SEED") or random.randrange(2 ** 31)))
     ap.add_argument("--cap", type=int, default=5000, help="generated requests per run (R5)")

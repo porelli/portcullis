@@ -44,7 +44,7 @@ import urllib.parse
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
+GATE_PATH = REPO_ROOT / "tests" / "gate_diff" / "python" / "group-gate.py"
 SEED = 1212
 DOMAIN = "example.com"
 NOW = datetime.datetime(2026, 11, 18, 10, 0, 0, 123456, tzinfo=datetime.timezone.utc)

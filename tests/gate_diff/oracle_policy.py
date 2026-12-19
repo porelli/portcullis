@@ -40,7 +40,7 @@ from pathlib import Path
 import pyjson_depth
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
+GATE_PATH = REPO_ROOT / "tests" / "gate_diff" / "python" / "group-gate.py"
 RECORDER = Path(__file__).resolve().parent / "record_policy_docs.py"
 SEED = 5005
 MUTATIONS = 500

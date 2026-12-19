@@ -39,7 +39,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 REPO = HERE.parent.parent
-GATE = REPO / "group-gate" / "group-gate.py"
+GATE = REPO / "tests" / "gate_diff" / "python" / "group-gate.py"
 INTERP = os.environ.get("GATE_PY_INTERP", sys.executable)
 
 

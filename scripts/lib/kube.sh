@@ -1362,7 +1362,7 @@ kube_build_local() {
 
 # kube_resolve_images — _K_IMAGES (JSON {svc: name@sha256:…}) for every
 # entry of charts/portcullis/images.json: pinned refs as they are, tag refs
-# (the five, the Hub, Keycloak; HUB_IMAGE / KEYCLOAK_IMAGE override) by the
+# (the six local builds, the Hub, Keycloak; HUB_IMAGE / KEYCLOAK_IMAGE override) by the
 # registry, or the local imports (K1 local). Nothing unresolved passes.
 kube_resolve_images() {
   local json svc ref out="{}" r base

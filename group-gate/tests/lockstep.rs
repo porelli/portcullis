@@ -1,6 +1,6 @@
 //! The vendored parser stays in lockstep with Python's `cryptography`:
-//! vendor/cryptography-x509 is the crate of the release requirements.txt
-//! pins, and asn1 / asn1_derive / pem are the versions that release's
+//! vendor/cryptography-x509 is the crate of the release
+//! tests/gate_diff/python/requirements.txt pins, and asn1 / asn1_derive / pem are the versions that release's
 //! Cargo.lock locks (recorded in the vendored Cargo.toml's
 //! `[package.metadata.lockstep]`). Dependabot ignores asn1, asn1_derive
 //! and pem (.github/dependabot.yml); a cryptography bump in pip fails
@@ -79,17 +79,24 @@ fn locked(lock: &str, name: &str) -> Vec<String> {
 fn vendored_parser_matches_the_python_pin() {
     let vendor = file("vendor/cryptography-x509/Cargo.toml");
     let meta = section(&vendor, "package.metadata.lockstep");
-    let requirements = file("requirements.txt");
-    let pinned = requirements
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("cryptography=="))
-        .map(|v| v.trim_end_matches('\\').trim().to_string())
-        .expect("cryptography== in requirements.txt");
-    assert_eq!(
-        meta["cryptography"], pinned,
-        "requirements.txt pins cryptography {pinned}, vendor/cryptography-x509 is {}: re-vendor (PORTING.md)",
-        meta["cryptography"]
-    );
+    // The Python gate's pins (the oracle, ruling R13) and the e2e venvs'
+    // copy of them: one cryptography release for all three.
+    for rel in [
+        "../tests/gate_diff/python/requirements.txt",
+        "../tests/e2e/requirements-signin.txt",
+    ] {
+        let requirements = file(rel);
+        let pinned = requirements
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("cryptography=="))
+            .map(|v| v.trim_end_matches('\\').trim().to_string())
+            .unwrap_or_else(|| panic!("cryptography== in {rel}"));
+        assert_eq!(
+            meta["cryptography"], pinned,
+            "{rel} pins cryptography {pinned}, vendor/cryptography-x509 is {}: re-vendor (PORTING.md)",
+            meta["cryptography"]
+        );
+    }
     assert_eq!(meta["sdist-sha256"].len(), 64);
     assert!(vendor.contains(&format!("sha256 {}", meta["sdist-sha256"])));
 

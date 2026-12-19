@@ -298,7 +298,7 @@ jobs:
             echo
             echo "**Mail adapter image (stalwart template):** \`ghcr.io/porelli/portcullis-mailctl:$V@$MAILCTL_DIGEST\`"
             echo
-            echo "**Core images (Kubernetes):** \`ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg}:$V\` (digests in the core-images jobs' summaries; signed keyless)"
+            echo "**Core images (Kubernetes):** \`ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper}:$V\` (digests in the core-images jobs' summaries; signed keyless)"
             echo
             echo "Verify the tarball: \`sha256sum -c portcullis-$V.tar.gz.sha256\`"
           } >> notes.md

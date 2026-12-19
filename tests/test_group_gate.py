@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for group-gate/group-gate.py.
+"""Unit tests for tests/gate_diff/python/group-gate.py (the Rust gate's oracle).
 
 Run: python3 tests/test_group_gate.py
 Starts group-gate in-process on an ephemeral port with temp map/policy files.
@@ -26,7 +26,8 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GATE_PATH = os.path.join(HERE, "..", "group-gate", "group-gate.py")
+# The Python gate, kept as the Rust gate's oracle (ruling R13).
+GATE_PATH = os.path.join(HERE, "gate_diff", "python", "group-gate.py")
 MAP_PATH = os.path.join(HERE, "..", "group-gate", "group-gate-map.conf")
 
 TMP = tempfile.mkdtemp()

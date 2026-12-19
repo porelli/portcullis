@@ -1,6 +1,5 @@
-# Both images build from this directory: Dockerfile (the Python gate:
-# requirements.txt, group-gate.py) and Dockerfile.rust (Cargo.*,
-# rust-toolchain.toml, src/, vendor/). Ignore only what neither copies.
+# The image builds from Cargo.*, rust-toolchain.toml, src/ and vendor/
+# (Dockerfile). Ignore what it never copies.
 target/
 __pycache__/
 tests/

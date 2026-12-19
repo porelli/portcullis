@@ -36,7 +36,9 @@ updates:
     # (charts/portcullis/images.json, scripts/gen-images-yaml.py) is
     # bumped by hand with it: one OS flavour, a helper image per hop.
 
-  # Every Dockerfile's base images (golang, alpine, python). One PR for all
+  # Every Dockerfile's base images (golang, alpine, python, rust; the
+  # oracle's python in tests/gate_diff/python, which pyhelper pins equal:
+  # tests/test_shell_libs.sh). One PR for all
   # of them: CI's "one golang builder" check refuses a golang bump in one Go
   # Dockerfile alone (unit-tests).
   - package-ecosystem: docker
@@ -49,6 +51,7 @@ updates:
       - /mailctl
       - /nodeadm
       - /group-gate
+      - /tests/gate_diff/python
       - /pyhelper
       - /tests/e2e/mail-fake
       - /kube/ha/fencing/snr-patch
@@ -106,11 +109,13 @@ updates:
       actions:
         patterns: ["*"]
 
-  # group-gate/requirements.txt (cryptography, PyJWT + deps; pins with
-  # hashes) and tests/e2e/requirements*.txt (Playwright, pyotp, PyFxA).
+  # tests/gate_diff/python/requirements.txt (the Python gate kept as the
+  # Rust gate's oracle until the follow-up deletes it: cryptography, PyJWT +
+  # deps; pins with hashes) and tests/e2e/requirements*.txt (Playwright,
+  # pyotp, PyFxA, cryptography).
   - package-ecosystem: pip
     directories:
-      - /group-gate
+      - /tests/gate_diff/python
       - /tests/e2e
     schedule:
       interval: weekly

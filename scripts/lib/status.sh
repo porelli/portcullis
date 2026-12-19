@@ -574,20 +574,20 @@ hub_pinned_warn() {
 # group-gate must not be denying for an unsupported version. Prints the
 # fix; never fails the run.
 hub_policy_check() {
-  local tries="${1:-20}" want got="" i denied fix
-  want="$(sed -n 's/^POLICY_VERSION = \([0-9][0-9]*\).*/\1/p' "$PORTCULLIS_HOME/group-gate/group-gate.py" | head -n1)"
-  [ -n "$want" ] || return 0
+  local tries="${1:-20}" want="" got="" i denied fix
+  # Both from the running gate's own binary (its image has no shell):
+  # `policy-version` = the version it serves, `policy-check <file>` = the
+  # file's `version` (`missing` / `unreadable`).
   for i in $(seq 1 "$tries"); do
-    got="$(rt_exec group-gate -- python3 -c 'import json
-try:
-    print(json.load(open("/hub-data/group-gate-policy.json")).get("version"))
-except FileNotFoundError:
-    print("missing")
-except Exception:
-    print("unreadable")' 2>/dev/null | tr -d '[:space:]')" || got=""
-    [ -z "$got" ] || [ "$got" = missing ] || break
+    [ -n "$want" ] || want="$(rt_exec group-gate -- /usr/local/bin/group-gate policy-version 2>/dev/null | tr -d '[:space:]')" || want=""
+    case "$want" in ''|*[!0-9]*) want="" ;; esac
+    if [ -n "$want" ]; then
+      got="$(rt_exec group-gate -- /usr/local/bin/group-gate policy-check /hub-data/group-gate-policy.json 2>/dev/null | tr -d '[:space:]')" || got=""
+      [ -z "$got" ] || [ "$got" = missing ] || break
+    fi
     [ "$i" -eq "$tries" ] || sleep 3
   done
+  [ -n "$want" ] || return 0
   denied="$(rt_logs group-gate --no-color --since 10m 2>/dev/null | grep -c 'is not supported (only' || true)"
   if { [ -n "$got" ] && [ "$got" != missing ] && [ "$got" != "$want" ]; } || [ "${denied:-0}" -gt 0 ]; then
     fix="run ./portcullis up (it pulls the Hub image this core expects)"

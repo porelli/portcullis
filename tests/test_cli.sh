@@ -1723,8 +1723,7 @@ expect_eq "no authaware option name or default@file reference in the tracked con
 # `python3`: the image name and python3 in one block (a blank line, or a
 # workflow step's own key, ends one), so continued lines, argv lists and
 # template blocks count, over scripts, the CLI, CI, the chart and the e2e
-# tests. (status.sh's `rt_exec group-gate -- python3` is the running gate's
-# policy check, Task 17's: no image name there.)
+# tests. (An exec into the running gate is the next guard's.)
 gg_python_blocks() {
   python3 - "$1" <<'PY'
 import os, re, subprocess, sys
@@ -1771,6 +1770,66 @@ printf '      - name: a\n        run: python3 x.py\n      - name: b\n        run
 printf 'rt_exec group-gate -- python3 -c x\n' > "$GGP/scripts/s.sh"
 expect_eq "the python3-in-the-gate-image guard catches multi-line forms (shell, chart, python), not separate steps" \
   "$(gg_python_blocks "$GGP" | cut -d: -f1 | paste -sd' ' -)" "charts/h.tpl scripts/a.sh tests/e2e/m.py"
+# The running gate is the Rust binary alone in a scratch image (no shell,
+# rm, cat, grep, python3): every exec into its container or pod runs
+# /usr/local/bin/group-gate — rt_exec, compose / docker exec, kubectl exec
+# (deploy/group-gate, group-gate-<n>, -c group-gate), the exec API URL and
+# argv lists — over the CLI, CI, the chart, kube/, monitoring/, compose and
+# every test but this file and test_shell_libs.sh (their fixtures). The
+# admission probe pod is named like the gate on purpose (it tests the exec
+# guard with the Hub's own binary): reviewed, the only exception.
+gg_exec_cmds() {
+  python3 - "$1" <<'PY'
+import os, re, subprocess, sys
+root = sys.argv[1]
+dirs = ["scripts", "portcullis", ".github", "charts", "tests", "kube", "monitoring", "docker-compose.yml",
+        "docker-compose.podman.yml", "docker-compose.podman-selinux.yml", "docker-compose.test.yml", "docker-compose.apps.yml"]
+SKIP = {"tests/test_cli.sh", "tests/test_shell_libs.sh", "tests/admission_vectors.json"}
+GATE = "/usr/local/bin/group-gate"
+PATS = [
+    re.compile(r'\brt_exec\b[^\n]*?\sgroup-gate\s+--\s+(\S+)'),
+    re.compile(r'\b(?:dc|compose)\s+(?:[^\n|;&]*?\s)?exec\b(?:\s+-\S+)*\s+group-gate\s+(\S+)'),
+    re.compile(r'\bdocker\s+exec\b(?:\s+-\S+)*\s+\S*group-gate\S*\s+(\S+)'),
+    re.compile(r'\bexec\b[^\n|;&]*?(?:\bdeploy/group-gate\b|\bstatefulset/group-gate\b|\bgroup-gate-\S+|-c\s+group-gate\b)[^\n|;&]*?\s--\s+(\S+)'),
+    re.compile(r'pods/(?!group-gate-portcullis-admission-probe/)group-gate[^/\s]*/exec\?command=([^&"\s]+)'),
+    re.compile(r'"exec"[^\n]*?"(?:deploy/)?group-gate[^"]*"[^\n]*?"--",\s*"([^"]+)"'),
+]
+try:
+    files = subprocess.run(["git", "-C", root, "ls-files", "--", *dirs], capture_output=True, text=True, check=True).stdout.split()
+except (OSError, subprocess.CalledProcessError):
+    files = []
+    for d in dirs:
+        p = os.path.join(root, d)
+        if os.path.isfile(p):
+            files.append(d)
+        for base, _, names in os.walk(p):
+            files += [os.path.relpath(os.path.join(base, n), root) for n in names]
+for f in sorted(set(files)):
+    if f in SKIP or f.startswith("tests/gate_diff/"):
+        continue
+    try:
+        with open(os.path.join(root, f), encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except (UnicodeDecodeError, OSError):
+        continue
+    for i, line in enumerate(lines):
+        for pat in PATS:
+            for m in pat.finditer(line):
+                cmd = m.group(1).strip("'\"")
+                if cmd != GATE:
+                    print(f"{f}:{i + 1}: {cmd}")
+PY
+}
+expect_eq "only /usr/local/bin/group-gate is ever exec'd into the gate (scratch image: no shell, rm, cat, grep, python3)" \
+  "$(gg_exec_cmds "$ROOT_DIR")" ""
+GGE="$WORK/ggexec"; mkdir -p "$GGE/scripts" "$GGE/tests/e2e" "$GGE/.github/ci"
+printf 'rt_exec group-gate -- python3 -c x\nrt_exec group-gate -- /usr/local/bin/group-gate policy-version\n' > "$GGE/scripts/a.sh"
+printf 'dc exec -T group-gate cat /x\ndocker exec portcullis-group-gate-1 rm -f /data/x\n' > "$GGE/scripts/b.sh"
+printf 'K -n "$NS" exec deploy/group-gate -c group-gate -- grep -q x /y\nkubectl exec group-gate-0 -- rm -f /data/x\n' > "$GGE/.github/ci/c.sh"
+printf 'K("-n", NS, "exec", n, "-c", "group-gate", "--", "cat", "/hub-data/p.json")\n' > "$GGE/tests/e2e/d.py"
+printf 'url=/api/v1/namespaces/x/pods/group-gate-abc/exec?command=sh&stdout=true\nurl=/api/v1/namespaces/x/pods/group-gate-portcullis-admission-probe/exec?command=/portcullis-bin/hub\n' > "$GGE/scripts/e.sh"
+expect_eq "the gate-exec guard catches rt_exec, compose / docker exec, kubectl exec, argv lists and the exec API (not the binary, not the admission probe)" \
+  "$(gg_exec_cmds "$GGE" | paste -sd' ' -)" ".github/ci/c.sh:1: grep .github/ci/c.sh:2: rm scripts/a.sh:1: python3 scripts/b.sh:1: cat scripts/b.sh:2: rm scripts/e.sh:1: sh tests/e2e/d.py:1: cat"
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
   "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \

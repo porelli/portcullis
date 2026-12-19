@@ -30,7 +30,7 @@ import random
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
+GATE_PATH = REPO_ROOT / "tests" / "gate_diff" / "python" / "group-gate.py"
 TEST_PATH = REPO_ROOT / "tests" / "test_group_gate.py"
 SIGNIN_VECTORS = REPO_ROOT / "tests" / "signin_vectors.json"
 SEED = 4004

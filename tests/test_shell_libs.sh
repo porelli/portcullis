@@ -1307,10 +1307,27 @@ expect_eq "status --json: a failing pki_file list leaves certs_issued unknown" \
   "$(STATUS_FILE_RC=1 sjson | jq -c '.vault.certs_issued')" null
 
 # ── upgrade: pinned Hub image, policy file version (final review M1) ──
-# dc stub: exec prints $STUB_DIR/pv (the policy version), logs $STUB_DIR/gglog.
-pv() { (dc() { case "$1" in exec) cat "$STUB_DIR/pv" 2>/dev/null ;; logs) cat "$STUB_DIR/gglog" 2>/dev/null ;; esac; }; sleep() { :; }; "$@"; hub_policy_check 2 2>&1); }
-echo 7 > "$STUB_DIR/pv"; : > "$STUB_DIR/gglog"
+# dc stub: the gate binary's `policy-version` prints 7, its `policy-check` of
+# the Hub's file prints $STUB_DIR/pv (the file's version); logs $STUB_DIR/gglog;
+# every exec argv is logged in $STUB_DIR/pvcalls.
+pv() { (dc() { case "$1" in
+    exec) echo "$*" >> "$STUB_DIR/pvcalls"
+          case "$*" in
+            "exec -T group-gate /usr/local/bin/group-gate policy-version") echo 7 ;;
+            "exec -T group-gate /usr/local/bin/group-gate policy-check /hub-data/group-gate-policy.json") cat "$STUB_DIR/pv" 2>/dev/null ;;
+            *) return 1 ;;
+          esac ;;
+    logs) cat "$STUB_DIR/gglog" 2>/dev/null ;; esac; }; sleep() { :; }; "$@"; hub_policy_check 2 2>&1); }
+echo 7 > "$STUB_DIR/pv"; : > "$STUB_DIR/gglog"; rm -f "$STUB_DIR/pvcalls"
 expect_ok "upgrade: matching policy version is fine" sh -c "printf '%s' \"\$1\" | grep -q 'matches group-gate'" _ "$(pv unset HUB_IMAGE)"
+expect_eq "upgrade: the policy check execs only the gate binary's policy-version / policy-check (no python3 in the scratch image)" \
+  "$(sort -u "$STUB_DIR/pvcalls" | tr '\n' '|')" "exec -T group-gate /usr/local/bin/group-gate policy-check /hub-data/group-gate-policy.json|exec -T group-gate /usr/local/bin/group-gate policy-version|"
+rm -f "$STUB_DIR/pvcalls"
+# A missing file is retried, a file that never appears leaves no verdict.
+echo missing > "$STUB_DIR/pv"
+expect_eq "upgrade: a missing policy file is retried (tries times), nothing claimed" \
+  "$(pv unset HUB_IMAGE | grep -c 'matches group-gate\|denying' || true):$(grep -c 'policy-check' "$STUB_DIR/pvcalls")" "0:2"
+rm -f "$STUB_DIR/pvcalls"
 echo 6 > "$STUB_DIR/pv"
 OUT="$(pv export HUB_IMAGE=ghcr.io/porelli/portcullis-hub:v0.1)"
 expect_ok "upgrade: old policy version names the pinned image and the fix" sh -c "printf '%s' \"\$1\" | grep -q 'version 6, this core' && printf '%s' \"\$1\" | grep -q 'remove HUB_IMAGE=ghcr.io/porelli/portcullis-hub:v0.1'" _ "$OUT"
@@ -2208,12 +2225,16 @@ expect_eq "backup: the python helpers read BACKUP_PY_MOUNT (snapshot SRC, LLDAP 
 expect_eq "backup: the pyhelper image has no $BACKUP_PY_MOUNT and no /data (nothing to copy onto an empty volume)" \
   "$(grep -v '^[[:space:]]*#' "$HERE/../pyhelper/Dockerfile" | grep -cE "(^|[[:space:]=])($BACKUP_PY_MOUNT|/data)([/[:space:]]|$)" || true)" 0
 # The FROM is one pinned python alpine tag@sha256 (no fixed version here:
-# Dependabot moves it), and while the gate is still Python the same pin as
-# group-gate/Dockerfile's (the docker ecosystem's one PR moves both).
+# Dependabot moves it), the same pin as the Python interpreter's source of
+# truth, tests/gate_diff/python/Dockerfile (the Python gate kept as the Rust
+# gate's oracle; the docker ecosystem's one PR moves both). The gate's own
+# image is Rust (group-gate/Dockerfile: no python FROM at all).
 PYH_FROM="$(sed -n 's/^FROM //p' "$HERE/../pyhelper/Dockerfile")"
-GG_PY_FROM="$(sed -n 's/^FROM \(docker\.io\/library\/python:.*\)/\1/p' "$HERE/../group-gate/Dockerfile" | head -n1)"
-expect_eq "pyhelper/Dockerfile: one FROM, python alpine pinned tag@sha256, = the Python gate's while it has one" \
-  "$(printf '%s\n' "$PYH_FROM" | grep -cE '^docker\.io/library/python:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$'):$([ -z "$GG_PY_FROM" ] || [ "$GG_PY_FROM" = "$PYH_FROM" ] && echo same)" "1:same"
+ORACLE_PY_FROM="$(sed -n 's/^FROM //p' "$HERE/../tests/gate_diff/python/Dockerfile")"
+expect_eq "pyhelper/Dockerfile: one FROM, python alpine pinned tag@sha256, = the oracle's (tests/gate_diff/python/Dockerfile)" \
+  "$(printf '%s\n' "$PYH_FROM" | grep -cE '^docker\.io/library/python:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$'):$(printf '%s\n' "$ORACLE_PY_FROM" | grep -c .):$([ "$ORACLE_PY_FROM" = "$PYH_FROM" ] && echo same)" "1:1:same"
+expect_eq "group-gate/Dockerfile: the Rust gate (no python base), final stage scratch, the binary as CMD" \
+  "$(grep -c '^FROM docker\.io/library/python' "$HERE/../group-gate/Dockerfile" || true):$(grep -cx 'FROM scratch' "$HERE/../group-gate/Dockerfile"):$(grep -cx 'CMD \["/usr/local/bin/group-gate"\]' "$HERE/../group-gate/Dockerfile")" "0:1:1"
 expect_eq "pyhelper/Dockerfile: no ENTRYPOINT, CMD python3, nothing installed or copied" \
   "$(grep -cE '^(ENTRYPOINT|RUN|COPY|ADD) ' "$HERE/../pyhelper/Dockerfile" || true):$(grep -cx 'CMD \["python3"\]' "$HERE/../pyhelper/Dockerfile")" "0:1"
 # _py_image names the pyhelper service's image (built when missing), never group-gate's.
@@ -2246,9 +2267,9 @@ rm -f "$STUB_DIR/calls"
 OUT="$(rdrop 'Error response from daemon: get portcullis_group_gate_data: no such volume' ok)"
 expect_eq "restore: a missing group_gate_data volume = nothing to drop, silently" "${OUT##*rc=}:$(cat "$STUB_DIR/calls" 2>/dev/null | grep -c ' run ' || true):$(printf '%s' "$OUT" | grep -c 'crl-order' || true)" "0:0:0"
 OUT="$(rdrop 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock' ok)"
-case "$OUT" in *"portcullis_group_gate_data"*"Cannot connect"*"crl-order.json"*"docker exec portcullis-group-gate-1 rm -f /data/crl-order.json"*"rc=1") t_pass "restore: an inspect error (not 'no such volume') warns naming the file, the volume and the removal (N4)" ;; *) t_fail "restore drop inspect error: $OUT" ;; esac
+case "$OUT" in *"portcullis_group_gate_data"*"Cannot connect"*"crl-order.json"*"docker run --rm --network none --user 10003:10001 --cap-drop ALL -v portcullis_group_gate_data:/data helper-img rm -f /data/crl-order.json /data/crl-order.json.tmp && docker restart portcullis-group-gate-1"*"rc=1") t_pass "restore: an inspect error (not 'no such volume') warns naming the file, the volume and the removal by a helper, never an exec into the gate (N4)" ;; *) t_fail "restore drop inspect error: $OUT" ;; esac
 OUT="$(rdrop ok fail)"
-case "$OUT" in *"crl-order.json"*"portcullis_group_gate_data"*"docker exec portcullis-group-gate-1 rm -f /data/crl-order.json && docker restart portcullis-group-gate-1"*"rc=1") t_pass "restore: a failed helper warns with the manual removal (N3)" ;; *) t_fail "restore drop helper failure: $OUT" ;; esac
+case "$OUT" in *"crl-order.json"*"portcullis_group_gate_data"*"docker run --rm --network none --user 10003:10001 --cap-drop ALL -v portcullis_group_gate_data:/data helper-img rm -f /data/crl-order.json /data/crl-order.json.tmp && docker restart portcullis-group-gate-1"*"rc=1") t_pass "restore: a failed helper warns with the manual removal by a helper (N3)" ;; *) t_fail "restore drop helper failure: $OUT" ;; esac
 expect_eq "restore drops the CRL order state (docker / podman and kubernetes restores call it)" \
   "$(grep -c '^ *_restore_drop_crl_state ||' "$HERE/../scripts/lib/backup.sh"):$(declare -f _backup_restore_kube | grep -c '_kube_drop_crl_state ||')" "1:1"
 
@@ -5275,10 +5296,10 @@ expect_eq "restore (kubernetes): the CRL order state deleted from group-gate-dat
 OUT="$(kdrop "data-group-gate-0 data-group-gate-1 data-group-gate-2" no data-group-gate-0)"
 expect_eq "restore (kubernetes HA): one claim failing → the other claims still dropped, rc 1" \
   "$(grep -c 'exec h-data-group-gate-[12] -- rm -f /vol/crl-order.json' "$KDROP/k"):${OUT##*rc=}" "2:1"
-case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"exec group-gate-0 -- rm -f /data/crl-order.json"*"delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (exec into its replica, then restart it)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
+case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"run crl-drop --rm -i --restart=Never --image=helper-img --overrides="*'"claimName":"data-group-gate-0"'*"delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (a helper pod on the claim, then the replica restarted)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
 case "$OUT" in *"data-group-gate-1"*|*"data-group-gate-2"*) t_fail "kube drop: a claim that worked is reported as failed: $OUT" ;; *) t_pass "restore (kubernetes HA): only the failed claim is reported" ;; esac
 OUT="$(kdrop "" yes group-gate-data)"
-case "$OUT" in *"group-gate-data"*"exec deploy/group-gate -- rm -f /data/crl-order.json"*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
+case "$OUT" in *"group-gate-data"*"run crl-drop --rm -i --restart=Never --image=helper-img --overrides="*'"claimName":"group-gate-data"'*'"command":["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"]'*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
 # The join listener's TLS (review M1): a private CA here, one server
 # certificate for every voter's name, the CA key never synced.
 JT="$WORK/jtls"; rm -rf "$JT"; mkdir -p "$JT/secrets"
