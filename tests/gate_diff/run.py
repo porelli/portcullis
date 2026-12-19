@@ -82,8 +82,9 @@ Any other difference is classified (pass bar B):
 A class rule that lets Python allow while Rust denies needs `ruling` (a user
 ruling); no rule or pinned case can name a 2xx Rust answer.
 
-Coverage (fix round 2, N2): the generated part gets 70 % of `--budget` when
-the documents run too, split over every VPN mode × phase by weight (each
+Coverage (fix round 2, N2): when the documents run too they get 4 s each out
+of `--budget` (their own deadline, twice that, starts with them) and the
+generated part the rest, split over every VPN mode × phase by weight (each
 phase's slice = the time left × its weight / the weight still to run), so a
 slow runner trims every phase instead of dropping a mode. The run FAILS
 (`coverage`) when a mode × phase got fewer generated requests than
@@ -1537,9 +1538,6 @@ class Harness:
             self.tree.write_base(now)
             for name in names:
                 weight = share / len(names)
-                left = max(0.0, self.deadline - time.monotonic())
-                slice_end = time.monotonic() + left * weight / weight_left
-                weight_left -= weight
                 # Built now: a fresh impersonation file's age stays far below
                 # its 300 s limit (a mode's phases take seconds).
                 files = dict(generators.phases(time.time()))[name]
@@ -1553,6 +1551,11 @@ class Harness:
                         self.exchange(raw, "raw")
                         sent += 1
                     self.coverage_raws[mode] = len(raws)
+                # The slice starts after the raws (some wait seconds for a
+                # timeout): their time comes out of what is left for all.
+                left = max(0.0, self.deadline - time.monotonic())
+                slice_end = time.monotonic() + left * weight / weight_left
+                weight_left -= weight
                 n = 0
                 for _ in range(per_phase):
                     if time.monotonic() > slice_end:
@@ -1570,6 +1573,14 @@ class Harness:
         why = "some phases stopped by their time slice" if stopped else "the modes' shares, whole phases"
         self.notes.append(f"generated: {sent} requests (cap {cap}: {why}); per mode {per_mode}")
         self.check_coverage()
+
+    DOC_SECONDS = 4.0
+
+    def documents_reserve(self) -> float:
+        """The documents' share of --budget: DOC_SECONDS per document (the
+        fixed head counts even when --documents is smaller)."""
+        n = len(generators.documents(random.Random(0), time.time(), self.args.documents))
+        return self.DOC_SECONDS * n
 
     def generated_per_mode(self) -> dict:
         out = {mode: 0 for mode, _ in self.GENERATED_MODES}
@@ -1632,16 +1643,18 @@ class Harness:
             for part in PARTS:
                 if part == "generated":
                     # R5's budget: the generated requests and documents (the
-                    # suite and the vectors before them always run whole);
-                    # the generated part gets 70 % of it when the documents
-                    # run too (~3 s each: a gate pair per document), so a
-                    # slow runner still loads documents.
-                    start = time.monotonic()
-                    share = 0.7 if "documents" in only else 1.0
-                    self.deadline = start + share * self.args.budget
+                    # suite and the vectors before them always run whole).
+                    # The documents (~3.3 s each in the image: a gate pair
+                    # per document) get DOC_SECONDS each out of it, the
+                    # generated part the rest (at least half).
+                    reserve = self.documents_reserve() if "documents" in only else 0.0
+                    self.deadline = time.monotonic() + max(self.args.budget - reserve, self.args.budget / 2)
                 if part == "documents":
-                    self.deadline = start + self.args.budget if "generated" in only else (
-                        time.monotonic() + self.args.budget)
+                    # Their own deadline from when they start (the coverage
+                    # floor needs every document): twice the reserve, a
+                    # bound for a stuck run only.
+                    self.deadline = time.monotonic() + (
+                        2 * self.documents_reserve() if "generated" in only else self.args.budget)
                 if part in only:
                     getattr(self, f"run_{part}")()
         finally:

@@ -237,13 +237,13 @@ class HarnessSelfTest(unittest.TestCase):
     def test_coverage_floor_fails(self):
         # N2: a budget too small for the floor (and for the documents) fails
         # the run, named, instead of dropping coverage silently.
-        rc, doc, _, out = harness(self.tmp, "same", extra=[
-            "--only", "generated,documents", "--cap", "300", "--budget", "1", "--documents", "2"])
-        self.assertEqual(rc, 1, out)
-        self.assertGreater(doc["counts"].get("fail_coverage", 0), 0, json.dumps(doc["counts"]))
-        whats = [f["what"] for f in doc["failures"] if f["failure"] == "coverage"]
-        self.assertTrue(any(w.startswith("server/") for w in whats), whats)
-        self.assertTrue(any(w.startswith("documents: ") for w in whats), whats)
+        for extra, prefix in ((["--only", "generated", "--cap", "300", "--budget", "1"], "server/"),
+                              (["--only", "documents", "--budget", "0", "--documents", "2"], "documents: ")):
+            rc, doc, _, out = harness(self.tmp, "same", extra=extra)
+            self.assertEqual(rc, 1, out)
+            self.assertGreater(doc["counts"].get("fail_coverage", 0), 0, json.dumps(doc["counts"]))
+            whats = [f["what"] for f in doc["failures"] if f["failure"] == "coverage"]
+            self.assertTrue(any(w.startswith(prefix) for w in whats), whats)
 
     def test_allow_side_difference_fails(self):
         rc, doc, _, out = harness(self.tmp, "allow")
