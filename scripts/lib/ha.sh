@@ -1060,6 +1060,23 @@ _kube_restore_volume_t26() {
   return "$rc"
 }
 
+# _kube_drop_crl_state — restore's _restore_drop_crl_state on kubernetes
+# (called by _backup_restore_kube after the volumes): crl-order.json
+# deleted, as group-gate, from the group-gate-data PVC and from every HA
+# replica's `data` claim (StatefulSet claims labelled
+# portcullis.io/component=group-gate, which restore doesn't otherwise touch).
+_kube_drop_crl_state() {
+  local pvcs p pod
+  info "Starting group-gate's CRL order afresh..."
+  pvcs="$(kube_ctl -n "$(kube_ns)" get pvc -l portcullis.io/component=group-gate -o jsonpath='{.items[*].metadata.name}')" || return 1
+  ! _kube_volume_exists group_gate_data || pvcs="$(kube_pvc_name group_gate_data) $pvcs"
+  for p in $pvcs; do
+    pod="$(_kube_helper_pod "$p" "$(kube_volume_owner group_gate_data "$CT_UID_GROUP_GATE" "$CT_UID_HUB")" rw "$PORTCULLIS_HELPER_IMAGE")" || return 1
+    kube_ctl -n "$(kube_ns)" exec "$pod" -- rm -f /vol/crl-order.json /vol/crl-order.json.tmp || { _kube_helper_done "$pod"; return 1; }
+    _kube_helper_done "$pod"
+  done
+}
+
 # _kube_quantity_kib <quantity> — a Kubernetes storage quantity (Ki Mi Gi Ti
 # Pi, k M G T P, or bytes) in KiB, rounded down; nothing for anything else.
 _kube_quantity_kib() {
