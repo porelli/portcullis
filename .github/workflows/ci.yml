@@ -277,7 +277,7 @@ jobs:
         run: bash tests/test_ha_vm_golden.sh
       - name: Dependabot auto-merge tests (fake gh + fixtures)
         run: bash .github/automerge/test.sh
-      - name: CI flake re-run tests (fake gh / curl; tests/test_flake_rerun.sh)
+      - name: CI flake re-run and :80 / :443 pre-check tests (fake gh / curl / sudo; tests/test_flake_rerun.sh)
         run: bash tests/test_flake_rerun.sh
       - name: realm export fits Keycloak's columns
         run: |
@@ -314,6 +314,8 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_concurrency.py
       - name: EC2 runners and golden snapshots workflow logic (tests/test_ci_ec2.py)
         run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_ec2.py
+      - name: The :80 / :443 pre-check on every job that publishes them (tests/test_ci_precheck.py)
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/k8s-venv/bin/python tests/test_ci_precheck.py
       - name: CLI argument parsing tests
         run: PATH="/tmp/k8s-venv/bin:$PATH" bash tests/test_cli.sh
       # charts/portcullis (Task 13): helm lint, kubeconform -strict (pinned
@@ -845,6 +847,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Fails in seconds when something already listens on :80 / :443 (GitHub's
+      # outbound-proxy on 127.0.0.2:443, actions/runner-images#15496: Traefik's
+      # 0.0.0.0:443 can't bind), so ci-flake-rerun.yml re-runs the job on
+      # another VM before the slow setup. Every job publishing the runner's
+      # :80 / :443 has it right after checkout (tests/test_ci_precheck.py).
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env (portcullis init --env-only)
         run: |
@@ -2283,6 +2293,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override
         run: |
@@ -2585,6 +2598,9 @@ jobs:
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider)
         run: |
@@ -2937,6 +2953,9 @@ jobs:
       APP_HOSTS: echo-std echo-basic echo-cert echo-file echo-anycert oidc-strong oidc-all oidc-cert echo-otp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (Pebble, fake DNS provider, the trust list fixture from a host directory)
         run: |
@@ -3270,6 +3289,9 @@ jobs:
       APP_HOSTS: photos grafana cloud firefox-sync settings-echo settings-file
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       # Immich (server + ML + Postgres), Nextcloud and the core stack.
       - name: Free disk space (preinstalled toolchains this job doesn't use)
@@ -3658,6 +3680,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -3967,6 +3992,9 @@ jobs:
       SMBCLIENT_VERSION: "2:4.19.5+dfsg-4ubuntu9*"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -4293,6 +4321,9 @@ jobs:
       E2E_ARTIFACTS: e2e-artifacts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (Pebble, the shared fake zone, pinned egress networks)
         run: |
@@ -4582,6 +4613,9 @@ jobs:
       E2E_ARTIFACTS: e2e-artifacts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Free disk space (preinstalled toolchains this job doesn't use; the accounts image is about 5 GB)
         run: |
@@ -4851,6 +4885,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -5207,6 +5244,9 @@ jobs:
       ACME_STAGING: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       # Core's PostgreSQL major upgrade (contract §13.19 "Core databases"):
       # init on 18 through the CLI's pin, a forced failure rolled back from
       # the dump, then 18 → 19 by `./portcullis db upgrade` through the
@@ -5274,6 +5314,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -6035,6 +6078,9 @@ jobs:
       ALPINE: docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Generate .env and the CI override (the trust list fixture, core hosts on Traefik for the SSH servers)
         run: |
@@ -6205,6 +6251,9 @@ jobs:
       PY_IMG: docker.io/library/python:3.15.2-alpine@sha256:a0f2e268f2ce8f3709611a90054ec6a8ae31f6251f5896b8648b9bb99835e30a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
 
       - name: Templates (same-named templates branch, else main)
         env:
@@ -6515,6 +6564,11 @@ jobs:
       COMPOSE_FILE: docker-compose.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # For the Docker phase's Traefik (k3s' Traefik is a ServiceLB hostPort:
+      # iptables rules, no listening socket, so no bind refusal there).
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       - name: Hub image (same-named Hub branch → built here, else the published one)
         timeout-minutes: 20
         uses: ./.github/actions/hub-image
@@ -7315,6 +7369,9 @@ jobs:
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       - name: Hub, agent and relay images (same-named Hub branch → built here, else the published ones)
         timeout-minutes: 25
         uses: ./.github/actions/hub-image
@@ -7385,6 +7442,9 @@ jobs:
       CURL_IMG: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The runner's :80 / :443 are free (actions/runner-images#15496)
+        timeout-minutes: 2
+        run: bash .github/ci/port443-precheck.sh
       - name: Hub, agent and relay images (same-named Hub branch → built here, else the published ones)
         timeout-minutes: 25
         uses: ./.github/actions/hub-image
