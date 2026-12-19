@@ -168,6 +168,9 @@ pub struct Config {
     /// IMPERSONATION_FILE (GATE_IMPERSONATION_FILE, default
     /// /hub-data/impersonation.json).
     pub impersonation_file: String,
+    /// PORTAL_FILE (GATE_PORTAL_FILE, default `portal-apps.json` in
+    /// POLICY_FILE's directory).
+    pub portal_file: String,
 }
 
 impl Config {
@@ -237,6 +240,10 @@ impl Config {
             "user-attributes.json",
         );
         let vpn_file = read("GATE_VPN_FILE", "/vpn-doc/vpn.json")?;
+        // PORTAL_FILE (~684): GATE_PORTAL_FILE, default portal-apps.json
+        // in POLICY_FILE's directory.
+        let portal_env = read_opt(get, "GATE_PORTAL_FILE")?;
+        let portal_file = crate::policy::portal_file(portal_env.as_deref(), &policy_file);
 
         // _reserved_nets()
         let mut vpn_reserved = Vec::new();
@@ -360,6 +367,7 @@ impl Config {
             attributes_file,
             vpn_file,
             impersonation_file,
+            portal_file,
         })
     }
 }

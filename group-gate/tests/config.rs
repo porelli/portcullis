@@ -62,7 +62,13 @@ fn compare_config(name: &str, config: Config, py: &Value) {
         attributes_file,
         vpn_file,
         impersonation_file,
+        portal_file,
     } = config;
+    assert_eq!(
+        portal_file,
+        py["portal_file"].as_str().unwrap(),
+        "{name}: portal_file"
+    );
     let s = |k: &str| py[k].as_str().unwrap().to_string();
     assert_eq!(
         attributes_file,
@@ -295,7 +301,7 @@ fn proxy_names_in_any_case_refused() {
 }
 
 /// Every variable config reads, in read order.
-const READ_VARS: [&str; 24] = [
+const READ_VARS: [&str; 25] = [
     "GATE_PORT",
     "GATE_POLICY_FILE",
     "GATE_MAP_FILE",
@@ -317,6 +323,7 @@ const READ_VARS: [&str; 24] = [
     "GATE_VPN_MODE",
     "GATE_VPN_PUBLIC_ENROL",
     "GATE_IMPERSONATION_FILE",
+    "GATE_PORTAL_FILE",
     "GATE_CRL_URL",
     "GATE_DELTA_CRL_URL",
     "GATE_MAP",

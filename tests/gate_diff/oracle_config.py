@@ -304,6 +304,7 @@ def _run_python_startup(env):
             "attributes_file": module.ATTRIBUTES_FILE,
             "vpn_file": module.VPN_FILE,
             "impersonation_file": module.IMPERSONATION_FILE,
+            "portal_file": module.PORTAL_FILE,
         }}
     finally:
         os.environ.clear()
@@ -388,6 +389,9 @@ def _startup_cases():
         add(f"attributes_default_{i}", {"GATE_POLICY_FILE": p})
     add("task8_files_set", {"GATE_ATTRIBUTES_FILE": "/x/attrs.json", "GATE_VPN_FILE": " /v/vpn.json",
                             "GATE_IMPERSONATION_FILE": ""})
+    # Task 14: PORTAL_FILE (defaults to POLICY_FILE's directory).
+    add("portal_file_set", {"GATE_PORTAL_FILE": " /x/portal.json"})
+    add("portal_file_empty", {"GATE_PORTAL_FILE": ""})
 
     # PORTCULLIS_DOMAIN: required, strip().lower().rstrip("."), then HOSTNAME_RE.
     add("domain_missing", drop=["PORTCULLIS_DOMAIN"])
