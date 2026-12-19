@@ -19,7 +19,10 @@
 //!
 //! - a document `json.loads` refuses → `JsonError::Python(str(e))`, the
 //!   `JSONDecodeError` / `ValueError` text (`Expecting value: line 1
-//!   column 1 (char 0)`, the 4300-digit int limit, the UTF-8 BOM);
+//!   column 1 (char 0)`, the 4300-digit int limit, the UTF-8 BOM) — unless
+//!   the scan nested deeper than `MAX_DEPTH` before the error: then
+//!   `JsonError::Unsupported(DEPTH_INVALID_UNSUPPORTED)` (Python may raise
+//!   RecursionError there instead; `scan`, fix round 2 N1);
 //! - a document `json.loads` accepts but this gate refuses →
 //!   `JsonError::Unsupported` (controller ruling 2): `NaN` / `Infinity` /
 //!   `-Infinity`, a lone surrogate escape (`"\ud800"`: a Rust `String`
@@ -40,14 +43,32 @@ pub const MAX_DEPTH: usize = 127;
 /// levels (handler threads; PORTING.md "JSON nesting depth"), so this
 /// limit is below Python's in every context (fail closed).
 pub const DEPTH_UNSUPPORTED: &str = "nesting deeper than 127 levels";
-/// Below Python's effective nesting limit in every context, with margin:
-/// measured in the production image (CPython 3.15.2, 3 runs each, the
-/// same every time): 7047 levels in the main thread, 7028 in a
-/// `threading.Thread`, 7015 in a ThreadingHTTPServer handler, for arrays,
-/// objects, `object_pairs_hook` and PyJWT alike (PORTING.md "JSON nesting
-/// depth"). Where this gate passes on a document it can't hold (the log
-/// port serves the line's bytes) it fails past this depth instead, so it
-/// never serves what Python's RecursionError refuses.
+/// `JsonError::Unsupported`'s text for a text json.loads refuses after
+/// nesting past `MAX_DEPTH` (fix round 2, N1; see `scan`): Python's
+/// outcome there depends on its own, host-dependent limit (ValueError
+/// below it, RecursionError above), so this gate refuses it either way.
+pub const DEPTH_INVALID_UNSUPPORTED: &str =
+    "nesting deeper than 127 levels before a JSON syntax error";
+
+/// What a log line or a policy error says after an `Unsupported` text: how
+/// Python's json.loads treats that document.
+pub fn refusal_note(what: &str) -> &'static str {
+    if what == DEPTH_INVALID_UNSUPPORTED {
+        "json.loads refuses it too, past its own depth limit with RecursionError"
+    } else {
+        "json.loads accepts it, this gate does not"
+    }
+}
+/// Below Python's effective nesting limit in every context, with margin.
+/// That limit depends on the host's C stack (CPython 3.15.2's stack
+/// protection): ~7000 levels in the production image (e.g. 7015 in a
+/// ThreadingHTTPServer handler on one host, 7032 / 7048 in the main
+/// thread on two others), so `oracle.py --check` asserts it is at least
+/// `PY_MIN_LIMIT` (this + 1024) on the machine it runs on rather than an
+/// exact number (PORTING.md "JSON nesting depth"). Where this gate passes
+/// on a document it can't hold (the log port serves the line's bytes, the
+/// portal shows no apps) it fails past this depth instead, so it never
+/// serves what Python's RecursionError refuses.
 pub const PY_NESTING_FLOOR: usize = 4096;
 
 /// The deepest `[` / `{` nesting of a JSON text `json.loads` accepted
@@ -653,9 +674,31 @@ fn scan_key(s: &[char], idx: usize, seen: &mut Seen) -> Result<(String, usize), 
     Ok((key, skip_ws(s, idx.saturating_add(1))))
 }
 
-/// `json.loads(text)`: the value, or Python's message.
-fn scan(s: &[char], unique: bool) -> Result<(PyValue, Seen), String> {
+/// `json.loads(text)`: the value, or why it fails as a `JsonError`.
+///
+/// A text that fails after nesting deeper than `MAX_DEPTH` is
+/// `Unsupported(DEPTH_INVALID_UNSUPPORTED)`, never Python's syntax text
+/// (fix round 2, N1): CPython's scanner recurses on every `[` / `{`, so
+/// past its own limit (~7000 levels, host-dependent) it raises
+/// RecursionError on the way down, before it reaches the syntax error, and
+/// several of group-gate.py's loaders catch only ValueError. Refusing every
+/// such text keeps this gate equal or stricter: up to `MAX_DEPTH` the error
+/// is Python's ValueError exactly (the same prefix was scanned), past it
+/// this gate refuses whatever Python does (ValueError below its limit,
+/// RecursionError above).
+fn scan(s: &[char], unique: bool) -> Result<(PyValue, Seen), (JsonError, usize)> {
     let mut seen = Seen::default();
+    match scan_inner(s, unique, &mut seen) {
+        Ok(v) => Ok((v, seen)),
+        Err(_) if seen.max_depth > MAX_DEPTH => Err((
+            JsonError::Unsupported(DEPTH_INVALID_UNSUPPORTED),
+            seen.max_depth,
+        )),
+        Err(msg) => Err((JsonError::Python(msg), seen.max_depth)),
+    }
+}
+
+fn scan_inner(s: &[char], unique: bool, seen: &mut Seen) -> Result<PyValue, String> {
     if at(s, 0) == Some('\u{feff}') {
         return Err(decode_error(
             s,
@@ -672,7 +715,7 @@ fn scan(s: &[char], unique: bool) -> Result<(PyValue, Seen), String> {
         let mut value = match at(s, idx) {
             None => return Err(expecting(idx)),
             Some('"') => {
-                let (text, next) = scan_string(s, idx.saturating_add(1), &mut seen)?;
+                let (text, next) = scan_string(s, idx.saturating_add(1), seen)?;
                 idx = next;
                 PyValue::String(text)
             }
@@ -687,7 +730,7 @@ fn scan(s: &[char], unique: bool) -> Result<(PyValue, Seen), String> {
                     stack.close_checked(unique)?
                 } else {
                     if object {
-                        let (key, next) = scan_key(s, idx, &mut seen)?;
+                        let (key, next) = scan_key(s, idx, seen)?;
                         stack.set_key(key);
                         idx = next;
                     }
@@ -730,7 +773,7 @@ fn scan(s: &[char], unique: bool) -> Result<(PyValue, Seen), String> {
                 if idx != len {
                     return Err(decode_error(s, "Extra data", idx));
                 }
-                return Ok((value, seen));
+                return Ok(value);
             };
             stack.add(value);
             let (close, trailing) = if object {
@@ -753,7 +796,7 @@ fn scan(s: &[char], unique: bool) -> Result<(PyValue, Seen), String> {
                 return Err(decode_error(s, trailing, comma));
             }
             if object {
-                let (key, next) = scan_key(s, idx, &mut seen)?;
+                let (key, next) = scan_key(s, idx, seen)?;
                 idx = next;
                 stack.set_key(key);
             }
@@ -773,7 +816,7 @@ pub fn py_json_loads(text: &str) -> Result<PyValue, JsonError> {
 /// `Unsupported`.
 pub fn py_json_loads_with_constants(text: &str) -> Result<PyValue, JsonError> {
     let chars: Vec<char> = text.chars().collect();
-    let (value, seen) = scan(&chars, false).map_err(JsonError::Python)?;
+    let (value, seen) = scan(&chars, false).map_err(|(e, _)| e)?;
     if seen.lone_surrogate {
         return Err(JsonError::Unsupported("a lone surrogate escape"));
     }
@@ -797,35 +840,52 @@ pub fn py_json_load_bytes_unique_keys(bytes: &[u8]) -> Result<PyValue, JsonError
 }
 
 fn loads(text: &str, unique: bool) -> Result<PyValue, JsonError> {
+    loads_depth(text, unique).0
+}
+
+/// `loads`, and the deepest nesting the scan reached (where it failed, for
+/// a text json.loads refuses).
+fn loads_depth(text: &str, unique: bool) -> (Result<PyValue, JsonError>, usize) {
     let chars: Vec<char> = text.chars().collect();
-    let (value, seen) = scan(&chars, unique).map_err(JsonError::Python)?;
+    let (value, seen) = match scan(&chars, unique) {
+        Ok(r) => r,
+        Err((e, depth)) => return (Err(e), depth),
+    };
+    let depth = seen.max_depth;
     // json.loads accepted the text; refuse what this gate doesn't serve.
     if seen.constant {
-        return Err(JsonError::Unsupported("NaN or Infinity"));
+        return (Err(JsonError::Unsupported("NaN or Infinity")), depth);
     }
     if seen.lone_surrogate {
-        return Err(JsonError::Unsupported("a lone surrogate escape"));
+        return (
+            Err(JsonError::Unsupported("a lone surrogate escape")),
+            depth,
+        );
     }
-    if seen.max_depth > MAX_DEPTH {
-        return Err(JsonError::Unsupported(DEPTH_UNSUPPORTED));
+    if depth > MAX_DEPTH {
+        return (Err(JsonError::Unsupported(DEPTH_UNSUPPORTED)), depth);
     }
-    Ok(value)
+    (Ok(value), depth)
 }
 
 /// `loads`, but a value whose lone surrogate escapes became U+FFFD is
 /// kept, with the flag saying so (NaN / Infinity and deep nesting are
-/// still Unsupported).
-fn loads_marked(text: &str, unique: bool) -> Result<(PyValue, bool), JsonError> {
+/// still Unsupported); and the deepest nesting reached.
+fn loads_marked(text: &str, unique: bool) -> (Result<(PyValue, bool), JsonError>, usize) {
     let chars: Vec<char> = text.chars().collect();
-    let (value, seen) = scan(&chars, unique).map_err(JsonError::Python)?;
+    let (value, seen) = match scan(&chars, unique) {
+        Ok(r) => r,
+        Err((e, depth)) => return (Err(e), depth),
+    };
+    let depth = seen.max_depth;
     // json.loads accepted the text; refuse what this gate doesn't serve.
     if seen.constant {
-        return Err(JsonError::Unsupported("NaN or Infinity"));
+        return (Err(JsonError::Unsupported("NaN or Infinity")), depth);
     }
-    if seen.max_depth > MAX_DEPTH {
-        return Err(JsonError::Unsupported(DEPTH_UNSUPPORTED));
+    if depth > MAX_DEPTH {
+        return (Err(JsonError::Unsupported(DEPTH_UNSUPPORTED)), depth);
     }
-    Ok((value, seen.lone_surrogate))
+    (Ok((value, seen.lone_surrogate)), depth)
 }
 
 /// `json.load(open(path))` minus the open: the file's bytes decoded as
@@ -833,8 +893,17 @@ fn loads_marked(text: &str, unique: bool) -> Result<(PyValue, bool), JsonError> 
 /// error is `str(UnicodeDecodeError)` (a `ValueError`, like
 /// `JSONDecodeError`).
 pub fn py_json_load_bytes(bytes: &[u8]) -> Result<PyValue, JsonError> {
-    let text = py_decode_utf8(bytes).map_err(JsonError::Python)?;
-    py_json_loads(&py_translate_newlines(&text))
+    py_json_load_bytes_depth(bytes).0
+}
+
+/// `py_json_load_bytes`, and the deepest nesting the scan reached (0 for a
+/// decode error): a reader whose Python twin lets RecursionError through
+/// (`load_portal_apps`) compares it with `PY_NESTING_FLOOR`.
+pub fn py_json_load_bytes_depth(bytes: &[u8]) -> (Result<PyValue, JsonError>, usize) {
+    match py_decode_utf8(bytes) {
+        Ok(text) => loads_depth(&py_translate_newlines(&text), false),
+        Err(e) => (Err(JsonError::Python(e)), 0),
+    }
 }
 
 /// What `json.loads(b)` for `bytes` read (see `py_json_loads_bytes_marked`).
@@ -859,14 +928,29 @@ pub struct BytesValue {
 /// literal, outside one an error), so acceptance and the value's shape are
 /// Python's; `surrogates` says the value isn't exact.
 pub fn py_json_loads_bytes_marked(bytes: &[u8]) -> Result<BytesValue, JsonError> {
-    let (text, raw_surrogates) = py_detect_decode(bytes).map_err(|()| {
-        JsonError::Python("bytes not decodable in the detected encoding".to_string())
-    })?;
-    let (value, escaped_surrogates) = loads_marked(&text, false)?;
-    Ok(BytesValue {
-        value,
-        surrogates: raw_surrogates || escaped_surrogates,
-    })
+    py_json_loads_bytes_marked_depth(bytes).0
+}
+
+/// `py_json_loads_bytes_marked`, and the deepest nesting the scan reached
+/// (0 for a decode error): the log port compares it with
+/// `PY_NESTING_FLOOR` (its `_lines` lets RecursionError through).
+pub fn py_json_loads_bytes_marked_depth(bytes: &[u8]) -> (Result<BytesValue, JsonError>, usize) {
+    let Ok((text, raw_surrogates)) = py_detect_decode(bytes) else {
+        return (
+            Err(JsonError::Python(
+                "bytes not decodable in the detected encoding".to_string(),
+            )),
+            0,
+        );
+    };
+    let (res, depth) = loads_marked(&text, false);
+    (
+        res.map(|(value, escaped_surrogates)| BytesValue {
+            value,
+            surrogates: raw_surrogates || escaped_surrogates,
+        }),
+        depth,
+    )
 }
 
 /// `json.loads(b)` for `bytes`: a value holding a lone surrogate is
@@ -1064,8 +1148,29 @@ mod tests {
             py_json_loads(&huge),
             Err(JsonError::Unsupported(_))
         ));
+        // Invalid after nesting past MAX_DEPTH: refused as too deep, never
+        // Python's ValueError text (fix round 2, N1: Python's RecursionError
+        // comes first past its own limit).
         let open = "[".repeat(1_000_000);
-        assert!(matches!(py_json_loads(&open), Err(JsonError::Python(_))));
+        assert_eq!(
+            py_json_loads(&open),
+            Err(JsonError::Unsupported(DEPTH_INVALID_UNSUPPORTED))
+        );
+        for (n, deep) in [(127, false), (128, true)] {
+            for t in [
+                "[".repeat(n),
+                format!("{}x{}", "[".repeat(n), "]".repeat(n)),
+                format!("{}{}}}", "[".repeat(n), "]".repeat(n - 1)),
+                format!("{{\"users\": {}", "[".repeat(n - 1)),
+            ] {
+                let got = py_json_loads(&t);
+                if deep {
+                    assert_eq!(got, Err(JsonError::Unsupported(DEPTH_INVALID_UNSUPPORTED)));
+                } else {
+                    assert!(matches!(got, Err(JsonError::Python(_))), "{n}");
+                }
+            }
+        }
     }
 
     #[test]

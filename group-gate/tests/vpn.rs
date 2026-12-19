@@ -16,7 +16,9 @@ use group_gate::policy::validate_policy_doc;
 use group_gate::pydatetime::parse_rfc3339;
 use group_gate::pyfmt::py_float_repr;
 use group_gate::pyipaddress::{ipv4_to_string, parse_ipv4_address, IPv4Network};
-use group_gate::pyjson::{py_json_loads, py_json_loads_unique_keys, JsonError};
+use group_gate::pyjson::{
+    py_json_loads, py_json_loads_unique_keys, JsonError, DEPTH_INVALID_UNSUPPORTED,
+};
 use group_gate::pynum::py_float;
 use group_gate::vpn::{
     client_address, core_class, parse_vpn_doc, vpn_device, vpn_mode_from_env, VpnDevice, VpnDoc,
@@ -98,6 +100,17 @@ fn vpn_vectors() {
             }
             Err((rust_only, msg)) => {
                 refused += 1;
+                // json.loads refuses it after nesting past 127: refused as
+                // too deep (fix round 2, N1); `null` = the oracle can't
+                // place the error (no position): either.
+                let deep = rust_only && msg == DEPTH_INVALID_UNSUPPORTED;
+                if c.get("too_deep") == Some(&json!(true)) {
+                    assert!(deep, "{text}: want too deep, got {msg}");
+                    continue;
+                }
+                if c.get("too_deep") == Some(&Value::Null) && deep {
+                    continue;
+                }
                 if unsupported || c.get("error_kind").is_some() {
                     // Python refuses too (or serves a document Rust can't
                     // hold): any refusal.

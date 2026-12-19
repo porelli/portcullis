@@ -21,7 +21,7 @@ use group_gate::policy::{
 use group_gate::policy_error::PolicyError;
 use group_gate::pydatetime::parse_rfc3339;
 use group_gate::pyfmt::{py_float_repr, py_repr_value};
-use group_gate::pyjson::{py_json_loads, PyValue};
+use group_gate::pyjson::{py_json_loads, PyValue, DEPTH_INVALID_UNSUPPORTED};
 use group_gate::rules::{Rule, METHOD_IDS};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -149,6 +149,21 @@ fn policy_vectors() {
             continue;
         }
         let want = case["load"].as_str().unwrap();
+        // json.loads refuses it after nesting past 127: refused as too deep
+        // (fix round 2, N1); `null` = the oracle can't place the error.
+        let too_deep = |s: &PolicyState| {
+            matches!(s, PolicyState::Unavailable(PolicyError::JsonUnsupported { what })
+                if *what == DEPTH_INVALID_UNSUPPORTED)
+        };
+        if case.get("too_deep") == Some(&json!(true)) {
+            refused += 1;
+            assert!(too_deep(&state), "{what}: want too deep, got {state:?}");
+            continue;
+        }
+        if case.get("too_deep") == Some(&Value::Null) && too_deep(&state) {
+            refused += 1;
+            continue;
+        }
         if want != "ok" {
             refused += 1;
             match &state {
@@ -260,7 +275,7 @@ fn portal_vectors() {
                 let _ = std::fs::remove_file(&path);
             }
         }
-        let (apps, domains) = load_portal_apps(path.to_str().unwrap());
+        let (apps, domains) = load_portal_apps(path.to_str().unwrap()).unwrap();
         let what = case.get("text").cloned().unwrap_or(Value::Null);
         assert_eq!(json!(domains), case["domains"], "{what}");
         if case.get("unsupported") == Some(&json!(true)) {

@@ -563,7 +563,7 @@ impl<'a> Handler<'a> {
 
     /// `app_name(host)` (portal-apps.json read per call, like Python).
     fn app_name(&self, host: &str) -> Result<String, PageError> {
-        let (apps, _) = load_portal_apps(&self.st.cfg.portal_file);
+        let (apps, _) = load_portal_apps(&self.st.cfg.portal_file)?;
         app_name(apps.as_deref(), host)
     }
 
@@ -917,7 +917,9 @@ impl<'a> Handler<'a> {
             Err(e) => {
                 self.inc("group_gate_opened_log_failures_total", &[]);
                 // Python: `({type(e).__name__}: {e})`.
-                let (apps, _) = load_portal_apps(&self.st.cfg.portal_file);
+                let apps = load_portal_apps(&self.st.cfg.portal_file)
+                    .ok()
+                    .and_then(|(apps, _)| apps);
                 let text = crate::pages::app_name_failure(apps.as_deref())
                     .unwrap_or_else(|| e.to_string());
                 self.st
@@ -1052,7 +1054,7 @@ impl<'a> Handler<'a> {
             &[("endpoint", "portal"), ("result", "allow")],
         );
         self.record_opened(&user, &domain);
-        let (apps, domains) = load_portal_apps(&self.st.cfg.portal_file);
+        let (apps, domains) = load_portal_apps(&self.st.cfg.portal_file)?;
         let body = render_portal(
             &user,
             &groups,

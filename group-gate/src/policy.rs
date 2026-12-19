@@ -13,10 +13,11 @@
 
 use crate::hosts::{core_hosts, gated_core_hosts, valid_hostname, valid_label};
 use crate::metrics::Metrics;
+use crate::pages::PageError;
 use crate::policy_error::PolicyError;
 use crate::pydatetime::parse_rfc3339;
 use crate::pyfmt::{py_repr_list, py_repr_str, py_repr_value};
-use crate::pyjson::{py_json_load_bytes, JsonError};
+use crate::pyjson::{py_json_load_bytes, py_json_load_bytes_depth, JsonError, PY_NESTING_FLOOR};
 use crate::pyjson::{PyMap, PyValue as Value};
 use crate::pyunicode::{py_lower, py_strip};
 use crate::rules::{validate_rule, Method, MethodSet, Rule};
@@ -807,21 +808,31 @@ pub type PortalApps = (Option<Vec<PyMap>>, Vec<String>);
 /// `load_portal_apps()`: (apps, domains) of portal-apps.json; apps None
 /// when the file is missing, unreadable, not JSON (or JSON this gate
 /// refuses, `JsonError::Unsupported`, Rust only) or of an unknown version.
-pub fn load_portal_apps(path: &str) -> PortalApps {
+///
+/// Err(`PageError::RecursionError`): the scan nested deeper than
+/// `PY_NESTING_FLOOR`, valid JSON or not (fix round 2, N3). Python's loader
+/// catches only `(OSError, ValueError)`, so past its own limit (~7000,
+/// host-dependent) its RecursionError escapes: the portal page, the
+/// needs-stronger page and the opened record fail. Between 4097 and that
+/// limit this gate fails where Python reads the file (a recorded deny-side
+/// window, PORTING.md "JSON nesting depth").
+pub fn load_portal_apps(path: &str) -> Result<PortalApps, PageError> {
     let Ok(bytes) = std::fs::read(path) else {
-        return (None, Vec::new());
+        return Ok((None, Vec::new()));
     };
-    let Ok(doc) = py_json_load_bytes(&bytes) else {
-        return (None, Vec::new());
+    let doc = match py_json_load_bytes_depth(&bytes) {
+        (_, depth) if depth > PY_NESTING_FLOOR => return Err(PageError::RecursionError),
+        (Ok(doc), _) => doc,
+        (Err(_), _) => return Ok((None, Vec::new())),
     };
     let Value::Object(doc) = doc else {
-        return (None, Vec::new());
+        return Ok((None, Vec::new()));
     };
     let Some(Value::Array(apps)) = doc
         .get("apps")
         .filter(|_| py_equals_one(doc.get("version")))
     else {
-        return (None, Vec::new());
+        return Ok((None, Vec::new()));
     };
     let domains = match doc.get("domains") {
         Some(Value::Array(d)) => d
@@ -833,7 +844,7 @@ pub fn load_portal_apps(path: &str) -> PortalApps {
         _ => Vec::new(),
     };
     let apps = apps.iter().filter_map(|a| a.as_object().cloned()).collect();
-    (Some(apps), domains)
+    Ok((Some(apps), domains))
 }
 
 #[cfg(test)]

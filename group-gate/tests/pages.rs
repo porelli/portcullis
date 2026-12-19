@@ -575,7 +575,7 @@ fn app_name_matches_python() {
                     let _ = std::fs::remove_file(&path);
                 }
             }
-            apps = load_portal_apps(path_s);
+            apps = load_portal_apps(path_s).unwrap();
             last = doc;
         }
         let got = app_name(apps.0.as_deref(), s(&c["host"]));

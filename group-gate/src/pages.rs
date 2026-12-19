@@ -40,6 +40,9 @@ use std::sync::LazyLock;
 pub enum PageError {
     KeyError,
     TypeError,
+    /// `load_portal_apps()`'s json.load past Python's nesting limit
+    /// (`policy::load_portal_apps`, past `pyjson::PY_NESTING_FLOOR`).
+    RecursionError,
 }
 
 impl fmt::Display for PageError {
@@ -47,6 +50,7 @@ impl fmt::Display for PageError {
         f.write_str(match self {
             PageError::KeyError => "KeyError",
             PageError::TypeError => "TypeError",
+            PageError::RecursionError => "RecursionError: maximum recursion depth exceeded",
         })
     }
 }

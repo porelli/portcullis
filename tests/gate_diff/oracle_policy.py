@@ -37,6 +37,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pyjson_depth
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
 RECORDER = Path(__file__).resolve().parent / "record_policy_docs.py"
@@ -345,6 +347,13 @@ def _case(gg, path, data):
         doc = gg.load_policy_file()
     except gg.PolicyError as e:
         case["load"] = str(e).replace(path, "<POLICY_FILE>")
+        if data is not None:
+            # After nesting past 127 the Rust gate refuses it as too deep (N1).
+            try:
+                text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                case["too_deep"] = pyjson_depth.too_deep_invalid(text)
+            except UnicodeDecodeError:
+                case["too_deep"] = False
         return case
     case["load"] = "ok"
     if case["unsupported"]:

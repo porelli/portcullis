@@ -829,6 +829,12 @@ This document tracks the porting progress from the Python implementation to Rust
   - origin-less targets (`GET auth/vpn`, `GET *`).
   
   Over 100 headers or an oversized head is 431 on both sides.
+- Deny-side windows of JSON nesting (details: "JSON nesting depth"; Python's limit is ~7000, host-dependent):
+  a document nested 128..Python's limit, valid or invalid, is refused by `pyjson` (policy / attributes / token
+  denied, vpn.json / impersonation.json none) where Python reads it or, invalid, takes its ValueError path (the
+  attributes' "ignoring corrupt" allow); the log port fails a read 500 on a line nested 4097..Python's limit; the
+  portal shows no apps for a valid portal-apps.json nested 128..4096 and fails its page / the needs-stronger page /
+  the opened record on one nested 4097..Python's limit. Past Python's limit both fail every one of these.
 - R8 also covers the two places no decider runs: a raw head that doesn't match, and a lost blocking task
   (review Minor 2). Both use the same counter and line.
 - `_record_opened`'s failure line is Python's `({type(e).__name__}: {e})`. `pages::app_name_failure` gives
@@ -989,29 +995,53 @@ in that image, and CI runs `oracle.py --check` and `tests/test_group_gate.py` in
 
 ## JSON nesting depth
 
-`tests/gate_diff/oracle_depth.py` measures, in the production image, where `json.loads` stops reading
-(`RecursionError`) per context — the main thread, a plain thread, a `ThreadingHTTPServer` handler thread — and
-parser (text, `object_pairs_hook`, bytes, the JWT path), arrays and objects: `tests/vectors/depth.json`. Measured:
-handler 7015 (7012 for objects through `object_pairs_hook`), thread 7028 (7025), main 7032 (7029); the log port's
-handler (through the real LogServer) 7024. The Python limit isn't a constant (it depends on the stack the context
-starts with), so this gate never tries to match it: it stops well below the smallest one in every context.
-- `pyjson` (every document, every token, the CRL state): refused past `MAX_DEPTH` = 127 (`DEPTH_UNSUPPORTED`).
-  Below 128 both read; 128 up to Python's limit Python reads and Rust refuses (deny side, the pyjson class);
-  past it both refuse. `tests/depth.rs` checks every row: limit > `PY_NESTING_FLOOR` (4096) > 127, Python reads
-  exactly n ≤ limit, Rust exactly n ≤ 127, so Rust reads ⇒ Python reads.
-- Per site: the policy file → Rust's policy error (every request denied); attributes → Rust denies `user attributes
-  unreadable` where Python reads it (and past its limit Python's handler raises: connection closed); vpn.json /
-  impersonation.json → Rust's `is invalid (nesting deeper than 127 levels: json.loads accepts it, this gate does
-  not)` line (Python past its limit: `is invalid (RecursionError)`), every VPN-only request denied / no
-  impersonation; the access token → `ClaimsUnreadable` (deny) where Python reads the claims (past its limit Python's
-  `decode_jwt_payload` gives `{}`); the CRL order state → Rust refuses to start ("Start-up differences" 6).
-- The log port (opened-log lines): only "json.loads accepts it" matters there (the line is served as its bytes),
-  so a line `pyjson` can't hold is still served, as Python serves it, up to `PY_NESTING_FLOOR` (4096) bracket levels
-  (`pyjson::nesting_depth`); deeper than that the query fails 500 `RecursionError: maximum recursion depth
-  exceeded`, as Python's does past its 7024. Between 4097 and 7024 Rust answers 500 where Python serves the line
-  (deny side: the Hub's sign-in history shows an error, nothing is let in). Vectors:
-  `opened_log.json` layouts `depth_4096`, `depth_4097`, `depth_7024`, `depth_7025` (`python_nesting_limit`,
-  `rust_nesting_floor`).
+CPython's JSON scanner recurses on every `[` / `{`; past some depth it raises `RecursionError` on the way down —
+for a valid document and for an invalid one alike, before it reaches the syntax error. Where depends on the
+context's C stack (CPython 3.15.2's stack protection; the main thread, a plain thread, a `ThreadingHTTPServer`
+handler thread) and on the host: about 7000 levels in the production image (handler 7015 on one host; the main
+thread 7032 on a GitHub runner and 7048 on another host, same image), so it is never a vector.
+`tests/gate_diff/oracle_depth.py` measures it on the machine it runs on and fails (so `oracle.py --check` fails)
+unless every context's and parser's limit is at least `python_min_limit` = `PY_NESTING_FLOOR` + 1024 = 5120 and
+below `far` = 30000. `tests/vectors/depth.json` then holds only machine-independent outcomes: per context, parser
+(text, `object_pairs_hook`, bytes, the JWT path) and kind, at 126 / 127 / 128, 4095 / 4096 / 4097 and 30000, for
+valid documents, invalid ones (truncated, a wrong closer at the end, a bad token at the bottom, truncated inside an
+object value `{"users": [[[…`), and the portal loader (fix round 2, CI-2 / N1 / N3). `tests/depth.rs` checks them.
+- `pyjson` (every document, every token, the CRL state): a valid document is refused past `MAX_DEPTH` = 127
+  (`DEPTH_UNSUPPORTED`). A text `json.loads` refuses is refused as too deep (`DEPTH_INVALID_UNSUPPORTED`, "nesting
+  deeper than 127 levels before a JSON syntax error") whenever the scan nested past 127 before its error, never
+  with Python's syntax text: past Python's limit Python's error is RecursionError, which several loaders don't
+  catch (fix round 2, N1 — before it, a truncated 8000-deep `user-attributes.json` gave Rust's "ignoring
+  corrupt" 200 with identity headers where Python's handler failed). Up to 127 the error text is Python's exactly
+  (the same prefix was scanned). So: below 128 both read / both give the same ValueError; 128 up to Python's
+  limit Python reads (valid) or raises ValueError (invalid) and Rust refuses (deny side, the pyjson class); past it
+  Python raises RecursionError and Rust refuses. The log and error texts say which (`pyjson::refusal_note`: "json.loads
+  accepts it, this gate does not" / "json.loads refuses it too, past its own depth limit with RecursionError").
+- Per site, what Python's RecursionError does and Rust's equal-or-stricter answer: the policy file (`load_policy_file`
+  catches OSError / ValueError only: the request fails) → Rust's policy error, every request denied; attributes
+  (`user_attribute_headers` catches OSError / ValueError / AttributesError only: the request fails) → Rust denies
+  `user attributes unreadable` — also where Python's ValueError path would let the request through without attribute
+  headers (invalid, 128..limit: deny side, the pyjson-document class); vpn.json / impersonation.json (Python catches
+  any exception: no document) → Rust's `is invalid (… : <note>)` line, every VPN-only request denied / no
+  impersonation; the access token (PyJWT turns RecursionError into DecodeError: `{}` claims) → `ClaimsUnreadable`
+  (deny); the CRL order state (`_load_state` doesn't catch it: the start fails) → Rust refuses to start
+  ("Start-up differences" 6).
+- The portal file (`load_portal_apps` catches OSError / ValueError only, fix round 2, N3): past Python's limit its
+  RecursionError fails the portal page and the needs-stronger page (the handler's exception: R8's 500) and the
+  opened record (`opened log failed (RecursionError: …)`, the failure counter). Rust: a scan nested deeper than
+  `PY_NESTING_FLOOR` (4096), valid or not, is `PageError::RecursionError` at the same three sites; up to 4096 a file
+  `pyjson` refuses shows no apps. Recorded deny-side windows (no access decision depends on the portal file): valid,
+  128..4096: Python lists the apps, Rust none; valid, 4097..Python's limit: Rust fails the page (500) and skips the
+  opened record where Python serves and records; past the limit both fail, but Python's failure line carries its
+  host-dependent text (`Stack overflow (used 992 kB) while decoding a JSON array from a unicode string`) and Rust's
+  says `maximum recursion depth exceeded`.
+- The log port (opened-log lines; `_lines` catches only ValueError): for a valid record line only "json.loads accepts
+  it" matters (the line is served as its bytes), so a line `pyjson` can't hold is still served, as Python serves it,
+  up to `PY_NESTING_FLOOR` (4096) levels; an invalid one is no record (Python's ValueError) up to 4096. A scan that
+  nests deeper than 4096 — valid or invalid (N3) — fails the query 500 (`RecursionError`), as Python's does past
+  its limit. Between 4097 and Python's limit Rust answers 500 where Python serves the read (deny side: the Hub's
+  sign-in history shows an error, nothing is let in). Vectors: `opened_log.json` layouts `depth_{4096, 4097, 30000}`
+  and `invalid_{127, 128, 4096, 4097, 30000}` (`python_min_limit`, `far`, `rust_nesting_floor`; a layout past the
+  floor must give the 30000 layout's answers).
 
 ## Oracle outputs
 

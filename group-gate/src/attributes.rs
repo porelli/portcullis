@@ -391,8 +391,9 @@ impl AttributesLoader {
             Err(JsonError::Python(text)) => self.corrupt(&text, log),
             Err(JsonError::Unsupported(what)) => {
                 log(format!(
-                    "group-gate: refusing {path}: {what} (json.loads accepts it, this gate does not): \
-                     requests that would get attribute headers are denied"
+                    "group-gate: refusing {path}: {what} ({}): \
+                     requests that would get attribute headers are denied",
+                    crate::pyjson::refusal_note(what)
                 ));
                 Err(AttributesUnreadable)
             }

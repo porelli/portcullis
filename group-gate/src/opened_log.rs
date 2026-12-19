@@ -47,7 +47,7 @@ use crate::pydatetime::{
     civil_from_days, days_from_epoch, utc_fields, utc_iso_seconds, valid_date,
 };
 use crate::pyjson::{
-    nesting_depth, py_json_dumps_str, py_json_loads_bytes_marked, JsonError, DEPTH_UNSUPPORTED,
+    py_json_dumps_str, py_json_loads_bytes_marked_depth, JsonError, DEPTH_INVALID_UNSUPPORTED,
     PY_NESTING_FLOOR,
 };
 use crate::pyunicode::{py_decimal, py_lower, py_strip};
@@ -849,12 +849,15 @@ struct Line {
 
 /// `_lines(f, start)`, one step: None at the end (or a torn last line).
 ///
-/// A line nested deeper than `pyjson::PY_NESTING_FLOOR` (4096) fails the
-/// whole read as Python's `RecursionError` (its 500): CPython 3.15.2 in
-/// the production image raises it past ~7015 levels in a handler thread
-/// (PORTING.md "JSON nesting depth"), so between 4097 and that this gate
-/// fails a read Python serves (fail closed), past it both fail; up to 4096
-/// the line's bytes are served like Python's.
+/// A record-headed line whose scan nests deeper than
+/// `pyjson::PY_NESTING_FLOOR` (4096), valid JSON or not, fails the whole
+/// read as Python's `RecursionError` (its 500): CPython 3.15.2 raises it on
+/// the way down past ~7000 levels in a handler thread (host-dependent;
+/// PORTING.md "JSON nesting depth") and `_lines` catches only ValueError,
+/// so between 4097 and Python's limit this gate fails a read Python serves
+/// (fail closed, a recorded deny-side window), past it both fail; up to
+/// 4096 a valid line's bytes are served like Python's and an invalid one
+/// is no record, like Python's ValueError.
 fn next_line(r: &mut BufReader<File>, pos: &mut u64) -> Result<Option<Line>, ReadError> {
     let io = |e: std::io::Error| failed(os_err(&e, None));
     let limit = LINE_MAX.saturating_add(1);
@@ -881,16 +884,20 @@ fn next_line(r: &mut BufReader<File>, pos: &mut u64) -> Result<Option<Line>, Rea
             // isinstance(json.loads(body), dict): the head says it opens
             // an object, so "json.loads accepts it" is the whole test (a
             // value this crate wouldn't hold is still one Python reads).
-            Some(t) => match py_json_loads_bytes_marked(&raw) {
-                Err(JsonError::Unsupported(what))
-                    if what == DEPTH_UNSUPPORTED && nesting_depth(&raw) > PY_NESTING_FLOOR =>
-                {
+            Some(t) => match py_json_loads_bytes_marked_depth(&raw) {
+                // Valid or not: past the floor Python may raise
+                // RecursionError on the way down (fix round 2, N3).
+                (_, depth) if depth > PY_NESTING_FLOOR => {
                     return Err(failed(
                         "RecursionError: maximum recursion depth exceeded".to_string(),
                     ));
                 }
-                Ok(_) | Err(JsonError::Unsupported(_)) => Some(t.to_string()),
-                Err(JsonError::Python(_)) => None,
+                (Ok(_), _) => Some(t.to_string()),
+                // A text json.loads refuses (below Python's limit: its
+                // ValueError), whatever the depth reached.
+                (Err(JsonError::Unsupported(what)), _) if what == DEPTH_INVALID_UNSUPPORTED => None,
+                (Err(JsonError::Unsupported(_)), _) => Some(t.to_string()),
+                (Err(JsonError::Python(_)), _) => None,
             },
         };
         return Ok(Some(Line {

@@ -898,7 +898,7 @@ pub(crate) fn first_160(text: &str) -> String {
 
 /// The text of a JSON text `json.loads` accepts and this gate refuses.
 pub(crate) fn unsupported_text(what: &str) -> String {
-    format!("is invalid ({what}: json.loads accepts it, this gate does not)")
+    format!("is invalid ({what}: {})", crate::pyjson::refusal_note(what))
 }
 
 type CachedDoc = Option<Arc<VpnDoc>>;

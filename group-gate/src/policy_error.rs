@@ -37,7 +37,8 @@ impl fmt::Display for PolicyError {
             PolicyError::Python(text) => f.write_str(text),
             PolicyError::JsonUnsupported { what } => write!(
                 f,
-                "cannot read policy file: {what} (json.loads accepts it, this gate does not)"
+                "cannot read policy file: {what} ({})",
+                crate::pyjson::refusal_note(what)
             ),
             PolicyError::TokenPattern { host, reason } => write!(
                 f,

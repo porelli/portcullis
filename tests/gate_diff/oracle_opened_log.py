@@ -362,8 +362,13 @@ GEN_B = "fedcba9876543210fedcba9876543210"
 
 
 # The Rust gate serves a line nested up to this deep and fails the read past
-# it (pyjson::PY_NESTING_FLOOR); Python's own limit is measured in context.
+# it (pyjson::PY_NESTING_FLOOR). Python's own limit in a log port handler
+# thread is host-dependent (~7000): measured through the real server, it
+# must be at least PY_MIN_LIMIT on this machine (else generating / checking
+# fails) and is never recorded (fix round 2, CI-2); FAR is well past it.
 RUST_NESTING_FLOOR = 4096
+PY_MIN_LIMIT = RUST_NESTING_FLOOR + 1024
+FAR = 30000
 
 
 def _deep_line(n):
@@ -371,19 +376,29 @@ def _deep_line(n):
     return b'{"time":"2026-11-18T10:00:03Z","a":' + b"[" * (n - 1) + b"]" * (n - 1) + b"}\n"
 
 
-def _depth_layout(n):
-    return [("file", "2026-11-18.jsonl", _jl(_line("2026-11-18T10:00:00Z")) + _deep_line(n))]
+def _invalid_deep_line(n):
+    """A record-headed line json.loads refuses, truncated n levels deep (fix
+    round 2, N3: past Python's limit its RecursionError fails the read)."""
+    return b'{"time":"2026-11-18T10:00:03Z","a":' + b"[" * (n - 1) + b"\n"
 
 
-def _layouts(py_limit=None):
+def _depth_layout(n, valid=True):
+    line = _deep_line(n) if valid else _invalid_deep_line(n)
+    return [("file", "2026-11-18.jsonl", _jl(_line("2026-11-18T10:00:00Z")) + line
+             + _jl(_line("2026-11-18T10:00:05Z")))]
+
+
+def _layouts(depths=True):
     deep = b'{"time":"2026-11-18T10:00:03Z","a":' + b"[" * 3000 + b"]" * 3000 + b"}\n"
     long_line = (b'{"time":"2026-11-18T10:00:04Z","ua":"' + b"y" * 70000 + b'"}\n')
     depth = {}
-    if py_limit is not None:
-        # The boundaries, ±1: the Rust floor and Python's own limit in this
-        # context (a log port handler thread of the production image).
-        for n in (RUST_NESTING_FLOOR, RUST_NESTING_FLOOR + 1, py_limit, py_limit + 1):
+    if depths:
+        # The Rust floor ±1 and well past Python's limit, valid and invalid
+        # (invalid: also pyjson's MAX_DEPTH boundary).
+        for n in (RUST_NESTING_FLOOR, RUST_NESTING_FLOOR + 1, FAR):
             depth[f"depth_{n}"] = _depth_layout(n)
+        for n in (127, 128, RUST_NESTING_FLOOR, RUST_NESTING_FLOOR + 1, FAR):
+            depth[f"invalid_{n}"] = _depth_layout(n, valid=False)
     return depth | {
         "two_days": [
             ("file", "2026-11-17.jsonl", _jl(_line("2026-11-17T23:59:59Z", "d1.example.com"))),
@@ -580,8 +595,8 @@ def _http(gg):
     old = gg.OPENED_LOG
     out = []
     try:
-        py_limit = _py_nesting_limit(gg, port)
-        for name, layout in _layouts(py_limit).items():
+        _py_nesting_limit(gg, port)  # fails unless PY_MIN_LIMIT <= it < FAR here
+        for name, layout in _layouts().items():
             root = tempfile.mkdtemp()
             try:
                 d = _build(root, layout)
@@ -600,7 +615,7 @@ def _http(gg):
         srv.shutdown()
         srv.server_close()
     return {"requests": [[b64(p), b64(u), n, b64(s)] for p, u, n, s in requests], "layouts": out,
-            "python_nesting_limit": py_limit, "rust_nesting_floor": RUST_NESTING_FLOOR}
+            "python_min_limit": PY_MIN_LIMIT, "far": FAR, "rust_nesting_floor": RUST_NESTING_FLOOR}
 
 
 def _py_nesting_limit(gg, port):
@@ -619,9 +634,10 @@ def _py_nesting_limit(gg, port):
             raise RuntimeError(f"unexpected log port answer at depth {n}: {resp[:60]!r}")
         finally:
             shutil.rmtree(root)
-    lo, hi = RUST_NESTING_FLOOR, 30000
+    lo, hi = PY_MIN_LIMIT, FAR
     if not served(lo) or served(hi):
-        raise RuntimeError(f"the log port's nesting limit is outside {lo}..{hi}")
+        raise RuntimeError(f"the log port's nesting limit is outside {lo}..{hi - 1} on this machine "
+                           f"(the Rust floor {RUST_NESTING_FLOOR} + a 1024 margin .. well past it)")
     while hi - lo > 1:
         mid = (lo + hi) // 2
         if served(mid):

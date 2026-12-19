@@ -462,19 +462,21 @@ fn log_port_answers_match_python() {
         })
         .collect();
     // JSON nesting (PORTING.md "JSON nesting depth"): the production
-    // Python's own limit in a log port handler thread, measured by the
-    // oracle through the real server; this gate's floor must be below it
-    // (fail closed). A line between the two: Python serves it, this gate
-    // answers as Python does one level past its limit (the 500).
-    let py_limit = v["http"]["python_nesting_limit"].as_u64().unwrap();
+    // Python's own limit in a log port handler thread is host-dependent; the
+    // oracle checks, through the real server, that it is at least
+    // `python_min_limit` (> this gate's floor: fail closed) and below `far`.
+    // A line between the floor and Python's limit, valid or invalid: Python
+    // serves the read, this gate answers as Python does past its limit (the
+    // `far` layout's 500). Up to the floor an invalid line is no record,
+    // like Python's ValueError (fix round 2, N3).
+    let min = v["http"]["python_min_limit"].as_u64().unwrap();
+    let far = v["http"]["far"].as_u64().unwrap();
     let floor = v["http"]["rust_nesting_floor"].as_u64().unwrap();
     assert_eq!(floor, group_gate::pyjson::PY_NESTING_FLOOR as u64);
-    assert!(py_limit > floor, "{py_limit} {floor}");
+    assert!(min > floor && far > min, "{min} {floor} {far}");
     let layouts = v["http"]["layouts"].as_array().unwrap();
-    let past_limit = layouts
-        .iter()
-        .find(|l| l["layout"] == format!("depth_{}", py_limit + 1))
-        .unwrap();
+    let layout_named = |name: String| layouts.iter().find(|l| l["layout"] == name).unwrap();
+    let (mut deep_layouts, mut past_floor) = (0, 0);
     for layout in layouts {
         let root = tmpdir("http");
         let dir = build_layout(&root, &layout["files"]);
@@ -482,11 +484,19 @@ fn log_port_answers_match_python() {
         let server = LogServer::bind("127.0.0.1:0".parse().unwrap(), &dir, log_sink).unwrap();
         let addr = server.local_addr().unwrap();
         std::thread::spawn(move || server.serve_forever());
-        let depth = s(&layout["layout"])
-            .strip_prefix("depth_")
-            .map(|n| n.parse::<u64>().unwrap());
+        let name = s(&layout["layout"]);
+        let depth = ["depth_", "invalid_"].iter().find_map(|p| {
+            name.strip_prefix(p)
+                .map(|n| (*p, n.parse::<u64>().unwrap()))
+        });
+        if depth.is_some() {
+            deep_layouts += 1;
+        }
         let answers = match depth {
-            Some(n) if n > floor && n <= py_limit => &past_limit["answers"],
+            Some((prefix, n)) if n > floor && n < far => {
+                past_floor += 1;
+                &layout_named(format!("{prefix}{far}"))["answers"]
+            }
             _ => &layout["answers"],
         };
         for (raw, want) in requests.iter().zip(answers.as_array().unwrap()) {
@@ -511,6 +521,8 @@ fn log_port_answers_match_python() {
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
+    // depth_{4096, 4097, far}, invalid_{127, 128, 4096, 4097, far}.
+    assert_eq!((deep_layouts, past_floor), (8, 2));
 }
 
 #[test]

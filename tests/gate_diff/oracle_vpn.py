@@ -39,6 +39,7 @@ import types
 from pathlib import Path
 
 import oracle_policy
+import pyjson_depth
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 GATE_PATH = REPO_ROOT / "group-gate" / "group-gate.py"
@@ -158,6 +159,8 @@ def parse_case(gg, text, now, rng, lookups=True):
         raw = json.loads(text, object_pairs_hook=gg._vpn_pairs)
     except ValueError as e:
         case["error"] = str(e)
+        # After nesting past 127 the Rust gate refuses it as too deep (N1).
+        case["too_deep"] = pyjson_depth.too_deep_invalid(text, gg._vpn_pairs)
         return case
     except Exception as e:  # noqa: BLE001 — RecursionError
         case["error_kind"] = type(e).__name__
