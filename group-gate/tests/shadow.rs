@@ -15,7 +15,7 @@ use group_gate::handler::{decide, State};
 use group_gate::metrics::Metrics;
 use group_gate::opened_log::LogSink;
 use group_gate::server::{install_panic_hook, serve_shadow, Decider, ServerLimits};
-use group_gate::shadow::{diff_line, parse_answer, Shadow, Upstream};
+use group_gate::shadow::{diff_line, parse_answer, DiffKey, Shadow, Upstream};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -75,7 +75,11 @@ fn start(tag: &str, upstream_port: u16) -> Running {
     let diffs = Arc::new(Mutex::new(Vec::new()));
     let d2 = Arc::clone(&diffs);
     let sink: LogSink = Arc::new(move |l: String| d2.lock().unwrap().push(l));
-    let shadow = Arc::new(Shadow { upstream, sink });
+    let shadow = Arc::new(Shadow {
+        upstream,
+        sink,
+        key: DiffKey::generate().unwrap(),
+    });
     let decider: Decider = Arc::new(decide);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -238,9 +242,20 @@ fn shadow_diff_line_has_no_secrets() {
     for h in v["headers"].as_array().unwrap() {
         let mut keys: Vec<&String> = h.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["name", "python_sha256", "rust_sha256"]);
+        assert_eq!(keys, ["name", "python_hmac", "rust_hmac"]);
     }
-    assert!(v["body"]["python_sha256"].as_str().unwrap().len() == 64);
+    assert!(v["body"]["python_hmac"].as_str().unwrap().len() == 64);
+    assert!(!line.contains("sha256"), "{line}");
+    // No plain sha256 of anything planted: only the per-process HMAC.
+    let planted: [&[u8]; 4] = [
+        SECRET.as_bytes(),
+        b"GDSECRETmail@example.com",
+        b"alice",
+        b"body\x00\xffbytes",
+    ];
+    for p in planted {
+        assert!(!line.contains(&plain_sha256(p)), "{line}");
+    }
 
     // The pure diff on an allow whose identity header differs: names and
     // hashes, never the values.
@@ -256,12 +271,27 @@ fn shadow_diff_line_has_no_secrets() {
         b"HTTP/1.0 200 OK\r\nX-Forwarded-User: GDSECRETv\r\nAuthorization: Bearer GDSECRETb\r\nContent-Length: 0\r\n\r\n",
     )
     .unwrap();
-    let line = diff_line("gate", None, &rust, &py).unwrap();
+    let key = DiffKey::generate().unwrap();
+    let line = diff_line(&key, "gate", None, &rust, &py).unwrap();
     assert!(!line.contains(SECRET), "{line}");
+    for p in [SECRET, "GDSECRETu", "GDSECRETv"] {
+        assert!(!line.contains(&plain_sha256(p.as_bytes())), "{line}");
+    }
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["kind"], "both_allow");
     assert_eq!(v["headers"].as_array().unwrap().len(), 1);
     assert_eq!(v["headers"][0]["name"], "x-forwarded-user");
+    // Same key: the same tags (correlated within a run); another key
+    // (another run): different tags.
+    assert_eq!(diff_line(&key, "gate", None, &rust, &py).unwrap(), line);
+    let other = DiffKey::generate().unwrap();
+    let line2 = diff_line(&other, "gate", None, &rust, &py).unwrap();
+    assert_ne!(line2, line);
+}
+
+fn plain_sha256(data: &[u8]) -> String {
+    let d = ring::digest::digest(&ring::digest::SHA256, data);
+    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[test]

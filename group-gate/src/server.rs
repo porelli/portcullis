@@ -573,15 +573,26 @@ pub fn run() -> i32 {
                 rt.block_on(run_crl(&cache, &st2.metrics, cas, log, hook));
             });
     }
-    let shadow = cfg.shadow_upstream.clone().map(|upstream| {
-        let sink: LogSink = Arc::new(|line: String| {
-            use std::io::Write;
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "{line}");
-            let _ = err.flush();
-        });
-        Arc::new(Shadow { upstream, sink })
-    });
+    let shadow = match cfg.shadow_upstream.clone() {
+        None => None,
+        Some(upstream) => {
+            let Some(key) = crate::shadow::DiffKey::generate() else {
+                eprintln!("group-gate: shadow mode: no random key — refusing to start");
+                return 1;
+            };
+            let sink: LogSink = Arc::new(|line: String| {
+                use std::io::Write;
+                let mut err = std::io::stderr().lock();
+                let _ = writeln!(err, "{line}");
+                let _ = err.flush();
+            });
+            Some(Arc::new(Shadow {
+                upstream,
+                sink,
+                key,
+            }))
+        }
+    };
     if let Some(sh) = &shadow {
         // The upstream keeps the opened log, its pruning and the log port.
         print(format!(

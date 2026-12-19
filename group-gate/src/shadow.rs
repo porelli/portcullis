@@ -7,9 +7,10 @@
 //!
 //! A diff line holds only the endpoint, the host, `log_uri` of the
 //! forwarded URI, the method, both statuses, a direction label, the names of
-//! the headers that differ with the sha256 of each side's values, and the
-//! sha256 / length of both bodies when they differ — never a token, cookie
-//! or certificate.
+//! the headers that differ with an HMAC-SHA256 tag of each side's values,
+//! and the tag / length of both bodies when they differ — never a token,
+//! cookie or certificate. The tags use a per-process random key
+//! (`DiffKey`): equal values match within one run, nothing can be reversed.
 //!
 //! Fail closed: when the upstream can't be reached or its answer can't be
 //! read, Rust's own decision is sent only when it is a deny (any non-2xx:
@@ -70,6 +71,7 @@ impl Upstream {
 pub struct Shadow {
     pub upstream: Upstream,
     pub sink: LogSink,
+    pub key: DiffKey,
 }
 
 /// The upstream's answer as read off the wire.
@@ -300,9 +302,25 @@ pub fn fallback(rust_status: u16, rust: Response<Full<Bytes>>) -> Response<Full<
     resp
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    let d = ring::digest::digest(&ring::digest::SHA256, data);
-    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+/// The per-process key the diff lines' value tags are made with (controller
+/// ruling: a plain sha256 of a username, group list or email could be
+/// reversed by brute force). 32 bytes from the OS RNG at start, never
+/// logged, never persisted: tags correlate within one run, never reverse.
+pub struct DiffKey(ring::hmac::Key);
+
+impl DiffKey {
+    /// A fresh key; None when the OS RNG fails (shadow mode then won't start).
+    pub fn generate() -> Option<DiffKey> {
+        let rng = ring::rand::SystemRandom::new();
+        ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &rng)
+            .ok()
+            .map(DiffKey)
+    }
+
+    fn tag(&self, data: &[u8]) -> String {
+        let t = ring::hmac::sign(&self.0, data);
+        t.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// Headers by lowercase name, each name's values in order.
@@ -325,17 +343,18 @@ fn view<'a>(headers: impl Iterator<Item = (&'a str, &'a [u8])>, body_len: usize)
     out
 }
 
-fn values_hash(values: Option<&Vec<Vec<u8>>>) -> Value {
+fn values_tag(key: &DiffKey, values: Option<&Vec<Vec<u8>>>) -> Value {
     match values {
         None => Value::Null,
-        Some(vs) => Value::String(sha256_hex(&vs.join(&b"\n"[..]))),
+        Some(vs) => Value::String(key.tag(&vs.join(&b"\n"[..]))),
     }
 }
 
 /// The SHADOW-DIFF line (without the prefix) for one request, None when
 /// both answers are the same. `rust` = Rust's decision as status, headers
-/// and body; `py` = the upstream's answer.
+/// and body; `py` = the upstream's answer; values only as HMAC tags.
 pub fn diff_line(
+    key: &DiffKey,
     endpoint: &str,
     req: Option<&GateRequest>,
     rust: &(u16, Vec<(String, String)>, Vec<u8>),
@@ -363,8 +382,8 @@ pub fn diff_line(
         .map(|n| {
             json!({
                 "name": log_field(n, 64),
-                "rust_sha256": values_hash(rv.get(n)),
-                "python_sha256": values_hash(pv.get(n)),
+                "rust_hmac": values_tag(key, rv.get(n)),
+                "python_hmac": values_tag(key, pv.get(n)),
             })
         })
         .collect();
@@ -398,9 +417,9 @@ pub fn diff_line(
         m.insert(
             "body".into(),
             json!({
-                "rust_sha256": sha256_hex(r_body),
+                "rust_hmac": key.tag(r_body),
                 "rust_len": r_body.len(),
-                "python_sha256": sha256_hex(&py.body),
+                "python_hmac": key.tag(&py.body),
                 "python_len": py.body.len(),
             }),
         );
@@ -440,7 +459,7 @@ impl Shadow {
                 return fallback(rust.0, rust_response);
             }
         };
-        if let Some(line) = diff_line(endpoint, req, &rust, &answer) {
+        if let Some(line) = diff_line(&self.key, endpoint, req, &rust, &answer) {
             (self.sink)(format!("SHADOW-DIFF {line}"));
         }
         match upstream_response(&answer) {
@@ -542,6 +561,7 @@ mod tests {
             b"HTTP/1.0 200 OK\r\nServer: BaseHTTP/0.6 Python/3.15.2\r\nDate: Thu, 18 Dec 2026 10:00:00 GMT\r\nx-forwarded-user: alice\r\nContent-Length: 0\r\n\r\n",
         )
         .unwrap();
-        assert_eq!(diff_line("gate", None, &rust, &py), None);
+        let key = DiffKey::generate().unwrap();
+        assert_eq!(diff_line(&key, "gate", None, &rust, &py), None);
     }
 }
