@@ -2207,8 +2207,15 @@ expect_eq "backup: the python helpers read BACKUP_PY_MOUNT (snapshot SRC, LLDAP 
   "$(printf '%s\n' "$_BACKUP_PY_SNAPSHOT" | grep -cx "SRC = \"$BACKUP_PY_MOUNT\""):$(printf '%s\n' "$_BACKUP_PY_COUNT_LLDAP" | grep -cF "file:$BACKUP_PY_MOUNT/users.db")" "1:1"
 expect_eq "backup: the pyhelper image has no $BACKUP_PY_MOUNT and no /data (nothing to copy onto an empty volume)" \
   "$(grep -v '^[[:space:]]*#' "$HERE/../pyhelper/Dockerfile" | grep -cE "(^|[[:space:]=])($BACKUP_PY_MOUNT|/data)([/[:space:]]|$)" || true)" 0
-expect_eq "pyhelper/Dockerfile: the gate's pinned python base, no ENTRYPOINT, CMD python3, nothing installed or copied" \
-  "$(grep -c '^FROM docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd$' "$HERE/../pyhelper/Dockerfile"):$(grep -cE '^(ENTRYPOINT|RUN|COPY|ADD) ' "$HERE/../pyhelper/Dockerfile" || true):$(grep -cx 'CMD \["python3"\]' "$HERE/../pyhelper/Dockerfile")" "1:0:1"
+# The FROM is one pinned python alpine tag@sha256 (no fixed version here:
+# Dependabot moves it), and while the gate is still Python the same pin as
+# group-gate/Dockerfile's (the docker ecosystem's one PR moves both).
+PYH_FROM="$(sed -n 's/^FROM //p' "$HERE/../pyhelper/Dockerfile")"
+GG_PY_FROM="$(sed -n 's/^FROM \(docker\.io\/library\/python:.*\)/\1/p' "$HERE/../group-gate/Dockerfile" | head -n1)"
+expect_eq "pyhelper/Dockerfile: one FROM, python alpine pinned tag@sha256, = the Python gate's while it has one" \
+  "$(printf '%s\n' "$PYH_FROM" | grep -cE '^docker\.io/library/python:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$'):$([ -z "$GG_PY_FROM" ] || [ "$GG_PY_FROM" = "$PYH_FROM" ] && echo same)" "1:same"
+expect_eq "pyhelper/Dockerfile: no ENTRYPOINT, CMD python3, nothing installed or copied" \
+  "$(grep -cE '^(ENTRYPOINT|RUN|COPY|ADD) ' "$HERE/../pyhelper/Dockerfile" || true):$(grep -cx 'CMD \["python3"\]' "$HERE/../pyhelper/Dockerfile")" "0:1"
 # _py_image names the pyhelper service's image (built when missing), never group-gate's.
 OUT="$( (_rt_docker_only() { :; }
   docker() { echo "docker $*" >> "$WORK/pyimg-calls"; return 1; }
@@ -3855,6 +3862,9 @@ if [ "$1" = version ] && [ "$3" = "{{json .Server.Components}}" ]; then
 fi
 echo "$*" >> "$STUB_DIR/rt-calls"
 case "$*" in
+  # Every profile: the fixture plus the profiled services (pyhelper, tools).
+  "compose --project-directory "*" --profile "\*" config --format json")
+    if [ -f "$STUB_DIR/rt-config-tools.json" ]; then jq -s '.[0] * .[1]' "$STUB_DIR/rt-config.json" "$STUB_DIR/rt-config-tools.json"; else cat "$STUB_DIR/rt-config.json"; fi ;;
   "compose --project-directory "*" config --format json") cat "$STUB_DIR/rt-config.json" ;;
   "compose version --short") echo 2.40.0 ;;
   "run "*" cat /proc/self/uid_map") printf '%b' "${STUB_CT_UID_MAP:-$STUB_UID_MAP}" ;;
@@ -4059,15 +4069,19 @@ cat > "$STUB_DIR/rt-config.json" <<'JSON'
  "dns-tool":{"image":"portcullis-domains"},
  "vault":{"image":"hashicorp/vault:2"}}}
 JSON
+# The profile tools' helper image: only in the every-profile config.
+echo '{"services":{"pyhelper":{"image":"portcullis-pyhelper","profiles":["tools"],"build":{"context":"/src/pyhelper","dockerfile":"Dockerfile"}}}}' > "$STUB_DIR/rt-config-tools.json"
 OUT="$(rt "CONTAINER_RUNTIME=podman; rt_up >/dev/null 2>&1; echo \"\$?\"; sort \"\$STUB_DIR/podman-calls\"; grep -E '^compose .* (up|build)( |$)' \"\$STUB_DIR/rt-calls\" | sed 's/--project-directory [^ ]* //'")"
 expect_eq "stack_compose_up on podman builds with podman build and runs up --no-build" "$OUT" "0
 build --format docker -t portcullis-domains -f /src/domains/Dockerfile --build-arg GO_TAGS=testprovider /src/domains
 build --format docker -t portcullis-enroll -f /src/enroll/Dockerfile /src/enroll
 build --format docker -t portcullis-mcp-gate -f /src/mcp-gate/Dockerfile.x /src/mcp-gate
+build --format docker -t portcullis-pyhelper -f /src/pyhelper/Dockerfile /src/pyhelper
 compose up -d --no-build
 rc=0"
 OUT="$(rt "CONTAINER_RUNTIME=docker; rt_up hub >/dev/null 2>&1; grep -E '^compose ' \"\$STUB_DIR/rt-calls\" | sed 's/--project-directory [^ ]* //'; test ! -e \"\$STUB_DIR/podman-calls\"")"
-expect_eq "stack_compose_up on docker: build --quiet first, then up -d --no-build, no podman" "$OUT" "compose build --quiet
+expect_eq "stack_compose_up on docker: build --quiet first (then the helper image pyhelper, profile tools), then up -d --no-build, no podman" "$OUT" "compose build --quiet
+compose build --quiet pyhelper
 compose up -d --no-build hub
 rc=0"
 expect_eq "runtime_no_build: --no-build under podman, nothing under docker" \
@@ -4093,7 +4107,7 @@ scu "
 for RTN in docker podman; do
   OUT="$(rt "CONTAINER_RUNTIME=$RTN; compose_health_report() { :; }; rt_up >/dev/null 2>&1; echo \"\$?\"; grep -cE '^compose .* up -d --(no-)?build$' \"\$STUB_DIR/rt-calls\"; grep -c '^build ' \"\$STUB_DIR/podman-calls\" 2>/dev/null || echo 0")"
   case "$RTN:$OUT" in
-    "docker:0"$'\n'"1"$'\n'"0"$'\n'"rc=0"|"podman:0"$'\n'"1"$'\n'"3"$'\n'"rc=0") t_pass "stack_compose_up on $RTN: the local images built, one up that lets compose recreate changed ones" ;;
+    "docker:0"$'\n'"1"$'\n'"0"$'\n'"rc=0"|"podman:0"$'\n'"1"$'\n'"4"$'\n'"rc=0") t_pass "stack_compose_up on $RTN: the local images built, one up that lets compose recreate changed ones" ;;
     *) t_fail "stack_compose_up on $RTN: $OUT" ;;
   esac
 done
@@ -4401,8 +4415,9 @@ case "$OUT" in
   *"compose up stopped while keycloak still starting"*"Healthy now: running compose up again"*"rc=0"*"ticks=2"*) t_pass "stack_compose_up: a slow-healthy Keycloak → waited, one more up, success" ;;
   *) t_fail "stack_compose_up slow keycloak: $OUT" ;;
 esac
-expect_eq "stack_compose_up slow keycloak: the build once, before the first up; the up twice, never rebuilding" \
+expect_eq "stack_compose_up slow keycloak: the build once (with the helper image), before the first up; the up twice, never rebuilding" \
   "$(printf '%s\n' "$OUT" | grep '^compose ')" "compose build --quiet
+compose build --quiet pyhelper
 compose up -d --no-build keycloak
 compose up -d --no-build keycloak"
 # Starting (still inside start_period at compose's deadline) counts too.

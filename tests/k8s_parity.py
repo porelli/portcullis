@@ -941,7 +941,7 @@ def failover_problems(docs, ha, replicas):
     # (kstatus: "1 pods have failed"; k3d run 46829828887's sites install):
     # oauth2-proxy exits while its OIDC discovery fails, so in HA each
     # forward-auth replica first waits for the issuer's discovery document
-    # (init container wait-provider: the group-gate image's Python, over
+    # (init container wait-provider: the pyhelper image's Python, over
     # the pod's own path — the hostAlias to Traefik, the CA bundle mount).
     for comp in ("forward-auth", "forward-auth-ext"):
         wl = next((d for d in docs if d.get("kind") in ("Deployment", "StatefulSet") and d["metadata"]["name"] == comp), None)
@@ -952,11 +952,11 @@ def failover_problems(docs, ha, replicas):
                 out.append(f"{tag}: {comp}: wait-provider without HA")
             continue
         url = f"https://auth.{K.domain()}/realms/portcullis/.well-known/openid-configuration"
-        img = K.images_values()["images"]["group-gate"]
+        img = K.images_values()["images"]["pyhelper"]
         if len(w) != 1 or url not in " ".join(w[0].get("command", [])) \
                 or {"name": "ca", "mountPath": "/etc/ssl/certs", "readOnly": True} not in w[0].get("volumeMounts", []) \
                 or (img and w[0].get("image") != img):
-            out.append(f"{tag}: {comp}: init container wait-provider (the group-gate image, {url}, the ca mount) {w}")
+            out.append(f"{tag}: {comp}: init container wait-provider (the pyhelper image, {url}, the ca mount) {w}")
     return out
 
 

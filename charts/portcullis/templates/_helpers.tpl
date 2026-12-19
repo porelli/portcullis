@@ -891,14 +891,15 @@ issuer's discovery document, so oauth2-proxy, which exits when its
 discovery fails, never crash-loops while Keycloak starts: a StatefulSet
 with a crash-looping pod fails Helm 4's --wait at once (kstatus "pods have
 failed"; Task 36, k3d run 46829828887). The pod's own path (the hostAlias
-auth.<d> → Traefik, the CA bundle mount); the group-gate image's Python
-(urllib, the bundle verified); no secret, no write.
+auth.<d> → Traefik, the CA bundle mount); the pyhelper image's Python
+(urllib, the bundle verified; the gate's image has no Python); no secret,
+no write.
 */}}
 {{- define "portcullis.waitProvider" -}}
 {{- $root := index . 0 -}}
 {{- $url := printf "https://auth.%s/realms/portcullis/.well-known/openid-configuration" (index . 1) -}}
 {{- $py := printf "import ssl, sys, time, urllib.request\nctx = ssl.create_default_context(cafile='/etc/ssl/certs/ca-certificates.crt')\nfor i in range(450):\n    try:\n        with urllib.request.urlopen('%s', timeout=5, context=ctx) as r:\n            if r.status == 200:\n                sys.exit(0)\n    except Exception:\n        pass\n    time.sleep(2)\nprint('the OIDC issuer has no discovery document after 15 min', file=sys.stderr)\nsys.exit(1)\n" $url -}}
-{{- toJson (dict "name" "wait-provider" "image" (include "portcullis.image" (list $root "group-gate")) "imagePullPolicy" "IfNotPresent"
+{{- toJson (dict "name" "wait-provider" "image" (include "portcullis.image" (list $root "pyhelper")) "imagePullPolicy" "IfNotPresent"
   "command" (list "python3" "-c" $py) "env" (list (dict "name" "PYTHONDONTWRITEBYTECODE" "value" "1"))
   "resources" (dict "limits" (dict "memory" "64Mi") "requests" (dict "memory" "64Mi"))
   "securityContext" (dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")))

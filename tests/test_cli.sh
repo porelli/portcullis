@@ -1617,8 +1617,8 @@ expect_eq "up: the session store's restart check runs before docker compose up" 
   "$(grep -E '^(sessions_restart_if_changed|up)' "$DC_CALLS" | head -n2 | paste -sd' ' -)" "sessions_restart_if_changed up"
 # The local images are built before the first up recreates anything
 # (test server 2026-11-13: a build next to Keycloak's restart).
-expect_eq "up: the local images are built before the first docker compose up" \
-  "$(grep -E '^(build|up)( |$)' "$DC_CALLS" | head -n2 | paste -sd'|' -)" "build --quiet|up"
+expect_eq "up: the local images are built before the first docker compose up, the helper image pyhelper too (profile tools: rebuilt like the gate's image was)" \
+  "$(grep -E '^(build|up)( |$)' "$DC_CALLS" | head -n3 | paste -sd'|' -)" "build --quiet|build --quiet pyhelper|up"
 
 # stack_up when account changed: restart hub.
 touch "$LLDAP_ACCOUNT_CHANGED"
@@ -1682,8 +1682,8 @@ expect_eq "upgrade: the session store's restart check runs before docker compose
   "$(grep -E '^(sessions_restart_if_changed|up)' "$DC_CALLS" | head -n2 | paste -sd' ' -)" "sessions_restart_if_changed up"
 # The local images are built before the first up recreates anything
 # (test server 2026-11-13: a build next to Keycloak's restart).
-expect_eq "upgrade: the local images are built before the first docker compose up" \
-  "$(grep -E '^(build|up)( |$)' "$DC_CALLS" | head -n2 | paste -sd'|' -)" "build --quiet|up"
+expect_eq "upgrade: the local images are built before the first docker compose up, the helper image pyhelper too (profile tools: rebuilt like the gate's image was)" \
+  "$(grep -E '^(build|up)( |$)' "$DC_CALLS" | head -n3 | paste -sd'|' -)" "build --quiet|build --quiet pyhelper|up"
 
 # ── static TLS options (contract §5 "TLS tier per host", plan D18) ──
 ROOT_DIR="$(cd "$HERE/.." && pwd)"
@@ -1719,9 +1719,58 @@ expect_eq "no authaware option name or default@file reference in the tracked con
 # The CLI's and CI's python3 helpers run in the pyhelper image (compose
 # service pyhelper, profile tools; ghcr.io's portcullis-pyhelper on
 # Kubernetes), never the gate's: its image has no Python once it is Rust.
-# No helper pod of the group-gate image, no `python3` next to its image.
-expect_eq "no helper runs python3 in the group-gate image (helper pods: _kube_image_of pyhelper; docker run: portcullis-pyhelper)" \
-  "$(git -C "$ROOT_DIR" grep -nE '_kube_image_of group-gate|_svc_image group-gate|python3.*portcullis-group-gate|portcullis-group-gate.*python3' -- scripts portcullis .github/ci .github/workflows || true)" ""
+# No helper pod, init container or docker run of the group-gate image runs
+# `python3`: the image name and python3 in one block (a blank line, or a
+# workflow step's own key, ends one), so continued lines, argv lists and
+# template blocks count, over scripts, the CLI, CI, the chart and the e2e
+# tests. (status.sh's `rt_exec group-gate -- python3` is the running gate's
+# policy check, Task 17's: no image name there.)
+gg_python_blocks() {
+  python3 - "$1" <<'PY'
+import os, re, subprocess, sys
+root = sys.argv[1]
+dirs = ["scripts", "portcullis", ".github", "charts", "tests/e2e"]
+IMG = re.compile(r'portcullis-group-gate\b|_kube_image_of group-gate\b|_svc_image group-gate\b|"portcullis\.image" \(list [.$a-zA-Z]+ "group-gate"\)')
+try:
+    files = subprocess.run(["git", "-C", root, "ls-files", "--", *dirs], capture_output=True, text=True, check=True).stdout.split()
+except (OSError, subprocess.CalledProcessError):
+    files = []
+    for d in dirs:
+        p = os.path.join(root, d)
+        if os.path.isfile(p):
+            files.append(d)
+        for base, _, names in os.walk(p):
+            files += [os.path.relpath(os.path.join(base, n), root) for n in names]
+for f in sorted(set(files)):
+    try:
+        with open(os.path.join(root, f), encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except (UnicodeDecodeError, OSError):
+        continue
+    block, start = [], 0
+    for i, line in enumerate(lines + [""]):
+        if line.strip() == "" or re.match(r"\s*- (name|uses|run):", line):
+            b = "\n".join(block)
+            m = IMG.search(b)
+            if m and "python3" in b:
+                print(f"{f}:{start + 1}: {m.group(0)} with python3")
+            block, start = [], i
+        if line.strip():
+            block.append(line)
+PY
+}
+expect_eq "no helper runs python3 in the group-gate image (helper pods / chart init containers: pyhelper; docker run: portcullis-pyhelper)" \
+  "$(gg_python_blocks "$ROOT_DIR")" ""
+# The guard bites: a continued docker run, a chart image block, an argv list;
+# not a separate workflow step or the running gate's exec.
+GGP="$WORK/ggpy"; mkdir -p "$GGP/scripts" "$GGP/charts" "$GGP/tests/e2e" "$GGP/.github/workflows"
+printf 'docker run --rm \\\n  portcullis-group-gate \\\n  python3 -c x\n' > "$GGP/scripts/a.sh"
+printf '{{- define "x" -}}\n{{- $i := include "portcullis.image" (list $root "group-gate") -}}\n  "command" (list "python3" "-c" $py)\n{{- end }}\n' > "$GGP/charts/h.tpl"
+printf 'docker("create", "--entrypoint", "sh", "portcullis-group-gate", "-c",\n       "python3 /c/run.py")\n' > "$GGP/tests/e2e/m.py"
+printf '      - name: a\n        run: python3 x.py\n      - name: b\n        run: docker build -t portcullis-group-gate:test .\n' > "$GGP/.github/workflows/w.yml"
+printf 'rt_exec group-gate -- python3 -c x\n' > "$GGP/scripts/s.sh"
+expect_eq "the python3-in-the-gate-image guard catches multi-line forms (shell, chart, python), not separate steps" \
+  "$(gg_python_blocks "$GGP" | cut -d: -f1 | paste -sd' ' -)" "charts/h.tpl scripts/a.sh tests/e2e/m.py"
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
   "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \
