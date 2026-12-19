@@ -15,7 +15,7 @@ RUN wget -q -O /webui.zip "https://github.com/stalwartlabs/webui/releases/downlo
  && echo "${WEBUI_SHA256}  /webui.zip" | sha256sum -c -
 
 # alpine:3.24.4
-FROM docker.io/library/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # ghcr.io/porelli/portcullis-mailctl: the stalwart template's adapter
 # (contract §19; .github/workflows/mailctl.yml). /data (the template's
 # adapter_data): state.json and the API key the bootstrap job writes, 10010
