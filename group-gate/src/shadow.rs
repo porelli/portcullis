@@ -391,9 +391,6 @@ pub fn diff_line(
     if *r_status == py.status && differing.is_empty() && !body_differs {
         return None;
     }
-    let decoded = req.map(GateRequest::decoded_headers).unwrap_or_default();
-    let host = normalize_host(header(&decoded, "X-Forwarded-Host"));
-    let uri = log_uri(header(&decoded, "X-Forwarded-Uri"), None);
     let allow = |s: u16| (200..300).contains(&s);
     let kind = match (allow(*r_status), allow(py.status)) {
         (true, false) => "rust_allow_python_deny",
@@ -401,14 +398,7 @@ pub fn diff_line(
         (true, true) => "both_allow",
         (false, false) => "both_deny",
     };
-    let mut m = Map::new();
-    m.insert("endpoint".into(), json!(endpoint));
-    m.insert(
-        "method".into(),
-        json!(req.map_or(String::new(), |r| log_field(&r.method, 16))),
-    );
-    m.insert("host".into(), json!(log_field(&host, 253)));
-    m.insert("uri".into(), json!(log_field(&uri, 512)));
+    let mut m = request_fields(endpoint, req);
     m.insert("kind".into(), json!(kind));
     m.insert("rust_status".into(), json!(r_status));
     m.insert("python_status".into(), json!(py.status));
@@ -427,7 +417,50 @@ pub fn diff_line(
     serde_json::to_string(&Value::Object(m)).ok()
 }
 
+/// The request's fields of a diff line: endpoint, method, host, `log_uri`.
+fn request_fields(endpoint: &str, req: Option<&GateRequest>) -> Map<String, Value> {
+    let decoded = req.map(GateRequest::decoded_headers).unwrap_or_default();
+    let host = normalize_host(header(&decoded, "X-Forwarded-Host"));
+    let uri = log_uri(header(&decoded, "X-Forwarded-Uri"), None);
+    let mut m = Map::new();
+    m.insert("endpoint".into(), json!(endpoint));
+    m.insert(
+        "method".into(),
+        json!(req.map_or(String::new(), |r| log_field(&r.method, 16))),
+    );
+    m.insert("host".into(), json!(log_field(&host, 253)));
+    m.insert("uri".into(), json!(log_field(&uri, 512)));
+    m
+}
+
+/// The SHADOW-DIFF line (without the prefix) when the upstream gave no
+/// usable answer (review I1): kind `python_no_answer`, Rust's status
+/// whatever it is, `python_status` null, the fixed error word.
+pub fn no_answer_line(
+    endpoint: &str,
+    req: Option<&GateRequest>,
+    rust_status: u16,
+    error: &str,
+) -> Option<String> {
+    let mut m = request_fields(endpoint, req);
+    m.insert("kind".into(), json!("python_no_answer"));
+    m.insert("rust_status".into(), json!(rust_status));
+    m.insert("python_status".into(), Value::Null);
+    m.insert("error".into(), json!(error));
+    serde_json::to_string(&Value::Object(m)).ok()
+}
+
 impl Shadow {
+    fn no_answer(&self, endpoint: &str, req: Option<&GateRequest>, rust_status: u16, error: &str) {
+        (self.sink)(format!(
+            "SHADOW-UPSTREAM {}",
+            json!({"endpoint": endpoint, "error": error, "rust_status": rust_status})
+        ));
+        if let Some(line) = no_answer_line(endpoint, req, rust_status, error) {
+            (self.sink)(format!("SHADOW-DIFF {line}"));
+        }
+    }
+
     /// The answer to one request in shadow mode: the upstream's, with a
     /// SHADOW-DIFF line when it differs from `rust`; fail closed without it.
     pub async fn answer(
@@ -452,23 +485,21 @@ impl Shadow {
         let answer = match got {
             Ok(a) => a,
             Err(e) => {
-                (self.sink)(format!(
-                    "SHADOW-UPSTREAM {}",
-                    json!({"endpoint": endpoint, "error": e.word(), "rust_status": rust.0})
-                ));
+                self.no_answer(endpoint, req, rust.0, e.word());
                 return fallback(rust.0, rust_response);
             }
         };
-        if let Some(line) = diff_line(&self.key, endpoint, req, &rust, &answer) {
-            (self.sink)(format!("SHADOW-DIFF {line}"));
-        }
         match upstream_response(&answer) {
-            Some(resp) => resp,
+            Some(resp) => {
+                if let Some(line) = diff_line(&self.key, endpoint, req, &rust, &answer) {
+                    (self.sink)(format!("SHADOW-DIFF {line}"));
+                }
+                resp
+            }
+            // An answer that can't be sent is no answer: one
+            // python_no_answer line, not a header/body diff as well.
             None => {
-                (self.sink)(format!(
-                    "SHADOW-UPSTREAM {}",
-                    json!({"endpoint": endpoint, "error": "unsendable", "rust_status": rust.0})
-                ));
+                self.no_answer(endpoint, req, rust.0, "unsendable");
                 fallback(rust.0, rust_response)
             }
         }

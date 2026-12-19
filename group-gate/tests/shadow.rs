@@ -311,9 +311,59 @@ fn shadow_fails_closed_without_upstream() {
     assert!(!head.starts_with("HTTP/1.1 2"), "{head}");
     assert_ne!(body, b"shadow upstream unavailable\n");
     let diffs = g.diffs.lock().unwrap().clone();
-    assert_eq!(diffs.len(), 2, "{diffs:?}");
-    assert!(diffs
+    assert_eq!(diffs.len(), 4, "{diffs:?}");
+    assert!(diffs.iter().all(|l| !l.contains(SECRET)));
+    let upstream_lines = diffs
         .iter()
-        .all(|l| l.starts_with("SHADOW-UPSTREAM {") && !l.contains(SECRET)));
+        .filter(|l| l.starts_with("SHADOW-UPSTREAM {"))
+        .count();
+    assert_eq!(upstream_lines, 2, "{diffs:?}");
     let _ = Upstream::parse("http://x:1");
+}
+
+/// The SHADOW-DIFF lines of `diffs`, parsed.
+fn diff_json(diffs: &[String]) -> Vec<serde_json::Value> {
+    diffs
+        .iter()
+        .filter_map(|l| l.strip_prefix("SHADOW-DIFF "))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Review I1: no answer from the upstream is a SHADOW-DIFF of kind
+/// python_no_answer carrying Rust's status, for an allow and a deny, both
+/// when nothing listens and when the upstream closes without answering
+/// (BaseHTTPRequestHandler on a head starting with an empty line).
+#[test]
+fn shadow_no_answer_is_a_diff() {
+    let refused = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let (silent, _) = upstream(b"");
+    for (tag, port, error) in [
+        ("refused", refused, "connect"),
+        ("silent", silent, "unparseable"),
+    ] {
+        let g = start(&format!("noanswer-{tag}"), port);
+        // Rust allows (/healthz 200) …
+        let _ = raw(g.addr, b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n");
+        // … and Rust denies (no policy).
+        let (head, _) = split(&raw(g.addr, &secret_request()));
+        let deny_status: u64 = head[9..12].parse().unwrap();
+        assert!(!(200..300).contains(&deny_status), "{head}");
+        let diffs = g.diffs.lock().unwrap().clone();
+        assert!(diffs.iter().all(|l| !l.contains(SECRET)), "{diffs:?}");
+        let v = diff_json(&diffs);
+        assert_eq!(v.len(), 2, "{tag}: {diffs:?}");
+        for d in &v {
+            assert_eq!(d["kind"], "python_no_answer", "{tag}: {d}");
+            assert_eq!(d["python_status"], serde_json::Value::Null, "{tag}: {d}");
+            assert_eq!(d["error"], error, "{tag}: {d}");
+        }
+        assert_eq!(v[0]["rust_status"], 200, "{tag}");
+        assert_eq!(v[1]["rust_status"], deny_status, "{tag}");
+        assert_eq!(v[1]["host"], "app.example.com", "{tag}");
+        assert_eq!(v[1]["uri"], "/files/<token>?access_token&x", "{tag}");
+    }
 }
