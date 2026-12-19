@@ -2182,7 +2182,7 @@ _backup_restore_kube() {
     [ "$key" != lldap_data ] || continue
     info "Restoring volume $key..."
     _kube_restore_volume_t26 "$dir" "$key" "$uid" "$gid" || fail "could not restore volume $key"
-  done
+  done; _kube_drop_crl_state || warn "$_RESTORE_CRL_STATE_WARN"  # group-gate's CRL order afresh (ha.sh)
   info "Emptying hub-secrets (a restore voids every per-person credential)..."
   _kube_empty_volume hub_secrets "$CT_UID_HUB" "$CT_UID_HUB" || fail "could not empty hub-secrets"
   _restore_lldap_guard "$allow_empty_lldap" || return 1
