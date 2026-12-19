@@ -49,7 +49,7 @@
   },
   {
    "id": "pyjson-document",
-   "porting": "PORTING.md, policy notes and attributes / VPN / impersonation notes: Difference (deny side, the pyjson class): a file json.loads accepts but pyjson refuses (NaN / Infinity, lone surrogates, deep nesting)",
+   "porting": "PORTING.md, policy notes and attributes / VPN / impersonation notes: Difference (deny side, the pyjson class): a file json.loads accepts but pyjson refuses (NaN / Infinity, lone surrogates, deep nesting), or one json.loads refuses after nesting past 127 (PORTING.md \"JSON nesting depth\", fix round 2 N1)",
    "ruling": "ledger: Task 5 ruling 2 (policy Unavailable), Task 8 ruling (attributes / vpn / impersonation deny-side classes)",
    "reason": "Rust refuses the document and denies what depends on it (policy: every request; attributes: requests that would get attribute headers; vpn.json: every VPN-only request; impersonation: impersonated requests).",
    "predicates": ["pyjson_document"],

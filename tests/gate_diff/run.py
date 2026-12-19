@@ -82,9 +82,17 @@ Any other difference is classified (pass bar B):
 A class rule that lets Python allow while Rust denies needs `ruling` (a user
 ruling); no rule or pinned case can name a 2xx Rust answer.
 
+Coverage (fix round 2, N2): the generated part gets 70 % of `--budget` when
+the documents run too, split over every VPN mode × phase by weight (each
+phase's slice = the time left × its weight / the weight still to run), so a
+slow runner trims every phase instead of dropping a mode. The run FAILS
+(`coverage`) when a mode × phase got fewer generated requests than
+min(--min-per-phase, its target), a mode's raws didn't run, or a document
+didn't load. The summary prints the generated requests per mode.
+
 Usage:
   run.py [--rust BIN] [--python-gate group-gate.py] [--python INTERP]
-         [--seed N] [--cap 5000] [--budget 300] [--report-dir DIR]
+         [--seed N] [--cap 5000] [--budget 300] [--min-per-phase 10] [--report-dir DIR]
          [--only suite,signin,examples,generated,documents] [--suite-limit N]
 Environment defaults: GATE_RUST_BIN, GATE_PY, GATE_PY_INTERP, GATE_DIFF_SEED.
 Exit 0 = the pass bar is met; 1 = a failure (see gate-diff-report.json); 2 = harness error.
@@ -113,6 +121,7 @@ sys.path.insert(0, str(HERE))
 
 import fixtures  # noqa: E402
 import generators  # noqa: E402
+import pyjson_depth  # noqa: E402
 import scenarios  # noqa: E402
 from fixtures import SECRETS  # noqa: E402
 
@@ -516,7 +525,11 @@ def normalise_line(line: str, gate: Gate) -> str:
     return line.replace(str(gate.opened), "{OPENED}")
 
 
-PYJSON_LINE = re.compile(r"^group-gate: (\S+) is invalid \([^()]*: json\.loads accepts it, this gate does not\): "
+# pyjson::refusal_note: a document json.loads reads, or (fix round 2, N1) one
+# it refuses after nesting past 127.
+PYJSON_NOTE = (r"(?:json\.loads accepts it, this gate does not"
+               r"|json\.loads refuses it too, past its own depth limit with RecursionError)")
+PYJSON_LINE = re.compile(r"^group-gate: (\S+) is invalid \([^()]*: " + PYJSON_NOTE + r"\): "
                          r"(every VPN-only request is denied|no impersonation counts .*)$")
 FILE_LINE = re.compile(r"^group-gate: (\S+) (?:is invalid|can't be read) ")
 
@@ -656,7 +669,9 @@ RUST_MAX_DEPTH = 127
 def pyjson_refused(data: bytes) -> bool:
     """json.loads accepts it, but it holds what the Rust gate's pyjson refuses
     (NaN / ±Infinity, a lone surrogate, nesting deeper than 127 — PORTING.md
-    "the pyjson class"), duplicates included."""
+    "the pyjson class"), duplicates included; or json.loads refuses it after
+    nesting deeper than 127, which pyjson refuses as too deep instead of with
+    Python's text (fix round 2, N1: `pyjson_depth`)."""
     flag = []
 
     def const(_):
@@ -673,8 +688,10 @@ def pyjson_refused(data: bytes) -> bool:
         doc = json.loads(data, parse_constant=const, object_pairs_hook=pairs)
     except RecursionError:
         return True  # deeper than this interpreter reads: both refuse, Rust with its own text
-    except (ValueError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return False
+    except ValueError:
+        return pyjson_depth.refused(data)
     try:
         if _walk_strings(doc) or _depth(doc) > RUST_MAX_DEPTH:
             flag.append("x")
@@ -782,7 +799,7 @@ def p_pyjson_document(c):
     if c["rs"].status != 403:
         return False
     if refused("policy") and _rust_log(
-            c, r"reason=malformed policy: cannot read policy file: .*\(json\.loads accepts it, this gate does not\)$"):
+            c, r"reason=malformed policy: cannot read policy file: .*\(" + PYJSON_NOTE + r"\)$"):
         return True
     if refused("attributes") and _rust_log(c, r" reason=user attributes unreadable \(every signed-in request is denied\)$"):
         return True
@@ -917,6 +934,9 @@ class Harness:
         self.args = args
         self.t0 = time.monotonic()
         self.deadline = float("inf")  # set when the generated part starts (run)
+        # N2: generated requests per "mode/phase", each mode's per-phase target
+        # and raw count (check_coverage).
+        self.coverage, self.coverage_target, self.coverage_raws = {}, {}, {}
         self.now = time.time()
         self.tmp = Path(tempfile.mkdtemp(prefix="gate-diff-"))
         self.report_dir = Path(args.report_dir)
@@ -1487,28 +1507,39 @@ class Harness:
                     self.notes.append(f"rule {r['id']}: an example was accepted by another rule")
         self.end_phase()
 
+    GENERATED_MODES = (("apps", 0.6), ("admin", 0.2), ("server", 0.2))
+
     def run_generated(self):
+        """Every VPN mode × phase runs (fix round 2, N2): each phase gets its
+        slice of the time left — the mode's share over its phases, out of the
+        weight still to run — so a slow runner trims every phase instead of
+        dropping the last modes, and `check_coverage` fails the run when a
+        phase got fewer generated requests than the floor."""
         rnd = random.Random(self.args.seed)
         cap = self.args.cap
-        modes = [("apps", 0.6), ("admin", 0.2), ("server", 0.2)]
         sent = 0
         stopped = False
-        for mode, share in modes:
-            now = time.time()
-            gen = generators.RequestGen(rnd, self.tree.pki, now)
-            names = [p[0] for p in generators.phases(now)]
+        plan = []
+        for mode, share in self.GENERATED_MODES:
+            names = [p[0] for p in generators.phases(time.time())]
             if mode != "apps":
                 names = ["base", "imp-stale", "vpn-missing", "vpn-hs-stale", "base-again"]
+            plan.append((mode, share, names))
+        weight_left = sum(share for _, share, _ in plan)
+        for mode, share, names in plan:
+            now = time.time()
+            gen = generators.RequestGen(rnd, self.tree.pki, now)
             raws = generators.raws(gen)
             budget = int(cap * share)
             per_phase = max(1, (budget - len(raws)) // len(names))
+            self.coverage_target[mode] = per_phase
             self.use_pair(mode, {"vpn_mode": mode})
             self.tree.write_base(now)
             for name in names:
-                if self.out_of_budget():
-                    stopped = True
-                if stopped or sent >= cap:
-                    break
+                weight = share / len(names)
+                left = max(0.0, self.deadline - time.monotonic())
+                slice_end = time.monotonic() + left * weight / weight_left
+                weight_left -= weight
                 # Built now: a fresh impersonation file's age stays far below
                 # its 300 s limit (a mode's phases take seconds).
                 files = dict(generators.phases(time.time()))[name]
@@ -1521,19 +1552,45 @@ class Harness:
                     for raw in raws:
                         self.exchange(raw, "raw")
                         sent += 1
+                    self.coverage_raws[mode] = len(raws)
+                n = 0
                 for _ in range(per_phase):
-                    if self.out_of_budget():
+                    if time.monotonic() > slice_end:
                         stopped = True
-                    if stopped or sent >= cap:
+                        break
+                    if sent >= cap:
                         break
                     self.exchange(gen.next(), "generated")
                     sent += 1
+                    n += 1
                 self.end_phase()
+                self.coverage[f"{mode}/{name}"] = n
             self.tree.write_base(time.time())
-        if stopped:
-            self.notes.append(f"generated: stopped by the time budget after {sent} requests (cap {cap})")
-        else:
-            self.notes.append(f"generated: {sent} requests (cap {cap}: the modes' shares, whole phases)")
+        per_mode = self.generated_per_mode()
+        why = "some phases stopped by their time slice" if stopped else "the modes' shares, whole phases"
+        self.notes.append(f"generated: {sent} requests (cap {cap}: {why}); per mode {per_mode}")
+        self.check_coverage()
+
+    def generated_per_mode(self) -> dict:
+        out = {mode: 0 for mode, _ in self.GENERATED_MODES}
+        for key, n in self.coverage.items():
+            out[key.split("/", 1)[0]] += n
+        return out
+
+    def check_coverage(self):
+        """The coverage floor (N2): every mode's raws, and at least
+        min(--min-per-phase, the phase's target) generated requests in every
+        mode × phase; anything less fails the run (`coverage`)."""
+        for mode, _ in self.GENERATED_MODES:
+            if mode not in self.coverage_target:
+                self.fail("coverage", {"what": f"mode {mode} never ran"})
+                continue
+            if self.coverage_raws.get(mode, 0) == 0:
+                self.fail("coverage", {"what": f"mode {mode}: its raw requests never ran"})
+        for key, n in self.coverage.items():
+            floor = min(self.args.min_per_phase, self.coverage_target[key.split("/", 1)[0]])
+            if n < floor:
+                self.fail("coverage", {"what": f"{key}: {n} generated requests (floor {floor})"})
 
     def run_documents(self):
         rnd = random.Random(self.args.seed + 1)
@@ -1553,9 +1610,10 @@ class Harness:
                     "X-Forwarded-Tls-Client-Cert: {c}\r\nConnection: close\r\n\r\n"),
         }
         docs = generators.documents(rnd, now, self.args.documents)
-        for kind, label, text in docs:
+        for i, (kind, label, text) in enumerate(docs):
             if self.out_of_budget():
-                self.notes.append("documents: stopped by the time budget")
+                # The coverage floor (N2): every document loads.
+                self.fail("coverage", {"what": f"documents: {i} of {len(docs)} loaded (stopped by the time budget)"})
                 break
             self.tree.write_base(time.time())
             self.tree.write(kind, text)
@@ -1607,6 +1665,7 @@ class Harness:
             "python_gate": str(self.args.python_gate), "rust": " ".join(shlex.quote(x) for x in self.rs_cmd),
             "rust_sha256": sha(Path(self.rs_cmd[0]).read_bytes()) if Path(self.rs_cmd[0]).is_file() else None,
             "counts": dict(self.counts), "accepted": dict(self.accepted_counts),
+            "generated_per_mode": self.generated_per_mode(), "coverage": self.coverage,
             "phases": self.phases, "notes": self.notes, "failures": self.failures, "candidates": self.candidates,
         }
         text = json.dumps(report, indent=1, default=str)
@@ -1628,7 +1687,8 @@ def summary_line(h: Harness) -> str:
     fails = {k[5:]: v for k, v in c.items() if k.startswith("fail_") and v}
     return (f"gate-diff: seed={h.args.seed} sent={c['sent']} (suite {c['sent_suite']}, signin {c['sent_signin']}, "
             f"examples {c['sent_example']}, generated {c['sent_generated']}, raw {c['sent_raw']}, "
-            f"documents {c['sent_document']}, probes {c['sent_probe']}) equal={c['equal']} (allows {c['equal_allow']}) "
+            f"documents {c['sent_document']}, probes {c['sent_probe']}) "
+            f"generated per mode {h.generated_per_mode()} equal={c['equal']} (allows {c['equal_allow']}) "
             f"accepted={dict(h.accepted_counts)} failures={fails or 0} in {time.monotonic() - h.t0:.0f}s")
 
 
@@ -1642,6 +1702,8 @@ def main(argv=None):
     ap.add_argument("--cap", type=int, default=5000, help="generated requests per run (R5)")
     ap.add_argument("--budget", type=float, default=300, help="seconds (R5); parts stop early past it")
     ap.add_argument("--documents", type=int, default=30, help="mutated documents (one restart each)")
+    ap.add_argument("--min-per-phase", type=int, default=10,
+                    help="coverage floor: generated requests every mode × phase must get (N2)")
     ap.add_argument("--report-dir", default="gate-diff-report")
     ap.add_argument("--accepted", default=str(HERE / "accepted"))
     ap.add_argument("--only", default="", help="comma list of " + ",".join(PARTS))

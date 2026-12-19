@@ -65,7 +65,8 @@ For generated classes (a new request each seed). Each rule:
 A predicate is code: a new rule is reviewed like code, and should be as
 narrow as the class (e.g. `malformed_head` re-checks the head's syntax
 itself; `pyjson_document` re-checks that a fixture file is one Python's
-`json.loads` reads and pyjson refuses AND that Rust's 403 is that file's
+`json.loads` reads and pyjson refuses (or one it refuses after nesting past
+127, which pyjson refuses as too deep: `pyjson_depth.py`) AND that Rust's 403 is that file's
 deny — its own reason in Rust's log line for the request: the policy error,
 `user attributes unreadable`, `vpn_no_doc`, or `impersonation_ended` on an
 impersonated token; `duplicate_username` / `non_utf8_username` require

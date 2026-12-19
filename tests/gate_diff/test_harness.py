@@ -219,6 +219,32 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertGreater(doc["counts"]["sent_probe"], 0)
         self.assertEqual(doc["counts"]["equal"], doc["counts"]["sent"])
 
+    def test_generated_runs_every_mode(self):
+        # N2: every VPN mode × phase runs and the per-mode counts are printed.
+        rc, doc, _, out = harness(self.tmp, "same", extra=["--only", "generated", "--cap", "300"])
+        # The fake "Rust" is the Python gate: its HTTP/0.9 answers (no status
+        # line) to the raw requests are framing failures, as they would be
+        # for the Rust gate; nothing else fails.
+        kinds = {f["failure"] for f in doc["failures"]}
+        self.assertEqual(kinds, {"framing"}, out)
+        self.assertTrue(all("HTTP/1." not in f["request"]["request_line"] for f in doc["failures"]), out)
+        per_mode = doc["generated_per_mode"]
+        self.assertEqual(sorted(per_mode), ["admin", "apps", "server"])
+        self.assertTrue(all(n > 0 for n in per_mode.values()), per_mode)
+        self.assertEqual(len([k for k in doc["coverage"] if k.startswith("server/")]), 5)
+        self.assertIn("generated per mode {'apps': ", out)
+
+    def test_coverage_floor_fails(self):
+        # N2: a budget too small for the floor (and for the documents) fails
+        # the run, named, instead of dropping coverage silently.
+        rc, doc, _, out = harness(self.tmp, "same", extra=[
+            "--only", "generated,documents", "--cap", "300", "--budget", "1", "--documents", "2"])
+        self.assertEqual(rc, 1, out)
+        self.assertGreater(doc["counts"].get("fail_coverage", 0), 0, json.dumps(doc["counts"]))
+        whats = [f["what"] for f in doc["failures"] if f["failure"] == "coverage"]
+        self.assertTrue(any(w.startswith("server/") for w in whats), whats)
+        self.assertTrue(any(w.startswith("documents: ") for w in whats), whats)
+
     def test_allow_side_difference_fails(self):
         rc, doc, _, out = harness(self.tmp, "allow")
         self.assertEqual(rc, 1, out)
@@ -344,6 +370,20 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertFalse(run.r7_dropped("keep-alive", "GDSECRETleak"))
         self.assertTrue(run.r7_dropped("server", "BaseHTTP/0.6 Python/3.15.2"))
         self.assertFalse(run.r7_dropped("server", "evil"))
+
+    def test_pyjson_refused_invalid_deep(self):
+        # N1: a text json.loads refuses after nesting past 127 is one the Rust
+        # gate refuses as too deep; up to 127 its error is Python's.
+        import run
+        import pyjson_depth
+        self.assertTrue(run.pyjson_refused(b'{"users": ' + b"[" * 200))
+        self.assertTrue(run.pyjson_refused(b"[" * 30000))
+        self.assertFalse(run.pyjson_refused(b'{"users": ' + b"[" * 126))
+        self.assertFalse(run.pyjson_refused(b"[" * 127 + b"x"))
+        self.assertTrue(run.pyjson_refused(b"[" * 128 + b"x"))
+        self.assertFalse(run.pyjson_refused(b'{"a": "[[[[' + b"[" * 200 + b'", }'))
+        self.assertEqual(pyjson_depth.depth_reached('[{"a": "[[[", "b": [', 20), 3)
+        self.assertEqual(pyjson_depth.depth_reached('[{"a": "[[[", "b": [', 19), 2)
 
 
 if __name__ == "__main__":

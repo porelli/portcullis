@@ -538,6 +538,14 @@ def documents(rnd, now, n):
         ("attributes", "surrogate", json.dumps(ATTRS).replace('"Eng"', '"\\ud800"')),
         ("vpn", "nan", json.dumps(vpn_doc(now)).replace('"edge_port": 0', '"edge_port": NaN')),
         ("vpn", "bom", "\ufeff" + json.dumps(vpn_doc(now))),
+        # Invalid after deep nesting (fix round 2, N1): 200 levels (Python's
+        # ValueError) and 30000 (well past Python's limit: RecursionError on
+        # the way down, which the attributes and policy loaders don't catch).
+        # The Rust gate refuses both as too deep.
+        ("attributes", "deep-invalid-200", '{"users": ' + "[" * 199),
+        ("attributes", "deep-invalid-far", '{"users": ' + "[" * 29999),
+        ("policy", "deep-invalid-far", '{"version": 7, "x": ' + "[" * 29999),
+        ("vpn", "deep-invalid-far", '{"version": 1, "x": ' + "[" * 29999),
     ]
     out = list(fixed)
     kinds = sorted(bases)
