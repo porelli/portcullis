@@ -1,4 +1,5 @@
-//! http.client's reading of an answer (Python 3.15.3's `HTTPResponse.begin()`
+//! http.client's reading of an answer (Python 3.15.2's — the production
+//! image's — `HTTPResponse.begin()`
 //! and `read(amt)`, with `email.feedparser`'s compat32 header parse), over
 //! the bytes the CRL fetch read. hyper does the fetch; this port says what
 //! urllib would have made of the same bytes, so an answer urllib refuses
@@ -10,7 +11,7 @@
 //! heads), every chunk-size line and every trailer line; `_MAXHEADERS` (100
 //! lines a head, 100 trailer lines); `_MAXINTERIMRESPONSES` (100).
 
-use crate::pynum::{py_int, PyInt};
+use crate::pynum::{py_int, py_int_hex, PyInt};
 
 /// http.client's `_MAXLINE`.
 pub const MAX_LINE: usize = 65536;
@@ -182,6 +183,44 @@ fn py_space(c: char) -> bool {
             | '\u{85}'
             | '\u{a0}'
     )
+}
+
+/// `self.length = int(length)` in `begin()`: CPython 3.15.2 (the
+/// production image) calls plain `int()` (3.15.3 narrowed it; PORTING.md
+/// "Python version"), a ValueError or a negative value = None (`-0` = 0);
+/// a length past u64 saturates (nothing that long is ever read).
+fn content_length(length: &str) -> Option<u64> {
+    match py_int(length)? {
+        PyInt::Small(n) if n >= 0 => Some(u64::try_from(n).unwrap_or(u64::MAX)),
+        PyInt::Small(_) => None,
+        // A valid int has one sign at most: '-' anywhere = negative.
+        PyInt::Big if length.contains('-') => None,
+        PyInt::Big => Some(u64::MAX),
+    }
+}
+
+/// `_read_next_chunk_size()`'s `int(line, 16)` on the bytes (CPython
+/// 3.15.2: whitespace, a sign, `0x`, underscores; 3.15.3 narrowed it):
+/// None = ValueError. A bytes object has no Unicode whitespace or digits,
+/// so a non-ASCII byte is a ValueError.
+enum ChunkSize {
+    Size(u64),
+    /// -1: `_safe_read(-1)` reads to the end.
+    MinusOne,
+    /// Any other negative: `fp.read(n)` raises ValueError.
+    Negative,
+}
+
+fn chunk_size(line: &[u8]) -> Option<ChunkSize> {
+    if !line.is_ascii() {
+        return None;
+    }
+    let v = py_int_hex(&latin1(line))?;
+    Some(match v.sign() {
+        num_bigint::Sign::Minus if v == num_bigint::BigInt::from(-1) => ChunkSize::MinusOne,
+        num_bigint::Sign::Minus => ChunkSize::Negative,
+        _ => ChunkSize::Size(u64::try_from(v.magnitude()).unwrap_or(u64::MAX)),
+    })
 }
 
 /// `str.split(None, maxsplit)`.
@@ -407,13 +446,11 @@ fn begin(r: &mut Reader) -> Result<PyHead, Stop> {
     head.chunked = head
         .get("transfer-encoding")
         .is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
+    // `if length and not self.chunked: self.length = int(length)`, a
+    // ValueError or a negative length = None (-0 is 0).
     if let Some(length) = head.get("content-length") {
-        let length = length.trim_matches([' ', '\t']);
-        if !length.is_empty() && !head.chunked && length.bytes().all(|b| b.is_ascii_digit()) {
-            head.length = Some(length.bytes().fold(0u64, |n, d| {
-                n.saturating_mul(10)
-                    .saturating_add(u64::from(d.saturating_sub(b'0')))
-            }));
+        if !length.is_empty() && !head.chunked {
+            head.length = content_length(length);
         }
     }
     if status == 204 || status == 304 || (100..200).contains(&status) {
@@ -492,24 +529,29 @@ fn read_chunked(r: &mut Reader, mut amt: Option<u64>) -> Result<Vec<u8>, Stop> {
                     Some(i) => line.get(..i).unwrap_or_default(),
                     None => line,
                 };
-                // `bytes.rstrip()`: space, \t, \n, \r, \x0b, \x0c.
-                let keep = line
-                    .iter()
-                    .rposition(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c'))
-                    .map_or(0, |i| i.saturating_add(1));
-                let line = line.get(..keep).unwrap_or_default();
-                if line.is_empty() || !line.iter().all(u8::is_ascii_hexdigit) {
-                    return Err(incomplete(&value));
+                // `int(line, 16)` (CPython 3.15.2: whitespace, a sign, 0x,
+                // underscores); a ValueError = IncompleteRead(b'').
+                match chunk_size(line) {
+                    None => return Err(incomplete(&value)),
+                    Some(ChunkSize::Size(0)) => {
+                        read_trailer(r)?;
+                        return Ok(value);
+                    }
+                    Some(ChunkSize::Size(size)) => size,
+                    // `_safe_read(n)` with n < 0: `fp.read(-1)` reads to
+                    // the end (then tossing the chunk's CRLF fails short);
+                    // any other negative is BufferedReader's ValueError.
+                    Some(ChunkSize::MinusOne) => {
+                        value.extend_from_slice(r.read_all()?);
+                        let _ = r.read(2)?; // at the end: short
+                        return Err(incomplete(&value));
+                    }
+                    Some(ChunkSize::Negative) => {
+                        return Err(Stop::Fails(
+                            "ValueError: read length must be non-negative or -1".to_string(),
+                        ));
+                    }
                 }
-                let size = line.iter().fold(0u64, |n, &d| {
-                    let digit = char::from(d).to_digit(16).map_or(0, u64::from);
-                    n.saturating_mul(16).saturating_add(digit)
-                });
-                if size == 0 {
-                    read_trailer(r)?;
-                    return Ok(value);
-                }
-                size
             }
         };
         match amt {

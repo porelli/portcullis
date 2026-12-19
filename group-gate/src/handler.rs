@@ -114,30 +114,12 @@ pub struct State {
 impl State {
     /// The import-time globals of group-gate.py for `cfg`: the CRL cache
     /// from the configured lists (its refresh loop is the server's), the
-    /// opened log started (`generation` = a log port is set).
-    pub fn new(cfg: Config, metrics: Metrics, log: LogSink) -> State {
-        let crl = match State::crl_from(&cfg, &log) {
-            Ok(crl) => crl,
-            // The server refuses to start here (`server::run` builds the
-            // cache first); this path keeps a cache with no list read, so
-            // no certificate counts.
-            Err(e) => {
-                (log)(format!(
-                    "group-gate: ERROR the CRL order state can't be used ({e})"
-                ));
-                CrlCache::from_config(
-                    &cfg.crl_urls,
-                    cfg.crl_refresh_seconds,
-                    &cfg.delta_crl_urls,
-                    "",
-                    &mut |l| (log)(l),
-                )
-                .ok()
-                .flatten()
-                .map(Arc::new)
-            }
-        };
-        State::with_crl(cfg, metrics, log, crl)
+    /// opened log started (`generation` = a log port is set). Err: the CRL
+    /// order state can't be used (`crl_from`) — no state without it, so no
+    /// caller can start with an order the state file didn't produce.
+    pub fn new(cfg: Config, metrics: Metrics, log: LogSink) -> Result<State, String> {
+        let crl = State::crl_from(&cfg, &log)?;
+        Ok(State::with_crl(cfg, metrics, log, crl))
     }
 
     /// `CRL_CACHE` for `cfg` (built at import in Python: its state-file

@@ -1,5 +1,6 @@
 //! `re.compile(token_pattern)` and `fullmatch` for `public_paths`'
-//! `token_pattern` (group-gate.py `public_config_for`), CPython 3.15.3.
+//! `token_pattern` (group-gate.py `public_config_for`), CPython 3.15.2 (the
+//! production image; the vectors are generated there).
 //!
 //! A port of `re/_parser.py` for a subset of Python's syntax, with its
 //! error texts and positions (`re.error`: `"<msg> at position N"`, plus
@@ -33,7 +34,7 @@
 use regex::{Regex, RegexBuilder};
 use std::fmt::Write as _;
 
-/// `_sre.MAXREPEAT` (CPython 3.15.3, 64-bit).
+/// `_sre.MAXREPEAT` (CPython 3.15.2, 64-bit).
 pub const MAXREPEAT: u64 = 4_294_967_295;
 /// Deepest group nesting this port parses (Python has no limit short of
 /// its recursion limit); deeper → `Unsupported`.

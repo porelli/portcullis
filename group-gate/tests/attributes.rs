@@ -96,14 +96,14 @@ fn attributes_files_vectors() {
         let mut sc = Scenario::new("user-attributes.json");
         let mut loader = AttributesLoader::new(&sc.path);
         let mut unsupported = false;
-        // The first query after an unsupported write logs Rust's line.
+        // The first query after a write Rust refuses logs Rust's line.
         let mut first = false;
         for step in steps.as_array().unwrap() {
             match s(&step["step"]) {
                 "write" | "write_bytes" => {
                     sc.write(&b64decode(s(&step["b64"])));
                     unsupported = step["unsupported"].as_bool().unwrap();
-                    first = unsupported;
+                    first = true;
                 }
                 // The file was never written.
                 "missing" => {}
@@ -128,8 +128,17 @@ fn attributes_files_vectors() {
                             loader.user_attribute_headers(s(&a["user"]), s(&a["host"]), &mut |l| {
                                 logs.push(sc.placeholder(&l))
                             });
-                        if unsupported {
-                            // Python serves the file; Rust denies (recorded difference).
+                        // `raises`: production Python's handler dies on the
+                        // file (RecursionError past its nesting limit, an
+                        // uncaught exception: no answer, Traefik's 500);
+                        // Rust refuses it (nesting past 127) and denies.
+                        let raises = a.get("raises").is_some();
+                        if raises {
+                            assert_eq!(s(&a["raises"]), "RecursionError", "{a}");
+                        }
+                        if unsupported || raises {
+                            // Python serves the file (or crashes on it);
+                            // Rust denies (recorded difference).
                             assert!(got.is_err(), "{a}");
                             if first {
                                 assert_eq!(logs.len(), 1, "{a}");
@@ -140,6 +149,7 @@ fn attributes_files_vectors() {
                             first = false;
                             continue;
                         }
+                        first = false;
                         assert_eq!(headers_json(&got.unwrap()), a["headers"], "{a}");
                         let want: Vec<&str> = a["logs"].as_array().unwrap().iter().map(s).collect();
                         assert_eq!(logs, want, "{a}");

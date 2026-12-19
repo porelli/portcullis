@@ -70,7 +70,7 @@ fn start_with(tag: &str, limits: ServerLimits, decider: Option<Decider>) -> Runn
     let logs = Arc::new(Mutex::new(Vec::new()));
     let l2 = Arc::clone(&logs);
     let log: LogSink = Arc::new(move |l: String| l2.lock().unwrap().push(l));
-    let st = Arc::new(State::new(cfg, Metrics::new(), log));
+    let st = Arc::new(State::new(cfg, Metrics::new(), log).unwrap());
     // `panic-probe`: one path panics (with request text in the message,
     // which must never reach the log); everything else is `decide`.
     let probe: Decider = Arc::new(|req: &GateRequest, st: &State, now: f64| {

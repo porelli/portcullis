@@ -2,7 +2,7 @@
 //! `_normalize_prefix`, `path_rules_for`, `PathError`,
 //! `_resolve_dot_segments`, `normalize_path_candidates`, the Sign-in paths
 //! (`SIGNIN_*`, `signin_path`), `_prefix_matches`, `required_path_groups`,
-//! and `urllib.parse.unquote` (CPython 3.15.3) as `py_unquote`.
+//! and `urllib.parse.unquote` (CPython 3.15.2, the production image) as `py_unquote`.
 
 use crate::hosts::{core_hosts, valid_hostname, ANY_SIGNED_IN};
 use crate::policy::Policy;
@@ -114,7 +114,7 @@ pub enum DecodeErrors {
 /// `urllib.parse.unquote(s, errors=…)` (encoding utf-8). `Err` = the
 /// strict decode's `UnicodeDecodeError`.
 ///
-/// CPython 3.15.3: no `%` → `s` unchanged; else `_generate_unquoted_parts`:
+/// CPython 3.15.2: no `%` → `s` unchanged; else `_generate_unquoted_parts`:
 /// maximal runs of ASCII characters are unquoted to bytes and decoded on
 /// their own, non-ASCII characters pass through as they are.
 pub fn py_unquote(s: &str, errors: DecodeErrors) -> Result<String, FromUtf8Error> {

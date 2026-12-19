@@ -345,7 +345,10 @@ impl CrlCache {
 
     /// The same cache with every list's state replaced by `states` (in
     /// source order; extra entries are ignored). For the request replay,
-    /// which rebuilds a recorded cache: never called by the gate.
+    /// which rebuilds a recorded cache: never called by the gate. Only with
+    /// the `test-hooks` feature (the tests' own dev-dependency; a release
+    /// build refuses it, see lib.rs).
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn with_states(self, states: Vec<SourceState>) -> CrlCache {
         {

@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn unsupported_method_body_matches_python() {
-        // Python 3.15.3's send_error(501) for POST: 482 bytes.
+        // Python 3.15.2's send_error(501) for POST: 482 bytes.
         let body = unsupported_method_body("POST");
         assert_eq!(body.len(), 482);
         assert!(body.contains("<p>Message: Unsupported method ('POST').</p>"));

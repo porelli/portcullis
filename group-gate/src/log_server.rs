@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 
 use crate::opened_log::{readline, unix_now, Cursor, LogSink, OpenedDir, ReadError};
 use crate::paths::{py_unquote, DecodeErrors};
-use crate::pydatetime::{days_from_epoch, http_date, utc_fields, utc_iso_seconds, valid_date};
+use crate::pydatetime::{
+    days_from_epoch, days_in_month, http_date, utc_fields, utc_iso_seconds, valid_date,
+};
 use crate::pyfmt::py_repr_str;
 use crate::pyunicode::{py_decimal, py_split};
 use crate::pyurl::urlsplit;
@@ -186,25 +188,31 @@ fn fromisoformat(c: &[char]) -> Option<AwareTime> {
     if mm > 59 || ss > 59 || oh > 23 || om > 59 {
         return None;
     }
-    // CPython checks the year only after hour 24's roll: 0000-12-31T24:00:00
-    // is 0001-01-01T00:00:00, every other year-0 date is refused.
-    let (y, m, d, hh) = if (y, m, d, hh, mm, ss) == (0, 12, 31, 24, 0, 0) {
-        (1, 1, 1, 0)
-    } else {
-        (y, m, d, hh)
-    };
-    if !valid_date(y, m, d) {
+    // CPython 3.15.2 (the production image) rolls hour 24 before checking
+    // the date, for any month 1–12 and day 0 to the month's last (year 0
+    // counted as a leap year): 0000-12-31T24:00:00 is 0001-01-01T00:00:00,
+    // 2030-01-00T24:00:00 is 2030-01-01T00:00:00 (pydatetime.rs).
+    let (mut y, mut m, mut d, mut hh) = (y, m, d, hh);
+    if hh == 24 && (1..=12).contains(&m) && (0..=days_in_month(y, m)).contains(&d) {
+        if mm != 0 || ss != 0 {
+            return None;
+        }
+        hh = 0;
+        d = d.checked_add(1)?;
+        if d > days_in_month(y, m) {
+            d = 1;
+            m = m.checked_add(1)?;
+            if m > 12 {
+                m = 1;
+                y = y.checked_add(1)?;
+            }
+        }
+    }
+    if !valid_date(y, m, d) || hh > 23 {
         return None;
     }
-    let mut days = days_from_epoch(y, m, d)?;
-    let hour = match hh {
-        0..=23 => hh,
-        24 if mm == 0 && ss == 0 => {
-            days = days.checked_add(1)?;
-            0
-        }
-        _ => return None,
-    };
+    let days = days_from_epoch(y, m, d)?;
+    let hour = hh;
     let secs = days
         .checked_mul(86400)?
         .checked_add(hour.checked_mul(3600)?)?

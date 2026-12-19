@@ -51772,7 +51772,7 @@
               "/v1/pki_file/crl"
             ],
             "logs": [
-              "group-gate: WARNING the CRL order state {DIR}/s/symlink is unreadable or corrupt (OSError: [Errno 62] Too many levels of symbolic links: '{DIR}/s/symlink'); starting fresh"
+              "group-gate: WARNING the CRL order state {DIR}/s/symlink is unreadable or corrupt (OSError: [Errno 40] Symbolic link loop: '{DIR}/s/symlink'); starting fresh"
             ],
             "op": "new",
             "sources": [

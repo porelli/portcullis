@@ -1,4 +1,4 @@
-//! `urllib.parse.urlsplit(url)` (CPython 3.15.3, str input,
+//! `urllib.parse.urlsplit(url)` (CPython 3.15.2 — the production image —, str input,
 //! `missing_as_none` False) as far as group-gate reads it: `scheme`,
 //! `netloc`, `username`, `hostname`, `path`, `query`, `fragment`, and
 //! every `ValueError` it raises.
@@ -16,7 +16,7 @@
 //!   per character: no composition ever produces or absorbs one of those
 //!   ASCII characters, so the netloc fails exactly when (with `@ : # ?`
 //!   removed) it holds one of the 19 code points of `NFKC_NETLOC` (Unicode
-//!   17.0.0, Python 3.15.3; pinned by `pages.json`).
+//!   17.0.0, Python 3.15.2; pinned by `pages.json`).
 
 use crate::pyipaddress::{is_ipv6_address, parse_ipv4_address};
 use crate::pyunicode::py_lower;

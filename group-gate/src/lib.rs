@@ -1,6 +1,12 @@
 // group_gate library crate
 // Modules will be added by later tasks
 
+// `test-hooks` (CrlCache::with_states) is enabled only by the tests' own
+// dev-dependency on this crate; an optimised build with it is refused, so
+// no release binary can carry a hook that marks a CA ready by hand.
+#[cfg(all(feature = "test-hooks", not(debug_assertions)))]
+compile_error!("the test-hooks feature is for tests only (debug builds)");
+
 pub mod attributes;
 pub mod certs;
 pub mod config;

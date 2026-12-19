@@ -461,14 +461,35 @@ fn log_port_answers_match_python() {
             raw
         })
         .collect();
-    for layout in v["http"]["layouts"].as_array().unwrap() {
+    // JSON nesting (PORTING.md "JSON nesting depth"): the production
+    // Python's own limit in a log port handler thread, measured by the
+    // oracle through the real server; this gate's floor must be below it
+    // (fail closed). A line between the two: Python serves it, this gate
+    // answers as Python does one level past its limit (the 500).
+    let py_limit = v["http"]["python_nesting_limit"].as_u64().unwrap();
+    let floor = v["http"]["rust_nesting_floor"].as_u64().unwrap();
+    assert_eq!(floor, group_gate::pyjson::PY_NESTING_FLOOR as u64);
+    assert!(py_limit > floor, "{py_limit} {floor}");
+    let layouts = v["http"]["layouts"].as_array().unwrap();
+    let past_limit = layouts
+        .iter()
+        .find(|l| l["layout"] == format!("depth_{}", py_limit + 1))
+        .unwrap();
+    for layout in layouts {
         let root = tmpdir("http");
         let dir = build_layout(&root, &layout["files"]);
         let (log_sink, printed) = sink();
         let server = LogServer::bind("127.0.0.1:0".parse().unwrap(), &dir, log_sink).unwrap();
         let addr = server.local_addr().unwrap();
         std::thread::spawn(move || server.serve_forever());
-        for (raw, want) in requests.iter().zip(layout["answers"].as_array().unwrap()) {
+        let depth = s(&layout["layout"])
+            .strip_prefix("depth_")
+            .map(|n| n.parse::<u64>().unwrap());
+        let answers = match depth {
+            Some(n) if n > floor && n <= py_limit => &past_limit["answers"],
+            _ => &layout["answers"],
+        };
+        for (raw, want) in requests.iter().zip(answers.as_array().unwrap()) {
             printed.lock().unwrap().clear();
             let got = strip_date(&ask(addr, raw));
             let want_bytes = b64decode(s(&want["answer"]));

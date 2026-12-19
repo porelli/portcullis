@@ -4,7 +4,7 @@
 //! to match Python's repr() output exactly. Do not edit: `oracle.py --check` compares
 //! this file byte for byte.
 
-// Generated from Python 3.15.3
+// Generated from Python 3.15.2
 // Unicode version: 17.0.0
 // Total non-printable ranges: 742
 

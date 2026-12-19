@@ -214,7 +214,8 @@ struct Replay {
     st: State,
     logs: Arc<Mutex<Vec<String>>>,
     contents: HashMap<String, Vec<u8>>,
-    idents: HashMap<&'static str, (Value, Value)>,
+    /// Per file: (kind, identity, content sha).
+    idents: HashMap<&'static str, (Value, Value, Value)>,
     crl: Value,
     crl_cas: (Value, Value),
     vpn: (String, bool),
@@ -268,7 +269,7 @@ impl Replay {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let sink_logs = Arc::clone(&logs);
         let log: LogSink = Arc::new(move |l: String| sink_logs.lock().unwrap().push(l));
-        let st = State::new(cfg, Metrics::new(), log);
+        let st = State::new(cfg, Metrics::new(), log).unwrap();
         Replay {
             dir,
             st,
@@ -301,8 +302,15 @@ impl Replay {
     /// gates' caches key on inode / mtime / size, as the Python ones).
     fn apply_file(&mut self, key: &'static str, snap: &Value) {
         use std::os::unix::fs::PermissionsExt;
-        let state = (snap["kind"].clone(), snap["ident"].clone());
+        let state = (
+            snap["kind"].clone(),
+            snap["ident"].clone(),
+            snap["sha"].clone(),
+        );
         let path = self.path(key);
+        let mtime = |s: &Value| {
+            SystemTime::UNIX_EPOCH + Duration::from_nanos(s["mtime_ns"].as_u64().unwrap())
+        };
         if let Some(old) = self.idents.get(key) {
             if *old == state {
                 return;
@@ -321,13 +329,25 @@ impl Replay {
                     self.idents.insert(key, state);
                     return;
                 }
+                // New content under the same identity: the recording
+                // host's mtime granularity (4 ms on the production image's
+                // overlayfs) let a same-size rewrite keep inode / mtime /
+                // size. Rewritten in place, so the caches keyed on them
+                // keep their entry (as Python's did) and uncached readers
+                // (portal-apps.json) see the new bytes (as Python's did).
+                if kinds == ("file", "file") && old.2 != snap["sha"] {
+                    let data = &self.contents[snap["sha"].as_str().unwrap()];
+                    std::fs::write(&path, data).unwrap();
+                    let f = std::fs::File::options().write(true).open(&path).unwrap();
+                    f.set_modified(mtime(snap)).unwrap();
+                    drop(f);
+                    self.idents.insert(key, state);
+                    return;
+                }
             }
         }
         self.idents.insert(key, state);
         let tmp = self.dir.join(format!(".{key}.tmp"));
-        let mtime = |s: &Value| {
-            SystemTime::UNIX_EPOCH + Duration::from_nanos(s["mtime_ns"].as_u64().unwrap())
-        };
         match snap["kind"].as_str().unwrap() {
             "missing" => Self::clear(&path),
             "dir" => {

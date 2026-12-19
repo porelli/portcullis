@@ -230,7 +230,7 @@ impl Gate {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let sink_logs = Arc::clone(&logs);
         let log: LogSink = Arc::new(move |l: String| sink_logs.lock().unwrap().push(l));
-        let mut st = State::new(cfg, Metrics::new(), log);
+        let mut st = State::new(cfg, Metrics::new(), log).unwrap();
         // READY_CRL: both CAs' lists read and fresh, revoking nothing.
         let [yk, br] = ca_files(&dir);
         st.crl = Some(Arc::new(common::ready_cache(&[&yk, &br], &[], NOW)));

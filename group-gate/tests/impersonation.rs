@@ -125,6 +125,10 @@ fn impersonation_vectors() {
     assert!(ok > 200 && err > 1000, "{ok} {err}");
 }
 
+/// Rust's text where production Python logs `(RecursionError)`.
+const RUST_DEPTH: &str =
+    "(nesting deeper than 127 levels: json.loads accepts it, this gate does not)";
+
 #[test]
 fn impersonation_file_vectors() {
     let v = vectors();
@@ -170,7 +174,15 @@ fn impersonation_file_vectors() {
                         step["result"],
                         "{step}"
                     );
-                    let want: Vec<&str> = step["logs"].as_array().unwrap().iter().map(s).collect();
+                    // Past production Python's nesting limit json.load raises
+                    // RecursionError (logged by its class name); Rust refused
+                    // the file already past 127 levels and says so instead.
+                    let want: Vec<String> = step["logs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|l| s(l).replace("(RecursionError)", RUST_DEPTH))
+                        .collect();
                     assert_eq!(logs, want, "{step}");
                 }
                 "live" => {

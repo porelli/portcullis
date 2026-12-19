@@ -352,8 +352,11 @@ jobs:
         with:
           path: ~/.cache/pip
           key: ${{ steps.gg-pip-cache.outputs.cache-primary-key }}
-      - name: group-gate unit tests
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_group_gate.py
+      # In the Python gate's own image: its behaviour depends on the Python
+      # version (the oracle vectors and gate-diff run there too).
+      - name: group-gate unit tests (in the Python gate's image)
+        timeout-minutes: 10
+        run: bash .github/ci/unit-tests-group-gate.sh
       # The Keycloak login theme's favicon and mark are byte copies of the
       # branding sources (sha256 pinned in the test).
       - name: branding copies

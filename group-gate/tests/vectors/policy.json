@@ -122642,9 +122642,7 @@
     ],
     [
       "2030-01-00T24:00:00Z",
-      {
-        "error": "day 0 must be in range 1..31 for month 1 in year 2030"
-      }
+      "1893456000.0"
     ],
     [
       "2030-02-29T24:00:00Z",
@@ -123117,7 +123115,7 @@
     [
       "1969-12-00T24:00:60.0-00:00",
       {
-        "error": "day 0 must be in range 1..31 for month 12 in year 1969"
+        "error": "minute, second, and microsecond must be 0 when hour is 24"
       }
     ],
     [
@@ -124117,7 +124115,7 @@
     [
       "3887-12-00T24:59:60.9999999-00:00",
       {
-        "error": "day 0 must be in range 1..31 for month 12 in year 3887"
+        "error": "minute, second, and microsecond must be 0 when hour is 24"
       }
     ],
     [
@@ -125175,7 +125173,7 @@
     [
       "2024-02-00T24:60:60.5Z",
       {
-        "error": "day 0 must be in range 1..29 for month 2 in year 2024"
+        "error": "minute, second, and microsecond must be 0 when hour is 24"
       }
     ],
     [

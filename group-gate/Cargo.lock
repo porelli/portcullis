@@ -137,6 +137,7 @@ dependencies = [
  "asn1",
  "bytes",
  "cryptography-x509",
+ "group_gate",
  "http-body-util",
  "hyper",
  "hyper-util",

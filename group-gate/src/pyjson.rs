@@ -35,6 +35,48 @@ use std::collections::BTreeMap;
 
 /// Deepest nesting accepted (also the limit serde_json had).
 pub const MAX_DEPTH: usize = 127;
+/// `JsonError::Unsupported`'s text for nesting past `MAX_DEPTH`. CPython
+/// 3.15.2 in the production image raises RecursionError only past ~7015
+/// levels (handler threads; PORTING.md "JSON nesting depth"), so this
+/// limit is below Python's in every context (fail closed).
+pub const DEPTH_UNSUPPORTED: &str = "nesting deeper than 127 levels";
+/// Below Python's effective nesting limit in every context, with margin:
+/// measured in the production image (CPython 3.15.2, 3 runs each, the
+/// same every time): 7047 levels in the main thread, 7028 in a
+/// `threading.Thread`, 7015 in a ThreadingHTTPServer handler, for arrays,
+/// objects, `object_pairs_hook` and PyJWT alike (PORTING.md "JSON nesting
+/// depth"). Where this gate passes on a document it can't hold (the log
+/// port serves the line's bytes) it fails past this depth instead, so it
+/// never serves what Python's RecursionError refuses.
+pub const PY_NESTING_FLOOR: usize = 4096;
+
+/// The deepest `[` / `{` nesting of a JSON text `json.loads` accepted
+/// (strings skipped, escapes included).
+pub fn nesting_depth(text: &[u8]) -> usize {
+    let (mut depth, mut max, mut in_str, mut esc) = (0usize, 0usize, false, false);
+    for &b in text {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' | b'{' => {
+                depth = depth.saturating_add(1);
+                max = max.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
 /// `sys.get_int_max_str_digits()`'s default.
 pub const INT_MAX_STR_DIGITS: usize = 4300;
 
@@ -736,7 +778,7 @@ pub fn py_json_loads_with_constants(text: &str) -> Result<PyValue, JsonError> {
         return Err(JsonError::Unsupported("a lone surrogate escape"));
     }
     if seen.max_depth > MAX_DEPTH {
-        return Err(JsonError::Unsupported("nesting deeper than 127 levels"));
+        return Err(JsonError::Unsupported(DEPTH_UNSUPPORTED));
     }
     Ok(value)
 }
@@ -765,7 +807,7 @@ fn loads(text: &str, unique: bool) -> Result<PyValue, JsonError> {
         return Err(JsonError::Unsupported("a lone surrogate escape"));
     }
     if seen.max_depth > MAX_DEPTH {
-        return Err(JsonError::Unsupported("nesting deeper than 127 levels"));
+        return Err(JsonError::Unsupported(DEPTH_UNSUPPORTED));
     }
     Ok(value)
 }
@@ -781,7 +823,7 @@ fn loads_marked(text: &str, unique: bool) -> Result<(PyValue, bool), JsonError> 
         return Err(JsonError::Unsupported("NaN or Infinity"));
     }
     if seen.max_depth > MAX_DEPTH {
-        return Err(JsonError::Unsupported("nesting deeper than 127 levels"));
+        return Err(JsonError::Unsupported(DEPTH_UNSUPPORTED));
     }
     Ok((value, seen.lone_surrogate))
 }

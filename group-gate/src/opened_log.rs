@@ -46,7 +46,10 @@ use crate::policy::{py_os_error, py_os_error_name};
 use crate::pydatetime::{
     civil_from_days, days_from_epoch, utc_fields, utc_iso_seconds, valid_date,
 };
-use crate::pyjson::{py_json_dumps_str, py_json_loads_bytes_marked, JsonError};
+use crate::pyjson::{
+    nesting_depth, py_json_dumps_str, py_json_loads_bytes_marked, JsonError, DEPTH_UNSUPPORTED,
+    PY_NESTING_FLOOR,
+};
 use crate::pyunicode::{py_decimal, py_lower, py_strip};
 use crate::rules::MethodSet;
 
@@ -845,17 +848,25 @@ struct Line {
 }
 
 /// `_lines(f, start)`, one step: None at the end (or a torn last line).
-fn next_line(r: &mut BufReader<File>, pos: &mut u64) -> std::io::Result<Option<Line>> {
+///
+/// A line nested deeper than `pyjson::PY_NESTING_FLOOR` (4096) fails the
+/// whole read as Python's `RecursionError` (its 500): CPython 3.15.2 in
+/// the production image raises it past ~7015 levels in a handler thread
+/// (PORTING.md "JSON nesting depth"), so between 4097 and that this gate
+/// fails a read Python serves (fail closed), past it both fail; up to 4096
+/// the line's bytes are served like Python's.
+fn next_line(r: &mut BufReader<File>, pos: &mut u64) -> Result<Option<Line>, ReadError> {
+    let io = |e: std::io::Error| failed(os_err(&e, None));
     let limit = LINE_MAX.saturating_add(1);
     loop {
-        let mut raw = readline(r, limit)?;
+        let mut raw = readline(r, limit).map_err(io)?;
         if !raw.ends_with(b"\n") {
             if raw.len() <= LINE_MAX {
                 return Ok(None);
             }
             while !raw.is_empty() && !raw.ends_with(b"\n") {
                 *pos = pos.saturating_add(as_u64(raw.len()));
-                raw = readline(r, limit)?;
+                raw = readline(r, limit).map_err(io)?;
             }
             if raw.is_empty() {
                 return Ok(None);
@@ -865,15 +876,23 @@ fn next_line(r: &mut BufReader<File>, pos: &mut u64) -> std::io::Result<Option<L
         }
         *pos = pos.saturating_add(as_u64(raw.len()));
         raw.pop();
-        let time = line_head_time(&raw).and_then(|t| {
+        let time = match line_head_time(&raw) {
+            None => None,
             // isinstance(json.loads(body), dict): the head says it opens
             // an object, so "json.loads accepts it" is the whole test (a
             // value this crate wouldn't hold is still one Python reads).
-            match py_json_loads_bytes_marked(&raw) {
+            Some(t) => match py_json_loads_bytes_marked(&raw) {
+                Err(JsonError::Unsupported(what))
+                    if what == DEPTH_UNSUPPORTED && nesting_depth(&raw) > PY_NESTING_FLOOR =>
+                {
+                    return Err(failed(
+                        "RecursionError: maximum recursion depth exceeded".to_string(),
+                    ));
+                }
                 Ok(_) | Err(JsonError::Unsupported(_)) => Some(t.to_string()),
                 Err(JsonError::Python(_)) => None,
-            }
-        });
+            },
+        };
         return Ok(Some(Line {
             pos: *pos,
             body: raw,
@@ -1133,7 +1152,7 @@ impl OpenedDir {
             };
             r.seek(SeekFrom::Start(start)).map_err(io)?;
             let mut pos = start;
-            while let Some(line) = next_line(&mut r, &mut pos).map_err(io)? {
+            while let Some(line) = next_line(&mut r, &mut pos)? {
                 let Some(lt) = line.time else {
                     nxt = Cursor {
                         day: fday.clone(),

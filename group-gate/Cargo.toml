@@ -37,7 +37,14 @@ bytes = "1"
 # unsafe code (the crate forbids it).
 rustix = { version = "1.1.6", features = ["fs", "std"] }
 
+[features]
+# Test-only hooks (CrlCache::with_states); refused in release builds (lib.rs).
+test-hooks = []
+
 [dev-dependencies]
+# The integration tests get the test-only hooks; `cargo build` never does
+# (dev-dependency features aren't unified into normal builds).
+group_gate = { path = ".", features = ["test-hooks"] }
 serde_norway = "0.9.42"
 # The tests' own gid (getgid) stands in for 10001.
 rustix = { version = "1.1.6", features = ["process"] }

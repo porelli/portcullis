@@ -203,7 +203,20 @@ fn vpn_file_vectors() {
                         step["result"],
                         "{step}"
                     );
-                    let want: Vec<&str> = step["logs"].as_array().unwrap().iter().map(s).collect();
+                    // Past production Python's nesting limit json.load raises
+                    // RecursionError (logged by its class name); Rust refused
+                    // the file already past 127 levels and says so instead.
+                    let want: Vec<String> = step["logs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|l| {
+                            s(l).replace(
+                                "(RecursionError)",
+                                "(nesting deeper than 127 levels: json.loads accepts it, this gate does not)",
+                            )
+                        })
+                        .collect();
                     assert_eq!(logs, want);
                 }
                 other => panic!("{other}"),

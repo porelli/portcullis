@@ -1,0 +1,324 @@
+{
+  "contexts": {
+    "handler": [
+      {
+        "doc": "array",
+        "limit": 7015,
+        "parser": "json_text",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7015": true,
+          "7016": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7015,
+        "parser": "json_text",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7015": true,
+          "7016": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7015,
+        "parser": "json_pairs",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7015": true,
+          "7016": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7012,
+        "parser": "json_pairs",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7012": true,
+          "7013": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7015,
+        "parser": "json_bytes",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7015": true,
+          "7016": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7015,
+        "parser": "json_bytes",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7015": true,
+          "7016": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7015,
+        "parser": "jwt",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7015": true,
+          "7016": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7015,
+        "parser": "jwt",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7015": true,
+          "7016": false
+        }
+      }
+    ],
+    "main": [
+      {
+        "doc": "array",
+        "limit": 7032,
+        "parser": "json_text",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7032": true,
+          "7033": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7032,
+        "parser": "json_text",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7032": true,
+          "7033": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7032,
+        "parser": "json_pairs",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7032": true,
+          "7033": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7029,
+        "parser": "json_pairs",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7029": true,
+          "7030": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7032,
+        "parser": "json_bytes",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7032": true,
+          "7033": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7032,
+        "parser": "json_bytes",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7032": true,
+          "7033": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7032,
+        "parser": "jwt",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7032": true,
+          "7033": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7032,
+        "parser": "jwt",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7032": true,
+          "7033": false
+        }
+      }
+    ],
+    "thread": [
+      {
+        "doc": "array",
+        "limit": 7028,
+        "parser": "json_text",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7028": true,
+          "7029": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7028,
+        "parser": "json_text",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7028": true,
+          "7029": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7028,
+        "parser": "json_pairs",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7028": true,
+          "7029": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7025,
+        "parser": "json_pairs",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7025": true,
+          "7026": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7028,
+        "parser": "json_bytes",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7028": true,
+          "7029": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7028,
+        "parser": "json_bytes",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7028": true,
+          "7029": false
+        }
+      },
+      {
+        "doc": "array",
+        "limit": 7028,
+        "parser": "jwt",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7028": true,
+          "7029": false
+        }
+      },
+      {
+        "doc": "object",
+        "limit": 7028,
+        "parser": "jwt",
+        "reads": {
+          "127": true,
+          "128": true,
+          "4096": true,
+          "4097": true,
+          "7028": true,
+          "7029": false
+        }
+      }
+    ]
+  },
+  "rust_max_depth": 127,
+  "rust_nesting_floor": 4096
+}

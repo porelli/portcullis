@@ -1409,7 +1409,7 @@ async fn run_forever_with_an_infinite_interval_ends() {
     );
 }
 
-/// `http_client_chunked` against Python 3.15.3's `HTTPResponse.begin()`
+/// `http_client_chunked` against Python 3.15.2's `HTTPResponse.begin()`
 /// (`.chunked`, `len(headers.get_all("transfer-encoding"))`).
 #[test]
 fn raw_heads_read_like_http_client() {

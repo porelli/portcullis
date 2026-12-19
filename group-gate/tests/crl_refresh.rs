@@ -127,8 +127,23 @@ fn snaps(cache: &CrlCache) -> Vec<Value> {
 }
 
 /// The fd number of `os.fdopen`'s IsADirectoryError differs per process.
+/// The vectors come from the production image (Python on musl): ELOOP is
+/// `[Errno 40] Symbolic link loop` there, which the production Rust build
+/// (static musl) prints the same; this test's host libc may say it
+/// otherwise (glibc's text, macOS's errno 62), so the image's text becomes
+/// the host's.
+fn host_eloop() -> String {
+    let raw = rustix::io::Errno::LOOP.raw_os_error();
+    let text = std::io::Error::from_raw_os_error(raw).to_string();
+    let msg = text
+        .rsplit_once(" (os error")
+        .map_or(text.as_str(), |(m, _)| m);
+    format!("[Errno {raw}] {msg}")
+}
+
 fn normalise(line: &str) -> String {
     const AT: &str = "Is a directory: ";
+    let line = &line.replace("[Errno 40] Symbolic link loop", &host_eloop());
     match line.find(AT) {
         Some(i) => {
             let head = &line[..i + AT.len()];

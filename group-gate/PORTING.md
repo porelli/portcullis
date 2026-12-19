@@ -9,7 +9,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `str.isprintable()` | `src/pyprintable.rs` (generated: `oracle.py pyprintable`) | `oracle.py --check` byte for byte; `pyprintable::tests` |
 | `repr(str)` / `repr(list)` | `src/pyfmt.rs` `py_repr_str`, `py_repr_list`, `py_repr_opt` | `test_py_repr_str_from_oracle` (3000+ cases), `test_py_repr_list_from_oracle` (hostile items) |
 | `str.isspace()` / `str.strip()` / `str.split()` | `src/pyunicode.rs` `py_isspace`, `py_strip`, `py_split` (table generated: `oracle.py pyunicode_tables`) | `pyunicode::tests::strip_split_lower_match_python` (`pyunicode.json`) |
-| `str.lower()` (incl. final sigma) | `src/pyunicode.rs` `py_lower` | same test; Rust's `to_lowercase` (Unicode 18) differs from Python 3.15.3 (Unicode 17) on 20 code points |
+| `str.lower()` (incl. final sigma) | `src/pyunicode.rs` `py_lower` | same test; Rust's `to_lowercase` (Unicode 18) differs from Python 3.15.2 (Unicode 17) on 20 code points |
 | `int(str)` / `float(str)` | `src/pynum.rs` `py_int`, `py_float` | `pynum::tests::int_and_float_match_python` (`pynum.json`, 3000+ cases) |
 | `ipaddress.IPv4Network(text, strict=False)` | `src/pyipaddress.rs` `IPv4Network::parse_non_strict` | `pyipaddress::tests::matches_python_ipaddress` (`ipv4.json`, 3000+ cases) |
 | Module-level env reads (lines 226-310) | `src/config.rs` `Config::from_env` | `tests/config.rs` `startup_matches_oracle` (`startup.json`, every Config field) |
@@ -56,7 +56,7 @@ This document tracks the porting progress from the Python implementation to Rust
 | `PORTAL_FILE` default (684) | `policy::portal_file(env, policy_file)` (`posixpath.dirname` + `join`) | `portal_vectors` |
 | `load_portal_apps()` (687) | `policy::load_portal_apps(path) -> (Option<Vec<Map>>, Vec<String>)` | `portal_vectors` (30 documents) |
 | `_deny_policy()`'s counter and log text (3969) | `policy::deny_policy(&Metrics, user, host, reason) -> String` (the `log` `_deny` prints after `group-gate: `; the HTTP part is the server task's) | `truncated_policy_denies_then_recovers` |
-| `urllib.parse.unquote(s, errors=…)` (CPython 3.15.3) | `paths::py_unquote(&str, DecodeErrors::{Strict, Replace})` (no `%` → unchanged; ASCII runs unquoted to bytes and decoded on their own, non-ASCII passes through; invalid `%` escapes literal; `Replace` = `String::from_utf8_lossy`) | `paths_vectors` (`utf8` group: 1662 paths, 622 with U+FFFD), `unquote_details` |
+| `urllib.parse.unquote(s, errors=…)` (CPython 3.15.2) | `paths::py_unquote(&str, DecodeErrors::{Strict, Replace})` (no `%` → unchanged; ASCII runs unquoted to bytes and decoded on their own, non-ASCII passes through; invalid `%` escapes literal; `Replace` = `String::from_utf8_lossy`) | `paths_vectors` (`utf8` group: 1662 paths, 622 with U+FFFD), `unquote_details` |
 | `_normalize_prefix` (1251) | `paths::normalize_prefix` | `path_rules_vectors`, `unquote_details` |
 | `path_rules_for(doc, host)` (1256) | `paths::path_rules_for(&Policy, host, log) -> Result<Vec<(String, String)>, PolicyError>` (same checks, order and text; the core-host line to `log`) | `path_rules_vectors` (392 documents, 388 valid, 3104 host queries: 209 errors, 378 log lines), `malformed_rules_and_core_hosts` |
 | `PathError` (1290) | `paths::PathError` (9 variants, `Display` = Python's `str(e)`) | `paths_vectors` (every message) |
@@ -307,7 +307,7 @@ This document tracks the porting progress from the Python implementation to Rust
 - `php_var_name` takes `&str` (Python: bytes). Every caller's bytes are UTF-8 (config names are ASCII by
   `_NAME_RE`; request names are refused unless both raw and decoded forms are UTF-8), and the mangling only rewrites
   ASCII bytes, so the result is the same.
-- Difference (deny side): `token_pattern` goes through `pyre`, a port of CPython 3.15.3's `re/_parser.py` for a
+- Difference (deny side): `token_pattern` goes through `pyre`, a port of CPython 3.15.2's `re/_parser.py` for a
   subset (literals, classes, `.`, anchors, `\d\D\s\S\w\W\b\B`, the hex / octal / simple escapes, `(…)`, `(?:…)`,
   `(?#…)`, `|`, greedy and lazy quantifiers incl. `{,n}` / `{,}`), with Python's `re.error` texts and positions
   (incl. `(line L, column C)`), re-emitted in Rust syntax with every literal as `\x{..}` (so Rust-only class syntax
@@ -348,8 +348,11 @@ This document tracks the porting progress from the Python implementation to Rust
 - Loaders' texts are Python's: `can't be read (<OSError class>)` (stat or open; `policy::py_os_error_name` maps
   `io::ErrorKind`; opening a directory = `IsADirectoryError`), `is invalid (<str(e)[:160] code points>)`, the stale
   line `was written more than 300 s ago …` once per stamp (cleared when the file changes), the VPN mode WARNING
-  once per disagreement per `VpnGate`. Python 3.15.3 parses 100 000-deep JSON without `RecursionError` (observed),
-  so its `is invalid (RecursionError)` branch has no vector.
+  once per disagreement per `VpnGate`. The production Python (3.15.2) raises `RecursionError` past ~7015 levels
+  (see "JSON nesting depth"): vpn.json / impersonation.json then log `is invalid (RecursionError): …` (the vectors'
+  100 000-deep files), where this gate logs its own `is invalid (nesting deeper than 127 levels: …)` line (the
+  same outcome: no document; the test maps the one text to the other). The Mac venv (3.15.3) read 100 000 levels,
+  which is why the earlier vectors had no such branch.
 - Difference (deny side, the pyjson class of Task 5): a file `json.loads` accepts but pyjson refuses (NaN /
   Infinity, a lone surrogate escape, nesting past 127):
   - `user-attributes.json`: `AttributesUnreadable` — the caller must deny the request (Python serves the file's
@@ -450,7 +453,9 @@ This document tracks the porting progress from the Python implementation to Rust
   `HTTPError` whatever its body or framing (a head hyper refuses stays RustOnly, as above). The reason in
   HTTPError texts is the server's (http.client's `reason.strip()`).
 
-  The audit of every way http.client / urllib refuse (or read differently) a GET answer, Python 3.15.3; "both"
+  The audit of every way http.client / urllib refuse (or read differently) a GET answer, Python 3.15.2 (the
+  production image: `int(length)` and `int(line, 16)` with int()'s whole grammar — sign, `0x`, `_`, Unicode
+  whitespace, the 4300-digit limit; see "Python version"); "both"
   = Shared, "Rust" = RustOnly. Each row has a vector in `tests/vectors/http_client.json` (name in brackets)
   served to urllib by `oracle_http.py` and to `fetch_with` by `answers_urllib_refuses_never_load`; ⚑ = the
   allow-side rows (urllib fails or reads another body, hyper at 54be4c89 loaded), red there first:
@@ -646,8 +651,10 @@ This document tracks the porting progress from the Python implementation to Rust
   40 000 mutations (82 094 tokens): 0 allow-side, 0 other differences, 1823 deny-side.
   `unreadable_json_is_err_under_every_encoding` (NaN, ±Infinity, `\ud800`, depth 130 × ten encodings × leading
   whitespace, header and payload, objects next to valid `act` / `pc_imp` and arrays; a raw surrogate behind a BOM)
-  and `unreadable_claims_with_impersonation_deny`. Python 3.15.3 reads 100 000-deep JSON; a token is bounded by the
-  64 KiB header block (R6), so Python's `RecursionError` (→ `{}`) is unreachable.
+  and `unreadable_claims_with_impersonation_deny`. The production Python (3.15.2) raises `RecursionError` past 7015
+  levels in a handler thread, which PyJWT turns into DecodeError (→ `{}`, no claims); a 64 KiB header block (R6)
+  holds such a token, so that branch is reachable there. This gate refuses past 127 (`ClaimsUnreadable`, deny)
+  both below and above Python's limit (`tests/depth.rs`, "JSON nesting depth").
 - `ClaimsUnreadable` carries no token text (`jwt_payload_secret_never_logged`).
 - `stepup_url` takes `domain` (Python's `DOMAIN` global); `return_path` / `stepup_url` paths are the latin-1 str
   Python sees; `quote_plus` encodes UTF-8 bytes like `urlencode`.
@@ -682,7 +689,7 @@ This document tracks the porting progress from the Python implementation to Rust
   `until` are unreachable from it, its name / reason checks are kept). Minutes = `max(1, ceil((until - now) / 60))`
   printed as Python's int, exactly (big ints via `num_bigint`). Difference (deny side, unreachable): a non-finite
   `until` / `now` (Python: `math.ceil` raises → handler exception) returns `""`, which the caller denies.
-- `urlsplit` (CPython 3.15.3) ported for what the pages read. `_checknetloc`'s NFKC test is reduced to a 19-code-point
+- `urlsplit` (CPython 3.15.2) ported for what the pages read. `_checknetloc`'s NFKC test is reduced to a 19-code-point
   table: with `@ : # ?` removed, NFKC of a netloc contains `/ ? # @ :` exactly when one of its characters' NFKC
   forms does (composition never produces or absorbs those ASCII characters), and `unicodedata.normalize` of each
   character is pinned by `pages.json` (`nfkc_netloc_chars`, Unicode 17.0.0). A Python whose `unicodedata` changes

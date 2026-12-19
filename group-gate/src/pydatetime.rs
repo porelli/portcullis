@@ -66,7 +66,7 @@ fn is_leap(y: i64) -> bool {
     y.rem_euclid(4) == 0 && (y.rem_euclid(100) != 0 || y.rem_euclid(400) == 0)
 }
 
-fn days_in_month(y: i64, m: i64) -> i64 {
+pub fn days_in_month(y: i64, m: i64) -> i64 {
     match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -232,7 +232,10 @@ fn fromisoformat_timestamp(text: &str) -> Result<f64, String> {
         return Err(format!("minute must be in 0..59, not {tzm}"));
     }
     let (mut year, mut month, mut day, mut hour) = (year, month, day, hour);
-    if hour == 24 && (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day) {
+    // CPython 3.15.2 (the production image) rolls hour 24 for day 0 too:
+    // 2030-01-00T24:00:00 is 2030-01-01T00:00:00 (3.15.3 refuses day 0;
+    // PORTING.md "Python version"). Fitted on 8960 cases in the image.
+    if hour == 24 && (1..=12).contains(&month) && (0..=days_in_month(year, month)).contains(&day) {
         if minute != 0 || second != 0 || micro != 0 {
             return Err("minute, second, and microsecond must be 0 when hour is 24".to_string());
         }
