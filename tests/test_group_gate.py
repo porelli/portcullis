@@ -337,7 +337,9 @@ class GateTest(unittest.TestCase):
              "urls": [{"label": "Open", "url": "https://wiki.example.com/"}], "access_group": "users_wiki"},
             {"id": "open", "name": "Open app", "urls": [{"label": "Go", "url": "https://open.example.com/"},
                                                          {"label": "bad", "url": "javascript:alert(1)"},
-                                                         {"label": "foreign", "url": "https://evil.org/"}],
+                                                         {"label": "foreign", "url": "https://evil.org/"},
+                                                         {"label": "slash", "url": "https://evil.org\\.example.com/"},
+                                                         {"label": "ipv6", "url": "https://[::1].example.com/"}],
              "access_group": ""},
             {"id": "secret", "name": "Secret", "urls": [{"label": "S", "url": "https://secret.example.com/"}],
              "access_group": "users_secret"}]}
@@ -347,6 +349,8 @@ class GateTest(unittest.TestCase):
         self.assertIn("https://open.example.com/", body)
         self.assertNotIn("javascript:", body)
         self.assertNotIn("evil.org", body)
+        self.assertNotIn(">slash<", body)
+        self.assertNotIn("[::1]", body)  # dropped, and the page still renders
         self.assertNotIn("Secret", body)
         self.assertNotIn("hub.example.com", body)
         self.assertIn("Signed in as <strong>bob</strong>", body)
@@ -1552,6 +1556,70 @@ class PhpVarNameTest(unittest.TestCase):
         ]:
             with self.subTest(raw=raw):
                 self.assertEqual(gg.php_var_name(raw), want)
+
+
+class SafeUrlTest(unittest.TestCase):
+    """_safe_url: a portal link is kept only when a browser (WHATWG URL)
+    sees the same host as urlsplit, on the main domain or an enrolled one."""
+
+    DOMAINS = ["team-b.test"]
+
+    def test_ordinary_urls_kept_unchanged(self):
+        for u in ("https://wiki.example.com/", "https://example.com", "https://example.com/",
+                  "https://WIKI.Example.COM/Path?q=1#frag", "HTTPS://wiki.example.com/",
+                  "https://a.b.example.com:8443/x/%2e%2e/y?next=https://evil.org/#@evil.org",
+                  "https://wiki.example.com:443/", "https://wiki.example.com:65535/",
+                  "https://xn--e1afmkfd.example.com/", "https://app.team-b.test/", "https://team-b.test/x"):
+            with self.subTest(u=u):
+                self.assertEqual(gg._safe_url(u, self.DOMAINS), u)
+
+    def test_backslash_refused(self):
+        # Python's hostname is "evil.example\.example.com"; a browser reads
+        # "\" as "/" and opens evil.example.
+        for u in ("https://evil.example\\.example.com/", "https://evil.org\\.example.com/",
+                  "https://wiki.example.com\\@evil.org/", "https://wiki.example.com/\\evil.org",
+                  "https:\\\\wiki.example.com/", "https:/\\wiki.example.com/"):
+            with self.subTest(u=u):
+                self.assertEqual(gg._safe_url(u, self.DOMAINS), "")
+
+    def test_controls_and_whitespace_refused(self):
+        # WHATWG drops tab / LF / CR anywhere and C0 controls or spaces at
+        # either end; anything Python and a browser could read apart is out.
+        chars = [chr(c) for c in range(0x20)] + ["\x7f", " ", "\u00a0", "\u0085", "\u1680", "\u2000",
+                                                 "\u2028", "\u2029", "\u202f", "\u205f", "\u3000"]
+        for c in chars:
+            for u in (f"https://evil.org{c}.example.com/", f"https://wiki.example.com{c}/",
+                      f"{c}https://wiki.example.com/", f"https://wiki.example.com/{c}",
+                      f"https:/{c}/wiki.example.com/", f"https://wiki.example.com/x{c}"):
+                with self.subTest(c=hex(ord(c)), u=u):
+                    self.assertEqual(gg._safe_url(u, self.DOMAINS), "")
+
+    def test_non_ascii_and_encoded_hosts_refused(self):
+        for u in ("https://wiki.example\uff0ecom/", "https://wiki\u3002example.com/",  # full-width / ideographic dots
+                  "https://evil.org\uff3c.example.com/", "https://evil.org\uff0f.example.com/",  # full-width \ and /
+                  "https://evil.org\uff20wiki.example.com/", "https://\uff57iki.example.com/",
+                  "https://wiki.exampl\u00e9.com/", "https://wi\u00adki.example.com/", "https://wi\u200bki.example.com/",
+                  "https://evil.org%5C.example.com/", "https://evil.org%5c.example.com/",
+                  "https://evil.org%2F.example.com/", "https://evil%2Eorg.example.com/",
+                  "https://wiki.example%2Ecom/", "https://evil.org%40wiki.example.com/",
+                  "https://wiki.example.com%3A443/", "https://%77iki.example.com/"):
+            with self.subTest(u=u):
+                self.assertEqual(gg._safe_url(u, self.DOMAINS), "")
+
+    def test_authority_tricks_refused(self):
+        for u in ("https://user@wiki.example.com/", "https://user:pw@wiki.example.com/",
+                  "https://@wiki.example.com/", "https://example.com@evil.org/",
+                  "https://[::1]/", "https://[::1].example.com/", "https://x[::1].example.com/",
+                  "https://wiki.example.com]/", "https://wiki.example.com[/",
+                  "https://wiki.example.com:/", "https://wiki.example.com:65536/", "https://wiki.example.com::443/",
+                  "https://wiki.example.com:+443/", "https://wiki.example.com./", "https://wiki..example.com/",
+                  "https://.wiki.example.com/", "https://_wiki.example.com/", "https://example.com.evil.org/",
+                  "https://evilexample.com/", "https:wiki.example.com/", "https:/wiki.example.com/",
+                  "https:///wiki.example.com/", "//wiki.example.com/", "http://wiki.example.com/",
+                  "javascript:alert(1)//wiki.example.com/", "https://evil.org#@wiki.example.com/",
+                  "https://evil.org?@wiki.example.com/", "https://evil.org/.example.com", None, 7):
+            with self.subTest(u=u):
+                self.assertEqual(gg._safe_url(u, self.DOMAINS), "")
 
 
 class PublicGuardTest(GateTest):
