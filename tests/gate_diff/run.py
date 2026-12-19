@@ -1188,7 +1188,14 @@ class Harness:
         py, rs = set(py), set(rs)
         if py == rs:
             return
-        if deferred_pyjson(py - rs, rs - py, self.refused_paths()):
+        refused = self.refused_paths()
+        if str(self.tree.path("policy")) in refused and rs <= py:
+            # A policy file pyjson refuses: Rust denies every request before
+            # it loads any lazy file (pyjson_document), so only Python
+            # prints their once-per-change lines.
+            self.accepted_counts["pyjson-document-policy-lines"] += 1
+            return
+        if deferred_pyjson(py - rs, rs - py, refused):
             # the pyjson-document class on a file's own line: Rust refused a
             # document json.loads reads (both fail closed: the lines say
             # every VPN-only request is denied / no impersonation counts)
