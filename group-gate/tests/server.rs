@@ -179,24 +179,34 @@ fn allow_and_deny_over_the_wire() {
         .to_string(),
     )
     .unwrap();
-    let mut req = b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Forwarded-Host: random.example.com\r\n\
-X-Auth-Request-Preferred-Username: b\xe9b\r\nX-Forwarded-Access-Token: "
-        .to_vec();
-    // {"alg":"RS256"}.{"amr":["hwk"]}
-    req.extend_from_slice(b"eyJhbGciOiJSUzI1NiJ9.eyJhbXIiOlsiaHdrIl19.c2ln\r\n\r\n");
-    let mut s = TcpStream::connect(r.addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    s.write_all(&req).unwrap();
-    let mut out = Vec::new();
-    let _ = s.read_to_end(&mut out);
+    let send = |user: &[u8]| {
+        let mut req = b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Forwarded-Host: random.example.com\r\n\
+X-Auth-Request-Preferred-Username: "
+            .to_vec();
+        req.extend_from_slice(user);
+        // {"alg":"RS256"}.{"amr":["hwk"]}
+        req.extend_from_slice(
+            b"\r\nX-Forwarded-Access-Token: eyJhbGciOiJSUzI1NiJ9.eyJhbXIiOlsiaHdrIl19.c2ln\r\n\r\n",
+        );
+        let mut s = TcpStream::connect(r.addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(&req).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        out
+    };
+    // A UTF-8 name: its bytes go back out unchanged (latin-1 both ways).
+    let out = send(b"b\xc3\xa9b");
     assert!(
         out.starts_with(b"HTTP/1.1 200 "),
         "{}",
         String::from_utf8_lossy(&out)
     );
     assert!(out
-        .windows(23)
-        .any(|w| w == b"X-Forwarded-User: b\xe9b\r\n"));
+        .windows(24)
+        .any(|w| w == b"X-Forwarded-User: b\xc3\xa9b\r\n"));
+    // Not UTF-8: denied (user ruling).
+    assert!(send(b"b\xe9b").starts_with(b"HTTP/1.1 403 "));
 }
 
 #[test]
