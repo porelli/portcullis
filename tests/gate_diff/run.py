@@ -1567,8 +1567,16 @@ class Harness:
             for part in PARTS:
                 if part == "generated":
                     # R5's budget: the generated requests and documents (the
-                    # suite and the vectors before them always run whole).
-                    self.deadline = time.monotonic() + self.args.budget
+                    # suite and the vectors before them always run whole);
+                    # the generated part gets 70 % of it when the documents
+                    # run too (~3 s each: a gate pair per document), so a
+                    # slow runner still loads documents.
+                    start = time.monotonic()
+                    share = 0.7 if "documents" in only else 1.0
+                    self.deadline = start + share * self.args.budget
+                if part == "documents":
+                    self.deadline = start + self.args.budget if "generated" in only else (
+                        time.monotonic() + self.args.budget)
                 if part in only:
                     getattr(self, f"run_{part}")()
         finally:
