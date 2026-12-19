@@ -7,7 +7,7 @@ COPY internal/ ./internal/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /mail-fake .
 
 # alpine:3.24.3
-FROM docker.io/library/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # CI only (tests/e2e/apps/mail-fake): never published.
 RUN addgroup -S -g 10011 mailfake \
  && adduser -S -D -H -u 10011 -G mailfake mailfake \
