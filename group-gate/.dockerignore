@@ -1,7 +1,6 @@
+# Both images build from this directory: Dockerfile (the Python gate:
+# requirements.txt, group-gate.py) and Dockerfile.rust (Cargo.*,
+# rust-toolchain.toml, src/, vendor/). Ignore only what neither copies.
 target/
-*.py
 __pycache__/
-requirements.txt
-Dockerfile
-group-gate-map.conf
-PORTING.md
+tests/
