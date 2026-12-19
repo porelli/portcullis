@@ -1631,6 +1631,44 @@ fn attributes_unreadable_denies_allow() {
     )
     .unwrap();
     assert_eq!(g.req("random.example.com", "users_x"), 403);
+    assert!(g.logs().contains(
+        &"group-gate: DENIED user=bob host=random.example.com reason=user attributes unreadable \
+          (every signed-in request is denied)"
+            .to_string()
+    ));
+    assert_eq!(
+        g.metric("group_gate_denials_total{reason=\"attributes_unreadable\"}"),
+        1
+    );
+}
+
+/// `_record_opened`: an `app_name` that raises is counted and logged as
+/// Python's `({type(e).__name__}: {e})`; the request is still allowed.
+#[test]
+fn opened_log_app_name_failure_logged_like_python() {
+    let g = Gate::new();
+    std::fs::write(
+        g.path("portal-apps.json"),
+        r#"{"version": 1, "apps": [{"name": "A", "urls": 5}]}"#,
+    )
+    .unwrap();
+    let t = token(json!({"amr": ["hwk"], "preferred_username": "bob", "sid": "s1"}));
+    let r = g.decide(&GateRequest::get(
+        "/",
+        &[
+            ("X-Forwarded-Host", "random.example.com"),
+            ("X-Auth-Request-Preferred-Username", "bob"),
+            ("X-Forwarded-Access-Token", &t),
+        ],
+    ));
+    assert_eq!(r.status, 200);
+    assert!(
+        g.logs().contains(
+            &"group-gate: opened log failed (TypeError: 'int' object is not iterable)".to_string()
+        ),
+        "{:?}",
+        g.logs()
+    );
 }
 
 // ── Task 14: the other endpoints ──────────────────────────────────────

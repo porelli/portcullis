@@ -707,11 +707,43 @@ This document tracks the porting progress from the Python implementation to Rust
 - `needs-stronger` / set-up log lines print Python's sets in a canonical sorted order (`{'a', 'b'}`, `set()`):
   Python's set order is hash order (random per process), so the differential harness must compare them as sets.
 - `DOMAIN_OK` branches are dropped: `Config` refuses to start without a valid domain.
-- Server (R6): 1024 connections (extra ones closed), header read timeout 10 s, head ≤ 64 KiB
-  (`max_header_size` + `max_buf_size`), ≤ 100 headers, title-case header names, request bodies never read
-  (`Connection: close` when one is sent). Framing differences from Python's HTTP/1.0 server (the harness must
-  ignore them): HTTP/1.1 status line, `Content-Length` always sent, no `Server` (R7), the 501 reason phrase,
-  hyper trims trailing OWS of header values.
+- Server limits (R6), pinned by `r6_limits_are_the_rulings`:
+  - 1024 connections; one more is closed at once without an answer (`r6_connection_cap`, run with a cap of 4).
+  - A request head must arrive within 10 s (`r6_header_read_timeout`, the real 10 s).
+  - Head ≤ 64 KiB (`max_header_size` + `max_buf_size`), ≤ 100 headers.
+  - Title-case answer header names. Request bodies are never read.
+  - One request per connection (keep-alive off, like Python's HTTP/1.0 server).
+  - Known cost of the cap (Python's server has none): while 1024 idle connections are held, `/healthz`, and so
+    the R2 healthcheck, is refused until the head deadline frees them (≤ 10 s).
+- Request headers reach `decide` as Python's `http.client` reads them (review Important 2):
+  - Names as written on the wire, so `reason=credential header Authorization` and `x-API-key` log byte for byte.
+  - Values with the leading spaces / tabs dropped and the trailing ones kept, in wire order.
+  - How: hyper lowercases names and trims values, so `server::HeadTee` keeps the connection's first bytes, and
+    `raw_header_lines` reads the head hyper accepted.
+  - What hyper parsed must be what that head holds (same names, same count). Anything else is answered as R8
+    (500, counted, logged), never decided on other headers.
+  - Tests: `header_names_and_values_as_written`, `credential_header_logged_as_written`,
+    `raw_header_lines_check_against_hyper`.
+- Framing differences from Python's HTTP/1.0 server (the harness must ignore them):
+  - the HTTP/1.1 status line;
+  - `Content-Length` always sent;
+  - no `Server` header (R7);
+  - the 501 reason phrase.
+- Deny-side classes of the server (from the review's differential run of 32,780 requests). In each, Python
+  serves the request and Rust (hyper) answers 400 or closes, so none is an allow:
+  - a folded header line (obs-fold);
+  - `Name : value` (space before the colon);
+  - NUL / DEL / other control bytes in a header value;
+  - a double space or a latin-1 byte in the request line, or a method that isn't a token;
+  - HTTP/0.9 and HTTP/2.0 request lines;
+  - origin-less targets (`GET auth/vpn`, `GET *`).
+  
+  Over 100 headers or an oversized head is 431 on both sides.
+- R8 also covers the two places no decider runs: a raw head that doesn't match, and a lost blocking task
+  (review Minor 2). Both use the same counter and line.
+- `_record_opened`'s failure line is Python's `({type(e).__name__}: {e})`. `pages::app_name_failure` gives
+  `TypeError: '<int|bool|float>' object is not iterable` (review Minor 3; test
+  `opened_log_app_name_failure_logged_like_python`).
 - Start-up (`server::run`) prints Python's lines in Python's order (listening, the static map `repr`, revocation
   with the refresh as `:g`, the CRL WARNING, the certificate kinds, the pruning line); the CRL refresh runs on its
   own thread with `warn_crl_coverage` as the first-read hook; the log port's `LogServer` starts when

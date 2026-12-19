@@ -889,8 +889,12 @@ impl<'a> Handler<'a> {
             Ok(a) => a,
             Err(e) => {
                 self.inc("group_gate_opened_log_failures_total", &[]);
+                // Python: `({type(e).__name__}: {e})`.
+                let (apps, _) = load_portal_apps(&self.st.cfg.portal_file);
+                let text = crate::pages::app_name_failure(apps.as_deref())
+                    .unwrap_or_else(|| e.to_string());
                 self.st
-                    .print(format!("group-gate: opened log failed ({e}: app_name)"));
+                    .print(format!("group-gate: opened log failed ({text})"));
                 return;
             }
         };

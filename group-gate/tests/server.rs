@@ -10,17 +10,22 @@
 )]
 
 use group_gate::config::Config;
+use group_gate::decision::Decision;
 use group_gate::decision::GateRequest;
 use group_gate::handler::{decide, State};
 use group_gate::metrics::Metrics;
 use group_gate::opened_log::LogSink;
-use group_gate::server::{install_panic_hook, serve, Decider};
+use group_gate::server::{
+    install_panic_hook, raw_header_lines, serve_with, Decider, ServerLimits, HEADER_READ_TIMEOUT,
+    MAX_CONNECTIONS, MAX_HEADERS, MAX_HEAD_BYTES,
+};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::Instant;
 
 struct Running {
     addr: SocketAddr,
@@ -29,6 +34,10 @@ struct Running {
 }
 
 fn start(tag: &str) -> Running {
+    start_with(tag, ServerLimits::default(), None)
+}
+
+fn start_with(tag: &str, limits: ServerLimits, decider: Option<Decider>) -> Running {
     install_panic_hook();
     let dir = std::env::temp_dir().join(format!("gg-t14-srv-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -64,12 +73,13 @@ fn start(tag: &str) -> Running {
     let st = Arc::new(State::new(cfg, Metrics::new(), log));
     // `panic-probe`: one path panics (with request text in the message,
     // which must never reach the log); everything else is `decide`.
-    let decider: Decider = Arc::new(|req: &GateRequest, st: &State, now: f64| {
+    let probe: Decider = Arc::new(|req: &GateRequest, st: &State, now: f64| {
         if req.path == "/panic-probe" {
             panic!("secret request text {}", req.path);
         }
         decide(req, st, now)
     });
+    let decider = decider.unwrap_or(probe);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -81,7 +91,7 @@ fn start(tag: &str) -> Running {
             .unwrap();
         rt.block_on(async move {
             let l = tokio::net::TcpListener::from_std(listener).unwrap();
-            serve(l, st2, decider).await;
+            serve_with(l, st2, decider, limits).await;
         });
     });
     Running { addr, st, logs }
@@ -239,4 +249,170 @@ fn request_body_is_not_read() {
     );
     assert!(ans.starts_with("HTTP/1.1 200 "), "{ans}");
     assert!(ans.contains("Connection: close"), "{ans}");
+}
+
+#[test]
+fn r6_limits_are_the_rulings() {
+    assert_eq!(
+        ServerLimits::default(),
+        ServerLimits {
+            max_connections: 1024,
+            header_read_timeout: Duration::from_secs(10)
+        }
+    );
+    assert_eq!(
+        (
+            MAX_CONNECTIONS,
+            HEADER_READ_TIMEOUT,
+            MAX_HEAD_BYTES,
+            MAX_HEADERS
+        ),
+        (1024, Duration::from_secs(10), 64 * 1024, 100)
+    );
+}
+
+/// An idle connection that sent half a head.
+fn idle(addr: SocketAddr) -> TcpStream {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.write_all(b"GET /healthz HTTP/1.1\r\n").unwrap();
+    s
+}
+
+/// R6: connections beyond the cap are closed at once, without an answer;
+/// once one closes, the next is served. (A small cap: a test process may
+/// not have 2 x 1024 descriptors; the default is pinned above.)
+#[test]
+fn r6_connection_cap() {
+    let r = start_with(
+        "cap",
+        ServerLimits {
+            max_connections: 4,
+            header_read_timeout: Duration::from_secs(60),
+        },
+        None,
+    );
+    let mut held: Vec<TcpStream> = (0..4).map(|_| idle(r.addr)).collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    let ans = get(r.addr, "/healthz");
+    assert_eq!(ans, "", "beyond the cap: closed without an answer");
+    assert!(t.elapsed() < Duration::from_secs(2));
+    held.pop();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        if get(r.addr, "/healthz").starts_with("HTTP/1.1 200 ") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never served again");
+    }
+}
+
+/// R6: a head not finished within the deadline is closed (the real 10 s).
+#[test]
+fn r6_header_read_timeout() {
+    let r = start("hdrtimeout");
+    let mut s = idle(r.addr);
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let t = Instant::now();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(9500) && took < Duration::from_secs(15),
+        "{took:?}"
+    );
+    assert!(!String::from_utf8_lossy(&out).contains(" 200 "));
+}
+
+/// Header names reach the decision as written on the wire (hyper
+/// lowercases them; Python logs `reason=credential header Authorization`),
+/// values as `http.client` reads them (leading spaces dropped, trailing
+/// kept), in wire order.
+#[test]
+fn header_names_and_values_as_written() {
+    let echo: Decider = Arc::new(|req: &GateRequest, _st: &State, _now: f64| {
+        let mut body = Vec::new();
+        for (k, v) in &req.headers {
+            body.extend_from_slice(k.as_bytes());
+            body.push(b'=');
+            body.extend_from_slice(v);
+            body.extend_from_slice(b"|\n");
+        }
+        Decision::Plain {
+            status: 200,
+            content_type: "text/plain".into(),
+            body,
+        }
+    });
+    let r = start_with("case", ServerLimits::default(), Some(echo));
+    let ans = raw(
+        r.addr,
+        b"GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer a\r\nx-API-key:  k  \r\nX-Api-Key:\tz\r\n\r\n",
+    );
+    let body = ans.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(
+        body,
+        "Host=x|\nAuthorization=Bearer a|\nx-API-key=k  |\nX-Api-Key=z|\n"
+    );
+}
+
+/// The credential-header log line names the header as the client wrote it.
+#[test]
+fn credential_header_logged_as_written() {
+    let r = start("credlog");
+    std::fs::write(
+        r.st.cfg.policy_file.clone(),
+        serde_json::json!({
+            "version": 7, "methods": ["security_key"], "templates": {"s": {"op": "any", "items": ["security_key"]}},
+            "default": "s", "hosts": {},
+            "core": {"directory.example.com": "s", "hub.example.com": "s", "metrics.example.com": "s",
+                     "people.example.com": "s", "example.com": "s", "traefik.example.com": "s"},
+            "people": {}, "add_stronger": false,
+            "vpn": {"hosts": {}, "server_mode": false, "admin_only": false, "public_enrol": true, "devices_file": "vpn.json"},
+            "public_paths": {"share.example.com": {
+                "paths": [{"path": "/s/{token}", "match": "prefix"}],
+                "token_pattern": "^[A-Za-z0-9-]{1,32}$", "static_extensions": [],
+                "credential_headers": ["X-Api-Key"], "credential_cookies": [], "credential_query": []}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for name in ["Authorization", "authorization", "X-Api-Key", "x-API-key"] {
+        let req = format!(
+            "GET /public-guard HTTP/1.1\r\nHost: x\r\nX-Forwarded-Host: share.example.com\r\n\
+X-Forwarded-Uri: /s/abc\r\n{name}: v\r\n\r\n"
+        );
+        assert!(
+            raw(r.addr, req.as_bytes()).starts_with("HTTP/1.1 403 "),
+            "{name}"
+        );
+        let want = format!(
+            "group-gate: DENIED public host='share.example.com' uri='/s/<token>' reason=credential header {name}"
+        );
+        assert!(
+            r.logs.lock().unwrap().contains(&want),
+            "{want}\n{:?}",
+            r.logs.lock().unwrap()
+        );
+    }
+}
+
+#[test]
+fn raw_header_lines_check_against_hyper() {
+    let head = b"\r\nGET / HTTP/1.1\r\nHost: x\r\nA-b:  1 \r\n\r\nbody";
+    let want = vec![
+        ("Host".to_string(), b"x".to_vec()),
+        ("A-b".to_string(), b"1 ".to_vec()),
+    ];
+    assert_eq!(
+        raw_header_lines(head, &["host".into(), "a-b".into()]),
+        Some(want)
+    );
+    // What hyper parsed must be what the head holds, else no request.
+    assert_eq!(raw_header_lines(head, &["host".into()]), None);
+    assert_eq!(
+        raw_header_lines(b"GET / HTTP/1.1\r\nHost: x\r\n", &["host".into()]),
+        None
+    );
 }

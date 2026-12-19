@@ -602,6 +602,23 @@ pub fn app_name(apps: Option<&[PyMap]>, host: &str) -> Result<String, PageError>
     Ok(host.to_string())
 }
 
+/// `f"{type(e).__name__}: {e}"` of the exception `app_name` raised: the
+/// first app whose truthy `urls` can't be iterated (a number or a bool:
+/// `TypeError: 'int' object is not iterable`). None when it doesn't raise.
+pub fn app_name_failure(apps: Option<&[PyMap]>) -> Option<String> {
+    let bad = apps
+        .unwrap_or(&[])
+        .iter()
+        .find_map(|a| iter_items(a.get("urls")).is_none().then(|| a.get("urls")))??;
+    let type_name = match bad {
+        PyValue::Bool(_) => "bool",
+        PyValue::Int(_) => "int",
+        PyValue::Float(_) => "float",
+        _ => return None,
+    };
+    Some(format!("TypeError: '{type_name}' object is not iterable"))
+}
+
 // ── VPN page, impersonation banner, deny body ───────────────────────
 
 /// `render_vpn_page(text)`.

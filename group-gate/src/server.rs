@@ -28,7 +28,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::cell::Cell;
 use std::net::SocketAddr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -145,9 +145,103 @@ fn internal_response() -> Response<Full<Bytes>> {
     resp
 }
 
+/// The connection's first bytes, kept as read (hyper lowercases header
+/// names; Python logs them as the client wrote them). One request per
+/// connection (keep-alive off, as Python's HTTP/1.0 server), so the first
+/// head is the request's.
+struct HeadTee<S> {
+    inner: S,
+    head: Arc<Mutex<Vec<u8>>>,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadTee<S> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let ready = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = ready {
+            let mut head = this.head.lock().unwrap_or_else(|e| e.into_inner());
+            // hyper refuses a head past MAX_HEAD_BYTES: no more is needed.
+            let room = MAX_HEAD_BYTES.saturating_add(4).saturating_sub(head.len());
+            let new = buf.filled().get(before..).unwrap_or_default();
+            head.extend_from_slice(new.get(..room.min(new.len())).unwrap_or_default());
+        }
+        ready
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HeadTee<S> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// The header lines of a head hyper accepted, as `http.client`'s
+/// `parse_headers` reads them: the name as written, the value with its
+/// leading spaces / tabs dropped and its trailing ones kept, in order.
+/// None when the head isn't there or doesn't hold `expected` lines (the
+/// request is then answered 500: never decided on other headers).
+pub fn raw_header_lines(head: &[u8], expected: &[String]) -> Option<Vec<(String, Vec<u8>)>> {
+    // Only whole lines (a last piece without its LF isn't one).
+    let mut lines = head
+        .split_inclusive(|&b| b == b'\n')
+        .map_while(|l| l.strip_suffix(b"\n"))
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    // hyper skips empty lines before the request line.
+    let mut line = lines.next()?;
+    while line.is_empty() {
+        line = lines.next()?;
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            let mut got: Vec<String> = out
+                .iter()
+                .map(|(k, _): &(String, Vec<u8>)| k.to_ascii_lowercase())
+                .collect();
+            let mut want = expected.to_vec();
+            got.sort_unstable();
+            want.sort_unstable();
+            return (got == want).then_some(out);
+        }
+        let colon = line.iter().position(|&b| b == b':')?;
+        let name = std::str::from_utf8(line.get(..colon)?).ok()?;
+        let value = line.get(colon.checked_add(1)?..)?;
+        let start = value
+            .iter()
+            .position(|&b| b != b' ' && b != b'\t')
+            .unwrap_or(value.len());
+        out.push((name.to_string(), value.get(start..)?.to_vec()));
+    }
+    None
+}
+
 /// The request as `http.server` hands it over: method, raw target, every
-/// header line (value bytes untouched, duplicates kept, in order).
-fn gate_request(req: &Request<Incoming>) -> GateRequest {
+/// header line (names as written, value bytes untouched, duplicates kept,
+/// in order). None: the raw head doesn't match what hyper parsed.
+fn gate_request(req: &Request<Incoming>, head: &[u8]) -> Option<GateRequest> {
     let path = req.uri().path_and_query().map_or_else(
         || req.uri().to_string(),
         |p| {
@@ -158,15 +252,27 @@ fn gate_request(req: &Request<Incoming>) -> GateRequest {
             }
         },
     );
-    GateRequest {
+    let expected: Vec<String> = req
+        .headers()
+        .keys()
+        .flat_map(|k| {
+            let n = req.headers().get_all(k).iter().count();
+            std::iter::repeat_n(k.as_str().to_string(), n)
+        })
+        .collect();
+    Some(GateRequest {
         method: req.method().as_str().to_string(),
         path,
-        headers: req
-            .headers()
-            .iter()
-            .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
-            .collect(),
-    }
+        headers: raw_header_lines(head, &expected)?,
+    })
+}
+
+/// R8's answer where no decider ran (the raw head unusable, the blocking
+/// task lost): the same counter and line.
+fn internal(st: &State, endpoint: &'static str) -> Decision {
+    st.metrics.inc("group_gate_panics_total", &[]);
+    (st.log)(format!("group-gate: {}", internal_log_line(endpoint)));
+    Decision::Internal { endpoint }
 }
 
 fn has_body(req: &Request<Incoming>) -> bool {
@@ -174,9 +280,36 @@ fn has_body(req: &Request<Incoming>) -> bool {
     req.body().size_hint().upper() != Some(0)
 }
 
-/// Serve the gate port on `listener` until the process ends.
+/// The connection cap and the head deadline (R6's values by default;
+/// tests use small ones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerLimits {
+    pub max_connections: usize,
+    pub header_read_timeout: Duration,
+}
+
+impl Default for ServerLimits {
+    fn default() -> Self {
+        ServerLimits {
+            max_connections: MAX_CONNECTIONS,
+            header_read_timeout: HEADER_READ_TIMEOUT,
+        }
+    }
+}
+
+/// Serve the gate port on `listener` until the process ends (R6 limits).
 pub async fn serve(listener: TcpListener, st: Arc<State>, decider: Decider) {
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    serve_with(listener, st, decider, ServerLimits::default()).await;
+}
+
+/// `serve` with other limits.
+pub async fn serve_with(
+    listener: TcpListener,
+    st: Arc<State>,
+    decider: Decider,
+    limits: ServerLimits,
+) {
+    let slots = Arc::new(Semaphore::new(limits.max_connections));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -189,19 +322,39 @@ pub async fn serve(listener: TcpListener, st: Arc<State>, decider: Decider) {
         };
         let st = Arc::clone(&st);
         let decider = Arc::clone(&decider);
+        let head = Arc::new(Mutex::new(Vec::new()));
+        let io = HeadTee {
+            inner: stream,
+            head: Arc::clone(&head),
+        };
         tokio::spawn(async move {
             let _permit = permit;
             let service = hyper::service::service_fn(move |req: Request<Incoming>| {
                 let st = Arc::clone(&st);
                 let decider = Arc::clone(&decider);
+                let head = Arc::clone(&head);
                 async move {
                     let close = has_body(&req);
-                    let greq = gate_request(&req);
+                    let raw = head.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let greq = gate_request(&req, &raw);
+                    let endpoint =
+                        gate_path(&req.uri().to_string()).map_or("gate", |p| endpoint_for(&p));
                     drop(req);
                     let now = unix_now();
-                    let d = tokio::task::spawn_blocking(move || answer(&greq, &st, now, &decider))
-                        .await
-                        .unwrap_or(Decision::Internal { endpoint: "gate" });
+                    let d = match greq {
+                        None => internal(&st, endpoint),
+                        Some(greq) => {
+                            let st2 = Arc::clone(&st);
+                            match tokio::task::spawn_blocking(move || {
+                                answer(&greq, &st2, now, &decider)
+                            })
+                            .await
+                            {
+                                Ok(d) => d,
+                                Err(_) => internal(&st, endpoint),
+                            }
+                        }
+                    };
                     let mut resp = to_response(d);
                     if close {
                         resp.headers_mut()
@@ -215,12 +368,15 @@ pub async fn serve(listener: TcpListener, st: Arc<State>, decider: Decider) {
                 // case never matters to a client.
                 .title_case_headers(true)
                 .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_READ_TIMEOUT)
+                .header_read_timeout(limits.header_read_timeout)
                 // The head (request line + headers) ≤ 64 KiB: 431 past it.
                 .max_header_size(MAX_HEAD_BYTES)
                 .max_buf_size(MAX_HEAD_BYTES)
                 .max_headers(MAX_HEADERS)
-                .serve_connection(TokioIo::new(stream), service)
+                // One request per connection, as Python's HTTP/1.0
+                // server: the captured head is that request's.
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(io), service)
                 .await;
         });
     }
