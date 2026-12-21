@@ -1,0 +1,70 @@
+{
+ "rules": [
+  {
+   "id": "duplicate-username",
+   "porting": "PORTING.md, server / handler / Decision notes, Deny-side classes: Duplicate X-Auth-Request-Preferred-Username",
+   "ruling": "user 2026-12-19 (ledger: duplicate username → Rust denies 403)",
+   "reason": "Python takes the first copy and may allow; Rust denies 403 unauthenticated. Traefik's authResponseHeaders replace client copies, so only a misbehaving oauth2-proxy sends two.",
+   "predicates": ["duplicate_username"],
+   "python_status": "any",
+   "rust_status": [403],
+   "examples": ["R0VUIC8gSFRUUC8xLjENClgtRm9yd2FyZGVkLUhvc3Q6IGdyYWZhbmEuZXhhbXBsZS5jb20NClgtRm9yd2FyZGVkLVVyaTogLw0KWC1BdXRoLVJlcXVlc3QtR3JvdXBzOiB1c2Vyc19ncmFmYW5hDQpYLUZvcndhcmRlZC1BY2Nlc3MtVG9rZW46IGV5SmhiR2NpT2lBaVVsTXlOVFlpTENBaWRIbHdJam9nSWtwWFZDSjkuZXlKaGJYSWlPaUJiSW1oM2F5SmRMQ0FpY0hKbFptVnljbVZrWDNWelpYSnVZVzFsSWpvZ0ltSnZZaUlzSUNKemFXUWlPaUFpWlhnaWZRLkdEU0VDUkVUMDAwMA0KWC1BdXRoLVJlcXVlc3QtUHJlZmVycmVkLVVzZXJuYW1lOiBib2INClgtQXV0aC1SZXF1ZXN0LVByZWZlcnJlZC1Vc2VybmFtZTogYWxpY2UNCkNvbm5lY3Rpb246IGNsb3NlDQoNCg=="]
+  },
+  {
+   "id": "non-utf8-username",
+   "porting": "PORTING.md, server / handler / Decision notes, Deny-side classes: A username that isn't UTF-8",
+   "ruling": "user 2026-12-19 (ledger: non-UTF-8 username → Rust denies too)",
+   "reason": "Python reads the bytes as latin-1 and decides for that name; Rust denies 403 unauthenticated (LLDAP usernames are ASCII).",
+   "predicates": ["non_utf8_username"],
+   "python_status": "any",
+   "rust_status": [403],
+   "examples": ["R0VUIC8gSFRUUC8xLjENClgtRm9yd2FyZGVkLUhvc3Q6IGdyYWZhbmEuZXhhbXBsZS5jb20NClgtRm9yd2FyZGVkLVVyaTogLw0KWC1BdXRoLVJlcXVlc3QtR3JvdXBzOiB1c2Vyc19ncmFmYW5hDQpYLUZvcndhcmRlZC1BY2Nlc3MtVG9rZW46IGV5SmhiR2NpT2lBaVVsTXlOVFlpTENBaWRIbHdJam9nSWtwWFZDSjkuZXlKaGJYSWlPaUJiSW1oM2F5SmRMQ0FpY0hKbFptVnljbVZrWDNWelpYSnVZVzFsSWpvZ0ltSnZZaUlzSUNKemFXUWlPaUFpWlhnaWZRLkdEU0VDUkVUMDAwMA0KQ29ubmVjdGlvbjogY2xvc2UNClgtQXV0aC1SZXF1ZXN0LVByZWZlcnJlZC1Vc2VybmFtZTogYuliDQoNCg=="]
+  },
+  {
+   "id": "malformed-head",
+   "porting": "PORTING.md, server / handler / Decision notes, Deny-side classes of the server (obs-fold, space before the colon, control bytes in a value, request-line bytes, HTTP/0.9 and 2.0, origin-less targets)",
+   "ruling": "Task 14 review (ledger 167/170): recorded deny-side class; Traefik never sends such a head",
+   "reason": "hyper refuses the head (400) where Python's http.server parses it.",
+   "predicates": ["malformed_head"],
+   "python_status": "any",
+   "rust_status": [400],
+   "examples": ["R0VUIC8gSFRUUC8xLjENClgtRm9yd2FyZGVkLUhvc3Q6IGdyYWZhbmEuZXhhbXBsZS5jb20NClgtRm9yd2FyZGVkLVVyaTogLw0KWC1BdXRoLVJlcXVlc3QtR3JvdXBzOiB1c2Vyc19ncmFmYW5hDQpYLUZvcndhcmRlZC1BY2Nlc3MtVG9rZW46IGV5SmhiR2NpT2lBaVVsTXlOVFlpTENBaWRIbHdJam9nSWtwWFZDSjkuZXlKaGJYSWlPaUJiSW1oM2F5SmRMQ0FpY0hKbFptVnljbVZrWDNWelpYSnVZVzFsSWpvZ0ltSnZZaUlzSUNKemFXUWlPaUFpWlhnaWZRLkdEU0VDUkVUMDAwMA0KWC1BdXRoLVJlcXVlc3QtUHJlZmVycmVkLVVzZXJuYW1lOiBib2INCiBhbGljZQ0KQ29ubmVjdGlvbjogY2xvc2UNCg0K",
+                "R0VUIC8gSFRUUC8yLjANCkNvbm5lY3Rpb246IGNsb3NlDQoNCg=="]
+  },
+  {
+   "id": "oversized-head",
+   "porting": "PORTING.md, server / handler / Decision notes: Over 100 headers or an oversized head is 431 on both sides (R6)",
+   "reason": "Both refuse with 431; the bodies differ (Python's error page, hyper's empty body).",
+   "predicates": ["oversized_head"],
+   "python_status": [431],
+   "rust_status": [431]
+  },
+  {
+   "id": "python-exception",
+   "porting": "PORTING.md, server / handler / Decision notes: Internal (R8) — paths Python answers with an exception (Crash, PageError, ClaimsOverflow, …); hosts notes: map.conf unreadable; policy notes: a JSON array policy",
+   "reason": "Python's handler raised (connection closed, traceback); Rust denies (R8 500 or the policy-error deny).",
+   "predicates": ["python_exception"],
+   "python_status": ["closed"],
+   "rust_status": "any-deny"
+  },
+  {
+   "id": "pyjson-document",
+   "porting": "PORTING.md, policy notes and attributes / VPN / impersonation notes: Difference (deny side, the pyjson class): a file json.loads accepts but pyjson refuses (NaN / Infinity, lone surrogates, deep nesting), or one json.loads refuses after nesting past 127 (PORTING.md \"JSON nesting depth\", fix round 2 N1)",
+   "ruling": "ledger: Task 5 ruling 2 (policy Unavailable), Task 8 ruling (attributes / vpn / impersonation deny-side classes)",
+   "reason": "Rust refuses the document and denies what depends on it (policy: every request; attributes: requests that would get attribute headers; vpn.json: every VPN-only request; impersonation: impersonated requests).",
+   "predicates": ["pyjson_document"],
+   "python_status": "any",
+   "rust_status": [403]
+  },
+  {
+   "id": "claims-unreadable",
+   "porting": "PORTING.md, session notes: Difference (deny side, the pyjson class) and server notes: claims_unreadable",
+   "ruling": "ledger: Task 10 rulings 106 / 144 (any pyjson-unsupported JWT header or payload → deny)",
+   "reason": "An access token whose header or payload JSON Rust can't hold (NaN, ±Infinity, lone surrogate, deep nesting): Rust denies 403 claims_unreadable, Python reads the claims.",
+   "predicates": ["claims_unreadable"],
+   "python_status": "any",
+   "rust_status": [403],
+   "examples": ["R0VUIC8gSFRUUC8xLjENClgtRm9yd2FyZGVkLUhvc3Q6IGdyYWZhbmEuZXhhbXBsZS5jb20NClgtRm9yd2FyZGVkLVVyaTogLw0KWC1BdXRoLVJlcXVlc3QtR3JvdXBzOiB1c2Vyc19ncmFmYW5hDQpYLUF1dGgtUmVxdWVzdC1QcmVmZXJyZWQtVXNlcm5hbWU6IGJvYg0KWC1Gb3J3YXJkZWQtQWNjZXNzLVRva2VuOiBleUpoYkdjaU9pQWlVbE15TlRZaWZRLmV5SmhiWElpT2xzaWFIZHJJbDBzSW5CeVpXWmxjbkpsWkY5MWMyVnlibUZ0WlNJNkltSnZZaUlzSW00aU9rNWhUbjAuR0RTRUNSRVQwMDAxDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQo="]
+  }
+ ]
+}

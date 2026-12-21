@@ -60,6 +60,7 @@ rc=0
 version
 sessions_restart_if_changed
 build --quiet
+build --quiet pyhelper
 up vault lldap keycloak traefik
 restart traefik forward-auth forward-auth-ext keycloak group-gate
 up hub

@@ -8,8 +8,8 @@ name: Release
 #      ghcr.io/porelli/portcullis-keycloak:D.E.F@sha256:...), and each tag
 #      still resolves to that digest,
 #   3. the full CI (ci.yml) passes on the tagged commit,
-#   4. ghcr.io/porelli/portcullis-forwarder:X.Y.Z, portcullis-mailctl:X.Y.Z and the five core-built
-#      images ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg}:X.Y.Z
+#   4. ghcr.io/porelli/portcullis-forwarder:X.Y.Z, portcullis-mailctl:X.Y.Z and the six core-built
+#      images ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper}:X.Y.Z
 #      (Kubernetes, K1) are built from the tagged commit, pushed and signed
 #      (main pushes `edge`: forwarder.yml, mailctl.yml, images.yml),
 #   5. release notes (the CHANGELOG section + GitHub's generated notes) and
@@ -194,7 +194,7 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${ADAPTER_REPO}@${DIGEST}"
 
-  # The five core-built images (K1: Kubernetes has no builder) at the
+  # The six core-built images (K1: Kubernetes has no builder) at the
   # release's version.
   core-images:
     needs: [preflight, ci]
@@ -203,7 +203,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        svc: [group-gate, enroll, domains, mcp-gate, wg]
+        svc: [group-gate, enroll, domains, mcp-gate, wg, pyhelper]
     permissions:
       contents: read
       packages: write   # push to GHCR
@@ -298,7 +298,7 @@ jobs:
             echo
             echo "**Mail adapter image (stalwart template):** \`ghcr.io/porelli/portcullis-mailctl:$V@$MAILCTL_DIGEST\`"
             echo
-            echo "**Core images (Kubernetes):** \`ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg}:$V\` (digests in the core-images jobs' summaries; signed keyless)"
+            echo "**Core images (Kubernetes):** \`ghcr.io/porelli/portcullis-{group-gate,enroll,domains,mcp-gate,wg,pyhelper}:$V\` (digests in the core-images jobs' summaries; signed keyless)"
             echo
             echo "Verify the tarball: \`sha256sum -c portcullis-$V.tar.gz.sha256\`"
           } >> notes.md

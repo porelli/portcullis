@@ -12,7 +12,7 @@
 #      install's seed, cwd /tmp) — tables only, no admin, no group;
 #   2. the dump: scripts/sqlite_dump_commands.sh's tables and filter
 #      (_LLDAP_DUMP_TABLES below; never metadata or sqlite_sequence), read
-#      with Python's sqlite3 in group-gate's image (no network, users.db on
+#      with Python's sqlite3 in the pyhelper image (no network, users.db on
 #      exec stdin) instead of the sqlite3 shell, which no image here has;
 #   3. the sanitizing: done by type, not by sed — every value is written as
 #      the TARGET column's type (information_schema): bytea as '\x…', a
@@ -44,7 +44,7 @@
 # this list doesn't is refused, never dropped.
 _LLDAP_DUMP_TABLES="users groups memberships jwt_refresh_storage jwt_storage password_reset_tokens group_attribute_schema group_attributes user_attribute_schema user_attributes user_object_classes group_object_classes"
 
-# Runs in group-gate's image: stdin = one JSON line (the target's columns,
+# Runs in the pyhelper image: stdin = one JSON line (the target's columns,
 # {table: {column: data_type}}), then users.db's bytes. argv[1] = sql
 # (the dump as Postgres SQL on stdout) | summary (the comparison lines:
 # the seven named ones, then "rows:<table> <digest>" for every carried
@@ -309,10 +309,10 @@ _lldap_convert_pod() {
 _lldap_convert_schema() { _lldap_convert_pod "$1" schema; }
 
 # _lldap_convert_py <mode> <users.db> <columns-json-file> — the Python above
-# in group-gate's image (a helper pod: no network, no volume, nobody's uid).
+# in the pyhelper image (a helper pod: no network, no volume, nobody's uid).
 _lldap_convert_py() {
   local pod rc=0
-  pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of group-gate)" lldap-convert)" || { echo "could not start the conversion's helper pod" >&2; return 1; }
+  pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of pyhelper)" lldap-convert)" || { echo "could not start the conversion's helper pod" >&2; return 1; }
   { tr -d '\n' < "$3"; echo; cat "$2"; } | kube_ctl -n "$(kube_ns)" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_LLDAP_CONVERT_PY" "$1" "$_LLDAP_DUMP_TABLES" || rc=$?
   _kube_helper_done "$pod"
   return "$rc"

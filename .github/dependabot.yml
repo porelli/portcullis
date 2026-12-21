@@ -36,9 +36,10 @@ updates:
     # (charts/portcullis/images.json, scripts/gen-images-yaml.py) is
     # bumped by hand with it: one OS flavour, a helper image per hop.
 
-  # Every Dockerfile's base images (golang, alpine, python). One PR for all
-  # of them: CI's "one golang builder" check refuses a golang bump in one Go
-  # Dockerfile alone (unit-tests).
+  # Every Dockerfile's base images (golang, alpine, python, rust). One PR for
+  # all of them: CI's "one golang builder" check refuses a golang bump in
+  # one Go Dockerfile alone (unit-tests). Not the oracle's python
+  # (tests/gate_diff/python): its own entry below never moves it.
   - package-ecosystem: docker
     directories:
       - /enroll
@@ -49,6 +50,7 @@ updates:
       - /mailctl
       - /nodeadm
       - /group-gate
+      - /pyhelper
       - /tests/e2e/mail-fake
       - /kube/ha/fencing/snr-patch
     schedule:
@@ -68,6 +70,19 @@ updates:
         versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
       - dependency-name: "python"
         versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
+
+  # The Python gate kept as the Rust gate's oracle (tests/gate_diff/python,
+  # ruling R13): frozen at python 3.15.2, the interpreter the port and
+  # every vector were fitted to (its behaviour depends on the version:
+  # group-gate/PORTING.md "Python version"), until the follow-up PR deletes
+  # it. Every python version is ignored, so this entry never opens a PR;
+  # tests/test_shell_libs.sh pins the FROM.
+  - package-ecosystem: docker
+    directory: /tests/gate_diff/python
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "python"
 
   # Every Go module. mcp-gate and the e2e-ai job's MCP client
   # (tests/e2e/mcpclient) pin the same go-sdk; wg, the forwarder and the
@@ -105,11 +120,13 @@ updates:
       actions:
         patterns: ["*"]
 
-  # group-gate/requirements.txt (cryptography, PyJWT + deps; pins with
-  # hashes) and tests/e2e/requirements*.txt (Playwright, pyotp, PyFxA).
+  # tests/gate_diff/python/requirements.txt (the Python gate kept as the
+  # Rust gate's oracle until the follow-up deletes it: cryptography, PyJWT +
+  # deps; pins with hashes) and tests/e2e/requirements*.txt (Playwright,
+  # pyotp, PyFxA, cryptography).
   - package-ecosystem: pip
     directories:
-      - /group-gate
+      - /tests/gate_diff/python
       - /tests/e2e
     schedule:
       interval: weekly
@@ -117,3 +134,21 @@ updates:
       python:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+
+  # group-gate Rust dependencies (Cargo.toml, Cargo.lock).
+  - package-ecosystem: cargo
+    directory: /group-gate
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+    # The vendored certificate parser (group-gate/vendor/cryptography-x509)
+    # must run on the asn1 / pem versions the pinned cryptography release
+    # locks: they move only with a re-vendor (group-gate/PORTING.md). A pip
+    # bump of cryptography fails group-gate's tests/lockstep.rs until then.
+    ignore:
+      - dependency-name: "asn1"
+      - dependency-name: "asn1_derive"
+      - dependency-name: "pem"

@@ -1,0 +1,2334 @@
+{
+  "metrics": {
+    "gauges": {
+      "crl": {
+        "last_success": 1234567890.123,
+        "next_update": 1735689600.0,
+        "revoked_serials": 2
+      },
+      "revoked_file_serials": 3
+    },
+    "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"deny\"} 1\ngroup_gate_requests_total{endpoint=\"gate\",result=\"stepup\"} 2\ngroup_gate_requests_total{endpoint=\"portal\",result=\"allow\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\ngroup_gate_denials_total{reason=\"backslash\\\\test\"} 1\ngroup_gate_denials_total{reason=\"both\\\\\\\"test\"} 1\ngroup_gate_denials_total{reason=\"group\"} 2\ngroup_gate_denials_total{reason=\"host\"} 1\ngroup_gate_denials_total{reason=\"quote\\\"test\"} 1\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\ngroup_gate_stepups_total{reason=\"needs_stronger\"} 1\ngroup_gate_stepups_total{reason=\"stepup\"} 1\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 1\n# HELP group_gate_crl_last_success_timestamp_seconds Unix time of the last successful CRL fetch, oldest of full and delta CRL (0 = never).\n# TYPE group_gate_crl_last_success_timestamp_seconds gauge\ngroup_gate_crl_last_success_timestamp_seconds 1234567890.123\n# HELP group_gate_crl_next_update_timestamp_seconds Earliest nextUpdate of the cached full / delta CRL (0 = unknown).\n# TYPE group_gate_crl_next_update_timestamp_seconds gauge\ngroup_gate_crl_next_update_timestamp_seconds 1735689600\n# HELP group_gate_crl_revoked_serials Revoked serials in the cached CRLs (full + delta, deduplicated).\n# TYPE group_gate_crl_revoked_serials gauge\ngroup_gate_crl_revoked_serials 2\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials 3\n",
+    "script": [
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "allow"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "deny"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "endpoint": "portal",
+          "result": "allow"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "reason": "group"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "host"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "group"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "stepup"
+        },
+        "name": "group_gate_stepups_total"
+      },
+      {
+        "labels": {
+          "reason": "needs_stronger"
+        },
+        "name": "group_gate_stepups_total"
+      },
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "stepup"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "stepup"
+        },
+        "name": "group_gate_requests_total"
+      },
+      {
+        "labels": {
+          "reason": "quote\"test"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "backslash\\test"
+        },
+        "name": "group_gate_denials_total"
+      },
+      {
+        "labels": {
+          "reason": "both\\\"test"
+        },
+        "name": "group_gate_denials_total"
+      }
+    ]
+  },
+  "metrics_no_crl": {
+    "gauges": {
+      "crl": null,
+      "revoked_file_serials": 1
+    },
+    "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"allow\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 0\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials 1\n",
+    "script": [
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "allow"
+        },
+        "name": "group_gate_requests_total"
+      }
+    ]
+  },
+  "metrics_unreadable": {
+    "gauges": {
+      "crl": {
+        "last_success": 1500000000.0,
+        "next_update": null,
+        "revoked_serials": 5
+      },
+      "revoked_file_serials": null
+    },
+    "output": "# HELP group_gate_requests_total Forward-auth decisions by endpoint (gate|public_guard|portal|signout_guard|signed_out|signin_unavailable) and result (allow|deny|stepup|needs_stronger|present_certificate).\n# TYPE group_gate_requests_total counter\ngroup_gate_requests_total{endpoint=\"gate\",result=\"deny\"} 1\n# HELP group_gate_denials_total Denied requests by reason.\n# TYPE group_gate_denials_total counter\n# HELP group_gate_stepups_total Sign-in pages (403) by reason: stepup, present_certificate, needs_stronger.\n# TYPE group_gate_stepups_total counter\n# HELP group_gate_policy_load_errors_total Requests denied because the Hub policy file or a policy in it is invalid.\n# TYPE group_gate_policy_load_errors_total counter\ngroup_gate_policy_load_errors_total 0\n# HELP group_gate_crl_fetch_failures_total Failed CRL fetches (the last good CRL is kept).\n# TYPE group_gate_crl_fetch_failures_total counter\ngroup_gate_crl_fetch_failures_total 0\n# HELP group_gate_opened_log_failures_total Opened-log lines that couldn't be written (the request is still answered).\n# TYPE group_gate_opened_log_failures_total counter\ngroup_gate_opened_log_failures_total 0\n# HELP group_gate_crl_enabled 1 if revocation is also checked against Vault's CRL.\n# TYPE group_gate_crl_enabled gauge\ngroup_gate_crl_enabled 1\n# HELP group_gate_crl_last_success_timestamp_seconds Unix time of the last successful CRL fetch, oldest of full and delta CRL (0 = never).\n# TYPE group_gate_crl_last_success_timestamp_seconds gauge\ngroup_gate_crl_last_success_timestamp_seconds 1500000000\n# HELP group_gate_crl_next_update_timestamp_seconds Earliest nextUpdate of the cached full / delta CRL (0 = unknown).\n# TYPE group_gate_crl_next_update_timestamp_seconds gauge\ngroup_gate_crl_next_update_timestamp_seconds 0\n# HELP group_gate_crl_revoked_serials Revoked serials in the cached CRLs (full + delta, deduplicated).\n# TYPE group_gate_crl_revoked_serials gauge\ngroup_gate_crl_revoked_serials 5\n# HELP group_gate_revoked_file_serials Serials in the revoked-serials file (-1 = unreadable: cert requests are denied).\n# TYPE group_gate_revoked_file_serials gauge\ngroup_gate_revoked_file_serials -1\n",
+    "script": [
+      {
+        "labels": {
+          "endpoint": "gate",
+          "result": "deny"
+        },
+        "name": "group_gate_requests_total"
+      }
+    ]
+  },
+  "py_float_repr": {
+    "reprs": [
+      "0.1",
+      "-1.0",
+      "1.0",
+      "0.0",
+      "-0.0",
+      "1e-05",
+      "2.5e-07",
+      "0.0001",
+      "9.9e-05",
+      "1e+16",
+      "1e+22",
+      "1.5e+300",
+      "123456789.125",
+      "9999999999999998.0",
+      "0.30000000000000004",
+      "inf",
+      "-inf",
+      "nan",
+      "1735689600.0",
+      "1234567890.123"
+    ],
+    "values": [
+      0.1,
+      -1.0,
+      1.0,
+      0.0,
+      -0.0,
+      1e-05,
+      2.5e-07,
+      0.0001,
+      9.9e-05,
+      1e+16,
+      1e+22,
+      1.5e+300,
+      123456789.125,
+      9999999999999998.0,
+      0.30000000000000004,
+      "inf",
+      "-inf",
+      "nan",
+      1735689600.0,
+      1234567890.123
+    ]
+  },
+  "py_float_repr_property": [
+    {
+      "bits": 14059561059587781689,
+      "repr": "-2082555547958542.2"
+    },
+    {
+      "bits": 4836189022733005881,
+      "repr": "2082555547958542.2"
+    },
+    {
+      "bits": 14059561059587781689,
+      "repr": "-2082555547958542.2"
+    },
+    {
+      "bits": 4836189022733005881,
+      "repr": "2082555547958542.2"
+    },
+    {
+      "bits": 4832362400168542208,
+      "repr": "1125899906842624.0"
+    },
+    {
+      "bits": 4832362400168542210,
+      "repr": "1125899906842624.5"
+    },
+    {
+      "bits": 4832362400168542214,
+      "repr": "1125899906842625.5"
+    },
+    {
+      "bits": 14055734437023318016,
+      "repr": "-1125899906842624.0"
+    },
+    {
+      "bits": 14055734437023318018,
+      "repr": "-1125899906842624.5"
+    },
+    {
+      "bits": 4836865999795912704,
+      "repr": "2251799813685248.0"
+    },
+    {
+      "bits": 4836865999795912705,
+      "repr": "2251799813685248.5"
+    },
+    {
+      "bits": 4836865999795912707,
+      "repr": "2251799813685249.5"
+    },
+    {
+      "bits": 14060238036650688512,
+      "repr": "-2251799813685248.0"
+    },
+    {
+      "bits": 14060238036650688513,
+      "repr": "-2251799813685248.5"
+    },
+    {
+      "bits": 4841369599423283200,
+      "repr": "4503599627370496.0"
+    },
+    {
+      "bits": 4841369599423283200,
+      "repr": "4503599627370496.0"
+    },
+    {
+      "bits": 4841369599423283202,
+      "repr": "4503599627370498.0"
+    },
+    {
+      "bits": 14064741636278059008,
+      "repr": "-4503599627370496.0"
+    },
+    {
+      "bits": 14064741636278059008,
+      "repr": "-4503599627370496.0"
+    },
+    {
+      "bits": 4845873199050653696,
+      "repr": "9007199254740992.0"
+    },
+    {
+      "bits": 4845873199050653696,
+      "repr": "9007199254740992.0"
+    },
+    {
+      "bits": 4845873199050653697,
+      "repr": "9007199254740994.0"
+    },
+    {
+      "bits": 14069245235905429504,
+      "repr": "-9007199254740992.0"
+    },
+    {
+      "bits": 14069245235905429504,
+      "repr": "-9007199254740992.0"
+    },
+    {
+      "bits": 4850376798678024192,
+      "repr": "1.8014398509481984e+16"
+    },
+    {
+      "bits": 4850376798678024192,
+      "repr": "1.8014398509481984e+16"
+    },
+    {
+      "bits": 4850376798678024192,
+      "repr": "1.8014398509481984e+16"
+    },
+    {
+      "bits": 14073748835532800000,
+      "repr": "-1.8014398509481984e+16"
+    },
+    {
+      "bits": 14073748835532800000,
+      "repr": "-1.8014398509481984e+16"
+    },
+    {
+      "bits": 4547007122018943789,
+      "repr": "0.0001"
+    },
+    {
+      "bits": 4547007122018943790,
+      "repr": "0.00010000000000000002"
+    },
+    {
+      "bits": 4547007122018943788,
+      "repr": "9.999999999999999e-05"
+    },
+    {
+      "bits": 4547007048231967494,
+      "repr": "9.9999e-05"
+    },
+    {
+      "bits": 4547007859888706737,
+      "repr": "0.00010001"
+    },
+    {
+      "bits": 4846369599423283200,
+      "repr": "1e+16"
+    },
+    {
+      "bits": 4846369599423283200,
+      "repr": "1e+16"
+    },
+    {
+      "bits": 4846369599423283200,
+      "repr": "1e+16"
+    },
+    {
+      "bits": 4846369599423283150,
+      "repr": "9999999999999900.0"
+    },
+    {
+      "bits": 4846369599423283700,
+      "repr": "1.0000000000001e+16"
+    },
+    {
+      "bits": 2053695854357871005,
+      "repr": "2.0951218323850843e-171"
+    },
+    {
+      "bits": 5073395517033431291,
+      "repr": "1.5415677953388414e+31"
+    },
+    {
+      "bits": 10060236952204337488,
+      "repr": "-9.936982866895821e-253"
+    },
+    {
+      "bits": 7783083932390163561,
+      "repr": "2.006084314190962e+212"
+    },
+    {
+      "bits": 1728372192399379054,
+      "repr": "3.8920410665109616e-193"
+    },
+    {
+      "bits": 10353144037217341363,
+      "repr": "-3.74346981262903e-233"
+    },
+    {
+      "bits": 7738774760351418614,
+      "repr": "2.2243541059934106e+209"
+    },
+    {
+      "bits": 10870033277113031978,
+      "repr": "-1.3647342069116832e-198"
+    },
+    {
+      "bits": 16035760590688802187,
+      "repr": "-2.6438463592029654e+147"
+    },
+    {
+      "bits": 14864741614097609483,
+      "repr": "-1.4111302082664836e+69"
+    },
+    {
+      "bits": 7795859673851708282,
+      "repr": "1.3850822627547856e+213"
+    },
+    {
+      "bits": 2868090582056735625,
+      "repr": "5.8500834094574954e-117"
+    },
+    {
+      "bits": 14083980817542670947,
+      "repr": "-9.165411812000722e+16"
+    },
+    {
+      "bits": 1710858857970562029,
+      "repr": "2.5849366582374456e-194"
+    },
+    {
+      "bits": 11136779569268095857,
+      "repr": "-8.973672055876958e-181"
+    },
+    {
+      "bits": 9891662374490660454,
+      "repr": "-5.518881508355107e-264"
+    },
+    {
+      "bits": 17013346644619304268,
+      "repr": "-5.796532266416865e+212"
+    },
+    {
+      "bits": 10183352276445052904,
+      "repr": "-1.6965804030182725e-244"
+    },
+    {
+      "bits": 15895686614977673007,
+      "repr": "-1.1547209341045147e+138"
+    },
+    {
+      "bits": 14260593838171589262,
+      "repr": "-5.894277366020282e+28"
+    },
+    {
+      "bits": 15983802509111602936,
+      "repr": "-8.718367338387145e+143"
+    },
+    {
+      "bits": 5127707962509358039,
+      "repr": "6.562600933359793e+34"
+    },
+    {
+      "bits": 15386621650891716399,
+      "repr": "-1.0867783350916245e+104"
+    },
+    {
+      "bits": 6828633547593724649,
+      "repr": "3.225410509806477e+148"
+    },
+    {
+      "bits": 12362549907685523630,
+      "repr": "-7.589510292596495e-99"
+    },
+    {
+      "bits": 4515964510634773972,
+      "repr": "8.323457810214681e-07"
+    },
+    {
+      "bits": 6999717485148024690,
+      "repr": "8.783451369949507e+159"
+    },
+    {
+      "bits": 10273909465475146180,
+      "repr": "-1.9444414062788532e-238"
+    },
+    {
+      "bits": 14314671872500839116,
+      "repr": "-2.4268480099473867e+32"
+    },
+    {
+      "bits": 15159582174570800377,
+      "repr": "-7.024176083378e+88"
+    },
+    {
+      "bits": 5819081713398545230,
+      "repr": "1.039346902756481e+81"
+    },
+    {
+      "bits": 1220964237380856478,
+      "repr": "4.679370861704191e-227"
+    },
+    {
+      "bits": 13243180843756265710,
+      "repr": "-5.792462950956992e-40"
+    },
+    {
+      "bits": 12090709337202143599,
+      "repr": "-5.319456432241744e-117"
+    },
+    {
+      "bits": 8464322714206859442,
+      "repr": "7.001536784514013e+257"
+    },
+    {
+      "bits": 2575724861012783070,
+      "repr": "1.6559804592749677e-136"
+    },
+    {
+      "bits": 6677655823134432407,
+      "repr": "2.5863071086748713e+138"
+    },
+    {
+      "bits": 18401320984906874340,
+      "repr": "-3.360225874175874e+305"
+    },
+    {
+      "bits": 9103760425370013864,
+      "repr": "3.8598070117921536e+300"
+    },
+    {
+      "bits": 11001804832143224040,
+      "repr": "-8.490197926236207e-190"
+    },
+    {
+      "bits": 17384780973582585581,
+      "repr": "-3.896695777943321e+237"
+    },
+    {
+      "bits": 13294971044627942823,
+      "repr": "-1.6198772483822298e-36"
+    },
+    {
+      "bits": 6275129943002583699,
+      "repr": "3.2676659166754727e+111"
+    },
+    {
+      "bits": 8020003402427847432,
+      "repr": "1.3633708935368572e+228"
+    },
+    {
+      "bits": 2819386945366120073,
+      "repr": "3.1899636773302426e-120"
+    },
+    {
+      "bits": 16943214551238001182,
+      "repr": "-1.1808400899256044e+208"
+    },
+    {
+      "bits": 5979623874891116212,
+      "repr": "5.6816059023704555e+91"
+    },
+    {
+      "bits": 14882368366351747129,
+      "repr": "-2.1389951016766622e+70"
+    },
+    {
+      "bits": 1068530801337745207,
+      "repr": "3.099634861245483e-237"
+    },
+    {
+      "bits": 15052972106611023585,
+      "repr": "-5.430534951698718e+81"
+    },
+    {
+      "bits": 2319872024959105460,
+      "repr": "1.3306482485468789e-153"
+    },
+    {
+      "bits": 3046054765042593200,
+      "repr": "4.743937927530231e-105"
+    },
+    {
+      "bits": 17789355694006387871,
+      "repr": "-4.153326182625603e+264"
+    },
+    {
+      "bits": 12725811749825856298,
+      "repr": "-1.5014761094862542e-74"
+    },
+    {
+      "bits": 5750150709127664358,
+      "repr": "2.5907647242841407e+76"
+    },
+    {
+      "bits": 8328449353085606324,
+      "repr": "5.760206484699899e+248"
+    },
+    {
+      "bits": 4144934326954802717,
+      "repr": "1.341364360016481e-31"
+    },
+    {
+      "bits": 132647652111166134,
+      "repr": "8.682759227548336e-300"
+    },
+    {
+      "bits": 11641794826360655982,
+      "repr": "-4.999533928377003e-147"
+    },
+    {
+      "bits": 15857474184197877243,
+      "repr": "-3.10095664567217e+135"
+    },
+    {
+      "bits": 9484506392353289491,
+      "repr": "-3.180173948057069e-291"
+    },
+    {
+      "bits": 12340461831776258363,
+      "repr": "-2.5899454880735104e-100"
+    },
+    {
+      "bits": 9947110392639011130,
+      "repr": "-2.7677294443301923e-260"
+    },
+    {
+      "bits": 10629228785065517402,
+      "repr": "-1.0794879105350461e-214"
+    },
+    {
+      "bits": 14473673784335601960,
+      "repr": "-1.00418987641033e+43"
+    },
+    {
+      "bits": 7508930986792984477,
+      "repr": "9.618459725029084e+193"
+    },
+    {
+      "bits": 6535636613594701523,
+      "repr": "8.337762962087541e+128"
+    },
+    {
+      "bits": 1118106495833205230,
+      "repr": "6.388387364508799e-234"
+    },
+    {
+      "bits": 2015657872592376414,
+      "repr": "6.331433477148177e-174"
+    },
+    {
+      "bits": 2585906988015179389,
+      "repr": "8.163403290449516e-136"
+    },
+    {
+      "bits": 5138251041224594038,
+      "repr": "3.1916798800602872e+35"
+    },
+    {
+      "bits": 17874825966644571048,
+      "repr": "-2.131499098431235e+270"
+    },
+    {
+      "bits": 3067898447672860096,
+      "repr": "1.350933814962579e-103"
+    },
+    {
+      "bits": 8879495645595105815,
+      "repr": "3.9116932888753927e+285"
+    },
+    {
+      "bits": 3037018826052123344,
+      "repr": "1.1804196184716324e-105"
+    },
+    {
+      "bits": 18175740055477109031,
+      "repr": "-2.8456626244855716e+290"
+    },
+    {
+      "bits": 8393422979538500813,
+      "repr": "1.2568415012389133e+253"
+    },
+    {
+      "bits": 2855497494028517241,
+      "repr": "8.310275820382425e-118"
+    },
+    {
+      "bits": 1054513200928155578,
+      "repr": "3.5289134727744274e-238"
+    },
+    {
+      "bits": 7448344307346854550,
+      "repr": "8.30804873573385e+189"
+    },
+    {
+      "bits": 11425572215461806718,
+      "repr": "-1.7663540270909157e-161"
+    },
+    {
+      "bits": 9643639008717354547,
+      "repr": "-1.4521917560961833e-280"
+    },
+    {
+      "bits": 4810278034534361301,
+      "repr": "38572126015953.664"
+    },
+    {
+      "bits": 13211406872381434203,
+      "repr": "-4.366833752276464e-42"
+    },
+    {
+      "bits": 4899722954572203485,
+      "repr": "3.610115787917242e+19"
+    },
+    {
+      "bits": 8434304722446097346,
+      "repr": "6.726209225364248e+255"
+    },
+    {
+      "bits": 171839868003037059,
+      "repr": "3.535538190071374e-297"
+    },
+    {
+      "bits": 1844328595485371725,
+      "repr": "2.240493462103346e-185"
+    },
+    {
+      "bits": 16249075972032734361,
+      "repr": "-4.587338176326109e+161"
+    },
+    {
+      "bits": 4506252082689858243,
+      "repr": "1.8941919725764835e-07"
+    },
+    {
+      "bits": 2909915489011822354,
+      "repr": "3.674241737956171e-114"
+    },
+    {
+      "bits": 10230606424634670234,
+      "repr": "-2.4759420035919224e-241"
+    },
+    {
+      "bits": 12237361866196095070,
+      "repr": "-3.3796099099137724e-107"
+    },
+    {
+      "bits": 16198583394141845358,
+      "repr": "-1.985903692483507e+158"
+    },
+    {
+      "bits": 5023937840821268266,
+      "repr": "7.617258151180947e+27"
+    },
+    {
+      "bits": 15733464432113445673,
+      "repr": "-1.6580715650235663e+127"
+    },
+    {
+      "bits": 9011822016111738097,
+      "repr": "2.6222703255300064e+294"
+    },
+    {
+      "bits": 15298772036721014323,
+      "repr": "-1.3804186778655977e+98"
+    },
+    {
+      "bits": 65406433642497325,
+      "repr": "2.7763603203354285e-304"
+    },
+    {
+      "bits": 4832221791442438626,
+      "repr": "1108323816079676.2"
+    },
+    {
+      "bits": 2063708867824039590,
+      "repr": "1.0229800416028793e-170"
+    },
+    {
+      "bits": 15395560733684605918,
+      "repr": "-4.303752189312727e+104"
+    },
+    {
+      "bits": 10192289044694522064,
+      "repr": "-6.694706394745999e-244"
+    },
+    {
+      "bits": 2350954882225569943,
+      "repr": "1.5532029967601856e-151"
+    },
+    {
+      "bits": 12302750038813126215,
+      "repr": "-7.85478731814583e-103"
+    },
+    {
+      "bits": 16135601710010115804,
+      "repr": "-1.2223274536307938e+154"
+    },
+    {
+      "bits": 15949160067423195468,
+      "repr": "-4.344065710873116e+141"
+    },
+    {
+      "bits": 16259259162659343824,
+      "repr": "-2.3048423886507014e+162"
+    },
+    {
+      "bits": 4577877559773840490,
+      "repr": "0.011664173087100067"
+    },
+    {
+      "bits": 15838250005101665034,
+      "repr": "-1.6335383124079967e+134"
+    },
+    {
+      "bits": 8491096008210491890,
+      "repr": "4.3114405728109156e+259"
+    },
+    {
+      "bits": 4198395793315399371,
+      "repr": "4.972515657308994e-28"
+    },
+    {
+      "bits": 12175463287547158363,
+      "repr": "-2.4881379387224777e-111"
+    },
+    {
+      "bits": 6055364217840721360,
+      "repr": "6.668361114068593e+96"
+    },
+    {
+      "bits": 5148947363455876118,
+      "repr": "1.722657016379729e+36"
+    },
+    {
+      "bits": 9396876121229239733,
+      "repr": "-4.665605433406833e-297"
+    },
+    {
+      "bits": 4818569907139259554,
+      "repr": "136336017305778.53"
+    },
+    {
+      "bits": 705720723384408709,
+      "repr": "1.7291011776235842e-261"
+    },
+    {
+      "bits": 8016286444542289100,
+      "repr": "7.478909262526319e+227"
+    },
+    {
+      "bits": 14507039308579466713,
+      "repr": "-1.7267012506289393e+45"
+    },
+    {
+      "bits": 2133288237822418733,
+      "repr": "4.572349216170803e-166"
+    },
+    {
+      "bits": 10636172107916374313,
+      "repr": "-3.164711516373585e-214"
+    },
+    {
+      "bits": 6718700312157283578,
+      "repr": "1.4108508004910323e+141"
+    },
+    {
+      "bits": 9354759133588482960,
+      "repr": "-7.010950974269211e-300"
+    },
+    {
+      "bits": 7533519515044904521,
+      "repr": "4.151869230548033e+195"
+    },
+    {
+      "bits": 12861225169544525366,
+      "repr": "-1.6765959560920906e-65"
+    },
+    {
+      "bits": 2348045523454130683,
+      "repr": "1.0469577004146794e-151"
+    },
+    {
+      "bits": 5551545373428867545,
+      "repr": "1.3910265916837791e+63"
+    },
+    {
+      "bits": 15379514896979172578,
+      "repr": "-3.4730543402901825e+103"
+    },
+    {
+      "bits": 5292623930275315639,
+      "repr": "6.842737048606825e+45"
+    },
+    {
+      "bits": 12077187085334621220,
+      "repr": "-6.639235895087282e-118"
+    },
+    {
+      "bits": 8149513546360256329,
+      "repr": "6.330689304550118e+236"
+    },
+    {
+      "bits": 12153651167912584485,
+      "repr": "-8.590101198294362e-113"
+    },
+    {
+      "bits": 11423345599589149047,
+      "repr": "-1.326774106832162e-161"
+    },
+    {
+      "bits": 2718200874537725416,
+      "repr": "5.76817152090471e-127"
+    },
+    {
+      "bits": 1343443714537404329,
+      "repr": "7.39049510404639e-219"
+    },
+    {
+      "bits": 7083152547342730663,
+      "repr": "3.272381071188589e+165"
+    },
+    {
+      "bits": 4500718582204704355,
+      "repr": "8.10789742702617e-08"
+    },
+    {
+      "bits": 12684394727038216937,
+      "repr": "-2.593296119347261e-77"
+    },
+    {
+      "bits": 16333950059527913261,
+      "repr": "-2.2000878081115808e+167"
+    },
+    {
+      "bits": 7842563088443674457,
+      "repr": "1.928854722761788e+216"
+    },
+    {
+      "bits": 9554634084176053804,
+      "repr": "-1.6338819174284357e-286"
+    },
+    {
+      "bits": 10282322101077220516,
+      "repr": "-6.966800835806256e-238"
+    },
+    {
+      "bits": 15649043505347514501,
+      "repr": "-3.6888629399215266e+121"
+    },
+    {
+      "bits": 10106453716655120825,
+      "repr": "-1.210686231160269e-249"
+    },
+    {
+      "bits": 8756197830609792560,
+      "repr": "2.2450554202478786e+277"
+    },
+    {
+      "bits": 13867834008393113759,
+      "repr": "-327.09723124793703"
+    },
+    {
+      "bits": 11762777359801991437,
+      "repr": "-6.2518290900313966e-139"
+    },
+    {
+      "bits": 11561468023454731480,
+      "repr": "-2.217883077004348e-152"
+    },
+    {
+      "bits": 8114217242311001263,
+      "repr": "2.7314968059790868e+234"
+    },
+    {
+      "bits": 5270754117477392475,
+      "repr": "2.3951279945499098e+44"
+    },
+    {
+      "bits": 6195293616144850713,
+      "repr": "1.4967586561001817e+106"
+    },
+    {
+      "bits": 9964049832469162013,
+      "repr": "-3.8074041150193195e-259"
+    },
+    {
+      "bits": 2782334610135874439,
+      "repr": "1.0906122095287478e-122"
+    },
+    {
+      "bits": 12801114641137572307,
+      "repr": "-1.644155574724389e-69"
+    },
+    {
+      "bits": 3946734013554090638,
+      "repr": "7.572587663405926e-45"
+    },
+    {
+      "bits": 7518881324819859540,
+      "repr": "4.458879049165638e+194"
+    },
+    {
+      "bits": 8594786438496161883,
+      "repr": "3.6783516652433004e+266"
+    },
+    {
+      "bits": 8798723081425168052,
+      "repr": "1.5510850281726228e+280"
+    },
+    {
+      "bits": 6488804691828769904,
+      "repr": "6.106081483463203e+125"
+    },
+    {
+      "bits": 16561696149995438837,
+      "repr": "-3.811654745691381e+182"
+    },
+    {
+      "bits": 4047614835825613689,
+      "repr": "4.116668460815517e-38"
+    },
+    {
+      "bits": 8958513702073725534,
+      "repr": "7.419758964478209e+290"
+    },
+    {
+      "bits": 14723127234812198419,
+      "repr": "-4.784537967792823e+59"
+    },
+    {
+      "bits": 16962548969020776828,
+      "repr": "-2.371144907762498e+209"
+    },
+    {
+      "bits": 16729884683124819449,
+      "repr": "-6.499232815440657e+193"
+    },
+    {
+      "bits": 3352308842224541341,
+      "repr": "1.4022898743973152e-84"
+    },
+    {
+      "bits": 6993231997763689124,
+      "repr": "3.1798816394564726e+159"
+    },
+    {
+      "bits": 8387722142429437532,
+      "repr": "5.309696177152548e+252"
+    },
+    {
+      "bits": 15346294400418454781,
+      "repr": "-2.1863789099318728e+101"
+    },
+    {
+      "bits": 15401388030276460013,
+      "repr": "-1.0292765840136607e+105"
+    },
+    {
+      "bits": 6455628882710168155,
+      "repr": "3.8012431768294284e+123"
+    },
+    {
+      "bits": 12022751335596206931,
+      "repr": "-1.536519023410766e-121"
+    },
+    {
+      "bits": 11461619875893977078,
+      "repr": "-4.5313998185241003e-159"
+    },
+    {
+      "bits": 2328366042076760066,
+      "repr": "4.778674343899785e-153"
+    },
+    {
+      "bits": 4020736159366788185,
+      "repr": "6.548870099109533e-40"
+    },
+    {
+      "bits": 17134943920683408483,
+      "repr": "-7.780060319336165e+220"
+    },
+    {
+      "bits": 6923191417855201442,
+      "repr": "6.743071915531646e+154"
+    },
+    {
+      "bits": 13189693249771812741,
+      "repr": "-1.5248160658294746e-43"
+    },
+    {
+      "bits": 11570579956972935079,
+      "repr": "-9.04914385013347e-152"
+    },
+    {
+      "bits": 14859368239962821456,
+      "repr": "-6.222572569972298e+68"
+    },
+    {
+      "bits": 757591818733537862,
+      "repr": "5.074814153457152e-258"
+    },
+    {
+      "bits": 6294604205219210508,
+      "repr": "6.475565447749871e+112"
+    },
+    {
+      "bits": 1946848492005481453,
+      "repr": "1.5882542630820376e-178"
+    },
+    {
+      "bits": 15286951627307500168,
+      "repr": "-2.366903627876923e+97"
+    },
+    {
+      "bits": 2822188576191688184,
+      "repr": "5.1172349769457276e-120"
+    },
+    {
+      "bits": 11998821521614784849,
+      "repr": "-3.853181555106766e-123"
+    },
+    {
+      "bits": 14289612532636562202,
+      "repr": "-4.896603008918029e+30"
+    },
+    {
+      "bits": 10929227668648134819,
+      "repr": "-1.2164814635040223e-194"
+    },
+    {
+      "bits": 15711334654730734976,
+      "repr": "-5.47323459193658e+125"
+    },
+    {
+      "bits": 17240730712398285219,
+      "repr": "-9.18198962845766e+227"
+    },
+    {
+      "bits": 16263224886789920620,
+      "repr": "-4.179832091895649e+162"
+    },
+    {
+      "bits": 13843843974574232971,
+      "repr": "-7.8034639124429175"
+    },
+    {
+      "bits": 6205422425094844779,
+      "repr": "6.900938344655155e+106"
+    },
+    {
+      "bits": 15697309203541188327,
+      "repr": "-6.358070096187011e+124"
+    },
+    {
+      "bits": 8993708922159042183,
+      "repr": "1.6039282153388398e+293"
+    },
+    {
+      "bits": 14717409394997710598,
+      "repr": "-1.9296861593828785e+59"
+    },
+    {
+      "bits": 10252534863172831633,
+      "repr": "-7.294780483142162e-240"
+    },
+    {
+      "bits": 17488667847218540285,
+      "repr": "-3.453196715389973e+244"
+    },
+    {
+      "bits": 1716531362647379445,
+      "repr": "6.282428400462929e-194"
+    },
+    {
+      "bits": 6807225847546696634,
+      "repr": "1.2049641356807017e+147"
+    },
+    {
+      "bits": 9793781032291428166,
+      "repr": "-1.5675347176650397e-270"
+    },
+    {
+      "bits": 6102022471159267917,
+      "repr": "8.404155928910144e+99"
+    },
+    {
+      "bits": 8370122798784204091,
+      "repr": "3.5297106100830035e+251"
+    },
+    {
+      "bits": 4637579282355247143,
+      "repr": "111.96541178118842"
+    },
+    {
+      "bits": 13305347571542347204,
+      "repr": "-8.30945431617964e-36"
+    },
+    {
+      "bits": 3415411847043387144,
+      "repr": "2.3172159830096488e-80"
+    },
+    {
+      "bits": 13624850983671888858,
+      "repr": "-1.8824463152338286e-14"
+    },
+    {
+      "bits": 15359282330623284286,
+      "repr": "-1.6190857565439082e+102"
+    },
+    {
+      "bits": 4196323778362789606,
+      "repr": "3.5766181072522482e-28"
+    },
+    {
+      "bits": 5575852975390187923,
+      "repr": "5.72936273905511e+64"
+    },
+    {
+      "bits": 9853053351166522126,
+      "repr": "-1.409028247168367e-266"
+    },
+    {
+      "bits": 10207671218689370822,
+      "repr": "-7.303162424606781e-243"
+    },
+    {
+      "bits": 17415379513898562084,
+      "repr": "-4.148888138258915e+239"
+    },
+    {
+      "bits": 10589615818258240322,
+      "repr": "-2.478511348799722e-217"
+    },
+    {
+      "bits": 8830718475038778848,
+      "repr": "2.1066789203638885e+282"
+    },
+    {
+      "bits": 8812548127951806540,
+      "repr": "1.2915318750850583e+281"
+    },
+    {
+      "bits": 1205373585786809308,
+      "repr": "4.344483947458461e-228"
+    },
+    {
+      "bits": 12662786359910685324,
+      "repr": "-9.19425145784526e-79"
+    },
+    {
+      "bits": 17508277890701476193,
+      "repr": "-7.073407050983896e+245"
+    },
+    {
+      "bits": 18334553292011367014,
+      "repr": "-1.1664894891565005e+301"
+    },
+    {
+      "bits": 11407805059970235809,
+      "repr": "-1.1575767512231872e-162"
+    },
+    {
+      "bits": 9639761813794183697,
+      "repr": "-8.027206637364285e-281"
+    },
+    {
+      "bits": 16758947809512974959,
+      "repr": "-5.764917513649973e+195"
+    },
+    {
+      "bits": 7910514230799020112,
+      "repr": "6.718926234168004e+220"
+    },
+    {
+      "bits": 11455932096008270691,
+      "repr": "-1.9664594369821335e-159"
+    },
+    {
+      "bits": 11538715695008290445,
+      "repr": "-6.620428014312415e-154"
+    },
+    {
+      "bits": 12182748893145979185,
+      "repr": "-7.40928176870967e-111"
+    },
+    {
+      "bits": 4424731560200430784,
+      "repr": "6.765600046592395e-13"
+    },
+    {
+      "bits": 1384702535252532519,
+      "repr": "4.2518340429633966e-216"
+    },
+    {
+      "bits": 7535819106401868602,
+      "repr": "6.017346803097594e+195"
+    },
+    {
+      "bits": 10953883091440672870,
+      "repr": "-5.482343941504706e-193"
+    },
+    {
+      "bits": 602099144216016912,
+      "repr": "2.0508155245970687e-268"
+    },
+    {
+      "bits": 13041033334950542823,
+      "repr": "-1.76558522035374e-53"
+    },
+    {
+      "bits": 15856945382118850061,
+      "repr": "-2.8334683834147932e+135"
+    },
+    {
+      "bits": 12680013724740277808,
+      "repr": "-1.3201575029851335e-77"
+    },
+    {
+      "bits": 7842429795934947250,
+      "repr": "1.8880431948593277e+216"
+    },
+    {
+      "bits": 16757233514971409216,
+      "repr": "-4.329241866813206e+195"
+    },
+    {
+      "bits": 2623796383670213003,
+      "repr": "2.817384577549563e-133"
+    },
+    {
+      "bits": 8100951355409195581,
+      "repr": "3.522438952948619e+233"
+    },
+    {
+      "bits": 12703866707794237187,
+      "repr": "-5.0436997261574905e-76"
+    },
+    {
+      "bits": 8075225820742376717,
+      "repr": "6.58470769784159e+231"
+    },
+    {
+      "bits": 13549759378417610302,
+      "repr": "-1.789983103120123e-19"
+    },
+    {
+      "bits": 4618472679233354300,
+      "repr": "6.027765669684012"
+    },
+    {
+      "bits": 15152547483900093780,
+      "repr": "-2.4530682212347676e+88"
+    },
+    {
+      "bits": 3231698576905786764,
+      "repr": "1.2128787888701289e-92"
+    },
+    {
+      "bits": 12018228887769763946,
+      "repr": "-7.662335938458672e-122"
+    },
+    {
+      "bits": 5131083190630596352,
+      "repr": "1.104372382735093e+35"
+    },
+    {
+      "bits": 10797425740635165084,
+      "repr": "-1.9266288495451063e-203"
+    },
+    {
+      "bits": 15020168160655523908,
+      "repr": "-3.40093079518438e+79"
+    },
+    {
+      "bits": 1683125312970555650,
+      "repr": "3.700594307097264e-196"
+    },
+    {
+      "bits": 7532692857024674259,
+      "repr": "3.723090439912307e+195"
+    },
+    {
+      "bits": 12361781418256293821,
+      "repr": "-6.828192726728838e-99"
+    },
+    {
+      "bits": 2966694950534931824,
+      "repr": "2.313413749348527e-110"
+    },
+    {
+      "bits": 12796020715558113950,
+      "repr": "-7.461093664889492e-70"
+    },
+    {
+      "bits": 676942644132389296,
+      "repr": "2.0824255699038784e-263"
+    },
+    {
+      "bits": 5801817479387485733,
+      "repr": "7.48343742294383e+79"
+    },
+    {
+      "bits": 8521959474081524205,
+      "repr": "4.940297209651301e+261"
+    },
+    {
+      "bits": 11536755026506366564,
+      "repr": "-4.994737353706791e-154"
+    },
+    {
+      "bits": 952069303598759280,
+      "repr": "5.132699087140256e-245"
+    },
+    {
+      "bits": 10131314191502265400,
+      "repr": "-5.733965226887616e-248"
+    },
+    {
+      "bits": 5313200000283178582,
+      "repr": "1.6144066337787193e+47"
+    },
+    {
+      "bits": 12880439609741224417,
+      "repr": "-3.136194309284876e-64"
+    },
+    {
+      "bits": 13093182144749148476,
+      "repr": "-5.433010259139002e-50"
+    },
+    {
+      "bits": 10161186316298834488,
+      "repr": "-5.659566766422482e-246"
+    },
+    {
+      "bits": 7526099889829206326,
+      "repr": "1.319678766647695e+195"
+    },
+    {
+      "bits": 2092988269350733263,
+      "repr": "9.203872138661829e-169"
+    },
+    {
+      "bits": 2840265922278020569,
+      "repr": "8.256859642968174e-119"
+    },
+    {
+      "bits": 13218998163781867996,
+      "repr": "-1.3858260849736728e-41"
+    },
+    {
+      "bits": 13012547828596436916,
+      "repr": "-2.228459451174016e-55"
+    },
+    {
+      "bits": 15397938931720622891,
+      "repr": "-5.901554687534396e+104"
+    },
+    {
+      "bits": 8710917481271742448,
+      "repr": "2.098511315007468e+274"
+    },
+    {
+      "bits": 10169045772070286661,
+      "repr": "-1.8139804361070022e-245"
+    },
+    {
+      "bits": 15761126508954769497,
+      "repr": "-1.1597445538205068e+129"
+    },
+    {
+      "bits": 15961240819375608262,
+      "repr": "-2.7008291735527727e+142"
+    },
+    {
+      "bits": 9935058096928910872,
+      "repr": "-4.170828113235243e-261"
+    },
+    {
+      "bits": 10024515369345720251,
+      "repr": "-4.027014085989016e-255"
+    },
+    {
+      "bits": 17208086854802437876,
+      "repr": "-5.8123698716290486e+225"
+    },
+    {
+      "bits": 7577463134098167087,
+      "repr": "3.6713110478166536e+198"
+    },
+    {
+      "bits": 13737385350671892728,
+      "repr": "-6.2575478212981e-07"
+    },
+    {
+      "bits": 18092901284568545182,
+      "repr": "-8.51238475043044e+284"
+    },
+    {
+      "bits": 17797869547857763247,
+      "repr": "-1.548473270337209e+265"
+    },
+    {
+      "bits": 8428835350504453311,
+      "repr": "2.9606181295288904e+255"
+    },
+    {
+      "bits": 2659198072066806819,
+      "repr": "6.584742732681459e-131"
+    },
+    {
+      "bits": 1380337601231468431,
+      "repr": "2.1705753114539963e-216"
+    },
+    {
+      "bits": 17878651299739863694,
+      "repr": "-3.9264211352245547e+270"
+    },
+    {
+      "bits": 11987370487824086933,
+      "repr": "-6.5461327807344546e-124"
+    },
+    {
+      "bits": 17600768881059187635,
+      "repr": "-1.059201908124119e+252"
+    },
+    {
+      "bits": 16988143423099031397,
+      "repr": "-1.1841563149816785e+211"
+    },
+    {
+      "bits": 16096245897405542512,
+      "repr": "-2.840153604580582e+151"
+    },
+    {
+      "bits": 16665232567358312199,
+      "repr": "-3.174508316250465e+189"
+    },
+    {
+      "bits": 5411680349641888866,
+      "repr": "6.26187339151788e+53"
+    },
+    {
+      "bits": 7944768963164345834,
+      "repr": "1.264389785074425e+223"
+    },
+    {
+      "bits": 9798289187550771487,
+      "repr": "-3.136984188260448e-270"
+    },
+    {
+      "bits": 3135644877851211092,
+      "repr": "4.583024976414731e-99"
+    },
+    {
+      "bits": 2640056003525724465,
+      "repr": "3.4099363619222574e-132"
+    },
+    {
+      "bits": 11767263460106038203,
+      "repr": "-1.247755499688003e-138"
+    },
+    {
+      "bits": 16624379607949956693,
+      "repr": "-5.890504849598598e+186"
+    },
+    {
+      "bits": 10082956014018619439,
+      "repr": "-3.257779373373724e-251"
+    },
+    {
+      "bits": 12734036726849176249,
+      "repr": "-5.391504110796275e-74"
+    },
+    {
+      "bits": 15593105243715612931,
+      "repr": "-6.88378086627074e+117"
+    },
+    {
+      "bits": 18435188422105621140,
+      "repr": "-6.445313711591168e+307"
+    },
+    {
+      "bits": 8913615447194349906,
+      "repr": "7.43214450860633e+287"
+    },
+    {
+      "bits": 10603408651951849297,
+      "repr": "-2.0736404879928074e-216"
+    },
+    {
+      "bits": 12899422283338158288,
+      "repr": "-6.063184252722465e-63"
+    },
+    {
+      "bits": 7301327295153815507,
+      "repr": "1.2659494392817948e+180"
+    },
+    {
+      "bits": 13746000051283260605,
+      "repr": "-2.336789487174418e-06"
+    },
+    {
+      "bits": 11453420479112314235,
+      "repr": "-1.331777832689551e-159"
+    },
+    {
+      "bits": 727218221747704849,
+      "repr": "4.796243587677375e-260"
+    },
+    {
+      "bits": 8131752672570269812,
+      "repr": "4.099872284690381e+235"
+    },
+    {
+      "bits": 3239987492956301600,
+      "repr": "4.36216778950494e-92"
+    },
+    {
+      "bits": 17920819675606792380,
+      "repr": "-2.642817900870158e+273"
+    },
+    {
+      "bits": 15319515959312800318,
+      "repr": "-3.534310265903202e+99"
+    },
+    {
+      "bits": 256753958398383778,
+      "repr": "1.6207008156763006e-291"
+    },
+    {
+      "bits": 2279809771628187033,
+      "repr": "2.8422339146023745e-156"
+    },
+    {
+      "bits": 6852479187886209087,
+      "repr": "1.2733767958182232e+150"
+    },
+    {
+      "bits": 4313252855873148576,
+      "repr": "2.3507215110502103e-20"
+    },
+    {
+      "bits": 10356138277604657238,
+      "repr": "-6.13774006596655e-233"
+    },
+    {
+      "bits": 11254030233282426391,
+      "repr": "-6.134941607687638e-173"
+    },
+    {
+      "bits": 2152291165561820123,
+      "repr": "8.268669237240338e-165"
+    },
+    {
+      "bits": 17455444443503778100,
+      "repr": "-2.0134899066453348e+242"
+    },
+    {
+      "bits": 18371617357478680133,
+      "repr": "-3.6167765994442237e+303"
+    },
+    {
+      "bits": 1792875965831582311,
+      "repr": "7.889096625113728e-189"
+    },
+    {
+      "bits": 9915984660161326362,
+      "repr": "-2.2749623496241066e-262"
+    },
+    {
+      "bits": 8368250260413106945,
+      "repr": "2.5770957964998506e+251"
+    },
+    {
+      "bits": 12081176713991937881,
+      "repr": "-1.2373342743415978e-117"
+    },
+    {
+      "bits": 4007918269374336316,
+      "repr": "8.892562854138762e-41"
+    },
+    {
+      "bits": 17534647915649668709,
+      "repr": "-4.122349078494249e+247"
+    },
+    {
+      "bits": 6690376637755607209,
+      "repr": "1.8601561625628772e+139"
+    },
+    {
+      "bits": 12648568378993022011,
+      "repr": "-1.0433359149728631e-79"
+    },
+    {
+      "bits": 6616364652304752288,
+      "repr": "2.049821958947389e+134"
+    },
+    {
+      "bits": 5089114425846954701,
+      "repr": "1.6394711493939984e+32"
+    },
+    {
+      "bits": 15203642026220893157,
+      "repr": "-6.149199308288289e+91"
+    },
+    {
+      "bits": 12225925305276557515,
+      "repr": "-5.793394645856539e-108"
+    },
+    {
+      "bits": 393975537461727814,
+      "repr": "2.54816535500487e-282"
+    },
+    {
+      "bits": 6152158033442725595,
+      "repr": "1.887656818801559e+103"
+    },
+    {
+      "bits": 3785374745923956399,
+      "repr": "1.2414717623058175e-55"
+    },
+    {
+      "bits": 10816858754860467184,
+      "repr": "-3.7256016057537302e-202"
+    },
+    {
+      "bits": 16043049038536523122,
+      "repr": "-8.135434108570186e+147"
+    },
+    {
+      "bits": 14284579014748961414,
+      "repr": "-2.2991427745021416e+30"
+    },
+    {
+      "bits": 9965216363784382997,
+      "repr": "-4.481265161261599e-259"
+    },
+    {
+      "bits": 3218903749253359333,
+      "repr": "1.6685273232174594e-93"
+    },
+    {
+      "bits": 15983142477556814541,
+      "repr": "-7.68947889173693e+143"
+    },
+    {
+      "bits": 274124617491012417,
+      "repr": "2.395885331186009e-290"
+    },
+    {
+      "bits": 14543994822365835103,
+      "repr": "-5.172197164132824e+47"
+    },
+    {
+      "bits": 5972529404918567083,
+      "repr": "1.9032957942751012e+91"
+    },
+    {
+      "bits": 4895166599584769582,
+      "repr": "1.7942535962176352e+19"
+    },
+    {
+      "bits": 13682283230134484845,
+      "repr": "-1.2539959368213407e-10"
+    },
+    {
+      "bits": 8785187413321668325,
+      "repr": "1.9325914681433828e+279"
+    },
+    {
+      "bits": 2011691404718931716,
+      "repr": "3.406825812474396e-174"
+    },
+    {
+      "bits": 9619077147715821366,
+      "repr": "-3.2093203467700425e-282"
+    },
+    {
+      "bits": 15629899442656546543,
+      "repr": "-1.9816789328544993e+120"
+    },
+    {
+      "bits": 12656264927940461718,
+      "repr": "-3.3879304691122537e-79"
+    },
+    {
+      "bits": 1211623404553712831,
+      "repr": "1.0916631520602855e-227"
+    },
+    {
+      "bits": 9787046184457514027,
+      "repr": "-5.493164051918316e-271"
+    },
+    {
+      "bits": 3966475431981410206,
+      "repr": "1.5555267088289091e-43"
+    },
+    {
+      "bits": 16382387771611355719,
+      "repr": "-3.914825967495112e+170"
+    },
+    {
+      "bits": 7355273646880358665,
+      "repr": "5.09395768593373e+183"
+    },
+    {
+      "bits": 1754024166753297081,
+      "repr": "2.064303046938999e-191"
+    },
+    {
+      "bits": 1238391020826762962,
+      "repr": "6.679891476157267e-226"
+    },
+    {
+      "bits": 1574694563731144874,
+      "repr": "2.1081746804442553e-203"
+    },
+    {
+      "bits": 10263228575197904658,
+      "repr": "-3.6367705039510224e-239"
+    },
+    {
+      "bits": 7578081774086556833,
+      "repr": "3.9998942495261714e+198"
+    },
+    {
+      "bits": 13301221820783180568,
+      "repr": "-4.407202438260709e-36"
+    },
+    {
+      "bits": 6486727252095313585,
+      "repr": "4.544815666769287e+125"
+    },
+    {
+      "bits": 9360109461440722892,
+      "repr": "-1.6267844110118972e-299"
+    },
+    {
+      "bits": 12114646452414473610,
+      "repr": "-2.0221156485033607e-115"
+    },
+    {
+      "bits": 15629462334150810753,
+      "repr": "-1.856365463736684e+120"
+    },
+    {
+      "bits": 10590275908630757149,
+      "repr": "-2.7442451169722015e-217"
+    },
+    {
+      "bits": 534091991998755906,
+      "repr": "5.886591720303302e-273"
+    },
+    {
+      "bits": 16999366789506375360,
+      "repr": "-6.807384895377783e+211"
+    },
+    {
+      "bits": 112631911072705488,
+      "repr": "3.767802477072197e-301"
+    },
+    {
+      "bits": 7393166323142343911,
+      "repr": "1.7542426221633307e+186"
+    },
+    {
+      "bits": 565523699567464366,
+      "repr": "7.436601902832156e-271"
+    },
+    {
+      "bits": 9785678371156471346,
+      "repr": "-4.394063674269015e-271"
+    },
+    {
+      "bits": 7744542505568192203,
+      "repr": "5.371522481375721e+209"
+    },
+    {
+      "bits": 2903688585536664982,
+      "repr": "1.4199356587862202e-114"
+    },
+    {
+      "bits": 13311096132685231976,
+      "repr": "-1.9946397836448735e-35"
+    },
+    {
+      "bits": 2869942734196032928,
+      "repr": "7.964699600353972e-117"
+    },
+    {
+      "bits": 11397102868896069043,
+      "repr": "-2.3133414669840627e-163"
+    },
+    {
+      "bits": 1504913546495473340,
+      "repr": "4.508340899086067e-208"
+    },
+    {
+      "bits": 12210613709721033226,
+      "repr": "-5.539167468027226e-109"
+    },
+    {
+      "bits": 11198575739720192863,
+      "repr": "-1.2503247804639418e-176"
+    },
+    {
+      "bits": 5039038895405658643,
+      "repr": "7.492610229578939e+28"
+    },
+    {
+      "bits": 9451121266607256614,
+      "repr": "-1.9672011518996557e-293"
+    },
+    {
+      "bits": 7930506789691146118,
+      "repr": "1.3925755744128794e+222"
+    },
+    {
+      "bits": 5689333589767435030,
+      "repr": "2.2718635948602593e+72"
+    },
+    {
+      "bits": 1010548825991765072,
+      "repr": "4.159903487781412e-241"
+    },
+    {
+      "bits": 14155100327389654549,
+      "repr": "-5.022991716509147e+21"
+    },
+    {
+      "bits": 4713502980284877935,
+      "repr": "13488102.113287179"
+    },
+    {
+      "bits": 2213320576024433570,
+      "repr": "1.0355515609506985e-160"
+    },
+    {
+      "bits": 13779978297302885649,
+      "repr": "-0.0004320890869445463"
+    },
+    {
+      "bits": 2383055647093183920,
+      "repr": "2.237972422424057e-149"
+    },
+    {
+      "bits": 12980443807154131223,
+      "repr": "-1.5771825447810628e-57"
+    },
+    {
+      "bits": 14871768562456147071,
+      "repr": "-4.127157998952236e+69"
+    },
+    {
+      "bits": 780339004740889509,
+      "repr": "1.6917258319155255e-256"
+    },
+    {
+      "bits": 15903122823396117958,
+      "repr": "-3.580370867169777e+138"
+    },
+    {
+      "bits": 5340612966161972679,
+      "repr": "1.0840227314138386e+49"
+    },
+    {
+      "bits": 11402398534336961008,
+      "repr": "-5.115339609417537e-163"
+    },
+    {
+      "bits": 1625709384390828233,
+      "repr": "5.173418621459044e-200"
+    },
+    {
+      "bits": 1952830201854435457,
+      "repr": "3.986442476796979e-178"
+    },
+    {
+      "bits": 10862757963232739112,
+      "repr": "-4.250779144709389e-199"
+    },
+    {
+      "bits": 1450782775939590353,
+      "repr": "1.082185267505571e-211"
+    },
+    {
+      "bits": 4087283080118294451,
+      "repr": "1.876766660438672e-35"
+    },
+    {
+      "bits": 3101501153141343435,
+      "repr": "2.3882696163645975e-101"
+    },
+    {
+      "bits": 11680933389307676764,
+      "repr": "-2.1631973968680156e-144"
+    },
+    {
+      "bits": 9406955189226026942,
+      "repr": "-2.1573782961261653e-296"
+    },
+    {
+      "bits": 14318883500842454362,
+      "repr": "-4.643308536097937e+32"
+    },
+    {
+      "bits": 4358390997089976385,
+      "repr": "2.4386146680558995e-17"
+    },
+    {
+      "bits": 4721780303029165650,
+      "repr": "48514404.68621506"
+    },
+    {
+      "bits": 11112299942870937242,
+      "repr": "-2.1482185684536642e-182"
+    },
+    {
+      "bits": 11583610316270427985,
+      "repr": "-6.587519858970344e-151"
+    },
+    {
+      "bits": 10689299551393107718,
+      "repr": "-1.1416403245057427e-210"
+    },
+    {
+      "bits": 11520393423702809491,
+      "repr": "-3.882835853778535e-155"
+    },
+    {
+      "bits": 2784672503332502162,
+      "repr": "1.5992665195738447e-122"
+    },
+    {
+      "bits": 8650067256878511451,
+      "repr": "1.7970114171897402e+270"
+    },
+    {
+      "bits": 10909768887856857959,
+      "repr": "-6.230057659686941e-196"
+    },
+    {
+      "bits": 9358713712063079075,
+      "repr": "-1.256562622936575e-299"
+    },
+    {
+      "bits": 8517645453313368968,
+      "repr": "2.5529936172469135e+261"
+    },
+    {
+      "bits": 1049436252046139638,
+      "repr": "1.568949470088348e-238"
+    },
+    {
+      "bits": 5295636598697366026,
+      "repr": "1.0661747982107631e+46"
+    },
+    {
+      "bits": 9353750281392069996,
+      "repr": "-5.822925280565412e-300"
+    },
+    {
+      "bits": 756735497230364182,
+      "repr": "4.283350851588995e-258"
+    },
+    {
+      "bits": 3472405276917682648,
+      "repr": "1.4216623737355774e-76"
+    },
+    {
+      "bits": 17666859317134808265,
+      "repr": "-2.7489483669954837e+256"
+    },
+    {
+      "bits": 15446882581511744774,
+      "repr": "-1.1137611710773314e+108"
+    },
+    {
+      "bits": 13176796214776930076,
+      "repr": "-2.0587985641758196e-44"
+    },
+    {
+      "bits": 11918941093639102363,
+      "repr": "-1.773385430018692e-128"
+    },
+    {
+      "bits": 18280465610725977363,
+      "repr": "-2.8220344665884433e+297"
+    },
+    {
+      "bits": 6712732497884714873,
+      "repr": "5.815306379033245e+140"
+    },
+    {
+      "bits": 5218465528636368857,
+      "repr": "7.544431917598799e+40"
+    },
+    {
+      "bits": 14286353704170101864,
+      "repr": "-3.062045675516136e+30"
+    },
+    {
+      "bits": 11029047600351034799,
+      "repr": "-5.574811404225423e-188"
+    },
+    {
+      "bits": 1215859149345887341,
+      "repr": "2.0842151785132736e-227"
+    },
+    {
+      "bits": 5241586602323861291,
+      "repr": "2.600861056344435e+42"
+    },
+    {
+      "bits": 2773898301090513303,
+      "repr": "2.918289008703715e-123"
+    },
+    {
+      "bits": 16910987202332501624,
+      "repr": "-8.000133413508863e+205"
+    },
+    {
+      "bits": 12214237834286961965,
+      "repr": "-9.41532321132254e-109"
+    },
+    {
+      "bits": 1562789962814908818,
+      "repr": "3.2184626642539535e-204"
+    },
+    {
+      "bits": 336294115469739048,
+      "repr": "3.51436405698588e-286"
+    },
+    {
+      "bits": 8970115264857428030,
+      "repr": "4.405069335722562e+291"
+    },
+    {
+      "bits": 1423444607435963580,
+      "repr": "1.586513623973072e-213"
+    },
+    {
+      "bits": 14538251171424662885,
+      "repr": "-2.0830740085449536e+47"
+    },
+    {
+      "bits": 2845461228727350945,
+      "repr": "1.8036382950022714e-118"
+    },
+    {
+      "bits": 805983102106819935,
+      "repr": "8.372193483837628e-255"
+    },
+    {
+      "bits": 17885752836848797548,
+      "repr": "-1.2128986883482428e+271"
+    },
+    {
+      "bits": 14458564615545558722,
+      "repr": "-1.0079015821857125e+42"
+    },
+    {
+      "bits": 9850767065024536052,
+      "repr": "-1.0154286525628296e-266"
+    },
+    {
+      "bits": 3578966796457868743,
+      "repr": "1.959235560812414e-69"
+    },
+    {
+      "bits": 8127587585926381320,
+      "repr": "2.1455326814009048e+235"
+    },
+    {
+      "bits": 17824501441435097865,
+      "repr": "-9.463800899561213e+266"
+    },
+    {
+      "bits": 16124611587046112561,
+      "repr": "-2.3178905755985525e+153"
+    },
+    {
+      "bits": 17234674085770191322,
+      "repr": "-3.5371304473985967e+227"
+    },
+    {
+      "bits": 2299898915570713779,
+      "repr": "6.26555095428739e-155"
+    },
+    {
+      "bits": 14077020888008021769,
+      "repr": "-3.110260841036906e+16"
+    },
+    {
+      "bits": 16318539011125485494,
+      "repr": "-2.1280838668932304e+166"
+    },
+    {
+      "bits": 491978212716537997,
+      "repr": "8.961763818593234e-276"
+    },
+    {
+      "bits": 4349337765347586225,
+      "repr": "6.0610745315884814e-18"
+    },
+    {
+      "bits": 1505354619538716323,
+      "repr": "4.889655758086451e-208"
+    },
+    {
+      "bits": 519968421358296913,
+      "repr": "6.729453592145715e-274"
+    },
+    {
+      "bits": 11989658413970152433,
+      "repr": "-9.371110575911702e-124"
+    },
+    {
+      "bits": 2694134182457109493,
+      "repr": "1.4056750128368034e-128"
+    },
+    {
+      "bits": 8653554532541662412,
+      "repr": "3.1171435053235012e+270"
+    },
+    {
+      "bits": 350559852424602615,
+      "repr": "3.0933137405976846e-285"
+    },
+    {
+      "bits": 15402350639664408109,
+      "repr": "-1.1569126043332346e+105"
+    },
+    {
+      "bits": 9735665860111995122,
+      "repr": "-2.024220302827933e-274"
+    },
+    {
+      "bits": 14317857897893510646,
+      "repr": "-3.9042837267070566e+32"
+    },
+    {
+      "bits": 5555259109967003007,
+      "repr": "2.4934566338214965e+63"
+    },
+    {
+      "bits": 4398432491430039239,
+      "repr": "1.1711199825045196e-14"
+    },
+    {
+      "bits": 1158587500441462261,
+      "repr": "3.2414535143731915e-231"
+    },
+    {
+      "bits": 16697012909589473920,
+      "repr": "-4.2249196383473624e+191"
+    },
+    {
+      "bits": 9888447046598517706,
+      "repr": "-3.3272095263989293e-264"
+    },
+    {
+      "bits": 13254803379016673353,
+      "repr": "-3.401820856019276e-39"
+    },
+    {
+      "bits": 7918060012890541324,
+      "repr": "2.1010796422732086e+221"
+    },
+    {
+      "bits": 6508307183428708658,
+      "repr": "1.2287446144253717e+127"
+    },
+    {
+      "bits": 7684315928063313013,
+      "repr": "5.060177400482339e+205"
+    },
+    {
+      "bits": 12326389351613480152,
+      "repr": "-2.8810532547316105e-101"
+    },
+    {
+      "bits": 17979201907574642026,
+      "repr": "-2.1002226917983493e+277"
+    },
+    {
+      "bits": 18096983160218363751,
+      "repr": "-1.5910797145913564e+285"
+    },
+    {
+      "bits": 13785557991349500213,
+      "repr": "-0.0009851346292069744"
+    },
+    {
+      "bits": 14545627032633114882,
+      "repr": "-6.496403452142994e+47"
+    },
+    {
+      "bits": 11589295422249107048,
+      "repr": "-1.638085463486367e-150"
+    },
+    {
+      "bits": 6133885679068100042,
+      "repr": "1.1177570799939167e+102"
+    },
+    {
+      "bits": 14969490074354959682,
+      "repr": "-1.3710575740550757e+76"
+    },
+    {
+      "bits": 8442698053379431294,
+      "repr": "2.4858195487942042e+256"
+    },
+    {
+      "bits": 3718697482023013755,
+      "repr": "4.273253066954264e-60"
+    },
+    {
+      "bits": 9507149147432624663,
+      "repr": "-1.037602691757808e-289"
+    },
+    {
+      "bits": 4672814254170094112,
+      "repr": "25775.22614687134"
+    },
+    {
+      "bits": 11933208052646784115,
+      "repr": "-1.573731233451703e-127"
+    },
+    {
+      "bits": 6122929745343414988,
+      "repr": "2.1886733665498598e+101"
+    },
+    {
+      "bits": 14745264962752321546,
+      "repr": "-1.4225041975163412e+61"
+    },
+    {
+      "bits": 16408130083238972333,
+      "repr": "-2.0663865953362277e+172"
+    },
+    {
+      "bits": 7132337143839181319,
+      "repr": "6.404351194265899e+168"
+    },
+    {
+      "bits": 3446169337428570877,
+      "repr": "2.5979949105541737e-78"
+    },
+    {
+      "bits": 9177686657383229056,
+      "repr": "3.2579816769601466e+305"
+    },
+    {
+      "bits": 14778573731823865515,
+      "repr": "-2.472478605457087e+63"
+    },
+    {
+      "bits": 7830636655531917413,
+      "repr": "3.017445279244642e+215"
+    },
+    {
+      "bits": 5925305078590490300,
+      "repr": "1.3384163744707301e+88"
+    },
+    {
+      "bits": 5653850668611342174,
+      "repr": "9.711019493139186e+69"
+    }
+  ]
+}

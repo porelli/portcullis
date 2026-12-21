@@ -917,9 +917,10 @@ services:
         condition: service_healthy
 
   group-gate:
-    # Built locally like enroll: pinned python base + group-gate/requirements.txt
-    # (pip --require-hashes) + the script. Named so ./portcullis backup can run
-    # its SQLite helpers in it (scripts/lib/backup.sh).
+    # Built locally like enroll: the Rust gate (pinned rust builder,
+    # cargo build --locked) as one static binary in a scratch image — no
+    # shell, no python3: nothing but /usr/local/bin/group-gate is ever run
+    # in it (the CLI's Python helpers use the pyhelper image).
     build:
       context: ./group-gate
     image: portcullis-group-gate
@@ -1001,8 +1002,9 @@ services:
     networks:
       - portcullis
     healthcheck:
-      # One CMD-SHELL string (Podman re-splits CMD arguments on whitespace).
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)\""]
+      # The binary's own probe (the scratch image has no shell): GET
+      # http://127.0.0.1:8080/healthz, 3 s timeout, exit 0 on 200.
+      test: ["CMD", "/usr/local/bin/group-gate", "healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -1523,6 +1525,27 @@ services:
     healthcheck:
       disable: true
     networks: [domains-egress]
+    mem_limit: 128m
+    pids_limit: 64
+
+  # The CLI's Python helpers' image (pyhelper/Dockerfile: the pinned python
+  # base, the standard library only). ./portcullis backup / restore / verify
+  # run their SQLite helpers as `docker run <this image> python3 -c ...`
+  # with the volume at /vol under its owner's uid (scripts/lib/backup.sh
+  # _py_image); on Kubernetes the helper pods run it (ghcr.io's
+  # portcullis-pyhelper). Declared for its build and image name; never
+  # started by `up` (profile tools), no network, no volumes.
+  pyhelper:
+    build:
+      context: ./pyhelper
+    image: portcullis-pyhelper
+    profiles: [tools]
+    <<: *hardening
+    read_only: true
+    user: "65534:65534"
+    network_mode: none
+    tmpfs:
+      - /tmp
     mem_limit: 128m
     pids_limit: 64
 

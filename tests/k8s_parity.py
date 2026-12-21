@@ -130,7 +130,7 @@ def check_services(comp, docs):
     deps = K.deployments(docs)
     imgs = K.images_values()["images"]
     for name, svc in sorted(comp["services"].items()):
-        if name in K.ABSENT or name in K.REPLACED or name == "dns-tool":
+        if name in K.ABSENT or name in K.REPLACED or name in K.CLI_IMAGES or name == "dns-tool":
             continue
         dep = deps.get(name)
         if not dep:
@@ -264,6 +264,29 @@ def check_services(comp, docs):
             F.add(f"dns-tool: command {c['command']} != compose entrypoint")
         if c["image"] != imgs.get("dns-tool"):
             F.add("dns-tool: image isn't images.dns-tool")
+
+
+def check_helper_images(comp, docs):
+    """K.CLI_IMAGES (pyhelper): a compose service only for its build and
+    image name (profile tools, no network, no volume, nothing published),
+    an images.<svc> entry the CLI resolves for its helper pods, and no
+    chart workload of its own."""
+    imgs = K.images_values()["images"]
+    running = {name for name, _ns, _labels, _spec, _ann in K.pod_specs(docs)}
+    for name in sorted(K.CLI_IMAGES):
+        svc = comp["services"].get(name)
+        if svc is None:
+            F.add(f"{name}: not a compose service (K.CLI_IMAGES)")
+            continue
+        if not imgs.get(name):
+            F.add(f"{name}: no images.{name} (the CLI's helper pods resolve it: kube.sh _kube_image_of)")
+        if svc.get("profiles") != ["tools"] or svc.get("network_mode") != "none":
+            F.add(f"{name}: compose profiles {svc.get('profiles')} / network_mode {svc.get('network_mode')} != [tools] / none")
+        for key in ("volumes", "networks", "ports", "labels", "environment", "env_file", "secrets"):
+            if svc.get(key):
+                F.add(f"{name}: compose {key} on a helper image")
+        if name in running:
+            F.add(f"{name}: the chart runs it as a workload (it is only the CLI's helper-pod image)")
 
 
 def count_binds(comp):
@@ -918,7 +941,7 @@ def failover_problems(docs, ha, replicas):
     # (kstatus: "1 pods have failed"; k3d run 46829828887's sites install):
     # oauth2-proxy exits while its OIDC discovery fails, so in HA each
     # forward-auth replica first waits for the issuer's discovery document
-    # (init container wait-provider: the group-gate image's Python, over
+    # (init container wait-provider: the pyhelper image's Python, over
     # the pod's own path — the hostAlias to Traefik, the CA bundle mount).
     for comp in ("forward-auth", "forward-auth-ext"):
         wl = next((d for d in docs if d.get("kind") in ("Deployment", "StatefulSet") and d["metadata"]["name"] == comp), None)
@@ -929,11 +952,11 @@ def failover_problems(docs, ha, replicas):
                 out.append(f"{tag}: {comp}: wait-provider without HA")
             continue
         url = f"https://auth.{K.domain()}/realms/portcullis/.well-known/openid-configuration"
-        img = K.images_values()["images"]["group-gate"]
+        img = K.images_values()["images"]["pyhelper"]
         if len(w) != 1 or url not in " ".join(w[0].get("command", [])) \
                 or {"name": "ca", "mountPath": "/etc/ssl/certs", "readOnly": True} not in w[0].get("volumeMounts", []) \
                 or (img and w[0].get("image") != img):
-            out.append(f"{tag}: {comp}: init container wait-provider (the group-gate image, {url}, the ca mount) {w}")
+            out.append(f"{tag}: {comp}: init container wait-provider (the pyhelper image, {url}, the ca mount) {w}")
     return out
 
 
@@ -1638,6 +1661,7 @@ def main():
     if nb != 52:
         F.add(f"compose has {nb} project binds, the parity map expects 52 (update this check and docker-compose.podman-selinux.yml)")
     check_services(comp, docs)
+    check_helper_images(comp, docs)
     check_routers(comp)
     check_traefik(comp, docs)
     check_published()

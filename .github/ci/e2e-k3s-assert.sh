@@ -357,8 +357,17 @@ if [ -n "${E2E_REVOKE_SERIAL:-}" ]; then SER="$E2E_REVOKE_SERIAL"; fi
 if [ -n "$SER" ]; then
   t0=$(date +%s)
   ./portcullis cert revoke "$SER" --yes >/dev/null
+  # The list group-gate's pod sees (its projected `etc` volume), read on
+  # this node from the kubelet's copy: the gate's scratch image has no
+  # grep, so nothing is exec'd into it. Any group-gate pod (the revoke
+  # rolls the Deployment).
   for i in $(seq 1 20); do
-    K -n "$NS" exec deploy/group-gate -c group-gate -- grep -qi "$SER" /etc/group-gate/revocation/revoked-serials.txt 2>/dev/null && break
+    got=no
+    for uid in $(K -n "$NS" get pods -l portcullis.io/component=group-gate -o jsonpath='{.items[*].metadata.uid}' 2>/dev/null); do
+      # shellcheck disable=SC2016  # expanded by the inner sh
+      sudo sh -c 'grep -qi -- "$1" /var/lib/kubelet/pods/"$2"/volumes/*/etc/revocation/revoked-serials.txt' _ "$SER" "$uid" 2>/dev/null && { got=yes; break; }
+    done
+    [ "$got" = no ] || break
     sleep 0.5
   done
   dt=$(( $(date +%s) - t0 ))

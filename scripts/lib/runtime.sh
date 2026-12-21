@@ -478,12 +478,15 @@ runtime_require_host() {
 # `build` section (all of them, or the named ones) with `podman build`, each
 # tagged with its `image:` (else <project>-<service>), build args and target
 # from the merged compose config (so overrides' args survive). Never the
-# compat API's /build.
+# compat API's /build. Named services are looked up over every profile
+# (pyhelper is in profile tools: `docker compose build <svc>` builds a
+# named service of any profile too); with none, the active profiles' only.
 runtime_build_local() {
   local cfg svc img ctx df args target a n=0
-  local -a cmd
+  local -a cmd prof=()
   _rt_docker_only
-  cfg="$(dc config --format json)" || fail "docker compose config failed (is .env complete?)"
+  [ "$#" -eq 0 ] || prof=(--profile '*')
+  cfg="$(dc ${prof[@]+"${prof[@]}"} config --format json)" || fail "docker compose config failed (is .env complete?)"
   while IFS=$'\t' read -r svc img ctx df args target; do
     [ -n "$svc" ] || continue
     case "$df" in /*) ;; *) df="$ctx/$df" ;; esac
@@ -526,10 +529,19 @@ runtime_no_build() {
 
 # runtime_build_all — build every local image (the services with a `build`
 # section, in the active profiles): docker → `docker compose build --quiet`,
-# podman → runtime_build_local.
+# podman → runtime_build_local. Then the CLI's helper image pyhelper
+# (profile tools, so not among them): the backup / restore / verify helpers'
+# python3 is rebuilt with every init / up / upgrade / restore, as the gate's
+# image used to be — a base-image bump reaches it (a cached build is quick);
+# _py_image builds it only before a host's first up.
 runtime_build_all() {
   _rt_docker_only
-  if _rt_is_podman; then runtime_build_local; else dc build --quiet || { warn "docker compose build failed"; return 1; }; fi
+  if _rt_is_podman; then
+    runtime_build_local && runtime_build_local pyhelper
+  else
+    dc build --quiet || { warn "docker compose build failed"; return 1; }
+    runtime_build_service pyhelper || { warn "docker compose build of pyhelper failed"; return 1; }
+  fi
 }
 
 # stack_compose_up [service...] — the local images built FIRST (all of them:

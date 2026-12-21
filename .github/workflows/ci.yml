@@ -333,27 +333,30 @@ jobs:
         run: HELM="$RUNNER_TEMP/k8s-tools/helm" bash .github/ci/traefik-authloop.sh
       - name: shell library tests (.env, proxy network, revocation sync, pki setup)
         run: bash tests/test_shell_libs.sh
-      # group-gate's own pins (group-gate/requirements.txt, hashes), the same
-      # files its image installs; pip's wheel cache saved on main only.
+      # The Python gate's pins (tests/gate_diff/python/requirements.txt,
+      # hashes: the Rust gate's oracle, R13); pip's wheel cache saved on main only.
       - name: Restore the group-gate pip cache
         id: gg-pip-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pip
-          key: group-gate-pip-${{ runner.os }}-${{ hashFiles('group-gate/requirements.txt') }}
+          key: group-gate-pip-${{ runner.os }}-${{ hashFiles('tests/gate_diff/python/requirements.txt') }}
       - name: Install group-gate's dependencies (pinned, hashes)
         run: |
           python3 -m venv /tmp/gg-venv
           /tmp/gg-venv/bin/pip install --quiet --disable-pip-version-check \
-            --require-hashes --only-binary=:all: -r group-gate/requirements.txt
+            --require-hashes --only-binary=:all: -r tests/gate_diff/python/requirements.txt
       - name: Save the group-gate pip cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gg-pip-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pip
           key: ${{ steps.gg-pip-cache.outputs.cache-primary-key }}
-      - name: group-gate unit tests
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_group_gate.py
+      # In the Python gate's own image: its behaviour depends on the Python
+      # version (the oracle vectors and gate-diff run there too).
+      - name: group-gate unit tests (in the Python gate's image)
+        timeout-minutes: 10
+        run: bash .github/ci/unit-tests-group-gate.sh
       # The Keycloak login theme's favicon and mark are byte copies of the
       # branding sources (sha256 pinned in the test).
       - name: branding copies
@@ -514,8 +517,8 @@ jobs:
             [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
             [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
           done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
-            if grep -E '^FROM ' "$df" | grep -v '@sha256:'; then echo "UNPINNED base image in $df"; bad=1; fi
+          for df in enroll/Dockerfile group-gate/Dockerfile tests/gate_diff/python/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+            if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
           done
           # One Go builder (tag and digest) for every locally built Go service.
           GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
@@ -530,11 +533,14 @@ jobs:
           # HUB_IMAGE / KEYCLOAK_IMAGE defaults are exempt.
           UNQ="$(tests/lint_images.sh)" || true
           [ -z "$UNQ" ] || { echo "UNQUALIFIED image names (use docker.io/library/… or <registry>/…):"; echo "$UNQ"; bad=1; }
-          # group-gate's Python deps: exact pins with hashes, installed with --require-hashes.
-          grep -q -- '--require-hashes' group-gate/Dockerfile || { echo "group-gate/Dockerfile installs without --require-hashes"; bad=1; }
-          if grep -vE '^\s*(#|$|--hash=sha256:[0-9a-f]{64})' group-gate/requirements.txt | grep -vE '^[A-Za-z0-9._-]+==[^ ]+( ;.*)? \\$'; then
-            echo "group-gate/requirements.txt: not an exact pin with hashes"; bad=1
-          fi
+          # The Python gate's (the oracle's) and the e2e venvs' cryptography
+          # deps: exact pins with hashes, installed with --require-hashes.
+          grep -q -- '--require-hashes' tests/gate_diff/python/Dockerfile || { echo "tests/gate_diff/python/Dockerfile installs without --require-hashes"; bad=1; }
+          for req in tests/gate_diff/python/requirements.txt tests/e2e/requirements-signin.txt; do
+            if grep -vE '^\s*(#|$|--hash=sha256:[0-9a-f]{64})' "$req" | grep -vE '^[A-Za-z0-9._-]+==[^ ]+( ;.*)? \\$'; then
+              echo "$req: not an exact pin with hashes"; bad=1
+            fi
+          done
           # Images the CLI runs itself (PORTCULLIS_HELPER_IMAGE, BACKUP_RESTIC_IMAGE, ...).
           if grep -nE '^[A-Z_]+_IMAGE="' scripts/lib/*.sh | grep -v '@sha256:[0-9a-f]\{64\}"'; then echo "UNPINNED image constant in scripts/lib"; bad=1; fi
           # Inline compose snippets and docker run images in the workflows.
@@ -807,6 +813,122 @@ jobs:
           test -s testdata/nodeadm_api_vectors.json && test -s testdata/joincode_v2_vectors.json && test -s testdata/site_roles_vectors.json
           CGO_ENABLED=1 go test -race ./...
 
+
+  # Also runs when only gate-diff is named: gate-diff needs its binary.
+  gate-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust ')
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's own rustup, at group-gate/rust-toolchain.toml's channel
+      # (read from the file, so the two can't drift; no third-party action:
+      # the pin rule needs a semver-tagged commit). The builder's job image
+      # (.github/ci/local/Dockerfile) has no rustup: refused by name, never
+      # an unpinned rustup-init download.
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: |
+          command -v rustup >/dev/null || { echo "::error::rustup is not installed on this runner (the builder's job image has none); gate-rust installs no unpinned rustup-init — run it on a GitHub runner"; exit 1; }
+          ch="$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' group-gate/rust-toolchain.toml)"
+          [ -n "$ch" ] || { echo "::error::group-gate/rust-toolchain.toml has no x.y.z channel"; exit 1; }
+          rustup toolchain install "$ch" --profile minimal --component rustfmt --component clippy --no-self-update
+          cd group-gate
+          v="$(rustc --version | cut -d' ' -f2)"
+          [ "$v" = "$ch" ] || { echo "::error::rustc in group-gate/ is $v, rust-toolchain.toml says $ch"; exit 1; }
+          cargo fmt --version
+          cargo clippy --version
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('group-gate/Cargo.lock') }}
+      - name: Format check
+        working-directory: group-gate
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: group-gate
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        working-directory: group-gate
+        run: cargo test --locked
+      - name: PORTING.md maps every Python test
+        run: python3 -I tests/gate_diff/check_porting_tests.py --strict
+      - name: Build Docker image
+        working-directory: group-gate
+        run: docker build -t portcullis-group-gate:test .
+      - name: The image's /data is 10003:10001 0750
+        run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
+      # The image's own static binary (exactly what ships) for gate-diff.
+      - name: Copy the binary out of the image
+        run: |
+          mkdir -p /tmp/gate-rust
+          id="$(docker create portcullis-group-gate:test)"
+          docker cp "$id:/usr/local/bin/group-gate" /tmp/gate-rust/group-gate
+          docker rm "$id" >/dev/null
+          sha256sum /tmp/gate-rust/group-gate
+      - name: Upload the binary for gate-diff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-gate-rust
+          path: /tmp/gate-rust/group-gate
+          if-no-files-found: error
+          retention-days: 3
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+  # The group-gate differential harness (spec "Proof of equality" §2, pass
+  # bar B; tests/gate_diff/run.py): gate-rust's binary (out of its image)
+  # against the Python gate (tests/gate_diff/python/group-gate.py, the
+  # oracle, R13) on one fixture tree. Everything Python runs in the Python
+  # gate's own pinned image (tests/gate_diff/python/Dockerfile's FROM, its
+  # hashed requirements): the oracle vectors must regenerate byte for byte
+  # (R4; oracle_http needs 127.0.0.1 sockets), the harness's self-test, then
+  # the run: seed = the run id (printed; GATE_DIFF_SEED=<id> repeats it),
+  # 5000 generated requests at most within 300 s (R5). The report (no
+  # request bodies, header values hashed) and any candidate accepted cases
+  # are uploaded.
+  gate-diff:
+    needs: [jobs-input, gate-rust]
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download gate-rust's binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: group-gate-rust
+          path: /tmp/gate-rust
+      - name: Oracle vectors, the harness self-test and the differential run (in the Python gate's image)
+        timeout-minutes: 20
+        env:
+          GATE_DIFF_SEED: ${{ github.run_id }}
+        run: bash .github/ci/gate-diff.sh
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-diff-report
+          path: gate-diff-report/
+          if-no-files-found: ignore
+          retention-days: 14
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):
@@ -975,6 +1097,9 @@ jobs:
           sbom: false
           cache-from: type=gha,scope=enroll
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=enroll,mode=max' || '' }}
+      # The Rust gate (group-gate/Dockerfile): its layer cache scope is keyed
+      # on Cargo.lock (the dependency layer is reused until the lock moves),
+      # written by push runs on main only; every other job reads it.
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -985,8 +1110,8 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=group-gate,mode=max' || '' }}
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,scope=group-gate-rust-{0},mode=max', hashFiles('group-gate/Cargo.lock')) || '' }}
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -1640,69 +1765,7 @@ jobs:
         run: bash .github/ci/build-and-test-node-ca-untrusted.sh
 
       - name: Test client-cert headers cannot be spoofed and path rules see X-Forwarded-Uri
-        run: |
-          # (the gated router has no forward-auth: the username header is the test's)
-          # (a security-key session: the stand-in token of the mTLS step)
-          gated() { curl -s -o /dev/null -w '%{http_code}' --cacert certs/ca-chain.crt \
-                      --resolve "gated.portcullis.local:443:127.0.0.1" -H 'X-Auth-Request-Preferred-Username: testuser' \
-                      -H "X-Forwarded-Access-Token: $CI_TOKEN_HWK" "${@:2}" "https://gated.portcullis.local$1" || true; }
-          policy() { docker run --rm -i -v portcullis_hub_data:/d docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a \
-                       sh -c 'cat > /d/group-gate-policy.json.tmp && chmod 644 /d/group-gate-policy.json.tmp && mv /d/group-gate-policy.json.tmp /d/group-gate-policy.json'; }
-          VAULT_TOKEN=$(jq -r .root_token secrets/vault-init.json); export VAULT_TOKEN
-          echo "::add-mask::$VAULT_TOKEN"
-          # Revoke a throwaway cert, then CLAIM it in spoofed headers (no TLS
-          # client cert). If Traefik passed them through, group-gate would deny.
-          openssl ecparam -name prime256v1 -genkey -noout -out /tmp/spoof.key
-          openssl req -new -key /tmp/spoof.key -subj "/CN=testuser" -out /tmp/spoof.csr
-          SN=$(vault write -format=json pki_int/sign/client-cert csr="$(cat /tmp/spoof.csr)" common_name=testuser ttl=1h | jq -r .data.serial_number)
-          ./portcullis cert revoke --yes "$SN" >/dev/null
-          DEC=$(python3 -c "print(int('${SN//:/}', 16))")
-          INFO="Subject%3D%22CN%3Dtestuser%22%3BSerialNumber%3D%22$DEC%22"
-          for h in "X-Forwarded-Tls-Client-Cert-Info: $INFO" "X_Forwarded_Tls_Client_Cert_Info: $INFO" "X-Forwarded-Tls-Client-Cert: MIIB"; do
-            code=$(gated / -H "$h")
-            [ "$code" = 200 ] || { echo "FAIL: spoofed '$h' reached group-gate ($code)"; docker compose logs --tail=10 group-gate; exit 1; }
-          done
-          echo "PASS: Traefik strips client-supplied client-cert headers (incl. aliases)"
-
-          # path_groups through Traefik: group-gate only sees the path via
-          # X-Forwarded-Uri set by Traefik's forwardAuth.
-          jq '. + {groups: {"gated.portcullis.local": "users_ci"}, path_groups: {"gated.portcullis.local": [{prefix: "/admin", group: "admin_ci"}]}}' \
-            /tmp/ci-policy-v7.json | policy
-          # (the gated router has no forward-auth, so the groups header is the test's)
-          for p in /admin /admin/x /%61dmin //admin /x/../admin /ADMIN '/admin;x=1' /admin%2fx; do
-            code=$(gated "$p" --path-as-is -H 'X-Auth-Request-Groups: users_ci')
-            [ "$code" = 403 ] || { echo "FAIL: $p without admin_ci got $code"; docker compose logs --tail=10 group-gate; exit 1; }
-          done
-          [ "$(gated /admin -H 'X-Auth-Request-Groups: users_ci,admin_ci')" = 200 ] || { echo "FAIL: admin_ci denied"; exit 1; }
-          [ "$(gated /administrator -H 'X-Auth-Request-Groups: users_ci')" = 200 ] || { echo "FAIL: /administrator denied"; exit 1; }
-          [ "$(gated /x%00 --path-as-is -H 'X-Auth-Request-Groups: users_ci')" = 403 ] || { echo "FAIL: NUL path allowed"; exit 1; }
-          [ "$(gated / -H 'X-Auth-Request-Groups: other')" = 403 ] || { echo "FAIL: host group not enforced"; exit 1; }
-          policy < /tmp/ci-policy-v7.json
-          echo "PASS: path_groups enforced on Traefik's X-Forwarded-Uri (bypass variants denied)"
-
-          # Attribute headers (contract §5): group-gate's reach the app, the
-          # client's never do (whoami echoes the request headers).
-          printf '%s' '{"version":2,"fields":{"city":"City"},"users":{"testuser":{"city":["Milan"]}},"hosts":{"gated.portcullis.local":{"Gated-Role":{"testuser":"Admin, Ops"}},"other.portcullis.local":{"Other-Role":{"testuser":"x"}}}}' \
-            | docker run --rm -i -v portcullis_hub_data:/d docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a \
-                sh -c 'cat > /d/user-attributes.json && chmod 644 /d/user-attributes.json'
-          curl -s --cacert certs/ca-chain.crt --resolve "gated.portcullis.local:443:127.0.0.1" \
-            -H 'X-Auth-Request-Preferred-Username: testuser' -H "X-Forwarded-Access-Token: $CI_TOKEN_HWK" -H 'X-Forwarded-Attr-City: Forged' -H 'X-Forwarded-Attr-Forged: x' \
-            -H 'x-forwarded-attr-lower: x' -H 'X-Forwarded-Impersonator: root' -H "X-Forwarded-Impersonation: 0f3c$(printf 'a%.0s' $(seq 28))" \
-            -H 'x-forwarded-impersonation: lower' https://gated.portcullis.local/ > /tmp/attrs.out || true
-          grep -qx 'X-Forwarded-Attr-City: Milan' <(tr -d '\r' < /tmp/attrs.out) || { echo "FAIL: attribute header missing"; cat /tmp/attrs.out; exit 1; }
-          # Per-host header (v2 `hosts`): this host's only, sent verbatim.
-          grep -qx 'X-Forwarded-Attr-Gated-Role: Admin, Ops' <(tr -d '\r' < /tmp/attrs.out) || { echo "FAIL: per-host attribute header missing"; cat /tmp/attrs.out; exit 1; }
-          if grep -qi 'Other-Role' /tmp/attrs.out; then echo "FAIL: another host's attribute header reached the app"; cat /tmp/attrs.out; exit 1; fi
-          if grep -qi 'Forged\|attr-lower' /tmp/attrs.out; then echo "FAIL: client-sent X-Forwarded-Attr-* reached the app"; cat /tmp/attrs.out; exit 1; fi
-          # Sign-in part 3 (contract §5): group-gate's impersonation headers only; client copies deleted.
-          if grep -qi 'Impersonat' /tmp/attrs.out; then echo "FAIL: a client-sent X-Forwarded-Impersonat* reached the app"; cat /tmp/attrs.out; exit 1; fi
-          echo "PASS: attribute headers from user-attributes.json; client copies (and of the impersonation headers) stripped"
-
-          # directory.<domain> redirects to the Hub's directory (people.<domain>).
-          loc=$(curl -s -o /dev/null -w '%{redirect_url}' --cacert certs/ca-chain.crt \
-                  --resolve "directory.portcullis.local:443:127.0.0.1" https://directory.portcullis.local/x || true)
-          [ "$loc" = "https://people.portcullis.local/" ] || { echo "FAIL: directory.<domain> redirects to '$loc'"; exit 1; }
-          echo "PASS: directory.<domain> → https://people.<domain>/"
+        run: bash .github/ci/build-and-test-client-cert-headers.sh
 
       - name: Test the public guard (public exceptions) through Traefik
         run: |
@@ -2344,7 +2407,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       # The production build (no test provider): vault init's age-key
       # generation runs this image.
@@ -2670,7 +2733,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -3040,7 +3103,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -3149,16 +3212,16 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/ms-playwright
-          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt', 'tests/e2e/requirements-totp.txt') }}
+          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt', 'tests/e2e/requirements-totp.txt', 'tests/e2e/requirements-signin.txt') }}
 
       - name: Install Playwright (pinned) and trust core's CA
         timeout-minutes: 10
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          # cryptography (group-gate's pinned, hashed wheels): the .p12, CSRs
-          # and the CA checks of the browser-certificate cases.
-          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r group-gate/requirements.txt
+          # cryptography (pinned, hashed wheels: tests/e2e/requirements-signin.txt):
+          # the .p12, CSRs and the CA checks of the browser-certificate cases.
+          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           # pyotp (the authenticator-code cases), hashed in its own file (P8).
           /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-totp.txt
           sudo /tmp/e2e-venv/bin/playwright install-deps chromium
@@ -3410,7 +3473,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -3785,7 +3848,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -4090,7 +4153,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -4416,7 +4479,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -4711,7 +4774,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -4993,7 +5056,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -6095,7 +6158,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -6135,7 +6198,7 @@ jobs:
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r group-gate/requirements.txt
+          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           sudo /tmp/e2e-venv/bin/playwright install-deps chromium
           /tmp/e2e-venv/bin/playwright install chromium
           sudo apt-get install -y -qq libnss3-tools >/dev/null
@@ -6342,7 +6405,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -6419,8 +6482,8 @@ jobs:
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          # cryptography (X25519 keys), from group-gate's hashed pins.
-          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r group-gate/requirements.txt
+          # cryptography (X25519 keys), hashed pins (tests/e2e/requirements-signin.txt).
+          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           sudo /tmp/e2e-venv/bin/playwright install-deps chromium
           /tmp/e2e-venv/bin/playwright install chromium
           sudo apt-get install -y -qq libnss3-tools >/dev/null

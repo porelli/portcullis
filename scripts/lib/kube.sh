@@ -1289,7 +1289,7 @@ kube_cluster_setup() {
 
 # ══ Task 15: images, sync, values, the release ════════════
 
-KUBE_CORE_BUILT="group-gate enroll domains mcp-gate wg"
+KUBE_CORE_BUILT="group-gate enroll domains mcp-gate wg pyhelper"
 KUBE_RELEASE="portcullis"
 
 kube_dir() { echo "$PORTCULLIS_ROOT/secrets/kube"; }
@@ -1362,7 +1362,7 @@ kube_build_local() {
 
 # kube_resolve_images — _K_IMAGES (JSON {svc: name@sha256:…}) for every
 # entry of charts/portcullis/images.json: pinned refs as they are, tag refs
-# (the five, the Hub, Keycloak; HUB_IMAGE / KEYCLOAK_IMAGE override) by the
+# (the six local builds, the Hub, Keycloak; HUB_IMAGE / KEYCLOAK_IMAGE override) by the
 # registry, or the local imports (K1 local). Nothing unresolved passes.
 kube_resolve_images() {
   local json svc ref out="{}" r base
@@ -1933,26 +1933,14 @@ _kube_image_of() {
   echo "$r"
 }
 
-# _kube_helper_pod <pvc|""> <uid:gid> <ro|rw> <image> [component] — a
-# restricted helper pod in the core namespace (non-root, no capability, no
-# network label: default deny), the PVC at /vol; prints its name.
+# _kube_helper_pod <pvc|""> <uid:gid> <ro|rw> <image> [component] — a restricted helper pod
+# (_kube_helper_pod_json, ha.sh: non-root, no capability, no network label: default deny) in
+# the core namespace, the PVC at /vol, Ready; prints its name.
 _kube_helper_pod() {
-  local pvc="$1" u="${2%%:*}" g="${2#*:}" ro="$3" img="$4" comp="${5:-volume-helper}" name
-  [ "$u" != 0 ] || fail "a helper pod never runs as root on Kubernetes (PSA restricted)"
-  name="$comp-$(openssl rand -hex 4)"
-  N="$name" NS="$(kube_ns)" P="$pvc" U="$u" G="$g" RO="$ro" IMG="$img" C="$comp" jq -n '
-    {apiVersion: "v1", kind: "Pod",
-     metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": env.C}},
-     spec: {restartPolicy: "Never", priorityClassName: "portcullis-core", automountServiceAccountToken: false, enableServiceLinks: false,
-       securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.G | tonumber), seccompProfile: {type: "RuntimeDefault"}},
-       # Wherever its node-local PVC is, the small node too (a Vault voter: Task 25).
-       tolerations: [{key: "portcullis.io/small", operator: "Exists", effect: "NoSchedule"}],
-       containers: [{name: "helper", image: env.IMG, command: ["sleep", "3600"],
-         resources: {limits: {memory: "256Mi"}, requests: {memory: "256Mi"}},
-         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
-         volumeMounts: ([{name: "tmp", mountPath: "/tmp"}] + (if env.P == "" then [] else [{name: "vol", mountPath: "/vol", readOnly: (env.RO == "ro")}] end))}],
-       volumes: ([{name: "tmp", emptyDir: {medium: "Memory"}}] + (if env.P == "" then [] else [{name: "vol", persistentVolumeClaim: {claimName: env.P, readOnly: (env.RO == "ro")}}] end))}}' \
-    | kube_ctl create -f - >/dev/null || return 1
+  local name
+  name="${5:-volume-helper}-$(openssl rand -hex 4)"
+  [ "${2%%:*}" != 0 ] || fail "a helper pod never runs as root on Kubernetes (PSA restricted)"
+  _kube_helper_pod_json "$name" "$1" "$2" "$3" "$4" "${5:-volume-helper}" sleep 3600 | kube_ctl create -f - >/dev/null || return 1
   if ! kube_ctl -n "$(kube_ns)" wait --for=condition=Ready "pod/$name" --timeout="${KUBE_POD_WAIT:-180}s" >/dev/null; then
     _kube_pod_diag "$name"
     kube_ctl -n "$(kube_ns)" delete pod "$name" --wait=false >/dev/null 2>&1 || true
@@ -1963,11 +1951,11 @@ _kube_helper_pod() {
 _kube_helper_done() { kube_ctl -n "$(kube_ns)" delete pod "$1" --wait=false >/dev/null 2>&1 || true; }
 
 # _kube_backup_volume <key> <uid> <gid> — the volume's tar.gz on stdout:
-# group-gate's image (python3) runs the SQLite-aware snapshot as the
+# the pyhelper image (python3) runs the SQLite-aware snapshot as the
 # volume's owner with the PVC read-only at /vol, streamed over exec.
 _kube_backup_volume() {
   local pod rc=0
-  pod="$(_kube_helper_pod "$(kube_pvc_name "$1")" "$(kube_volume_owner "$1" "$2" "$3")" ro "$(_kube_image_of group-gate)" volume-backup)" \
+  pod="$(_kube_helper_pod "$(kube_pvc_name "$1")" "$(kube_volume_owner "$1" "$2" "$3")" ro "$(_kube_image_of pyhelper)" volume-backup)" \
     || { echo "could not start a backup helper for $1" >&2; return 1; }
   kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_SNAPSHOT" || rc=$?
   _kube_helper_done "$pod"

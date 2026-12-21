@@ -1434,9 +1434,13 @@ def conformance(level: str, inst: str, service: str) -> None:
         # default bridge as a second network.
         name = f"e2e-mail-conformance-{level}"
         docker("rm", "-f", name, check_rc=False)
+        # python3 from the CLI's helper image (pyhelper/Dockerfile; `up`
+        # builds it, the gate's image has no Python); built here if missing.
+        if run("docker", "image", "inspect", "portcullis-pyhelper", check_rc=False).returncode != 0:
+            docker("build", "-q", "-t", "portcullis-pyhelper", "pyhelper", timeout=600)
         docker("create", "--name", name, "--user", "0:0", "--network", "portcullis-mail-api", "--ip", "172.31.255.18",
                "-v", "portcullis_mail_provider_slot:/hsv:ro", "-v", f"{os.path.dirname(CONF)}:/c:ro",
-               "--entrypoint", "sh", "portcullis-group-gate", "-c",
+               "--entrypoint", "sh", "portcullis-pyhelper", "-c",
                'mkdir -p /hs && cp /hsv/api-secret /hs/ && python3 /c/run.py "$@"', "x", *args)
         if level == "full":
             docker("network", "connect", "bridge", name)
