@@ -15,11 +15,15 @@ WORKDIR /build
 # (clang23~23.1, apk's fuzzy match against the signed APKINDEX of the
 # image's Alpine release): Alpine's point releases / rebuilds still install,
 # another minor or major fails the build naming the package.
+# TARGETARCH is set by BuildKit and buildah; a builder without platform ARGs
+# (the legacy builder, DOCKER_BUILDKIT=0) leaves it empty and builds for its
+# own machine, so `uname -m` (x86_64 / aarch64) names the target there.
 ARG TARGETARCH
-RUN case "$TARGETARCH" in \
-      amd64) TARGET="x86_64-unknown-linux-musl" ;; \
-      arm64) TARGET="aarch64-unknown-linux-musl" ;; \
-      *) echo "Unsupported architecture: $TARGETARCH" && exit 1 ;; \
+RUN ARCH="${TARGETARCH:-$(uname -m)}" && \
+    case "$ARCH" in \
+      amd64|x86_64) TARGET="x86_64-unknown-linux-musl" ;; \
+      arm64|aarch64) TARGET="aarch64-unknown-linux-musl" ;; \
+      *) echo "Unsupported architecture: $ARCH" && exit 1 ;; \
     esac && \
     echo "$TARGET" > /build/target-triple && \
     HOST="$(rustc -vV | sed -n 's/^host: //p')" && \
