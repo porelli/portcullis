@@ -602,9 +602,9 @@ This document tracks the porting progress from the Python implementation to Rust
   4. Any RustOnly failure makes NO CA ready (`ready_for` is false while any list has `rust_only_failure`), not only
      the list's own CA: stricter than needed, never looser.
   5. A state file Python reads that Rust can't hold — a lone surrogate in a string (`state_file_lone_surrogate`),
-     nesting deeper than `pyjson`'s 127 levels — and the documents that crash Python at import (`KeyError:
-     'number'` for a matched entry without `number`, `OverflowError` for an int `this_update` beyond a float:
-     `state_file_crashes_python`): Rust refuses to start (start-up difference 6).
+     and the documents that crash Python at import (`KeyError: 'number'` for a matched entry without `number`,
+     `OverflowError` for an int `this_update` beyond a float: `state_file_crashes_python`): Rust refuses to start;
+     nesting deeper than `pyjson`'s 127 levels: one WARNING and a fresh order (start-up difference 6).
   6. A configured CA whose key this gate doesn't read for CRLs (`crl_key_id` None): never ready, and a list it would
      sign is RustOnly.
 - Redirects: Task 9's redirect following is removed (`fetch_following`, `join_redirect`, `RedirectTarget`); a 3xx
@@ -903,7 +903,7 @@ that order: a value that isn't UTF-8 (difference 2) is refused when its variable
 Python refusal of a later variable (both refuse to start; the text differs), and the CRL order state (difference 6)
 is read after every variable check, when the CRL cache is built.
 
-## Start-up differences (Rust refuses, the outcome is never more permissive)
+## Start-up differences (Rust refuses, or starts with a fresh CRL order where Python dies; item 6)
 
 1. **R9: CRL URLs other than `http://`** (`GATE_CRL_URLS` or `GATE_DELTA_CRL_URLS`):
    Python accepts any scheme; Rust refuses `ERROR: GATE_CRL_URLS: only http:// URLs are supported`
@@ -1013,9 +1013,11 @@ differential proof and the shadow run (server at 80b2900) were done on 3.15.2. T
 deletes it; pyhelper (no gate behaviour) follows Dependabot on its own. Against today's main:
 - **`http.client`'s stricter Content-Length / chunk-size grammar** in 3.15.3 refuses some CRL responses from Vault
   that the Rust gate (3.15.2's grammar, above) reads: a sign, underscores, `0x`, Unicode whitespace around the
-  digits. Accepted: the source is core's own Vault on an internal network, and it changes no allow / deny on a
-  request (a CRL counts only once signed by its CA). Cost if wrong: a malformed-but-parseable CRL response from
-  Vault is read instead of counted as a failed fetch.
+  digits. This is **allow-side against today's main**: where 3.15.3 fails the fetch, that CA isn't ready and its
+  certificates are denied; Rust reads the same response, so the CA can be ready and they count. Accepted
+  (controller ruling): the source is core's own Vault on an internal network, the list still counts only once
+  issued and signed by its CA and not older than the last accepted one, so Rust reads only lists 3.15.2 read.
+  Cost if wrong: a malformed-but-parseable CRL response from Vault is read instead of counted as a failed fetch.
 - The log port's `since` / `until` day-0 hour-24 case (`2026-03-00T24:00:00Z`): 3.15.3 refuses it, this gate
   reads it as 3.15.2 did (the next day's start). It bounds which opened-log lines the Hub's history query reads
   back and decides no request.
@@ -1051,8 +1053,8 @@ object value `{"users": [[[…`), and the portal loader (fix round 2, CI-2 / N1 
   headers (invalid, 128..limit: deny side, the pyjson-document class); vpn.json / impersonation.json (Python catches
   any exception: no document) → Rust's `is invalid (… : <note>)` line, every VPN-only request denied / no
   impersonation; the access token (PyJWT turns RecursionError into DecodeError: `{}` claims) → `ClaimsUnreadable`
-  (deny); the CRL order state (`_load_state` doesn't catch it: the start fails) → Rust refuses to start
-  ("Start-up differences" 6).
+  (deny); the CRL order state (`_load_state` doesn't catch it: the start fails) → Rust warns once and starts
+  with a fresh order ("Start-up differences" 6).
 - The portal file (`load_portal_apps` catches OSError / ValueError only, fix round 2, N3): past Python's limit its
   RecursionError fails the portal page and the needs-stronger page (the handler's exception: R8's 500) and the
   opened record (`opened log failed (RecursionError: …)`, the failure counter). Rust: a scan nested deeper than
