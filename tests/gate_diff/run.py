@@ -177,8 +177,139 @@ def free_port() -> int:
     return port
 
 
+# --export (plan Task 20): the recorder of everything the Rust gate saw.
+EXPORT = None
+
+
+class Export:
+    """`--export FILE`: every request the harness sent to the Rust gate, in
+    order (the exchanges, the /metrics snapshots, the health checks), each
+    with the clock it was sent at and the fixture files as they were then
+    (a `file` event when one changed: kind, bytes, mtime, mode), every Rust
+    gate start (its environment, paths as placeholders) and stop, the CRL
+    server's lists, and for an exchange the harness compared: the Rust
+    answer, Python's status and the outcome (equal / accepted, by which
+    rule). group-gate/tests/diff_fixed.rs replays it on the Rust gate with
+    the recorded clock and must reproduce every recorded answer."""
+
+    TREE_FILES = ("map.conf",) + tuple(fixtures.FILE_NAMES[k] for k in fixtures.FILES)
+
+    def __init__(self):
+        self.events = []
+        self.contents = {}
+        self.files = {}
+        self.harness = None
+        self.rust_port = None
+        self.subs = []
+        self.rule = None
+
+    def blob(self, data: bytes) -> str:
+        key = sha(data)
+        self.contents.setdefault(key, base64.b64encode(data).decode())
+        return key
+
+    def norm(self, value: str) -> str:
+        for old, new in self.subs:
+            value = value.replace(old, new)
+        return value
+
+    def start(self, gate):
+        tree = self.harness.tree
+        # The files as the gate finds them at its start (its CRL refresh
+        # checks the lists against the CA files right away).
+        self.scan()
+        self.rust_port = gate.port
+        self.subs = [(f"http://127.0.0.1:{tree.crl.port}", "{CRL}"), (str(gate.opened), "{OPENED}"),
+                     (str(tree.root), "{TREE}")]
+        env = {}
+        for k, v in sorted(gate.env.items()):
+            if k in ("PATH", "GATE_PORT") or k.startswith("PYTHON"):
+                continue
+            env[k] = "{STATE}" if k == "GATE_CRL_STATE_FILE" else self.norm(v)
+        self.events.append({"ev": "start", "t": time.time(), "env": env})
+
+    def stop(self):
+        self.events.append({"ev": "stop", "t": time.time()})
+        self.rust_port = None
+
+    def scan(self):
+        root = self.harness.tree.root
+        for name in self.TREE_FILES:
+            p = root / name
+            try:
+                st = os.lstat(p)
+            except FileNotFoundError:
+                ident = ("missing",)
+            else:
+                if os.path.isdir(p):
+                    ident = ("dir",)
+                else:
+                    ident = ("file", st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode & 0o7777)
+            if self.files.get(name) == ident:
+                continue
+            self.files[name] = ident
+            ev = {"ev": "file", "name": name, "kind": ident[0]}
+            if ident[0] == "file":
+                mode = ident[4]
+                try:
+                    data = p.read_bytes()
+                except PermissionError:
+                    # A mode-0 fixture: read it once (the mode back after;
+                    # inode, mtime and size, the gates' cache key, unchanged).
+                    os.chmod(p, 0o600)
+                    try:
+                        data = p.read_bytes()
+                    finally:
+                        os.chmod(p, mode)
+                ev.update(sha=self.blob(data), mtime_ns=ident[2], mode=mode)
+            self.events.append(ev)
+
+    def before(self, port: int):
+        if port != self.rust_port:
+            return None
+        self.scan()
+        return time.time()
+
+    def after(self, port: int, t, raw: bytes, data: bytes, kept_open: bool):
+        if t is None or port != self.rust_port:
+            return
+        self.events.append({"ev": "send", "t": t, "raw": self.blob(raw), "answer_sha": sha(data),
+                            "kept_open": kept_open})
+
+    def mark(self, index: int, kind: str, label, result: str, rule, py, rs):
+        # The send event of this exchange: the first after `index` (file
+        # events come before it).
+        ev = next(e for e in self.events[index:] if e["ev"] == "send")
+        assert "exchange" not in ev, ev
+        ev["exchange"] = {
+            "kind": kind, "label": label, "result": result, "rule": rule,
+            "python_status": py.status, "python_body": sha(py.body),
+            "rust": {"status": rs.status, "reason": rs.reason, "headers": [list(h) for h in rs.headers],
+                     "body": self.blob(rs.body), "kept_open": rs.kept_open},
+        }
+
+    def write(self, path: str, h):
+        doc = {
+            "about": "group-gate/tests/diff_fixed.rs: tests/gate_diff/run.py --export (plan Task 20)",
+            "seed": h.args.seed, "passed": h.passed(), "counts": dict(h.counts),
+            "accepted": dict(h.accepted_counts), "python": sys.version.split()[0],
+            "rust_sha256": sha(Path(h.rs_cmd[0]).read_bytes()) if Path(h.rs_cmd[0]).is_file() else None,
+            "crl": {f"/{k}": self.blob(v) for k, v in h.tree.pki.crl.items()},
+            "events": self.events, "contents": self.contents,
+        }
+        Path(path).write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
+
+
 def send(port: int, raw: bytes, timeout: float = 10.0):
     """(answer bytes, kept_open): the whole answer up to the server's close."""
+    t = EXPORT.before(port) if EXPORT is not None else None
+    out, kept_open = _send(port, raw, timeout)
+    if EXPORT is not None:
+        EXPORT.after(port, t, raw, out, kept_open)
+    return out, kept_open
+
+
+def _send(port: int, raw: bytes, timeout: float):
     s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
     out, kept_open = b"", False
     try:
@@ -432,6 +563,8 @@ class Gate:
         # Each gate's own CRL order state (the default /data/crl-order.json
         # isn't writable here), fresh per start.
         self.env.setdefault("GATE_CRL_STATE_FILE", f"{self.opened}.crl-order-{self.port}.json")
+        if EXPORT is not None and self.side == "rust":
+            EXPORT.start(self)
         self.proc = subprocess.Popen(self.cmd, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT)
         threading.Thread(target=self._read, daemon=True).start()
@@ -482,6 +615,8 @@ class Gate:
     def stop(self):
         if self.proc is None:
             return
+        if EXPORT is not None and self.side == "rust" and EXPORT.rust_port == self.port:
+            EXPORT.stop()
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -1291,6 +1426,7 @@ class Harness:
         is_head = target[0] == b"HEAD"
         is_metrics = len(target) > 1 and target[1].split(b"?")[0] == b"/metrics"
         py = Answer(*send(pair.py.port, raw), head=is_head)
+        ex_index = len(EXPORT.events) if EXPORT is not None else None
         rs = Answer(*send(pair.rs.port, raw), head=is_head)
         phase = self.phase["name"] if self.phase else self.pair_key
         ctx = {"phase": phase, "kind": kind, "label": label}
@@ -1316,7 +1452,14 @@ class Harness:
             self.counts["equal"] += 1
             result = "equal"
         else:
+            before = Counter(self.accepted_counts)
             result = self.classify(raw, kind, canonical, label, py, rs, fp, fr)
+            if EXPORT is not None:
+                gained = [k for k in self.accepted_counts if self.accepted_counts[k] != before[k]]
+                EXPORT.rule = gained[0] if gained else None
+        if EXPORT is not None:
+            EXPORT.mark(ex_index, kind, label, result, EXPORT.rule if result == "accepted" else None, py, rs)
+            EXPORT.rule = None
         differed = result != "equal"
         self.metrics_step(not differed, dict(ctx, request=request_summary(raw)))
         if differed and not rs.allow:
@@ -1721,12 +1864,19 @@ def main(argv=None):
     ap.add_argument("--accepted", default=str(HERE / "accepted"))
     ap.add_argument("--only", default="", help="comma list of " + ",".join(PARTS))
     ap.add_argument("--suite-limit", type=int, default=0)
+    ap.add_argument("--export", default="", help="write everything the Rust gate saw and answered "
+                    "(group-gate/tests/diff_fixed.rs's input) to this file")
     args = ap.parse_args(argv)
     if not args.rust and not args.rust_cmd:
         ap.error("the Rust binary: --rust or GATE_RUST_BIN")
     print(f"gate-diff: seed {args.seed} (GATE_DIFF_SEED={args.seed} repeats this run)", flush=True)
+    global EXPORT
+    if args.export:
+        EXPORT = Export()
     try:
         h = Harness(args)
+        if EXPORT is not None:
+            EXPORT.harness = h
         try:
             h.run()
         finally:
@@ -1735,6 +1885,12 @@ def main(argv=None):
         print(f"gate-diff: harness error: {e}", file=sys.stderr)
         return 2
     print(summary_line(h), flush=True)
+    if EXPORT is not None:
+        EXPORT.write(args.export, h)
+        sends = sum(1 for e in EXPORT.events if e["ev"] == "send")
+        answers = sum(1 for e in EXPORT.events if "exchange" in e)
+        print(f"gate-diff: exported {answers} answers ({sends} requests to the Rust gate) to {args.export}",
+              flush=True)
     for f in h.failures[:10]:
         print("gate-diff: FAIL " + json.dumps({k: f.get(k) for k in ("failure", "phase", "label", "request")},
                                               default=str)[:600], flush=True)
