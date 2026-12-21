@@ -24,7 +24,7 @@ asn1 = { version = "=0.25.1", default-features = false }
 cryptography-x509 = { path = "vendor/cryptography-x509" }
 pem = { version = "=4.0.0", default-features = false }
 ring = "0.17.14"
-num-bigint = "0.4.6"
+num-bigint = "0.5.1"
 # The CRL fetch (src/crl.rs): plain http:// only (ruling R9).
 tokio = { version = "1.52.1", features = ["rt", "net", "time", "sync", "macros"] }
 # The gate port (src/server.rs): HTTP/1.1 only (ruling R6).
