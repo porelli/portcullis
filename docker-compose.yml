@@ -150,7 +150,7 @@ services:
   # Read-only Docker API for Traefik's docker provider: containers,
   # networks, events, version (+ /_ping). No writes (POST=0).
   socket-proxy-traefik:
-    image: ghcr.io/linuxserver/socket-proxy:3.4.9@sha256:0d164a964d46a6981b97fd82809175f7348720f43db7b54856aebbfbfb3c35f2
+    image: ghcr.io/linuxserver/socket-proxy:3.4.10@sha256:3089d0e7650e5dc15c1188c4a76424c6b940a99d3023cc1454c975d329e7cccd
     <<: *hardening
     # HAProxy runs as root (the socket is root:docker) and chroots to "/".
     cap_add: [SYS_CHROOT]
@@ -191,7 +191,7 @@ services:
   # /containers/{id}/archive) is allowed (ALLOW_ARCHIVE): the Hub's instance
   # backups / restores copy volume data through never-started helpers.
   socket-proxy-hub:
-    image: ghcr.io/linuxserver/socket-proxy:3.4.9@sha256:0d164a964d46a6981b97fd82809175f7348720f43db7b54856aebbfbfb3c35f2
+    image: ghcr.io/linuxserver/socket-proxy:3.4.10@sha256:3089d0e7650e5dc15c1188c4a76424c6b940a99d3023cc1454c975d329e7cccd
     <<: *hardening
     cap_add: [SYS_CHROOT]
     read_only: true
