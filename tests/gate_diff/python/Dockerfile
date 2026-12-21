@@ -3,10 +3,13 @@
 # FROM is the source of truth for the interpreter the oracle runs in —
 # tests/test_group_gate.py (.github/ci/unit-tests-group-gate.sh), the
 # oracle vectors and the gate-diff job read it (its behaviour depends on
-# the Python version: Task 15 fix 1, C1), Dependabot's docker ecosystem
-# moves it, and pyhelper/Dockerfile pins the same base (tests/test_shell_libs.sh).
-# python:3.15.3-alpine3.24
-FROM docker.io/library/python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
+# the Python version: Task 15 fix 1, C1). Frozen at 3.15.2, the
+# interpreter the port and every vector were fitted to, until the follow-up
+# PR deletes the oracle: .github/dependabot.yml ignores python here
+# (main's Python gate ran 3.15.3 since #171: group-gate/PORTING.md "Python
+# version", the accepted difference). pyhelper/Dockerfile is not tied to it.
+# python:3.15.2-alpine3.24
+FROM docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
 # Wheels only (no compiler in the image), every file checked against its hash.
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check \

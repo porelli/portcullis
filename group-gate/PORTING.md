@@ -969,8 +969,10 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
 
 ## Python version
 
-The authority is the production interpreter: `group-gate/Dockerfile`'s FROM
-(`python:3.15.2-alpine3.24@sha256:0f9552bb…`, musl), never a developer venv (Task 15 fix round 1, C1). Every
+The authority is the interpreter the port was fitted to: the Python gate's production FROM at the time,
+kept frozen in the oracle's `tests/gate_diff/python/Dockerfile`
+(`python:3.15.2-alpine3.24@sha256:0f9552bb…`, musl; Dependabot ignores it there), never a developer venv (Task 15
+fix round 1, C1). Every
 vector in `tests/vectors/` and the generated tables (`src/pyprintable.rs`, `src/pyunicode_tables.rs`) are generated
 in that image, and CI runs `oracle.py --check` and `tests/test_group_gate.py` in it (`gate-diff` job,
 `.github/ci/unit-tests-group-gate.sh`). What the move from the 3.15.3 venv changed, each fixed here:
@@ -992,6 +994,22 @@ in that image, and CI runs `oracle.py --check` and `tests/test_group_gate.py` in
   "JSON nesting depth".
 - **mtime granularity** in the request recorder: the replayed fixture tree writes a same-sized file with a new
   content in place when only its sha changed (`tests/replay.rs`), as the recorder's coarse mtimes saw it.
+
+### Accepted difference: main's Python gate on CPython 3.15.3 (controller ruling)
+
+Main's Python gate ran CPython 3.15.3 since #171 (its base image bump), after the port, every vector, the
+differential proof and the shadow run (server at 80b2900) were done on 3.15.2. The oracle stays frozen at 3.15.2
+(`tests/gate_diff/python/Dockerfile`, a Dependabot `ignore` for that directory's `python`) until the follow-up PR
+deletes it; pyhelper (no gate behaviour) follows Dependabot on its own. Against today's main:
+- **`http.client`'s stricter Content-Length / chunk-size grammar** in 3.15.3 refuses some CRL responses from Vault
+  that the Rust gate (3.15.2's grammar, above) reads: a sign, underscores, `0x`, Unicode whitespace around the
+  digits. Accepted: the source is core's own Vault on an internal network, and it changes no allow / deny on a
+  request (a CRL counts only once signed by its CA). Cost if wrong: a malformed-but-parseable CRL response from
+  Vault is read instead of counted as a failed fetch.
+- The log port's `since` / `until` day-0 hour-24 case (`2026-03-00T24:00:00Z`): 3.15.3 refuses it, this gate
+  reads it as 3.15.2 did (the next day's start). It bounds which opened-log lines the Hub's history query reads
+  back and decides no request.
+- The deeper JSON 3.15.3 reads (the 100 000-deep vectors): deny side for Rust, which refuses past 127 levels.
 
 ## JSON nesting depth
 

@@ -3,7 +3,7 @@
 # helper pods, the HA checks and the LLDAP converter run `python3 -c ...` in
 # this image (the gate's image is the Rust binary alone, no Python). The standard
 # library only: no pip packages, nothing copied in.
-# python:3.15.3-alpine3.24 (the same pin as tests/gate_diff/python/Dockerfile's)
+# python:3.15.3-alpine3.24 (Dependabot moves it)
 FROM docker.io/library/python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # No /data and no /vol here, ever: the helpers mount a volume at /vol

@@ -2232,14 +2232,17 @@ expect_eq "backup: the python helpers read BACKUP_PY_MOUNT (snapshot SRC, LLDAP 
 expect_eq "backup: the pyhelper image has no $BACKUP_PY_MOUNT and no /data (nothing to copy onto an empty volume)" \
   "$(grep -v '^[[:space:]]*#' "$HERE/../pyhelper/Dockerfile" | grep -cE "(^|[[:space:]=])($BACKUP_PY_MOUNT|/data)([/[:space:]]|$)" || true)" 0
 # The FROM is one pinned python alpine tag@sha256 (no fixed version here:
-# Dependabot moves it), the same pin as the Python interpreter's source of
-# truth, tests/gate_diff/python/Dockerfile (the Python gate kept as the Rust
-# gate's oracle; the docker ecosystem's one PR moves both). The gate's own
-# image is Rust (group-gate/Dockerfile: no python FROM at all).
+# Dependabot moves it). Its Python version is irrelevant to the gate: the
+# oracle (tests/gate_diff/python/Dockerfile) is frozen on its own. The
+# gate's own image is Rust (group-gate/Dockerfile: no python FROM at all).
 PYH_FROM="$(sed -n 's/^FROM //p' "$HERE/../pyhelper/Dockerfile")"
-ORACLE_PY_FROM="$(sed -n 's/^FROM //p' "$HERE/../tests/gate_diff/python/Dockerfile")"
-expect_eq "pyhelper/Dockerfile: one FROM, python alpine pinned tag@sha256, = the oracle's (tests/gate_diff/python/Dockerfile)" \
-  "$(printf '%s\n' "$PYH_FROM" | grep -cE '^docker\.io/library/python:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$'):$(printf '%s\n' "$ORACLE_PY_FROM" | grep -c .):$([ "$ORACLE_PY_FROM" = "$PYH_FROM" ] && echo same)" "1:1:same"
+expect_eq "pyhelper/Dockerfile: one FROM, python alpine pinned tag@sha256" \
+  "$(printf '%s\n' "$PYH_FROM" | grep -cE '^docker\.io/library/python:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$')" "1"
+# The oracle stays on the interpreter the port and its vectors were fitted
+# to until the follow-up deletes it (group-gate/PORTING.md "Python version").
+expect_eq "tests/gate_diff/python/Dockerfile: the oracle frozen at python 3.15.2 (0f9552bb...)" \
+  "$(sed -n 's/^FROM //p' "$HERE/../tests/gate_diff/python/Dockerfile")" \
+  "docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd"
 expect_eq "group-gate/Dockerfile: the Rust gate (no python base), final stage scratch, the binary as CMD" \
   "$(grep -c '^FROM docker\.io/library/python' "$HERE/../group-gate/Dockerfile" || true):$(grep -cx 'FROM scratch' "$HERE/../group-gate/Dockerfile"):$(grep -cx 'CMD \["/usr/local/bin/group-gate"\]' "$HERE/../group-gate/Dockerfile")" "0:1:1"
 expect_eq "pyhelper/Dockerfile: no ENTRYPOINT, CMD python3, nothing installed or copied" \
