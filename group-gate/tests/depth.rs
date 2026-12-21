@@ -1,11 +1,12 @@
 //! JSON nesting depth against production Python (tests/vectors/depth.json,
-//! `tests/gate_diff/oracle_depth.py` in the production image; PORTING.md
-//! "JSON nesting depth").
+//! fixed data: written by `tests/gate_diff/oracle_depth.py` in the
+//! production image, deleted in plan Task 20; PORTING.md "JSON nesting
+//! depth").
 //!
 //! Python's own limit is host-dependent (~7000 levels), so the vectors hold
-//! no exact number: the oracle fails unless it is at least
-//! `python_min_limit` (4096 + 1024) in every context on the machine that
-//! generates or checks them. What is checked here, per context and parser:
+//! no exact number: the oracle refused to write them unless it was at
+//! least `python_min_limit` (4096 + 1024) in every context on the machine
+//! that generated them. What is checked here, per context and parser:
 //!
 //! - valid documents: this gate reads exactly up to `MAX_DEPTH` (127) and
 //!   never reads what Python refuses;

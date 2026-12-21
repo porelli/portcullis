@@ -417,31 +417,21 @@ pub fn py_format_g(x: f64) -> String {
     }
 }
 
-/// `__main__`: the start-up checks and prints, the CRL refresh, pruning,
-/// the log port, then the gate port. Returns the exit code when it stops.
-pub fn run() -> i32 {
-    install_panic_hook();
-    let cfg = match Config::from_process_env() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{e}");
-            return 1;
-        }
-    };
-    let log = stdout_log();
+/// The start-up of `__main__` up to the threads and the ports: the CRL
+/// cache (its state-file WARNING first), the start-up prints (listening
+/// line, static map, revocation, the CA files' certificate kinds) and the
+/// shared State. Err: the message to print before exiting 1. `run` and the
+/// replay of the harness's recorded runs (tests/diff_fixed.rs) share it.
+pub fn start_state(cfg: Config, log: &LogSink) -> Result<Arc<State>, String> {
     let print = |s: String| (log)(s);
     // CRL_CACHE is built at import (its state-file WARNING first); an
     // exception there ends Python's start.
-    let crl = match State::crl_from(&cfg, &log) {
-        Ok(crl) => crl,
-        Err(e) => {
-            eprintln!(
-                "group-gate: the CRL order state {} can't be used ({e}) — refusing to start",
-                cfg.crl_state_file
-            );
-            return 1;
-        }
-    };
+    let crl = State::crl_from(&cfg, log).map_err(|e| {
+        format!(
+            "group-gate: the CRL order state {} can't be used ({e}) — refusing to start",
+            cfg.crl_state_file
+        )
+    })?;
     print(format!(
         "group-gate: listening on :{}, policy_file={}, map_file={}, domain={}",
         cfg.listen_port, cfg.policy_file, cfg.map_file, cfg.domain
@@ -451,11 +441,8 @@ pub fn run() -> i32 {
         map_lines.push(l)
     }) {
         Ok(m) => m,
-        Err(e) => {
-            // Python dies with a traceback here: refuse to start.
-            eprintln!("group-gate: {e} — refusing to start");
-            return 1;
-        }
+        // Python dies with a traceback here: refuse to start.
+        Err(e) => return Err(format!("group-gate: {e} — refusing to start")),
     };
     for l in map_lines {
         print(l);
@@ -507,6 +494,30 @@ pub fn run() -> i32 {
         py_repr_opt(br.as_deref()),
         cfg.opened_dir
     ));
+    Ok(st)
+}
+
+/// `__main__`: the start-up checks and prints, the CRL refresh, pruning,
+/// the log port, then the gate port. Returns the exit code when it stops.
+pub fn run() -> i32 {
+    install_panic_hook();
+    let cfg = match Config::from_process_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let log = stdout_log();
+    let print = |s: String| (log)(s);
+    let st = match start_state(cfg, &log) {
+        Ok(st) => st,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let cfg = &st.cfg;
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -63,9 +63,10 @@ pub fn refusal_note(what: &str) -> &'static str {
 /// That limit depends on the host's C stack (CPython 3.15.2's stack
 /// protection): ~7000 levels in the production image (e.g. 7015 in a
 /// ThreadingHTTPServer handler on one host, 7032 / 7048 in the main
-/// thread on two others), so `oracle.py --check` asserts it is at least
-/// `PY_MIN_LIMIT` (this + 1024) on the machine it runs on rather than an
-/// exact number (PORTING.md "JSON nesting depth"). Where this gate passes
+/// thread on two others), so the oracle (`oracle.py --check`, deleted in
+/// plan Task 20) asserted it was at least `PY_MIN_LIMIT` (this + 1024) on
+/// the machine it ran on rather than an exact number (PORTING.md "JSON
+/// nesting depth"). Where this gate passes
 /// on a document it can't hold (the log port serves the line's bytes, the
 /// portal shows no apps) it fails past this depth instead, so it never
 /// serves what Python's RecursionError refuses.

@@ -1,12 +1,13 @@
-//! The vendored parser stays in lockstep with Python's `cryptography`:
-//! vendor/cryptography-x509 is the crate of the release the e2e venvs pin
-//! (tests/e2e/requirements-signin.txt; the Python gate pinned the same one
-//! until plan Task 20 deleted it), and asn1 / asn1_derive / pem are the versions that release's
-//! Cargo.lock locks (recorded in the vendored Cargo.toml's
+//! The vendored parser stays in lockstep with one `cryptography` release:
+//! vendor/cryptography-x509 is the crate of the release its own pin file
+//! names (vendor/cryptography-x509.pin: version and sdist sha256; only this
+//! test reads it, so no other file's cryptography pin can fail it — the
+//! Python gate's requirements.txt was that pin until plan Task 20), and
+//! asn1 / asn1_derive / pem are the versions that release's Cargo.lock
+//! locks (recorded in the vendored Cargo.toml's
 //! `[package.metadata.lockstep]`). Dependabot ignores asn1, asn1_derive
-//! and pem (.github/dependabot.yml); a cryptography bump in pip fails
-//! here until the crate is re-vendored (PORTING.md "Re-vendoring
-//! cryptography-x509").
+//! and pem (.github/dependabot.yml); all of it moves only with a re-vendor
+//! (PORTING.md "Re-vendoring cryptography-x509").
 
 #![allow(
     clippy::unwrap_used,
@@ -76,25 +77,35 @@ fn locked(lock: &str, name: &str) -> Vec<String> {
     out
 }
 
+/// The one `key<sep>value` line of the pin file (comments aside).
+fn pin_value(pin: &str, key: &str) -> String {
+    let values: Vec<&str> = pin
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.trim().strip_prefix(key))
+        .collect();
+    assert_eq!(values.len(), 1, "one {key} line in the pin file");
+    values[0].to_string()
+}
+
 #[test]
-fn vendored_parser_matches_the_e2e_pin() {
+fn vendored_parser_matches_its_pin() {
     let vendor = file("vendor/cryptography-x509/Cargo.toml");
     let meta = section(&vendor, "package.metadata.lockstep");
-    // The e2e venvs' pin: one cryptography release for both.
-    let rel = "../tests/e2e/requirements-signin.txt";
-    let requirements = file(rel);
-    let pinned = requirements
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("cryptography=="))
-        .map(|v| v.trim_end_matches('\\').trim().to_string())
-        .unwrap_or_else(|| panic!("cryptography== in {rel}"));
+    let rel = "vendor/cryptography-x509.pin";
+    let pin = file(rel);
+    let pinned = pin_value(&pin, "cryptography==");
+    let sdist = pin_value(&pin, "sdist-sha256=");
     assert_eq!(
         meta["cryptography"], pinned,
         "{rel} pins cryptography {pinned}, vendor/cryptography-x509 is {}: re-vendor (PORTING.md)",
         meta["cryptography"]
     );
-    assert_eq!(meta["sdist-sha256"].len(), 64);
-    assert!(vendor.contains(&format!("sha256 {}", meta["sdist-sha256"])));
+    assert_eq!(meta["sdist-sha256"], sdist, "{rel} sdist-sha256");
+    assert_eq!(sdist.len(), 64);
+    assert!(sdist.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert!(vendor.contains(&format!("sha256 {sdist}")));
+    assert!(vendor.contains(&format!("cryptography-{pinned}.tar.gz")));
 
     let manifest = file("Cargo.toml");
     let lock = file("Cargo.lock");
