@@ -34,7 +34,8 @@ use crate::pyfmt::{py_float_repr, py_repr_opt, py_repr_str};
 pub use crate::pyhttp::{http_client_read, PyRead};
 use crate::pyhttp::{py_body, py_head, PyHead, PyStep};
 use crate::pyjson::{
-    py_decode_utf8, py_json_loads_with_constants, JsonError, PyMap, PyValue, INT_MAX_STR_DIGITS,
+    py_decode_utf8, py_json_loads_with_constants, JsonError, PyMap, PyValue,
+    DEPTH_INVALID_UNSUPPORTED, DEPTH_UNSUPPORTED, INT_MAX_STR_DIGITS,
 };
 use crate::pynum::{py_int, PyInt};
 use crate::x509::{crl_key_id, parse_crl, Cert, CrlInfo, CrlSignature, PyExc, PyName, Serial};
@@ -974,6 +975,16 @@ fn read_state(path: &str) -> Result<Option<PyMap>, StateError> {
                 "JSONDecodeError"
             };
             return Err(StateError::Warn(format!("{kind}: {msg}")));
+        }
+        // Nesting past pyjson's depth (the gate's own state file): Python
+        // reads it (or refuses it) on a stack this gate doesn't have;
+        // refusing to start would take every sign-in down over a file a
+        // restore drops anyway, so it is Python's one WARNING and a fresh
+        // order (integration review M5; PORTING.md start-up difference 6).
+        Err(JsonError::Unsupported(what))
+            if what == DEPTH_UNSUPPORTED || what == DEPTH_INVALID_UNSUPPORTED =>
+        {
+            return Err(StateError::Warn(what.to_string()));
         }
         Err(JsonError::Unsupported(what)) => {
             return Err(StateError::Crash(format!(

@@ -942,11 +942,18 @@ is read after every variable check, when the CRL cache is built.
    check. Python sends its CRL fetches through the proxy. Tests `proxy_environment_refused`,
    `proxy_names_in_any_case_refused`.
 6. **The CRL order state file** (`GATE_CRL_STATE_FILE`, Task 9b): a document Python reads but this gate can't
-   hold (a lone surrogate in a string, nesting past 127 levels) or one that kills Python at import (`KeyError:
-   'number'` for a matched entry without it, `OverflowError` for an int `this_update` beyond a float) →
+   hold (a lone surrogate in a string) or one that kills Python at import (`KeyError: 'number'` for a matched
+   entry without it, `OverflowError` for an int `this_update` beyond a float) →
    `group-gate: the CRL order state <path> can't be used (<why>) — refusing to start` on stderr, exit 1, before
    `listening on`. Every other unreadable / corrupt state is Python's one WARNING and a fresh start. Scenarios
    `state_file_lone_surrogate`, `state_file_crashes_python` (`certs.json` `crl_refresh`).
+   Nesting past 127 levels (`pyjson::MAX_DEPTH`) is not a refusal (integration review M5): one WARNING
+   `group-gate: WARNING the CRL order state <path> is unreadable or corrupt (nesting deeper than 127 levels[ before
+   a JSON syntax error]); starting fresh` and a fresh order, as Python's for a document of the wrong shape. Where
+   Python would still have loaded the order (a valid entry with a deep extra value) or died at import
+   (`RecursionError` past its own stack), this gate starts with a fresh order instead: accepted, the file is the
+   gate's own, a restore drops it anyway, and refusing to start would take every sign-in down. Test
+   `state_file_nested_past_127_levels_warns_and_starts_fresh` (`tests/crl_refresh.rs`).
 
 ## Notes for later tasks
 

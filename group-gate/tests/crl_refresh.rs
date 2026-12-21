@@ -549,3 +549,61 @@ fn crl_verify_mutations() {
         "{read} read by both, {refused} refused by both, {same_text} with Python's exact text"
     );
 }
+
+/// Integration review M5: a state file nested past pyjson's 127 levels is
+/// Python's one WARNING and a fresh order, never a refused start (Python
+/// reads such a file, or refuses it, on its own deeper stack; the file is
+/// the gate's own, and a restore drops it anyway).
+#[test]
+fn state_file_nested_past_127_levels_warns_and_starts_fresh() {
+    let dir = temp_dir();
+    let url = "http://vault:8200/v1/pki_int/crl";
+    let key = "0".repeat(64);
+    let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+    let docs = [
+        // A valid entry with a deep extra value (Python loads the order).
+        format!(
+            "{{\"version\": 1, \"lists\": {{\"full {url}\": {{\"ca_key\": \"{key}\", \"issuer\": \"CN=x\", \
+\"number\": 7, \"this_update\": 1.0, \"x\": {}}}}}}}",
+            deep(200)
+        ),
+        // A deep document of the wrong shape (Python: its WARNING).
+        deep(5000),
+        // A deep text json.loads refuses (truncated).
+        "[".repeat(300),
+    ];
+    for (i, doc) in docs.iter().enumerate() {
+        let path = format!("{dir}/crl-order-{i}.json");
+        std::fs::write(&path, doc).unwrap();
+        let mut logs = Vec::new();
+        let cache =
+            CrlCache::with_state_file(&[url.to_string()], 60.0, &[], &path, &mut |l| logs.push(l))
+                .unwrap_or_else(|e| panic!("doc {i}: refused to start: {e}"));
+        assert_eq!(logs.len(), 1, "doc {i}: {logs:?}");
+        assert!(
+            logs[0].starts_with(&format!(
+                "group-gate: WARNING the CRL order state {path} is unreadable or corrupt (nesting deeper than 127 levels"
+            )) && logs[0].ends_with("); starting fresh"),
+            "doc {i}: {}",
+            logs[0]
+        );
+        let st = &cache.states()[0];
+        assert!(
+            st.number.is_none() && st.this_update.is_none() && st.ca_key.is_none(),
+            "doc {i}: a fresh order"
+        );
+    }
+    // 127 levels is still read as a document (the depth limit itself).
+    let path = format!("{dir}/crl-order-127.json");
+    std::fs::write(&path, deep(127)).unwrap();
+    let mut logs = Vec::new();
+    CrlCache::with_state_file(&[url.to_string()], 60.0, &[], &path, &mut |l| logs.push(l)).unwrap();
+    assert_eq!(
+        logs,
+        vec![format!(
+            "group-gate: WARNING the CRL order state {path} is unreadable or corrupt \
+(ValueError: not a version 1 document with a lists object); starting fresh"
+        )]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
