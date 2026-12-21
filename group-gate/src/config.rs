@@ -5,11 +5,13 @@
 //! The order is Python's: `GATE_PORT` (`int()`), `GATE_OPENED_GID`
 //! (`int()`), `GATE_CRL_REFRESH_SECONDS` (`float()`), `_reserved_nets`,
 //! `vpn_mode_from_env`, then `startup_problem()` (domain, old CRL
-//! variables, log port, prune days). Rust-only refusals come after every
-//! Python check, so whenever Python refuses, Rust refuses with Python's
-//! exact text: pathological numbers Python accepts (provisional, awaiting a
-//! ruling), then R9 (CRL URLs other than `http://`). A value that isn't
-//! UTF-8 is refused as it is read (I3).
+//! variables, log port, prune days). The Rust-only refusals of the values
+//! read (pathological numbers Python accepts — a Rust-only refusal by
+//! ruling —, then R9: CRL URLs other than `http://`, then the proxy
+//! variables) come after every Python check, so whenever Python refuses a
+//! valid-UTF-8 environment, Rust refuses with Python's exact text. The one
+//! exception is a value that isn't UTF-8 (I3): it is refused as it is read,
+//! so it can come before a Python refusal of a later variable.
 
 use crate::hosts::valid_hostname;
 use crate::policy::sibling_file;

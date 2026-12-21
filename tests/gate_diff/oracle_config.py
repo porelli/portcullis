@@ -332,19 +332,19 @@ def _expected_rust(env, py):
         raise RuntimeError(f"unexplained traceback for env {env!r}")
     cfg = py["config"]
     port, gid, refresh = cfg["listen_port"], cfg["opened_gid"], float(cfg["crl_refresh_seconds"])
-    provisional = "I5 pathological value Python accepts: Rust refuses (PROVISIONAL, awaiting the controller's ruling)"
+    rust_only = "I5 pathological value Python accepts: Rust-only refusal (ruling)"
     if not 1 <= port <= 65535:
         return ({"outcome": "import",
                  "text": f"ERROR: GATE_PORT: {env.get('GATE_PORT', '8080')!r} must be a port number from 1 to 65535"},
-                provisional)
+                rust_only)
     if not 0 <= gid <= 4294967294:
         return ({"outcome": "import",
                  "text": f"ERROR: GATE_OPENED_GID: {env.get('GATE_OPENED_GID', '10001')!r} "
-                         "must be a group id from 0 to 4294967294"}, provisional)
+                         "must be a group id from 0 to 4294967294"}, rust_only)
     if not (refresh > 0 and refresh != float("inf")):
         return ({"outcome": "import",
                  "text": f"ERROR: GATE_CRL_REFRESH_SECONDS: {env.get('GATE_CRL_REFRESH_SECONDS', '60')!r} "
-                         "must be a positive finite number of seconds"}, provisional)
+                         "must be a positive finite number of seconds"}, rust_only)
     if any(not u.startswith("http://") for u in cfg["crl_urls"] + cfg["delta_crl_urls"]):
         return {"outcome": "import", "text": R9_TEXT}, "R9: Python accepts any CRL URL scheme"
     return {"outcome": "ok"}, None

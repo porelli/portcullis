@@ -896,9 +896,12 @@ This document tracks the porting progress from the Python implementation to Rust
   `group-gate: <text> — refusing to start` (`ConfigError`'s `Display`).
 
 Order = Python's: `GATE_PORT`, `GATE_OPENED_GID`, `GATE_CRL_REFRESH_SECONDS`,
-`_reserved_nets`, `vpn_mode_from_env`, `startup_problem()`. Rust-only refusals run
-after all of them, so whenever Python refuses, Rust refuses with Python's text
-(combined-failure vectors in `startup.json`).
+`_reserved_nets`, `vpn_mode_from_env`, `startup_problem()`. The Rust-only refusals of values read (start-up
+differences 1, 4 and 5 below) run after all of them, so whenever Python refuses an environment whose values are
+all UTF-8, Rust refuses with Python's text (combined-failure vectors in `startup.json`). Two refusals don't follow
+that order: a value that isn't UTF-8 (difference 2) is refused when its variable is read, so it can come before a
+Python refusal of a later variable (both refuse to start; the text differs), and the CRL order state (difference 6)
+is read after every variable check, when the CRL cache is built.
 
 ## Start-up differences (Rust refuses, the outcome is never more permissive)
 
@@ -916,7 +919,7 @@ after all of them, so whenever Python refuses, Rust refuses with Python's text
    different text (tracebacks aren't comparable). Accepted text is exactly `int()` /
    `float()`'s (whitespace kinds, underscores, signs, non-ASCII digits, inf/nan words,
    the 4300-digit limit) — `pynum.json`.
-4. **I5: pathological values Python accepts — PROVISIONAL, awaiting the controller's ruling**:
+4. **I5: pathological values Python accepts — Rust-only refusal (ruling)**:
    - `GATE_PORT` outside 1–65535 → `ERROR: GATE_PORT: '<v>' must be a port number from 1 to 65535`.
      Python: 0 binds a random port; others raise `OverflowError: bind(): port must be 0-65535.`
      after the start-up lines are printed (the gate dies).
