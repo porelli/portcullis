@@ -54,6 +54,7 @@ use crate::vpn::{
     client_address, VpnDevice, VpnGate, VpnLoader, VPN_AUTH_PATH, VPN_PORTAL_PATH,
     VPN_PUBLIC_GUARD_PATH, VPN_REQUIRED_TEXT,
 };
+use hyper::header::{HeaderName, HeaderValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -254,14 +255,21 @@ pub fn decide(req: &GateRequest, st: &State, now: f64) -> Decision {
 }
 
 /// `send_header` encodes each value as latin-1 and raises past U+00FF:
-/// such a decision is a 500, never sent.
-fn header_check(d: Decision) -> Option<Decision> {
-    let ok = |hs: &[(String, String)]| {
-        hs.iter()
-            .all(|(k, v)| latin1_encode(k).is_some() && latin1_encode(v).is_some())
+/// such a decision is a 500, never sent. A header the server can't send
+/// either (a name that isn't a token, a value byte below 0x20 other than
+/// TAB, or DEL: hyper's `HeaderName` / `HeaderValue` refuse it) is the same
+/// 500, decided here so `answer()` counts and logs it like R8 (source
+/// review M1) instead of `to_response` swapping in a silent 500.
+pub fn header_check(d: Decision) -> Option<Decision> {
+    let sendable = |k: &str, v: &str| {
+        let name = latin1_encode(k).is_some_and(|b| HeaderName::from_bytes(&b).is_ok());
+        let value = latin1_encode(v).is_some_and(|b| HeaderValue::from_bytes(&b).is_ok());
+        name && value
     };
+    let ok = |hs: &[(String, String)]| hs.iter().all(|(k, v)| sendable(k, v));
     match &d {
         Decision::Allow { headers } | Decision::Page { headers, .. } if !ok(headers) => None,
+        Decision::Plain { content_type, .. } if !sendable("Content-Type", content_type) => None,
         _ => Some(d),
     }
 }

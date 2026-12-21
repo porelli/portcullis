@@ -36,6 +36,11 @@ use tokio::sync::Semaphore;
 /// R6's limits.
 pub const MAX_CONNECTIONS: usize = 1024;
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// A whole connection's deadline from its accept (source review M2): a
+/// peer that sends its GET and never reads the answer can't hold one of
+/// the `MAX_CONNECTIONS` slots past it (the log port's
+/// `LOG_REQUEST_DEADLINE`). Past it the connection is closed.
+pub const CONNECTION_DEADLINE: Duration = Duration::from_secs(30);
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;
 pub const MAX_HEADERS: usize = 100;
 
@@ -128,7 +133,9 @@ pub fn to_response(d: Decision) -> Response<Full<Bytes>> {
                 map.append(n, v);
             }
             // A header line hyper can't carry (a CR / LF in it): Python
-            // would send it broken; never send a partial answer.
+            // would send it broken; never send a partial answer. A
+            // backstop only: `handler::header_check` already turned such
+            // a decision into `Internal` (counted and logged by `answer`).
             _ => return internal_response(),
         }
     }
@@ -280,12 +287,13 @@ fn has_body(req: &Request<Incoming>) -> bool {
     req.body().size_hint().upper() != Some(0)
 }
 
-/// The connection cap and the head deadline (R6's values by default;
-/// tests use small ones).
+/// The connection cap, the head deadline and the connection deadline (R6's
+/// values and `CONNECTION_DEADLINE` by default; tests use small ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerLimits {
     pub max_connections: usize,
     pub header_read_timeout: Duration,
+    pub connection_deadline: Duration,
 }
 
 impl Default for ServerLimits {
@@ -293,6 +301,7 @@ impl Default for ServerLimits {
         ServerLimits {
             max_connections: MAX_CONNECTIONS,
             header_read_timeout: HEADER_READ_TIMEOUT,
+            connection_deadline: CONNECTION_DEADLINE,
         }
     }
 }
@@ -363,7 +372,7 @@ pub async fn serve_with(
                     Ok::<_, std::convert::Infallible>(resp)
                 }
             });
-            let _ = hyper::server::conn::http1::Builder::new()
+            let conn = hyper::server::conn::http1::Builder::new()
                 // Python writes the names as given ("Content-Type"); the
                 // case never matters to a client.
                 .title_case_headers(true)
@@ -376,8 +385,10 @@ pub async fn serve_with(
                 // One request per connection, as Python's HTTP/1.0
                 // server: the captured head is that request's.
                 .keep_alive(false)
-                .serve_connection(TokioIo::new(io), service)
-                .await;
+                .serve_connection(TokioIo::new(io), service);
+            // The whole connection within its deadline: dropping the
+            // future closes the socket and frees the slot (`_permit`).
+            let _ = tokio::time::timeout(limits.connection_deadline, conn).await;
         });
     }
 }

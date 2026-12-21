@@ -12,12 +12,12 @@
 use group_gate::config::Config;
 use group_gate::decision::Decision;
 use group_gate::decision::GateRequest;
-use group_gate::handler::{decide, State};
+use group_gate::handler::{decide, header_check, State};
 use group_gate::metrics::Metrics;
 use group_gate::opened_log::LogSink;
 use group_gate::server::{
-    install_panic_hook, raw_header_lines, serve_with, Decider, ServerLimits, HEADER_READ_TIMEOUT,
-    MAX_CONNECTIONS, MAX_HEADERS, MAX_HEAD_BYTES,
+    install_panic_hook, raw_header_lines, serve_with, Decider, ServerLimits, CONNECTION_DEADLINE,
+    HEADER_READ_TIMEOUT, MAX_CONNECTIONS, MAX_HEADERS, MAX_HEAD_BYTES,
 };
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -257,7 +257,8 @@ fn r6_limits_are_the_rulings() {
         ServerLimits::default(),
         ServerLimits {
             max_connections: 1024,
-            header_read_timeout: Duration::from_secs(10)
+            header_read_timeout: Duration::from_secs(10),
+            connection_deadline: Duration::from_secs(30),
         }
     );
     assert_eq!(
@@ -265,9 +266,16 @@ fn r6_limits_are_the_rulings() {
             MAX_CONNECTIONS,
             HEADER_READ_TIMEOUT,
             MAX_HEAD_BYTES,
-            MAX_HEADERS
+            MAX_HEADERS,
+            CONNECTION_DEADLINE
         ),
-        (1024, Duration::from_secs(10), 64 * 1024, 100)
+        (
+            1024,
+            Duration::from_secs(10),
+            64 * 1024,
+            100,
+            Duration::from_secs(30)
+        )
     );
 }
 
@@ -288,6 +296,7 @@ fn r6_connection_cap() {
         ServerLimits {
             max_connections: 4,
             header_read_timeout: Duration::from_secs(60),
+            connection_deadline: Duration::from_secs(120),
         },
         None,
     );
@@ -323,6 +332,82 @@ fn r6_header_read_timeout() {
         "{took:?}"
     );
     assert!(!String::from_utf8_lossy(&out).contains(" 200 "));
+}
+
+/// Source review M2: a connection past its deadline is closed and its slot
+/// freed, whatever it is waiting on (here a decision that takes longer;
+/// in the field, a peer that never reads the answer).
+#[test]
+fn connection_deadline_closes_and_frees_the_slot() {
+    let slow: Decider = Arc::new(|req: &GateRequest, st: &State, now: f64| {
+        if req.path == "/slow" {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        decide(req, st, now)
+    });
+    let r = start_with(
+        "deadline",
+        ServerLimits {
+            max_connections: 1,
+            header_read_timeout: Duration::from_secs(10),
+            connection_deadline: Duration::from_millis(800),
+        },
+        Some(slow),
+    );
+    let t = Instant::now();
+    let ans = get(r.addr, "/slow");
+    let took = t.elapsed();
+    assert_eq!(ans, "", "closed without an answer");
+    assert!(
+        took >= Duration::from_millis(700) && took < Duration::from_millis(2500),
+        "{took:?}"
+    );
+    // The one slot is free again (the slow decision still runs).
+    let ans = get(r.addr, "/healthz");
+    assert!(ans.starts_with("HTTP/1.1 200 "), "{ans}");
+}
+
+/// Source review M1: a header hyper can't send (a control byte, DEL, a
+/// name that isn't a token) makes the decision `Internal` in the handler,
+/// so it is counted and logged like R8, never a silent 500.
+#[test]
+fn unsendable_header_is_internal_counted_and_logged() {
+    let allow = |k: &str, v: &str| Decision::Allow {
+        headers: vec![(k.to_string(), v.to_string())],
+    };
+    for (k, v) in [
+        ("X-Forwarded-User", "a\u{1}b"),
+        ("X-Forwarded-User", "a\u{7f}b"),
+        ("X-Forwarded-User", "a\nb"),
+        ("X-Forwarded User", "ab"),
+        ("X-Forwarded-User", "a\u{100}"),
+    ] {
+        assert!(header_check(allow(k, v)).is_none(), "{k:?}: {v:?}");
+    }
+    for v in ["a\tb", "caf\u{e9}", "", "a b"] {
+        assert!(
+            header_check(allow("X-Forwarded-User", v)).is_some(),
+            "{v:?}"
+        );
+    }
+    let bad: Decider = Arc::new(|req: &GateRequest, st: &State, now: f64| {
+        if req.path == "/bad-header" {
+            return header_check(Decision::Allow {
+                headers: vec![("X-Forwarded-User".into(), "a\u{1}b".into())],
+            })
+            .unwrap_or(Decision::Internal { endpoint: "gate" });
+        }
+        decide(req, st, now)
+    });
+    let r = start_with("badheader", ServerLimits::default(), Some(bad));
+    let ans = get(r.addr, "/bad-header");
+    assert!(ans.starts_with("HTTP/1.1 500 "), "{ans}");
+    assert!(ans.ends_with("\r\n\r\ninternal error\n"), "{ans}");
+    assert!(r.st.render_metrics().contains("group_gate_panics_total 1"));
+    assert_eq!(
+        r.logs.lock().unwrap().clone(),
+        vec!["group-gate: ERROR: request handler panicked (gate)".to_string()]
+    );
 }
 
 /// Header names reach the decision as written on the wire (hyper
