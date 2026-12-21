@@ -676,6 +676,15 @@ impl Replay {
     /// lists in order, the order state saved, the first-read check once
     /// every list was read); its lines wait in `pending` for the recorded
     /// ones.
+    ///
+    /// A copy of the production loop: `src/crl.rs:CrlCache::run_forever`
+    /// (one `refresh`, then the first-read hook once `all_read()`), driven by
+    /// `src/server.rs:run_crl` with the hook `server.rs` builds in
+    /// `server::run` (`warn_crl_coverage`, which never fails, so the
+    /// "first-read check failed" line can't come from it here). The sleep
+    /// between passes is replaced by the recorded refresh lines. A change to
+    /// either function (its order, its hook, its lines) must be mirrored
+    /// here, or this replay tests a loop the gate no longer runs.
     fn refresh(&mut self, g: usize, t: f64) {
         let st = Arc::clone(&self.starts[g].st);
         let Some(cache) = st.crl.clone() else {

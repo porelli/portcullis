@@ -28,10 +28,14 @@ Every mention of them below is history. What they proved stays pinned in Rust:
     answer, none in an answer but the request's own echoed token headers and page;
   - the counts: exactly the recorded answers (`counts.sent`) and gate starts (`counts.pairs`), and the export
     itself pinned as literals: CI run 50896926517 (its seed), 6360 answers, 13141 requests (6744 /metrics
-    snapshots), 37 gate starts, 5483 log lines, 417 opened-log lines. It replaced the first export (CI run
-    50886212472, 7153 answers by whole-answer hash only, no log / opened log / metrics / secret scan).
+    snapshots), 37 gate starts, 5483 log lines, 417 opened-log lines.
   What it does not keep is the comparison itself (the Python side is gone): the answers and lines are the Rust
   gate's recorded ones, which the harness had proved equal to Python's or accepted.
+- `tests/diff_fixed_answers.rs` replays the first export too (`tests/vectors/diff_fixed_answers_50886212472.json`,
+  CI run 50886212472: 7153 answers in 14761 requests, 37 gate starts), answers only (it records no log, opened log
+  or secret scan): it is `tests/diff_fixed.rs` as it was at commit 3b1ebc2, unchanged but for its header, file name
+  and exact counts. Its requests were proven against the 3.15.2 oracle and can't be proven again, so it is kept
+  beside the newer export, never replaced.
 - `tests/pages.rs` `arch_and_gate_are_the_theme_copies` holds `ARCH_SVG` / `GATE_SVG` byte-equal to the login
   theme's `portcullis-arch.svg` / `portcullis-gate.svg` (Python's `test_arch_and_gate_are_the_theme_copies`).
 - The vendored parser's cryptography release has its own pin, `vendor/cryptography-x509.pin` (version + sdist

@@ -832,7 +832,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       # Includes tests/diff_fixed.rs: every answer of the last green
       # differential harness run (Python gate against this one, pass bar B;
-      # tests/vectors/diff_fixed.json) replayed through the real server.
+      # tests/vectors/diff_fixed.json, CI run 50896926517) replayed through
+      # the real server, and tests/diff_fixed_answers.rs: the first export's
+      # answers (CI run 50886212472), answers only.
       - name: Tests
         working-directory: group-gate
         run: cargo test --locked
