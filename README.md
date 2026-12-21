@@ -196,7 +196,7 @@ All guides are on the [documentation site](https://porelli.github.io/portcullis-
 ├── templates/                      # Hub-generated copies of enabled app templates (gitignored)
 ├── vault/                          # Vault server config (raft), auto-unseal entrypoint, enroll policy
 ├── secrets/                        # Vault root token, unseal key, enroll AppRole creds (gitignored, 0700)
-├── tests/                          # Unit tests (CLI, shell libs, group-gate); e2e/ browser login test (CI); gate_diff/ the Rust gate's oracle (python/) and differential harness
+├── tests/                          # Unit tests (CLI, shell libs); e2e/ browser login test (CI)
 ├── enroll/                         # Setup links + certificate issuing for the Hub (Go)
 │   ├── main.go
 │   ├── Dockerfile

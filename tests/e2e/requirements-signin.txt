@@ -2,9 +2,10 @@
 # checks of the browser-certificate cases; e2e-vpn: X25519 keys; e2e-ssh),
 # with cffi and pycparser that come with it. Its own file like
 # requirements-totp.txt (P8): requirements.txt is unhashed, this one is
-# installed with --require-hashes --only-binary=:all:. The same pins as the
-# Python gate's (tests/gate_diff/python/requirements.txt); Dependabot (pip)
-# updates it; by hand (hashes of every wheel, any platform):
+# installed with --require-hashes --only-binary=:all:. Its cryptography is
+# the release group-gate's vendored parser comes from
+# (group-gate/tests/lockstep.rs); Dependabot (pip) updates it; by hand
+# (hashes of every wheel, any platform):
 #   printf 'cryptography==X\n' | uv pip compile --universal \
 #     --python-version 3.12 --generate-hashes --no-header --no-annotate - -o tests/e2e/requirements-signin.txt
 cffi==2.1.1 ; platform_python_implementation != 'PyPy' \

@@ -333,30 +333,6 @@ jobs:
         run: HELM="$RUNNER_TEMP/k8s-tools/helm" bash .github/ci/traefik-authloop.sh
       - name: shell library tests (.env, proxy network, revocation sync, pki setup)
         run: bash tests/test_shell_libs.sh
-      # The Python gate's pins (tests/gate_diff/python/requirements.txt,
-      # hashes: the Rust gate's oracle, R13); pip's wheel cache saved on main only.
-      - name: Restore the group-gate pip cache
-        id: gg-pip-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: group-gate-pip-${{ runner.os }}-${{ hashFiles('tests/gate_diff/python/requirements.txt') }}
-      - name: Install group-gate's dependencies (pinned, hashes)
-        run: |
-          python3 -m venv /tmp/gg-venv
-          /tmp/gg-venv/bin/pip install --quiet --disable-pip-version-check \
-            --require-hashes --only-binary=:all: -r tests/gate_diff/python/requirements.txt
-      - name: Save the group-gate pip cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gg-pip-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ steps.gg-pip-cache.outputs.cache-primary-key }}
-      # In the Python gate's own image: its behaviour depends on the Python
-      # version (the oracle vectors and gate-diff run there too).
-      - name: group-gate unit tests (in the Python gate's image)
-        timeout-minutes: 10
-        run: bash .github/ci/unit-tests-group-gate.sh
       # The Keycloak login theme's favicon and mark are byte copies of the
       # branding sources (sha256 pinned in the test).
       - name: branding copies
@@ -466,32 +442,32 @@ jobs:
       # e2e_filesharing's run_op (busy-409 retry, scrubbing) on a fake Hub:
       # stdlib only, no stack.
       - name: e2e helper unit tests (e2e_fsops)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_fsops.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_fsops.py
       # e2e_mail's pure helpers (network-abort retries, the switch's
       # voided rows): stdlib only, no stack.
       - name: e2e helper unit tests (e2e_mailcheck)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_mailcheck.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_mailcheck.py
       # E2E_SCENARIOS (the `scenarios` input): names, setup, the needs()
       # closure, the per-job check (tests/e2e/scenarios.py; stdlib only).
       - name: e2e scenario filter unit tests (scenarios.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_scenarios.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_scenarios.py
       # e2e-ha-vm's pure helpers: the writer log's one-history check, etcd
       # member names, redaction, the WireGuard route parse, victim rotation.
       - name: e2e-ha-vm helper unit tests (e2e_ha_vm.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_ha_vm.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_ha_vm.py
       - name: e2e-ha-vm failure evidence redaction (tests/test_redact_artifacts.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_redact_artifacts.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_redact_artifacts.py
       # e2e_ha.py's HubAPI.wait_serving: re-forwards after a refusal, 503
       # "standing by" isn't serving (k3d run 46159195822, ha_n_minus_1).
       - name: e2e-ha helper unit tests (e2e_ha.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_ha.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_ha.py
       # The local runner's ::add-mask:: (never written, values *** after).
       - name: local CI runner masking unit tests (steps.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_local_steps.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_local_steps.py
       # Job wg never keeps a worker agent's series (server-labelled);
       # job link keeps only wg_link_* / portcullis_agent_* (contract §17.2).
       - name: Prometheus relabel rules (worker metrics)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_prometheus_relabel.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_prometheus_relabel.py
       - name: Tool versions (the compose / jq checks depend on them)
         run: docker compose version && jq --version && yq --version
       - name: compose files are valid with a generated .env
@@ -517,7 +493,7 @@ jobs:
             [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
             [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
           done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile tests/gate_diff/python/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
             if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
           done
           # One Go builder (tag and digest) for every locally built Go service.
@@ -533,10 +509,9 @@ jobs:
           # HUB_IMAGE / KEYCLOAK_IMAGE defaults are exempt.
           UNQ="$(tests/lint_images.sh)" || true
           [ -z "$UNQ" ] || { echo "UNQUALIFIED image names (use docker.io/library/… or <registry>/…):"; echo "$UNQ"; bad=1; }
-          # The Python gate's (the oracle's) and the e2e venvs' cryptography
-          # deps: exact pins with hashes, installed with --require-hashes.
-          grep -q -- '--require-hashes' tests/gate_diff/python/Dockerfile || { echo "tests/gate_diff/python/Dockerfile installs without --require-hashes"; bad=1; }
-          for req in tests/gate_diff/python/requirements.txt tests/e2e/requirements-signin.txt; do
+          # The e2e venvs' cryptography deps: exact pins with hashes,
+          # installed with --require-hashes.
+          for req in tests/e2e/requirements-signin.txt; do
             if grep -vE '^\s*(#|$|--hash=sha256:[0-9a-f]{64})' "$req" | grep -vE '^[A-Za-z0-9._-]+==[^ ]+( ;.*)? \\$'; then
               echo "$req: not an exact pin with hashes"; bad=1
             fi
@@ -814,13 +789,11 @@ jobs:
           CGO_ENABLED=1 go test -race ./...
 
 
-  # Also runs when only gate-diff is named: gate-diff needs its binary.
   gate-rust:
     needs: jobs-input
     if: >-
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust ')
-      || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -857,31 +830,17 @@ jobs:
       - name: Clippy
         working-directory: group-gate
         run: cargo clippy --locked --all-targets -- -D warnings
+      # Includes tests/diff_fixed.rs: every answer of the last green
+      # differential harness run (Python gate against this one, pass bar B;
+      # tests/vectors/diff_fixed.json) replayed through the real server.
       - name: Tests
         working-directory: group-gate
         run: cargo test --locked
-      - name: PORTING.md maps every Python test
-        run: python3 -I tests/gate_diff/check_porting_tests.py --strict
       - name: Build Docker image
         working-directory: group-gate
         run: docker build -t portcullis-group-gate:test .
       - name: The image's /data is 10003:10001 0750
         run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
-      # The image's own static binary (exactly what ships) for gate-diff.
-      - name: Copy the binary out of the image
-        run: |
-          mkdir -p /tmp/gate-rust
-          id="$(docker create portcullis-group-gate:test)"
-          docker cp "$id:/usr/local/bin/group-gate" /tmp/gate-rust/group-gate
-          docker rm "$id" >/dev/null
-          sha256sum /tmp/gate-rust/group-gate
-      - name: Upload the binary for gate-diff
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: group-gate-rust
-          path: /tmp/gate-rust/group-gate
-          if-no-files-found: error
-          retention-days: 3
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -891,44 +850,6 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-  # The group-gate differential harness (spec "Proof of equality" §2, pass
-  # bar B; tests/gate_diff/run.py): gate-rust's binary (out of its image)
-  # against the Python gate (tests/gate_diff/python/group-gate.py, the
-  # oracle, R13) on one fixture tree. Everything Python runs in the Python
-  # gate's own pinned image (tests/gate_diff/python/Dockerfile's FROM, its
-  # hashed requirements): the oracle vectors must regenerate byte for byte
-  # (R4; oracle_http needs 127.0.0.1 sockets), the harness's self-test, then
-  # the run: seed = the run id (printed; GATE_DIFF_SEED=<id> repeats it),
-  # 5000 generated requests at most within 300 s (R5). The report (no
-  # request bodies, header values hashed) and any candidate accepted cases
-  # are uploaded.
-  gate-diff:
-    needs: [jobs-input, gate-rust]
-    if: >-
-      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-diff ')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Download gate-rust's binary
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: group-gate-rust
-          path: /tmp/gate-rust
-      - name: Oracle vectors, the harness self-test and the differential run (in the Python gate's image)
-        timeout-minutes: 20
-        env:
-          GATE_DIFF_SEED: ${{ github.run_id }}
-        run: bash .github/ci/gate-diff.sh
-      - name: Upload the report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gate-diff-report
-          path: gate-diff-report/
-          if-no-files-found: ignore
-          retention-days: 14
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):

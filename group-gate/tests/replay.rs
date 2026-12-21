@@ -1,8 +1,9 @@
-//! Every request tests/test_group_gate.py sends to the Python gate,
+//! Every request tests/test_group_gate.py sent to the Python gate,
 //! replayed through `handler::decide` (Task 14 Step 1).
 //!
-//! `tests/vectors/requests.json` is written by
-//! `tests/gate_diff/record_requests.py`. It runs the whole Python suite with
+//! `tests/vectors/requests.json` was written by
+//! `tests/gate_diff/record_requests.py` (deleted with the Python gate and
+//! its suite in plan Task 20: the file is fixed now). It ran the whole Python suite with
 //! `Handler.do_GET` wrapped and records, for each request in the order it was
 //! handled:
 //! - the request;

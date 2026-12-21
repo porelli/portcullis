@@ -21,7 +21,7 @@ qualified() {
   case "${1%%/*}" in *.*|*:*|localhost) return 0 ;; esac
   return 1
 }
-for f in */Dockerfile tests/gate_diff/python/Dockerfile "$@"; do
+for f in */Dockerfile "$@"; do
   [ -f "$f" ] || continue
   stages=" "
   while IFS=: read -r n line; do

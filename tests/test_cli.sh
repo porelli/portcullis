@@ -1857,7 +1857,7 @@ except (OSError, subprocess.CalledProcessError):
         for base, _, names in os.walk(p):
             files += [os.path.relpath(os.path.join(base, n), root) for n in names]
 for f in sorted(set(files)):
-    if f in SKIP or f.startswith("tests/gate_diff/"):
+    if f in SKIP:
         continue
     try:
         with open(os.path.join(root, f), encoding="utf-8") as fh:
@@ -2067,10 +2067,10 @@ expect_eq "no router in docker-compose.yml routes enroll.<domain> except enroll-
   'traefik.http.routers.enroll-invite.rule: Host(`enroll.${PORTCULLIS_DOMAIN:-portcullis.local}`) && PathPrefix(`/invite/`)'
 expect_eq "no enroll or enroll-self router labels left" \
   "$(grep -cE 'traefik\.http\.routers\.enroll(-self)?\.' "$DC" || true)" 0
-# (the Rust gate's port of test_group_gate.py's no_authenticated_endpoint and
+# (the Rust gate's port of the Python suite's no_authenticated_endpoint and
 # the requests that suite recorded may name it: they check it is no gate path)
 expect_eq "no portcullis-self middleware and no \"/authenticated\" anywhere" \
-  "$(git -C "$ROOT_DIR" grep -lE 'portcullis-self|/authenticated' -- ':!CHANGELOG.md' ':!tests/test_cli.sh' ':!tests/test_group_gate.py' \
+  "$(git -C "$ROOT_DIR" grep -lE 'portcullis-self|/authenticated' -- ':!CHANGELOG.md' ':!tests/test_cli.sh' \
        ':!group-gate/tests/handler.rs' ':!group-gate/tests/vectors/requests.json' || true)" ""
 expect_eq "the Rust gate's tests name \"/authenticated\" only in no_authenticated_endpoint" \
   "$(git -C "$ROOT_DIR" grep -n '/authenticated' -- group-gate/tests/handler.rs | cut -d: -f2 | tr '\n' ' ')" \
