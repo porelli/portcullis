@@ -259,7 +259,7 @@ stage.
 | WireGuard | a boringtun-family `noise` layer: ruling D1 |
 | userspace TCP/IP | `smoltcp`: ruling D1 |
 | X25519 | `x25519-dalek` (key clamping kept as Go writes it) |
-| TLS client (agent metrics) | `rustls` (TLS 1.3 only, client certificate, roots = the node CA file alone) + webpki verification. Its outcome must equal Go's verify on the corpus (ruling D20) |
+| TLS client (agent metrics) | `rustls` (TLS 1.3 only, presents the node mTLS certificate, roots = the node CA file alone) + webpki verification. Its outcome must equal Go's verify on the corpus (ruling D20) |
 | PROXY v2 | `gocompat::proxyproto`: go-proxyproto v0.16's reader acceptance (v1 and v2, commands, families, TLV bounds, byte-at-a-time read through the buffered reader) and its exact writer bytes. `ppp` only as a fuzzing cross-check |
 | DNS | `gocompat::dns`: a hand port of the miekg/dns codec subset the resolver uses (ruling D19). `hickory-proto` only as a dev-dependency cross-check that every emitted message parses |
 | Prometheus | a hand-written exposition writer that reproduces promhttp's output for the Accept headers Prometheus sends, and `gocompat::expfmt` (the text parser with UTF-8 validation) for agent metrics (ruling D20) |
