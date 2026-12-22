@@ -29,7 +29,7 @@ impl Mismatches {
     /// Panics once, listing the count and the first 20 failures; zero
     /// vectors checked is a failure too (fail closed).
     pub fn finish(self, what: &str) {
-        assert!(self.total > 0, "{what}: zero vectors checked");
+        assert!(self.total > 0, "{what}: no vectors checked");
         if self.failures.is_empty() {
             println!("{what}: {} vectors, all match", self.total);
             return;
