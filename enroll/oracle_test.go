@@ -120,6 +120,7 @@ var oracleGenerators = []oracleGen{
 	{"valid_landing", generateValidLanding},
 	{"client_ip", generateClientIP},
 	{"rate_limit", generateRateLimit},
+	{"invite_flow", generateInviteFlow},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to

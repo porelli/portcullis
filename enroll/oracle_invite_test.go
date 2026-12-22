@@ -12,13 +12,19 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -299,4 +305,308 @@ func generateRateLimit(t *testing.T) {
 		})
 	}
 	writeVectors(t, "rate_limit", map[string]any{"fail_per_min": inviteFailPerMin, "scripts": scripts})
+}
+
+// ---------------------------------------------------------------- invite_flow
+
+// flowStep is one scripted request of the invite_flow transcript. The
+// placeholders in Target / Header / Body: {tok} (the last captured setup
+// link token), {tok0} (the first one), {cookie}, {code}, {api} (the Hub
+// API secret), {client} (the OIDC client secret), {challenge} (S256 of
+// {verifier}), {verifier}, {redirect} (the broker URI, query-escaped).
+// Capture names what to take from the answer: tok (the JSON url), cookie
+// (Set-Cookie), code (Location's code).
+type flowStep struct {
+	Name     string              `json:"name"`
+	Listener string              `json:"listener"` // public, internal, api, local
+	Method   string              `json:"method"`
+	Target   string              `json:"target"`
+	Header   [][2]string         `json:"header"`
+	Body     string              `json:"body"`
+	Capture  string              `json:"capture"`
+	Groups   map[string][]string `json:"groups"` // replaces the group answers (null = keep)
+	LDAPDown *bool               `json:"ldap_down,omitempty"`
+	KCDown   *bool               `json:"kc_down,omitempty"`
+	TOTPDown *bool               `json:"totp_down,omitempty"`
+	Advance  int64               `json:"advance,omitempty"` // seconds, before the request
+}
+
+// flowVerifier: the PKCE verifier of the script (a test value).
+const flowVerifier = "verifier-verifier-verifier-verifier-verifier"
+
+func flowScript() []flowStep {
+	t, f := true, false
+	same := [][2]string{{"Sec-Fetch-Site", "same-origin"}}
+	hub := [][2]string{{"Content-Type", "application/json"}, {"Authorization", "Bearer {api}"}}
+	js := [][2]string{{"Content-Type", "application/json"}}
+	formH := [][2]string{{"Content-Type", "application/x-www-form-urlencoded"}}
+	authz := "/invite/authorize?client_id=keycloak&code_challenge={challenge}&code_challenge_method=S256&nonce=n0&redirect_uri={redirect}&response_type=code&scope=openid&state=st"
+	tokenBody := func(secret, verifier string) string {
+		return "client_id=keycloak&client_secret=" + secret + "&code={code}&code_verifier=" + verifier + "&grant_type=authorization_code&redirect_uri={redirect}"
+	}
+	create := func(name, user string) flowStep {
+		return flowStep{Name: name, Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"` + user + `"}`, Capture: "tok"}
+	}
+	redeem := flowStep{Name: "redeem", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same, Capture: "cookie"}
+	authorize := flowStep{Name: "authorize", Listener: "public", Method: "GET", Target: authz, Header: [][2]string{{"Cookie", "portcullis_invite={cookie}"}}, Capture: "code"}
+	tok := func(name, secret, verifier string) flowStep {
+		return flowStep{Name: name, Listener: "internal", Method: "POST", Target: "/oidc/token", Header: formH, Body: tokenBody(secret, verifier)}
+	}
+	script := []flowStep{
+		// The full flow (TestInviteFullFlow's order).
+		create("create_first", "alice"),
+		{Name: "keep_first", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"alice","ttl":"2h","landing":"https://hub.example.org/x?y=1"}`, Capture: "tok"},
+		{Name: "show_revoked", Listener: "public", Method: "GET", Target: "/invite/{tok0}"},
+		{Name: "show", Listener: "public", Method: "GET", Target: "/invite/{tok}"},
+		{Name: "head_show", Listener: "public", Method: "HEAD", Target: "/invite/{tok}"},
+		{Name: "redeem_cross_site", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: [][2]string{{"Sec-Fetch-Site", "cross-site"}}},
+		{Name: "redeem_wrong_method", Listener: "public", Method: "PUT", Target: "/invite/{tok}", Header: same},
+		redeem,
+		{Name: "redeem_again", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same},
+		{Name: "authorize_bad_redirect", Listener: "public", Method: "GET", Target: strings.Replace(authz, "{redirect}", "https%3A%2F%2Fevil.example.com%2Fcb", 1), Header: [][2]string{{"Cookie", "portcullis_invite={cookie}"}}},
+		{Name: "authorize_no_cookie", Listener: "public", Method: "GET", Target: authz},
+		authorize,
+		{Name: "authorize_again", Listener: "public", Method: "GET", Target: authz, Header: [][2]string{{"Cookie", "portcullis_invite={cookie}"}}},
+		tok("token_wrong_secret", "wrong", flowVerifier),
+		tok("token_wrong_verifier", "{client}", "wrong-verifier"),
+		tok("token_burnt_code", "{client}", flowVerifier),
+		{Name: "token_basic_wrong", Listener: "internal", Method: "POST", Target: "/oidc/token", Header: append([][2]string{{"Authorization", "Basic a2V5Y2xvYWs6d3Jvbmc="}}, formH...), Body: "grant_type=authorization_code"},
+		{Name: "token_grant", Listener: "internal", Method: "POST", Target: "/oidc/token", Header: formH, Body: "client_id=keycloak&client_secret={client}&grant_type=password"},
+		{Name: "token_get", Listener: "internal", Method: "GET", Target: "/oidc/token"},
+		create("create_again", "bob"),
+		{Name: "show_bob", Listener: "public", Method: "GET", Target: "/invite/{tok}", Header: [][2]string{{"X-Forwarded-For", "198.51.100.7, 203.0.113.9"}}},
+		redeem,
+		authorize,
+		tok("token", "{client}", flowVerifier),
+		tok("token_reused", "{client}", flowVerifier),
+		{Name: "jwks", Listener: "internal", Method: "GET", Target: "/oidc/jwks"},
+
+		// The API's refusals.
+		{Name: "api_no_secret", Listener: "api", Method: "POST", Target: "/internal/invites", Header: js, Body: `{"username":"alice"}`},
+		{Name: "api_wrong_secret", Listener: "api", Method: "POST", Target: "/internal/invites", Header: [][2]string{{"Authorization", "Bearer wrong"}}, Body: `{"username":"alice"}`},
+		{Name: "api_basic", Listener: "api", Method: "POST", Target: "/internal/invites", Header: [][2]string{{"Authorization", "Basic {api}"}}, Body: `{"username":"alice"}`},
+		create("api_admin", "Admin"),
+		create("api_hub", "portcullis-hub"),
+		create("api_nobody", "nobody"),
+		create("api_carol", "carol"),
+		create("api_dave", "dave"),
+		create("api_name", "a=b"),
+		create("api_space", "  bob  "),
+		{Name: "api_unknown_key", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"alice","x":1}`},
+		{Name: "api_two_values", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"alice"} {"username":"bob"}`},
+		{Name: "api_bad_ttl", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"alice","ttl":"soon"}`},
+		{Name: "api_long_ttl", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"alice","ttl":"169h"}`},
+		{Name: "api_bad_landing", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"alice","landing":"https://p\u0130xel.example.org/"}`},
+		{Name: "api_get", Listener: "api", Method: "GET", Target: "/internal/invites", Header: hub},
+		{Name: "local_admin", Listener: "local", Method: "POST", Target: "/internal/invites", Header: js, Body: `{"username":"admin"}`, Capture: "tok"},
+		{Name: "local_authenticator", Listener: "local", Method: "POST", Target: "/internal/invites", Header: js, Body: `{"username":"admin","authenticator":true}`},
+		{Name: "local_hub", Listener: "local", Method: "POST", Target: "/internal/invites", Header: js, Body: `{"username":"portcullis-hub"}`},
+		{Name: "show_admin", Listener: "public", Method: "GET", Target: "/invite/{tok}"},
+
+		// The authenticator option and Keycloak failures.
+		{Name: "api_authenticator", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"bob","authenticator":true}`, Capture: "tok"},
+		{Name: "redeem_totp_down", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same, TOTPDown: &t},
+		{Name: "redeem_kc_down", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same, KCDown: &t, TOTPDown: &f},
+		{Name: "redeem_ldap_down", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same, KCDown: &f, LDAPDown: &t},
+		{Name: "redeem_promoted", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same, LDAPDown: &f, Groups: map[string][]string{"bob": {"grafana_admins", "ops_root"}}},
+		{Name: "redeem_cancelled", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same, Groups: map[string][]string{}},
+
+		// The promotion between redeem and authorize, and authorize and token.
+		create("create_carl", "bob"),
+		redeem,
+		{Name: "authorize_promoted", Listener: "public", Method: "GET", Target: authz, Header: [][2]string{{"Cookie", "portcullis_invite={cookie}"}}, Groups: map[string][]string{"bob": {"lldap_admin"}}},
+		{Name: "create_after", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"bob"}`, Capture: "tok", Groups: map[string][]string{}},
+		redeem,
+		authorize,
+		{Name: "token_promoted", Listener: "internal", Method: "POST", Target: "/oidc/token", Header: formH, Body: tokenBody("{client}", flowVerifier), Groups: map[string][]string{"bob": {"lldap_password_manager"}}},
+		{Name: "create_ldap_down", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"bob"}`, Capture: "tok", Groups: map[string][]string{}},
+		redeem,
+		{Name: "authorize_ldap_down", Listener: "public", Method: "GET", Target: authz, Header: [][2]string{{"Cookie", "portcullis_invite={cookie}"}}, LDAPDown: &t},
+
+		// Expiry and the rate limit (the last: it locks 127.0.0.1 out).
+		{Name: "create_short", Listener: "api", Method: "POST", Target: "/internal/invites", Header: hub, Body: `{"username":"alice","ttl":"1h"}`, Capture: "tok", LDAPDown: &f},
+		{Name: "show_expired", Listener: "public", Method: "GET", Target: "/invite/{tok}", Advance: 7200},
+		{Name: "show_malformed", Listener: "public", Method: "GET", Target: "/invite/short"},
+		{Name: "show_encoded", Listener: "public", Method: "GET", Target: "/invite/%2e%2e%2fetc"},
+	}
+	// Three failures so far in this minute: 17 more reach the budget.
+	steps := script
+	for i := range 17 {
+		steps = append(steps, flowStep{Name: "show_bad_" + strconv.Itoa(i), Listener: "public", Method: "GET", Target: "/invite/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"})
+	}
+	return append(steps,
+		flowStep{Name: "show_limited", Listener: "public", Method: "GET", Target: "/invite/{tok}"},
+		flowStep{Name: "redeem_limited", Listener: "public", Method: "POST", Target: "/invite/{tok}", Header: same},
+		flowStep{Name: "authorize_limited", Listener: "public", Method: "GET", Target: authz, Header: [][2]string{{"Cookie", "portcullis_invite={cookie}"}}},
+		flowStep{Name: "show_other_ip", Listener: "public", Method: "GET", Target: "/invite/{tok}", Header: [][2]string{{"X-Forwarded-For", "192.0.2.50"}}},
+		flowStep{Name: "show_next_minute", Listener: "public", Method: "GET", Target: "/invite/{tok}", Advance: 60},
+	)
+}
+
+// flowMask: the Date header's value, the id_token, the JWKS key's id and
+// coordinates and every 43-character base64url run (tokens, cookies,
+// codes, access tokens) masked, in that order; the Rust replay masks its
+// answers the same way (tests/invite.rs flow_mask).
+func flowMask(b []byte) []byte {
+	s := string(b)
+	if i := strings.Index(s, "\r\nDate: "); i >= 0 {
+		if j := strings.Index(s[i+2:], "\r\n"); j >= 0 {
+			s = s[:i+2] + "Date: *" + s[i+2+j:]
+		}
+	}
+	s = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`).ReplaceAllString(s, "<IDT>")
+	s = regexp.MustCompile(`"kid":"[A-Za-z0-9_-]{12}"`).ReplaceAllString(s, `"kid":"<KID>"`)
+	s = regexp.MustCompile(`"x":"[A-Za-z0-9_-]{43}","y":"[A-Za-z0-9_-]{43}"`).ReplaceAllString(s, `"x":"<X>","y":"<Y>"`)
+	var out strings.Builder
+	run := 0
+	isB64 := func(c byte) bool {
+		return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-'
+	}
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && isB64(s[i]) {
+			run++
+			continue
+		}
+		if run == 43 {
+			out.WriteString("<T>")
+		} else {
+			out.WriteString(s[i-run : i])
+		}
+		run = 0
+		if i < len(s) {
+			out.WriteByte(s[i])
+		}
+	}
+	return []byte(out.String())
+}
+
+var flowRemotePort = regexp.MustCompile(`remote=127\.0\.0\.1:[0-9]+`)
+
+type flowRecord struct {
+	flowStep
+	Response string `json:"response"` // hex, masked
+	Log      string `json:"log"`      // hex, the step's log lines (no timestamps), remote port masked
+}
+
+func generateInviteFlow(t *testing.T) {
+	s, _ := testInvites(t)
+	now := time.Unix(1766400000, 0)
+	s.now = func() time.Time { return now }
+	var mu sync.Mutex
+	groups := map[string][]string{}
+	ldapDown, kcDown, totpDown := false, false, false
+	defaultGroups := s.userGroups
+	s.userGroups = func(u string) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ldapDown {
+			return nil, errors.New("ldap down")
+		}
+		if g, ok := groups[u]; ok {
+			return g, nil
+		}
+		return defaultGroups(u)
+	}
+	s.protectedGroups = protectedGroupSet("ops_root", "/nonexistent")
+	s.requirePasskey = func(string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if kcDown {
+			return errors.New("keycloak down")
+		}
+		return nil
+	}
+	s.requireTotp = func(string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if totpDown {
+			return errors.New("totp down")
+		}
+		return nil
+	}
+	servers := map[string]*httptest.Server{
+		"public": httptest.NewServer(inviteMux(s)), "internal": httptest.NewServer(s.internalHandler()),
+		"api": httptest.NewServer(s.apiHandler(false)), "local": httptest.NewServer(s.apiHandler(true)),
+	}
+	defer func() {
+		for _, srv := range servers {
+			srv.Close()
+		}
+	}()
+	var logs bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	defer func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) }()
+
+	sum := sha256.Sum256([]byte(flowVerifier))
+	vars := map[string]string{
+		"{api}": testAPISecret, "{client}": testSecret, "{verifier}": flowVerifier,
+		"{challenge}": base64.RawURLEncoding.EncodeToString(sum[:]), "{redirect}": url.QueryEscape(s.redirectURI()),
+	}
+	subst := func(x string) string {
+		for k, v := range vars {
+			x = strings.ReplaceAll(x, k, v)
+		}
+		return x
+	}
+	var recs []flowRecord
+	for _, st := range flowScript() {
+		mu.Lock()
+		if st.Groups != nil {
+			groups = st.Groups
+		}
+		if st.LDAPDown != nil {
+			ldapDown = *st.LDAPDown
+		}
+		if st.KCDown != nil {
+			kcDown = *st.KCDown
+		}
+		if st.TOTPDown != nil {
+			totpDown = *st.TOTPDown
+		}
+		mu.Unlock()
+		now = now.Add(time.Duration(st.Advance) * time.Second)
+		var req strings.Builder
+		req.WriteString(st.Method + " " + subst(st.Target) + " HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n")
+		for _, h := range st.Header {
+			req.WriteString(h[0] + ": " + subst(h[1]) + "\r\n")
+		}
+		body := subst(st.Body)
+		if body != "" || st.Method == "POST" {
+			req.WriteString("Content-Length: " + strconv.Itoa(len(body)) + "\r\n")
+		}
+		req.WriteString("\r\n" + body)
+		c, err := net.Dial("tcp", strings.TrimPrefix(servers[st.Listener].URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		logs.Reset()
+		c.Write([]byte(req.String()))
+		resp, _ := io.ReadAll(c)
+		c.Close()
+		// The server's own log lines (none expected) are written before
+		// the answer is read in full.
+		got := string(resp)
+		switch st.Capture {
+		case "tok":
+			if m := regexp.MustCompile(`/invite/([A-Za-z0-9_-]{43})"`).FindStringSubmatch(got); m != nil {
+				if _, ok := vars["{tok0}"]; !ok {
+					vars["{tok0}"] = m[1]
+				}
+				vars["{tok}"] = m[1]
+			}
+		case "cookie":
+			if m := regexp.MustCompile(`Set-Cookie: portcullis_invite=([A-Za-z0-9_-]{43});`).FindStringSubmatch(got); m != nil {
+				vars["{cookie}"] = m[1]
+			}
+		case "code":
+			if m := regexp.MustCompile(`[?&]code=([A-Za-z0-9_-]{43})`).FindStringSubmatch(got); m != nil {
+				vars["{code}"] = m[1]
+			}
+		}
+		recs = append(recs, flowRecord{flowStep: st, Response: hex.EncodeToString(flowMask(resp)),
+			Log: hex.EncodeToString(flowRemotePort.ReplaceAll(logs.Bytes(), []byte("remote=127.0.0.1:*")))})
+	}
+	writeVectors(t, "invite_flow", map[string]any{"now": 1766400000, "domain": "example.org", "steps": recs})
 }
