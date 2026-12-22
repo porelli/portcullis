@@ -17,8 +17,8 @@ This document tracks the port of the Go forwarder to Rust.
 | `OpError.Error` (net.go:501), `SyscallError.Error` (os/error.go:54) | `gocompat::net::{listen_op_error_text, listen_error_text}` | `listen_error_texts`, `startup_vectors` |
 | `syscall.Errno.Error` (zerrors_linux_amd64.go, zerrors_linux_arm64.go) | `gocompat::syscall::errno_text` (the table of `target_arch`) | `errno_vectors_amd64`, `errno_vectors_arm64`, `errno_text_is_the_build_arch_table` |
 | `log.LstdFlags` prefix (UTC) | `gocompat::log::line` | `log_format_vectors` |
-
-| `run` (main.go): edge check, listen default, SplitHostPort, start line, signals | `forwarder::config::from_env`, `src/main.rs` | `startup_vectors`, `refuses_without_edge` |
+| `main` (main.go): `os.Exit(run(os.Getenv, os.Stderr))` | `src/main.rs` `main` (`std::process::exit(run().await)`) | `startup_vectors`, the harness's start-up cases, `diff_fixed` |
+| `run` (main.go): edge check, listen default, SplitHostPort, start line, signals | `forwarder::config::from_env`, `src/main.rs` `run` | `startup_vectors`, `refuses_without_edge`, the harness's start-up cases |
 | `Resolver.internetAddrList` (ipsock.go:249; LookupPort :261, empty host :284, `::` + 0.0.0.0 :293-299), `LookupPort` (lookup.go:415), `first(isIPv4)` (dial.go:910) | `forwarder::config` (`resolve_port`, `resolve_host`) | `startup_vectors`, `listen_vectors` |
 | `ListenConfig.Listen` (dial.go:899), `listenMPTCP` (mptcpsock_linux.go:76), `initMPTCPavailable` (:36), `favoriteAddrFamily` (ipsock_posix.go:140), `probe` (ipsock_posix.go:28), `socket` (sock_posix.go:18), `listenStream` (sock_posix.go:147), `setDefaultSockopts` / `setDefaultListenerSockopts` (sockopt_linux.go:12, :26), `ipToSockaddrInet4/6` (ipsock_posix.go:176, :189), `maxListenerBacklog` (sock_linux.go:33) | `forwarder::listen::bind` | `startup_vectors`, `listen_vectors`, `listen_socket_like_go`, `listen::tests` |
 | `serve` (main.go): accept loop, stop = listener closed, `time.Sleep(50ms)` on an accept error; `poll.FD.Accept` (internal/poll/fd_unix.go:599: EINTR / ECONNABORTED retried); `netFD.accept` (net/fd_unix.go:148: addresses at accept) | `forwarder::serve::serve`, `ACCEPT_BACKOFF`, `MAX_CONNECTIONS` (D12) | `forwards_with_header`, `client_reset_before_dial_closes_both`, `over_cap_connection_closed_at_once`, `dual_stack_ipv4_client_gets_tcpv4_header` |
@@ -34,6 +34,20 @@ This document tracks the port of the Go forwarder to Rust.
 | `TestForwardsWithHeader` | `tests/forward.rs::forwards_with_header` |
 | `TestHalfCloseSplice` | `tests/forward.rs::half_close_splice` |
 | `TestEdgeDownClosesClient` | `tests/forward.rs::edge_down_closes_client` |
+
+CI checks the Go-test table: `.github/ci/porting-go-tests.sh forwarder` (job `forwarder-diff`) lists every `func Test…` of `*_test.go` but `TestOracle` (the vector generator) and every literal `t.Run` subtest, and fails on one without a row here.
+
+## Differential harness and replay
+
+`tests/forwarder_diff/run.py` (CI job `forwarder-diff`, while Go exists; how to run it: `tests/forwarder_diff/README.md`) runs every case against the Go binary, then the Rust one, on fresh loopback ports, and fails on any difference outside the recorded start-up class (proof bar B; D4: every forwarded byte is an allow, no accepted class for them):
+
+- **start-up**: all 1888 env cases of `tests/vectors/startup.json` a process environment can carry (the other 32 hold a NUL: `startup_vectors` checks those through `config::from_env`); exit code, stderr lines with the log stamp checked (UTC, ±120 s) and replaced by `${STAMP}`, stdout empty; Go and Rust must each equal the vector, and each other except the 21 `recorded` cases (F2 / F3 / D13), where Go must give the record's `go` outcome and Rust the top-level refusal.
+- **sockets** (19 cases, 82 connections): `request_response`, `client_half_close_first`, `edge_half_close_first`, `client_reset_mid_stream`, `edge_reset_mid_stream`, `edge_down`, `edge_queue_full` (the 5 s dial timeout), `slow_edge` (1 MiB, 2 s stall), `many_parallel` (64 connections), `pipelined_early_bytes` (before the edge accepts), `pipelined_before_dial` (before the dial completes), `ipv4_peer` / `ipv6_peer` against `127.0.0.1`, `[::1]`, `[::]` and an empty host. Per connection: the edge's bytes (the PROXY v2 header equal to the one the harness computes from the client's bound port, then exactly the bytes the client sent), the client's bytes (exactly what the edge sent), the connect result, how each end saw the close (`eof` / `reset` / `open`, none when it didn't look), the close class (`immediate` < 1 s, `5s` 4.5–6 s, `after_edge`) and the edge's accepted-connection count; each must also be the case's expected value.
+- **secret scan**: payloads carry `RDSECRET<n>`; it must be on neither side's stderr / stdout, nor in the report, the export or run.py's output (bytes are reported as length + sha256).
+
+`test_harness.py` is its self-test (a Python fake as the Rust side: a dropped last byte, a TCPv6 header for an IPv4 client, a payload on stderr and a lenient start-up each fail; the faithful fake passes; zero cases fails). `tests/diff_fixed.rs` replays an export (`run.py --export`: the Rust side with its inputs in order) through the real binary and requires every recorded item back exactly; the committed export (`tests/vectors/diff_fixed.json`, plan Task 8) pins the CI run id and the counts in `PINNED`. Until then the replay is `#[ignore]`d, and `diff_fixed_json_absent_while_ignored` fails once the file exists while it still is.
+
+The harness found no difference between Go 1.27.4 and the Rust forwarder (local linux/amd64 runs, seeds 1 and 424242; see the CI run for the record).
 
 ## Rulings
 
@@ -69,3 +83,10 @@ Each case is in `tests/vectors/startup.json` with `"recorded"`, Go's own outcome
 | `127.000.0.1:0` | D13 (not a literal: a name) | exit 1, `listen tcp: lookup 127.000.0.1: no such host` |
 | `127.000.0.1:443` | D13 | exit 1, `listen tcp: lookup 127.000.0.1: no such host` |
 | `localhost:0` | D13 | **starts** (on 127.0.0.1 from /etc/hosts) |
+
+## Harness rulings
+
+- **Close and connect observations.** The export's per-connection lists (`connect`, `edge_bytes_hex`, `client_bytes_hex`, `client_close`, `edge_close`, `close_class`, index = the case's connection number) extend the plan's single fields: a case has up to 64 connections. `client_close` / `edge_close` are null where the step script never reads that end to its close (a client that resets itself, an edge that resets), `close_class` null when the client saw no close. `edge_bytes_hex` has the header's two port fields zeroed after checking they are that run's client and listen ports (ports are fresh per run); everything else is byte for byte.
+- **Go toolchain of the harness**: `forwarder-diff` installs `env.GO_VERSION` (1.27.4, D16), not `forwarder/go.mod`'s `go 1.27` (setup-go would take the newest 1.27.x), with `cache: false` like the other Go jobs that aren't unit-tests (nothing written to the Actions cache; the only module, go-proxyproto, is checked by `go mod verify`). Cargo's cache is restore-only (forwarder-rust saves it on main).
+- **Start-up cases run one at a time** (`--jobs 1`): a threaded run deadlocked under Docker's amd64 emulation on an arm64 host (every thread parked on a futex, children unreaped); the child's pipes are read with `selectors`, no reader thread.
+

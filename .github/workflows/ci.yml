@@ -808,22 +808,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The runner's own rustup, at group-gate/rust-toolchain.toml's channel
-      # (read from the file, so the two can't drift; no third-party action:
-      # the pin rule needs a semver-tagged commit). The builder's job image
-      # (.github/ci/local/Dockerfile) has no rustup: refused by name, never
-      # an unpinned rustup-init download.
+      # The runner's own rustup at group-gate/rust-toolchain.toml's channel (no rustup on the builder: refused).
       - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
-        run: |
-          command -v rustup >/dev/null || { echo "::error::rustup is not installed on this runner (the builder's job image has none); gate-rust installs no unpinned rustup-init — run it on a GitHub runner"; exit 1; }
-          ch="$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' group-gate/rust-toolchain.toml)"
-          [ -n "$ch" ] || { echo "::error::group-gate/rust-toolchain.toml has no x.y.z channel"; exit 1; }
-          rustup toolchain install "$ch" --profile minimal --component rustfmt --component clippy --no-self-update
-          cd group-gate
-          v="$(rustc --version | cut -d' ' -f2)"
-          [ "$v" = "$ch" ] || { echo "::error::rustc in group-gate/ is $v, rust-toolchain.toml says $ch"; exit 1; }
-          cargo fmt --version
-          cargo clippy --version
+        run: bash .github/ci/rust-toolchain.sh group-gate
       - name: Restore Cargo cache
         id: cargo-cache
         if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
@@ -872,22 +859,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The runner's own rustup, at forwarder/rust-toolchain.toml's channel
-      # (read from the file, so the two can't drift; no third-party action:
-      # the pin rule needs a semver-tagged commit). The builder's job image
-      # (.github/ci/local/Dockerfile) has no rustup: refused by name, never
-      # an unpinned rustup-init download.
+      # The runner's own rustup at forwarder/rust-toolchain.toml's channel (no rustup on the builder: refused).
       - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
-        run: |
-          command -v rustup >/dev/null || { echo "::error::rustup is not installed on this runner (the builder's job image has none); forwarder-rust installs no unpinned rustup-init — run it on a GitHub runner"; exit 1; }
-          ch="$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' forwarder/rust-toolchain.toml)"
-          [ -n "$ch" ] || { echo "::error::forwarder/rust-toolchain.toml has no x.y.z channel"; exit 1; }
-          rustup toolchain install "$ch" --profile minimal --component rustfmt --component clippy --no-self-update
-          cd forwarder
-          v="$(rustc --version | cut -d' ' -f2)"
-          [ "$v" = "$ch" ] || { echo "::error::rustc in forwarder/ is $v, rust-toolchain.toml says $ch"; exit 1; }
-          cargo fmt --version
-          cargo clippy --version
+        run: bash .github/ci/rust-toolchain.sh forwarder
       - name: Restore Cargo cache
         id: cargo-cache
         if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
@@ -937,6 +911,43 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # The forwarder's differential harness while Go exists (pass bar B; tests/forwarder_diff/,
+  # .github/ci/forwarder-diff.sh): Go 1.27.4 against the Rust binary, seed = the run id.
+  forwarder-diff:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-diff ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Rust toolchain
+        run: bash .github/ci/rust-toolchain.sh forwarder
+      - name: Restore Cargo cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      - name: Build both, oracle check, PORTING check, self-test, harness
+        env:
+          FORWARDER_DIFF_SEED: ${{ github.run_id }}
+        run: bash .github/ci/forwarder-diff.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: forwarder-diff
+          path: forwarder-diff-*.json
+          if-no-files-found: ignore
 
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
