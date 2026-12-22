@@ -3,13 +3,13 @@
 # publish = false upstream), from the sdist
 # https://files.pythonhosted.org/packages/e5/a7/3c9b78fd33e9c264b88fb9233dba784eb3516c892386b404f93e4cb5c68b/cryptography-51.0.1.tar.gz
 # sha256 1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483
-# (the version group-gate/requirements.txt pins). group-gate parses
+# (the version group-gate/vendor/cryptography-x509.pin pins). group-gate parses
 # certificates and CRLs with these exact ASN.1 definitions and the same
 # asn1 crate version, so what parses is what Python's `cryptography`
 # parses. Only this file is ours (upstream's inherits its workspace).
 # Update: the steps in group-gate/PORTING.md ("Re-vendoring
 # cryptography-x509"); tests/lockstep.rs holds the pins below equal to
-# requirements.txt, group-gate/Cargo.toml and Cargo.lock.
+# that pin file, group-gate/Cargo.toml and Cargo.lock.
 
 [package]
 name = "cryptography-x509"

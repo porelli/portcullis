@@ -2,11 +2,56 @@
 
 This document tracks the porting progress from the Python implementation to Rust.
 
+**The Python gate is gone (plan Task 20).** The follow-up PR deleted the Python gate kept as the oracle
+(`tests/gate_diff/python/`), its unit tests (`tests/test_group_gate.py`) and everything that only ran or checked
+it: `tests/gate_diff/oracle.py` + `oracle_*.py`, `pyjson_depth.py`, `record_requests.py`, `record_policy_docs.py`,
+`check_porting_tests.py`, and the differential harness (`run.py`, `fixtures.py`, `generators.py`, `scenarios.py`,
+`test_harness.py`, `accepted/`), with CI's `gate-diff` job and the Python gate's venv / Dependabot entries.
+Every mention of them below is history. What they proved stays pinned in Rust:
+- the vectors in `tests/vectors/` (and the generated tables `src/pyprintable.rs`, `src/pyunicode_tables.rs`) are
+  fixed expectations now: nothing regenerates them, a change to one is a reviewed behaviour change;
+- `tests/replay.rs` still replays every request the Python suite sent (`tests/vectors/requests.json`);
+- `tests/diff_fixed.rs` replays the last green differential harness run (`tests/vectors/diff_fixed.json`, exported
+  by `run.py --export` in CI's `gate-diff` job against the frozen 3.15.2 oracle just before the deletion): every
+  request the harness sent to the Rust gate, in order, with its clock and the fixture files as they were, through
+  the real server (`server::start_state` + `serve_with`), and everything the harness checked on the Rust side must
+  come back exactly:
+  - every answer, the exchanges' and the /metrics snapshots' and health checks' between them (status, reason,
+    headers in order but `Date`, body; /metrics with the CRL fetch failures by name and `crl_last_success` by
+    presence — both follow the gate's own refresh clock — every other series, the per-request counters included,
+    by value). That covers the equal answers and the deny-side differences the reviewed classes accepted (`rule`
+    in the file);
+  - the opened-log lines each exchange wrote (time aside), none on a deny;
+  - the gate's log per start: start-up and request lines in order, the CRL refresh's lines in order (a refresh is
+    replayed wherever the recorded log shows one that printed), the opened-log writer's as a multiset;
+  - the secret scan (run.py's): no marker or certificate slice in a log line, an opened-log line or a /metrics
+    answer, none in an answer but the request's own echoed token headers and page;
+  - the counts: exactly the recorded answers (`counts.sent`) and gate starts (`counts.pairs`), and the export
+    itself pinned as literals: CI run 50896926517 (its seed), 6360 answers, 13141 requests (6744 /metrics
+    snapshots), 37 gate starts, 5483 log lines, 417 opened-log lines.
+  What it does not keep is the comparison itself (the Python side is gone): the answers and lines are the Rust
+  gate's recorded ones, which the harness had proved equal to Python's or accepted.
+- `tests/diff_fixed_answers.rs` replays the first export too (`tests/vectors/diff_fixed_answers_50886212472.json`,
+  CI run 50886212472: 7153 answers in 14761 requests, 37 gate starts), answers only (it records no log, opened log
+  or secret scan): it is `tests/diff_fixed.rs` as it was at commit 3b1ebc2, unchanged but for its header, file name
+  and exact counts. Its requests were proven against the 3.15.2 oracle and can't be proven again, so it is kept
+  beside the newer export, never replaced.
+- `tests/pages.rs` `arch_and_gate_are_the_theme_copies` holds `ARCH_SVG` / `GATE_SVG` byte-equal to the login
+  theme's `portcullis-arch.svg` / `portcullis-gate.svg` (Python's `test_arch_and_gate_are_the_theme_copies`).
+- The vendored parser's cryptography release has its own pin, `vendor/cryptography-x509.pin` (version + sdist
+  sha256), read only by `tests/lockstep.rs`: the e2e venvs' cryptography (`tests/e2e/requirements-signin.txt`)
+  moves with Dependabot on its own and can't fail group-gate.
+- Known reduction (accepted): `test_signin_unavailable_page`'s last check compared `SIGNIN_UNAVAILABLE_TEXT` with
+  the Keycloak extension's `portcullisDirectoryUnavailable` (`../portcullis-keycloak/…/messages_en.properties`)
+  only when that sibling checkout existed — on a developer's machine, never in CI. Nothing compares the two now;
+  this side's page (and so its text) is pinned byte for byte by `tests/pages.rs` (`pages.json`
+  `signin_unavailable`), and a change to the extension's message must be copied here by hand.
+
 | Python | Rust | Tests |
 |--------|------|-------|
 | `Metrics` class (lines 2258-2321) | `src/metrics.rs` | `metrics::tests` (10 tests), oracle-based `metrics_text_matches_python` |
 | `py_float_repr` | `src/pyfmt.rs` `py_float_repr` | oracle-based (25+ cases, 500+ property tests) |
-| `str.isprintable()` | `src/pyprintable.rs` (generated: `oracle.py pyprintable`) | `oracle.py --check` byte for byte; `pyprintable::tests` |
+| `str.isprintable()` | `src/pyprintable.rs` (generated by the deleted `oracle.py pyprintable`; fixed data now) | `pyprintable::tests` (`oracle.py --check` held it byte for byte until plan Task 20) |
 | `repr(str)` / `repr(list)` | `src/pyfmt.rs` `py_repr_str`, `py_repr_list`, `py_repr_opt` | `test_py_repr_str_from_oracle` (3000+ cases), `test_py_repr_list_from_oracle` (hostile items) |
 | `str.isspace()` / `str.strip()` / `str.split()` | `src/pyunicode.rs` `py_isspace`, `py_strip`, `py_split` (table generated: `oracle.py pyunicode_tables`) | `pyunicode::tests::strip_split_lower_match_python` (`pyunicode.json`) |
 | `str.lower()` (incl. final sigma) | `src/pyunicode.rs` `py_lower` | same test; Rust's `to_lowercase` (Unicode 18) differs from Python 3.15.2 (Unicode 17) on 20 code points |
@@ -541,17 +586,19 @@ This document tracks the porting progress from the Python implementation to Rust
   `CryptographyDeprecationWarning` (a non-positive serial) and `UserWarning` (a CN of 0 or > 64 characters) stderr
   lines are not reproduced (warnings, not log lines; no secret either way). No log line carries a certificate or CRL
   byte.
-- **Re-vendoring cryptography-x509** (whenever requirements.txt's `cryptography==` moves; `tests/lockstep.rs` fails
-  until done, and Dependabot's cargo entry ignores `asn1`, `asn1_derive`, `pem`):
+- **Re-vendoring cryptography-x509** (when the parser should follow a newer cryptography release, by hand: its pin
+  `vendor/cryptography-x509.pin` is read only by `tests/lockstep.rs` — the Python gate's requirements.txt until
+  plan Task 20 — so no Dependabot bump moves it; Dependabot's cargo entry ignores `asn1`, `asn1_derive`, `pem`):
   1. Download the new release's sdist from PyPI into an empty directory, check its sha256 against PyPI's, and unpack
      it there (never build or run anything in it).
   2. `diff -r <sdist>/src/rust/cryptography-x509 group-gate/vendor/cryptography-x509` to review upstream's changes;
      replace `src/` and the LICENSE files with the new ones (only `Cargo.toml` is ours).
-  3. In the vendored `Cargo.toml`: the sdist URL / sha256 comment, `[package.metadata.lockstep]` (`cryptography`,
+  3. `vendor/cryptography-x509.pin`: the release and its sdist sha256. In the vendored `Cargo.toml`: the sdist URL / sha256 comment, `[package.metadata.lockstep]` (`cryptography`,
      `sdist-sha256`, and the `asn1` / `asn1_derive` / `pem` versions from the sdist's `Cargo.lock`), `version`,
      the `asn1` pin; in `group-gate/Cargo.toml` the `asn1` / `pem` pins; `cargo update -p asn1 -p pem --precise …`.
-  4. `oracle.py` (regenerate `certs` / `pki:*` with the new venv), `cargo test --locked`: every vector and the
-     lockstep test green; review `src/x509.rs` against the binding's changes (`src/rust/src/x509/`).
+  4. `cargo test --locked`: every vector (fixed since plan Task 20 deleted `oracle.py`: a vector that changes is a
+     behaviour change to review, never regenerated) and the lockstep test green; review `src/x509.rs` against the
+     binding's changes (`src/rust/src/x509/`).
 - `RevocationError` texts are exact: `cannot stat <path>: <str(OSError)>`, `cannot read <path>: …` (OSError via
   `policy::py_os_error`, `UnicodeDecodeError` with TextIOWrapper's chunk-relative position).
 - Python behaviours ported as they are (review): a leaf's extensions are never parsed (a duplicate extension in a
@@ -692,8 +739,8 @@ This document tracks the porting progress from the Python implementation to Rust
 - `urlsplit` (CPython 3.15.2) ported for what the pages read. `_checknetloc`'s NFKC test is reduced to a 19-code-point
   table: with `@ : # ?` removed, NFKC of a netloc contains `/ ? # @ :` exactly when one of its characters' NFKC
   forms does (composition never produces or absorbs those ASCII characters), and `unicodedata.normalize` of each
-  character is pinned by `pages.json` (`nfkc_netloc_chars`, Unicode 17.0.0). A Python whose `unicodedata` changes
-  regenerates the table (`oracle.py --check` fails first). Bracketed hosts: IPvFuture `v<hex>.<any>` or an IPv6
+  character is pinned by `pages.json` (`nfkc_netloc_chars`, Unicode 17.0.0). A Python whose `unicodedata` changed
+  regenerated the table (`oracle.py --check` failed first; both deleted in plan Task 20: the table is fixed data). Bracketed hosts: IPvFuture `v<hex>.<any>` or an IPv6
   address (`pyipaddress::is_ipv6_address`, CPython's `_ip_int_from_string` checks; an IPv4 address in brackets is a
   ValueError). `.hostname` lowercases with `py_lower`; `app_name` lowers it again, as Python does (`_safe_url` reads
   `.netloc` instead since PR #166; its kept hosts are ASCII, so the NFKC table no longer decides a kept link —
@@ -979,13 +1026,15 @@ is read after every variable check, when the CRL cache is built.
 
 ## Python version
 
+(History: the oracle and its image were deleted in plan Task 20; the vectors stay fitted to 3.15.2.)
+
 The authority is the interpreter the port was fitted to: the Python gate's production FROM at the time,
 kept frozen in the oracle's `tests/gate_diff/python/Dockerfile`
 (`python:3.15.2-alpine3.24@sha256:0f9552bb…`, musl; Dependabot ignores it there), never a developer venv (Task 15
 fix round 1, C1). Every
 vector in `tests/vectors/` and the generated tables (`src/pyprintable.rs`, `src/pyunicode_tables.rs`) are generated
-in that image, and CI runs `oracle.py --check` and `tests/test_group_gate.py` in it (`gate-diff` job,
-`.github/ci/unit-tests-group-gate.sh`). What the move from the 3.15.3 venv changed, each fixed here:
+in that image, and until plan Task 20 CI ran `oracle.py --check` and `tests/test_group_gate.py` in it (the `gate-diff`
+job, `.github/ci/unit-tests-group-gate.sh`; all deleted). What the move from the 3.15.3 venv changed, each fixed here:
 - **`http.client`'s integer grammar** (CRL fetches): 3.15.2 reads `Content-Length` with a plain `int()` and a chunk
   size with `int(line, 16)` — signs, `0x` / `0X`, underscores, Unicode whitespace around the digits (via
   `str.strip` after latin-1), the 4300-digit limit (underscores excluded). A negative length is ignored (read to the
@@ -1008,9 +1057,9 @@ in that image, and CI runs `oracle.py --check` and `tests/test_group_gate.py` in
 ### Accepted difference: main's Python gate on CPython 3.15.3 (controller ruling)
 
 Main's Python gate ran CPython 3.15.3 since #171 (its base image bump), after the port, every vector, the
-differential proof and the shadow run (server at 80b2900) were done on 3.15.2. The oracle stays frozen at 3.15.2
-(`tests/gate_diff/python/Dockerfile`, a Dependabot `ignore` for that directory's `python`) until the follow-up PR
-deletes it; pyhelper (no gate behaviour) follows Dependabot on its own. Against today's main:
+differential proof and the shadow run (server at 80b2900) were done on 3.15.2. The oracle stayed frozen at 3.15.2
+(`tests/gate_diff/python/Dockerfile`, a Dependabot `ignore` for that directory's `python`) until plan Task 20
+deleted it; pyhelper (no gate behaviour) follows Dependabot on its own. Against today's main:
 - **`http.client`'s stricter Content-Length / chunk-size grammar** in 3.15.3 refuses some CRL responses from Vault
   that the Rust gate (3.15.2's grammar, above) reads: a sign, underscores, `0x`, Unicode whitespace around the
   digits. This is **allow-side against today's main**: where 3.15.3 fails the fetch, that CA isn't ready and its
@@ -1030,8 +1079,8 @@ for a valid document and for an invalid one alike, before it reaches the syntax 
 context's C stack (CPython 3.15.2's stack protection; the main thread, a plain thread, a `ThreadingHTTPServer`
 handler thread) and on the host: about 7000 levels in the production image (handler 7015 on one host; the main
 thread 7032 on a GitHub runner and 7048 on another host, same image), so it is never a vector.
-`tests/gate_diff/oracle_depth.py` measures it on the machine it runs on and fails (so `oracle.py --check` fails)
-unless every context's and parser's limit is at least `python_min_limit` = `PY_NESTING_FLOOR` + 1024 = 5120 and
+`tests/gate_diff/oracle_depth.py` (deleted in plan Task 20) measured it on the machine it ran on and failed (so
+`oracle.py --check` failed) unless every context's and parser's limit was at least `python_min_limit` = `PY_NESTING_FLOOR` + 1024 = 5120 and
 below `far` = 30000. `tests/vectors/depth.json` then holds only machine-independent outcomes: per context, parser
 (text, `object_pairs_hook`, bytes, the JWT path) and kind, at 126 / 127 / 128, 4095 / 4096 / 4097 and 30000, for
 valid documents, invalid ones (truncated, a wrong closer at the end, a bad token at the bottom, truncated inside an
@@ -1074,6 +1123,8 @@ object value `{"users": [[[…`), and the portal loader (fix round 2, CI-2 / N1 
   floor must give the 30000 layout's answers).
 
 ## Oracle outputs
+
+(History: `oracle.py` and its modules were deleted in plan Task 20; the outputs below are fixed vectors now.)
 
 Generated in the production image only (the "Python version" section): with the checkout at `/w`,
 `docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w <Dockerfile's FROM> sh -c 'python3 -m venv /tmp/v &&
@@ -1128,8 +1179,8 @@ scenarios. ~1.07 MB.
 
 ## Python test mapping
 
-Every `def test_` in `tests/test_group_gate.py` (one row per name). `tests/gate_diff/check_porting_tests.py
---strict` (CI) fails when a name is missing here or a row is `pending`. A row is `ported` when:
+Every `def test_` in `tests/test_group_gate.py` (one row per name; the suite and `check_porting_tests.py`, which
+held this table complete in CI, were deleted in plan Task 20 with every row ported). A row is `ported` when:
 
 - a Rust test with the same assertions exists, or
 - an oracle suite holds the test's inputs, or
@@ -1365,8 +1416,8 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_refused` | SignOutTest | `tests/replay.rs` (27 requests) | ported |
 | `test_refusal_unit` | SignOutTest | `tests/session.rs` `signout_vectors` (oracle `session`: `signout_refusal` over header lists, duplicates included) | ported |
 | `test_signed_out_page` | SignOutTest | `tests/replay.rs` (1 request) | ported |
-| `test_signin_unavailable_page` | SignOutTest | `tests/replay.rs` (1 request) | ported |
-| `test_arch_and_gate_are_the_theme_copies` | SignOutTest | `tests/pages.rs` `constants_and_csp_match_python` (the SVGs byte-equal to Python's, which this test holds to the theme) | ported |
+| `test_signin_unavailable_page` | SignOutTest | `tests/replay.rs` (1 request); its optional Keycloak-message check is not ported (local only; see the top of this file) | ported |
+| `test_arch_and_gate_are_the_theme_copies` | SignOutTest | `tests/pages.rs` `arch_and_gate_are_the_theme_copies` (the theme's files byte for byte) and `constants_and_csp_match_python` | ported |
 | `test_portal_site_bar` | SignOutTest | `tests/pages.rs` `pages_byte_identical` (oracle `pages`: `render_site_bar` / `render_portal`) | ported |
 | `test_claims_without_verification` | JwtClaimsTest | `tests/session.rs` `session_vectors` (oracle `session`) | ported |
 | `test_malformed_gives_no_claims` | JwtClaimsTest | `tests/session.rs` `session_vectors`, `unreadable_json_is_err_under_every_encoding` (Rust: Err, denied) | ported |

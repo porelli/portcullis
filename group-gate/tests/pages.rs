@@ -134,6 +134,31 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The login theme's images (keycloak/themes/portcullis), which the gate's
+/// pages inline: the same drawing on both sides of a sign-in.
+const THEME_IMG: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../keycloak/themes/portcullis/login/resources/img"
+);
+
+/// Python's `test_arch_and_gate_are_the_theme_copies`: ARCH_SVG / GATE_SVG
+/// are the theme's files byte for byte, so an edit to either side fails
+/// here until the other is copied.
+#[test]
+fn arch_and_gate_are_the_theme_copies() {
+    for (name, svg) in [
+        ("portcullis-arch.svg", ARCH_SVG),
+        ("portcullis-gate.svg", GATE_SVG),
+    ] {
+        let file = std::fs::read(format!("{THEME_IMG}/{name}")).unwrap();
+        assert_eq!(
+            svg.as_bytes(),
+            file.as_slice(),
+            "{name}: group-gate's copy differs from the login theme's"
+        );
+    }
+}
+
 #[test]
 fn constants_and_csp_match_python() {
     for d in VECTORS["domains"].as_array().unwrap() {
