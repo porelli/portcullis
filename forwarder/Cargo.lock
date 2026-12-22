@@ -101,6 +101,8 @@ name = "gocompat"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "socket2",
+ "tokio",
  "zeroize",
 ]
 

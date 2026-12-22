@@ -24,7 +24,14 @@ pub const DEFAULT_MAX_HEADER_VALUE_COUNT: u64 = 500;
 /// `errTooLarge`), then closes the connection.
 pub const REQUEST_HEADER_FIELDS_TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large";
 
-/// Whether a request head of `head_len` bytes is within Go's read limit.
+/// Whether a request head of `head_len` bytes is within Go's read limit,
+/// for a head that is the first thing on its connection. It is exact only
+/// then: Go's `connReader` (server.go:819) counts socket reads, not head
+/// bytes, so a pipelined head that is partly in the reader's buffer
+/// already (read with the previous request) gets those bytes free, and a
+/// background read's byte is never counted. The server
+/// ([`super::server`]) models that limit itself and never calls this;
+/// `http_server.json`'s `limit_pipelined_*` vectors pin it.
 pub fn head_fits(head_len: u64) -> bool {
     head_len <= INITIAL_READ_LIMIT
 }

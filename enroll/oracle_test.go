@@ -110,6 +110,7 @@ var oracleGenerators = []oracleGen{
 	{"http_form", generateForm},
 	{"http_answer", generateAnswer},
 	{"http_header_limit", generateHeaderLimit},
+	{"http_server", generateServer},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to

@@ -537,7 +537,10 @@ func generateForm(t *testing.T) {
 		{"application/x-www-form-urlencoded/x"}, {"application/x-www-form-urlencoded\x00"}, {"application/x-www-form-urlencoded\u00a0"},
 		{"application/x-www-form-urlencoded, text/plain"}, {"application/x-www-form-urlencoded", "text/plain"},
 		{"text/plain", "application/x-www-form-urlencoded"}, {"APPLICATION/X-WWW-FORM-URLENCODED;CHARSET=UTF-8"},
-		{"application/x-www-form-urlencoded; a=1 ; b=2"}, {"application/x-www-form-urlencoded; a=1;; b=2"}, {"application/x-www-form-urlencoded ;"}}
+		{"application/x-www-form-urlencoded; a=1 ; b=2"}, {"application/x-www-form-urlencoded; a=1;; b=2"}, {"application/x-www-form-urlencoded ;"},
+		// Unicode case folding and spaces (Task 6b carry): U+0130, a
+		// trailing U+0085, a leading U+00A0.
+		{"appl\u0130cation/x-www-form-urlencoded"}, {"application/x-www-form-urlencoded\u0085"}, {"\u00a0application/x-www-form-urlencoded"}}
 	bodies := []string{"", "a=1", "grant_type=authorization_code&code=abc&redirect_uri=https%3A%2F%2Fauth.example.com%2Fx&code_verifier=v",
 		"a=1&a=2&b=", "a=%zz&b=2", "a;b=1", "a=1;b=2", "=x", "x", "&&", "a+b=c+d", "a=%C3%A9", "a=%ff", "a=\x00", "%", "a=1&b=%",
 		"client_id=portcullis-invite&client_secret=s%26cret"}

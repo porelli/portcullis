@@ -9,10 +9,15 @@ regex = "1.13.2"
 # Answer bodies and Basic-auth passwords that hold secrets (src/http);
 # group-gate pins none, the locally cached 1.9.1.
 zeroize = "1.9.1"
+# The HTTP/1 server (src/http/server, rulings E7 / E7a): sockets, timers,
+# and the write-side shutdown of closeWriteAndWait. Forwarder's pins.
+tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt"] }
+socket2 = "0.6.7"
 
 [dev-dependencies]
 hex = "0.4"
 serde_json = "1"
+tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt", "rt-multi-thread", "macros", "io-util"] }
 
 [lints.clippy]
 unwrap_used = "deny"

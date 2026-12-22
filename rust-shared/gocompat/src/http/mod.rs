@@ -24,6 +24,7 @@ pub mod form;
 pub mod io;
 pub mod limits;
 pub mod mux;
+pub mod server;
 pub mod sniff;
 
 /// Go `validHeaderFieldByte` (net/textproto/reader.go:693): RFC 7230
@@ -179,6 +180,16 @@ impl Header {
     /// Go `_, ok := h[key]` with the key as given.
     pub fn contains_raw(&self, key: &[u8]) -> bool {
         self.0.contains_key(key)
+    }
+
+    /// Go `h[key] = append(h[key], value)` with the key as given.
+    pub fn add_raw(&mut self, key: Vec<u8>, value: Vec<u8>) {
+        self.0.entry(key).or_default().push(value);
+    }
+
+    /// Go `delete(h, key)` with the key as given; the values it held.
+    pub fn remove_raw(&mut self, key: &[u8]) -> Option<Vec<Vec<u8>>> {
+        self.0.remove(key)
     }
 
     /// Every key and its values, in bytewise key order.
