@@ -344,6 +344,15 @@ fn segments<'b>(body: &'b [u8], writes: Option<&[usize]>) -> Vec<&'b [u8]> {
 
 /// Go `conn.serve` (server.go:1953) on one connection.
 async fn serve_conn(stream: TcpStream, handler: Arc<dyn Handler>, cfg: &Config) {
+    // newTCPConn (net/tcpsock.go:400): TCP_NODELAY, and the listener's
+    // default keep-alive (KeepAliveConfig: 15 s idle, 15 s interval, 9
+    // probes; tcpsock.go:213). Errors are ignored, as Go ignores them.
+    let _ = stream.set_nodelay(true);
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(15))
+        .with_interval(Duration::from_secs(15))
+        .with_retries(9);
+    let _ = socket2::SockRef::from(&stream).set_tcp_keepalive(&ka);
     let laddr = addr_text(stream.local_addr());
     let raddr = addr_text(stream.peer_addr());
     let conn_ctx = Ctx::new();

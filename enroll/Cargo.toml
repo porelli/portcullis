@@ -11,6 +11,9 @@ path = "src/main.rs"
 # Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
 # gocompat-copies.sh keeps it byte-identical).
 gocompat = { path = "rust-vendor/gocompat" }
+# The listeners (src/server.rs): forwarder's pins.
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
