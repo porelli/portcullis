@@ -27,6 +27,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	proxyproto "github.com/pires/go-proxyproto"
 )
 
 func TestOracle(t *testing.T) {
@@ -68,6 +70,10 @@ func TestOracle(t *testing.T) {
 
 	t.Run("log_format", func(t *testing.T) {
 		generateLogFormat(t, outDir, checkMode)
+	})
+
+	t.Run("proxyproto_v2_from_addrs", func(t *testing.T) {
+		generateProxyProtoV2FromAddrs(t, outDir, checkMode, seed)
 	})
 }
 
@@ -228,6 +234,7 @@ const (
 	streamSplitHostPort
 	streamParseIP
 	streamParsePort
+	streamProxyProto
 )
 
 // seeded returns 3000 strings of length 0-24 over alphabet, from PCG(seed,
@@ -560,6 +567,83 @@ func logCrossCheck(t *testing.T) {
 		return
 	}
 	t.Fatal("log cross-check: no attempt stayed within one second")
+}
+
+func generateProxyProtoV2FromAddrs(t *testing.T, outDir string, checkMode bool, seed uint64) {
+	// Address pairs from the brief's fixed list
+	ips := []string{
+		"10.213.0.5",
+		"127.0.0.1",
+		"0.0.0.0",
+		"255.255.255.255",
+		"::1",
+		"::",
+		"::ffff:10.213.0.5",
+		"::10.213.0.5", // IPv4-compatible, NOT mapped
+		"fe80::1",      // Will add %lo zone below
+		"2001:db8::1",
+	}
+	ports := []int{0, 1, 443, 65535}
+
+	var vectors []Vector
+	for _, srcIP := range ips {
+		for _, dstIP := range ips {
+			for _, srcPort := range ports {
+				for _, dstPort := range ports {
+					// Build TCPAddr for each side
+					srcAddr := &net.TCPAddr{
+						IP:   net.ParseIP(srcIP),
+						Port: srcPort,
+					}
+					dstAddr := &net.TCPAddr{
+						IP:   net.ParseIP(dstIP),
+						Port: dstPort,
+					}
+
+					// For fe80::1, also test with %lo zone
+					if srcIP == "fe80::1" {
+						srcAddr.Zone = "lo"
+					}
+					if dstIP == "fe80::1" {
+						dstAddr.Zone = "lo"
+					}
+
+					// Call go-proxyproto
+					header := proxyproto.HeaderProxyFromAddrs(2, srcAddr, dstAddr)
+					formatted, err := header.Format()
+
+					// Record input addresses and output
+					in := map[string]interface{}{
+						"src_ip":   srcIP,
+						"src_port": srcPort,
+						"dst_ip":   dstIP,
+						"dst_port": dstPort,
+					}
+					if srcAddr.Zone != "" {
+						in["src_zone"] = srcAddr.Zone
+					}
+					if dstAddr.Zone != "" {
+						in["dst_zone"] = dstAddr.Zone
+					}
+
+					inBytes, _ := json.Marshal(in)
+
+					if err != nil {
+						// Brief says Format() cannot fail for TCP addresses, so this is unexpected
+						t.Fatalf("HeaderProxyFromAddrs(2, %v, %v).Format() error: %v", srcAddr, dstAddr, err)
+					}
+
+					out := map[string]string{
+						"hex": hex.EncodeToString(formatted),
+					}
+					outBytes, _ := json.Marshal(out)
+					vectors = append(vectors, Vector{In: json.RawMessage(inBytes), Ok: true, Out: string(outBytes)})
+				}
+			}
+		}
+	}
+
+	writeVectors(t, outDir, "gocompat/proxyproto_v2_from_addrs.json", vectors, checkMode)
 }
 
 func seedFromEnv() uint64 {

@@ -11,5 +11,6 @@
 pub mod log;
 pub mod net;
 pub mod netip;
+pub mod proxyproto;
 pub mod strconv;
 pub mod syscall;
