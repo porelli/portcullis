@@ -1,7 +1,16 @@
-// Generated from tests/vectors/syscall_errno.json
-// Errno strings from Go 1.27.4 Linux errno table
+// Errno strings from Go 1.27.4's Linux table,
 // $(GOTOOLCHAIN=go1.27.4 go env GOROOT)/src/syscall/zerrors_linux_amd64.go
-// DO NOT EDIT - this file is generated once and never regenerated
+// (zerrors_linux_arm64.go is identical for 1..133), as recorded by the oracle
+// (forwarder/oracle_test.go, syscall.Errno(n).Error() for n = 1..133, Linux)
+// in tests/vectors/syscall_errno.json. Generated once, from this crate's
+// directory, by the one-off command:
+//
+//   jq -r '.[] | select(.out != "errno \(.in)") | "    (\(.in), \(.out | @json)),"' \
+//     tests/vectors/syscall_errno.json
+//
+// wrapped in the const below. Numbers Go has no text for (41, 58, 133) are
+// left out: errno_text's fallback gives Go's "errno <n>" for them.
+// Fixed data: never regenerated.
 
 pub(crate) const ERRNO_STRINGS: &[(i32, &str)] = &[
     (1, "operation not permitted"),
@@ -44,7 +53,6 @@ pub(crate) const ERRNO_STRINGS: &[(i32, &str)] = &[
     (38, "function not implemented"),
     (39, "directory not empty"),
     (40, "too many levels of symbolic links"),
-    (41, "errno 41"),
     (42, "no message of desired type"),
     (43, "identifier removed"),
     (44, "channel number out of range"),
@@ -61,7 +69,6 @@ pub(crate) const ERRNO_STRINGS: &[(i32, &str)] = &[
     (55, "no anode"),
     (56, "invalid request code"),
     (57, "invalid slot"),
-    (58, "errno 58"),
     (59, "bad font file format"),
     (60, "device not a stream"),
     (61, "no data available"),
@@ -136,5 +143,4 @@ pub(crate) const ERRNO_STRINGS: &[(i32, &str)] = &[
     (130, "owner died"),
     (131, "state not recoverable"),
     (132, "operation not possible due to RF-kill"),
-    (133, "errno 133"),
 ];

@@ -100,6 +100,21 @@
     "err": "invalid port \"80 \" parsing \"1.2.3.4:80 \""
   },
   {
+    "in": "\t1.2.3.4:80",
+    "ok": false,
+    "err": "ParseAddr(\"\\t1.2.3.4\"): unexpected character (at \"\\t1.2.3.4\")"
+  },
+  {
+    "in": "1.2.3.4:80\n",
+    "ok": false,
+    "err": "invalid port \"80\\n\" parsing \"1.2.3.4:80\\n\""
+  },
+  {
+    "in": " 1.2.3.4 : 80 ",
+    "ok": false,
+    "err": "invalid port \" 80 \" parsing \" 1.2.3.4 : 80 \""
+  },
+  {
     "in": "edge",
     "ok": false,
     "err": "not an ip:port"

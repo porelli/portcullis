@@ -115,10 +115,15 @@ pub fn parse_port(service: &str) -> Port {
             n = MAX;
             break;
         }
-        // n < 2^30 here, so n*10 + 9 fits in u32 (Go's `nn < n` never hits).
-        n = n
-            .saturating_mul(10)
-            .saturating_add(u32::from(d.wrapping_sub(b'0')));
+        // Go's uint32 arithmetic wraps: n < 2^30 here, so n*10 can exceed
+        // 2^32 and wrap (Go checks only the addition, `nn < n`).
+        n = n.wrapping_mul(10);
+        let nn = n.wrapping_add(u32::from(d.wrapping_sub(b'0')));
+        if nn < n {
+            n = MAX;
+            break;
+        }
+        n = nn;
     }
     let port: i64 = if !neg && n >= CUTOFF {
         i64::from(CUTOFF).saturating_sub(1)

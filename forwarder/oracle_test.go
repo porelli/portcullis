@@ -11,8 +11,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -34,20 +37,29 @@ func TestOracle(t *testing.T) {
 		t.Skip("oracle: set FORWARDER_ORACLE_OUT or FORWARDER_ORACLE_CHECK")
 	}
 
+	// Committed vectors are seed 1, so CHECK mode always uses 1; OUT mode
+	// honours FORWARDER_DIFF_SEED (default 1).
+	seed := uint64(1)
+	if !checkMode {
+		seed = seedFromEnv()
+		t.Logf("oracle: FORWARDER_DIFF_SEED=%d", seed)
+		fmt.Printf("oracle: FORWARDER_DIFF_SEED=%d\n", seed)
+	}
+
 	t.Run("netip_addrport", func(t *testing.T) {
-		generateNetipAddrPort(t, outDir, checkMode)
+		generateNetipAddrPort(t, outDir, checkMode, seed)
 	})
 
 	t.Run("split_host_port", func(t *testing.T) {
-		generateSplitHostPort(t, outDir, checkMode)
+		generateSplitHostPort(t, outDir, checkMode, seed)
 	})
 
 	t.Run("parse_ip", func(t *testing.T) {
-		generateParseIP(t, outDir, checkMode)
+		generateParseIP(t, outDir, checkMode, seed)
 	})
 
 	t.Run("parse_port", func(t *testing.T) {
-		generateParsePort(t, outDir, checkMode)
+		generateParsePort(t, outDir, checkMode, seed)
 	})
 
 	t.Run("syscall_errno", func(t *testing.T) {
@@ -109,8 +121,11 @@ func writeVectors(t *testing.T, outDir string, name string, vectors []Vector, ch
 	t.Logf("wrote %s", fullPath)
 }
 
-func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
-	corpus := []string{
+// fixedCorpus is the brief's fixed list, shared by every net / netip
+// generator: the forwarder's own cases (TestRefusesWithoutEdge's values),
+// the listed edge cases, whitespace variants and 300-byte inputs.
+func fixedCorpus() []string {
+	return []string{
 		// Fixed test cases
 		"",
 		" ",
@@ -133,6 +148,9 @@ func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
 		" :80",
 		"1.2.3.4: 80",
 		"1.2.3.4:80 ",
+		"\t1.2.3.4:80",
+		"1.2.3.4:80\n",
+		" 1.2.3.4 : 80 ",
 		// Every PORTCULLIS_VPN_EDGE value of TestRefusesWithoutEdge
 		"edge",
 		"edge:9001",
@@ -175,19 +193,63 @@ func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
 		"[::%]:1",
 		"[%eth0]:1",
 	}
+}
 
-	// Add seeded random strings
-	seed := seedFromEnv()
-	rng := rand.New(rand.NewPCG(seed, seed))
-	alphabet := "0123456789af:.[]%+- "
+// splitParts returns the host and port parts of s as ParseAddrPort and
+// SplitHostPort see them: split at the last ':', one pair of [] removed.
+func splitParts(s string) (host, port string, ok bool) {
+	i := strings.LastIndexByte(s, ':')
+	if i < 0 {
+		return "", "", false
+	}
+	host, port = s[:i], s[i+1:]
+	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
+		host = host[1 : len(host)-1]
+	}
+	return host, port, true
+}
+
+// uniq keeps the first occurrence of each string, in order.
+func uniq(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Seeded streams: one per generator, so no two get the same strings.
+const (
+	streamNetip uint64 = iota + 1
+	streamSplitHostPort
+	streamParseIP
+	streamParsePort
+)
+
+// seeded returns 3000 strings of length 0-24 over alphabet, from PCG(seed,
+// stream).
+func seeded(seed, stream uint64, alphabet string) []string {
+	rng := rand.New(rand.NewPCG(seed, stream))
+	out := make([]string, 0, 3000)
 	for i := 0; i < 3000; i++ {
 		length := rng.IntN(25)
 		var sb bytes.Buffer
 		for j := 0; j < length; j++ {
 			sb.WriteByte(alphabet[rng.IntN(len(alphabet))])
 		}
-		corpus = append(corpus, sb.String())
+		out = append(out, sb.String())
 	}
+	return out
+}
+
+func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool, seed uint64) {
+	corpus := fixedCorpus()
+
+	corpus = append(corpus, seeded(seed, streamNetip, "0123456789af:.[]%+- ")...)
 
 	var vectors []Vector
 	for _, in := range corpus {
@@ -214,7 +276,7 @@ func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
 	writeVectors(t, outDir, "gocompat/netip_addrport.json", vectors, checkMode)
 }
 
-func generateSplitHostPort(t *testing.T, outDir string, checkMode bool) {
+func generateSplitHostPort(t *testing.T, outDir string, checkMode bool, seed uint64) {
 	corpus := []string{
 		"",
 		":",
@@ -228,18 +290,9 @@ func generateSplitHostPort(t *testing.T, outDir string, checkMode bool) {
 		"[1.2.3.4]:80",
 		"a:b:c",
 	}
+	corpus = uniq(append(corpus, fixedCorpus()...))
 
-	seed := seedFromEnv()
-	rng := rand.New(rand.NewPCG(seed, seed))
-	alphabet := "0123456789af:.[]%+- "
-	for i := 0; i < 3000; i++ {
-		length := rng.IntN(25)
-		var sb bytes.Buffer
-		for j := 0; j < length; j++ {
-			sb.WriteByte(alphabet[rng.IntN(len(alphabet))])
-		}
-		corpus = append(corpus, sb.String())
-	}
+	corpus = append(corpus, seeded(seed, streamSplitHostPort, "0123456789af:.[]%+- ")...)
 
 	var vectors []Vector
 	for _, in := range corpus {
@@ -258,7 +311,7 @@ func generateSplitHostPort(t *testing.T, outDir string, checkMode bool) {
 	writeVectors(t, outDir, "gocompat/net_splithostport.json", vectors, checkMode)
 }
 
-func generateParseIP(t *testing.T, outDir string, checkMode bool) {
+func generateParseIP(t *testing.T, outDir string, checkMode bool, seed uint64) {
 	corpus := []string{
 		"",
 		"1.2.3.4",
@@ -272,18 +325,16 @@ func generateParseIP(t *testing.T, outDir string, checkMode bool) {
 		" 1.2.3.4",
 		"1.2.3.4 ",
 	}
-
-	seed := seedFromEnv()
-	rng := rand.New(rand.NewPCG(seed, seed))
-	alphabet := "0123456789af:.[]% "
-	for i := 0; i < 3000; i++ {
-		length := rng.IntN(25)
-		var sb bytes.Buffer
-		for j := 0; j < length; j++ {
-			sb.WriteByte(alphabet[rng.IntN(len(alphabet))])
+	// The fixed list raw and its host parts (what F3 hands to ParseIP).
+	for _, in := range fixedCorpus() {
+		corpus = append(corpus, in)
+		if host, _, ok := splitParts(in); ok {
+			corpus = append(corpus, host)
 		}
-		corpus = append(corpus, sb.String())
 	}
+	corpus = uniq(corpus)
+
+	corpus = append(corpus, seeded(seed, streamParseIP, "0123456789af:.[]% ")...)
 
 	var vectors []Vector
 	for _, in := range corpus {
@@ -291,15 +342,22 @@ func generateParseIP(t *testing.T, outDir string, checkMode bool) {
 		if ip == nil {
 			vectors = append(vectors, Vector{In: in, Ok: false})
 		} else {
-			// Use the string representation Go produces
-			vectors = append(vectors, Vector{In: in, Ok: true, Out: ip.String()})
+			// IP.String() plus the address bytes: Go's 16-byte form and
+			// To4() (empty when nil).
+			out := map[string]string{
+				"ip":  ip.String(),
+				"b16": hex.EncodeToString(ip.To16()),
+				"v4":  hex.EncodeToString(ip.To4()),
+			}
+			outBytes, _ := json.Marshal(out)
+			vectors = append(vectors, Vector{In: in, Ok: true, Out: string(outBytes)})
 		}
 	}
 
 	writeVectors(t, outDir, "gocompat/net_parseip.json", vectors, checkMode)
 }
 
-// parsePort is copied from $(go env GOROOT)/src/net/port.go (Go 1.26.5)
+// parsePort is copied from $(GOTOOLCHAIN=go1.27.4 go env GOROOT)/src/net/port.go:15
 // to generate the oracle vectors. It returns (port, needsLookup).
 func parsePort(service string) (port int, needsLookup bool) {
 	if service == "" {
@@ -348,7 +406,7 @@ func parsePort(service string) (port int, needsLookup bool) {
 	return port, false
 }
 
-func generateParsePort(t *testing.T, outDir string, checkMode bool) {
+func generateParsePort(t *testing.T, outDir string, checkMode bool, seed uint64) {
 	corpus := []string{
 		"",
 		"0",
@@ -366,19 +424,22 @@ func generateParsePort(t *testing.T, outDir string, checkMode bool) {
 		"80 ",
 		" 80",
 		"8a",
+		// parsePort's uint32 multiply wraps (only the add is checked):
+		// these digit strings come out as small ports in Go.
+		"4294967296",
+		"4294967303",
+		"429496730043",
 	}
-
-	seed := seedFromEnv()
-	rng := rand.New(rand.NewPCG(seed, seed))
-	alphabet := "0123456789af+- "
-	for i := 0; i < 3000; i++ {
-		length := rng.IntN(25)
-		var sb bytes.Buffer
-		for j := 0; j < length; j++ {
-			sb.WriteByte(alphabet[rng.IntN(len(alphabet))])
+	// The fixed list raw and its port parts (what F2 hands to parsePort).
+	for _, in := range fixedCorpus() {
+		corpus = append(corpus, in)
+		if _, port, ok := splitParts(in); ok {
+			corpus = append(corpus, port)
 		}
-		corpus = append(corpus, sb.String())
 	}
+	corpus = uniq(corpus)
+
+	corpus = append(corpus, seeded(seed, streamParsePort, "0123456789af+- ")...)
 
 	var vectors []Vector
 	for _, in := range corpus {
@@ -393,6 +454,26 @@ func generateParsePort(t *testing.T, outDir string, checkMode bool) {
 			kind = fmt.Sprintf("Number(%d)", port)
 		}
 
+		// Cross-check the copy against the real Go: LookupPort calls the
+		// unexported parsePort (lookup.go:415) and, without a lookup,
+		// answers the number or AddrError "invalid port" (offline).
+		if !needsLookup {
+			got, err := net.LookupPort("tcp", in)
+			var ae *net.AddrError
+			switch {
+			case err == nil:
+				if kind != fmt.Sprintf("Number(%d)", got) {
+					t.Errorf("parsePort(%q) = %s, net.LookupPort = %d", in, kind, got)
+				}
+			case errors.As(err, &ae) && ae.Err == "invalid port":
+				if kind != "Invalid" {
+					t.Errorf("parsePort(%q) = %s, net.LookupPort: %v", in, kind, err)
+				}
+			default:
+				t.Errorf("parsePort(%q) = %s, net.LookupPort: unexpected %v", in, kind, err)
+			}
+		}
+
 		vectors = append(vectors, Vector{In: in, Ok: true, Out: kind})
 	}
 
@@ -402,8 +483,7 @@ func generateParsePort(t *testing.T, outDir string, checkMode bool) {
 func generateSyscallErrno(t *testing.T, outDir string, checkMode bool) {
 	// Only generate on Linux - errno strings are platform-specific
 	if runtime.GOOS != "linux" {
-		t.Logf("syscall_errno: skipped on %s (needs linux)", runtime.GOOS)
-		return
+		t.Skipf("syscall_errno: skipped on %s (needs linux)", runtime.GOOS)
 	}
 
 	var vectors []Vector
@@ -450,7 +530,36 @@ func generateLogFormat(t *testing.T, outDir string, checkMode bool) {
 		}
 	}
 
+	logCrossCheck(t)
+
 	writeVectors(t, outDir, "gocompat/log_format.json", vectors, checkMode)
+}
+
+// logCrossCheck writes one line through the real log.New(…, log.LstdFlags)
+// with time.Local = time.UTC (the image has no zoneinfo) and checks it equals
+// the hand formula used for the vectors. time.Now() is taken before and
+// after; it retries until both fall in the same second.
+func logCrossCheck(t *testing.T) {
+	t.Helper()
+	saved := time.Local
+	time.Local = time.UTC
+	defer func() { time.Local = saved }()
+	for attempt := 0; attempt < 100; attempt++ {
+		var buf bytes.Buffer
+		logger := log.New(&buf, "", log.LstdFlags)
+		before := time.Now()
+		logger.Printf("forwarder: cross-check")
+		after := time.Now()
+		if before.Unix() != after.Unix() {
+			continue
+		}
+		want := before.UTC().Format("2006/01/02 15:04:05 ") + "forwarder: cross-check\n"
+		if buf.String() != want {
+			t.Fatalf("log.LstdFlags line %q, hand formula %q", buf.String(), want)
+		}
+		return
+	}
+	t.Fatal("log cross-check: no attempt stayed within one second")
 }
 
 func seedFromEnv() uint64 {
