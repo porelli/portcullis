@@ -13,6 +13,26 @@ zeroize = "1.9.1"
 # and the write-side shutdown of closeWriteAndWait. Forwarder's pins.
 tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt"] }
 socket2 = "0.6.7"
+# Go's x509 acceptance and CheckSignature table (src/x509, feature `x509`;
+# user-approved RustCrypto set, 2026-12-22): RSA PKCS#1 v1.5 + PSS,
+# ECDSA P-256 / P-384 / P-521, Ed25519, and SHA-1 for CSRs (Go's
+# allowSHA1). Optional so the forwarder's copy pulls none of them.
+# rsa is verify-only: RUSTSEC-2023-0071 (Marvin) concerns private-key
+# operations, which gocompat never does.
+der = { version = "0.7", features = ["alloc", "oid"], optional = true }
+x509-cert = { version = "0.2", default-features = false, optional = true }
+pem-rfc7468 = { version = "0.7", features = ["alloc"], optional = true }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
+p521 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
+rsa = { version = "0.9", default-features = false, features = ["std"], optional = true }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"], optional = true }
+sha1 = { version = "0.10", default-features = false, optional = true }
+sha2 = { version = "0.10", optional = true }
+signature = { version = "2", optional = true }
+
+[features]
+x509 = ["dep:der", "dep:x509-cert", "dep:pem-rfc7468", "dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:ed25519-dalek", "dep:sha1", "dep:sha2", "dep:signature"]
 
 [dev-dependencies]
 hex = "0.4"

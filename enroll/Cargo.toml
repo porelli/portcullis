@@ -10,7 +10,7 @@ path = "src/main.rs"
 [dependencies]
 # Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
 # gocompat-copies.sh keeps it byte-identical).
-gocompat = { path = "rust-vendor/gocompat" }
+gocompat = { path = "rust-vendor/gocompat", features = ["x509"] }
 # The listeners (src/server.rs): forwarder's pins.
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util"] }
 socket2 = { version = "0.6.7", features = ["all"] }
@@ -27,6 +27,13 @@ p256 = { version = "0.13.2", features = ["ecdsa"] }
 ecdsa = "0.16.9"
 sha2 = "0.10.9"
 getrandom = "0.2.17"
+# PKCS#12 Modern2023 (design § library table: PBES2, PBKDF2-HMAC-SHA256,
+# AES-256-CBC, HMAC-SHA256 MAC), mirroring go-pkcs12's structure.
+pkcs5 = { version = "0.7", features = ["pbes2", "alloc"] }
+hmac = "0.12"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
