@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const testKCSecret = "0123456789abcdef0123456789abcdef-kc"
@@ -74,7 +75,7 @@ func TestKeycloakRequirePasskey(t *testing.T) {
 	defer srv.Close()
 	secret := filepath.Join(t.TempDir(), "secret")
 	os.WriteFile(secret, []byte(testKCSecret+"\n"), 0o600)
-	k := newKeycloakClient(srv.URL+"/", "portcullis", "portcullis-enroll", secret)
+	k := newKeycloakClient(srv.URL+"/", "portcullis", "portcullis-enroll", secret, time.Now)
 
 	if err := k.RequirePasskey("bob"); err != nil {
 		t.Fatal(err)
@@ -111,11 +112,11 @@ func TestKeycloakBadSecret(t *testing.T) {
 	defer srv.Close()
 	secret := filepath.Join(t.TempDir(), "secret")
 	os.WriteFile(secret, []byte(strings.Repeat("w", 40)), 0o600)
-	err := newKeycloakClient(srv.URL, "portcullis", "portcullis-enroll", secret).RequirePasskey("bob")
+	err := newKeycloakClient(srv.URL, "portcullis", "portcullis-enroll", secret, time.Now).RequirePasskey("bob")
 	if err == nil || strings.Contains(err.Error(), "wwww") {
 		t.Fatalf("err = %v (must fail, without the secret)", err)
 	}
-	if err := newKeycloakClient(srv.URL, "portcullis", "portcullis-enroll", secret+".missing").RequirePasskey("bob"); err == nil {
+	if err := newKeycloakClient(srv.URL, "portcullis", "portcullis-enroll", secret+".missing", time.Now).RequirePasskey("bob"); err == nil {
 		t.Fatal("missing secret file accepted")
 	}
 }
@@ -126,7 +127,7 @@ func TestKeycloakRequireTotp(t *testing.T) {
 	defer srv.Close()
 	secret := filepath.Join(t.TempDir(), "secret")
 	os.WriteFile(secret, []byte(testKCSecret+"\n"), 0o600)
-	k := newKeycloakClient(srv.URL, "portcullis", "portcullis-enroll", secret)
+	k := newKeycloakClient(srv.URL, "portcullis", "portcullis-enroll", secret, time.Now)
 	for i := 0; i < 2; i++ {
 		if err := k.RequireTotp("bob"); err != nil {
 			t.Fatal(err)
