@@ -218,12 +218,22 @@ func (s *inviteService) redirectURI() string {
 }
 
 // validLanding: https on the domain or one of its subdomains, no userinfo.
+// A host with any non-ASCII byte (after url.Parse's unescaping) is refused
+// before folding: strings.ToLower maps U+0130 to "i" and U+212A to "k",
+// browsers' IDNA doesn't, so "https://p\u0130xel.com/" matched pixel.com
+// but landed on xn--pixel-8fd.com (an open redirect).
 func (s *inviteService) validLanding(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Port() != "" {
 		return false
 	}
-	h := strings.ToLower(u.Hostname())
+	h := u.Hostname()
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 0x80 {
+			return false
+		}
+	}
+	h = strings.ToLower(h)
 	return h == s.domain || strings.HasSuffix(h, "."+s.domain)
 }
 

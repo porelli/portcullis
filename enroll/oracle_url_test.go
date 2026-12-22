@@ -148,8 +148,9 @@ func goURLTable(t *testing.T) []int {
 }
 
 // urlLandingDomains: the domains each parse record's validLanding is
-// computed for (the second folds: K U+212A lowers to k).
-var urlLandingDomains = []string{"example.com", "sky.example"}
+// computed for (the second folds: K U+212A lowers to k; the third has an
+// i, which U+0130 lowers to: non-ASCII hosts are refused before folding).
+var urlLandingDomains = []string{"example.com", "sky.example", "pixel.com"}
 
 func urlParseRecord(raw string) string {
 	var land []string
@@ -208,6 +209,9 @@ func urlHostile() []string {
 		"//example.com:443", "a:b", "a/b:c", "a:b/c", "./a:b", "cache_object:foo/bar", "mailto:a@example.com", "https://%2F%2Fevil",
 		"https://example.com%5C@evil", "https://evil%5C.example.com", "https://a%40example.com", "https://a%3Aexample.com",
 		"https://example.com:443@evil.com", "https://evil.com:443@example.com", "https://example.com:443\\@evil.com",
+		// The U+0130 fold (user ruling 2026-12-22: non-ASCII hosts refused).
+		"https://p\u0130xel.com/", "https://\u0130.pixel.com/", "https://pixel.com/", "https://PIXEL.com/", "https://a.PiXeL.CoM/x",
+		"https://xn--pixel-8fd.com/", "https://xn--pxel-ita.com/", "https://xn--pixel.com/", "https://xn--a.pixel.com/", "https://p%C4%B0xel.com/",
 	}
 }
 

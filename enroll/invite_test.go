@@ -276,9 +276,16 @@ func TestInviteExpiryAndLanding(t *testing.T) {
 	if s.peek(tok) != nil {
 		t.Fatal("expired invite still valid")
 	}
-	for _, l := range []string{"http://example.org/", "https://evil.com/", "https://example.org.evil.com/", "https://u@example.org/", "https://example.org:8443/"} {
+	for _, l := range []string{"http://example.org/", "https://evil.com/", "https://example.org.evil.com/", "https://u@example.org/", "https://example.org:8443/",
+		// Non-ASCII hosts, folded or not (the U+0130 / U+212A open redirect).
+		"https://hub.example.\u212Arg/", "https://hub.exampl\u0130.org/", "https://h\u00fcb.example.org/", "https://hub.example.org%C3%A4/"} {
 		if _, _, err := s.Create("bob", l, 0, false, inviteOptions{}); err == nil {
 			t.Fatalf("landing %s accepted", l)
+		}
+	}
+	for _, l := range []string{"https://HUB.Example.ORG/", "https://xn--hb-hoa.example.org/"} {
+		if _, _, err := s.Create("bob", l, 0, false, inviteOptions{}); err != nil {
+			t.Fatalf("landing %s refused: %v", l, err)
 		}
 	}
 	if _, _, err := s.Create("bob", "", 8*24*time.Hour, false, inviteOptions{}); err == nil {

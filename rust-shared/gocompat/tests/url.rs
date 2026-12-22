@@ -33,13 +33,18 @@ fn values_from(f: &[&str]) -> (Values, usize) {
     (v, 1 + 2 * n)
 }
 
-/// invite.go validLanding (Task 10's port must keep this shape): https, no
-/// userinfo, a host, no port, the lowercased hostname the domain or under it.
+/// invite.go validLanding (Task 13's port must keep this shape): https, no
+/// userinfo, a host, no port, no non-ASCII byte in the hostname (checked
+/// before folding: the U+0130 / U+212A open redirect, user ruling
+/// 2026-12-22), the lowercased hostname the domain or under it.
 fn valid_landing(raw: &[u8], domain: &[u8]) -> bool {
     let Ok(u) = url::parse(raw) else {
         return false;
     };
     if u.scheme != b"https" || u.user.is_some() || u.host.is_empty() || !u.port().is_empty() {
+        return false;
+    }
+    if !u.hostname().is_ascii() {
         return false;
     }
     let h = gocompat::strings::to_lower(u.hostname());
