@@ -1,6 +1,8 @@
 //! The forwarder's start-up, in Go's order (main.go `run`): edge check,
 //! listen default, SplitHostPort, the F2 / F3 / D13 refusals, bind, the
 //! signal handlers, the start log line, serve; SIGTERM / SIGINT → exit 0.
+//! Before all of it, Go's syscall init: the soft RLIMIT_NOFILE raised
+//! (forwarder::nofile).
 
 use std::io::Write;
 use std::net::{IpAddr, SocketAddrV4};
@@ -13,6 +15,11 @@ use tokio::signal::unix::{signal, SignalKind};
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
+    // Go's syscall init raises the soft open-file limit before main runs
+    // (nofile.rs); here first thing, before the environment is read. The
+    // runtime's own few descriptors are open already; the limit is
+    // per-process, so every later socket counts against the raised one.
+    forwarder::nofile::raise();
     let code = run().await;
     // Go's os.Exit(run(…)): open connections are not waited for.
     std::process::exit(code);

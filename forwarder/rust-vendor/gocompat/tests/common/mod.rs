@@ -28,6 +28,7 @@ impl Mismatches {
 
     /// Panics once, listing the count and the first 20 failures.
     pub fn finish(self, what: &str) {
+        assert!(self.total > 0, "{what}: zero vectors checked");
         if self.failures.is_empty() {
             println!("{what}: {} vectors, all match", self.total);
             return;

@@ -18,6 +18,13 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "signal", "m
 # on every connection (forward.rs; "all" for TCP_KEEPCNT).
 socket2 = { version = "0.6.7", features = ["all"] }
 
+# Linux only (the image's OS): Go's syscall init, the soft RLIMIT_NOFILE
+# raised (nofile.rs); also the tests' own euid and the stop signals they
+# send (tests/startup.rs, tests/diff_fixed.rs, Linux-only code). No unsafe
+# in this crate.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
 test-hooks = []
@@ -28,9 +35,6 @@ test-hooks = []
 forwarder = { path = ".", features = ["test-hooks"] }
 # The vector files (tests/vectors/*.json).
 serde_json = "1.0.157"
-# The tests' own euid and the stop signals they send (tests/startup.rs,
-# tests/diff_fixed.rs).
-rustix = { version = "1.1.6", features = ["process"] }
 # The slow-edge test's payload check (tests/forward.rs); the replay's
 # digests of differing bytes (tests/diff_fixed.rs).
 sha2 = "0.11.1"

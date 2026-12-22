@@ -118,12 +118,14 @@ updates:
         patterns: ["*"]
 
   # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
-  # group-gate, forwarder, rust-shared/gocompat (later: wg, enroll).
+  # group-gate, forwarder (later: wg, enroll). Not rust-shared/gocompat:
+  # it has dev-dependencies only, and each crate holds a byte copy
+  # (rust-vendor/gocompat, .github/ci/gocompat-copies.sh), so a bump there
+  # is a hand re-vendor (rust-shared/gocompat/README.md).
   - package-ecosystem: cargo
     directories:
       - /group-gate
       - /forwarder
-      - /rust-shared/gocompat
     schedule:
       interval: weekly
     groups:

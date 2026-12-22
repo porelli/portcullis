@@ -35,20 +35,11 @@ const KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const KEEPALIVE_COUNT: u32 = 9;
 
-/// main.go `forward(c, edge)`, with the header's addresses read from `c`
-/// now. `serve` takes them at accept instead (`forward_from`), as Go's
-/// `netFD.accept` does (fd_unix.go:162-163).
-pub async fn forward(c: TcpStream, edge: SocketAddrV4) {
-    let Ok(peer) = c.peer_addr() else {
-        return;
-    };
-    let local = c.local_addr().ok();
-    forward_from(c, peer, local, edge).await;
-}
-
-/// `forward` with the addresses Go's accept recorded: the peer from
-/// accept(2), the local address from getsockname (None when it failed:
-/// Go would write a LOCAL header; Rust closes both, see PORTING.md).
+/// main.go `forward(c, edge)` with the addresses Go's accept recorded
+/// (`serve` takes them at accept, as Go's `netFD.accept` does,
+/// fd_unix.go:162-163): the peer from accept(2), the local address from
+/// getsockname (None when it failed: Go would write a LOCAL header; Rust
+/// closes both, see PORTING.md).
 pub(crate) async fn forward_from(
     c: TcpStream,
     peer: SocketAddr,

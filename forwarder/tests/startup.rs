@@ -69,6 +69,9 @@ mod linux {
 
     const INUSE: &str = "${INUSE}";
 
+    /// startup.json's vector count: an empty or truncated file fails.
+    const STARTUP_VECTORS: usize = 1920;
+
     fn vectors() -> Vec<Value> {
         let text = std::fs::read_to_string("tests/vectors/startup.json").expect("read vectors");
         serde_json::from_str(&text).expect("parse vectors")
@@ -213,7 +216,13 @@ mod linux {
         let inuse_port = inuse.local_addr().expect("addr").port().to_string();
         let (mut checked, mut skipped, mut inprocess) = (0usize, 0usize, 0usize);
         let mut failures = Vec::new();
-        for (i, v) in vectors().iter().enumerate() {
+        let all = vectors();
+        assert_eq!(
+            all.len(),
+            STARTUP_VECTORS,
+            "tests/vectors/startup.json: vector count"
+        );
+        for (i, v) in all.iter().enumerate() {
             if let Some(rule) = v["recorded"].as_str() {
                 assert!(["F2", "F3", "D13"].contains(&rule), "#{i}: rule {rule}");
                 assert!(v["go"].is_object(), "#{i}: recorded without Go's outcome");
@@ -258,6 +267,11 @@ mod linux {
             );
         }
         println!("startup_vectors: {checked} checked ({inprocess} in-process: a NUL in the env)");
+        assert_eq!(
+            checked.checked_add(skipped),
+            Some(STARTUP_VECTORS),
+            "every vector checked or skipped"
+        );
         assert!(
             failures.is_empty(),
             "{} of {checked} startup vectors differ:\n{}",
@@ -271,9 +285,98 @@ mod linux {
         );
     }
 
+    /// RLIMIT_NOFILE from `/proc/<pid>/limits`: (soft, hard), "unlimited"
+    /// as Go's RLIM_INFINITY (`u64::MAX`).
+    fn nofile_of(pid: &str) -> (u64, u64) {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/limits")).expect("limits");
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("Max open files"))
+            .expect("Max open files line");
+        let v: Vec<u64> = line
+            .trim_start_matches("Max open files")
+            .split_whitespace()
+            .take(2)
+            .map(|x| {
+                if x == "unlimited" {
+                    u64::MAX
+                } else {
+                    x.parse().expect("limit")
+                }
+            })
+            .collect();
+        (v[0], v[1])
+    }
+
+    /// Go's `syscall` init (go1.27.4 rlimit.go:30-47; PORTING.md
+    /// "RLIMIT_NOFILE"): started under a soft limit of 1024, the running
+    /// forwarder's soft limit is what Go sets (hard - 1 when 1024 < hard -
+    /// 1), its hard limit unchanged. The hard limit is this host's (a
+    /// container may have its own), so the expectation is computed from it.
+    #[test]
+    fn nofile_raised_like_go() {
+        const SOFT: u64 = 1024;
+        let (_, hard) = nofile_of("self");
+        let want = forwarder::nofile::raised((SOFT, hard));
+        if want.is_none() {
+            assert!(
+                !required(),
+                "FORWARDER_ORACLE_REQUIRE=1: hard RLIMIT_NOFILE {hard} leaves no room above {SOFT}"
+            );
+            println!("nofile_raised_like_go: skipped, hard RLIMIT_NOFILE {hard}");
+            return;
+        }
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("ulimit -S -n {SOFT} && exec \"$0\""))
+            .arg(env!("CARGO_BIN_EXE_forwarder"))
+            .env_clear()
+            .env("PORTCULLIS_VPN_EDGE", "127.0.0.1:9")
+            .env("FORWARDER_LISTEN", "127.0.0.1:0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut first = String::new();
+            let _ = stderr.read_line(&mut first);
+            let _ = tx.send(first);
+            let mut rest = String::new();
+            let _ = stderr.read_to_string(&mut rest);
+            rest
+        });
+        let first = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no start line within 10 s");
+        let pid = child.id().to_string();
+        let got = nofile_of(&pid);
+        let raw =
+            rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("pid")).expect("pid");
+        rustix::process::kill_process(raw, rustix::process::Signal::TERM).expect("kill");
+        let code = wait_timeout(&mut child, Duration::from_secs(10));
+        let rest = reader.join().expect("reader");
+        assert!(
+            first.ends_with("forwarder: 127.0.0.1:0 → 127.0.0.1:9 (PROXY v2)\n"),
+            "start line {first:?}"
+        );
+        assert_eq!(code, Some(0), "exit after SIGTERM");
+        assert_eq!(rest, "", "stderr after the start line");
+        assert_eq!(
+            Some(got),
+            want,
+            "RLIMIT_NOFILE (soft, hard) of the forwarder"
+        );
+        println!("nofile_raised_like_go: started at soft {SOFT}, hard {hard}: now {got:?}");
+    }
+
     /// Review Focus 4: FORWARDER_LISTEN values in-process through
     /// from_env + bind, Go's outcome or the recorded F2 / F3 / D13 refusal.
-    /// The started ones come back as a listener on the address Go uses.
+    /// The started ones come back as a listener on the address and family
+    /// Go uses (`STARTED`: a wildcard is the dual-stack `[::]`, F1; an
+    /// empty or `-0` port an ephemeral one), every one of them checked.
     #[test]
     fn listen_vectors() {
         const FOCUS: [&str; 6] = [
@@ -286,10 +389,21 @@ mod linux {
         ];
         let inuse = TcpListener::bind("127.0.0.1:0").expect("in-use port");
         let inuse_port = inuse.local_addr().expect("addr").port().to_string();
+        /// The started vectors of this edge: (FORWARDER_LISTEN, the
+        /// listener's local IP, IPv6 family, port 0 = any ephemeral one).
+        const STARTED: [(&str, &str, bool); 6] = [
+            (":", "::", true),
+            ("[::1]:0", "::1", true),
+            ("0.0.0.0:0", "::", true),
+            ("[::]:0", "::", true),
+            (":-0", "::", true),
+            ("127.0.0.1:", "127.0.0.1", false),
+        ];
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");
+        let mut started = Vec::new();
         let mut seen = Vec::new();
         let mut failures = Vec::new();
         for v in vectors() {
@@ -307,14 +421,40 @@ mod linux {
                 }
             }
             let expected = want(&v, &inuse_port).map(|_| ());
+            let raw = listen.clone().unwrap_or_default();
             let got = rt.block_on(async {
                 let cfg = config::from_env(&|k| env.get(k).cloned())?;
-                listen::bind(&cfg.listen, &cfg.listen_raw).map(drop)
+                let ln = listen::bind(&cfg.listen, &cfg.listen_raw)?;
+                Ok(ln.local_addr())
             });
             let got = got.map_err(|e: Startup| (e.exit_code(), format!("{}\n", e.text())));
+            if let Ok(addr) = &got {
+                let addr = addr.as_ref().expect("listener's local address");
+                match STARTED.iter().find(|(l, _, _)| *l == raw) {
+                    None => failures.push(format!("{listen:?}: started, not in STARTED")),
+                    Some((_, ip, v6)) => {
+                        started.push(raw.clone());
+                        let ok = addr.ip().to_string() == *ip
+                            && addr.is_ipv6() == *v6
+                            && addr.port() != 0;
+                        if !ok {
+                            failures.push(format!(
+                                "{listen:?}: listens on {addr}, want {ip} (IPv6 {v6}) on an ephemeral port"
+                            ));
+                        }
+                    }
+                }
+            }
+            let got = got.map(drop);
             if got != expected {
                 failures.push(format!("{listen:?}: want {expected:?}, got {got:?}"));
             }
+        }
+        for (l, _, _) in STARTED {
+            assert!(
+                started.iter().any(|s| s == l),
+                "started vector {l:?} not checked"
+            );
         }
         for f in FOCUS {
             assert!(

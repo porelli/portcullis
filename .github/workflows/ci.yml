@@ -900,7 +900,7 @@ jobs:
       - name: Build Docker image
         working-directory: forwarder
         run: docker build -f Dockerfile.rust -t portcullis-forwarder:test .
-      - name: The image has User 65534:65534, Entrypoint ["/forwarder"], and only /forwarder in the filesystem
+      - name: The image has User 65534:65534, Entrypoint ["/forwarder"], only /forwarder, and runs (no env exit 2; start line, SIGTERM exit 0)
         run: bash .github/ci/forwarder-image.sh portcullis-forwarder:test
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'

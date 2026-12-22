@@ -3,7 +3,7 @@
 # gocompat-copies.sh — every */rust-vendor/gocompat is byte-identical to
 # rust-shared/gocompat (excluding target/ and Cargo.lock). The canonical
 # source is rust-shared/gocompat/; each consuming crate vendored it so the
-# build context stays per-component. This runs in the CI unit-tests job.
+# build context stays per-component. This runs in the CI forwarder-rust job.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"

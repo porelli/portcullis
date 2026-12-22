@@ -34,9 +34,10 @@ use std::path::Path;
 /// The committed export.
 const EXPORT: &str = "tests/vectors/diff_fixed.json";
 
-/// The committed export's (CI run id, case count, step count): set with
-/// the file (plan Task 8). `None` = no export committed yet.
-const PINNED: Option<(&str, usize, usize)> = None;
+/// The committed export's (CI run id, case count, step count, the file's
+/// sha256 in lowercase hex): set with the file (plan Task 8). `None` = no
+/// export committed yet; a `None` digest = the file's bytes aren't pinned.
+const PINNED: Option<(&str, usize, usize, Option<&str>)> = None;
 
 /// While the export is absent, `replay_diff_fixed` is ignored; once it is
 /// committed the ignore must go and `PINNED` must name it.
@@ -44,7 +45,7 @@ const PINNED: Option<(&str, usize, usize)> = None;
 fn diff_fixed_json_absent_while_ignored() {
     assert!(
         !Path::new(EXPORT).exists(),
-        "{EXPORT} exists: remove #[ignore] from replay_diff_fixed, set PINNED to its run id and counts, and delete this test"
+        "{EXPORT} exists: remove #[ignore] from replay_diff_fixed, set PINNED to its run id, counts and sha256, and delete this test"
     );
     assert!(PINNED.is_none(), "PINNED is set but {EXPORT} is absent");
 }
@@ -965,12 +966,19 @@ mod linux {
             u64::try_from(steps).ok()
         );
         if path == EXPORT {
-            let (id, n, s) = PINNED.expect("PINNED must name the committed export");
+            let (id, n, s, sum) = PINNED.expect("PINNED must name the committed export");
             assert_eq!(
                 (run_id, cases.len(), steps),
                 (id, n, s),
                 "the committed export"
             );
+            if let Some(sum) = sum {
+                assert_eq!(
+                    hex(&Sha256::digest(text.as_bytes())),
+                    sum,
+                    "sha256 of the committed export"
+                );
+            }
         }
         let ipv6 = have_ipv6();
         let failures = Mutex::new(Vec::new());

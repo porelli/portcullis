@@ -329,7 +329,6 @@ fn client_reset_before_dial_closes_both() {
         let filler = std::net::TcpStream::connect(edge_addr).expect("filler");
         edge.set_nonblocking(true).expect("nonblocking");
         let edge = TcpListener::from_std(std::net::TcpListener::from(edge)).expect("edge listener");
-        let edge_accepts = AtomicUsize::new(0);
         let (fw, _stop) = start_forwarder(edge_addr).await;
         let mut c = TcpStream::connect(fw).await.expect("dial forwarder");
         let local = c.local_addr().expect("client addr");
@@ -348,11 +347,10 @@ fn client_reset_before_dial_closes_both() {
         // client while dialling either).
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(serve::open_connections(), 1, "the dial ended early");
-        assert_eq!(
-            edge_accepts.load(Ordering::SeqCst),
-            0,
-            "edge accepted already"
-        );
+        // That the dial is still pending is proven by the full queue (the
+        // filler holds its one slot, so no SYN of the forwarder's can be
+        // answered) and by the forwarder's task still being open; the
+        // first accept below must be the filler.
         // Free the queue slot: the filler is the queue's only connection.
         let (first, _) = timeout(Duration::from_secs(1), edge.accept())
             .await
@@ -370,7 +368,6 @@ fn client_reset_before_dial_closes_both() {
             .await
             .expect("the forwarder's dial never reached the edge")
             .expect("edge accept");
-        edge_accepts.fetch_add(1, Ordering::SeqCst);
         let mut br = BufReader::new(up);
         let h = timeout(Duration::from_secs(5), read_header(&mut br))
             .await

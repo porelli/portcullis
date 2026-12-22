@@ -25,8 +25,6 @@ pub const MAX_CONNECTIONS: usize = 4096;
 /// main.go: `time.Sleep(50 * time.Millisecond)` after an accept error.
 pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
-pub use crate::forward::DIAL_TIMEOUT;
-
 /// main.go `serve(ctx, ln, edge)`; `shutdown` is the context's end.
 pub async fn serve(ln: TcpListener, edge: SocketAddrV4, shutdown: impl Future<Output = ()>) {
     let mut shutdown = std::pin::pin!(shutdown);

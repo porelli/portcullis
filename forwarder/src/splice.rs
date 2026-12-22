@@ -14,7 +14,7 @@ use crate::forward::write_all;
 const BUF: usize = 32 * 1024;
 
 /// main.go `splice(a, b)`.
-pub async fn splice(a: TcpStream, b: TcpStream) {
+pub(crate) async fn splice(a: TcpStream, b: TcpStream) {
     let (ar, aw) = a.into_split();
     let (br, bw) = b.into_split();
     // `go cp(a, b)`; `go cp(b, a)`; `wg.Wait()`.
