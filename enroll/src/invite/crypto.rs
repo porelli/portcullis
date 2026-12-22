@@ -2,13 +2,16 @@
 //! maps' keys, PKCE S256), `crypto/rand` (tokens, cookies, codes, the
 //! key id) and the ES256 key (the id_token's signature, the JWKS key).
 //!
-//! The design's library table fills it with RustCrypto (`p256` +
-//! `ecdsa`, `sha2`, `getrandom`); until those crates are approved this
-//! module holds only the trait, and nothing in the crate implements it
-//! (no hand-rolled crypto). The JOSE framing around it (go-jose's header,
-//! payload encoding, compact serialisation, JWKS member order) is plain
-//! code in oidc.rs / jwks.rs and proven on Go's vectors.
+//! The design's library table fills it with RustCrypto: [`RustCrypto`]
+//! (`p256` + `ecdsa`, `sha2`, `getrandom`) is the one implementation in
+//! the crate (no hand-rolled crypto). The JOSE framing around it
+//! (go-jose's header, payload encoding, compact serialisation, JWKS
+//! member order) is plain code in oidc.rs / jwks.rs and proven on Go's
+//! vectors.
 
+use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{Signature, SigningKey};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 /// `crypto/rand.Read` failed: Go's `randomToken` panics there (D23: the
@@ -44,4 +47,99 @@ pub fn random_token(c: &dyn InviteCrypto, n: usize) -> Result<Zeroizing<String>,
     let mut b = Zeroizing::new(vec![0u8; n]);
     c.fill_random(&mut b)?;
     Ok(Zeroizing::new(gocompat::base64::url_nopad_encode(&b)))
+}
+
+/// How many candidate scalars [`RustCrypto::generate_with`] draws before
+/// it gives up: a uniform 32-byte value is outside [1, n) with
+/// probability below 2^-32, so this bound is only ever reached by a
+/// broken source, which then fails closed.
+const KEYGEN_TRIES: usize = 64;
+
+/// The invite service's crypto over RustCrypto: SHA-256 (`sha2`), the OS
+/// CSPRNG (`getrandom`) and one P-256 key made at start (`p256`), as Go's
+/// `newInviteService` makes its `ecdsa.GenerateKey(P256, rand.Reader)`.
+///
+/// No `Debug` and no accessor for the scalar: the key never reaches a
+/// log or an error. `SigningKey` zeroes its scalar on drop (`ecdsa`'s
+/// `ZeroizeOnDrop`); the candidate bytes it is made from sit in
+/// `Zeroizing` buffers.
+pub struct RustCrypto {
+    key: SigningKey,
+}
+
+/// getrandom into `buf` (Go `rand.Read`); any failure is an [`RngError`].
+fn os_random(buf: &mut [u8]) -> Result<(), RngError> {
+    getrandom::getrandom(buf).map_err(|_| RngError)
+}
+
+impl RustCrypto {
+    /// A fresh key from the OS CSPRNG (production). A failed read means
+    /// no service (Go: `newInviteService` returns the error and main
+    /// stops), never a weak key.
+    pub fn generate() -> Result<RustCrypto, RngError> {
+        RustCrypto::generate_with(&mut os_random)
+    }
+
+    /// [`RustCrypto::generate`] with the random source given: rejection
+    /// sampling of a 32-byte big-endian scalar in [1, n) (a value outside
+    /// is drawn again, up to [`KEYGEN_TRIES`] times). Tests inject a
+    /// failing source here.
+    pub fn generate_with(
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), RngError>,
+    ) -> Result<RustCrypto, RngError> {
+        for _ in 0..KEYGEN_TRIES {
+            let mut d = Zeroizing::new([0u8; 32]);
+            fill(&mut d[..])?;
+            if let Some(c) = RustCrypto::from_scalar(&d) {
+                return Ok(c);
+            }
+        }
+        Err(RngError)
+    }
+
+    /// The key whose scalar is `d` (32 bytes big-endian), or None when
+    /// `d` is 0 or not below the group order. Used by `generate_with` and
+    /// by the replay of the Go oracle's fixed test key (vectors
+    /// `jose.json`).
+    pub fn from_scalar(d: &[u8; 32]) -> Option<RustCrypto> {
+        let key = SigningKey::from_bytes(&(*d).into()).ok()?;
+        Some(RustCrypto { key })
+    }
+}
+
+impl InviteCrypto for RustCrypto {
+    fn sha256(&self, data: &[u8]) -> [u8; 32] {
+        Sha256::digest(data).into()
+    }
+
+    fn fill_random(&self, buf: &mut [u8]) -> Result<(), RngError> {
+        os_random(buf)
+    }
+
+    /// ES256 (RFC 7518 §3.4): ECDSA P-256 over SHA-256 of the input, r ‖ s
+    /// as two 32-byte big-endian halves. The nonce is RFC 6979's
+    /// deterministic one (`ecdsa`'s `Signer`); Go's is hedged random.
+    /// Signatures are compared by shape and verified, never by bytes
+    /// (D3), so the difference is not on the wire's contract.
+    fn sign_es256(&self, signing_input: &[u8]) -> Result<[u8; 64], SignError> {
+        let sig: Signature = self.key.try_sign(signing_input).map_err(|_| SignError)?;
+        Ok(sig.to_bytes().into())
+    }
+
+    /// The public point's affine x and y, each the curve's fixed 32
+    /// bytes, leading zeros kept (go-jose's `newFixedSizeBuffer`).
+    fn public_xy(&self) -> ([u8; 32], [u8; 32]) {
+        let p = self.key.verifying_key().to_encoded_point(false);
+        let mut x = [0u8; 32];
+        let mut y = [0u8; 32];
+        // An uncompressed point of a valid key always has both; a missing
+        // one stays zero and no verifier accepts it (fail closed).
+        if let Some(px) = p.x() {
+            x.copy_from_slice(px);
+        }
+        if let Some(py) = p.y() {
+            y.copy_from_slice(py);
+        }
+        (x, y)
+    }
 }

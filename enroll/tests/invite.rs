@@ -3,10 +3,10 @@
 //! on the public listener), the Go oracle's vectors (valid_landing,
 //! client_ip, rate_limit, jose) and the Task 10 additions.
 //!
-//! The crypto seam (src/invite/crypto.rs) is filled here by a TEST-ONLY
-//! fake: its "sha256" is a deterministic non-cryptographic mix and its
-//! signature a fixed pattern, so these tests prove the state machine and
-//! the JOSE framing, not ES256 (pending the approved RustCrypto crates).
+//! Every service here runs on the production crypto (`RustCrypto`:
+//! sha2, getrandom, a fresh P-256 key), wrapped by a TEST-ONLY switch
+//! that can make the RNG or the signer fail (D23 and Go's 500
+//! server_error); every id_token is ES256-verified against the JWKS.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -26,13 +26,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use enroll::gocompat::http::mux::Matched;
 use enroll::gocompat::http::server::{Body, HandlerFuture, Request};
 use enroll::gocompat::http::Header;
-use enroll::invite::crypto::{InviteCrypto, RngError, SignError};
+use enroll::invite::crypto::{InviteCrypto, RngError, RustCrypto, SignError};
 use enroll::invite::state::{AuthCode, Invite, Redemption, State};
 use enroll::invite::{self, InviteDeps, InviteError, InviteService};
 use enroll::keycloak::{BoxFut, KeycloakError, RequireActions};
 use enroll::ldap::{LdapError, User, UserLookup};
 use enroll::server::{bind, ListenerHandler, Routes, ServeOpts};
+use p256::ecdsa::signature::Verifier;
+use p256::ecdsa::{Signature, VerifyingKey};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef-client-RDSECRET";
@@ -41,56 +44,31 @@ const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier";
 
 // ---------------------------------------------------------------- fakes
 
-/// TEST ONLY: four FNV-1a-64 lanes with distinct offsets, 32 bytes.
-fn fake_hash(data: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for lane in 0..4u64 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ lane.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        for &b in data {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        h ^= data.len() as u64;
-        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
-        out[lane as usize * 8..lane as usize * 8 + 8].copy_from_slice(&h.to_be_bytes());
-    }
-    out
-}
-
-struct FakeCrypto {
-    ctr: AtomicU64,
+/// TEST ONLY: the production crypto with two failure switches.
+struct TestCrypto {
+    real: RustCrypto,
     fail_rng: AtomicBool,
     fail_sign: AtomicBool,
 }
 
-const FAKE_SIG: [u8; 64] = [0x5a; 64];
-const FAKE_X: [u8; 32] = [0x11; 32];
-const FAKE_Y: [u8; 32] = [0x22; 32];
-
-impl InviteCrypto for FakeCrypto {
+impl InviteCrypto for TestCrypto {
     fn sha256(&self, data: &[u8]) -> [u8; 32] {
-        fake_hash(data)
+        self.real.sha256(data)
     }
     fn fill_random(&self, buf: &mut [u8]) -> Result<(), RngError> {
         if self.fail_rng.load(Ordering::SeqCst) {
             return Err(RngError);
         }
-        let mut s = self.ctr.fetch_add(1, Ordering::SeqCst);
-        for chunk in buf.chunks_mut(32) {
-            s = s.wrapping_add(1);
-            let h = fake_hash(&s.to_be_bytes());
-            chunk.copy_from_slice(&h[..chunk.len()]);
-        }
-        Ok(())
+        self.real.fill_random(buf)
     }
-    fn sign_es256(&self, _input: &[u8]) -> Result<[u8; 64], SignError> {
+    fn sign_es256(&self, input: &[u8]) -> Result<[u8; 64], SignError> {
         if self.fail_sign.load(Ordering::SeqCst) {
             return Err(SignError);
         }
-        Ok(FAKE_SIG)
+        self.real.sign_es256(input)
     }
     fn public_xy(&self) -> ([u8; 32], [u8; 32]) {
-        (FAKE_X, FAKE_Y)
+        self.real.public_xy()
     }
 }
 
@@ -259,7 +237,7 @@ struct T {
     svc: Arc<InviteService>,
     dir: Arc<FakeDir>,
     kc: Arc<FakeKc>,
-    crypto: Arc<FakeCrypto>,
+    crypto: Arc<TestCrypto>,
     now: Arc<Mutex<SystemTime>>,
     addrs: [String; 4],
     logs: Sink,
@@ -307,13 +285,8 @@ fn harness_with(f: impl FnOnce(InviteService) -> InviteService) -> T {
         group_calls: AtomicUsize::new(0),
     });
     let kc = Arc::new(FakeKc::default());
-    let crypto = Arc::new(FakeCrypto {
-        ctr: AtomicU64::new(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos() as u64,
-        ),
+    let crypto = Arc::new(TestCrypto {
+        real: RustCrypto::generate().unwrap(),
         fail_rng: AtomicBool::new(false),
         fail_sign: AtomicBool::new(false),
     });
@@ -629,7 +602,7 @@ fn form(kv: &[(&str, &str)]) -> String {
 }
 
 fn challenge(verifier: &str) -> String {
-    enroll::gocompat::base64::url_nopad_encode(&fake_hash(verifier.as_bytes()))
+    enroll::gocompat::base64::url_nopad_encode(&Sha256::digest(verifier.as_bytes()))
 }
 
 fn token(u: &str) -> String {
@@ -803,9 +776,35 @@ fn invite_full_flow() {
     );
 }
 
-/// Go's verifyJWT, without the ES256 check (the seam's fake signs with a
-/// fixed pattern; the real signature is proven once the crates are in):
-/// the header names the JWKS key, the signature is 64 bytes.
+/// The JWKS answer's one key as a p256 verifying key (x and y are
+/// base64url of exactly 32 bytes each, go-jose's fixed size).
+fn jwks_key(jwks: &Value) -> VerifyingKey {
+    let k = &jwks["keys"][0];
+    let x = enroll::gocompat::base64::raw_url_decode(k["x"].as_str().unwrap().as_bytes()).unwrap();
+    let y = enroll::gocompat::base64::raw_url_decode(k["y"].as_str().unwrap().as_bytes()).unwrap();
+    assert_eq!((x.len(), y.len()), (32, 32));
+    let mut sec1 = vec![4u8];
+    sec1.extend_from_slice(&x);
+    sec1.extend_from_slice(&y);
+    VerifyingKey::from_sec1_bytes(&sec1).unwrap()
+}
+
+/// ES256 check of a compact JWS: r ‖ s (64 bytes) over `header.payload`.
+fn es256_verifies(key: &VerifyingKey, jwt: &str) -> bool {
+    let Some((input, sig)) = jwt.rsplit_once('.') else {
+        return false;
+    };
+    let Ok(sig) = enroll::gocompat::base64::raw_url_decode(sig.as_bytes()) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(&sig) else {
+        return false;
+    };
+    key.verify(input.as_bytes(), &sig).is_ok()
+}
+
+/// Go's verifyJWT: the header names the JWKS key and the ES256
+/// signature verifies with it.
 fn verify_jwt(t: &T, jwt: &str) -> serde_json::Map<String, Value> {
     let w = t.do_(L::Internal, "GET", "/oidc/jwks", "", &[]);
     let jwks: Value = serde_json::from_slice(&w.body).unwrap();
@@ -813,7 +812,8 @@ fn verify_jwt(t: &T, jwt: &str) -> serde_json::Map<String, Value> {
     let parts: Vec<&str> = jwt.split('.').collect();
     assert_eq!(parts.len(), 3);
     let sig = enroll::gocompat::base64::raw_url_decode(parts[2].as_bytes()).unwrap();
-    assert_eq!(sig, FAKE_SIG.to_vec());
+    assert_eq!(sig.len(), 64);
+    assert!(es256_verifies(&jwks_key(&jwks), jwt), "ES256 signature");
     let hdr: Value = serde_json::from_slice(
         &enroll::gocompat::base64::raw_url_decode(parts[0].as_bytes()).unwrap(),
     )
@@ -1590,6 +1590,8 @@ fn jwks_and_jws_header_match_go_jose() {
 fn token_handler_payload_matches_go() {
     let v = vectors("jose");
     let t = harness();
+    let w = t.do_(L::Internal, "GET", "/oidc/jwks", "", &[]);
+    let jwks: Value = serde_json::from_slice(&w.body).unwrap();
     let mut n = 0;
     for c in v["cases"]
         .as_array()
@@ -1620,6 +1622,18 @@ fn token_handler_payload_matches_go() {
         assert_eq!(w.code, 200);
         let idt = w.json()["id_token"].clone();
         let parts: Vec<&str> = idt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        // go-jose's protected header for this service's key id, byte for byte.
+        let header = enroll::gocompat::base64::raw_url_decode(parts[0].as_bytes()).unwrap();
+        assert_eq!(
+            String::from_utf8(header).unwrap(),
+            format!(
+                "{{\"alg\":\"ES256\",\"kid\":\"{}\",\"typ\":\"JWT\"}}",
+                t.svc.kid()
+            )
+        );
+        // ES256 with the key the service's JWKS publishes.
+        assert!(es256_verifies(&jwks_key(&jwks), &idt), "ES256 signature");
         let payload = enroll::gocompat::base64::raw_url_decode(parts[1].as_bytes()).unwrap();
         // The harness's domain is example.org: Go's payload with the issuer swapped.
         let want = String::from_utf8_lossy(&hx(&c["payload"]))
@@ -1628,6 +1642,185 @@ fn token_handler_payload_matches_go() {
         n += 1;
     }
     assert!(n >= 30, "{n}");
+}
+
+/// The Go oracle's fixed key (scalar = sha256 of `key_label`) through
+/// the production crypto: the same public point, Go's JWKS bytes, and
+/// every case's id_token = Go's `header.payload` with an ES256 signature
+/// that verifies under Go's public key.
+#[test]
+fn jose_vectors_replay_with_the_go_key() {
+    let v = vectors("jose");
+    let label = v["key_label"].as_str().unwrap();
+    let kid = v["kid"].as_str().unwrap();
+    let d: [u8; 32] = Sha256::digest(label.as_bytes()).into();
+    let crypto = RustCrypto::from_scalar(&d).unwrap();
+    let (x, y) = crypto.public_xy();
+    let public = hx(&v["public"]);
+    assert_eq!(public[0], 4);
+    assert_eq!((&public[1..33], &public[33..65]), (&x[..], &y[..]));
+    assert_eq!(
+        invite::jwks::jwks_body(kid.as_bytes(), &x, &y),
+        hx(&v["jwks"]["body"])
+    );
+    let go_key = VerifyingKey::from_sec1_bytes(&public).unwrap();
+    let mut n = 0;
+    for c in v["cases"].as_array().unwrap() {
+        let domain = c["domain"].as_str().unwrap();
+        let user = hx(&c["user"]);
+        let nonce = hx(&c["nonce"]);
+        let issuer = format!("https://enroll.{domain}/invite");
+        let claims = invite::oidc::Claims {
+            issuer: issuer.as_bytes(),
+            user: &user,
+            audience: b"keycloak",
+            now: c["now"].as_i64().unwrap(),
+            ttl_secs: 300,
+            nonce: &nonce,
+        };
+        let idt = invite::oidc::id_token(&crypto, kid.as_bytes(), &claims).unwrap();
+        let (input, sig) = idt.rsplit_once('.').unwrap();
+        assert_eq!(input, c["segments"].as_str().unwrap());
+        assert_eq!(
+            enroll::gocompat::base64::raw_url_decode(sig.as_bytes())
+                .unwrap()
+                .len(),
+            64
+        );
+        assert!(es256_verifies(&go_key, &idt), "case {n}");
+        // A changed byte of the signing input no longer verifies.
+        let tampered = idt.replacen("eyJ", "eyK", 1);
+        assert!(!es256_verifies(&go_key, &tampered));
+        n += 1;
+    }
+    assert!(n >= 80, "{n}");
+}
+
+/// SHA-256 is SHA-256 (FIPS 180-2 "abc", and Go's PKCE S256 shape), and
+/// the RNG fills.
+#[test]
+fn rust_crypto_sha256_and_rng() {
+    let c = RustCrypto::generate().unwrap();
+    assert_eq!(
+        hex::encode(c.sha256(b"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let (mut a, mut b) = ([0u8; 32], [0u8; 32]);
+    c.fill_random(&mut a).unwrap();
+    c.fill_random(&mut b).unwrap();
+    assert_ne!(a, b);
+    assert_ne!(a, [0u8; 32]);
+}
+
+/// go-jose's fixed-size coordinates: a key whose x (or y) starts with a
+/// zero byte still publishes 32 bytes, and the published point is the
+/// signing key's.
+#[test]
+fn jwks_coordinates_keep_leading_zeros() {
+    let mut seen = 0;
+    for _ in 0..20_000 {
+        let c = RustCrypto::generate().unwrap();
+        let (x, y) = c.public_xy();
+        if x[0] != 0 && y[0] != 0 {
+            continue;
+        }
+        let body = invite::jwks::jwks_body(b"k", &x, &y);
+        let jwks: Value = serde_json::from_slice(&body).unwrap();
+        let key = jwks_key(&jwks);
+        let input = invite::oidc::signing_input(b"{}", b"{}");
+        let sig = c.sign_es256(input.as_bytes()).unwrap();
+        let jwt = format!(
+            "{input}.{}",
+            enroll::gocompat::base64::url_nopad_encode(&sig)
+        );
+        assert!(es256_verifies(&key, &jwt));
+        seen += 1;
+        if seen >= 2 {
+            return;
+        }
+    }
+    panic!("no leading-zero coordinate in 20000 keys ({seen})");
+}
+
+/// Production never runs on a fake: `RustCrypto` is the crate's only
+/// `InviteCrypto` implementation.
+#[test]
+fn rust_crypto_is_the_only_implementation() {
+    fn walk(d: &std::path::Path, n: &mut usize) {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, n);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let s = std::fs::read_to_string(&p).unwrap();
+                *n += s.matches("impl InviteCrypto for").count();
+                if s.contains("impl InviteCrypto for") {
+                    assert!(s.contains("impl InviteCrypto for RustCrypto"), "{p:?}");
+                }
+            }
+        }
+    }
+    let mut n = 0;
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut n,
+    );
+    assert_eq!(n, 1);
+}
+
+/// D23 at start: no key without the CSPRNG. A failing source, or one
+/// that never yields a scalar in [1, n), makes no crypto (Go:
+/// newInviteService's error stops main); a service whose RNG fails has
+/// no key id either.
+#[test]
+fn keygen_rng_failure_is_deny_side() {
+    assert!(RustCrypto::generate_with(&mut |_b: &mut [u8]| Err(RngError)).is_err());
+    assert!(RustCrypto::generate_with(&mut |b: &mut [u8]| {
+        b.fill(0);
+        Ok(())
+    })
+    .is_err());
+    assert!(RustCrypto::generate_with(&mut |b: &mut [u8]| {
+        b.fill(0xff);
+        Ok(())
+    })
+    .is_err());
+    // One out-of-range draw, then a valid scalar: drawn again, accepted.
+    let mut calls = 0;
+    let c = RustCrypto::generate_with(&mut |b: &mut [u8]| {
+        calls += 1;
+        b.fill(if calls == 1 { 0 } else { 7 });
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(
+        c.public_xy(),
+        RustCrypto::from_scalar(&[7u8; 32]).unwrap().public_xy()
+    );
+    assert!(RustCrypto::from_scalar(&[0u8; 32]).is_none());
+    assert!(RustCrypto::from_scalar(&[0xffu8; 32]).is_none());
+
+    let dir = Arc::new(FakeDir {
+        groups: Mutex::new(default_groups()),
+        group_calls: AtomicUsize::new(0),
+    });
+    let crypto = Arc::new(TestCrypto {
+        real: RustCrypto::generate().unwrap(),
+        fail_rng: AtomicBool::new(true),
+        fail_sign: AtomicBool::new(false),
+    });
+    let r = InviteService::new(InviteDeps {
+        domain: b"example.org".to_vec(),
+        client_secret: Zeroizing::new(TEST_SECRET.as_bytes().to_vec()),
+        api_secret: Zeroizing::new(TEST_API_SECRET.as_bytes().to_vec()),
+        directory: dir,
+        protected: Default::default(),
+        keycloak: Arc::new(FakeKc::default()),
+        crypto,
+        clock: Arc::new(SystemTime::now),
+    });
+    assert!(matches!(r, Err(RngError)));
 }
 
 #[test]
