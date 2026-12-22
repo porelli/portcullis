@@ -311,10 +311,11 @@ def socket_cases(seed, have_ipv6):
     for i in range(n):
         steps += [op("client_send", i, hex=pay.make(r, r.randint(1, 4096))), op("client_shutdown", i)]
     steps += [op("edge_accept", i) for i in range(n)]
+    # All 64 are open, accepted and carrying data together; the closes go
+    # one connection at a time, so each close class is seen at once.
     for i in range(n):
-        steps += [op("edge_read_end", i), op("edge_send", i, hex=pay.make(r, r.randint(1, 4096))), op("edge_close", i)]
-    for i in range(n):
-        steps += [op("client_read_end", i), op("client_close", i)]
+        steps += [op("edge_read_end", i), op("edge_send", i, hex=pay.make(r, r.randint(1, 4096))), op("edge_close", i),
+                  op("client_read_end", i), op("client_close", i)]
     make("many_parallel", steps, expect=[ok] * n, accepts=n)
 
     r = rng_for("pipelined_early_bytes")
