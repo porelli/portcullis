@@ -28,24 +28,24 @@ cat > "$tmp/good.json" <<'JSON'
   "NetworkSettings": {"Networks": {"portcullis": {}}},
   "Mounts": [
     {"Type": "bind", "Source": "/w/group-gate/group-gate-map.conf", "Destination": "/etc/group-gate/map.conf", "RW": false},
-    {"Type": "volume", "Name": "portcullis_hub_data", "Destination": "/hub-data", "RW": false},
-    {"Type": "volume", "Name": "portcullis_vpn_doc", "Destination": "/vpn-doc", "RW": false},
+    {"Type": "volume", "Name": "portcullis_hub_data", "Source": "/var/lib/docker/volumes/portcullis_hub_data/_data", "Destination": "/hub-data", "RW": false},
+    {"Type": "volume", "Name": "portcullis_vpn_doc", "Source": "/var/lib/docker/volumes/portcullis_vpn_doc/_data", "Destination": "/vpn-doc", "RW": false},
     {"Type": "bind", "Source": "/w/certs/revocation", "Destination": "/etc/group-gate/revocation", "RW": false},
     {"Type": "bind", "Source": "/w/certs/yubikey-ca.crt", "Destination": "/etc/group-gate/ca/yubikey-ca.crt", "RW": false},
     {"Type": "bind", "Source": "/w/certs/browser-ca.crt", "Destination": "/etc/group-gate/ca/browser-ca.crt", "RW": false},
-    {"Type": "volume", "Name": "portcullis_group_gate_data", "Destination": "/data", "RW": true}
+    {"Type": "volume", "Name": "portcullis_group_gate_data", "Source": "/var/lib/docker/volumes/portcullis_group_gate_data/_data", "Destination": "/data", "RW": true}
   ]
 }]
 JSON
 
 fails=0
-bash "$check" "$spec" "$tmp/good.json" >/dev/null || { echo "FAIL: the good container is refused"; bash "$check" "$spec" "$tmp/good.json" || true; fails=1; }
+bash "$check" "$spec" "$tmp/good.json" /w >/dev/null || { echo "FAIL: the good container is refused"; bash "$check" "$spec" "$tmp/good.json" /w || true; fails=1; }
 
 # <name> <expected message part> <jq mutation>
 while IFS='|' read -r name want mut; do
   [ -n "$name" ] || continue
   jq ".[0] |= ($mut)" "$tmp/good.json" > "$tmp/bad.json"
-  if out="$(bash "$check" "$spec" "$tmp/bad.json" 2>&1)"; then
+  if out="$(bash "$check" "$spec" "$tmp/bad.json" /w 2>&1)"; then
     echo "FAIL: $name passed the check"; fails=1
   elif ! grep -qF -- "$want" <<<"$out"; then
     echo "FAIL: $name refused without '$want': $out"; fails=1
@@ -86,6 +86,20 @@ missing mount|mount destinations|.Mounts |= map(select(.Destination != "/vpn-doc
 read-only mount made writable|mount /hub-data read-write=true|.Mounts |= map(if .Destination == "/hub-data" then .RW = true else . end)
 data read-only|mount /data read-write=false|.Mounts |= map(if .Destination == "/data" then .RW = false else . end)
 mount twice|a mount destination twice|.Mounts += [.Mounts[0]]
+socket at an allowed bind|is an engine socket|.Mounts |= map(if .Destination == "/etc/group-gate/map.conf" then .Source = "/var/run/docker.sock" else . end)
+containerd socket at an allowed bind|is an engine socket|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Source = "/run/containerd/containerd.sock" else . end)
+podman socket at an allowed bind|is an engine socket|.Mounts |= map(if .Destination == "/etc/group-gate/ca/yubikey-ca.crt" then .Source = "/run/user/1000/podman/podman.sock" else . end)
+host root at an allowed bind|is a host root|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Source = "/" else . end)
+host /proc at an allowed bind|is a host root|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Source = "/proc/" else . end)
+under /sys at an allowed bind|is a host root|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Source = "/sys/kernel" else . end)
+host /var/run at an allowed bind|is a host root|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Source = "/var/run" else . end)
+host /run at an allowed bind|is a host root|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Source = "/run" else . end)
+host /dev at an allowed bind|is a host root|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Source = "/dev" else . end)
+other host path at an allowed bind|mount /etc/group-gate/map.conf source|.Mounts |= map(if .Destination == "/etc/group-gate/map.conf" then .Source = "/etc/passwd" else . end)
+bind outside the checkout|mount /etc/group-gate/ca/browser-ca.crt source|.Mounts |= map(if .Destination == "/etc/group-gate/ca/browser-ca.crt" then .Source = "/x/certs/browser-ca.crt" else . end)
+wrong volume name|mount /hub-data volume|.Mounts |= map(if .Destination == "/hub-data" then .Name = "evil_data" else . end)
+bind where a volume belongs|mount /data type|.Mounts |= map(if .Destination == "/data" then .Type = "bind" | .Source = "/w/data" | del(.Name) else . end)
+volume where a bind belongs|mount /etc/group-gate/revocation type|.Mounts |= map(if .Destination == "/etc/group-gate/revocation" then .Type = "volume" | .Name = "x" else . end)
 CASES
 
 [ "$fails" -eq 0 ] && echo "PASS: rust-container-check.sh"

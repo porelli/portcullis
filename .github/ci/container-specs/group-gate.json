@@ -6,12 +6,12 @@
   "pids_limit": 64,
   "tmpfs": ["/tmp"],
   "mounts": {
-    "/etc/group-gate/map.conf": false,
-    "/hub-data": false,
-    "/vpn-doc": false,
-    "/etc/group-gate/revocation": false,
-    "/etc/group-gate/ca/yubikey-ca.crt": false,
-    "/etc/group-gate/ca/browser-ca.crt": false,
-    "/data": true
+    "/etc/group-gate/map.conf": {"type": "bind", "source": "group-gate/group-gate-map.conf", "rw": false},
+    "/hub-data": {"type": "volume", "name": "portcullis_hub_data", "rw": false},
+    "/vpn-doc": {"type": "volume", "name": "portcullis_vpn_doc", "rw": false},
+    "/etc/group-gate/revocation": {"type": "bind", "source": "certs/revocation", "rw": false},
+    "/etc/group-gate/ca/yubikey-ca.crt": {"type": "bind", "source": "certs/yubikey-ca.crt", "rw": false},
+    "/etc/group-gate/ca/browser-ca.crt": {"type": "bind", "source": "certs/browser-ca.crt", "rw": false},
+    "/data": {"type": "volume", "name": "portcullis_group_gate_data", "rw": true}
   }
 }

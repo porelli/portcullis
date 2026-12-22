@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 #
-# rust-container-check.sh <spec.json> <inspect.json> — a running Rust
+# rust-container-check.sh <spec.json> <inspect.json> [<checkout>] — a running Rust
 # service container is configured exactly as its spec says
 # (group-gate/SECURITY.md "Container"). <inspect.json> is `docker inspect
 # <container>` output; <spec.json> (e.g. .github/ci/container-specs/
 # group-gate.json) names the user, the extra groups, the networks, the
 # memory / pids limits, the tmpfs mounts and every mount destination with
-# its read-write flag — an allowlist: a mount not listed (the engine
-# socket, a host path) or listed with another RW flag fails. Also refused
+# its type, its source (a bind's host path relative to <checkout>, default
+# this repo's root; a volume's name) and its read-write flag — an
+# allowlist: a mount not listed, or listed with another type, source or
+# RW flag fails. Refused at any destination, whatever the spec says: a
+# source naming docker.sock / containerd.sock / podman.sock, and the host
+# roots /, /proc, /sys, /var/run, /run, /dev (or anything under /proc,
+# /sys, /dev). Also refused
 # whatever the spec says: root, a capability, no no-new-privileges,
 # privileged, a host network / pid / ipc / uts / user / cgroup namespace or
 # `container:` sharing, seccomp / apparmor unconfined, label=disable,
@@ -16,7 +21,8 @@
 # proves each rule fails on a bad spec. CI build-and-test (group-gate).
 set -euo pipefail
 spec="${1:?usage: rust-container-check.sh <spec.json> <inspect.json>}"
-inspect="${2:?usage: rust-container-check.sh <spec.json> <inspect.json>}"
+inspect="${2:?usage: rust-container-check.sh <spec.json> <inspect.json> [<checkout>]}"
+checkout="${3:-$(cd "$(dirname "$0")/../.." && pwd)}"
 
 # shellcheck disable=SC2016 # a jq program, not shell
 prog='
@@ -47,14 +53,20 @@ prog='
     bad($h.Memory != $s.memory; "memory limit \($h.Memory), want \($s.memory)"),
     bad($h.PidsLimit != $s.pids_limit; "pids limit \($h.PidsLimit), want \($s.pids_limit)"),
     bad(($h.Tmpfs // {} | keys) != ($s.tmpfs | sort); "tmpfs \($h.Tmpfs // {} | keys | tojson), want \($s.tmpfs | tojson)"),
-    ( [$c.Mounts // [] | .[] | {(.Destination): .RW}] | add // {} ) as $m
+    ( [$c.Mounts // [] | .[] | {(.Destination): .}] | add // {} ) as $m
     | bad(($m | keys) != ($s.mounts | keys); "mount destinations \($m | keys | tojson), want \($s.mounts | keys | tojson)"),
-      ( $s.mounts | to_entries[] | select($m[.key] != null and $m[.key] != .value)
-        | "mount \(.key) read-write=\($m[.key]), want \(.value)" ),
-    bad(([$c.Mounts // [] | .[] | .Destination] | length) != ([$c.Mounts // [] | .[] | .Destination] | unique | length); "a mount destination twice")
+      ( $s.mounts | to_entries[] | .key as $d | .value as $w | $m[$d] as $g | select($g != null)
+        | bad($g.Type != $w.type; "mount \($d) type \($g.Type), want \($w.type)"),
+          bad($w.type == "bind" and $g.Source != ($root + "/" + $w.source); "mount \($d) source \($g.Source), want \($root)/\($w.source)"),
+          bad($w.type == "volume" and $g.Name != $w.name; "mount \($d) volume \($g.Name | tojson), want \($w.name)"),
+          bad($g.RW != $w.rw; "mount \($d) read-write=\($g.RW), want \($w.rw)") ),
+    bad(([$c.Mounts // [] | .[] | .Destination] | length) != ([$c.Mounts // [] | .[] | .Destination] | unique | length); "a mount destination twice"),
+    ( $c.Mounts // [] | .[] | (.Source // "") as $src | ($src | sub("/+$"; "") | if . == "" then "/" else . end) as $n
+      | bad($src | test("(docker|containerd|podman)\\.sock"); "mount \(.Destination) source \($src) is an engine socket"),
+        bad(($n | IN("/", "/proc", "/sys", "/var/run", "/run", "/dev")) or ($n | test("^/(proc|sys|dev)/")); "mount \(.Destination) source \($src) is a host root") )
   ] | .[]'
 
-fails="$(jq -r --slurpfile s "$spec" "$prog" "$inspect")" || { echo "FAIL: unreadable spec or inspect JSON" >&2; exit 1; }
+fails="$(jq -r --slurpfile s "$spec" --arg root "${checkout%/}" "$prog" "$inspect")" || { echo "FAIL: unreadable spec or inspect JSON" >&2; exit 1; }
 if [ -n "$fails" ]; then
   while IFS= read -r line; do echo "FAIL: $line"; done <<<"$fails" >&2
   exit 1

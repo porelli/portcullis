@@ -232,8 +232,12 @@ the Hub's, not the client's, and `pyre`'s size limits bound it.)
   - no device or device rule, nothing published, PublishAllPorts off;
   - memory 128 MiB and 64 pids;
   - tmpfs `/tmp` only, and an allowlist of mount destinations, each with
-    its read-write flag (only `/data` is writable), so the engine socket or
-    any host path fails.
+    its type, its source (a bind's path in the checkout, a volume's name)
+    and its read-write flag (only `/data` is writable);
+  - at any destination, whatever the spec says: no source naming
+    `docker.sock`, `containerd.sock` or `podman.sock`, and no host root
+    (`/`, `/proc`, `/sys`, `/var/run`, `/run`, `/dev`, or anything under
+    `/proc`, `/sys` or `/dev`).
 
   `tests/test_rust_container_check.sh` (CI unit-tests) proves each rule
   fails on a bad inspect document. Before this change the step only
