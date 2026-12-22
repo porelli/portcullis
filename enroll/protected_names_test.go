@@ -7,12 +7,16 @@ package main
 // also reads memberOf from the user's own entry, failing closed.
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The seven names the review found passing the check while in lldap_admin.
@@ -27,8 +31,8 @@ func TestProtectedCheckRefusesNamesOutsideTheGrammar(t *testing.T) {
 	refused := append(slices.Clone(failOpenNames), "a b", "Plain", "a<b", "a\xffb", "-a", "", strings.Repeat("a", 65))
 	for _, u := range refused {
 		for _, step := range []string{"create", "redeem", "authorize", "token"} {
-			if err := s.checkNotProtected(u, step); !errors.Is(err, errGroupCheck) {
-				t.Errorf("%q at %s: %v, want errGroupCheck", u, step, err)
+			if err := s.checkNotProtected(u, step); !errors.Is(err, errNameNotEligible) {
+				t.Errorf("%q at %s: %v, want errNameNotEligible", u, step, err)
 			}
 		}
 	}
@@ -48,12 +52,12 @@ func TestProtectedCheckRefusesNamesOutsideTheGrammar(t *testing.T) {
 	if called != 6 {
 		t.Errorf("group lookups for grammar names: %d, want 6", called)
 	}
-	// The Hub API: the same refusal (503, the fixed text, no name).
+	// The Hub API: the same refusal (403, the fixed text, no name).
 	auth := "Bearer " + testAPISecret
 	for _, u := range failOpenNames {
 		q, _ := json.Marshal(u) // apiCreate writes the name into the JSON body as is
 		w, out := apiCreate(t, s, false, string(q[1:len(q)-1]), auth)
-		if w.Code != http.StatusServiceUnavailable || out["error"] != errGroupCheck.Error() {
+		if w.Code != http.StatusForbidden || out["error"] != errNameNotEligible.Error() || strings.Contains(out["error"], u) {
 			t.Errorf("API create %q: %d %v", u, w.Code, out)
 		}
 	}
@@ -108,6 +112,74 @@ func TestUserGroupsReadsMemberOf(t *testing.T) {
 		s.userGroups = func(u string) ([]string, error) { return run(c, u) }
 		if err := s.checkNotProtected("bob", "redeem"); !errors.Is(err, errGroupCheck) {
 			t.Errorf("%s: checkNotProtected %v, want errGroupCheck", name, err)
+		}
+	}
+}
+
+// Ruling 2026-12-22 (fix round 9b follow-up): a name outside the grammar
+// gets its own 403 at every step, never errGroupCheck's 503 "directory not
+// reachable" page, and the answer never echoes the name. Redeem, authorize
+// and token are reached with state an API invite would leave (the create
+// step itself refuses such names, so the state is put in directly).
+func TestNameNotEligibleAtEveryStep(t *testing.T) {
+	const notEligiblePage = "This account can&#39;t use a setup link. Ask an administrator."
+	for _, u := range failOpenNames {
+		s, required := testInvites(t)
+		called := 0
+		s.userGroups = func(string) ([]string, error) { called++; return []string{}, nil }
+		logs := captureLog(t)
+		h := inviteMux(s)
+		exp := s.now().Add(time.Hour)
+
+		// create (the Hub API)
+		q, _ := json.Marshal(u)
+		if w, out := apiCreate(t, s, false, string(q[1:len(q)-1]), "Bearer "+testAPISecret); w.Code != http.StatusForbidden || out["error"] != errNameNotEligible.Error() {
+			t.Errorf("%q create: %d %v", u, w.Code, out)
+		}
+
+		// redeem: the link stays unused, no Keycloak action.
+		tok := randomToken(32)
+		s.invites[hashKey(tok)] = &invite{User: u, Landing: "https://example.org/", Expires: exp, APICreated: true}
+		w := do(h, "POST", "/invite/"+tok, "", map[string]string{"Sec-Fetch-Site": "same-origin"})
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), notEligiblePage) || w.Header().Get("Location") != "" {
+			t.Errorf("%q redeem: %d %s", u, w.Code, w.Body)
+		}
+		if s.peek(tok) == nil || len(*required) != 0 {
+			t.Errorf("%q redeem: link used or Keycloak called (%v)", u, *required)
+		}
+
+		// authorize: no code, no redirect.
+		cookie := randomToken(32)
+		s.redemptions[hashKey(cookie)] = &redemption{User: u, Landing: "https://example.org/", Expires: exp, APICreated: true}
+		sum := sha256.Sum256([]byte("verifier-verifier-verifier-verifier-verifier"))
+		authz := url.Values{"client_id": {inviteClientID}, "redirect_uri": {s.redirectURI()}, "response_type": {"code"},
+			"state": {"st"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode()
+		w = do(h, "GET", "/invite/authorize?"+authz, "", map[string]string{"Cookie": inviteCookie + "=" + cookie})
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), notEligiblePage) || w.Header().Get("Location") != "" {
+			t.Errorf("%q authorize: %d %s", u, w.Code, w.Body)
+		}
+		if len(s.codes) != 0 {
+			t.Errorf("%q authorize: a code was made", u)
+		}
+
+		// token: 403 in the token endpoint's shape, no id_token.
+		code := randomToken(32)
+		s.codes[hashKey(code)] = &authCode{User: u, RedirectURI: s.redirectURI(), Challenge: base64.RawURLEncoding.EncodeToString(sum[:]),
+			Expires: exp, APICreated: true}
+		f := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {s.redirectURI()},
+			"client_id": {inviteClientID}, "client_secret": {testSecret}, "code_verifier": {"verifier-verifier-verifier-verifier-verifier"}}
+		w = do(s.internalHandler(), "POST", "/oidc/token", f.Encode(), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+		if w.Code != http.StatusForbidden || w.Body.String() != "{\"error\":\"invalid_grant\"}\n" {
+			t.Errorf("%q token: %d %s", u, w.Code, w.Body)
+		}
+
+		if called != 0 {
+			t.Errorf("%q: the group lookup ran %d times", u, called)
+		}
+		for _, b := range []string{u, url.QueryEscape(u)} {
+			if strings.Contains(logs.String(), b) {
+				t.Errorf("%q: the log names it:\n%s", u, logs.String())
+			}
 		}
 	}
 }

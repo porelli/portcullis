@@ -137,6 +137,11 @@ var (
 	errNoUser     = errors.New("no such LLDAP user")
 	errProtected  = errors.New("protected account: administrators are recovered from the server only (./portcullis invite <user>)")
 	errGroupCheck = errors.New("cannot verify the user's groups in LLDAP; refusing the invite")
+	// errNameNotEligible: a username outside usernameRe (the LLDAP
+	// grammar), refused before any lookup at every checkNotProtected step
+	// (ruling 2026-12-22: its own 403, never errGroupCheck's "directory
+	// not reachable" 503). The text never names the account.
+	errNameNotEligible = errors.New("this account can't use a setup link; ask an administrator")
 )
 
 type inviteService struct {
@@ -364,12 +369,12 @@ func reservedUser(user string) bool {
 // take over an administrator.
 //
 // A name outside usernameRe (the Hub's LLDAP grammar) is refused as
-// errGroupCheck before any lookup: the group check can't vouch for it
+// errNameNotEligible before any lookup: the group check can't vouch for it
 // (LLDAP's member search answers no groups for DN-special characters),
-// so it fails closed with the "can't verify" refusal rather than
-// errProtected, which would claim the account is an administrator's (and
-// cancel its API invites by a name that may not be anyone's). The log line
-// leaves the name out.
+// so it fails closed with its own 403 rather than errProtected, which
+// would claim the account is an administrator's (and cancel its API
+// invites by a name that may not be anyone's), or errGroupCheck, which
+// says the directory is down. The log line leaves the name out.
 func (s *inviteService) checkNotProtected(user, step string) error {
 	if reservedUser(user) || strings.EqualFold(user, bootstrapAdmin) {
 		s.cancelAPI(user)
@@ -377,7 +382,7 @@ func (s *inviteService) checkNotProtected(user, step string) error {
 	}
 	if !usernameRe.MatchString(user) {
 		log.Printf("INVITE refused step=%s: the username is outside the LLDAP username grammar; its groups can't be verified", step)
-		return errGroupCheck
+		return errNameNotEligible
 	}
 	if s.userGroups == nil {
 		return errGroupCheck
@@ -480,6 +485,12 @@ func (s *inviteService) page(w http.ResponseWriter, status int, data map[string]
 }
 
 func (s *inviteService) refuseProtected(w http.ResponseWriter, err error) {
+	if errors.Is(err, errNameNotEligible) {
+		s.page(w, http.StatusForbidden, map[string]any{
+			"Error": "This account can't use a setup link. Ask an administrator.",
+		})
+		return
+	}
 	if errors.Is(err, errGroupCheck) {
 		s.page(w, http.StatusServiceUnavailable, map[string]any{
 			"Error": "The directory is not reachable right now. Try the same link again in a minute.",
@@ -673,7 +684,13 @@ func (s *inviteService) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if ac.APICreated {
 		if err := s.checkNotProtected(ac.User, "token"); err != nil {
-			oidcError(w, http.StatusBadRequest, "invalid_grant")
+			status := http.StatusBadRequest
+			if errors.Is(err, errNameNotEligible) {
+				// Its own status; the token endpoint's body shape and
+				// fixed code stay (never the name).
+				status = http.StatusForbidden
+			}
+			oidcError(w, status, "invalid_grant")
 			return
 		}
 	}
@@ -827,6 +844,9 @@ func (s *inviteService) handleAPICreate(local bool) http.HandlerFunc {
 		switch {
 		case errors.Is(err, errProtected):
 			jsonError(w, http.StatusConflict, err.Error())
+			return
+		case errors.Is(err, errNameNotEligible):
+			jsonError(w, http.StatusForbidden, err.Error())
 			return
 		case errors.Is(err, errNoUser):
 			jsonError(w, http.StatusNotFound, err.Error())
