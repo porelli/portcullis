@@ -39,7 +39,10 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -404,7 +407,135 @@ func writeVectors(t *testing.T, name string, v any) {
 		t.Fatalf("check mode: cannot read %s: %v", committedPath(name), err)
 	}
 	if !bytes.Equal(got, want) {
-		t.Errorf("check mode: %s differs from the regenerated %s (regenerate with ENROLL_ORACLE_OUT=$PWD)", committedPath(name), path)
+		t.Errorf("check mode: %s differs from the regenerated %s (first differences: %s; regenerate with ENROLL_ORACLE_OUT=$PWD)",
+			committedPath(name), path, vectorDiffNames(got, want))
+	}
+}
+
+// vectorDiffNames names where two vector files differ, for CHECK's failure
+// line: at most vectorDiffMax entries, each a key path (or the top-level
+// array) and, inside an array, the record's "name" when it is an
+// identifier, else its index — e.g. cases[dir_empty_password],
+// serialRe.records#17 (objects are followed vectorDiffDepth levels deep).
+// Never a value: names and indices only.
+func vectorDiffNames(got, want []byte) string {
+	g, errG := decodeVector(got)
+	w, errW := decodeVector(want)
+	if errG != nil || errW != nil {
+		return "not comparable as JSON"
+	}
+	var out []string
+	more := 0
+	add := func(s string) {
+		if len(out) < vectorDiffMax {
+			out = append(out, s)
+		} else {
+			more++
+		}
+	}
+	var walk func(path string, depth int, a, b any)
+	walk = func(path string, depth int, a, b any) {
+		if reflect.DeepEqual(a, b) {
+			return
+		}
+		ma, okA := a.(map[string]any)
+		mb, okB := b.(map[string]any)
+		if okA && okB && depth < vectorDiffDepth {
+			keys := make([]string, 0, len(ma)+len(mb))
+			for k := range ma {
+				keys = append(keys, k)
+			}
+			for k := range mb {
+				if _, ok := ma[k]; !ok {
+					keys = append(keys, k)
+				}
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				p := k
+				if path != "" {
+					p = path + "." + k
+				}
+				walk(p, depth+1, ma[k], mb[k])
+			}
+			return
+		}
+		la, okA := a.([]any)
+		lb, okB := b.([]any)
+		if !okA || !okB {
+			add(path)
+			return
+		}
+		if len(la) != len(lb) {
+			add(fmt.Sprintf("%s: %d records, committed %d", path, len(la), len(lb)))
+		}
+		for i := 0; i < len(la) || i < len(lb); i++ {
+			var x, y any
+			if i < len(la) {
+				x = la[i]
+			}
+			if i < len(lb) {
+				y = lb[i]
+			}
+			if reflect.DeepEqual(x, y) {
+				continue
+			}
+			id := fmt.Sprintf("#%d", i)
+			for _, r := range []any{y, x} {
+				if m, ok := r.(map[string]any); ok {
+					if n, ok := m["name"].(string); ok && vectorIdentRe.MatchString(n) {
+						id = "[" + n + "]"
+						break
+					}
+				}
+			}
+			add(path + id)
+		}
+	}
+	walk("", 0, g, w)
+	if len(out) == 0 {
+		return "same JSON, different bytes"
+	}
+	s := strings.Join(out, ", ")
+	if more > 0 {
+		s += fmt.Sprintf(" and %d more", more)
+	}
+	return s
+}
+
+const vectorDiffMax = 5
+
+// vectorDiffDepth: object levels named before a path stops (the files'
+// shapes are at most two objects deep before their record arrays).
+const vectorDiffDepth = 2
+
+var vectorIdentRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,80}$`)
+
+func decodeVector(b []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	err := dec.Decode(&v)
+	return v, err
+}
+
+// TestVectorDiffNames: CHECK's failure line names the differing records
+// (by name, else by index) and keys, at most vectorDiffMax, never a value.
+func TestVectorDiffNames(t *testing.T) {
+	for _, c := range []struct{ got, want, out string }{
+		{`{"cases":[{"name":"a","v":1},{"name":"b","v":"SECRET"}],"n":1}`, `{"cases":[{"name":"a","v":1},{"name":"b","v":2}],"n":1}`, "cases[b]"},
+		{`{"k":[1,2,3],"x":"SECRET"}`, `{"k":[1,9,3],"x":"y"}`, "k#1, x"},
+		{`[{"name":"has space","v":"SECRET"}]`, `[{"name":"has space","v":1}]`, "#0"},
+		{`{"cases":[{"name":"a"},{"name":"b"}]}`, `{"cases":[{"name":"a"}]}`, "cases: 2 records, committed 1, cases[b]"},
+		{`{"k":[1,2,3,4,5,6,7]}`, `{"k":[0,0,0,0,0,0,0]}`, "k#0, k#1, k#2, k#3, k#4 and 2 more"},
+		{`{"r":{"go":1,"records":[{"x":"SECRET"}]}}`, `{"r":{"go":1,"records":[{"x":2}]}}`, "r.records#0"},
+		{`{"a": 1}`, `{"a":1}`, "same JSON, different bytes"},
+		{`{"a": SECRET`, `{"a":1}`, "not comparable as JSON"},
+	} {
+		got := vectorDiffNames([]byte(c.got), []byte(c.want))
+		if got != c.out || strings.Contains(got, "SECRET") {
+			t.Errorf("vectorDiffNames(%s, %s) = %q, want %q", c.got, c.want, got, c.out)
+		}
 	}
 }
 

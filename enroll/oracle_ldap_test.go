@@ -45,6 +45,12 @@ import (
 // (a client that ignored a reply and waits for another).
 const ldIdle = time.Second
 
+// ldSettle bounds how long ldServer.settle waits for a connection the
+// client made to be accepted (the accept goroutine can lag far behind a
+// client that connects and closes on its own; the wait ends as soon as
+// it is accepted).
+const ldSettle = 10 * time.Second
+
 // ldStep is the server's answer to one request: raw elements written in
 // order, then the connection closed or kept.
 type ldStep struct {
@@ -433,6 +439,8 @@ type ldServer struct {
 	conns   []*ldConn
 	clients []string // the client ends' host:port, for scrubbing
 	wg      sync.WaitGroup
+	// accepted gets one token per accepted connection (settle).
+	accepted chan struct{}
 }
 
 func newLDServer(t *testing.T, network, addr string, c ldCase) *ldServer {
@@ -441,7 +449,7 @@ func newLDServer(t *testing.T, network, addr string, c ldCase) *ldServer {
 	if err != nil {
 		preconditionSkip(t, "ldap_transcript: listen: %v", err)
 	}
-	s := &ldServer{ln: ln, addr: ln.Addr().String()}
+	s := &ldServer{ln: ln, addr: ln.Addr().String(), accepted: make(chan struct{}, 64)}
 	pw, _ := hex.DecodeString(c.BindPW)
 	s.wg.Add(1)
 	go func() {
@@ -456,6 +464,10 @@ func newLDServer(t *testing.T, network, addr string, c ldCase) *ldServer {
 			s.conns = append(s.conns, rec)
 			s.clients = append(s.clients, conn.RemoteAddr().String())
 			s.mu.Unlock()
+			select {
+			case s.accepted <- struct{}{}:
+			default:
+			}
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
@@ -515,6 +527,26 @@ func (s *ldServer) serve(conn net.Conn, rec *ldConn, c ldCase, pw string) {
 		if closeAfter {
 			end("close")
 			return
+		}
+	}
+}
+
+// settle waits until want connections were accepted. A client that
+// connects and closes without a request (Bind's empty-password refusal:
+// dir_empty_password) never waits for the server, so without it close()
+// could shut the listener while that connection still sat in the accept
+// queue and record no connection at all: the transcript then depended on
+// how soon the accept goroutine ran (CI run 51156106277). want comes from
+// what the client did, not from what the server saw (ldWantConns).
+func (s *ldServer) settle(t *testing.T, name string, want int) {
+	t.Helper()
+	deadline := time.NewTimer(ldSettle)
+	defer deadline.Stop()
+	for n := 0; n < want; n++ {
+		select {
+		case <-s.accepted:
+		case <-deadline.C:
+			t.Fatalf("ldap_transcript: %s: %d of the client's %d connection(s) accepted after %v", name, n, want, ldSettle)
 		}
 	}
 }
@@ -634,6 +666,7 @@ func ldRun(t *testing.T, c ldCase) ldOut {
 	default:
 		t.Fatalf("%s: op %q", c.Name, c.Op)
 	}
+	srv.settle(t, c.Name, ldWantConns(c, r))
 	conns := srv.close()
 	if r.Err != "" {
 		e, _ := hex.DecodeString(r.Err)
@@ -646,6 +679,23 @@ func ldRun(t *testing.T, c ldCase) ldOut {
 		r.Err = hex.EncodeToString(e)
 	}
 	return ldOut{ldCase: c, Conns: conns, Result: r}
+}
+
+// ldWantConns: how many connections the client opened to the case's
+// server: one when the URL names it ($HOSTPORT or $SOCK; enroll dials once
+// per call and go-ldap never redials) and the call got past the dial
+// (ldapConn's "ldap dial: " prefix), else none.
+func ldWantConns(c ldCase, r ldResult) int {
+	if !strings.Contains(c.URL, "$HOSTPORT") && !strings.Contains(c.URL, "$SOCK") {
+		return 0
+	}
+	if r.IsErr {
+		e, _ := hex.DecodeString(r.Err)
+		if strings.HasPrefix(string(e), "ldap dial: ") {
+			return 0
+		}
+	}
+	return 1
 }
 
 // scrubDead replaces the dead port's address with $DEADPORT and any other
