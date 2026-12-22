@@ -582,6 +582,49 @@ impl<'a> Decoder<'a> {
     }
 }
 
+/// Go `json.Unmarshal(data, v)` (v2_decode.go:110: `jsonv2.Unmarshal`
+/// with `DefaultOptionsV1`): under legacy semantics the whole input is
+/// checked first (`CheckNextValue(last)`, v2/arshal.go:457: one value,
+/// then only whitespace), so a syntax error anywhere wins over a type
+/// error; an input that ends early is "unexpected end of JSON input".
+/// Then the value is decoded into `v` (merging, the first type error
+/// reported, the rest still decoded).
+pub fn unmarshal_bytes<T: GoDecode>(data: &[u8], v: &mut T) -> Result<(), DecodeError> {
+    let end_of_input = || DecodeError::Syntax {
+        msg: "unexpected end of JSON input".to_string(),
+        offset: u64::try_from(data.len()).unwrap_or(u64::MAX),
+    };
+    let mut s = Stream {
+        data,
+        read_err: None,
+        fetched: 0,
+        cap: 0,
+        base: 0,
+        prev_start: 0,
+        prev_end: 0,
+    };
+    let (start, end) = match s.read_value() {
+        Ok(span) => span,
+        Err(StreamErr::Eof) | Err(StreamErr::Syntax(WireError::UnexpectedEof, _)) => {
+            return Err(end_of_input())
+        }
+        Err(e) => return Err(transform(e)),
+    };
+    match s.skip_ws(end) {
+        Ok(p) => {
+            let w = wire::invalid_character(s.buf(p), "after top-level value");
+            return Err(transform(s.wrap(ReadErr::Wire(w), p)));
+        }
+        Err((_, ReadErr::Wire(WireError::UnexpectedEof))) => {}
+        Err((p, e)) => return Err(transform(s.wrap(e, p))),
+    }
+    unmarshal(
+        data.get(start..end).unwrap_or_default(),
+        v,
+        DecodeOpts::default(),
+    )
+}
+
 /// `jsonv2.Unmarshal(b, v, DefaultOptionsV1())` of one syntactically valid
 /// value (what `Decode` does with the value `ReadValue` returned).
 fn unmarshal<T: GoDecode>(b: &[u8], v: &mut T, opts: DecodeOpts) -> Result<(), DecodeError> {
@@ -876,34 +919,185 @@ impl GoDecode for String {
     }
 }
 
+/// A signed Go integer of `bits` bits named `go_type`
+/// (`makeIntArshaler`, v2/arshal_default.go:467): `null` keeps the value
+/// (None), a number in range is the value, anything else a type error.
+fn decode_signed(u: &mut Unmarshaler<'_>, go_type: &str, bits: u32) -> Option<i64> {
+    let t = u.read_value();
+    match t.kind {
+        b'n' => None,
+        b'0' => {
+            let val = u.bytes(t);
+            let (neg, digits) = match val.strip_prefix(b"-") {
+                Some(d) => (true, d),
+                None => (false, val),
+            };
+            let (n, ok) = wire::parse_uint(digits);
+            let max_int: u64 = 1u64.checked_shl(bits.saturating_sub(1)).unwrap_or(1 << 63);
+            let overflow = !ok || (neg && n > max_int) || (!neg && n > max_int.saturating_sub(1));
+            if overflow {
+                // ErrSyntax and ErrRange read the same in v1's text.
+                u.type_error(t, go_type, true);
+                return None;
+            }
+            let v = if neg { n.wrapping_neg() } else { n };
+            Some(i64::from_ne_bytes(v.to_ne_bytes()))
+        }
+        _ => {
+            u.type_error(t, go_type, false);
+            None
+        }
+    }
+}
+
 /// Go `int` (64-bit; `makeIntArshaler`, v2/arshal_default.go:467).
 impl GoDecode for i64 {
     fn go_type() -> String {
         "int".to_string()
     }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        if let Some(v) = decode_signed(u, "int", 64) {
+            *self = v;
+        }
+    }
+}
+
+/// Go `int64`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Int64(pub i64);
+
+impl GoDecode for Int64 {
+    fn go_type() -> String {
+        "int64".to_string()
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        if let Some(v) = decode_signed(u, "int64", 64) {
+            self.0 = v;
+        }
+    }
+}
+
+/// Go `int32`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Int32(pub i32);
+
+impl GoDecode for Int32 {
+    fn go_type() -> String {
+        "int32".to_string()
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        if let Some(v) = decode_signed(u, "int32", 32) {
+            self.0 = i32::try_from(v).unwrap_or(0);
+        }
+    }
+}
+
+/// Go `float32` (`makeFloatArshaler`, v2/arshal_default.go:688): a number
+/// that rounds to ±Inf in 32 bits is a type error ("number <literal>").
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Float32(pub f32);
+
+impl GoDecode for Float32 {
+    fn go_type() -> String {
+        "float32".to_string()
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         let t = u.read_value();
         match t.kind {
             b'n' => {}
             b'0' => {
-                let val = u.bytes(t);
-                let (neg, digits) = match val.strip_prefix(b"-") {
-                    Some(d) => (true, d),
-                    None => (false, val),
-                };
-                let (n, ok) = wire::parse_uint(digits);
-                let max_int: u64 = 1 << 63;
-                let overflow =
-                    !ok || (neg && n > max_int) || (!neg && n > max_int.saturating_sub(1));
-                if overflow {
-                    // ErrSyntax and ErrRange read the same in v1's text.
-                    u.type_error(t, "int", true);
-                    return;
+                let v = std::str::from_utf8(u.bytes(t))
+                    .ok()
+                    .and_then(|s| s.parse::<f32>().ok());
+                match v {
+                    Some(f) if f.is_finite() => self.0 = f,
+                    _ => u.type_error(t, "float32", true),
                 }
-                let v = if neg { n.wrapping_neg() } else { n };
-                *self = i64::from_ne_bytes(v.to_ne_bytes());
             }
-            _ => u.type_error(t, "int", false),
+            _ => u.type_error(t, "float32", false),
+        }
+    }
+}
+
+/// Go `any` without `UseNumber` (`makeInterfaceArshaler`,
+/// v2/arshal_default.go:1798): a fresh value each time, a number is a
+/// float64, so one that overflows it is a type error ("number <literal>
+/// ... of type float64") at its own path; the value keeps numbers as text.
+#[derive(Default)]
+pub struct Any(pub Value);
+
+impl std::fmt::Debug for Any {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Any(..)")
+    }
+}
+
+impl GoDecode for Any {
+    fn go_type() -> String {
+        "interface {}".to_string()
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        let t = u.read_value();
+        self.0 = build_value(u, t);
+        // The float64 check, without recursion: (is_array, next index).
+        let mut c = Unmarshaler {
+            b: u.b.get(t.start..t.end).unwrap_or_default(),
+            pos: 0,
+            opts: u.opts,
+            path: u.path.clone(),
+            root_name: u.root_name,
+            first: None,
+        };
+        let mut stack: Vec<(bool, usize)> = Vec::new();
+        loop {
+            if let Some(top) = stack.last_mut() {
+                let close = if top.0 { b']' } else { b'}' };
+                if c.peek_kind() == close {
+                    c.read_token();
+                    stack.pop();
+                    if stack.is_empty() {
+                        break;
+                    }
+                    c.path.pop();
+                    continue;
+                }
+                if top.0 {
+                    c.path.push(top.1.to_string());
+                    top.1 = add(top.1, 1);
+                } else {
+                    let nt = c.read_value();
+                    let name = c.unquote(nt);
+                    c.path.push(escape_pointer_token(&name));
+                }
+            }
+            let tok = c.read_token();
+            match tok.kind {
+                b'{' => {
+                    stack.push((false, 0));
+                    continue;
+                }
+                b'[' => {
+                    stack.push((true, 0));
+                    continue;
+                }
+                b'0' => {
+                    let finite = std::str::from_utf8(c.bytes(tok))
+                        .ok()
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .is_some_and(f64::is_finite);
+                    if !finite {
+                        c.type_error(tok, "float64", true);
+                    }
+                }
+                _ => {}
+            }
+            if stack.is_empty() {
+                break;
+            }
+            c.path.pop();
+        }
+        if let Some(e) = c.first {
+            u.note(e);
         }
     }
 }
@@ -1134,4 +1328,10 @@ impl GoDecode for GoTime {
             _ => u.type_error(t, "time.Time", false),
         }
     }
+}
+
+/// `[]any`'s element: an interface (two words, pointers).
+impl super::value::GoElem for Any {
+    const GO_SIZE: usize = 16;
+    const GO_NOSCAN: bool = false;
 }

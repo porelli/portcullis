@@ -772,3 +772,57 @@ fn json_depth_limit() {
         .unwrap();
     h.join().unwrap();
 }
+
+// ---------------------------------------------------------------- json.Unmarshal, int32 / float32 / int64 / any
+
+go_struct! {
+    decode:
+    #[derive(Default)]
+    pub struct Sized: "main.S", "S" {
+        a: json::Int32 => "a",
+        b: json::Float32 => "b",
+        c: json::Int64 => "c",
+        d: json::Any => "d",
+        e: Slice<json::Any> => "e",
+    }
+}
+
+/// `json.Unmarshal(in, &s)` into `struct { A int32; B float32; C int64;
+/// D any; E []any }`: each text and value as Go 1.27.4 printed them (a
+/// one-off run of encoding/json, linux/amd64).
+#[test]
+fn unmarshal_sized_numbers_and_any() {
+    let cases: &[(&str, &str, (i32, f32, i64))] = &[
+        ("", "unexpected end of JSON input", (0, 0.0, 0)),
+        (" ", "unexpected end of JSON input", (0, 0.0, 0)),
+        ("{}x", "invalid character 'x' after top-level value", (0, 0.0, 0)),
+        (r#"{"a":1} {}"#, "invalid character '{' after top-level value", (0, 0.0, 0)),
+        (r#"{"a":2147483648}"#, "json: cannot unmarshal number 2147483648 into Go struct field S.a of type int32", (0, 0.0, 0)),
+        (r#"{"a":-2147483649}"#, "json: cannot unmarshal number -2147483649 into Go struct field S.a of type int32", (0, 0.0, 0)),
+        (r#"{"a":"x"}"#, "json: cannot unmarshal string into Go struct field S.a of type int32", (0, 0.0, 0)),
+        (r#"{"b":1e39}"#, "json: cannot unmarshal number 1e39 into Go struct field S.b of type float32", (0, 0.0, 0)),
+        (r#"{"b":-1e39}"#, "json: cannot unmarshal number -1e39 into Go struct field S.b of type float32", (0, 0.0, 0)),
+        (r#"{"b":3.4e38}"#, "", (0, 3.4e38, 0)),
+        (r#"{"c":9223372036854775808}"#, "json: cannot unmarshal number 9223372036854775808 into Go struct field S.c of type int64", (0, 0.0, 0)),
+        (r#"{"c":1.5}"#, "json: cannot unmarshal number 1.5 into Go struct field S.c of type int64", (0, 0.0, 0)),
+        (r#"{"d":1e400}"#, "json: cannot unmarshal number 1e400 into Go struct field S.d of type float64", (0, 0.0, 0)),
+        (r#"{"e":[1,{"x":[1e999]}]}"#, "json: cannot unmarshal number 1e999 into S.e.1.x.0 of type float64", (0, 0.0, 0)),
+        (r#"{"d":{"k":1}}"#, "", (0, 0.0, 0)),
+        (r#"{"a":1,"b":2.5,"c":-3}"#, "", (1, 2.5, -3)),
+    ];
+    let mut bad = Vec::new();
+    for (input, want_err, want) in cases {
+        let mut s = Sized::default();
+        let err = match json::unmarshal_bytes(input.as_bytes(), &mut s) {
+            Ok(()) => String::new(),
+            Err(e) => e.text(),
+        };
+        let got = (s.a.0, s.b.0, s.c.0);
+        if err != *want_err || got != *want {
+            bad.push(format!(
+                "{input:?}: got {err:?} {got:?}, want {want_err:?} {want:?}"
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

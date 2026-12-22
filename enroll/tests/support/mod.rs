@@ -2,4 +2,6 @@
 
 // Each test binary compiles its own copy and uses only part of it.
 #[allow(dead_code)]
+pub mod fake_ldap;
+#[allow(dead_code)]
 pub mod fake_vault;

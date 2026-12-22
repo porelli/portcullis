@@ -23,7 +23,10 @@ mod encode;
 mod value;
 mod wire;
 
-pub use decode::{DecodeError, DecodeOpts, Decoder, GoDecode, Tok, Unmarshaler};
+pub use decode::{
+    unmarshal_bytes, Any, DecodeError, DecodeOpts, Decoder, Float32, GoDecode, Int32, Int64, Tok,
+    Unmarshaler,
+};
 pub use encode::{encode, marshal, Bytes, Encoder, GoEncode, GoStr, GoString};
 pub use value::{grow_cap, GoElem, GoMap, GoTime, Number, Slice, Value, GO_ZERO_TIME_UNIX};
 

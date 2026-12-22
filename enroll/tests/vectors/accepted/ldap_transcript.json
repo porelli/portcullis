@@ -1,0 +1,19 @@
+{
+  "about": "Accepted deny-side differences of ldap_transcript.json (proof bar B, D4): Go and Rust both fail the lookup, no connection reaches the LDAP server on either side, only the error text differs. tests/ldap.rs checks that each case's Go result is still this error, that Rust's is exactly this text, and that the connections are equal. Hand-written; the Go vectors themselves are never edited.",
+  "cases": [
+    {
+      "name": "dir_url_4",
+      "input": "get_user bob, LLDAP_URL ldaps://<a closed loopback port>",
+      "go_err": "ldap dial: LDAP Result Code 200 \"Network Error\": dial tcp $DEADPORT: connect: connection refused",
+      "rust_err": "ldap dial: LDAP Result Code 200 \"Network Error\": enroll: ldaps:// LLDAP addresses are not supported",
+      "why": "go-ldap dials TLS for ldaps://. enroll's LLDAP is plain ldap:// on the core network (docker-compose.yml, charts enroll.yaml: ldap://lldap:3890), so the Rust client has no TLS and refuses the scheme before dialing (as Task 8 refuses https Vault addresses). Go fails here only because the port is closed; with a live ldaps server Go would sign in, so this class is for a configuration nobody ships (recorded in PORTING)."
+    },
+    {
+      "name": "dir_url_5",
+      "input": "get_user bob, LLDAP_URL cldap://<a closed loopback port>",
+      "go_err": "ldap bind: unable to read LDAP response packet: read udp $CLIENT->$DEADPORT: read: connection refused",
+      "rust_err": "ldap dial: LDAP Result Code 200 \"Network Error\": enroll: cldap:// LLDAP addresses are not supported",
+      "why": "cldap:// is connectionless LDAP over UDP (RFC 1798, Active Directory only); LLDAP doesn't serve it. Rust refuses the scheme before sending anything; Go sends the bind (with the password) in a UDP datagram and fails reading the answer. Rust sends nothing, so it has fewer side effects, never more."
+    }
+  ]
+}

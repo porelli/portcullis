@@ -11,6 +11,7 @@ pub use gocompat;
 
 // The modules mirror the Go files (design "enroll → Modules").
 pub mod answer;
+pub mod ber;
 pub mod browsercert;
 pub mod certapi;
 pub mod cli;

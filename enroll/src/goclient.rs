@@ -483,6 +483,8 @@ enum BodyKind {
 
 struct Head {
     status: u16,
+    /// resp.Status: the status line after the protocol, left-trimmed.
+    status_text: Vec<u8>,
     header: Header,
     close: bool,
     kind: BodyKind,
@@ -709,6 +711,7 @@ async fn read_response(
         .position(|&b| b != b' ')
         .unwrap_or(status.len());
     let status = status.get(start..).unwrap_or_default();
+    let status_text = status.to_vec();
     let (code, _, _) = gocompat::strings::cut(status, b" ");
     if code.len() != 3 {
         return Err(bad_string("malformed HTTP status code", code));
@@ -728,6 +731,7 @@ async fn read_response(
     let (kind, close, content_length) = read_transfer(status, major, minor, &mut header, method)?;
     Ok(Head {
         status,
+        status_text,
         header,
         close,
         kind,
@@ -744,9 +748,17 @@ struct Idle {
 
 /// Go's http.Transport as cleanhttp.DefaultPooledTransport makes it: one
 /// per vault.Client, so one per [`crate::vault::Vault`].
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Transport {
     idle: Arc<Mutex<Vec<Idle>>>,
+    /// The service its refusals name ("Vault", "Keycloak").
+    service: &'static str,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Transport::for_service("Vault")
+    }
 }
 
 /// `runtime.GOMAXPROCS(0) + 1` (cleanhttp's MaxIdleConnsPerHost).
@@ -758,6 +770,14 @@ fn max_idle_per_host() -> usize {
 }
 
 impl Transport {
+    /// A transport whose refusals (https, non-ASCII hosts) name `service`.
+    pub fn for_service(service: &'static str) -> Transport {
+        Transport {
+            idle: Arc::new(Mutex::new(Vec::new())),
+            service,
+        }
+    }
+
     fn put_idle(&self, conn: Conn) {
         let Ok(mut idle) = self.idle.lock() else {
             return;
@@ -813,87 +833,125 @@ impl Transport {
         key: &[u8],
         deadline: Option<Instant>,
     ) -> Result<Conn, Error> {
-        let host_s = String::from_utf8_lossy(host).into_owned();
-        let port_n: u16 = std::str::from_utf8(port)
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .ok_or_else(|| {
-                Error::Text(
-                    format!(
-                        "dial tcp: address {}: invalid port",
-                        String::from_utf8_lossy(key)
-                    )
-                    .into_bytes(),
+        let s = dial_tcp(
+            host,
+            port,
+            key,
+            deadline,
+            DIAL_TIMEOUT,
+            Duration::from_secs(30),
+        )
+        .await?;
+        Ok(Conn::new(s, key.to_vec()))
+    }
+}
+
+/// Go `net.Dialer{Timeout, KeepAlive}.DialContext("tcp", host:port)`
+/// (key = the host:port text Go's errors name): the resolver's
+/// addresses in order, the first error kept, TCP_NODELAY and keep-alive
+/// set as Go does. An empty host is the local system (Go dials the
+/// unspecified address; the error names ":<port>"). Shared by the Vault
+/// transport and the LDAP client (ldap.rs, go-ldap's 60 s dialer).
+pub(crate) async fn dial_tcp(
+    host: &[u8],
+    port: &[u8],
+    key: &[u8],
+    deadline: Option<Instant>,
+    timeout: Duration,
+    keepalive: Duration,
+) -> Result<TcpStream, Error> {
+    let host_s = String::from_utf8_lossy(host).into_owned();
+    let port_n: u16 = std::str::from_utf8(port)
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .ok_or_else(|| {
+            Error::Text(
+                format!(
+                    "dial tcp: address {}: invalid port",
+                    String::from_utf8_lossy(key)
                 )
-            })?;
-        let addrs: Vec<std::net::SocketAddr> = match gocompat::net::parse_ip(&host_s) {
-            Some(ip) => vec![std::net::SocketAddr::new(ip, port_n)],
-            None => {
-                let fut = tokio::net::lookup_host((host_s.as_str(), port_n));
-                let res = match deadline {
-                    Some(d) => tokio::time::timeout_at(d, fut)
-                        .await
-                        .map_err(|_| Error::Deadline)?,
-                    None => fut.await,
-                };
-                match res {
-                    Ok(a) => a.collect(),
-                    Err(_) => {
-                        return Err(Error::Text(
-                            format!(
-                                "dial tcp: lookup {host_s} on {}: no such host",
-                                resolver_text()
-                            )
-                            .into_bytes(),
-                        ))
-                    }
-                }
-            }
-        };
-        let mut first: Option<Error> = None;
-        for a in &addrs {
-            let fut = TcpStream::connect(*a);
-            let limit = Instant::now().checked_add(DIAL_TIMEOUT);
-            let d = match (deadline, limit) {
-                (Some(x), Some(y)) => Some(x.min(y)),
-                (x, y) => x.or(y),
-            };
-            let res = match d {
-                Some(d) => match tokio::time::timeout_at(d, fut).await {
-                    Ok(r) => r,
-                    Err(_) => {
-                        if deadline.is_some_and(|x| Instant::now() >= x) {
-                            return Err(Error::Deadline);
-                        }
-                        first.get_or_insert(Error::Text(
-                            format!("dial tcp {}: i/o timeout", addr_text(a)).into_bytes(),
-                        ));
-                        continue;
-                    }
-                },
+                .into_bytes(),
+            )
+        })?;
+    let addrs: Vec<std::net::SocketAddr> = match gocompat::net::parse_ip(&host_s) {
+        Some(ip) => vec![std::net::SocketAddr::new(ip, port_n)],
+        None if host_s.is_empty() => vec![std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port_n,
+        )],
+        None => {
+            let fut = tokio::net::lookup_host((host_s.as_str(), port_n));
+            let res = match deadline {
+                Some(d) => tokio::time::timeout_at(d, fut)
+                    .await
+                    .map_err(|_| Error::Deadline)?,
                 None => fut.await,
             };
             match res {
-                Ok(s) => {
-                    let _ = s.set_nodelay(true);
-                    let ka = socket2::TcpKeepalive::new()
-                        .with_time(Duration::from_secs(30))
-                        .with_interval(Duration::from_secs(15))
-                        .with_retries(9);
-                    let _ = socket2::SockRef::from(&s).set_tcp_keepalive(&ka);
-                    return Ok(Conn::new(s, key.to_vec()));
-                }
-                Err(e) => {
-                    first.get_or_insert(Error::Text(
-                        format!("dial tcp {}: connect: {}", addr_text(a), os_text(&e)).into_bytes(),
-                    ));
+                Ok(a) => a.collect(),
+                Err(_) => {
+                    return Err(Error::Text(
+                        format!(
+                            "dial tcp: lookup {host_s} on {}: no such host",
+                            resolver_text()
+                        )
+                        .into_bytes(),
+                    ))
                 }
             }
         }
-        Err(first.unwrap_or_else(|| {
-            Error::Text(format!("dial tcp: lookup {host_s}: no such host").into_bytes())
-        }))
+    };
+    // Go's error names the address it dialed (":<port>" for an empty host).
+    let shown = |a: &std::net::SocketAddr| {
+        if host_s.is_empty() {
+            gocompat::net::tcp_addr_string(None, a.port())
+        } else {
+            addr_text(a)
+        }
+    };
+    let mut first: Option<Error> = None;
+    for a in &addrs {
+        let fut = TcpStream::connect(*a);
+        let limit = Instant::now().checked_add(timeout);
+        let d = match (deadline, limit) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        };
+        let res = match d {
+            Some(d) => match tokio::time::timeout_at(d, fut).await {
+                Ok(r) => r,
+                Err(_) => {
+                    if deadline.is_some_and(|x| Instant::now() >= x) {
+                        return Err(Error::Deadline);
+                    }
+                    first.get_or_insert(Error::Text(
+                        format!("dial tcp {}: i/o timeout", shown(a)).into_bytes(),
+                    ));
+                    continue;
+                }
+            },
+            None => fut.await,
+        };
+        match res {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                let ka = socket2::TcpKeepalive::new()
+                    .with_time(keepalive)
+                    .with_interval(Duration::from_secs(15))
+                    .with_retries(9);
+                let _ = socket2::SockRef::from(&s).set_tcp_keepalive(&ka);
+                return Ok(s);
+            }
+            Err(e) => {
+                first.get_or_insert(Error::Text(
+                    format!("dial tcp {}: connect: {}", shown(a), os_text(&e)).into_bytes(),
+                ));
+            }
+        }
     }
+    Err(first.unwrap_or_else(|| {
+        Error::Text(format!("dial tcp: lookup {host_s}: no such host").into_bytes())
+    }))
 }
 
 /// `<first nameserver of /etc/resolv.conf>:53` for Go's lookup error
@@ -932,6 +990,8 @@ pub struct Request {
 /// A response: status, header, its unread body.
 pub struct Response {
     pub status: u16,
+    /// Go's `resp.Status` ("200 OK", or as the server wrote it).
+    pub status_text: Vec<u8>,
     pub header: Header,
     pub body: Body,
 }
@@ -971,15 +1031,15 @@ fn remove_zone(host: &[u8]) -> Vec<u8> {
 }
 
 /// Request.write's bytes (the head, then the body).
-fn request_bytes(req: &Request) -> Result<Zeroizing<Vec<u8>>, Error> {
+fn request_bytes(req: &Request, service: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
     let mut host = if req.host.is_empty() {
         req.url.host.clone()
     } else {
         req.host.clone()
     };
     if !host.is_ascii() {
-        return Err(Error::text(
-            "enroll: non-ASCII Vault host names are not supported",
+        return Err(Error::Text(
+            format!("enroll: non-ASCII {service} host names are not supported").into_bytes(),
         ));
     }
     if !host.iter().all(|&c| valid_host_byte(c)) {
@@ -999,7 +1059,23 @@ fn request_bytes(req: &Request) -> Result<Zeroizing<Vec<u8>>, Error> {
     put(&ruri);
     put(b" HTTP/1.1\r\nHost: ");
     put(&host);
-    put(b"\r\nUser-Agent: Go-http-client/1.1\r\n");
+    put(b"\r\n");
+    // Request.write: a User-Agent header (its first value) replaces Go's
+    // default; an empty one sends none.
+    let ua: &[u8] = if req.header.contains_raw(b"User-Agent") {
+        req.header.get(b"User-Agent")
+    } else {
+        b"Go-http-client/1.1"
+    };
+    if !ua.is_empty() {
+        let ua: Vec<u8> = ua
+            .iter()
+            .map(|&c| if c == b'\n' || c == b'\r' { b' ' } else { c })
+            .collect();
+        put(b"User-Agent: ");
+        put(trim_string(&ua));
+        put(b"\r\n");
+    }
     if let Some(b) = &req.body {
         put(format!("Content-Length: {}\r\n", b.len()).as_bytes());
     } else if matches!(req.method, "POST" | "PUT" | "PATCH") {
@@ -1077,14 +1153,18 @@ impl Transport {
             }
         }
         if scheme == b"https" {
-            return Err(Error::text(
-                "enroll: https Vault addresses are not supported",
+            return Err(Error::Text(
+                format!("enroll: https {} addresses are not supported", self.service).into_bytes(),
             ));
         }
         let host = req.url.hostname().to_vec();
         if !host.is_ascii() {
-            return Err(Error::text(
-                "enroll: non-ASCII Vault host names are not supported",
+            return Err(Error::Text(
+                format!(
+                    "enroll: non-ASCII {} host names are not supported",
+                    self.service
+                )
+                .into_bytes(),
             ));
         }
         let port = match req.url.port() {
@@ -1105,7 +1185,7 @@ impl Transport {
             k.extend_from_slice(&port);
             k
         };
-        let bytes = request_bytes(req)?;
+        let bytes = request_bytes(req, self.service)?;
         loop {
             let conn = match self.take_idle(&key) {
                 Some(c) => c,
@@ -1212,6 +1292,7 @@ impl Transport {
             }
             return Ok(Response {
                 status: head.status,
+                status_text: head.status_text.clone(),
                 header,
                 body: Body {
                     kind: BodyKind::None,
@@ -1229,6 +1310,7 @@ impl Transport {
         }
         Ok(Response {
             status: head.status,
+            status_text: head.status_text,
             header,
             body: Body {
                 kind: head.kind,
