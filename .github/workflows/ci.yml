@@ -506,9 +506,9 @@ jobs:
           # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile.rust, later wg/Dockerfile.rust, enroll/Dockerfile.rust).
           RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile.rust"
           # shellcheck disable=SC2086  # a list of paths
-          if [ "$(grep -hE '^FROM docker.io/library/rust:' $RUST_DFS | grep -v '^FROM scratch' | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
+          if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
             # shellcheck disable=SC2086
-            echo "The Rust Dockerfiles pin different rust builders:"; grep -nE '^FROM docker.io/library/rust:' $RUST_DFS; bad=1
+            echo "The Rust Dockerfiles pin different rust builders:"; grep -nE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS; bad=1
           fi
           # Fully qualified registry names (docker.io/library/…, docker.io/<org>/…):
           # podman build / pull never depend on registries.conf short-name
