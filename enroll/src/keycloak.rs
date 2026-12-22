@@ -267,7 +267,7 @@ fn is_xml_type(ct: &[u8]) -> bool {
     type_matches(ct, b"xml")
 }
 
-// ---- the Go clock (time.Time without a monotonic reading)
+// ---- the Go clock (time.Time; the production Clock is monotonic-backed)
 
 /// A Go wall time: seconds since year 1 and nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -396,7 +396,28 @@ fn remove_empty_port(host: &[u8]) -> Vec<u8> {
 }
 
 impl Keycloak {
-    /// Go `newKeycloakClient(base, realm, clientID, secretFile)`.
+    /// Go `newKeycloakClient(base, realm, clientID, secretFile)` as main
+    /// builds it: the clock is [`crate::vault_auth::system_clock`], the
+    /// wall time at start plus the monotonic time since, so like Go's
+    /// `clockNow().Before(k.exp)` (both readings monotonic) a wall-clock
+    /// jump never expires or extends the cached token (Task 9b, I2).
+    pub fn with_system_clock(
+        base: &[u8],
+        realm: &[u8],
+        client_id: &[u8],
+        secret_file: PathBuf,
+    ) -> Keycloak {
+        Keycloak::new(
+            base,
+            realm,
+            client_id,
+            secret_file,
+            crate::vault_auth::system_clock(),
+        )
+    }
+
+    /// `newKeycloakClient` with a given clock (tests and the test-hooks
+    /// clock; production uses [`Keycloak::with_system_clock`]).
     pub fn new(
         base: &[u8],
         realm: &[u8],
@@ -507,15 +528,7 @@ impl Keycloak {
             Err(HttpError::Deadline) => return Err(timeout(Stage::Headers)),
             Err(HttpError::Text(t)) => return Err(t),
         };
-        // resty's cookie jar would keep a cookie for later requests, and
-        // net/http would follow a redirect: both refused (fail closed).
-        if !resp.header.values(b"Set-Cookie").is_empty() {
-            return Err(goclient::url_error(
-                method,
-                &req.url,
-                b"enroll: cookies from Keycloak are not supported",
-            ));
-        }
+        // net/http would follow a redirect: refused (fail closed).
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
             && !resp.header.get(b"Location").is_empty()
         {
@@ -539,6 +552,16 @@ impl Keycloak {
             header,
             body,
         };
+        // resty's cookie jar would keep a cookie for later requests:
+        // refused (fail closed), after the status so an error answer
+        // (> 399) keeps gocloak's "<status>: …" text (Task 9b, M3).
+        if !r.is_error() && !r.header.values(b"Set-Cookie").is_empty() {
+            return Err(goclient::url_error(
+                method,
+                &req.url,
+                b"enroll: cookies from Keycloak are not supported",
+            ));
+        }
         Ok(r)
     }
 

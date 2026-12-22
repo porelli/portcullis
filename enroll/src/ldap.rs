@@ -202,8 +202,15 @@ impl Directory {
         })
     }
 
-    /// Go `userGroups` (main.go:186): the cn of each group whose member
-    /// is the user's DN.
+    /// Go `userGroups` (main.go:186): the user's groups from two sources
+    /// on one connection, the cn of each group whose member is the user's
+    /// DN and the memberOf values of the user's own entry (the exact-uid
+    /// search), merged in that order without repeats. LLDAP v0.6.4's
+    /// member search answers no groups for a uid holding a DN-special
+    /// character, so memberOf is what vouches for those (Task 9b, the
+    /// protected-group fail-open). Fails closed: a failed search, more
+    /// than one entry, an entry without memberOf or a value of another
+    /// shape is an error; no entry = no groups.
     pub async fn user_groups(&self, username: &[u8]) -> Result<Vec<Vec<u8>>, LdapError> {
         let mut c = self.connect().await?;
         let mut dn = b"uid=".to_vec();
@@ -216,8 +223,64 @@ impl Directory {
             .search(&base, 0, b"member", &dn, &[b"cn"])
             .await
             .map_err(LdapError::Other)?;
-        Ok(entries.iter().map(|e| e.attr(b"cn")).collect())
+        let mut groups: Vec<Vec<u8>> = entries.iter().map(|e| e.attr(b"cn")).collect();
+        let mut people = b"ou=people,".to_vec();
+        people.extend_from_slice(&self.base_dn);
+        let own = c
+            .search(&people, 1, b"uid", username, &[b"memberOf"])
+            .await
+            .map_err(LdapError::Other)?;
+        let entry = match own.as_slice() {
+            [] => return Ok(groups),
+            [e] => e,
+            _ => return Err(LdapError::Other(ERR_MEMBER_OF_ENTRIES.to_vec())),
+        };
+        let mut found = false;
+        for (name, values) in &entry.attrs {
+            if !gocompat::strings::equal_fold(name, b"memberOf") {
+                continue;
+            }
+            found = true;
+            for v in values {
+                let Some(g) = member_of_group(v, &self.base_dn) else {
+                    return Err(LdapError::Other(ERR_MEMBER_OF_VALUE.to_vec()));
+                };
+                if !groups.iter().any(|x| x.as_slice() == g) {
+                    groups.push(g.to_vec());
+                }
+            }
+        }
+        if !found {
+            return Err(LdapError::Other(ERR_NO_MEMBER_OF.to_vec()));
+        }
+        Ok(groups)
     }
+}
+
+/// Go `errMemberOfEntries`.
+const ERR_MEMBER_OF_ENTRIES: &[u8] = b"ldap: more than one entry for the user (memberOf)";
+/// Go `errNoMemberOf`.
+const ERR_NO_MEMBER_OF: &[u8] = b"ldap: the user's entry has no memberOf attribute";
+/// Go `errMemberOfValue`.
+const ERR_MEMBER_OF_VALUE: &[u8] = b"ldap: a memberOf value is not cn=<group>,ou=groups,<base>";
+
+/// Go `memberOfGroup`: the name in `cn=<name>,ou=groups,<base>` (LLDAP
+/// writes it unescaped; "cn=" and the suffix compared with Go's
+/// EqualFold over the same byte lengths), else None.
+fn member_of_group<'a>(v: &'a [u8], base: &[u8]) -> Option<&'a [u8]> {
+    const PREFIX: &[u8] = b"cn=";
+    let mut suffix = b",ou=groups,".to_vec();
+    suffix.extend_from_slice(base);
+    if v.len() <= PREFIX.len().saturating_add(suffix.len()) {
+        return None;
+    }
+    let end = v.len().checked_sub(suffix.len())?;
+    let (head, tail) = (v.get(..PREFIX.len())?, v.get(end..)?);
+    if !gocompat::strings::equal_fold(head, PREFIX) || !gocompat::strings::equal_fold(tail, &suffix)
+    {
+        return None;
+    }
+    v.get(PREFIX.len()..end)
 }
 
 impl UserLookup for Directory {
@@ -491,7 +554,11 @@ fn get_ldap_error(p: &Packet) -> Option<Vec<u8>> {
     {
         return invalid();
     }
-    let rc = response.children.first()?;
+    // Unreachable after the length check; None here would mean success,
+    // so it is the invalid-packet error instead (fail closed).
+    let Some(rc) = response.children.first() else {
+        return invalid();
+    };
     let t = rc.tag & 0xff;
     if t != ber::TAG_INTEGER && t != ber::TAG_ENUMERATED {
         return invalid();
@@ -954,6 +1021,8 @@ struct Conn {
     peer: String,
     buf: Vec<u8>,
     end: End,
+    /// The packet being read, resumed as bytes arrive (linear in its size).
+    reader: ber::PacketReader,
     /// The reader's closeErr once it stopped (the connection closes).
     closed: Option<Vec<u8>>,
     next_id: i64,
@@ -1189,6 +1258,7 @@ impl Conn {
             peer,
             buf: Vec::new(),
             end: End::Open,
+            reader: ber::PacketReader::new(),
             closed: None,
             next_id: 1,
         }
@@ -1247,7 +1317,7 @@ impl Conn {
             if let Some(e) = &self.closed {
                 return Err(e.clone());
             }
-            let mut p = match ber::read_packet(&self.buf, &self.end) {
+            let mut p = match self.reader.read(&self.buf, &self.end) {
                 Ok((p, n)) => {
                     self.buf.drain(..n.min(self.buf.len()));
                     p

@@ -404,71 +404,113 @@ struct Frame {
     read: usize,
 }
 
-/// `readPacket` (ber.go:298): the packet and the bytes read. Go recurses
-/// into the children; this keeps the open packets on a heap stack (the
+/// `readPacket` (ber.go:298) over a buffer that grows: Go recurses into
+/// the children; this keeps the open packets on a heap stack (the
 /// nesting limit is 1000, more than a task's stack holds), with the same
 /// checks in the same order. A child's error reaches the caller through
 /// each parent's `unexpectedEOF` (only "EOF" changes, so once is enough).
-fn read_packet_at(src: &mut Src, depth: usize) -> Result<(Packet, usize), BerErr> {
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut child: Option<(Packet, usize)> = None;
-    let wrap = |nested: bool, e: BerErr| if nested { unexpected_eof(e) } else { e };
-    loop {
-        if let Some((c, r)) = child.take() {
-            let nested = stack.len() > 1;
-            let Some(f) = stack.last_mut() else {
-                return Ok((c, r));
-            };
-            f.content_read = f
-                .content_read
-                .saturating_add(i64::try_from(r).unwrap_or(i64::MAX));
-            f.read = f.read.saturating_add(r);
-            if u64::try_from(f.content_read).unwrap_or(0) > MAX_PACKET_LENGTH {
-                return Err(wrap(
-                    nested,
-                    BerErr::t(format!(
-                        "length {} greater than maximum {MAX_PACKET_LENGTH}",
-                        f.content_read
-                    )),
-                ));
-            }
-            if c.is_eoc() {
-                if f.length != LENGTH_INDEFINITE {
+///
+/// Resumable: when an element needs bytes not received yet
+/// ([`BerErr::More`]) the reader keeps the packets read so far and the
+/// offset of that element, and the next [`PacketReader::read`] over the
+/// same buffer, grown, starts again at that element. Every byte is parsed
+/// once, so a packet streamed in 4 KiB reads costs its length, not its
+/// length squared; the checks, their order and the error at the stream's
+/// end are those of a parse from the start (it is deterministic).
+#[derive(Default)]
+pub struct PacketReader {
+    stack: Vec<Frame>,
+    /// Where the next element starts.
+    pos: usize,
+}
+
+impl PacketReader {
+    pub fn new() -> PacketReader {
+        PacketReader::default()
+    }
+
+    /// The packet and the bytes it took from the start of `buf` (the
+    /// buffer given before, grown), or the error; after a packet or an
+    /// error other than More the reader starts afresh.
+    pub fn read(&mut self, buf: &[u8], end: &End) -> Result<(Packet, usize), BerErr> {
+        let r = self.step(buf, end);
+        if !matches!(r, Err(BerErr::More(_))) {
+            *self = PacketReader::default();
+        }
+        r
+    }
+
+    fn step(&mut self, buf: &[u8], end: &End) -> Result<(Packet, usize), BerErr> {
+        let mut src = Src {
+            buf,
+            pos: self.pos,
+            end,
+        };
+        let wrap = |nested: bool, e: BerErr| if nested { unexpected_eof(e) } else { e };
+        let mut child: Option<(Packet, usize)> = None;
+        loop {
+            if let Some((c, r)) = child.take() {
+                let nested = self.stack.len() > 1;
+                let Some(f) = self.stack.last_mut() else {
+                    return Ok((c, r));
+                };
+                f.content_read = f
+                    .content_read
+                    .saturating_add(i64::try_from(r).unwrap_or(i64::MAX));
+                f.read = f.read.saturating_add(r);
+                if u64::try_from(f.content_read).unwrap_or(0) > MAX_PACKET_LENGTH {
                     return Err(wrap(
                         nested,
-                        BerErr::t("eoc child not allowed with definite length"),
+                        BerErr::t(format!(
+                            "length {} greater than maximum {MAX_PACKET_LENGTH}",
+                            f.content_read
+                        )),
                     ));
                 }
-                if let Some(done) = stack.pop() {
-                    child = Some((done.p, done.read));
-                }
-                continue;
-            }
-            f.p.append_child(c);
-        }
-        if let Some(f) = stack.last() {
-            if f.length != LENGTH_INDEFINITE {
-                if f.content_read == f.length {
-                    if let Some(done) = stack.pop() {
+                if c.is_eoc() {
+                    if f.length != LENGTH_INDEFINITE {
+                        return Err(wrap(
+                            nested,
+                            BerErr::t("eoc child not allowed with definite length"),
+                        ));
+                    }
+                    if let Some(done) = self.stack.pop() {
                         child = Some((done.p, done.read));
                     }
                     continue;
                 }
-                if f.content_read > f.length {
-                    return Err(wrap(
-                        stack.len() > 1,
-                        BerErr::t(format!(
-                            "expected to read {} bytes, read {}",
-                            f.length, f.content_read
-                        )),
-                    ));
+                f.p.append_child(c);
+            }
+            if let Some(f) = self.stack.last() {
+                if f.length != LENGTH_INDEFINITE {
+                    if f.content_read == f.length {
+                        if let Some(done) = self.stack.pop() {
+                            child = Some((done.p, done.read));
+                        }
+                        continue;
+                    }
+                    if f.content_read > f.length {
+                        return Err(wrap(
+                            self.stack.len() > 1,
+                            BerErr::t(format!(
+                                "expected to read {} bytes, read {}",
+                                f.length, f.content_read
+                            )),
+                        ));
+                    }
                 }
             }
-        }
-        match read_item(src, depth.saturating_add(stack.len())) {
-            Err(e) => return Err(wrap(!stack.is_empty(), e)),
-            Ok(Item::Leaf(p, r)) => child = Some((p, r)),
-            Ok(Item::Open(f)) => stack.push(f),
+            let start = src.pos;
+            match read_item(&mut src, self.stack.len()) {
+                Err(BerErr::More(want)) => {
+                    // Resume at this element once more bytes are in.
+                    self.pos = start;
+                    return Err(BerErr::More(want));
+                }
+                Err(e) => return Err(wrap(!self.stack.is_empty(), e)),
+                Ok(Item::Leaf(p, r)) => child = Some((p, r)),
+                Ok(Item::Open(f)) => self.stack.push(f),
+            }
         }
     }
 }
@@ -558,9 +600,7 @@ fn read_item(src: &mut Src, depth: usize) -> Result<Item, BerErr> {
 
 /// `ReadPacket` on the bytes so far: the packet and its length.
 pub fn read_packet(buf: &[u8], end: &End) -> Result<(Packet, usize), BerErr> {
-    let mut src = Src { buf, pos: 0, end };
-    let (p, _) = read_packet_at(&mut src, 0)?;
-    Ok((p, src.pos))
+    PacketReader::new().read(buf, end)
 }
 
 /// `DecodePacketErr` (ber.go:290): the first packet of data.
@@ -1603,6 +1643,80 @@ pub fn parse_generalized_time(v: &[u8]) -> Result<GoTime, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 2 MiB SEQUENCE of small strings, nested two deep (an LDAP entry's
+    /// attribute values), as bytes.
+    fn big_packet() -> Vec<u8> {
+        let mut set = Packet::new(CLASS_UNIVERSAL, true, 0x11);
+        for i in 0..220_000u32 {
+            set.append_child(Packet::string(
+                CLASS_UNIVERSAL,
+                0x04,
+                format!("{i:08}").as_bytes(),
+            ));
+        }
+        let mut seq = Packet::new(CLASS_UNIVERSAL, true, 0x10);
+        seq.append_child(set);
+        seq.bytes()
+    }
+
+    /// I1 (Task 9b): a packet streamed in 4 KiB pieces is parsed once,
+    /// not once per piece from its start (1 MiB took 9.2 s that way): the
+    /// same packet and length as one parse, every piece but the last
+    /// answering More, fast.
+    #[test]
+    fn streamed_packet_is_linear() -> Result<(), String> {
+        let b = big_packet();
+        assert!(b.len() > 2 << 20, "{} bytes", b.len());
+        let whole = read_packet(&b, &End::Eof).map_err(|e| e.text())?;
+        let t = std::time::Instant::now();
+        let mut r = PacketReader::new();
+        let mut got = None;
+        let mut mores = 0usize;
+        for n in (4096..b.len()).step_by(4096).chain([b.len()]) {
+            match r.read(b.get(..n).unwrap_or_default(), &End::Open) {
+                Ok(x) => {
+                    got = Some(x);
+                    break;
+                }
+                Err(BerErr::More(_)) => mores = mores.saturating_add(1),
+                Err(e) => return Err(e.text()),
+            }
+        }
+        let el = t.elapsed();
+        let (p, n) = got.ok_or("no packet")?;
+        assert_eq!(n, whole.1);
+        assert_eq!(p.bytes(), whole.0.bytes());
+        assert_eq!(mores, b.len().div_ceil(4096).saturating_sub(1));
+        assert!(
+            el < std::time::Duration::from_secs(3),
+            "streamed parse took {el:?}"
+        );
+        Ok(())
+    }
+
+    /// The error at the stream's end after resumed reads is a fresh
+    /// parse's: cut inside the 2 MiB packet, then EOF.
+    #[test]
+    fn resumed_parse_ends_as_a_fresh_one() {
+        let b = big_packet();
+        for cut in [5usize, 4096, 1 << 20, b.len().saturating_sub(1)] {
+            let part = b.get(..cut).unwrap_or_default();
+            let fresh = read_packet(part, &End::Eof)
+                .map(|_| ())
+                .map_err(|e| e.text());
+            let mut r = PacketReader::new();
+            let mut n = 4096.min(cut);
+            loop {
+                match r.read(part.get(..n).unwrap_or_default(), &End::Open) {
+                    Err(BerErr::More(_)) if n < cut => n = n.saturating_add(4096).min(cut),
+                    _ => break,
+                }
+            }
+            let resumed = r.read(part, &End::Eof).map(|_| ()).map_err(|e| e.text());
+            assert_eq!(resumed, fresh, "cut {cut}");
+        }
+    }
 
     #[test]
     fn encodes_like_go() {

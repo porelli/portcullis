@@ -372,9 +372,89 @@ fn hostile_usernames_are_pinned() {
         b"+",
         b"=",
         "é".as_bytes(),
+        // Task 9b: the protected-group fail-open names and invalid UTF-8.
+        b"a=b",
+        b"a,b",
+        b"a+b",
+        b"a\\b",
+        b"#a",
+        b"a\"b",
+        b"a;b",
+        b"a\xffb",
     ] {
         for op in ["get_user", "user_groups", "existing_user"] {
             assert!(have.contains(&(op.to_string(), u.to_vec())), "{op} {u:?}");
         }
     }
+}
+
+/// Task 9b (security, ruling A + B): userGroups also reads memberOf from
+/// the user's own entry. The meaning, not only Go's bytes: each name
+/// LLDAP's member search can't match still shows lldap_admin; a group
+/// found only through memberOf counts; memberOf missing, a value of
+/// another shape, two entries or a failed search is an error.
+#[test]
+fn member_of_vouches_for_the_fail_open_names() {
+    let v = vectors();
+    let idle = Duration::from_millis(v["idle_ms"].as_u64().unwrap());
+    let cases = v["cases"].as_array().unwrap();
+    let by_user = |u: &[u8]| {
+        cases
+            .iter()
+            .find(|c| {
+                c["directory"].as_bool().unwrap()
+                    && c["op"] == "user_groups"
+                    && unhex(&c["user"]) == u
+                    && c["base_dn"] == "dc=portcullis,dc=local"
+            })
+            .unwrap_or_else(|| panic!("no directory case for {u:?}"))
+            .clone()
+    };
+    let by_name = |n: &str| {
+        cases
+            .iter()
+            .find(|c| c["name"] == n)
+            .unwrap_or_else(|| panic!("no case {n}"))
+            .clone()
+    };
+    let groups = |r: &Value| -> Vec<Vec<u8>> {
+        r["groups"]
+            .as_array()
+            .map(|g| g.iter().map(unhex).collect())
+            .unwrap_or_default()
+    };
+    let rt = rt();
+    rt.block_on(async {
+        for u in [&b"a=b"[..], b"a,b", b"a+b", b"a\\b", b"#a", b"a\"b", b"a;b"] {
+            let (conns, r) = run_case(by_user(u), idle).await;
+            assert!(groups(&r).contains(&b"lldap_admin".to_vec()), "{u:?}: {r}");
+            // The member search (request 2) found nothing: memberOf vouched.
+            let replies = conns[0]["replies"].as_array().unwrap();
+            let member = unhex(&replies[1]);
+            assert!(
+                !String::from_utf8_lossy(&member).contains("lldap_admin"),
+                "{u:?}"
+            );
+        }
+        let (_, r) = run_case(by_name("memberof_only_source"), idle).await;
+        assert_eq!(groups(&r), vec![b"lldap_password_manager".to_vec()]);
+        for n in [
+            "memberof_missing",
+            "memberof_no_attrs",
+            "memberof_two_entries",
+            "memberof_search_error",
+            "memberof_size_limit",
+            "memberof_eof",
+            "memberof_other_base",
+            "memberof_people_dn",
+            "memberof_empty_name",
+            "memberof_bad_then_good",
+            "memberof_value_integer",
+        ] {
+            let (_, r) = run_case(by_name(n), idle).await;
+            assert!(r["is_err"].as_bool().unwrap(), "{n}: {r}");
+        }
+        let (_, r) = run_case(by_name("memberof_no_entry"), idle).await;
+        assert_eq!(groups(&r), vec![b"staff".to_vec()]);
+    });
 }

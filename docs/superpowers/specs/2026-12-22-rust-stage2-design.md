@@ -1443,6 +1443,13 @@ gateways and workers can't tell the difference.
   - enroll reads only its documented env. `VAULT_*` beyond `VAULT_ADDR` and
     the AppRole files (Go's vault/api would read `VAULT_NAMESPACE` and
     others) is ignored and recorded;
+  - enroll reads only its documented configuration's schemes (user ruling
+    2026-12-22): an `ldaps://` or `cldap://` `LLDAP_URL` and an `https://` or
+    `unix://` `VAULT_ADDR` are refused (Go would dial TLS / UDP / a socket).
+    Unreachable in shipped configs: compose and the chart set
+    `ldap://lldap:3890` and `http://vault:8200` on internal networks
+    (recorded: `accepted/ldap_transcript.json` `dir_url_4` / `_5`, enroll
+    PORTING);
   - `WG_METRICS` keeps its host name lookup: the `wg-metrics` alias needs
     it.
 - **D14 Log lines verbatim**, with Go's `log` timestamp format and the same
@@ -1454,7 +1461,11 @@ gateways and workers can't tell the difference.
 - **D16 The code is the specification,** not the doc comments or the
   contract. Mismatches are noted in the PR and the docs are fixed. Only a
   path that looks like a security bug is raised to the user before porting.
-  None was found while writing this design.
+  None was found while writing this design. One was found while porting
+  (Task 9 review): enroll's protected-group check failed open for LLDAP
+  usernames holding DN-special characters; the user ruled a fix in Go and
+  Rust together (2026-12-22, option A + B; CHANGELOG "Security", enroll
+  PORTING), a behaviour change of both, not a recorded difference.
 - **D17 `wg qr`:** the output is equal by meaning, not bytes. It must
   decode to the same text at error-correction level L, with the same
   half-block rendering and quiet zone. QR mask and segment choices are
@@ -1483,6 +1494,22 @@ gateways and workers can't tell the difference.
 - **D24 One new metric**, `wg_panics_total{task}`, following
   `group_gate_panics_total`. enroll has no metrics endpoint and gets none:
   its panics are log lines only.
+
+## Reviewed exceptions
+
+Go allows that Rust answers with a refusal. Proof bar B accepts none of
+these by default, so each needs a user ruling, recorded here and pinned
+in the component's `tests/vectors/accepted/` with `go_allows: true`.
+
+- **enroll's Keycloak client** (user ruling 2026-12-22, "Rust refuses, Go
+  unchanged"): a redirect net/http would follow (`token_redirect_302` /
+  `_307`; on a 307 Go re-sends the client secret to the new location), an
+  answer that sets a cookie (`token_set_cookie`, `put_set_cookie`; resty's
+  cookie jar) and an XML token answer encoding/xml would decode
+  (`token_47`). Unreachable: enroll's Keycloak is the core one on the
+  internal network, and its token and admin REST endpoints send none of
+  these. Fail-closed toward the IdP: the invite isn't redeemed, nothing
+  more is sent than Go sent. Go's client stays unchanged.
 
 ## Left to the builder
 

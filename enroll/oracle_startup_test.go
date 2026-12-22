@@ -554,6 +554,9 @@ func generateCLIInvite(t *testing.T) {
 		cases = append(cases, c)
 	}
 	srv.Close()
+	// A pooled keep-alive connection of http.DefaultClient would answer the
+	// refused case with EOF instead of "connection refused".
+	http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 	code, stdout, stderr := captureStd(t, func() int { return runInviteCommand([]string{"alice"}) })
 	refused := cliCase{Args: hexArgs([]string{"alice"}), Exit: code, Stdout: hex.EncodeToString(stdout), Stderr: hex.EncodeToString(stderr)}
 	writeVectors(t, "cli_invite", map[string]any{"cases": cases, "refused": refused})

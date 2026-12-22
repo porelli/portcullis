@@ -357,6 +357,10 @@ func kcCases() []kcCase {
 	add(kcFlow("token_redirect_307", kcAns(307, "", "", "Location: http://$HOSTPORT/t2"), kcTok, kcUsers, kcUser(`[]`), kcPut))
 	add(kcFlow("token_set_cookie", kcAns(200, "application/json", okBody, "Set-Cookie: KC=1; Path=/"), kcUsers, kcUser(`[]`), kcPut))
 	add(kcFlow("put_set_cookie", kcTok, kcUsers, kcUser(`[]`), kcAns(204, "", "", "Set-Cookie: KC=1")))
+	// Task 9b (M3): an error answer that sets a cookie fails with gocloak's
+	// status text on both sides.
+	add(kcFlow("token_401_set_cookie", kcAns(401, "application/json", `{"error":"unauthorized_client"}`, "Set-Cookie: KC=1")))
+	add(kcFlow("users_403_set_cookie", kcTok, kcAns(403, "application/json", `{"error":"forbidden"}`, "Set-Cookie: KC=1")))
 
 	// The user search.
 	users := []string{
@@ -426,7 +430,14 @@ func kcCases() []kcCase {
 		add(kcUsersCase(fmt.Sprintf("put_%02d", i), kcUsers, kcUser(`["VERIFY_EMAIL"]`), a))
 	}
 	// Keep-alive: every request on one connection, unless the server closes.
-	add(kcFlow("conn_close_each", vtRawClose(string(kcTokRaw())), vtRawClose(usersRaw()), vtRawClose(userRaw()), vtRawClose("HTTP/1.1 204 No Content\r\n\r\n")))
+	// Each answer says "Connection: close" before the server closes: without
+	// it a client may send the next request on the pooled connection before
+	// it sees the close (Go's own race: its GET is retried on a new
+	// connection, the PUT isn't), so neither side could pin the outcome.
+	cl := func(raw string) vtAnswer {
+		return vtRawClose(strings.Replace(raw, "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1))
+	}
+	add(kcFlow("conn_close_each", cl(string(kcTokRaw())), cl(usersRaw()), cl(userRaw()), cl("HTTP/1.1 204 No Content\r\n\r\n")))
 	return cs
 }
 

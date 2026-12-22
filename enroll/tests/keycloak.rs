@@ -61,10 +61,6 @@ fn tmpdir(tag: &str) -> PathBuf {
     d
 }
 
-fn system_clock() -> Clock {
-    Arc::new(SystemTime::now)
-}
-
 // ---- keycloak_test.go's fakeKeycloak
 
 #[derive(Default)]
@@ -268,12 +264,11 @@ fn keycloak_require_passkey() {
         let f = fake_keycloak(&["VERIFY_EMAIL"]).await;
         let dir = tmpdir("passkey");
         let secret = secret_file(&dir, format!("{TEST_KC_SECRET}\n").as_bytes());
-        let k = Keycloak::new(
+        let k = Keycloak::with_system_clock(
             format!("{}/", f.url).as_bytes(),
             b"portcullis",
             b"portcullis-enroll",
             secret,
-            system_clock(),
         );
         k.require_passkey(b"bob").await.unwrap();
         {
@@ -323,24 +318,22 @@ fn keycloak_bad_secret() {
         let f = fake_keycloak(&[]).await;
         let dir = tmpdir("bad");
         let secret = secret_file(&dir, "w".repeat(40).as_bytes());
-        let k = Keycloak::new(
+        let k = Keycloak::with_system_clock(
             f.url.as_bytes(),
             b"portcullis",
             b"portcullis-enroll",
             secret.clone(),
-            system_clock(),
         );
         let err = k.require_passkey(b"bob").await.expect_err("must fail");
         let text = String::from_utf8_lossy(&err.text()).into_owned();
         assert!(!text.contains("wwww"), "err = {text} (without the secret)");
         let mut missing = secret.into_os_string();
         missing.push(".missing");
-        let k = Keycloak::new(
+        let k = Keycloak::with_system_clock(
             f.url.as_bytes(),
             b"portcullis",
             b"portcullis-enroll",
             PathBuf::from(missing),
-            system_clock(),
         );
         assert!(
             k.require_passkey(b"bob").await.is_err(),
@@ -358,12 +351,11 @@ fn keycloak_require_totp() {
         let f = fake_keycloak(&[pa.as_str()]).await;
         let dir = tmpdir("totp");
         let secret = secret_file(&dir, format!("{TEST_KC_SECRET}\n").as_bytes());
-        let k = Keycloak::new(
+        let k = Keycloak::with_system_clock(
             f.url.as_bytes(),
             b"portcullis",
             b"portcullis-enroll",
             secret,
-            system_clock(),
         );
         for _ in 0..2 {
             k.require_totp(b"bob").await.unwrap();
