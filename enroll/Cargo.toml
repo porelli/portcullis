@@ -1,0 +1,38 @@
+[package]
+name = "enroll"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "enroll"
+path = "src/main.rs"
+
+[dependencies]
+# Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
+# gocompat-copies.sh keeps it byte-identical).
+gocompat = { path = "rust-vendor/gocompat" }
+
+[features]
+# Test-only hooks; refused in release builds (lib.rs).
+test-hooks = []
+
+[dev-dependencies]
+# The integration tests get the test-only hooks; `cargo build` never does
+# (dev-dependency features aren't unified into normal builds).
+enroll = { path = ".", features = ["test-hooks"] }
+
+[profile.release]
+overflow-checks = true
+panic = "unwind"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"

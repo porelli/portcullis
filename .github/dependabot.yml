@@ -125,6 +125,7 @@ updates:
     directories:
       - /group-gate
       - /forwarder
+      - /enroll
     schedule:
       interval: weekly
     groups:

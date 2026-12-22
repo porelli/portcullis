@@ -476,65 +476,7 @@ jobs:
         run: bash .github/ci/unit-tests-mail-wiring.sh
 
       - name: every image is pinned tag@sha256 (all compose files, all profiles, CLI, workflows)
-        run: |
-          # The env file from the previous step makes every compose file render.
-          bad=0
-          for files in "docker-compose.yml" "docker-compose.yml -f docker-compose.apps.yml" "docker-compose.test.yml"; do
-            # shellcheck disable=SC2086
-            docker compose -f $files --profile '*' config --format json \
-              | jq -r '.services | to_entries[] | select(.value.build == null) | "\(.key)\t\(.value.image // "")"'
-          done | sort -u > /tmp/images
-          while IFS=$'\t' read -r svc img; do
-            # The Hub and Keycloak come from HUB_IMAGE / KEYCLOAK_IMAGE (edge on
-            # main; release.yml requires a pinned release of each).
-            case "$svc" in hub|keycloak) continue ;; esac
-            # dns-tool runs the locally built domains image (no build of its own).
-            [ "$svc:$img" != dns-tool:portcullis-domains ] || continue
-            [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
-            [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
-          done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
-            if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
-          done
-          # One Go builder (tag and digest) for every locally built Go service.
-          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
-          # shellcheck disable=SC2086  # a list of paths
-          if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
-            # shellcheck disable=SC2086
-            echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
-          fi
-          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, later wg/Dockerfile.rust, enroll/Dockerfile.rust).
-          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile"
-          # shellcheck disable=SC2086  # a list of paths
-          if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
-            # shellcheck disable=SC2086
-            echo "The Rust Dockerfiles pin different rust builders:"; grep -nE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS; bad=1
-          fi
-          # Fully qualified registry names (docker.io/library/…, docker.io/<org>/…):
-          # podman build / pull never depend on registries.conf short-name
-          # resolution (rootless Podman). Local images (portcullis-*) and the
-          # HUB_IMAGE / KEYCLOAK_IMAGE defaults are exempt.
-          UNQ="$(tests/lint_images.sh)" || true
-          [ -z "$UNQ" ] || { echo "UNQUALIFIED image names (use docker.io/library/… or <registry>/…):"; echo "$UNQ"; bad=1; }
-          # The e2e venvs' cryptography deps: exact pins with hashes,
-          # installed with --require-hashes.
-          for req in tests/e2e/requirements-signin.txt; do
-            if grep -vE '^\s*(#|$|--hash=sha256:[0-9a-f]{64})' "$req" | grep -vE '^[A-Za-z0-9._-]+==[^ ]+( ;.*)? \\$'; then
-              echo "$req: not an exact pin with hashes"; bad=1
-            fi
-          done
-          # Images the CLI runs itself (PORTCULLIS_HELPER_IMAGE, BACKUP_RESTIC_IMAGE, ...).
-          if grep -nE '^[A-Z_]+_IMAGE="' scripts/lib/*.sh | grep -v '@sha256:[0-9a-f]\{64\}"'; then echo "UNPINNED image constant in scripts/lib"; bad=1; fi
-          # Inline compose snippets and docker run images in the workflows.
-          if grep -nE '^\s+image: ' .github/workflows/*.yml .github/ci/*.sh | grep -v '@sha256:'; then echo "UNPINNED image in a workflow"; bad=1; fi
-          if grep -nE '(ALPINE|_IMG|IMAGE): [a-z]' .github/workflows/*.yml .github/ci/*.sh | grep -v '@sha256:'; then echo "UNPINNED image variable in a workflow"; bad=1; fi
-          # The CI-only app templates (job e2e-instances).
-          # (Local CI builds — portcullis-mail-fake:ci — are exempt.)
-          if grep -nE '^\s+image: ' tests/e2e/apps/*/compose.yml | grep -v '@sha256:' | grep -vE 'image: portcullis-[a-z-]+:ci$'; then echo "UNPINNED image in a CI template"; bad=1; fi
-          # Actions by full commit SHA.
-          if grep -nE '^\s+(- )?uses: ' .github/workflows/*.yml .github/actions/*/action.yml | grep -vE 'uses: (\./|[^@]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$)'; then echo "Action not pinned by commit SHA (# vX.Y.Z)"; bad=1; fi
-          [ "$bad" = 0 ] || exit 1
-          echo "PASS: $(wc -l < /tmp/images) compose images, CLI images and actions are pinned"
+        run: bash .github/ci/unit-tests-images-pinned.sh
 
       - name: List the monitoring tool images
         run: |
@@ -810,20 +752,13 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('group-gate/Cargo.lock') }}
-      - name: Format check
-        working-directory: group-gate
-        run: cargo fmt --check
-      - name: Clippy
-        working-directory: group-gate
-        run: cargo clippy --locked --all-targets -- -D warnings
-      # Includes tests/diff_fixed.rs: every answer of the last green
+      # The tests include tests/diff_fixed.rs: every answer of the last green
       # differential harness run (Python gate against this one, pass bar B;
       # tests/vectors/diff_fixed.json, CI run 50896926517) replayed through
       # the real server, and tests/diff_fixed_answers.rs: the first export's
       # answers (CI run 50886212472), answers only.
-      - name: Tests
-        working-directory: group-gate
-        run: cargo test --locked
+      - name: Format check, Clippy, Tests
+        run: bash .github/ci/rust-crate-check.sh group-gate
       - name: Build Docker image
         working-directory: group-gate
         run: docker build -t portcullis-group-gate:test .
@@ -861,27 +796,13 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      - name: Format check (gocompat)
-        working-directory: rust-shared/gocompat
-        run: cargo fmt --check
-      - name: Clippy (gocompat)
-        working-directory: rust-shared/gocompat
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests (gocompat)
-        working-directory: rust-shared/gocompat
-        run: cargo test --locked
-      - name: Format check (forwarder)
-        working-directory: forwarder
-        run: cargo fmt --check
-      - name: Clippy (forwarder)
-        working-directory: forwarder
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests (forwarder)
-        working-directory: forwarder
+      - name: Format check, Clippy, Tests (gocompat)
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat
+      - name: Format check, Clippy, Tests (forwarder)
         # The start-up vectors' EACCES cases fail instead of skipping.
         env:
           FORWARDER_ORACLE_REQUIRE: "1"
-        run: cargo test --locked
+        run: bash .github/ci/rust-crate-check.sh forwarder
       - name: rust-toolchains-match.sh
         run: bash .github/ci/rust-toolchains-match.sh
       - name: gocompat-copies.sh
@@ -891,6 +812,47 @@ jobs:
         run: docker build -t portcullis-forwarder:test .
       - name: The image has User 65534:65534, Entrypoint ["/forwarder"], only /forwarder, and runs (no env exit 2; start line, SIGTERM exit 0)
         run: bash .github/ci/forwarder-image.sh portcullis-forwarder:test
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # The Rust enroll beside the Go one until the cut-over (plan 2026-12-22-rust-enroll).
+  enroll-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',enroll-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',enroll-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' enroll-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' enroll-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh enroll
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('enroll/Cargo.lock') }}
+      - name: Format check, Clippy, Tests (enroll)
+        run: bash .github/ci/rust-crate-check.sh enroll
+      - name: rust-toolchains-match.sh, gocompat-copies.sh, porting-go-tests.sh enroll
+        run: bash .github/ci/rust-toolchains-match.sh && bash .github/ci/gocompat-copies.sh && bash .github/ci/porting-go-tests.sh enroll
+      # enroll/ is also the Go image's context: Dockerfile.rust.dockerignore.
+      - name: Build Docker image (Dockerfile.rust)
+        run: docker build -f enroll/Dockerfile.rust -t portcullis-enroll:rust-test enroll
+      - name: The image has User 10002:10002, Entrypoint ["enroll"], PATH, 8443, no HEALTHCHECK, only /usr/local/bin/enroll
+        run: bash .github/ci/enroll-image.sh portcullis-enroll:rust-test
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1236,89 +1198,7 @@ jobs:
           echo "PASS: Vault auto-unsealed after restart and kept its PKI"
 
       - name: Test enroll AppRole is least-privilege
-        run: |
-          TOKEN=$(vault write -field=token auth/approle/login \
-            role_id=@secrets/enroll/role-id secret_id=@secrets/enroll/secret-id)
-          [ -z "$TOKEN" ] || [ "$TOKEN" = null ] || echo "::add-mask::$TOKEN"
-          export VAULT_TOKEN="$TOKEN"
-          # allowed <vault args>: the policy lets the call through — it may still
-          # fail for other reasons (a bad CSR, an unknown serial), never 403.
-          allowed() {
-            local out
-            out="$(vault "$@" 2>&1 </dev/null)" && return 0
-            case "$out" in *"permission denied"*)
-              echo "FAIL: enroll token was denied: vault $*"; printf '%s\n' "$out"; exit 1 ;;
-            esac
-          }
-          # denied <vault args>: refused by the policy — a non-zero exit AND
-          # "permission denied" (the CLI exits 2 for every API error).
-          denied() {
-            local out rc=0
-            out="$(echo 'path "*" { capabilities = ["sudo"] }' | vault "$@" 2>&1)" || rc=$?
-            if [ "$rc" = 0 ] || [[ "$out" != *"permission denied"* ]]; then
-              echo "FAIL: enroll token was not refused with permission denied: vault $* (exit $rc)"
-              printf '%s\n' "$out"; exit 1
-            fi
-          }
-          vault list pki_int/certs >/dev/null || { echo "FAIL: enroll token cannot list certs"; exit 1; }
-          allowed list pki_file/certs
-          allowed read pki_int/cert/ca
-          allowed read pki_file/cert/ca
-          # A bad CSR / unknown serial: Vault answers 400, which proves the policy allowed it.
-          allowed write pki_int/sign/client-cert csr=not-a-csr common_name=ci-policy-check
-          allowed write pki_file/sign/browser-cert csr=not-a-csr common_name=ci-policy-check
-          allowed write pki_int/revoke serial_number=00:00:00:00
-          allowed write pki_file/revoke serial_number=00:00:00:00
-          allowed read -format=json pki_int/crl/rotate
-          allowed read -format=json pki_file/crl/rotate
-          # SSH (contract §18.7): pki setup's ssh_setup made both mounts; the
-          # policy reads the CAs and checks, never a role above 12 h, a host
-          # role, a CA, or cert_type / critical_options on a user sign.
-          allowed read ssh_user/config/ca
-          allowed read ssh_host/config/ca
-          allowed read sys/mounts/ssh_user/tune
-          allowed read sys/mounts/ssh_host/tune
-          allowed read ssh_host/roles/host
-          allowed list ssh_user/roles
-          denied write ssh_user/roles/hg-ci key_type=ca max_ttl=86400
-          denied write ssh_user/roles/hg-ci key_type=ca allow_host_certificates=true
-          denied write ssh_user/roles/ci key_type=ca
-          denied write ssh_host/roles/host key_type=ca allow_user_certificates=true
-          denied write ssh_user/config/ca generate_signing_key=true
-          denied write ssh_user/sign/hg-ci public_key=x cert_type=host
-          denied write ssh_user/sign/hg-ci public_key=x critical_options=force-command=sh
-          denied write ssh_host/sign/host public_key=x cert_type=user
-          denied write -f pki/root/generate/internal common_name=x
-          denied write pki_int/issue/server-cert common_name=x.portcullis.local
-          denied write pki_file/issue/browser-cert common_name=x
-          denied write pki_file/roles/browser-cert max_ttl=87600h
-          denied write pki_file/config/crl disable=true
-          denied write pki_file/intermediate/set-signed certificate=x
-          # Signing never takes SANs (denied_parameters on both sign paths).
-          for san in alt_names=evil.example ip_sans=10.0.0.1 uri_sans=spiffe://evil other_sans="1.2.3.4;UTF8:evil"; do
-            denied write pki_file/sign/browser-cert csr=not-a-csr common_name=ci-policy-check "$san"
-            denied write pki_int/sign/client-cert csr=not-a-csr common_name=ci-policy-check "$san"
-          done
-          # pki_node (contract §17): sign node-worker / node-control, cert read,
-          # revoke, crl/rotate; never node-link, issue, roles or SANs.
-          allowed write pki_node/sign/node-worker csr=not-a-csr common_name=ci.node.portcullis.internal
-          allowed write pki_node/sign/node-control csr=not-a-csr common_name=hub.control
-          allowed read pki_node/cert/ca
-          allowed write pki_node/revoke serial_number=00:00:00:00
-          allowed read -format=json pki_node/crl/rotate
-          denied write pki_node/sign/node-link csr=not-a-csr common_name=link.control
-          denied write pki_node/issue/node-worker common_name=ci.node.portcullis.internal
-          denied write pki_node/roles/node-worker max_ttl=87600h
-          denied write -f pki_node/root/generate/internal common_name=x
-          for san in alt_names=evil.example ip_sans=10.0.0.1 uri_sans=spiffe://evil other_sans="1.2.3.4;UTF8:evil"; do
-            denied write pki_node/sign/node-worker csr=not-a-csr common_name=ci.node.portcullis.internal "$san"
-          done
-          denied read sys/auth
-          denied read sys/mounts
-          denied policy write evil -
-          TTL=$(vault token lookup -format=json | jq -r .data.ttl)
-          [ "$TTL" -gt 0 ] && [ "$TTL" -le 3600 ] || { echo "FAIL: enroll token TTL $TTL not short-lived"; exit 1; }
-          echo "PASS: enroll token can only use its PKI paths (ttl ${TTL}s)"
+        run: bash .github/ci/build-and-test-enroll-approle-least-privilege.sh
 
       - name: Start Keycloak
         run: |
