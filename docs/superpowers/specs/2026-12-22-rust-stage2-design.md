@@ -1436,6 +1436,10 @@ gateways and workers can't tell the difference.
   limit changes behaviour below Go's own bounds.
 - **D13 Start-up strictness:**
   - a host name in `FORWARDER_LISTEN` refuses to start;
+  - an enroll env value that Go uses as a string and that is not valid UTF-8
+    refuses to start (`<KEY> is not valid UTF-8`, the value never printed;
+    unreachable: compose, the engines' JSON and Kubernetes carry UTF-8 only).
+    The bind password and `INVITE_PROTECTED_GROUPS` stay bytes, as Go has them;
   - enroll reads only its documented env. `VAULT_*` beyond `VAULT_ADDR` and
     the AppRole files (Go's vault/api would read `VAULT_NAMESPACE` and
     others) is ignored and recorded;
