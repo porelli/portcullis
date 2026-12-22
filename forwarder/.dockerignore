@@ -1,0 +1,5 @@
+target/
+*.go
+go.mod
+go.sum
+tests/

@@ -117,9 +117,13 @@ updates:
         update-types: ["minor", "patch"]
         patterns: ["*"]
 
-  # group-gate Rust dependencies (Cargo.toml, Cargo.lock).
+  # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
+  # group-gate, forwarder, rust-shared/gocompat (later: wg, enroll).
   - package-ecosystem: cargo
-    directory: /group-gate
+    directories:
+      - /group-gate
+      - /forwarder
+      - /rust-shared/gocompat
     schedule:
       interval: weekly
     groups:
