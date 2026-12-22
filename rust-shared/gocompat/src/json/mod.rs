@@ -13,7 +13,8 @@
 //!   `err.Error()`.
 //! - [`GoDecode`] / [`GoEncode`]: the Go types, implemented for `String`
 //!   (Go `string`), `i64` (Go `int`), `bool`, [`Slice`] (Go `[]T`),
-//!   `Option<T>` (Go `*T`), [`Value`] (Go `any`, numbers as text);
+//!   `Option<T>` (Go `*T`), [`Value`] (Go `any`, numbers as text),
+//!   [`GoMap`] (Go `map[string]V`), [`GoTime`] (Go `time.Time`);
 //!   [`go_struct!`] implements them for a struct.
 //! - [`marshal`] / [`encode`]: `json.Marshal` / `Encoder.Encode`.
 
@@ -24,7 +25,7 @@ mod wire;
 
 pub use decode::{DecodeError, DecodeOpts, Decoder, GoDecode, Tok, Unmarshaler};
 pub use encode::{encode, marshal, Bytes, Encoder, GoEncode, GoStr, GoString};
-pub use value::{grow_cap, GoElem, Number, Slice, Value};
+pub use value::{grow_cap, GoElem, GoMap, GoTime, Number, Slice, Value, GO_ZERO_TIME_UNIX};
 
 /// A struct with Go's `encoding/json` behaviour: its fields in Go's order,
 /// each with its JSON tag (`"name"` or `"name,omitempty"`), and the Go

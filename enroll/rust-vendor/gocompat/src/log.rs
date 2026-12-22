@@ -36,6 +36,37 @@ pub fn printf(msg: &str) {
     }
 }
 
+/// [`printf`] for a message that is Go bytes (a Go string may hold
+/// invalid UTF-8; Go's log writes it as is).
+pub fn printf_bytes(msg: &[u8]) {
+    let l = line_bytes(SystemTime::now(), msg);
+    let mut guard = match OUTPUT.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    match guard.as_mut() {
+        Some(w) => {
+            let _ = w.write_all(&l);
+            let _ = w.flush();
+        }
+        None => {
+            let _ = std::io::stderr().write_all(&l);
+        }
+    }
+}
+
+/// [`line`] over bytes.
+pub fn line_bytes(t: SystemTime, msg: &[u8]) -> Vec<u8> {
+    let mut out = line(t, "").into_bytes();
+    // line(t, "") is the prefix and '\n'.
+    out.pop();
+    out.extend_from_slice(msg);
+    if msg.last() != Some(&b'\n') {
+        out.push(b'\n');
+    }
+    out
+}
+
 /// Go `t.UTC().Format(http.TimeFormat)` ("Mon, 02 Jan 2006 15:04:05 GMT").
 pub fn http_date(t: SystemTime) -> String {
     let secs = t

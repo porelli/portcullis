@@ -6,7 +6,7 @@
 //! (OmitEmptyWithLegacySemantics), maps by sorted key, nil slices / maps
 //! / pointers as `null`, `[]byte` as standard base64; `Encode` adds "\n".
 
-use super::value::{Number, Slice, Value};
+use super::value::{GoMap, Number, Slice, Value};
 use std::collections::BTreeMap;
 
 /// The output under construction.
@@ -225,6 +225,19 @@ impl<V: GoEncode> GoEncode for BTreeMap<String, V> {
             v.encode_go(e);
         }
         e.end_object();
+    }
+    fn is_empty_go(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+/// Go `map[string]V`: nil = `null`.
+impl<V: GoEncode> GoEncode for GoMap<V> {
+    fn encode_go(&self, e: &mut Encoder) {
+        match &self.0 {
+            None => e.null(),
+            Some(m) => m.encode_go(e),
+        }
     }
     fn is_empty_go(&self) -> bool {
         self.is_empty()

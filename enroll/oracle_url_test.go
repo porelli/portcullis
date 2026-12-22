@@ -250,9 +250,34 @@ func generateURL(t *testing.T) {
 	rng := oracleRand("url")
 	table := goURLTable(t)
 
-	var parse []string
-	for _, s := range uniqStrings(append(urlHostile(), urlSeeded(rng, 4000)...)) {
+	var parse, str []string
+	corpus := uniqStrings(append(urlHostile(), urlSeeded(rng, 4000)...))
+	for _, s := range corpus {
 		parse = append(parse, urlParseRecord(s))
+		// URL.String / RequestURI (the Vault client's request and error
+		// URLs, Task 8).
+		if u, err := url.Parse(s); err == nil {
+			str = append(str, xf(s)+" "+xf(u.String())+" "+xf(u.RequestURI())+" "+b01(u.IsAbs()))
+		}
+	}
+	// URL.Parse(ref) = ResolveReference (a Location header against the
+	// request URL, Task 8): each base against every ref.
+	var resolve []string
+	bases := []string{"http://127.0.0.1:8200/v1/pki_int/cert/ca", "http://u:p%40ss@vault:8200/pre/v1/a%2Fb/c?list=true", "http://vault/v1/", "http://vault", "https://h/a/b/c/d;p?q#f", "vault:8200", "/rel/x"}
+	refs := append([]string{"", ".", "..", "../..", "../../../x", "./a/../b", "/v1/other", "//other:1/x", "http://localhost:1/v1/sign2", "HTTP://H/X", "?x=y", "#frag", "a%2Fb", "%zz", "http://[::1", "mailto:x@y", "/a/./b/../../c/", "g;x?y#s", "../g", "./", "/../x", "x/..", "a?", "a#", "http://h", "http://h?", "//"}, corpus[:300]...)
+	for _, b := range bases {
+		bu, err := url.Parse(b)
+		if err != nil {
+			t.Fatalf("url resolve base %q: %v", b, err)
+		}
+		for _, r := range refs {
+			ru, err := bu.Parse(r)
+			if err != nil {
+				resolve = append(resolve, xf(b)+" "+xf(r)+" E "+xf(err.Error()))
+				continue
+			}
+			resolve = append(resolve, xf(b)+" "+xf(r)+" O "+xf(ru.String())+" "+xf(ru.RequestURI())+" "+xf(ru.Path)+" "+xf(ru.RawPath))
+		}
 	}
 
 	qpieces := []string{"a", "b", "k", "v", "=", "=", "&", "&", ";", "%", "%4", "%41", "%zz", "+", "%2B", "%26", "%3D", "%3B", "%3b", "\u00e9", "\xff",
@@ -298,6 +323,8 @@ func generateURL(t *testing.T) {
 		"table":   table,
 		"domains": urlLandingDomains,
 		"parse":   parse,
+		"string":  str,
+		"resolve": resolve,
 		"query":   query,
 		"encode":  encode,
 		"escape":  escape,

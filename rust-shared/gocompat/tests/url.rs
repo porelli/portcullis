@@ -1,7 +1,8 @@
 //! gocompat::url pinned by Go's net/url (vectors/url.json, enroll's
 //! oracle_url_test.go `generateURL`): Go's escape table itself, url.Parse's
 //! fields and enroll's validLanding outcome on them, ParseQuery,
-//! Values.Encode, QueryEscape / PathEscape.
+//! Values.Encode, QueryEscape / PathEscape, URL.String / RequestURI /
+//! IsAbs, URL.Parse(ref).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -148,6 +149,41 @@ fn url_vectors() {
         }
     }
     m.finish("url parse");
+
+    // URL.String, RequestURI, IsAbs of every URL the corpus parses.
+    let mut m = Mismatches::default();
+    for r in records(&obj, "string") {
+        m.checked();
+        let f: Vec<&str> = r.split(' ').collect();
+        let u = url::parse(&xb(f[0])).unwrap();
+        if u.string() != xb(f[1]) || u.request_uri() != xb(f[2]) || u.is_abs() != (f[3] == "1") {
+            m.add(format!(
+                "{r}: got x{} x{} {}",
+                hex::encode(u.string()),
+                hex::encode(u.request_uri()),
+                u.is_abs()
+            ));
+        }
+    }
+    m.finish("url string");
+
+    // URL.Parse(ref) against a few bases.
+    let mut m = Mismatches::default();
+    for r in records(&obj, "resolve") {
+        m.checked();
+        let f: Vec<&str> = r.split(' ').collect();
+        let base = url::parse(&xb(f[0])).unwrap();
+        match (f[2], base.parse_ref(&xb(f[1]))) {
+            ("E", Err(e)) if e.as_bytes() == xb(f[3]).as_slice() => {}
+            ("O", Ok(u))
+                if u.string() == xb(f[3])
+                    && u.request_uri() == xb(f[4])
+                    && u.path == xb(f[5])
+                    && u.raw_path == xb(f[6]) => {}
+            (_, got) => m.add(format!("{r}: got {got:?}")),
+        }
+    }
+    m.finish("url resolve");
 
     let mut m = Mismatches::default();
     for r in records(&obj, "query") {

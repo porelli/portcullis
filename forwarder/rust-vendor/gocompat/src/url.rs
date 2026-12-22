@@ -2,7 +2,9 @@
 //! `$(GOTOOLCHAIN=go1.27.4 go env GOROOT)/src/net/url/url.go` (file:line on
 //! each function): `Parse` (validLanding, invite.go:222), `ParseQuery`
 //! (`r.URL.Query()`, invite.go:567, and `ParseForm`), `Values.Encode`
-//! (invite.go:548, :605), `QueryEscape`, `PathEscape`.
+//! (invite.go:548, :605), `QueryEscape`, `PathEscape`; `URL.String`,
+//! `RequestURI`, `IsAbs`, `URL.Parse(ref)` / `ResolveReference` (the
+//! Vault client's request URLs, error texts and Location headers).
 //!
 //! Everything is on bytes: a Go string may hold invalid UTF-8.
 //!
@@ -656,6 +658,223 @@ impl Url {
         self.fragment = frag;
         Ok(())
     }
+}
+
+impl Userinfo {
+    /// Go `Userinfo.String` (url.go:355): the escaped form.
+    pub fn string(&self) -> Vec<u8> {
+        let mut s = escape(&self.username, Mode::UserPassword);
+        if self.password_set {
+            s.push(b':');
+            s.extend_from_slice(&escape(&self.password, Mode::UserPassword));
+        }
+        s
+    }
+}
+
+impl Url {
+    /// Go `URL.EscapedFragment` (url.go:750).
+    pub fn escaped_fragment(&self) -> Vec<u8> {
+        if !self.raw_fragment.is_empty() && valid_encoded(&self.raw_fragment, Mode::Fragment) {
+            if let Ok(f) = unescape(&self.raw_fragment, Mode::Fragment) {
+                if f == self.fragment {
+                    return self.raw_fragment.clone();
+                }
+            }
+        }
+        escape(&self.fragment, Mode::Fragment)
+    }
+
+    /// Go `URL.String` (url.go:798).
+    pub fn string(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        if !self.scheme.is_empty() {
+            buf.extend_from_slice(&self.scheme);
+            buf.push(b':');
+        }
+        if !self.opaque.is_empty() {
+            buf.extend_from_slice(&self.opaque);
+        } else {
+            if !self.scheme.is_empty() || !self.host.is_empty() || self.user.is_some() {
+                if self.omit_host && self.host.is_empty() && self.user.is_none() {
+                    // Omit empty host
+                } else {
+                    if !self.host.is_empty() || !self.path.is_empty() || self.user.is_some() {
+                        buf.extend_from_slice(b"//");
+                    }
+                    if let Some(ui) = &self.user {
+                        buf.extend_from_slice(&ui.string());
+                        buf.push(b'@');
+                    }
+                    if !self.host.is_empty() {
+                        buf.extend_from_slice(&escape(&self.host, Mode::Host));
+                    }
+                }
+            }
+            let mut path = self.escaped_path();
+            if self.omit_host
+                && self.host.is_empty()
+                && self.user.is_none()
+                && path.starts_with(b"//")
+            {
+                buf.extend_from_slice(b"%2F");
+                path.remove(0);
+            }
+            if path.first().is_some_and(|&c| c != b'/') && !self.host.is_empty() {
+                buf.push(b'/');
+            }
+            if buf.is_empty() {
+                // RFC 3986 §4.2: a first segment with a colon gets "./".
+                let (segment, _, _) = cut(&path, b'/');
+                if segment.contains(&b':') {
+                    buf.extend_from_slice(b"./");
+                }
+            }
+            buf.extend_from_slice(&path);
+        }
+        if self.force_query || !self.raw_query.is_empty() {
+            buf.push(b'?');
+            buf.extend_from_slice(&self.raw_query);
+        }
+        if !self.fragment.is_empty() {
+            buf.push(b'#');
+            buf.extend_from_slice(&self.escaped_fragment());
+        }
+        buf
+    }
+
+    /// Go `URL.IsAbs` (url.go:1101).
+    pub fn is_abs(&self) -> bool {
+        !self.scheme.is_empty()
+    }
+
+    /// Go `URL.Parse(ref)` (url.go:1108): `ref` parsed, then resolved
+    /// against `self`. The error is Go's `*url.Error` text.
+    pub fn parse_ref(&self, r: &[u8]) -> Result<Url, String> {
+        let ru = parse(r)?;
+        Ok(self.resolve_reference(&ru))
+    }
+
+    /// Go `URL.ResolveReference` (url.go:1122). Go ignores `setPath`'s
+    /// error (an invalid escape cannot come out of `resolvePath` over two
+    /// escaped paths); so does this.
+    pub fn resolve_reference(&self, r: &Url) -> Url {
+        let mut url = r.clone();
+        if r.scheme.is_empty() {
+            url.scheme = self.scheme.clone();
+        }
+        if !r.scheme.is_empty() || !r.host.is_empty() || r.user.is_some() {
+            let _ = url.set_path(&resolve_path(&r.escaped_path(), b""));
+            return url;
+        }
+        if !r.opaque.is_empty() {
+            url.user = None;
+            url.host = Vec::new();
+            url.path = Vec::new();
+            return url;
+        }
+        if r.path.is_empty() && !r.force_query && r.raw_query.is_empty() {
+            url.raw_query = self.raw_query.clone();
+            if r.fragment.is_empty() {
+                url.fragment = self.fragment.clone();
+                url.raw_fragment = self.raw_fragment.clone();
+            }
+        }
+        if r.path.is_empty() && !self.opaque.is_empty() {
+            url.opaque = self.opaque.clone();
+            url.user = None;
+            url.host = Vec::new();
+            url.path = Vec::new();
+            return url;
+        }
+        url.host = self.host.clone();
+        url.user = self.user.clone();
+        let _ = url.set_path(&resolve_path(&self.escaped_path(), &r.escaped_path()));
+        url
+    }
+
+    /// Go `URL.RequestURI` (url.go:1171).
+    pub fn request_uri(&self) -> Vec<u8> {
+        let mut result = self.opaque.clone();
+        if result.is_empty() {
+            result = self.escaped_path();
+            if result.is_empty() {
+                result = b"/".to_vec();
+            }
+        } else if result.starts_with(b"//") {
+            let mut r = self.scheme.clone();
+            r.push(b':');
+            r.extend_from_slice(&result);
+            result = r;
+        }
+        if self.force_query || !self.raw_query.is_empty() {
+            result.push(b'?');
+            result.extend_from_slice(&self.raw_query);
+        }
+        result
+    }
+}
+
+/// Go `resolvePath` (url.go:1046).
+fn resolve_path(base: &[u8], r: &[u8]) -> Vec<u8> {
+    let full: Vec<u8> = if r.is_empty() {
+        base.to_vec()
+    } else if r.first() != Some(&b'/') {
+        let keep = base
+            .iter()
+            .rposition(|&c| c == b'/')
+            .map_or(0, |i| i.saturating_add(1));
+        let mut f = base.get(..keep).unwrap_or_default().to_vec();
+        f.extend_from_slice(r);
+        f
+    } else {
+        r.to_vec()
+    };
+    if full.is_empty() {
+        return Vec::new();
+    }
+    let mut dst: Vec<u8> = Vec::with_capacity(full.len().saturating_add(1));
+    dst.push(b'/');
+    let mut elem: &[u8] = &[];
+    let mut remaining: &[u8] = &full;
+    let mut found = true;
+    let mut first = true;
+    while found {
+        let (e, rest, f) = cut(remaining, b'/');
+        elem = e;
+        remaining = rest;
+        found = f;
+        match elem {
+            b"." => {
+                first = false;
+                continue;
+            }
+            b".." => {
+                match dst
+                    .get(1..)
+                    .and_then(|d| d.iter().rposition(|&c| c == b'/'))
+                {
+                    Some(i) => dst.truncate(i.saturating_add(1)),
+                    None => dst.truncate(1),
+                }
+                first = dst.len() == 1;
+            }
+            _ => {
+                if !first {
+                    dst.push(b'/');
+                }
+                dst.extend_from_slice(elem);
+                first = false;
+            }
+        }
+    }
+    if elem == b"." || elem == b".." {
+        dst.push(b'/');
+    }
+    if dst.len() > 1 && dst.get(1) == Some(&b'/') {
+        dst.remove(0);
+    }
+    dst
 }
 
 /// Go `url.Values` (url.go:892): keys sort as Go's `slices.Sort` of

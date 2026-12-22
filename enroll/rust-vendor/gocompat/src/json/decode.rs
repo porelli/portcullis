@@ -14,7 +14,7 @@
 //! another reader's chunking Go's texts AND offsets can differ: see
 //! [`DecodeError::text`].
 
-use super::value::{Number, Slice, Value};
+use super::value::{GoMap, GoTime, Number, Slice, Value};
 use super::wire::{self, add, NumState, WireError};
 use crate::strings;
 use std::collections::BTreeMap;
@@ -60,6 +60,10 @@ pub enum DecodeError {
     },
     /// `json: unknown field "<name>"` (DisallowUnknownFields).
     UnknownField(String),
+    /// The error of a type's own unmarshal method (`time.Time`'s
+    /// `UnmarshalText`), returned unwrapped as v1 does
+    /// (ReportErrorsWithLegacySemantics, v2/arshal_time.go:197).
+    Method(String),
 }
 
 impl DecodeError {
@@ -78,7 +82,7 @@ impl DecodeError {
         match self {
             DecodeError::Eof => "EOF".to_string(),
             DecodeError::UnexpectedEof => "unexpected EOF".to_string(),
-            DecodeError::Io(t) => t.clone(),
+            DecodeError::Io(t) | DecodeError::Method(t) => t.clone(),
             DecodeError::Syntax { msg, .. } => msg.clone(),
             DecodeError::UnknownField(name) => {
                 format!("json: unknown field {}", crate::strconv::quote(name))
@@ -778,6 +782,12 @@ impl<'b> Unmarshaler<'b> {
         });
     }
 
+    /// A type's own unmarshal method failed with `text` (kept if it is the
+    /// first error, unwrapped).
+    pub fn method_error(&mut self, text: String) {
+        self.note(DecodeError::Method(text));
+    }
+
     /// The struct arshaler (`makeStructArshaler`, v2/arshal_default.go:1108) over the fields' JSON
     /// tags; `field(u, tag)` decodes the member into the field with that
     /// tag.
@@ -1061,6 +1071,67 @@ fn build_value(u: &Unmarshaler<'_>, t: Tok) -> Value {
                 m.insert(key.take().unwrap_or_default(), v);
                 None
             }
+        }
+    }
+}
+
+/// Go `map[string]V` (`makeMapArshaler`, v2/arshal_default.go:885) with
+/// v1's merge: `null` = nil; an object into an existing map adds to it
+/// (a nil map is made first); every entry is decoded into a fresh zero V
+/// (MergeWithLegacySemantics), the last duplicate winning.
+impl<V: GoDecode + Default> GoDecode for GoMap<V> {
+    fn go_type() -> String {
+        format!("map[string]{}", V::go_type())
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        let t = u.read_token();
+        match t.kind {
+            b'n' => self.0 = None,
+            b'{' => {
+                let m = self.0.get_or_insert_with(BTreeMap::new);
+                loop {
+                    if u.peek_kind() == b'}' {
+                        u.read_token();
+                        break;
+                    }
+                    let nt = u.read_value();
+                    let name = u.unquote(nt);
+                    u.path.push(escape_pointer_token(&name));
+                    let mut v = V::default();
+                    v.decode_go(u);
+                    u.path.pop();
+                    m.insert(name, v);
+                }
+            }
+            _ => {
+                u.type_error(t, &Self::go_type(), false);
+                u.skip_remainder(t);
+            }
+        }
+    }
+}
+
+/// Go `time.Time` (v2/arshal_time.go:160) under v1's options: `null`
+/// keeps the value (MergeWithLegacySemantics); a string is
+/// `Time.UnmarshalText` = `parseStrictRFC3339` with its strict checks off
+/// in Go 1.27.4 (time/format_rfc3339.go:168), i.e. `time.Parse(RFC3339)`,
+/// its error unwrapped; anything else is a type error.
+impl GoDecode for GoTime {
+    fn go_type() -> String {
+        "time.Time".to_string()
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        let t = u.read_value();
+        match t.kind {
+            b'n' => {}
+            b'"' => {
+                let s = wire::unquote(u.bytes(t));
+                match crate::gotime::parse_rfc3339(&s) {
+                    Ok(v) => self.0 = v,
+                    Err(e) => u.method_error(e.to_string()),
+                }
+            }
+            _ => u.type_error(t, "time.Time", false),
         }
     }
 }

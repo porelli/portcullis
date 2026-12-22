@@ -129,6 +129,65 @@ impl GoElem for String {
     const GO_NOSCAN: bool = false;
 }
 
+/// A Go pointer `*T` as a slice element.
+impl<T> GoElem for Option<T> {
+    const GO_SIZE: usize = 8;
+    const GO_NOSCAN: bool = false;
+}
+
+/// Go `map[string]V`: nil (`None`) or a map. Keys sort bytewise, as Go
+/// encodes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoMap<V>(pub Option<BTreeMap<String, V>>);
+
+impl<V> Default for GoMap<V> {
+    fn default() -> Self {
+        GoMap(None)
+    }
+}
+
+impl<V> GoMap<V> {
+    /// `len(m)`.
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, BTreeMap::len)
+    }
+
+    /// `len(m) == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `m[key]` (present or not).
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.0.as_ref().and_then(|m| m.get(key))
+    }
+}
+
+/// Go `time.Time` as `encoding/json` decodes it; the default is Go's zero
+/// time (January 1, year 1, 00:00:00 UTC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoTime(pub crate::gotime::Time);
+
+/// Unix seconds of Go's zero `time.Time`.
+pub const GO_ZERO_TIME_UNIX: i64 = -62_135_596_800;
+
+impl Default for GoTime {
+    fn default() -> Self {
+        GoTime(crate::gotime::Time {
+            unix: GO_ZERO_TIME_UNIX,
+            nsec: 0,
+            offset: 0,
+        })
+    }
+}
+
+impl GoTime {
+    /// `t.IsZero()`.
+    pub fn is_zero(&self) -> bool {
+        self.0.unix == GO_ZERO_TIME_UNIX && self.0.nsec == 0
+    }
+}
+
 /// A Go slice: nil or not, and (for decoding) the whole backing array Go
 /// keeps, of which the first `len` elements are the slice.
 #[derive(Debug, Clone, PartialEq, Eq)]

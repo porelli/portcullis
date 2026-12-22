@@ -28,6 +28,11 @@ fn log_format_vectors() {
                 "#{i} time {time_str:?} msg {msg:?}: want {want:?}, got {got:?}"
             ));
         }
+        // The bytes form writes the same line.
+        let got_b = gocompat::log::line_bytes(parse_rfc3339(time_str), msg.as_bytes());
+        if got_b != want.as_bytes() {
+            m.add(format!("#{i} line_bytes: want {want:?}, got {got_b:?}"));
+        }
     }
     m.finish("log_format");
 }
