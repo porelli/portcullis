@@ -21,12 +21,19 @@ This document tracks the port of the Go forwarder to Rust.
 | `run` (main.go): edge check, listen default, SplitHostPort, start line, signals | `forwarder::config::from_env`, `src/main.rs` | `startup_vectors`, `refuses_without_edge` |
 | `Resolver.internetAddrList` (ipsock.go:249; LookupPort :261, empty host :284, `::` + 0.0.0.0 :293-299), `LookupPort` (lookup.go:415), `first(isIPv4)` (dial.go:910) | `forwarder::config` (`resolve_port`, `resolve_host`) | `startup_vectors`, `listen_vectors` |
 | `ListenConfig.Listen` (dial.go:899), `listenMPTCP` (mptcpsock_linux.go:76), `initMPTCPavailable` (:36), `favoriteAddrFamily` (ipsock_posix.go:140), `probe` (ipsock_posix.go:28), `socket` (sock_posix.go:18), `listenStream` (sock_posix.go:147), `setDefaultSockopts` / `setDefaultListenerSockopts` (sockopt_linux.go:12, :26), `ipToSockaddrInet4/6` (ipsock_posix.go:176, :189), `maxListenerBacklog` (sock_linux.go:33) | `forwarder::listen::bind` | `startup_vectors`, `listen_vectors`, `listen_socket_like_go`, `listen::tests` |
+| `serve` (main.go): accept loop, stop = listener closed, `time.Sleep(50ms)` on an accept error; `poll.FD.Accept` (internal/poll/fd_unix.go:599: EINTR / ECONNABORTED retried); `netFD.accept` (net/fd_unix.go:148: addresses at accept) | `forwarder::serve::serve`, `ACCEPT_BACKOFF`, `MAX_CONNECTIONS` (D12) | `forwards_with_header`, `client_reset_before_dial_closes_both`, `over_cap_connection_closed_at_once`, `dual_stack_ipv4_client_gets_tcpv4_header` |
+| `forward` (main.go): `DialTimeout("tcp4", edge, 5s)`, `doDialTCPProto` / `selfConnect` / `spuriousENOTAVAIL` (tcpsock_posix.go), `HeaderProxyFromAddrs(2, …).WriteTo` (go-proxyproto header.go:77, :231), close both on a failed write | `forwarder::forward::{forward, DIAL_TIMEOUT}` (`forward_from`, `dial`) | `forwards_with_header`, `edge_down_closes_client`, `dial_timeout_closes_client_at_5s`, `client_reset_before_dial_closes_both` |
+| `newTCPConn` (tcpsock.go:289), `SetKeepAliveConfig` (tcpsock_unix.go:12), `defaultTCPKeepAlive*` (dial.go:20-27) | `forwarder::forward::tune` | (wire-level, not compared: F5) |
+| `splice` / `cp` (main.go): `io.Copy` (io.go `copyBuffer`), `CloseWrite`, close both after both | `forwarder::splice::splice` | `half_close_splice`, `half_close_edge_first`, `slow_edge_gets_every_byte` |
 
 ## Go test → Rust test mapping
 
 | Go test | Rust test |
 |---------|-----------|
 | `TestRefusesWithoutEdge` | `tests/startup.rs::refuses_without_edge` |
+| `TestForwardsWithHeader` | `tests/forward.rs::forwards_with_header` |
+| `TestHalfCloseSplice` | `tests/forward.rs::half_close_splice` |
+| `TestEdgeDownClosesClient` | `tests/forward.rs::edge_down_closes_client` |
 
 ## Rulings
 
@@ -42,6 +49,12 @@ This document tracks the port of the Go forwarder to Rust.
 - **Fail closed in CI.** `FORWARDER_ORACLE_REQUIRE=1` (ci.yml: the oracle CHECK in unit-tests, `cargo test` in forwarder-rust) turns the oracle's host-precondition skips (syscall_errno, startup) and the Rust tests' EACCES skips into failures.
 - **SO_REUSEADDR** is set on every listener, as Go's `setDefaultListenerSockopts` (sockopt_linux.go:26-29).
 - **Environment bytes.** Go's getenv gives bytes; Rust reads the variables with `var_os` and a lossy UTF-8 conversion. A value that isn't UTF-8 can only fail the checks (U+FFFD is no address, digit or port name), so it is always a refusal. A NUL can't be in a process environment at all: `startup_vectors` checks the 32 NUL vectors through `config::from_env`.
+- **Header addresses at accept.** Go's `netFD.accept` (net/fd_unix.go:162-163) records the peer from accept(2) and the local address from getsockname at accept time, and `forward` reads those cached values after the dial. Rust's `serve` takes the peer from `accept` and `local_addr()` right after it and passes both to `forward_from`, never `peer_addr()` after the dial (getpeername fails with ENOTCONN once the client has reset, which Go never sees: `client_reset_before_dial_closes_both` checks the header of a reset client). The public `forward(c, edge)` reads both from `c` on entry.
+- **getsockname failing at accept (deny-side, unreachable on Linux).** Go then has a nil `LocalAddr`, and `HeaderProxyFromAddrs` writes a LOCAL / UNSPEC header (header.go:82-133), which an edge may treat as the forwarder's own connection. Rust dials as Go, then closes both without writing a header: it never sends a header without the client's address (fail closed). getsockname on an accepted TCP socket fails only on EBADF / ENOBUFS.
+- **Dial retries as Go.** `doDialTCPProto` (tcpsock_posix.go) redials up to twice on a self-connect (local = remote address, or an unknown local address) or EADDRNOTAVAIL, inside the one 5 s deadline; `forward::dial` does the same. No MPTCP on the dial side (`defaultMPTCPEnabledDial = false`, dial.go:33).
+- **Copies as `io.Copy`, own loop.** `splice::copy` reads into one 32 KiB buffer (io.go `copyBuffer`'s size) and writes it all, ending at EOF or the first read / write error and retrying EINTR (Go's `ignoringEINTRIO`); tokio's `io::copy` is not used (it doesn't retry EINTR). Go's Linux `TCPConn.ReadFrom` moves the bytes with splice(2) through a pipe; the bytes and their order are the same, only the buffering differs (not observable: backpressure in both, `slow_edge_gets_every_byte`).
+- **Accept errors (F6).** `io::ErrorKind::ConnectionAborted` / `Interrupted` (ECONNABORTED / EINTR) are retried at once, every other error waits `ACCEPT_BACKOFF` (50 ms); the stop is checked first on every turn (a ready connection after the stop is not accepted: Go's Accept fails on the closed listener).
+- **Over the cap (D12, recorded, never compared).** A connection beyond `MAX_CONNECTIONS` (4096) concurrent ones is accepted, given Go's socket options and dropped at once, without a dial. The permit lives in the connection task until both directions ended. `test-hooks`: `serve::set_max_connections` (read when `serve` starts) and `serve::open_connections`.
 
 ## Recorded start-up differences (deny-side, F2 / F3 / D13)
 

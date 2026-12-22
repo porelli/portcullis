@@ -3,10 +3,12 @@
 //! signal handlers, the start log line, serve; SIGTERM / SIGINT → exit 0.
 
 use std::io::Write;
+use std::net::{IpAddr, SocketAddrV4};
 use std::time::SystemTime;
 
 use forwarder::config::{self, Startup};
 use forwarder::listen;
+use forwarder::serve::serve;
 use tokio::signal::unix::{signal, SignalKind};
 
 #[tokio::main(flavor = "multi_thread")]
@@ -30,6 +32,11 @@ async fn run() -> i32 {
         Ok(cfg) => cfg,
         Err(e) => return refuse(&e),
     };
+    // from_env admits only an Is4 edge; anything else is its refusal.
+    let edge = match cfg.edge.addr {
+        IpAddr::V4(v4) => SocketAddrV4::new(v4, cfg.edge.port),
+        IpAddr::V6(_) => return refuse(&Startup::Usage(config::EDGE_USAGE)),
+    };
     let ln = match listen::bind(&cfg.listen, &cfg.listen_raw) {
         Ok(ln) => ln,
         Err(e) => return refuse(&e),
@@ -52,12 +59,14 @@ async fn run() -> i32 {
         &format!("forwarder: {} → {} (PROXY v2)", cfg.listen_raw, cfg.edge),
     );
     let _ = std::io::stderr().write_all(line.as_bytes());
-    // serve (Task 5) slots in here; until then connections wait in the
-    // backlog. A signal stops accepting and closes the listener.
-    tokio::select! {
-        _ = term.recv() => {}
-        _ = int.recv() => {}
-    }
-    drop(ln);
+    // serve until a signal; it stops accepting and closes the listener.
+    // Open connections are not waited for (main's process::exit).
+    serve(ln, edge, async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+    })
+    .await;
     0
 }

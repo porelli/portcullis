@@ -9,12 +9,14 @@ path = "src/main.rs"
 
 [dependencies]
 gocompat = { path = "rust-vendor/gocompat" }
-# The runtime, the listener and the stop signals (main.rs, listen.rs);
-# group-gate's versions.
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "signal", "macros"] }
+# The runtime, the listener and the stop signals (main.rs, listen.rs); the
+# dial timeout, the accept backoff, the copies and the D12 cap (forward.rs,
+# splice.rs, serve.rs); group-gate's versions.
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "signal", "macros", "time", "io-util", "sync"] }
 # The listen socket as Go makes it (listen.rs): family, IPV6_V6ONLY,
-# SO_REUSEADDR, MPTCP first, the backlog.
-socket2 = "0.6.7"
+# SO_REUSEADDR, MPTCP first, the backlog; Go's TCP_NODELAY and keepalive
+# on every connection (forward.rs; "all" for TCP_KEEPCNT).
+socket2 = { version = "0.6.7", features = ["all"] }
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
@@ -28,6 +30,8 @@ forwarder = { path = ".", features = ["test-hooks"] }
 serde_json = "1.0.157"
 # The tests' own euid and the stop signals they send (tests/startup.rs).
 rustix = { version = "1.1.6", features = ["process"] }
+# The slow-edge test's payload check (tests/forward.rs).
+sha2 = "0.11.1"
 
 [profile.release]
 overflow-checks = true

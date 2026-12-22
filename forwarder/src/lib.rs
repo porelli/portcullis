@@ -10,4 +10,7 @@ compile_error!("test-hooks is only allowed in debug builds");
 pub use gocompat;
 
 pub mod config;
+pub mod forward;
 pub mod listen;
+pub mod serve;
+pub mod splice;
