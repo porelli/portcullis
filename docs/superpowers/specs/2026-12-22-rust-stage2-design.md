@@ -1,6 +1,6 @@
 # Rust stage 2: enroll, the wg service and the forwarder — design
 
-Status: draft for review (2026-12-22). This is the second stage of the
+Status: approved (2026-12-22); the user's answers to Q1–Q3 are at the end. This is the second stage of the
 Go/Python → Rust security rewrite. Stage 1, group-gate, has shipped (core
 #175, then #181 deleted the Python gate). The order after this stage is
 mcp-gate, then a hardening pass on the new Rust code (fuzzing,
@@ -414,7 +414,7 @@ item gets its own tests and is a hardening-stage fuzz target):
   behave like a backlog.
 
 **Memory** matters because smoltcp buffers are allocated per socket and
-compose has `mem_limit: 128m` (ruling D2, question Q2).
+compose has `mem_limit: 128m` (ruling D2, answer Q2).
 
 ## Component designs and behaviour inventories
 
@@ -1151,7 +1151,7 @@ component is cut over at zero differences outside D4's class.
      - compares Go's metric families with its own predictions, scraping
        Go's `/metrics` on `portcullis-metrics-wg`.
 
-     For edge decisions it consumes an in-memory packet tap (question Q7):
+     For edge decisions it consumes an in-memory packet tap (question Q3):
      - a temporary container in wg's network namespace with `CAP_NET_RAW`,
        read-only and with no other network;
      - a BPF filter on `tcp and (dst portrange 9001-9047 or (dst host <edge traefik ip> and dst port 8443))`
@@ -1505,27 +1505,16 @@ gateways and workers can't tell the difference.
     sources inside the tunnel; a forged agent `server` label; DNS
     truncation at the size boundary.
 
-## Questions for the user
+## The user's answers (2026-12-22)
 
-- **Q1 (canary scope).** The wg canary only proves the tunnel on real
-  traffic if someone uses it. During the ≥ 3 day canary, will you use the
-  people VPN on the test server from a real device? Is a worker server
-  joined there, or will one be? If neither, the tunnel's acceptance rests
-  on CI (e2e-vpn, e2e-podman-vpn, e2e-servers and the protocol replay).
-  Is that enough?
-- **Q2 (memory).** smoltcp allocates buffers per socket. wg's
-  `mem_limit: 128m` may be too small at the default caps (1024 per
-  provider) unless buffers shrink, which lowers throughput. If the builder's
-  measurement shows that, would you raise the limit (to what ceiling), or
-  keep 128 MiB with smaller buffers?
-- **Q3 (packet tap on the test server).** The wg passive shadow needs a
-  temporary container in wg's network namespace with `CAP_NET_RAW`:
-  - BPF-filtered to the edge ports and the edge→Traefik leg;
-  - headers + 232 bytes only;
-  - never the link ports or the WireGuard UDP ports;
-  - nothing on disk;
-  - removed after the shadow.
-
-  Is that acceptable on the test server? If not, the wg shadow covers
-  documents, status and metrics only, and the edge's decisions rest on the
-  harness and e2e.
+- **Q1 (canary scope):** CI interop (e2e-vpn, e2e-podman-vpn, e2e-servers
+  and the protocol replay, with independent WireGuard clients including
+  kernel WireGuard) plus our own scripted VPN-client check on the test
+  server during the ≥ 3 day canary.
+- **Q2 (memory):** keep `mem_limit: 128m` first, with smaller buffers. Raise
+  it to 256 MiB only if bulk throughput over the people tunnel falls below
+  half of Go's.
+- **Q3 (packet tap):** allowed for the wg passive shadow run only: the
+  temporary `CAP_NET_RAW` container in wg's network namespace, BPF-filtered
+  to the edge traffic, headers + 232 bytes, nothing on disk, removed after
+  the shadow.
