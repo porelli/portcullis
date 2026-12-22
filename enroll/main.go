@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/x509"
 	"embed"
 	"encoding/asn1"
@@ -536,8 +540,24 @@ func revocationState(v any) (bool, error) {
 
 var oidEmailAddress = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 1}
 
-// validateCSR parses and verifies a PEM CSR and checks that its identity
-// matches the enrolling user: Subject must be exactly CN=<username>,
+// supportedCSRKey: the public keys enroll asks Vault to sign (RSA, ECDSA
+// P-256 / P-384 / P-521, Ed25519). Go also parses and verifies P-224 and
+// ML-DSA CSRs; those, DSA and keys of an unknown algorithm (no parsed key)
+// are refused before the signature is checked.
+func supportedCSRKey(pub any) bool {
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		return true
+	case *ecdsa.PublicKey:
+		return k.Curve == elliptic.P256() || k.Curve == elliptic.P384() || k.Curve == elliptic.P521()
+	case ed25519.PublicKey:
+		return true
+	}
+	return false
+}
+
+// validateCSR parses and verifies a PEM CSR (its key one supportedCSRKey
+// admits) and checks that its identity matches the enrolling user: Subject must be exactly CN=<username>,
 // optionally with emailAddress=<user's directory email>. SANs are only
 // allowed if they are that same email. Returns a client-safe error.
 func validateCSR(csrPEM, username, email string) error {
@@ -548,6 +568,9 @@ func validateCSR(csrPEM, username, email string) error {
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
 		return errors.New("csr could not be parsed")
+	}
+	if !supportedCSRKey(csr.PublicKey) {
+		return errors.New("csr key type is not supported")
 	}
 	if err := csr.CheckSignature(); err != nil {
 		return errors.New("csr signature is invalid")

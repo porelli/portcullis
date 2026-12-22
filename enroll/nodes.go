@@ -125,7 +125,15 @@ func checkNodeRequest(role, cn, csrPEM string, nodeadm bool) error {
 		return refuse(400, "csr must be one PEM CERTIFICATE REQUEST block")
 	}
 	csr, err := x509.ParseCertificateRequest(b.Bytes)
-	if err != nil || csr.CheckSignature() != nil {
+	if err != nil {
+		return refuse(400, "csr must be one PEM CERTIFICATE REQUEST block")
+	}
+	// A key outside supportedCSRKey is refused before its signature is
+	// checked (P-224 and ML-DSA verify in Go but not in the Rust port).
+	if !supportedCSRKey(csr.PublicKey) {
+		return refuse(400, "the csr's key must be ECDSA P-256")
+	}
+	if csr.CheckSignature() != nil {
 		return refuse(400, "csr must be one PEM CERTIFICATE REQUEST block")
 	}
 	if pk, ok := csr.PublicKey.(*ecdsa.PublicKey); !ok || pk.Curve != elliptic.P256() {

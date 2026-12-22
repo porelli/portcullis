@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -294,5 +297,77 @@ func TestInternalCertificatesDeadline(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("the Vault call kept running past the deadline")
+	}
+}
+
+// csrWithKey is a CSR for CN=cn signed by key (any crypto.Signer Go's
+// CreateCertificateRequest takes).
+func csrWithKey(t *testing.T, cn string, key any) string {
+	t.Helper()
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+}
+
+// A CSR whose key is outside supportedCSRKey (P-224, ML-DSA) is refused
+// with its own text before its signature is checked, on the issue, renew
+// and node paths, and Vault is never asked to sign it; RSA, P-256, P-384,
+// P-521 and Ed25519 pass.
+func TestCSRKeyTypes(t *testing.T) {
+	p224, _ := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	refused := map[string]any{"p224": p224}
+	for _, p := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		k, err := mldsa.GenerateKey(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused[p.String()] = k
+	}
+	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+	p256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	p521, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	_, edKey, _ := ed25519.GenerateKey(rand.Reader)
+	accepted := map[string]any{"rsa2048": rsaKey, "p256": p256, "p384": p384, "p521": p521, "ed25519": edKey}
+
+	for name, key := range accepted {
+		if err := validateCSR(csrWithKey(t, "alice", key), "alice", ""); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	fp, cfg := newFakePKI(t)
+	s := browserService(t, cfg)
+	nfp, ns := nodePKI(t)
+	cur, _ := fp.issue(mountYubiKey, "alice", &p256.PublicKey, time.Now().Add(24*time.Hour), false)
+	before := len(fp.callList())
+	for name, key := range refused {
+		csr := csrWithKey(t, "alice", key)
+		if err := validateCSR(csr, "alice", ""); err == nil || err.Error() != "csr key type is not supported" {
+			t.Errorf("%s: validateCSR = %v", name, err)
+		}
+		// A broken signature gets the same refusal: the key is judged first.
+		blk, _ := pem.Decode([]byte(csr))
+		blk.Bytes[len(blk.Bytes)-1] ^= 1
+		if err := validateCSR(string(pem.EncodeToMemory(blk)), "alice", ""); err == nil || err.Error() != "csr key type is not supported" {
+			t.Errorf("%s with a broken signature: validateCSR = %v", name, err)
+		}
+		b, _ := json.Marshal(map[string]string{"user": "alice", "csr": csr})
+		if w := postAction(s, "/internal/yubikey-certificates", string(b)); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "csr key type is not supported") {
+			t.Errorf("%s: issue answered %d %s", name, w.Code, w.Body)
+		}
+		if w := postAction(s, "/internal/yubikey-certificates/renew", renewBody("alice", cur, csr)); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "csr key type is not supported") {
+			t.Errorf("%s: renew answered %d %s", name, w.Code, w.Body)
+		}
+		ncsr := csrWithKey(t, "w1.node.portcullis.internal", key)
+		if w := postAction(ns, "/internal/nodes/sign", nodeSignBody(roleNodeWorker, "w1.node.portcullis.internal", ncsr)); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "the csr's key must be ECDSA P-256") {
+			t.Errorf("%s: node sign answered %d %s", name, w.Code, w.Body)
+		}
+	}
+	for _, c := range append(fp.callList()[before:], nfp.callList()...) {
+		if strings.Contains(c, "/sign/") {
+			t.Errorf("Vault asked to sign a refused key: %s", c)
+		}
 	}
 }
