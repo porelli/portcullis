@@ -9,7 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 	github.com/aws/aws-sdk-go-v2/service/route53 v1.76.1
 	github.com/aws/smithy-go v1.31.2
-	github.com/digitalocean/godo v1.259.0
+	github.com/digitalocean/godo v1.260.0
 	github.com/go-acme/lego/v4 v4.35.2
 	github.com/letsencrypt/pebble/v2 v2.10.3
 	github.com/libdns/cloudflare v0.2.2
