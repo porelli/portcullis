@@ -43,6 +43,7 @@ use cryptography_x509::extensions::{
 use cryptography_x509::name::{GeneralName, NameReadable};
 use cryptography_x509::{common, oid};
 use num_bigint::BigInt;
+use num_traits::ToPrimitive;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -377,8 +378,8 @@ fn timestamp(dt: &asn1::DateTime) -> Result<f64, PyExc> {
         .and_then(|d| d.checked_add(i64::from(dt.second())))
         .ok_or_else(|| PyExc::value("date out of range"))?;
     // Every value here is below 2**53: exact.
-    #[allow(clippy::cast_precision_loss)]
-    Ok(secs as f64)
+    secs.to_f64()
+        .ok_or_else(|| PyExc::value("date out of range"))
 }
 
 fn time_stamp(t: &Time) -> Result<f64, PyExc> {

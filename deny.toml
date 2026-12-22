@@ -1,0 +1,95 @@
+# cargo-deny policy for every Rust crate in this repo (group-gate today;
+# enroll, wg and mcp-gate when they are ported). One file at the repo root,
+# shared: CI runs `.github/ci/rust-hardening.sh deny <crate-dir>`, which calls
+# `cargo deny --manifest-path <crate-dir>/Cargo.toml --locked --config deny.toml
+# check` (and the same for <crate-dir>/fuzz when the crate has fuzz targets).
+# The tool version and its sha256 are pinned in .github/ci/rust-tools.env.
+#
+# Exceptions: every `ignore` / `skip` / license `exceptions` entry below must
+# carry its reason on the line above it. One today: libfuzzer-sys's NCSA
+# ([licenses] exceptions), in the fuzz harness only.
+# Documentation: group-gate/SECURITY.md ("Supply chain").
+
+[graph]
+# The platforms the images ship for (static musl, linux/amd64 + linux/arm64)
+# and the CI runners' own target. Windows / wasm-only crates in Cargo.lock
+# are never built for these, so they are not judged.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+]
+all-features = false
+# Dev-dependencies (the tests' serde_norway, …) run on CI with the code under
+# test: judged like the rest.
+exclude-dev = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# RustSec (https://github.com/rustsec/advisory-db), fetched on every run.
+# A vulnerability always fails. Unmaintained and unsound advisories fail too,
+# for every crate in the graph, and a yanked version fails.
+db-urls = ["https://github.com/rustsec/advisory-db"]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# No exceptions. Add one only as `{ id = "RUSTSEC-YYYY-NNNN", reason = "…" }`
+# with the reason the advisory can't reach this code.
+ignore = []
+
+[licenses]
+# This repo has no LICENSE file of its own; its dependency rule (CLAUDE.md
+# "Dependencies") is permissive or weak-copyleft only: MIT / BSD / Apache-2.0
+# / MPL-2.0, plus the equivalent permissive ISC, Zlib and Unicode-3.0
+# (unicode-ident's data) and Apache-2.0's LLVM exception (rustix, linux-raw-
+# sys). Anything else, unknown or unlicensed, fails.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+# Shared by several crates: a license one crate doesn't use is fine.
+unused-allowed-license = "allow"
+exceptions = [
+    # libfuzzer-sys bundles LLVM's libFuzzer, under the University of
+    # Illinois/NCSA license (permissive, BSD-style). Only the fuzz targets
+    # (group-gate/fuzz, never built into an image) link it.
+    { allow = ["NCSA"], crate = "libfuzzer-sys" },
+]
+
+[licenses.private]
+# Our own crates (`publish = false`) carry no license field.
+ignore = true
+
+[bans]
+# Two versions of one crate: reported, not fatal (the windows-sys pair comes
+# from tokio / rustix and is never built for the targets above).
+multiple-versions = "warn"
+# `*` versions fail; a path dependency (the vendored cryptography-x509, a
+# test's self-dependency) is not a wildcard.
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+# The gates do TLS / crypto with ring and the vendored pyca parser only:
+# a second crypto stack or a C TLS library is refused.
+deny = [
+    { crate = "openssl", reason = "C TLS stack; the gates use ring" },
+    { crate = "openssl-sys", reason = "C TLS stack; the gates use ring" },
+    { crate = "native-tls", reason = "platform TLS; the gates use ring" },
+]
+
+[sources]
+# crates.io only; no other registry, no git dependency.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

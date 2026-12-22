@@ -1,0 +1,8 @@
+GET /
+Host: 127.0.0.1:33609
+X-Forwarded-Host: grafana.example.com
+X-Auth-Request-Email: bob@example.com
+X-Auth-Request-User: 8d3c0d2e-5f4b-4bd1-9a51-1f2d3c4b5a69
+X-Auth-Request-Preferred-Username: bob
+X-Forwarded-Access-Token: eyJhbGciOiAiUlMyNTYiLCAidHlwIjogIkpXVCJ9.eyJhbXIiOiBbImh3ayJdLCAicHJlZmVycmVkX3VzZXJuYW1lIjogImJvYiJ9.c2lnbmF0dXJl
+X-Auth-Request-Groups: users_grafana

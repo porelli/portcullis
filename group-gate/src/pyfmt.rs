@@ -40,7 +40,7 @@ pub fn py_repr_str(s: &str) -> String {
                 result.push(q);
             }
             c if is_non_printable(c) => {
-                let cp = c as u32;
+                let cp = u32::from(c);
                 if cp <= 0xFF {
                     result.push_str(&format!("\\x{:02x}", cp));
                 } else if cp <= 0xFFFF {
@@ -197,11 +197,7 @@ pub fn py_float_repr(value: f64) -> String {
 
         // Parse to get mantissa and exponent
         // Rust format: "1.23e-4" or "1.23e4"
-        if let Some(e_pos) = shortest.find('e') {
-            let mantissa_str = &shortest[..e_pos];
-            let exp_start = e_pos.saturating_add(1);
-            let _exp_str = &shortest[exp_start..];
-
+        if let Some((mantissa_str, _exp_str)) = shortest.split_once('e') {
             // Count digits in mantissa (for precision)
             // Format: "d.ddd" or "-d.ddd", count digits after decimal point
             let mantissa_digits = if let Some(dot_pos) = mantissa_str.find('.') {
@@ -215,10 +211,7 @@ pub fn py_float_repr(value: f64) -> String {
             let formatted_precise = format!("{:.*e}", mantissa_digits, value);
 
             // Parse again to reformat exponent with Python's rules
-            if let Some(e_pos2) = formatted_precise.find('e') {
-                let mantissa = &formatted_precise[..e_pos2];
-                let exp_start2 = e_pos2.saturating_add(1);
-                let exp_str2 = &formatted_precise[exp_start2..];
+            if let Some((mantissa, exp_str2)) = formatted_precise.split_once('e') {
                 let exp2: i32 = exp_str2.parse().unwrap_or(0);
 
                 // Reformat with Python's rules: explicit sign and at least 2 digits

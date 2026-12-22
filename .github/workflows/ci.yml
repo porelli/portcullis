@@ -827,9 +827,24 @@ jobs:
       - name: Format check
         working-directory: group-gate
         run: cargo fmt --check
+      # The security lints (group-gate/SECURITY.md "Lints") live in the
+      # crate's [lints] table, which must equal the shared
+      # .github/ci/rust-lints.toml (every Rust crate carries the same one);
+      # clippy below turns each into an error (-D warnings).
+      - name: Shared Rust lints
+        run: bash .github/ci/rust-hardening.sh lints group-gate
       - name: Clippy
         working-directory: group-gate
         run: cargo clippy --locked --all-targets -- -D warnings
+      # Supply chain (group-gate/SECURITY.md): the repo's deny.toml on
+      # Cargo.lock and fuzz/Cargo.lock — any RustSec advisory (vulnerable,
+      # unmaintained, unsound), a yanked crate, a license outside the allow
+      # list, a source other than crates.io fails. cargo-deny is the pinned
+      # release, sha256-checked (.github/ci/rust-tools.env).
+      - name: Install cargo-deny (pinned, sha256-checked)
+        run: bash .github/ci/rust-hardening.sh install-deny
+      - name: cargo deny check
+        run: bash .github/ci/rust-hardening.sh deny group-gate
       # Includes tests/diff_fixed.rs: every answer of the last green
       # differential harness run (Python gate against this one, pass bar B;
       # tests/vectors/diff_fixed.json, CI run 50896926517) replayed through
@@ -843,6 +858,10 @@ jobs:
         run: docker build -t portcullis-group-gate:test .
       - name: The image's /data is 10003:10001 0750
         run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
+      # The binary alone (no shell, libc or CA bundle), as 10003:10003, a
+      # static ELF with a non-executable stack and RELRO.
+      - name: The image is the static binary alone, non-root
+        run: bash .github/ci/rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -852,6 +871,38 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+  # Fuzzing (group-gate/SECURITY.md "Fuzzing"): every cargo-fuzz target of
+  # group-gate/fuzz (the attacker-facing parsers: client-certificate
+  # headers, DER certificates / CRLs, the access token, request paths and
+  # hosts, the public guard's cookies / query, sign-in rules, the Hub's
+  # documents, the CRL server's HTTP answers, and whole forward-auth
+  # requests through handler::decide) for 60 s each from its seed corpus
+  # (fuzz/seeds/, built from the test vectors), with debug assertions on.
+  # The pinned nightly + cargo-fuzz (sha256): .github/ci/rust-tools.env. A
+  # crash uploads its input; add it under fuzz/regressions/<target>/ with
+  # the fix (tests/fuzz_regressions.rs replays those on every cargo test).
+  gate-fuzz:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-fuzz ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-fuzz ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the fuzz nightly and cargo-fuzz (pinned, sha256-checked)
+        run: bash .github/ci/rust-hardening.sh install-fuzz
+      - name: Fuzz every target 60 s
+        env:
+          FUZZ_ARTIFACTS: ${{ runner.temp }}/fuzz-artifacts
+        run: bash .github/ci/rust-hardening.sh fuzz group-gate 60
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-fuzz-crashes
+          path: ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):
@@ -1586,7 +1637,21 @@ jobs:
               sleep 3
             done
           done
-          echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy (non-root, read-only)"
+          echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy"
+          # group-gate as it runs (group-gate/SECURITY.md "Container"): its
+          # own uid with the two shared groups only, read-only root, every
+          # capability dropped, no-new-privileges, not privileged, no
+          # engine socket, nothing published.
+          docker inspect "$(docker compose ps -q group-gate)" | jq -e '.[0] as $c
+              | $c.Config.User == "10003:10003" and $c.HostConfig.GroupAdd == ["10001", "10007"]
+              and $c.HostConfig.ReadonlyRootfs == true and $c.HostConfig.CapDrop == ["ALL"]
+              and ($c.HostConfig.CapAdd // []) == []
+              and ($c.HostConfig.SecurityOpt | index("no-new-privileges:true")) != null
+              and ($c.HostConfig.Privileged | not)
+              and ([$c.Mounts[] | select(.Source | test("docker\\.sock"))] == [])
+              and ($c.HostConfig.PortBindings // {} | length) == 0' >/dev/null \
+            || { echo "FAIL: group-gate container (user, groups, read-only, caps, no-new-privileges, socket, ports)"; exit 1; }
+          echo "PASS: group-gate runs as 10003 (+10001, 10007), read-only, no capabilities, no-new-privileges"
 
           TRAEFIK_CID=$(docker compose ps -q traefik)
           GOT_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis-proxy").IPAddress}}' "$TRAEFIK_CID")

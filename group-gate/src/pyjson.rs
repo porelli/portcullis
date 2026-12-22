@@ -421,7 +421,7 @@ fn scan_string(s: &[char], end: usize, seen: &mut Seen) -> Result<(String, usize
                 found = Some(d);
                 break;
             }
-            if (d as u32) <= 0x1f {
+            if u32::from(d) <= 0x1f {
                 return Err(decode_error(s, "Invalid control character at", next));
             }
             out.push(d);

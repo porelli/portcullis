@@ -4,6 +4,7 @@
 //! text output, matching the Python implementation byte-for-byte.
 
 use crate::pyfmt::py_float_repr;
+use num_traits::ToPrimitive;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -227,7 +228,7 @@ impl Metrics {
             lines.push("# TYPE group_gate_crl_revoked_serials gauge".to_string());
             lines.push(format!(
                 "group_gate_crl_revoked_serials {}",
-                format_gauge_value(crl.revoked_serials as f64)
+                format_gauge_value(count_f64(crl.revoked_serials))
             ));
         }
 
@@ -237,7 +238,7 @@ impl Metrics {
                 .to_string(),
         );
         lines.push("# TYPE group_gate_revoked_file_serials gauge".to_string());
-        let file_serials = gauges.revoked_file_serials.map_or(-1.0, |n| n as f64);
+        let file_serials = gauges.revoked_file_serials.map_or(-1.0, count_f64);
         lines.push(format!(
             "group_gate_revoked_file_serials {}",
             format_gauge_value(file_serials)
@@ -277,11 +278,19 @@ fn format_metric(name: &str, labels: &[(String, String)], value: u64) -> String 
 fn format_gauge_value(value: f64) -> String {
     // If it's an integer in range, format as int
     if value.is_finite() && value == value.trunc() && value.abs() < 1e15 {
-        format!("{}", value as i64)
-    } else {
-        // Otherwise use Python's float repr
-        py_float_repr(value)
+        // In range by the check above: to_i64 is exact (and -0.0 is 0).
+        if let Some(n) = value.to_i64() {
+            return n.to_string();
+        }
     }
+    // Otherwise use Python's float repr
+    py_float_repr(value)
+}
+
+/// A count as a gauge's float (`float(n)`): exact below 2**53, rounded to
+/// nearest above, as Python's int-to-float.
+fn count_f64(n: usize) -> f64 {
+    n.to_f64().unwrap_or(f64::NAN)
 }
 
 /// Escape backslashes and quotes in label values per Prometheus format.
@@ -405,11 +414,14 @@ mod tests {
             crl: crl_obj.map(|crl| CrlGauges {
                 last_success: crl["last_success"].as_f64().expect("last_success"),
                 next_update: crl["next_update"].as_f64().expect("next_update"),
-                revoked_serials: crl["revoked_serials"].as_u64().expect("revoked_serials") as usize,
+                revoked_serials: crl["revoked_serials"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .expect("revoked_serials"),
             }),
             revoked_file_serials: gauges_obj["revoked_file_serials"]
                 .as_u64()
-                .map(|n| n as usize),
+                .map(|n| usize::try_from(n).expect("revoked_file_serials")),
         };
 
         // Create metrics and replay the script
