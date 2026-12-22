@@ -6,6 +6,10 @@
 //	FORWARDER_ORACLE_OUT=$PWD go test -run TestOracle ./...   (from forwarder/)
 //	FORWARDER_ORACLE_CHECK=1 go test -run TestOracle ./...
 //
+// FORWARDER_ORACLE_REQUIRE=1 turns a generator's host-precondition skip
+// (syscall_errno, startup: not linux, root, the sysctl, no ::1, another
+// GOARCH) into a failure.
+//
 // The test is skipped when neither env var is set.
 package main
 
@@ -505,12 +509,23 @@ func generateParsePort(t *testing.T, outDir string, checkMode bool, seed uint64)
 // image ships both. Each linux host writes and checks only its own
 // GOARCH's file: amd64 natively or under docker run --platform linux/amd64,
 // arm64 natively.
+// preconditionSkip skips a generator whose host can't produce its file;
+// with FORWARDER_ORACLE_REQUIRE=1 (CI) the same condition fails instead,
+// so a CHECK can't pass with a generator silently left out.
+func preconditionSkip(t *testing.T, format string, args ...interface{}) {
+	t.Helper()
+	if os.Getenv("FORWARDER_ORACLE_REQUIRE") == "1" {
+		t.Fatalf("FORWARDER_ORACLE_REQUIRE=1: "+format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
 func generateSyscallErrno(t *testing.T, outDir string, checkMode bool) {
 	if runtime.GOOS != "linux" {
-		t.Skipf("syscall_errno: skipped on %s (needs linux)", runtime.GOOS)
+		preconditionSkip(t, "syscall_errno: skipped on %s (needs linux)", runtime.GOOS)
 	}
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-		t.Skipf("syscall_errno: skipped on %s (the image ships amd64 and arm64)", runtime.GOARCH)
+		preconditionSkip(t, "syscall_errno: skipped on %s (the image ships amd64 and arm64)", runtime.GOARCH)
 	}
 
 	var vectors []Vector
@@ -842,16 +857,16 @@ func unprivilegedPortStart() int {
 // partial file can't match the committed one.
 func generateStartup(t *testing.T, outDir string, checkMode bool) {
 	if runtime.GOOS != "linux" {
-		t.Skipf("startup: skipped on %s (needs linux)", runtime.GOOS)
+		preconditionSkip(t, "startup: skipped on %s (needs linux)", runtime.GOOS)
 	}
 	if os.Geteuid() == 0 {
-		t.Skip("startup: skipped as root (the EACCES cases need a non-root user)")
+		preconditionSkip(t, "startup: skipped as root (the EACCES cases need a non-root user)")
 	}
 	if n := unprivilegedPortStart(); n <= 443 {
-		t.Skipf("startup: skipped: net.ipv4.ip_unprivileged_port_start is %d (the EACCES cases need > 443; docker run --sysctl net.ipv4.ip_unprivileged_port_start=1024)", n)
+		preconditionSkip(t, "startup: skipped: net.ipv4.ip_unprivileged_port_start is %d (the EACCES cases need > 443; docker run --sysctl net.ipv4.ip_unprivileged_port_start=1024)", n)
 	}
 	if ln, err := net.Listen("tcp6", "[::1]:0"); err != nil {
-		t.Skipf("startup: skipped: no IPv6 loopback (%v)", err)
+		preconditionSkip(t, "startup: skipped: no IPv6 loopback (%v)", err)
 	} else {
 		ln.Close()
 	}

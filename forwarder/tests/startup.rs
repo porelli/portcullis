@@ -88,8 +88,25 @@ mod linux {
             .collect()
     }
 
+    /// FORWARDER_ORACLE_REQUIRE=1 (CI): a skip is a failure.
+    fn required() -> bool {
+        std::env::var("FORWARDER_ORACLE_REQUIRE").as_deref() == Ok("1")
+    }
+
+    /// True when the vector's EACCES can't happen here (root, or the
+    /// sysctl lets everyone bind `port`), so it is skipped; under
+    /// FORWARDER_ORACLE_REQUIRE=1 that fails instead.
+    fn skip_eacces(port: u64) -> bool {
+        let skip = can_bind(port);
+        assert!(
+            !(skip && required()),
+            "FORWARDER_ORACLE_REQUIRE=1: this user can bind port {port}, so the EACCES vectors can't be checked (run as non-root with net.ipv4.ip_unprivileged_port_start > 443)"
+        );
+        skip
+    }
+
     /// True when this process could bind `port` (root, or the sysctl
-    /// lets everyone): the vector's EACCES can't happen here.
+    /// lets everyone).
     fn can_bind(port: u64) -> bool {
         let euid = std::fs::metadata("/proc/self").expect("/proc/self").uid();
         let start: u64 = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
@@ -205,7 +222,7 @@ mod linux {
                 );
             }
             if let Some(port) = v["privileged_port"].as_u64() {
-                if can_bind(port) {
+                if skip_eacces(port) {
                     skipped += 1;
                     continue;
                 }
@@ -278,13 +295,15 @@ mod linux {
             if env.get("PORTCULLIS_VPN_EDGE").map(String::as_str) != Some("172.31.254.3:9001") {
                 continue;
             }
+            // Counted before any skip: a case present in the file is seen
+            // whether or not this host can check it.
+            let listen = env.get("FORWARDER_LISTEN").cloned();
+            seen.push(listen.clone().unwrap_or_default());
             if let Some(port) = v["privileged_port"].as_u64() {
-                if can_bind(port) {
+                if skip_eacces(port) {
                     continue;
                 }
             }
-            let listen = env.get("FORWARDER_LISTEN").cloned();
-            seen.push(listen.clone().unwrap_or_default());
             let expected = want(&v, &inuse_port).map(|_| ());
             let got = rt.block_on(async {
                 let cfg = config::from_env(&|k| env.get(k).cloned())?;
@@ -329,10 +348,14 @@ mod linux {
             (":0", true, Some(false)),
             ("0.0.0.0:0", true, Some(false)),
             ("[::]:0", true, Some(false)),
-            // Go sets 0 here too; Linux's bind of a specific IPv6 address
-            // sets it (net/ipv6/af_inet6.c `__inet6_bind`): Go's own
-            // listener on [::1]:0 reads 1 as well.
-            ("[::1]:0", true, Some(true)),
+            // Go sets 0 here too. On a plain TCP socket Linux's bind of a
+            // specific IPv6 address sets it (net/ipv6/af_inet6.c
+            // `__inet6_bind`): Go's own TCP listener on [::1]:0 reads 1.
+            // An MPTCP socket binds its first subflow (net/mptcp/protocol.c
+            // `mptcp_bind` → the subflow's `inet6_bind`), and IPV6_V6ONLY
+            // reads the parent's own flag (net/mptcp/sockopt.c
+            // `mptcp_getsockopt_v6`), which stays at the 0 Go set.
+            ("[::1]:0", true, Some(!mptcp)),
             ("127.0.0.1:0", false, None),
             ("[::ffff:127.0.0.1]:0", false, None),
         ] {

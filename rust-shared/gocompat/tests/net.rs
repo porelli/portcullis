@@ -104,3 +104,22 @@ fn parse_port_vectors() {
     }
     m.finish("parse_port");
 }
+
+/// The listen error texts as the forwarder's startup vectors pin them
+/// (forwarder/tests/vectors/startup.json; Linux errnos 13 and 98 have the
+/// same text on amd64 and arm64).
+#[test]
+fn listen_error_texts() {
+    assert_eq!(
+        gocompat::net::listen_error_text(":443", "bind", 13),
+        "listen tcp :443: bind: permission denied"
+    );
+    assert_eq!(
+        gocompat::net::listen_error_text("127.0.0.1:1", "bind", 98),
+        "listen tcp 127.0.0.1:1: bind: address already in use"
+    );
+    assert_eq!(
+        gocompat::net::listen_op_error_text(None, "address 99999: invalid port"),
+        "listen tcp: address 99999: invalid port"
+    );
+}

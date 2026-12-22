@@ -20,7 +20,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 
-use gocompat::net::tcp_addr_string;
+use gocompat::net::{listen_error_text, listen_op_error_text, tcp_addr_string};
 use gocompat::syscall::errno_text;
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -37,22 +37,40 @@ const SOMAXCONN: i32 = 0x80;
 /// running tokio runtime, or the exit-1 text
 /// `forwarder: listen <raw>: listen tcp <TCPAddr>: <syscall>: <errno>`.
 pub fn bind(l: &ListenAddr, raw: &str) -> Result<tokio::net::TcpListener, Startup> {
-    let fail = |err: String| {
-        Startup::Listen(format!(
-            "forwarder: listen {raw}: listen tcp {}: {err}",
-            tcp_addr_string(l.ip, l.port)
-        ))
+    let addr = tcp_addr_string(l.ip, l.port);
+    let fail = |err: ListenError| {
+        let text = match err {
+            ListenError::Sys(name, e) => match e.raw_os_error() {
+                Some(errno) => listen_error_text(&addr, name, errno),
+                // Never on Linux (every socket call sets errno).
+                None => listen_op_error_text(Some(&addr), &format!("{name}: {e}")),
+            },
+            ListenError::Plain(text) => listen_op_error_text(Some(&addr), &text),
+        };
+        Startup::Listen(format!("forwarder: listen {raw}: {text}"))
     };
     let std = listen_std(l).map_err(fail)?;
     // Go's fd.init (sock_posix.go:170) registers with the poller; its error
     // is returned unwrapped.
-    tokio::net::TcpListener::from_std(std).map_err(|e| fail(io_text(&e)))
+    tokio::net::TcpListener::from_std(std).map_err(|e| {
+        fail(ListenError::Plain(match e.raw_os_error() {
+            Some(errno) => errno_text(errno),
+            None => e.to_string(),
+        }))
+    })
 }
 
-/// The listen socket, or Go's `<syscall>: <errno text>`.
-fn listen_std(l: &ListenAddr) -> Result<std::net::TcpListener, String> {
+/// Why a listen failed: a syscall's error (Go's `os.NewSyscallError`) or
+/// an error's own text (an `AddrError`, the poller's errno).
+enum ListenError {
+    Sys(&'static str, std::io::Error),
+    Plain(String),
+}
+
+/// The listen socket as Go makes it.
+fn listen_std(l: &ListenAddr) -> Result<std::net::TcpListener, ListenError> {
     let family = favorite_family(l.ip, caps());
-    let addr = sockaddr(family, l.ip, l.port)?;
+    let addr = sockaddr(family, l.ip, l.port).map_err(ListenError::Plain)?;
     // mptcpsock_linux.go:77-89: MPTCP when supported, plain TCP otherwise
     // and after any MPTCP error.
     if supports_mptcp() {
@@ -69,35 +87,21 @@ fn listen_proto(
     family: Domain,
     addr: SocketAddr,
     proto: Option<Protocol>,
-) -> Result<std::net::TcpListener, String> {
-    let s = Socket::new(family, Type::STREAM, proto).map_err(|e| syscall_text("socket", &e))?;
+) -> Result<std::net::TcpListener, ListenError> {
+    let sys = |name: &'static str| move |e| ListenError::Sys(name, e);
+    let s = Socket::new(family, Type::STREAM, proto).map_err(sys("socket"))?;
     if family == Domain::IPV6 {
         // setDefaultSockopts (sockopt_linux.go:13-17): error ignored.
         let _ = s.set_only_v6(false);
     }
     // setDefaultListenerSockopts (sockopt_linux.go:26-29): Go sets
     // SO_REUSEADDR on every listener.
-    s.set_reuse_address(true)
-        .map_err(|e| syscall_text("setsockopt", &e))?;
-    s.bind(&addr.into()).map_err(|e| syscall_text("bind", &e))?;
-    s.listen(backlog())
-        .map_err(|e| syscall_text("listen", &e))?;
-    s.set_nonblocking(true)
-        .map_err(|e| syscall_text("setsockopt", &e))?;
+    s.set_reuse_address(true).map_err(sys("setsockopt"))?;
+    s.bind(&addr.into()).map_err(sys("bind"))?;
+    s.listen(backlog()).map_err(sys("listen"))?;
+    // Go's socket is SOCK_NONBLOCK from the start (sock_cloexec.go:20).
+    s.set_nonblocking(true).map_err(sys("setsockopt"))?;
     Ok(s.into())
-}
-
-/// Go's errno text (gocompat's table of this GOARCH), else the io error's.
-fn io_text(e: &std::io::Error) -> String {
-    match e.raw_os_error() {
-        Some(n) => errno_text(n),
-        None => e.to_string(),
-    }
-}
-
-/// `os.NewSyscallError(name, err).Error()` = `<name>: <errno text>`.
-fn syscall_text(name: &str, e: &std::io::Error) -> String {
-    format!("{name}: {}", io_text(e))
 }
 
 /// Go's `ipStackCapabilities` (ipsock_posix.go:28 `probe`).

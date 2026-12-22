@@ -1,60 +1,64 @@
 #!/usr/bin/env bash
 #
 # forwarder-image.sh <image> — the built forwarder image has Config.User =
-# 65534:65534, Config.Entrypoint = ["/forwarder"], and the exported filesystem
-# holds only /forwarder (plus whatever mount-point directories Docker adds:
-# /dev, /proc, /sys, /etc are allowed as empty directories that Docker creates
-# for bind-mounting at runtime). No shell, no libs, no other files.
+# 65534:65534, Config.Entrypoint = ["/forwarder"], and its layers hold
+# exactly one file, /forwarder: no shell, no libs, no directories (the
+# Dockerfile's single COPY to / creates none). The image itself is read,
+# not a container: `docker save`, its manifest.json, every layer tar's
+# entries; their union must be exactly `forwarder`. A container's export
+# would add what the engine creates for every container (.dockerenv,
+# dev/console, etc/hosts, …), which says nothing about the image.
+# Fail closed: an unreadable save, manifest or layer is a failure.
 # CI forwarder-rust, after the image build.
 set -euo pipefail
 img="${1:?usage: forwarder-image.sh <image>}"
 
-# Check Config via docker inspect
 user="$(docker image inspect "$img" --format '{{.Config.User}}')"
 [ "$user" = "65534:65534" ] || { echo "forwarder image User must be 65534:65534 (got: $user)" >&2; exit 1; }
 
 entrypoint="$(docker image inspect "$img" --format '{{json .Config.Entrypoint}}')"
 [ "$entrypoint" = '["/forwarder"]' ] || { echo "forwarder image Entrypoint must be [\"/forwarder\"] (got: $entrypoint)" >&2; exit 1; }
 
-# Check filesystem contents via docker export
-id="$(docker create "$img")"
-trap 'docker rm "$id" >/dev/null' EXIT
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+docker save "$img" -o "$tmp/image.tar" || { echo "docker save $img failed" >&2; exit 1; }
+mkdir "$tmp/image"
+tar -xf "$tmp/image.tar" -C "$tmp/image" || { echo "unreadable docker save archive" >&2; exit 1; }
 
-# List all entries; allow only /forwarder and the standard mount-point dirs
-# Docker adds (dev/, proc/, sys/, etc/ — empty directories for runtime mounts).
-# .dockerenv is not in an exported container's tar (it's created at runtime).
-entries="$(docker export "$id" | tar -t | sort)"
+manifest="$tmp/image/manifest.json"
+[ -f "$manifest" ] || { echo "docker save archive has no manifest.json" >&2; exit 1; }
+count="$(jq 'if type == "array" then length else error("not an array") end' "$manifest")" \
+  || { echo "unreadable manifest.json" >&2; exit 1; }
+[ "$count" = 1 ] || { echo "manifest.json must describe one image (got $count)" >&2; exit 1; }
+layer_list="$(jq -r '.[0].Layers | if type == "array" and length > 0 then .[] else error("no layers") end' "$manifest")" \
+  || { echo "manifest.json has no layer list" >&2; exit 1; }
+layers=()
+while IFS= read -r layer; do
+  [ -n "$layer" ] && layers+=("$layer")
+done <<< "$layer_list"
+[ "${#layers[@]}" -gt 0 ] || { echo "manifest.json lists no layers" >&2; exit 1; }
 
-echo "$img filesystem contents:"
-echo "$entries" | sed 's/^/  /'
+entries=""
+for layer in "${layers[@]}"; do
+  case "$layer" in
+    /* | *..*) echo "layer path outside the archive: $layer" >&2; exit 1 ;;
+  esac
+  [ -f "$tmp/image/$layer" ] || { echo "layer missing from the archive: $layer" >&2; exit 1; }
+  list="$(tar -tf "$tmp/image/$layer")" || { echo "unreadable layer: $layer" >&2; exit 1; }
+  entries+="$list"$'\n'
+done
 
-allowed_dirs=("dev/" "proc/" "sys/" "etc/")
+# Normalise ./ prefixes and trailing slashes; drop the empty line.
+union="$(printf '%s' "$entries" | sed -e 's|^\./||' -e 's|/$||' | grep -v '^\.\{0,1\}$' | sort -u || true)"
 
-while IFS= read -r entry; do
-  # Skip ./ prefix if present
-  entry="${entry#./}"
+echo "$img layer contents (${#layers[@]} layer(s)):"
+printf '%s\n' "$union" | sed 's/^/  /'
 
-  # Check if it's the forwarder binary
-  if [ "$entry" = "forwarder" ]; then
-    continue
-  fi
-
-  # Check if it's one of the allowed mount-point directories
-  is_allowed=false
-  for dir in "${allowed_dirs[@]}"; do
-    if [ "$entry" = "$dir" ]; then
-      is_allowed=true
-      break
-    fi
-  done
-
-  if [ "$is_allowed" = false ]; then
-    echo "Unexpected entry in image: $entry" >&2
-    echo "Allowed: /forwarder and mount-point dirs (dev/, proc/, sys/, etc/)" >&2
-    exit 1
-  fi
-done <<< "$entries"
+[ "$union" = "forwarder" ] || {
+  echo "forwarder image layers must hold exactly 'forwarder'; got the entries above" >&2
+  exit 1
+}
 
 echo "✓ User: $user"
 echo "✓ Entrypoint: $entrypoint"
-echo "✓ Filesystem: only /forwarder and allowed mount-point dirs"
+echo "✓ Layers: exactly /forwarder"

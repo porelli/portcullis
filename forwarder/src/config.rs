@@ -5,7 +5,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use gocompat::net::{parse_ip, parse_port, split_host_port, Port};
+use gocompat::net::{listen_op_error_text, parse_ip, parse_port, split_host_port, Port};
 use gocompat::netip::{parse_addr_port, AddrPort};
 
 /// main.go's text for a bad PORTCULLIS_VPN_EDGE (exit 2), without the
@@ -100,7 +100,8 @@ fn resolve_port(raw: &str, port: &str) -> Result<u16, Startup> {
     match parse_port(port) {
         Port::Number(n) => Ok(n),
         Port::Invalid => Err(Startup::Listen(format!(
-            "forwarder: listen {raw}: listen tcp: address {port}: invalid port"
+            "forwarder: listen {raw}: {}",
+            listen_op_error_text(None, &format!("address {port}: invalid port"))
         ))),
         Port::Service => Err(Startup::Usage(LISTEN_USAGE)),
     }

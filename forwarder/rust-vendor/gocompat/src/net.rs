@@ -166,13 +166,23 @@ pub fn tcp_addr_string(ip: Option<IpAddr>, port: u16) -> String {
     }
 }
 
-/// Go's `*net.OpError` text for a failed `net.Listen("tcp", …)`:
-/// `listen tcp <addr>: <syscall>: <errno text>`.
+/// Go's `*net.OpError` text for a failed `net.Listen("tcp", …)`
+/// (`OpError.Error`, net.go:501): `listen tcp <addr>: <err>`, or
+/// `listen tcp: <err>` when the error has no address (a resolve error,
+/// dial.go:902). `err` is the wrapped error's own text.
+pub fn listen_op_error_text(addr: Option<&str>, err: &str) -> String {
+    match addr {
+        Some(addr) => format!("listen tcp {addr}: {err}"),
+        None => format!("listen tcp: {err}"),
+    }
+}
+
+/// [`listen_op_error_text`] around `os.NewSyscallError(syscall, errno)`
+/// (`SyscallError.Error`, os/error.go:54): `listen tcp <addr>: <syscall>:
+/// <errno text>`, the errno text from Go's table (`syscall::errno_text`).
 pub fn listen_error_text(addr: &str, syscall: &str, errno: i32) -> String {
-    format!(
-        "listen tcp {}: {}: {}",
-        addr,
-        syscall,
-        crate::syscall::errno_text(errno)
+    listen_op_error_text(
+        Some(addr),
+        &format!("{syscall}: {}", crate::syscall::errno_text(errno)),
     )
 }
