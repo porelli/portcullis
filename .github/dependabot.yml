@@ -71,8 +71,8 @@ updates:
         versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
 
   # Every Go module. mcp-gate and the e2e-ai job's MCP client
-  # (tests/e2e/mcpclient) pin the same go-sdk; wg, the forwarder and the
-  # e2e-vpn job's client (tests/e2e/vpn-client) the same wireguard-go /
+  # (tests/e2e/mcpclient) pin the same go-sdk; wg and the e2e-vpn job's
+  # client (tests/e2e/vpn-client) the same wireguard-go /
   # gVisor netstack (pseudo-versions that can break on a new Go release: the
   # wg unit tests and e2e-vpn gate the merge): one group moves them together.
   - package-ecosystem: gomod
@@ -82,7 +82,6 @@ updates:
       - /mcp-gate
       - /tests/e2e/mcpclient
       - /wg
-      - /forwarder
       - /tests/e2e/vpn-client
       - /mailctl
       - /nodeadm
@@ -117,9 +116,15 @@ updates:
         update-types: ["minor", "patch"]
         patterns: ["*"]
 
-  # group-gate Rust dependencies (Cargo.toml, Cargo.lock).
+  # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
+  # group-gate, forwarder (later: wg, enroll). Not rust-shared/gocompat:
+  # it has dev-dependencies only, and each crate holds a byte copy
+  # (rust-vendor/gocompat, .github/ci/gocompat-copies.sh), so a bump there
+  # is a hand re-vendor (rust-shared/gocompat/README.md).
   - package-ecosystem: cargo
-    directory: /group-gate
+    directories:
+      - /group-gate
+      - /forwarder
     schedule:
       interval: weekly
     groups:

@@ -497,11 +497,18 @@ jobs:
             if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
           done
           # One Go builder (tag and digest) for every locally built Go service.
-          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
           # shellcheck disable=SC2086  # a list of paths
           if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
             # shellcheck disable=SC2086
             echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
+          fi
+          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, later wg/Dockerfile.rust, enroll/Dockerfile.rust).
+          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile"
+          # shellcheck disable=SC2086  # a list of paths
+          if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
+            # shellcheck disable=SC2086
+            echo "The Rust Dockerfiles pin different rust builders:"; grep -nE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS; bad=1
           fi
           # Fully qualified registry names (docker.io/library/…, docker.io/<org>/…):
           # podman build / pull never depend on registries.conf short-name
@@ -573,9 +580,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'forwarder/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('enroll/**/*.go', 'domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'forwarder/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('enroll/**/*.go', 'domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'forwarder/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: enroll unit tests
         working-directory: enroll
         env:
@@ -630,14 +637,6 @@ jobs:
           CGO_ENABLED=0 go build -o /dev/null .
           # Reads ../tests/vpn_json_vectors.json (the Hub's byte copy).
           test -s ../tests/vpn_json_vectors.json
-          CGO_ENABLED=1 go test -race ./...
-      - name: forwarder unit tests (PROXY v2 forwarder image)
-        working-directory: forwarder
-        run: |
-          go mod verify
-          go vet ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          CGO_ENABLED=0 go build -o /dev/null .
           CGO_ENABLED=1 go test -race ./...
       - name: mailctl unit tests (config, the Hub API guard, the JMAP envelope, the schema snapshot, spam rules; contract §19)
         working-directory: mailctl
@@ -798,22 +797,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The runner's own rustup, at group-gate/rust-toolchain.toml's channel
-      # (read from the file, so the two can't drift; no third-party action:
-      # the pin rule needs a semver-tagged commit). The builder's job image
-      # (.github/ci/local/Dockerfile) has no rustup: refused by name, never
-      # an unpinned rustup-init download.
+      # The runner's own rustup at group-gate/rust-toolchain.toml's channel (no rustup on the builder: refused).
       - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
-        run: |
-          command -v rustup >/dev/null || { echo "::error::rustup is not installed on this runner (the builder's job image has none); gate-rust installs no unpinned rustup-init — run it on a GitHub runner"; exit 1; }
-          ch="$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' group-gate/rust-toolchain.toml)"
-          [ -n "$ch" ] || { echo "::error::group-gate/rust-toolchain.toml has no x.y.z channel"; exit 1; }
-          rustup toolchain install "$ch" --profile minimal --component rustfmt --component clippy --no-self-update
-          cd group-gate
-          v="$(rustc --version | cut -d' ' -f2)"
-          [ "$v" = "$ch" ] || { echo "::error::rustc in group-gate/ is $v, rust-toolchain.toml says $ch"; exit 1; }
-          cargo fmt --version
-          cargo clippy --version
+        run: bash .github/ci/rust-toolchain.sh group-gate
       - name: Restore Cargo cache
         id: cargo-cache
         if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
@@ -852,6 +838,69 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  forwarder-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's own rustup at forwarder/rust-toolchain.toml's channel (no rustup on the builder: refused).
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh forwarder
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      - name: Format check (gocompat)
+        working-directory: rust-shared/gocompat
+        run: cargo fmt --check
+      - name: Clippy (gocompat)
+        working-directory: rust-shared/gocompat
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests (gocompat)
+        working-directory: rust-shared/gocompat
+        run: cargo test --locked
+      - name: Format check (forwarder)
+        working-directory: forwarder
+        run: cargo fmt --check
+      - name: Clippy (forwarder)
+        working-directory: forwarder
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests (forwarder)
+        working-directory: forwarder
+        # The start-up vectors' EACCES cases fail instead of skipping.
+        env:
+          FORWARDER_ORACLE_REQUIRE: "1"
+        run: cargo test --locked
+      - name: rust-toolchains-match.sh
+        run: bash .github/ci/rust-toolchains-match.sh
+      - name: gocompat-copies.sh
+        run: bash .github/ci/gocompat-copies.sh
+      - name: Build Docker image
+        working-directory: forwarder
+        run: docker build -t portcullis-forwarder:test .
+      - name: The image has User 65534:65534, Entrypoint ["/forwarder"], only /forwarder, and runs (no env exit 2; start line, SIGTERM exit 0)
+        run: bash .github/ci/forwarder-image.sh portcullis-forwarder:test
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):

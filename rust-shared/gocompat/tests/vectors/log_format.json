@@ -1,0 +1,98 @@
+[
+  {
+    "in": {
+      "msg": "simple message",
+      "time": "2006-01-02T15:04:05Z"
+    },
+    "ok": true,
+    "out": "2006/01/02 15:04:05 simple message\n"
+  },
+  {
+    "in": {
+      "msg": "message with trailing newline\n",
+      "time": "2006-01-02T15:04:05Z"
+    },
+    "ok": true,
+    "out": "2006/01/02 15:04:05 message with trailing newline\n"
+  },
+  {
+    "in": {
+      "msg": "",
+      "time": "2006-01-02T15:04:05Z"
+    },
+    "ok": true,
+    "out": "2006/01/02 15:04:05 \n"
+  },
+  {
+    "in": {
+      "msg": "multi\nline\nmessage",
+      "time": "2006-01-02T15:04:05Z"
+    },
+    "ok": true,
+    "out": "2006/01/02 15:04:05 multi\nline\nmessage\n"
+  },
+  {
+    "in": {
+      "msg": "simple message",
+      "time": "2024-12-25T10:30:45Z"
+    },
+    "ok": true,
+    "out": "2024/12/25 10:30:45 simple message\n"
+  },
+  {
+    "in": {
+      "msg": "message with trailing newline\n",
+      "time": "2024-12-25T10:30:45Z"
+    },
+    "ok": true,
+    "out": "2024/12/25 10:30:45 message with trailing newline\n"
+  },
+  {
+    "in": {
+      "msg": "",
+      "time": "2024-12-25T10:30:45Z"
+    },
+    "ok": true,
+    "out": "2024/12/25 10:30:45 \n"
+  },
+  {
+    "in": {
+      "msg": "multi\nline\nmessage",
+      "time": "2024-12-25T10:30:45Z"
+    },
+    "ok": true,
+    "out": "2024/12/25 10:30:45 multi\nline\nmessage\n"
+  },
+  {
+    "in": {
+      "msg": "simple message",
+      "time": "2026-11-15T23:59:59Z"
+    },
+    "ok": true,
+    "out": "2026/11/15 23:59:59 simple message\n"
+  },
+  {
+    "in": {
+      "msg": "message with trailing newline\n",
+      "time": "2026-11-15T23:59:59Z"
+    },
+    "ok": true,
+    "out": "2026/11/15 23:59:59 message with trailing newline\n"
+  },
+  {
+    "in": {
+      "msg": "",
+      "time": "2026-11-15T23:59:59Z"
+    },
+    "ok": true,
+    "out": "2026/11/15 23:59:59 \n"
+  },
+  {
+    "in": {
+      "msg": "multi\nline\nmessage",
+      "time": "2026-11-15T23:59:59Z"
+    },
+    "ok": true,
+    "out": "2026/11/15 23:59:59 multi\nline\nmessage\n"
+  }
+]
