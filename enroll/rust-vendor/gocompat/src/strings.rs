@@ -69,7 +69,7 @@ fn last_index_func(s: &[u8], f: impl Fn(char) -> bool, truth: bool) -> Option<us
 }
 
 /// Go `TrimLeftFunc` (strings.go:868).
-fn trim_left_func(s: &[u8], f: impl Fn(char) -> bool) -> &[u8] {
+pub fn trim_left_func(s: &[u8], f: impl Fn(char) -> bool) -> &[u8] {
     match index_func(s, f, false) {
         Some(i) => s.get(i..).unwrap_or_default(),
         None => &[],

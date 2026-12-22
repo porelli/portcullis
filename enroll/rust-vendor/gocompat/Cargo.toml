@@ -6,6 +6,9 @@ edition = "2021"
 [dependencies]
 # Go regexp on fixed patterns (src/regexp.rs; group-gate's version).
 regex = "1.13.2"
+# Answer bodies and Basic-auth passwords that hold secrets (src/http);
+# group-gate pins none, the locally cached 1.9.1.
+zeroize = "1.9.1"
 
 [dev-dependencies]
 hex = "0.4"

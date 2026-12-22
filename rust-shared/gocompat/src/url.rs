@@ -349,6 +349,84 @@ pub fn parse(raw: &[u8]) -> Result<Url, String> {
     Ok(url)
 }
 
+/// Go `url.ParseRequestURI` (url.go:420): no fragment cut, the request
+/// form of `parse`. The error is Go's `*url.Error` text.
+pub fn parse_request_uri(raw: &[u8]) -> Result<Url, String> {
+    parse_inner(raw, true).map_err(|e| url_error("parse", raw, &e))
+}
+
+/// Go `PathUnescape` (url.go:100).
+pub fn path_unescape(s: &[u8]) -> Result<Vec<u8>, String> {
+    unescape(s, Mode::PathSegment)
+}
+
+/// Go `validEncoded` (url.go:703).
+fn valid_encoded(s: &[u8], mode: Mode) -> bool {
+    s.iter().all(|&c| match c {
+        b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b':'
+        | b'@' => true,
+        b'[' | b']' => true,
+        b'%' => true,
+        _ => !should_escape(c, mode),
+    })
+}
+
+impl Url {
+    /// Go `URL.EscapedPath` (url.go:687).
+    pub fn escaped_path(&self) -> Vec<u8> {
+        if !self.raw_path.is_empty() && valid_encoded(&self.raw_path, Mode::Path) {
+            if let Ok(p) = unescape(&self.raw_path, Mode::Path) {
+                if p == self.path {
+                    return self.raw_path.clone();
+                }
+            }
+        }
+        if self.path == b"*" {
+            return b"*".to_vec(); // don't escape (Issue 11202)
+        }
+        escape(&self.path, Mode::Path)
+    }
+
+    /// Go `URL.String` (url.go:798) for a URL without a scheme, opaque
+    /// part, userinfo, host or fragment (the mux's `urlFromEscaped`); any
+    /// other URL is `None` (not ported).
+    pub fn path_query_string(&self) -> Option<Vec<u8>> {
+        if !self.scheme.is_empty()
+            || !self.opaque.is_empty()
+            || self.user.is_some()
+            || !self.host.is_empty()
+            || !self.fragment.is_empty()
+        {
+            return None;
+        }
+        let mut buf = Vec::new();
+        let path = self.escaped_path();
+        // buf is empty here: a first segment with a colon gets "./".
+        let (segment, _, _) = cut(&path, b'/');
+        if segment.contains(&b':') {
+            buf.extend_from_slice(b"./");
+        }
+        buf.extend_from_slice(&path);
+        if self.force_query || !self.raw_query.is_empty() {
+            buf.push(b'?');
+            buf.extend_from_slice(&self.raw_query);
+        }
+        Some(buf)
+    }
+}
+
+/// Go `urlFromEscaped` (net/http server.go:2832): Path unescaped from the
+/// escaped path (left as is on an error), RawPath = escaped, RawQuery.
+pub fn url_from_escaped(escaped: &[u8], raw_query: &[u8]) -> Url {
+    let path = path_unescape(escaped).unwrap_or_else(|_| escaped.to_vec());
+    Url {
+        path,
+        raw_path: escaped.to_vec(),
+        raw_query: raw_query.to_vec(),
+        ..Url::default()
+    }
+}
+
 /// Go `parse` (url.go:432).
 fn parse_inner(raw: &[u8], via_request: bool) -> Result<Url, String> {
     if contains_ctl_byte(raw) {

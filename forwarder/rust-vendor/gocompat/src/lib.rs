@@ -11,6 +11,7 @@
 pub mod base64;
 pub mod gotime;
 pub mod html;
+pub mod http;
 pub mod json;
 pub mod log;
 pub mod net;
