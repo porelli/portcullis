@@ -211,6 +211,12 @@ fn post_to_sends_gos_request_and_reads_every_framing() {
         (b"HTTP/1.0 400 Bad Request\r\n\r\nclose-delimited".to_vec(), 400, b"close-delimited".to_vec()),
         (b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 409 Conflict\r\nContent-Length: 2\r\n\r\nno".to_vec(), 409, b"no".to_vec()),
         (b"HTTP/1.1 201 Created\r\nContent-Length: 10\r\n\r\nshort".to_vec(), 201, b"short".to_vec()),
+        // Go decompresses only gzip: any other encoding is the raw body.
+        (b"HTTP/1.1 409 Conflict\r\nContent-Encoding: deflate\r\nContent-Length: 3\r\n\r\nraw".to_vec(), 409, b"raw".to_vec()),
+        (b"HTTP/1.1 201 Created\r\nContent-Encoding: br\r\nContent-Length: 2\r\n\r\nok".to_vec(), 201, b"ok".to_vec()),
+        (b"HTTP/1.1 201 Created\r\nContent-Encoding: identity\r\nContent-Length: 2\r\n\r\nok".to_vec(), 201, b"ok".to_vec()),
+        // A gzip encoding without a body has nothing to decompress.
+        (b"HTTP/1.1 201 Created\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n".to_vec(), 201, b"".to_vec()),
     ];
     for (resp, want_status, want_body) in answers {
         let (addr, h) = one_shot(resp);
@@ -238,6 +244,25 @@ fn post_to_sends_gos_request_and_reads_every_framing() {
             .collect();
         assert_eq!(fields, want);
         assert_eq!(go["request"]["host"], "127.0.0.1:8446");
+    }
+}
+
+/// A gzip answer (any case) is refused: enroll's listeners never
+/// compress, and the port does not decompress for the CLI.
+#[test]
+fn post_to_refuses_only_gzip() {
+    for enc in ["gzip", "GZIP", "Gzip"] {
+        let mut resp =
+            format!("HTTP/1.1 201 Created\r\nContent-Encoding: {enc}\r\nContent-Length: 4\r\n\r\n")
+                .into_bytes();
+        resp.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00]);
+        let (addr, h) = one_shot(resp);
+        let err = cli::post_to(addr, b"{}").unwrap_err();
+        assert!(
+            err.to_string().ends_with(": unsupported Content-Encoding"),
+            "{err}"
+        );
+        let _ = h.join();
     }
 }
 

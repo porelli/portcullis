@@ -23,7 +23,7 @@ use gocompat::strings;
 use zeroize::Zeroizing;
 
 /// A secret's bytes: zeroed on drop, never printed.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SecretBytes(Zeroizing<Vec<u8>>);
 
 impl SecretBytes {

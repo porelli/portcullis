@@ -9,8 +9,10 @@
 //! same files are made in a temp dir and load's values must equal the
 //! ones Go derived with its own functions, and its log lines must be the
 //! real main()'s, in order, up to its Domain line. The Vault line between
-//! them is vault_auth's (Task 8): here it is composed from
-//! config::read_secret_file as Go's login composes it.
+//! them is `VaultAuth::startup_line` (main.go:574-578), against the
+//! recording server of tests/support/fake_vault.rs when the case has
+//! Vault answers (`Vault AppRole login OK (<addr>)` and the login's
+//! failures), its requests compared with Go's.
 //!
 //! Plus: a non-UTF-8 env value refuses to start without printing it (the
 //! recorded start-up strictness), and Debug never shows a secret.
@@ -32,7 +34,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use enroll::config::{self, Config, SecretBytes, StartupError};
+use enroll::vault_auth::VaultAuth;
 use serde_json::Value;
+use support::fake_vault::{Answer, FakeVault};
+
+mod support;
 
 fn vectors() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/startup.json");
@@ -115,18 +121,42 @@ fn startup_vectors() {
     assert!(cases.len() >= 30, "only {} startup vectors", cases.len());
     let root = std::env::temp_dir().join(format!("enroll-startup-{}", std::process::id()));
     let mut seen = 0;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
     for (i, c) in cases.iter().enumerate() {
         let name = s(c, "name");
         let dir: PathBuf = root.join(i.to_string());
         let files = c["files"].as_array().cloned().unwrap_or_default();
         make_tree(&dir, &files);
         let d = dir.to_str().unwrap().to_string();
-        let sub = |t: &str| t.replace(&d, "$DIR");
+        // The case's Vault (none: nothing listens where it points).
+        let answers: Vec<Answer> = c["vault"]
+            .as_array()
+            .map(|a| a.iter().map(Answer::from_json).collect())
+            .unwrap_or_default();
+        let srv = c["vault"]
+            .is_array()
+            .then(|| rt.block_on(FakeVault::start(answers)));
+        let hostport = srv.as_ref().map(|s| s.hostport.clone()).unwrap_or_default();
+        let sub = |t: &str| {
+            let t = t.replace(&d, "$DIR");
+            if hostport.is_empty() {
+                t
+            } else {
+                t.replace(&hostport, "$HOSTPORT")
+            }
+        };
         let env: BTreeMap<String, String> = c["env"]
             .as_object()
             .unwrap()
             .iter()
-            .map(|(k, val)| (k.clone(), val.as_str().unwrap().replace("$DIR", &d)))
+            .map(|(k, val)| {
+                let v = val.as_str().unwrap().replace("$DIR", &d);
+                (k.clone(), v.replace("$HOSTPORT", &hostport))
+            })
             .collect();
         let get = |k: &str| env.get(k).map(|x| x.as_bytes().to_vec());
         let (cfg, lines) = config::load(&get, &config::read_file)
@@ -135,18 +165,22 @@ fn startup_vectors() {
         check_derived(name, &cfg, want, &sub);
 
         // The log: load's lines, the Vault login's, then the ready lines.
-        let role = cfg.vault_role_id_file.to_str().unwrap();
-        let secret = cfg.vault_secret_id_file.to_str().unwrap();
-        let vault_line = match (
-            config::read_secret_file(&config::read_file, role),
-            config::read_secret_file(&config::read_file, secret),
-        ) {
-            (Err(e), _) => format!("WARNING: Vault AppRole login failed: vault approle role-id: {e} (run ./portcullis vault init)"),
-            (Ok(_), Err(e)) => format!("WARNING: Vault AppRole login failed: vault approle secret-id: {e} (run ./portcullis vault init)"),
-            (Ok(_), Ok(_)) => panic!("{name}: both AppRole files readable (the oracle never logs in)"),
-        };
+        let vault_line = rt.block_on(VaultAuth::from_config(&cfg).startup_line());
         let mut got: Vec<String> = lines.iter().map(|l| sub(l)).collect();
-        got.push(sub(&vault_line));
+        got.push(sub(&String::from_utf8_lossy(&vault_line)));
+        if let Some(srv) = srv {
+            let (reqs, _, problems, used) =
+                rt.block_on(srv.finish(std::time::Duration::from_millis(20)));
+            assert!(problems.is_empty(), "{name}: vault server: {problems:?}");
+            let n = c["vault"].as_array().map(Vec::len).unwrap_or(0);
+            assert_eq!(used, n, "{name}: vault answers used");
+            let got_reqs: Vec<Value> = reqs
+                .iter()
+                .map(|r| serde_json::json!({"head": hex::encode(&r.head), "body": hex::encode(&r.body)}))
+                .collect();
+            let want_reqs = c["vault_requests"].as_array().cloned().unwrap_or_default();
+            assert_eq!(got_reqs, want_reqs, "{name}: vault requests");
+        }
         got.extend(cfg.ready_lines().iter().map(|l| sub(l)));
         let want_log: Vec<String> = hex_list(&c["log"]);
         assert_eq!(got, want_log, "{name}: log lines");
@@ -160,7 +194,7 @@ fn startup_vectors() {
 fn check_derived(name: &str, cfg: &Config, want: &Value, sub: &dyn Fn(&str) -> String) {
     let path = |p: &Path| sub(p.to_str().unwrap());
     let strings: [(&str, String); 16] = [
-        ("vault_addr", cfg.vault_addr.clone()),
+        ("vault_addr", sub(&cfg.vault_addr)),
         ("vault_approle_mount", cfg.vault_approle_mount.clone()),
         ("vault_role_id_file", path(&cfg.vault_role_id_file)),
         ("vault_secret_id_file", path(&cfg.vault_secret_id_file)),

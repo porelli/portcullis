@@ -51,7 +51,10 @@ type startupFile struct {
 type startupCase struct {
 	Name  string            `json:"name"`
 	Files []startupFile     `json:"files"`
-	Env   map[string]string `json:"env"` // "$DIR" = the case's directory
+	Env   map[string]string `json:"env"` // "$DIR" = the case's directory, "$HOSTPORT" = the fake Vault's
+	// Vault: the fake Vault's answers (oracle_vault_test.go's recording
+	// server) when the case logs in; the requests it saw.
+	Vault []vtAnswer `json:"vault,omitempty"`
 }
 
 // secretRead is a readSecretFile / readInviteSecret outcome.
@@ -133,7 +136,17 @@ func startupCases() []startupCase {
 		"PORTCULLIS_DOMAIN": "Example.ORG", "CERT_TTL": "48h", "PKI_ROLE": "client-cert-2",
 		"KEYCLOAK_URL": "http://keycloak:8080//", "INVITE_PROTECTED_GROUPS": "ops, sec,,team b",
 	})
+	files := with(secrets(good, good, good), file("s/role-id", "role-1\n"), file("s/secret-id", "secret-1\n"))
+	vaultAt := func(addr string) map[string]string { return base(map[string]string{"VAULT_ADDR": addr}) }
 	return []startupCase{
+		{Name: "vault_login_ok", Files: files, Env: vaultAt("http://$HOSTPORT"), Vault: []vtAnswer{vtJSON(200, `{"auth":{"client_token":"tok-1","lease_duration":3600}}`)}},
+		{Name: "vault_login_ok_addr_as_given", Files: files, Env: base(map[string]string{"VAULT_ADDR": "http://$HOSTPORT//pre/", "VAULT_APPROLE_MOUNT": "approle-enroll"}), Vault: []vtAnswer{vtJSON(200, `{"auth":{"client_token":"tok-1","lease_duration":0}}`)}},
+		{Name: "vault_login_refused_multiline", Files: files, Env: vaultAt("http://$HOSTPORT"), Vault: []vtAnswer{vtJSON(400, `{"errors":["invalid role or secret ID","second"]}`)}},
+		{Name: "vault_login_raw_error", Files: files, Env: vaultAt("http://$HOSTPORT"), Vault: []vtAnswer{vtResp(503, nil, "sealed\nline two")}},
+		{Name: "vault_login_no_token", Files: files, Env: vaultAt("http://$HOSTPORT"), Vault: []vtAnswer{vtJSON(200, `{"auth":{"client_token":""}}`)}},
+		{Name: "vault_login_connection_refused", Files: files, Env: base(nil)},
+		{Name: "vault_addr_unparsable", Env: vaultAt("http://[::1")},
+		{Name: "vault_addr_no_host", Files: files, Env: vaultAt("http:///v1")},
 		{Name: "defaults", Env: map[string]string{}},
 		{Name: "empty_values_are_defaults", Env: empty},
 		{Name: "all_set", Files: with(secrets(good, good+"x", "\n "+good+" \n"), file("map.conf", "hub=hub_admins\n")), Env: all},
@@ -206,7 +219,12 @@ func startupMain(t *testing.T, env []string) []string {
 				t.Fatalf("startup: main exited before its Domain line: %q", out)
 			}
 			if !stamp.MatchString(l) {
-				t.Fatalf("startup: a line without Go's log stamp: %q", l)
+				// A message with newlines (a Vault ResponseError) goes on.
+				if len(out) == 0 {
+					t.Fatalf("startup: a first line without Go's log stamp: %q", l)
+				}
+				out[len(out)-1] += "\n" + l
+				continue
 			}
 			msg := l[20:]
 			if strings.HasPrefix(msg, "listen tcp ") {
@@ -233,12 +251,19 @@ func generateStartup(t *testing.T) {
 	}
 	type out struct {
 		startupCase
-		Derived startupDerived `json:"derived"`
-		Log     []string       `json:"log"`
+		Derived       startupDerived `json:"derived"`
+		Log           []string       `json:"log"`
+		VaultRequests []vtRequest    `json:"vault_requests,omitempty"`
 	}
 	var res []out
 	for _, c := range startupCases() {
 		d := t.TempDir()
+		var srv *vtServer
+		hostport := "$HOSTPORT"
+		if c.Vault != nil {
+			srv = newVTServer(t, c.Vault)
+			hostport = srv.hostport
+		}
 		for _, f := range c.Files {
 			p := filepath.Join(d, f.Path)
 			if f.Dir {
@@ -261,11 +286,13 @@ func generateStartup(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		sub := func(s string) string { return strings.ReplaceAll(s, d, "$DIR") }
+		sub := func(s string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(s, d, "$DIR"), hostport, "$HOSTPORT")
+		}
 		var env []string
 		for _, k := range startupKeys {
 			v, ok := c.Env[k]
-			v = strings.ReplaceAll(v, "$DIR", d)
+			v = strings.ReplaceAll(strings.ReplaceAll(v, "$DIR", d), "$HOSTPORT", hostport)
 			t.Setenv(k, v)
 			if !ok {
 				os.Unsetenv(k)
@@ -283,7 +310,7 @@ func generateStartup(t *testing.T) {
 		cfg := loadConfig()
 		secretDir := envOr("ENROLL_SECRETS_DIR", "/run/secrets/portcullis-enroll")
 		dv := startupDerived{
-			VaultAddr: cfg.VaultAddr, VaultMount: cfg.vault.mount,
+			VaultAddr: sub(cfg.VaultAddr), VaultMount: cfg.vault.mount,
 			RoleIDFile: sub(cfg.vault.roleIDFile), SecretIDFile: sub(cfg.vault.secretIDFile),
 			LDAPURL: cfg.LDAPUrl, LDAPBaseDN: cfg.LDAPBaseDN, LDAPBindDN: cfg.LDAPBindDN,
 			LDAPBindPass: hexs(cfg.LDAPBindPass), Domain: cfg.Domain, ListenAddr: cfg.ListenAddr,
@@ -307,7 +334,20 @@ func generateStartup(t *testing.T) {
 		for _, l := range startupMain(t, env) {
 			log = append(log, sub(l))
 		}
-		res = append(res, out{startupCase: c, Derived: dv, Log: log})
+		o := out{startupCase: c, Derived: dv, Log: log}
+		if srv != nil {
+			srv.close()
+			srv.mu.Lock()
+			for _, p := range srv.problems {
+				t.Errorf("startup %s: %s", c.Name, p)
+			}
+			if srv.next != len(c.Vault) {
+				t.Errorf("startup %s: %d of %d Vault answers used", c.Name, srv.next, len(c.Vault))
+			}
+			o.VaultRequests = append([]vtRequest{}, srv.reqs...)
+			srv.mu.Unlock()
+		}
+		res = append(res, o)
 		// t.TempDir's cleanup needs the modes back.
 		for _, f := range c.Files {
 			_ = os.Chmod(filepath.Join(d, f.Path), 0o700)

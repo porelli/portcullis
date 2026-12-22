@@ -12,10 +12,15 @@ path = "src/main.rs"
 # gocompat-copies.sh keeps it byte-identical).
 gocompat = { path = "rust-vendor/gocompat" }
 # The listeners (src/server.rs): forwarder's pins.
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util"] }
 socket2 = { version = "0.6.7", features = ["all"] }
 # Secrets zeroed on drop (config.rs, cli.rs): gocompat's version.
 zeroize = "1.9.1"
+# Go's transport decompresses gzip answers (goclient.rs): raw DEFLATE
+# (pure Rust miniz_oxide backend, no C) under a ported gzip framing.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+# The gzip trailer's CRC-32 (already in flate2's tree).
+crc32fast = "1.5.0"
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).

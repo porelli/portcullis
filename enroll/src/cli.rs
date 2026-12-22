@@ -388,8 +388,12 @@ pub fn post_to(addr: SocketAddr, body: &[u8]) -> io::Result<(u16, Zeroizing<Vec<
             .map(|(_, v)| v.as_slice())
     };
     let mut out = Zeroizing::new(Vec::new());
-    if get(b"content-encoding").is_some_and(|v| !v.is_empty() && v != b"identity") {
-        // Go would decompress; enroll's listeners never compress.
+    // Go's transport decompresses only `Content-Encoding: gzip` (any case,
+    // a body present); every other encoding is read raw, as Go does.
+    // enroll's listeners never compress: a gzip answer is refused.
+    let has_body = !(status == 204 || status == 304 || (100..200).contains(&status))
+        && get(b"content-length") != Some(b"0".as_slice());
+    if has_body && get(b"content-encoding").is_some_and(|v| v.eq_ignore_ascii_case(b"gzip")) {
         return Err(wrap("unsupported Content-Encoding".to_string()));
     }
     if status == 204 || status == 304 || (100..200).contains(&status) {

@@ -113,6 +113,7 @@ var oracleGenerators = []oracleGen{
 	{"http_server", generateServer},
 	{"startup", generateStartup},
 	{"cli_invite", generateCLIInvite},
+	{"vault_transcript", generateVaultTranscript},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to
