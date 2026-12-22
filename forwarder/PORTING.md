@@ -2,6 +2,25 @@
 
 This document tracks the port of the Go forwarder to Rust.
 
+**The Go forwarder is gone (plan Task 9).** The last commit of the port deleted the Go forwarder kept as the oracle
+(`main.go`, `main_test.go`, `go.mod`, `go.sum`), its vector generator (`oracle_test.go`, `TestOracle`) and everything
+that only ran or checked it: the differential harness `tests/forwarder_diff/` (`run.py`, its self-test
+`test_harness.py`, `README.md`; deleted rather than kept with a replay-only mode, since `tests/diff_fixed.rs` replays
+the committed export itself), CI's `forwarder-diff` job and `.github/ci/forwarder-diff.sh`, unit-tests' forwarder Go
+step (vet, gofmt, `go test -race` and the `FORWARDER_ORACLE_CHECK` oracle check), the forwarder's entries in the Go
+cache key and the Dependabot gomod list, and the Go patterns of `.dockerignore`. `.github/ci/porting-go-tests.sh`
+stays for the enroll and wg ports. Every mention of them below is history; the tables are frozen. What they proved
+stays pinned in Rust:
+- the oracle vectors, `tests/vectors/startup.json` and `rust-shared/gocompat/tests/vectors/` (netip, net, syscall
+  errno per arch, log, proxyproto; byte-copied into `rust-vendor/gocompat/`), are fixed expectations now: nothing
+  regenerates or re-checks them against Go, a change to one is a reviewed behaviour change;
+- `tests/vectors/diff_fixed.json`, the export of the harness's last green CI run (51055660818, see below), is a fixed
+  expectation too: `tests/diff_fixed.rs` always replays exactly that file (the local-export override
+  `FORWARDER_DIFF_FIXED` went with the harness) and pins its run id, case and step counts and its sha256 in `PINNED`;
+- `FORWARDER_ORACLE_REQUIRE=1` stays in CI's `cargo test` (forwarder-rust, forwarder.yml): it no longer drives an
+  oracle, it turns the Rust tests' host-precondition skips (no IPv6 loopback, a user that can bind the EACCES
+  vectors' or a replayed case's privileged port) into failures.
+
 ## Go → Rust mapping
 
 | Go | Rust | Tests |
@@ -36,17 +55,17 @@ This document tracks the port of the Go forwarder to Rust.
 | `TestHalfCloseSplice` | `tests/forward.rs::half_close_splice` |
 | `TestEdgeDownClosesClient` | `tests/forward.rs::edge_down_closes_client` |
 
-CI checks the Go-test table: `.github/ci/porting-go-tests.sh forwarder` (job `forwarder-diff`) lists every `func Test…` of `*_test.go` but `TestOracle` (the vector generator) and every literal `t.Run` subtest, and fails on one without a row here.
+While Go existed, CI checked the Go-test table: `.github/ci/porting-go-tests.sh forwarder` (job `forwarder-diff`) listed every `func Test…` of `*_test.go` but `TestOracle` (the vector generator) and every literal `t.Run` subtest, and failed on one without a row here.
 
 ## Differential harness and replay
 
-`tests/forwarder_diff/run.py` (CI job `forwarder-diff`, while Go exists; how to run it: `tests/forwarder_diff/README.md`) runs every case against the Go binary, then the Rust one, on fresh loopback ports, and fails on any difference outside the recorded start-up class (proof bar B; D4: every forwarded byte is an allow, no accepted class for them):
+`tests/forwarder_diff/run.py` (CI job `forwarder-diff`, while Go existed; both deleted in Task 9) ran every case against the Go binary, then the Rust one, on fresh loopback ports, and fails on any difference outside the recorded start-up class (proof bar B; D4: every forwarded byte is an allow, no accepted class for them):
 
 - **start-up**: all 1888 env cases of `tests/vectors/startup.json` a process environment can carry (the other 32 hold a NUL: `startup_vectors` checks those through `config::from_env`); exit code, stderr lines with the log stamp checked (UTC, ±120 s) and replaced by `${STAMP}`, stdout empty; Go and Rust must each equal the vector, and each other except the 21 `recorded` cases (F2 / F3 / D13), where Go must give the record's `go` outcome and Rust the top-level refusal.
 - **sockets** (19 cases, 82 connections): `request_response`, `client_half_close_first`, `edge_half_close_first`, `client_reset_mid_stream`, `edge_reset_mid_stream`, `edge_down`, `edge_queue_full` (the 5 s dial timeout), `slow_edge` (1 MiB, 2 s stall), `many_parallel` (64 connections), `pipelined_early_bytes` (before the edge accepts), `pipelined_before_dial` (before the dial completes), `ipv4_peer` / `ipv6_peer` against `127.0.0.1`, `[::1]`, `[::]` and an empty host. Per connection: the edge's bytes (the PROXY v2 header equal to the one the harness computes from the client's bound port, then exactly the bytes the client sent), the client's bytes (exactly what the edge sent), the connect result, how each end saw the close (`eof` / `reset` / `open`, none when it didn't look), the close class (`immediate` < 1 s after connecting, `5s` 4.5–6 s, `after_edge` < 1 s after the edge's end; anything else is unclassified and fails) and the edge's accepted-connection count; each must also be the case's expected value.
 - **secret scan**: payloads carry `RDSECRET<n>`; it must be on neither side's stderr / stdout, nor in the report, the export or run.py's output (bytes are reported as length + sha256).
 
-`test_harness.py` is its self-test (a Python fake as the Rust side: a dropped last byte, a TCPv6 header for an IPv4 client, a payload on stderr and a lenient start-up each fail; the faithful fake passes; zero cases fails). `tests/diff_fixed.rs` replays an export (`run.py --export`: the Rust side with its inputs in order) through the real binary and requires every recorded item back exactly;.
+`test_harness.py` is its self-test (a Python fake as the Rust side: a dropped last byte, a TCPv6 header for an IPv4 client, a payload on stderr and a lenient start-up each fail; the faithful fake passes; zero cases fails). `tests/diff_fixed.rs` replays an export (`run.py --export`: the Rust side with its inputs in order) through the real binary and requires every recorded item back exactly.
 
 **The committed export is now fixed expectations** (`tests/vectors/diff_fixed.json`): CI run 51055660818 (seed 51055660818, head commit ea469667), 1907 cases (1888 start-up, 21 of them recorded deny-side; 19 socket, 82 connections), 4619 steps, sha256 `af924fc4de0d18dc6d402bd10cd6ded455620fb816127e3f9604eca178d3a2f0`. The replay is pinned to that run, its counts and its digest in `PINNED`. Nothing regenerates the vectors: a change to them is a reviewed behaviour change.
 
@@ -63,7 +82,7 @@ The harness found no difference between Go 1.27.4 and the Rust forwarder (local 
 - **Backlog as `maxListenerBacklog`** (sock_linux.go:33): the first field of `/proc/sys/net/core/somaxconn`'s first line, Go's `dtoi` (parse.go:130); missing, unreadable, 0, unparsable or ≥ 0xFFFFFF → `syscall.SOMAXCONN` = 128 (zerrors_linux_amd64.go:999, zerrors_linux_arm64.go:1216). Above 65535 `maxAckBacklog` (sock_linux.go:20) caps at 2^32-1 on Linux ≥ 4.1, which a value below 0xFFFFFF never reaches.
 - **`::` listens as `0.0.0.0`.** A host of exactly `::` gets `0.0.0.0` appended (ipsock.go:293-299, issue 18806) and `addrs.first(isIPv4)` (dial.go:910) picks it: the family follows 0.0.0.0 and the error text reads `listen tcp 0.0.0.0:443` for `[::]:443` (pinned in `startup.json`). `[::ffff:0.0.0.0]` prints `0.0.0.0` too (`IP.String` of a mapped address).
 - **Ports: only a name refuses (F2).** Go checks the port before the host (`internetAddrList`, ipsock.go:261 before :284). `parse_port`'s `Service` (a name `parsePort` would look up) refuses with exit 2 and the FORWARDER_LISTEN text; a value it reads as a number (`+1`, `-0`, the uint32 wrap `:429496730043` → 443) listens exactly as Go; `Invalid` is Go's `listen tcp: address <port>: invalid port`, exit 1 (lookup.go:431).
-- **Fail closed in CI.** `FORWARDER_ORACLE_REQUIRE=1` (ci.yml: the oracle CHECK in unit-tests, `cargo test` in forwarder-rust) turns the oracle's host-precondition skips (syscall_errno, startup) and the Rust tests' EACCES skips into failures.
+- **Fail closed in CI.** `FORWARDER_ORACLE_REQUIRE=1` (ci.yml: `cargo test` in forwarder-rust; until Task 9 also the oracle CHECK in unit-tests) turns the Rust tests' host-precondition skips (EACCES, IPv6 loopback, the replay's skipped cases) into failures (it did the same for the oracle's syscall_errno / startup skips while Go existed).
 - **SO_REUSEADDR** is set on every listener, as Go's `setDefaultListenerSockopts` (sockopt_linux.go:26-29).
 - **Environment bytes.** Go's getenv gives bytes; Rust reads the variables with `var_os` and a lossy UTF-8 conversion. A value that isn't UTF-8 can only fail the checks (U+FFFD is no address, digit or port name), so it is always a refusal. A NUL can't be in a process environment at all: `startup_vectors` checks the 32 NUL vectors through `config::from_env`.
 - **Header addresses at accept.** Go's `netFD.accept` (net/fd_unix.go:162-163) records the peer from accept(2) and the local address from getsockname at accept time, and `forward` reads those cached values after the dial. Rust's `serve` takes the peer from `accept` and `local_addr()` right after it and passes both to `forward_from`, never `peer_addr()` after the dial (getpeername fails with ENOTCONN once the client has reset, which Go never sees: `client_reset_before_dial_closes_both` checks the header of a reset client).

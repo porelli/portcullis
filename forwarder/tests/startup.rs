@@ -1,6 +1,6 @@
-//! Start-up as Go's `run()` (forwarder/main.go): the two usage texts, the
+//! Start-up as Go's `run()` (the deleted main.go): the two usage texts, the
 //! listen errors and the start log line, pinned by the Go oracle's
-//! `tests/vectors/startup.json` (forwarder/oracle_test.go `generateStartup`).
+//! `tests/vectors/startup.json` (its `generateStartup`, a fixed expectation).
 
 #![allow(
     clippy::expect_used,

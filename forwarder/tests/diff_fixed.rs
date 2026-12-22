@@ -1,25 +1,25 @@
 //! The differential harness's export replayed (design "After Go is
-//! deleted: fixed-vector replay"): `tests/forwarder_diff/run.py --export`
-//! writes every case it ran with the inputs in order (env, steps) and what
-//! the Rust forwarder did; this test starts the real binary
-//! (`CARGO_BIN_EXE_forwarder`) per case with the recorded env, drives the
-//! recorded steps with its own fake edge and clients (every socket on
-//! loopback) and requires every recorded item back exactly: exit code,
-//! stderr lines (the log stamp checked and replaced by `${STAMP}`), stdout,
-//! the edge's accepted connections, and per connection the connect result,
-//! the edge's bytes (the PROXY header's two ports zeroed after checking
-//! they are this run's client and listen ports), the client's bytes, how
-//! each end saw the close and the close class. Secret scan: no `RDSECRET`
-//! marker on the forwarder's stderr or stdout.
+//! deleted: fixed-vector replay"): the harness (`run.py --export`, deleted
+//! with the Go forwarder, see PORTING.md) wrote every case it ran with the
+//! inputs in order (env, steps) and what the Rust forwarder did; this test
+//! starts the real binary (`CARGO_BIN_EXE_forwarder`) per case with the
+//! recorded env, drives the recorded steps with its own fake edge and
+//! clients (every socket on loopback) and requires every recorded item
+//! back exactly: exit code, stderr lines (the log stamp checked and
+//! replaced by `${STAMP}`), stdout, the edge's accepted connections, and
+//! per connection the connect result, the edge's bytes (the PROXY header's
+//! two ports zeroed after checking they are this run's client and listen
+//! ports), the client's bytes, how each end saw the close and the close
+//! class. Secret scan: no `RDSECRET` marker on the forwarder's stderr or
+//! stdout.
 //!
-//! The step language and the classes are run.py's (its `run_side`); the
-//! two must stay one definition (tests/forwarder_diff/README.md).
+//! The step language and the classes were run.py's (its `run_side`); this
+//! file is now their only definition.
 //!
 //! `tests/vectors/diff_fixed.json` is the export of the last green CI run
-//! of the harness against Go (plan Task 8): fixed expectations, never
-//! regenerated; `PINNED` holds its run id, case and step counts and its
-//! sha256. A local export replays with
-//! `FORWARDER_DIFF_FIXED=<file> cargo test --test diff_fixed`.
+//! of the harness against Go, a fixed expectation: nothing regenerates it,
+//! and its run id, case and step counts and its sha256 are pinned in
+//! `PINNED`.
 
 #![allow(
     clippy::expect_used,
@@ -912,20 +912,8 @@ mod linux {
     }
 
     pub fn replay() {
-        // FORWARDER_DIFF_FIXED replays a local export and skips PINNED: for
-        // local runs only. CI must never set it (GitHub Actions sets CI=true;
-        // .github/ci/forwarder-diff.sh greps the workflows for it too).
-        let path = match std::env::var("FORWARDER_DIFF_FIXED") {
-            Ok(p) => {
-                assert!(
-                    std::env::var_os("CI").is_none(),
-                    "FORWARDER_DIFF_FIXED is set under CI: the override is for local runs only"
-                );
-                p
-            }
-            Err(_) => EXPORT.to_string(),
-        };
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let path = EXPORT;
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
         assert!(
             !text.contains("RDSECRET"),
             "secret scan: {path} carries a payload marker"
@@ -956,19 +944,17 @@ mod linux {
             export["counts"]["steps"].as_u64(),
             u64::try_from(steps).ok()
         );
-        if path == EXPORT {
-            let (id, n, s, sum) = PINNED;
-            assert_eq!(
-                (run_id, cases.len(), steps),
-                (id, n, s),
-                "the committed export"
-            );
-            assert_eq!(
-                hex(&Sha256::digest(text.as_bytes())),
-                sum,
-                "sha256 of the committed export"
-            );
-        }
+        let (id, n, s, sum) = PINNED;
+        assert_eq!(
+            (run_id, cases.len(), steps),
+            (id, n, s),
+            "the committed export"
+        );
+        assert_eq!(
+            hex(&Sha256::digest(text.as_bytes())),
+            sum,
+            "sha256 of the committed export"
+        );
         let ipv6 = have_ipv6();
         let failures = Mutex::new(Vec::new());
         let skipped = AtomicUsize::new(0);

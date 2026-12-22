@@ -9,7 +9,7 @@
 # Rust cell, fails. A t.Run whose name isn't a string literal can't be
 # listed: it is printed as a note (the brief's contract covers literals).
 # Fail closed: no test file, no table or zero tests found is a failure.
-# CI forwarder-diff (forwarder); later enroll and wg.
+# Used by the enroll and wg ports (the forwarder's Go is gone).
 set -euo pipefail
 dir="${1:?usage: porting-go-tests.sh <dir>}"
 porting="$dir/PORTING.md"

@@ -580,9 +580,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'forwarder/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('enroll/**/*.go', 'domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'forwarder/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('enroll/**/*.go', 'domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'forwarder/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: enroll unit tests
         working-directory: enroll
         env:
@@ -638,17 +638,6 @@ jobs:
           # Reads ../tests/vpn_json_vectors.json (the Hub's byte copy).
           test -s ../tests/vpn_json_vectors.json
           CGO_ENABLED=1 go test -race ./...
-      - name: forwarder unit tests (PROXY v2 forwarder image)
-        working-directory: forwarder
-        run: |
-          go mod verify
-          go vet ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          CGO_ENABLED=0 go build -o /dev/null .
-          CGO_ENABLED=1 go test -race ./...
-          # REQUIRE: a generator skipped for a host precondition (linux,
-          # non-root, ip_unprivileged_port_start > 443, ::1, GOARCH) fails.
-          FORWARDER_ORACLE_REQUIRE=1 FORWARDER_ORACLE_CHECK=1 go test -v -run TestOracle ./...
       - name: mailctl unit tests (config, the Hub API guard, the JMAP envelope, the schema snapshot, spam rules; contract §19)
         working-directory: mailctl
         run: |
@@ -911,43 +900,6 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-
-  # The forwarder's differential harness while Go exists (pass bar B; tests/forwarder_diff/,
-  # .github/ci/forwarder-diff.sh): Go 1.27.4 against the Rust binary, seed = the run id.
-  forwarder-diff:
-    needs: jobs-input
-    if: >-
-      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
-      || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-diff ')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Rust toolchain
-        run: bash .github/ci/rust-toolchain.sh forwarder
-      - name: Restore Cargo cache
-        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      - name: Build both, oracle check, PORTING check, self-test, harness
-        env:
-          FORWARDER_DIFF_SEED: ${{ github.run_id }}
-        run: bash .github/ci/forwarder-diff.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: forwarder-diff
-          path: forwarder-diff-*.json
-          if-no-files-found: ignore
 
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the

@@ -3,7 +3,4 @@
 target/
 rust-vendor/*/target/
 rust-vendor/*/tests/
-*.go
-go.mod
-go.sum
 tests/

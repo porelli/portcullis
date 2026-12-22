@@ -1,4 +1,4 @@
-//! forward, splice and serve as Go's (forwarder/main.go `serve`, `forward`,
+//! forward, splice and serve as Go's (the deleted main.go `serve`, `forward`,
 //! `splice`): the three Go tests of main_test.go (`TestForwardsWithHeader`,
 //! `TestHalfCloseSplice`, `TestEdgeDownClosesClient`) and the plan's
 //! Review Focus cases. Every socket is on loopback.
