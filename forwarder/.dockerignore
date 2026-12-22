@@ -1,4 +1,8 @@
+# The image builds from Cargo.*, rust-toolchain.toml, src/ and rust-vendor/
+# (Dockerfile). Ignore what it never copies.
 target/
+rust-vendor/*/target/
+rust-vendor/*/tests/
 *.go
 go.mod
 go.sum
