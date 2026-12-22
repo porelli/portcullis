@@ -52,7 +52,7 @@ var pageExprDefaults = map[string]string{
 func pageCallSites(t *testing.T) []pageSite {
 	fset := gotoken.NewFileSet()
 	var sites []pageSite
-	renders := 0
+	renders, executes, templateRefs := 0, 0, 0
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,57 @@ func pageCallSites(t *testing.T) []pageSite {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Inspect visits a node before its children (and calls back with
+		// nil after them): stack is the path to n, callFuns holds every
+		// call's Fun before its selector is reached, writes every name a
+		// declaration or an assignment sets before that name is reached.
+		var stack []ast.Node
+		callFuns := map[ast.Expr]bool{}
+		writes := map[*ast.Ident]bool{}
 		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			stack = append(stack, n)
+			fn := ""
+			for i := len(stack) - 1; i >= 0; i-- {
+				if fd, ok := stack[i].(*ast.FuncDecl); ok {
+					fn = fd.Name.Name
+					break
+				}
+			}
+			switch n := n.(type) {
+			case *ast.ValueSpec:
+				for _, id := range n.Names {
+					writes[id] = true
+				}
+			case *ast.AssignStmt:
+				for _, e := range n.Lhs {
+					if id, ok := e.(*ast.Ident); ok {
+						writes[id] = true
+					}
+				}
+			case *ast.SelectorExpr:
+				if n.Sel.Name == "page" && !callFuns[n] {
+					t.Fatalf("pages: page used other than called at %s", fset.Position(n.Pos()))
+				}
+			case *ast.Ident:
+				if n.Name == "templates" && !writes[n] {
+					templateRefs++
+					if fn != "render" {
+						t.Fatalf("pages: templates read outside render at %s", fset.Position(n.Pos()))
+					}
+				}
+			case *ast.CallExpr:
+				callFuns[n.Fun] = true
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ExecuteTemplate" || sel.Sel.Name == "Execute") {
+					executes++
+					if fn != "render" {
+						t.Fatalf("pages: a template executed outside render at %s", fset.Position(n.Pos()))
+					}
+				}
+			}
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -83,6 +133,9 @@ func pageCallSites(t *testing.T) []pageSite {
 			st, ok := call.Args[1].(*ast.SelectorExpr)
 			if !ok || pageStatuses[st.Sel.Name] == 0 {
 				t.Fatalf("pages: unknown status at %s", fset.Position(call.Pos()))
+			}
+			if pkg, ok := st.X.(*ast.Ident); !ok || pkg.Name != "http" {
+				t.Fatalf("pages: the status is not an http.Status name at %s", fset.Position(call.Pos()))
 			}
 			lit, ok := call.Args[2].(*ast.CompositeLit)
 			if !ok {
@@ -116,6 +169,9 @@ func pageCallSites(t *testing.T) []pageSite {
 	}
 	if renders != 1 || len(sites) == 0 {
 		t.Fatalf("pages: %d render calls (want 1, in page) and %d page calls", renders, len(sites))
+	}
+	if executes != 1 || templateRefs != 1 {
+		t.Fatalf("pages: %d template executions and %d reads of templates (want one each, in render)", executes, templateRefs)
 	}
 	return sites
 }
