@@ -279,10 +279,8 @@ jobs:
         run: bash .github/automerge/test.sh
       - name: CI flake re-run tests (fake gh / curl; tests/test_flake_rerun.sh)
         run: bash tests/test_flake_rerun.sh
-      - name: Rust container check rules (tests/test_rust_container_check.sh)
-        run: bash tests/test_rust_container_check.sh
-      - name: Rust image file check rules (tests/test_rust_image_files.py)
-        run: python3 tests/test_rust_image_files.py
+      - name: Rust image / container check rules
+        run: bash tests/test_rust_container_check.sh && python3 tests/test_rust_image_files.py
       - name: realm export fits Keycloak's columns
         run: |
           # Most Keycloak columns are varchar(255) (an import with a longer
@@ -817,29 +815,14 @@ jobs:
       - name: Format check
         working-directory: group-gate
         run: cargo fmt --check
-      # The security lints (group-gate/SECURITY.md "Lints") live in the
-      # crate's [lints] table, which must equal the shared
-      # .github/ci/rust-lints.toml (every Rust crate carries the same one);
-      # clippy below turns each into an error (-D warnings).
-      - name: Shared Rust lints
-        run: bash .github/ci/rust-hardening.sh lints group-gate
-      - name: Clippy
-        working-directory: group-gate
-        run: cargo clippy --locked --all-targets -- -D warnings
-      # Supply chain (group-gate/SECURITY.md): the repo's deny.toml on
-      # Cargo.lock and fuzz/Cargo.lock — any RustSec advisory (vulnerable,
-      # unmaintained, unsound), a yanked crate, a license outside the allow
-      # list, a source other than crates.io fails. cargo-deny is the pinned
-      # release, sha256-checked (.github/ci/rust-tools.env).
-      - name: Install cargo-deny (pinned, sha256-checked)
-        run: bash .github/ci/rust-hardening.sh install-deny
-      - name: cargo deny check
-        run: bash .github/ci/rust-hardening.sh deny group-gate
-      # The fuzz build resolves the shipping versions (fuzz/Cargo.lock has
-      # every Cargo.lock version), and the committed seeds are what
-      # fuzz/make_seeds.py writes from the test vectors.
-      - name: fuzz lock and seeds
+      # group-gate/SECURITY.md: [lints] = .github/ci/rust-lints.toml, cargo
+      # deny (pinned, sha256), fuzz/Cargo.lock has every shipping version,
+      # the seeds are make_seeds.py's output.
+      - name: Rust hardening (lints, cargo deny, fuzz lock, seeds)
         run: |
+          bash .github/ci/rust-hardening.sh lints group-gate
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny group-gate
           bash .github/ci/rust-hardening.sh locks group-gate
           bash .github/ci/rust-hardening.sh seeds group-gate
       # Includes tests/diff_fixed.rs: every answer of the last green
@@ -855,9 +838,7 @@ jobs:
         run: docker build -t portcullis-group-gate:test .
       - name: The image's /data is 10003:10001 0750
         run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
-      # The binary alone (no shell, libc or CA bundle), as 10003:10003, a
-      # root-owned static ELF with a non-executable stack and full RELRO,
-      # nothing setuid / setgid (the image's own layers).
+      # group-gate/SECURITY.md "Container".
       - name: The image is the static binary alone, non-root
         run: bash .github/ci/rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data
       - name: Save Cargo cache
@@ -869,16 +850,8 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-  # Fuzzing (group-gate/SECURITY.md "Fuzzing"): every cargo-fuzz target of
-  # group-gate/fuzz (the attacker-facing parsers: client-certificate
-  # headers, DER certificates / CRLs, the access token, request paths and
-  # hosts, the public guard's cookies / query, sign-in rules, the Hub's
-  # documents, the CRL server's HTTP answers, and whole forward-auth
-  # requests through handler::decide) for 60 s each from its seed corpus
-  # (fuzz/seeds/, built from the test vectors), with debug assertions on.
-  # The pinned nightly + cargo-fuzz (sha256): .github/ci/rust-tools.env. A
-  # crash uploads its input; add it under fuzz/regressions/<target>/ with
-  # the fix (tests/fuzz_regressions.rs replays those on every cargo test).
+  # group-gate/SECURITY.md "Fuzzing": each cargo-fuzz target 60 s from its
+  # seeds; a crash input goes to fuzz/regressions/<target>/ with its fix.
   gate-fuzz:
     needs: jobs-input
     if: >-
@@ -1699,19 +1672,8 @@ jobs:
             done
           done
           echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy"
-          # group-gate as it runs (group-gate/SECURITY.md "Container"): the
-          # spec's user, groups, networks, limits, tmpfs and mount allowlist
-          # (each with its RW flag); read-only root, no capability,
-          # no-new-privileges, nothing privileged / host-namespaced /
-          # unconfined / published, no device (tests/test_rust_container_check.sh).
-          GG_IDS="$(docker compose ps -q group-gate)"
-          [ "$(wc -w <<<"$GG_IDS")" -eq 1 ] || { echo "FAIL: want exactly one group-gate container, got: $GG_IDS"; exit 1; }
-          docker inspect "$GG_IDS" > "$RUNNER_TEMP/group-gate-inspect.json"
-          # The named volumes it mounts (driver local, no bind options).
-          jq -r '.[0].Mounts[] | select(.Type == "volume") | .Name' "$RUNNER_TEMP/group-gate-inspect.json" \
-            | xargs -r docker volume inspect > "$RUNNER_TEMP/group-gate-volumes.json"
-          bash .github/ci/rust-container-check.sh .github/ci/container-specs/group-gate.json \
-            "$RUNNER_TEMP/group-gate-inspect.json" "$RUNNER_TEMP/group-gate-volumes.json"
+          # group-gate as it runs (group-gate/SECURITY.md "Container").
+          bash .github/ci/rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate
 
           TRAEFIK_CID=$(docker compose ps -q traefik)
           GOT_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis-proxy").IPAddress}}' "$TRAEFIK_CID")

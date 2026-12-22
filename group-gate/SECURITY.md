@@ -10,8 +10,8 @@ summary.
 
 | Defence | What it stops | Where | Checked by |
 |---|---|---|---|
-| Supply chain (cargo-deny) | known-vulnerable, unmaintained, unsound or yanked crates; non-crates.io sources; incompatible licences | `/deny.toml` (repo root, shared) | CI `gate-rust` "cargo deny check" |
-| Security lints | panics on input, silent overflow / truncation, unsafe code | `[lints]` in `Cargo.toml` = `/.github/ci/rust-lints.toml` | CI `gate-rust` "Shared Rust lints" + "Clippy" |
+| Supply chain (cargo-deny) | known-vulnerable, unmaintained, unsound or yanked crates; non-crates.io sources; incompatible licences | `/deny.toml` (repo root, shared) | CI `gate-rust` "Rust hardening (lints, cargo deny, fuzz lock, seeds)" |
+| Security lints | panics on input, silent overflow / truncation, unsafe code | `[lints]` in `Cargo.toml` = `/.github/ci/rust-lints.toml` | CI `gate-rust` "Rust hardening (lints, cargo deny, fuzz lock, seeds)" + "Clippy" |
 | Fuzzing | crashes, hangs and invariant breaks in the attacker-facing parsers | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `gate-fuzz` (60 s a target); `cargo test` replays seeds and regressions |
 | Container | a foothold after a compromise | `Dockerfile` (scratch), compose / chart wiring | CI `gate-rust` image check, `build-and-test` runtime check, `tests/k8s_hardening.py` |
 
@@ -223,9 +223,10 @@ the Hub's, not the client's, and `pyre`'s size limits bound it.)
   published port and no engine socket. CI unit-tests checks the baseline on
   every service. build-and-test now also checks the running container
   against `.github/ci/container-specs/group-gate.json`
-  (`.github/ci/rust-container-check.sh`, given `docker inspect` of the one
-  group-gate container — the step fails unless `compose ps -q` names
-  exactly one — and `docker volume inspect` of its volumes):
+  (`rust-hardening.sh container`, which fails unless `docker compose ps -q`
+  names exactly one group-gate container, then gives
+  `.github/ci/rust-container-check.sh` its `docker inspect` and the
+  `docker volume inspect` of its volumes):
   - the user and groups, read-only root, no capability, no-new-privileges,
     not privileged;
   - a named network only: no host or `container:` network, PID, IPC,

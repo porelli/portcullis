@@ -2,7 +2,8 @@
 #
 # rust-hardening.sh — the Rust hardening checks, shared by every Rust crate
 # of this repo (group-gate today; enroll, wg, mcp-gate when ported). CI job
-# gate-rust runs them; group-gate/SECURITY.md documents them.
+# gate-rust runs them (one step), gate-fuzz the fuzzing, build-and-test
+# `container`; group-gate/SECURITY.md documents them.
 #
 #   install-deny            cargo-deny (rust-tools.env's version), sha256-checked
 #   install-fuzz            the pinned nightly (rustup) + cargo-fuzz, sha256-checked
@@ -15,6 +16,10 @@
 #                           code that ships; a fuzz-only dependency may add
 #                           another semver range of a shared crate)
 #   seeds <crate-dir>       fuzz/seeds/ = what fuzz/make_seeds.py writes
+#   container <spec> <svc>  the one running container of compose service
+#                           <svc> (docker inspect + docker volume inspect of
+#                           its volumes) against <spec>
+#                           (rust-container-check.sh; CI build-and-test)
 #   fuzz <crate-dir> <secs> build every fuzz target (debug assertions on) and
 #                           run each for <secs> seconds from its seed corpus;
 #                           a crash fails, its input is kept under
@@ -73,7 +78,22 @@ install_deny() {
   "$d/bin/cargo-deny" --version
 }
 
-install_fuzz() {
+install_container() {
+  local spec="${1:?spec.json}" svc="${2:?compose service}" ids
+  ids="$(docker compose ps -q "$svc")"
+  [ "$(wc -w <<<"$ids")" -eq 1 ] || { echo "FAIL: want exactly one $svc container, got: ${ids:-none}" >&2; exit 1; }
+  # Global, not local: the EXIT trap runs after this function returned.
+  CONTAINER_TMP="$(mktemp -d)"
+  trap 'rm -rf -- "$CONTAINER_TMP"' EXIT
+  docker inspect "$ids" > "$CONTAINER_TMP/inspect.json"
+  # Its named volumes: driver local, no bind options.
+  jq -r '.[0].Mounts[] | select(.Type == "volume") | .Name' "$CONTAINER_TMP/inspect.json" \
+    | xargs -r docker volume inspect > "$CONTAINER_TMP/volumes.json"
+  [ -s "$CONTAINER_TMP/volumes.json" ] || echo '[]' > "$CONTAINER_TMP/volumes.json"
+  bash "$here/rust-container-check.sh" "$spec" "$CONTAINER_TMP/inspect.json" "$CONTAINER_TMP/volumes.json" "$root"
+}
+
+fuzz() {
   need_linux_x86_64
   local d v dl nightly
   d="$(tools_dir)"
@@ -214,6 +234,7 @@ case "$cmd" in
   lints) lints "$@" ;;
   locks) locks "$@" ;;
   seeds) seeds "$@" ;;
+  container) container "$@" ;;
   fuzz) fuzz "$@" ;;
-  *) echo "usage: rust-hardening.sh install-deny|install-fuzz|deny <crate>|lints <crate>|locks <crate>|seeds <crate>|fuzz <crate> <secs>" >&2; exit 2 ;;
+  *) echo "usage: rust-hardening.sh install-deny|install-fuzz|deny <crate>|lints <crate>|locks <crate>|seeds <crate>|container <spec> <svc>|fuzz <crate> <secs>" >&2; exit 2 ;;
 esac
