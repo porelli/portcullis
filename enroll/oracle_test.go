@@ -116,6 +116,10 @@ var oracleGenerators = []oracleGen{
 	{"vault_transcript", generateVaultTranscript},
 	{"ldap_transcript", generateLDAPTranscript},
 	{"keycloak_transcript", generateKeycloakTranscript},
+	{"jose", generateJose},
+	{"valid_landing", generateValidLanding},
+	{"client_ip", generateClientIP},
+	{"rate_limit", generateRateLimit},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to
