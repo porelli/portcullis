@@ -25,7 +25,7 @@ This document tracks the port of the Go `enroll/` component to Rust (plan `docs/
 
 ## Go test → Rust test mapping
 
-All 60 `func Test…` of `enroll/*_test.go` (no `t.Run` subtests today, ruling E2). The Rust cell names the task that ports it until it is ported.
+All 60 `func Test…` of `enroll/*_test.go` and Task 2's three oracle / diffharness tests (no `t.Run` subtests today, ruling E2). The Rust cell names the task that ports it until it is ported.
 
 | Go test | Rust test |
 |---------|-----------|
@@ -89,6 +89,9 @@ All 60 `func Test…` of `enroll/*_test.go` (no `t.Run` subtests today, ruling E
 | `TestVaultAuthRetriesOnForbidden` | TODO (Task 8; `vault_auth_test.go`) |
 | `TestVaultAuthNoCredentialsNoFallback` | TODO (Task 8; `vault_auth_test.go`) |
 | `TestVaultClientIgnoresEnvToken` | TODO (Task 8; `vault_auth_test.go`) |
+| `TestStableJSON` | TODO (Task 3; the Rust vector reader reads the oracle's stable JSON, `oracle_test.go`) |
+| `TestDiffharnessClock` | TODO (Task 19; the `test-hooks` file clock reaches every clock hook, `diffharness_test.go`) |
+| `TestDiffharnessClockFatal` | TODO (Task 19; a missing or malformed `test-hooks` clock file is fatal, `diffharness_test.go`) |
 
 `.github/ci/porting-go-tests.sh enroll` checks this table (every Go test has a row with a non-empty Rust cell).
 

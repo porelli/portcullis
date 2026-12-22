@@ -12,8 +12,16 @@
 //
 // The committed vectors are seed 1: CHECK always uses seed 1, OUT honours
 // ENROLL_DIFF_SEED (default 1) and refuses any other seed into the
-// committed directories. Each generator draws from its own PCG stream
-// (oracleRand), so adding a generator never shifts another's corpus.
+// committed directories. "gocompat/<x>" vectors go to the shared crate's
+// committed directory only when OUT is enroll/ itself (seed 1); any other
+// OUT gets them under <OUT>/gocompat/tests/vectors. Each generator draws
+// from its own PCG stream (oracleRand), so adding a generator never
+// shifts another's corpus.
+//
+// CHECK also fails on a file under enroll/tests/vectors that this run
+// didn't write (stale), except oracleNonVectors, and when nothing was
+// written. The shared gocompat directory is not globbed here: the
+// forwarder's oracle writes there too (Task 3 adds an ownership guard).
 //
 // The test is skipped when neither ENROLL_ORACLE_OUT nor ENROLL_ORACLE_CHECK
 // is set.
@@ -38,10 +46,20 @@ var oracle struct {
 	check bool
 	root  string // enroll's vectors go to <root>/tests/vectors
 	// gocompat is where "gocompat/<x>" names go: the committed shared
-	// directory (OUT, seed 1), a temp dir (CHECK) or <root>/gocompat/tests/vectors
-	// (OUT, another seed).
+	// directory (OUT = enroll/, seed 1), else <root>/gocompat/tests/vectors
+	// (CHECK: root is a temp dir).
 	gocompat string
 	seed     uint64
+	// written: every name writeVectors wrote this run.
+	written map[string]bool
+}
+
+// oracleNonVectors: files under enroll/tests/vectors that are not oracle
+// output, so CHECK's stale-file rule leaves them alone. A name ending in
+// "/" is a whole directory.
+var oracleNonVectors = []string{
+	"accepted/",       // deny-side cases pinned by hand / the harness (Task 19)
+	"diff_fixed.json", // the harness's last green run (Task 22)
 }
 
 // committedGocompat is the shared crate's vector directory, from enroll/
@@ -60,33 +78,77 @@ func TestOracle(t *testing.T) {
 
 	oracle.check = check
 	oracle.seed = 1
+	oracle.written = map[string]bool{}
 	if check {
-		tmp := t.TempDir()
-		oracle.root = tmp
-		oracle.gocompat = filepath.Join(tmp, "gocompat", "tests", "vectors")
+		oracle.root = t.TempDir()
+		oracle.gocompat = filepath.Join(oracle.root, "gocompat", "tests", "vectors")
 	} else {
 		oracle.seed = seedFromEnv(t)
 		oracle.root = outDir
-		oracle.gocompat = committedGocompat
-		if oracle.seed != 1 {
-			// The committed vectors are seed 1: another seed never
-			// writes into enroll/ or the shared crate's directory.
-			wd, err := os.Getwd()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if sameDir(t, outDir, wd) {
-				t.Fatalf("oracle: ENROLL_DIFF_SEED=%d with ENROLL_ORACLE_OUT = the committed directory %s is refused; use another directory", oracle.seed, wd)
-			}
+		wd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		committed := sameDir(t, outDir, wd)
+		if committed && oracle.seed != 1 {
+			// The committed vectors are seed 1.
+			t.Fatalf("oracle: ENROLL_DIFF_SEED=%d with ENROLL_ORACLE_OUT = the committed directory %s is refused; use another directory", oracle.seed, wd)
+		}
+		if committed {
+			oracle.gocompat = committedGocompat
+		} else {
 			oracle.gocompat = filepath.Join(outDir, "gocompat", "tests", "vectors")
 			if sameDir(t, oracle.gocompat, committedGocompat) {
-				t.Fatalf("oracle: ENROLL_DIFF_SEED=%d would write into the committed %s; use another directory", oracle.seed, committedGocompat)
+				t.Fatalf("oracle: ENROLL_ORACLE_OUT=%s would put gocompat vectors into the committed %s; use ENROLL_ORACLE_OUT=$PWD from enroll/ or another directory", outDir, committedGocompat)
 			}
 		}
 		t.Logf("oracle: ENROLL_DIFF_SEED=%d", oracle.seed)
 	}
 
 	t.Run("version", generateVersion)
+
+	if len(oracle.written) == 0 {
+		t.Fatal("oracle: no generator wrote a vector")
+	}
+	if check {
+		checkNoStaleVectors(t)
+	}
+}
+
+// checkNoStaleVectors: every file under enroll/tests/vectors was written by
+// this run or is in oracleNonVectors.
+func checkNoStaleVectors(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join("tests", "vectors")
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		for _, n := range oracleNonVectors {
+			if rel == n || (strings.HasSuffix(n, "/") && (rel+"/" == n || strings.HasPrefix(rel, n))) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name, ok := strings.CutSuffix(rel, ".json")
+		if !ok || !oracle.written[name] {
+			t.Errorf("check mode: %s is not written by any generator (stale; delete it or add it to oracleNonVectors)", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("check mode: %s: %v", dir, err)
+	}
 }
 
 // sameDir reports whether a and b name the same directory (symlinks and
@@ -146,7 +208,8 @@ func stableJSON(v any) ([]byte, error) {
 
 // writeVectors writes v as stable JSON to vectorPath(name); in CHECK mode
 // (a temp dir) it then compares the file byte for byte with the committed
-// one.
+// one. json.Marshal replaces invalid UTF-8 with U+FFFD and escapes <, >
+// and &, so byte strings travel as hex or base64, never as JSON strings.
 func writeVectors(t *testing.T, name string, v any) {
 	t.Helper()
 	if name == "" || strings.Contains(name, "..") || strings.HasSuffix(name, ".json") || filepath.IsAbs(name) {
@@ -156,6 +219,10 @@ func writeVectors(t *testing.T, name string, v any) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if oracle.written[name] {
+		t.Fatalf("oracle: vector %q written twice", name)
+	}
+	oracle.written[name] = true
 	path := vectorPath(name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
