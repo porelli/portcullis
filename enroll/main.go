@@ -95,21 +95,21 @@ func startupURLProblem(name, raw string) string {
 }
 
 // ldapURLProblem is startupURLProblem for LLDAP_URL as go-ldap's DialURL
-// reads it (parseLDAPURL): an ldapi:// host is path-unescaped, not parsed
-// as a URL authority, so an '@' in it is the user information there.
+// reads it (parseLDAPURL): an ldapi:// address is not parsed as a URL
+// authority — its host is path-unescaped into a socket path and the rest
+// (the old ldapi:///<path> form's path too) can reach dial errors — so an
+// '@' anywhere in the unescaped remainder (%40 included) is the user
+// information there, and a remainder that doesn't unescape is invalid.
 func ldapURLProblem(raw string) string {
 	const ldapi = "ldapi://"
 	if !strings.HasPrefix(raw, ldapi) {
 		return startupURLProblem("LLDAP_URL", raw)
 	}
-	host := raw[len(ldapi):]
-	if i := strings.IndexByte(host, '/'); i >= 0 {
-		host = host[:i]
-	}
-	if _, err := url.PathUnescape(host); err != nil {
+	rest, err := url.PathUnescape(raw[len(ldapi):])
+	if err != nil {
 		return "LLDAP_URL is not a valid URL"
 	}
-	if strings.Contains(host, "@") {
+	if strings.Contains(rest, "@") {
 		return "LLDAP_URL must not carry user information"
 	}
 	return ""

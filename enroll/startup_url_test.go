@@ -29,6 +29,10 @@ func TestStartupRefusesURLCredentials(t *testing.T) {
 		{"LLDAP_URL", "ldap://u:RDSECRETLDAP@%zz", "LLDAP_URL is not a valid URL"},
 		{"LLDAP_URL", "ldapi://u:RDSECRETLDAP@%2Frun%2Fldapi", "LLDAP_URL must not carry user information"},
 		{"LLDAP_URL", "ldapi://RDSECRETLDAP%zz", "LLDAP_URL is not a valid URL"},
+		{"LLDAP_URL", "ldapi://u%3ARDSECRETLDAP%40%2Frun%2Fldapi", "LLDAP_URL must not carry user information"},
+		{"LLDAP_URL", "ldapi:///run/u:RDSECRETLDAP@ldapi", "LLDAP_URL must not carry user information"},
+		{"LLDAP_URL", "ldapi:///run/RDSECRETLDAP%40ldapi", "LLDAP_URL must not carry user information"},
+		{"LLDAP_URL", "ldapi:///run/RDSECRETLDAP%zz", "LLDAP_URL is not a valid URL"},
 		{"KEYCLOAK_URL", "http://kc:RDSECRETKC@keycloak:8080", "KEYCLOAK_URL must not carry user information"},
 		{"KEYCLOAK_URL", "http://RDSECRETKC@keycloak:8080", "KEYCLOAK_URL must not carry user information"},
 		{"KEYCLOAK_URL", "http://u:RDSECRETKC@[::1", "KEYCLOAK_URL is not a valid URL"},
@@ -74,7 +78,7 @@ func TestStartupURLAccepted(t *testing.T) {
 			t.Errorf("%q: %s", v, p)
 		}
 	}
-	for _, v := range []string{"ldap://lldap:3890", "ldaps://lldap.example:6360", "ldapi://%2Frun%2Fslapd%2Fldapi", "ldapi:///", "cldap://dc:389"} {
+	for _, v := range []string{"ldap://lldap:3890", "ldaps://lldap.example:6360", "ldapi://%2Frun%2Fslapd%2Fldapi", "ldapi:///", "ldapi:///run/slapd/ldapi", "cldap://dc:389"} {
 		if p := ldapURLProblem(v); p != "" {
 			t.Errorf("%q: %s", v, p)
 		}

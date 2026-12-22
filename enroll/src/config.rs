@@ -149,18 +149,19 @@ pub fn startup_url_check(name: &'static str, raw: &str) -> Result<(), StartupErr
 }
 
 /// main.go `ldapURLProblem`: LLDAP_URL as go-ldap's parseLDAPURL reads
-/// it (an `ldapi://` host is path-unescaped, an '@' in it is the user
-/// information there).
+/// it. An `ldapi://` address is no URL authority (its host is a socket
+/// path, and the old `ldapi:///<path>` form's path reaches dial errors),
+/// so an '@' anywhere in the path-unescaped remainder (`%40` included) is
+/// the user information there; one that doesn't unescape is invalid.
 pub fn ldap_url_check(raw: &str) -> Result<(), StartupError> {
     const LDAPI: &str = "ldapi://";
     let Some(rest) = raw.strip_prefix(LDAPI) else {
         return startup_url_check("LLDAP_URL", raw);
     };
-    let host = rest.split('/').next().unwrap_or_default();
-    if gocompat::url::path_unescape(host.as_bytes()).is_err() {
+    let Ok(rest) = gocompat::url::path_unescape(rest.as_bytes()).map(Zeroizing::new) else {
         return Err(StartupError::NotUrl("LLDAP_URL"));
-    }
-    if host.contains('@') {
+    };
+    if rest.contains(&b'@') {
         return Err(StartupError::UrlUserinfo("LLDAP_URL"));
     }
     Ok(())
