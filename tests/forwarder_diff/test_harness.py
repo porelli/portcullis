@@ -10,6 +10,7 @@ of these modes:
   v6_header  writes a TCPv6 header for an IPv4 client      -> fails, naming the case
   leak       prints a payload line to stderr               -> the secret scan fails
   lenient    starts whatever the env says (no edge check)  -> a start-up case fails
+  late_close passes the edge's end on to the client 3 s late -> the close class fails
 
 plus: a filter that selects no case fails (zero cases run), and Go against
 itself on a start-up subset fails only on the recorded F2 / F3 / D13 cases
@@ -124,6 +125,8 @@ def cp(dst, src, upward, done):
             dst.sendall(b)
     except OSError:
         pass
+    if not upward and MODE == "late_close":
+        time.sleep(3)
     try:
         dst.shutdown(socket.SHUT_WR)
     except OSError:
@@ -202,23 +205,34 @@ class HarnessSelfTest(unittest.TestCase):
         code, out = self.harness("drop_last", "--only", "^request_response$")
         self.assertNotEqual(code, 0, out)
         self.assertIn("FAIL request_response", out)
+        self.assertIn("rust conn 0: edge payload", out)
+        self.assertIn("edge bytes go", out)
 
     def test_b_v6_header_for_an_ipv4_client_fails(self):
         code, out = self.harness("v6_header", "--only", "^ipv4_peer@127.0.0.1$")
         self.assertNotEqual(code, 0, out)
         self.assertIn("FAIL ipv4_peer@127.0.0.1", out)
-        self.assertIn("header", out)
+        self.assertIn("rust conn 0: PROXY header 52 bytes", out)
+        self.assertIn("want the computed 28 bytes", out)
 
     def test_c_payload_on_stderr_fails_the_secret_scan(self):
         code, out = self.harness("leak", "--only", "^request_response$")
         self.assertNotEqual(code, 0, out)
-        self.assertIn("secret scan", out)
+        self.assertIn("FAIL request_response", out)
+        self.assertIn("secret scan: a payload marker on rust's stderr / stdout", out)
+        self.assertIn("rust: stderr <redacted: carries a payload marker>", out)
 
     def test_d_exact_fake_passes_every_socket_case(self):
         code, out = self.harness("exact", "--kind", "socket")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS", out)
         self.assertNotIn("FAIL", out)
+
+    def test_h_late_client_close_fails_the_close_class(self):
+        code, out = self.harness("late_close", "--only", "^request_response$")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("FAIL request_response", out)
+        self.assertRegex(out, r"rust conn 0: close_class unclassified \(3\.\d\d s after the edge\), want after_edge")
 
     def test_e_no_case_selected_fails(self):
         code, out = self.harness("exact", "--only", "^no such case$")

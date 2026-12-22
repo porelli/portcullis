@@ -11,6 +11,11 @@
 # harness socket is loopback. Run from the checkout's root.
 set -euo pipefail
 tmp="${RUNNER_TEMP:?}"
+# diff_fixed.rs's FORWARDER_DIFF_FIXED (a local export, PINNED skipped) is
+# for local runs only: no workflow may set it.
+if grep -n FORWARDER_DIFF_FIXED .github/workflows/*.yml; then
+  echo "::error::a workflow sets FORWARDER_DIFF_FIXED (diff_fixed.rs's local-only override)"; exit 1
+fi
 (cd forwarder && go mod verify && CGO_ENABLED=0 go build -o "$tmp/fwd-go" .)
 (cd forwarder && cargo build --locked --release && cp target/release/forwarder "$tmp/fwd-rust")
 # REQUIRE: a generator skipped for a host precondition fails.

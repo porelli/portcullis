@@ -132,6 +132,17 @@ mod linux {
         })
     }
 
+    /// The child never outlives its case: an error path that drops the
+    /// `Proc` before `finish` kills and reaps it.
+    impl Drop for Proc {
+        fn drop(&mut self) {
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+
     impl Proc {
         fn start(env: &BTreeMap<String, String>) -> Proc {
             let mut child = Command::new(env!("CARGO_BIN_EXE_forwarder"))
@@ -411,6 +422,7 @@ mod linux {
         port: u16,
         pending: Vec<(TcpStream, Vec<u8>, u16)>,
         accepts: usize,
+        down: Option<Socket>,
     }
 
     impl Edge {
@@ -418,8 +430,6 @@ mod linux {
             let s = Socket::new(Domain::IPV4, Type::STREAM, None).expect("edge socket");
             let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
             s.bind(&any.into()).expect("edge bind");
-            s.listen(if mode == "full" { 0 } else { 1024 })
-                .expect("edge listen");
             let port = s
                 .local_addr()
                 .expect("edge addr")
@@ -433,10 +443,16 @@ mod linux {
                 port,
                 pending: Vec::new(),
                 accepts: 0,
+                down: None,
             };
             if mode == "down" {
+                // run.py's: bound, never listening (a connect is refused),
+                // held until the case ends (the listen port can't be it).
+                e.down = Some(s);
                 return e;
             }
+            s.listen(if mode == "full" { 0 } else { 1024 })
+                .expect("edge listen");
             let ln = TcpListener::from(s);
             ln.set_nonblocking(true).expect("nonblocking");
             e.ln = Some(ln);
@@ -827,8 +843,14 @@ mod linux {
     /// run.py `close_class`.
     fn close_class(c: &Conn) -> Option<String> {
         let end = c.t_client_end?;
-        if c.t_edge_end.is_some_and(|e| end >= e) {
-            return Some("after_edge".into());
+        if let Some(e) = c.t_edge_end.filter(|e| end >= *e) {
+            // Seen within 1 s of the edge's end; a later close is no class.
+            let gap = end.duration_since(e);
+            return Some(if gap < Duration::from_secs(1) {
+                "after_edge".into()
+            } else {
+                format!("unclassified ({gap:?} after the edge)")
+            });
         }
         let d = end.duration_since(c.t0?);
         Some(if d < Duration::from_secs(1) {
@@ -898,7 +920,19 @@ mod linux {
     }
 
     pub fn replay() {
-        let path = std::env::var("FORWARDER_DIFF_FIXED").unwrap_or_else(|_| EXPORT.to_string());
+        // FORWARDER_DIFF_FIXED replays a local export and skips PINNED: for
+        // local runs only. CI must never set it (GitHub Actions sets CI=true;
+        // .github/ci/forwarder-diff.sh greps the workflows for it too).
+        let path = match std::env::var("FORWARDER_DIFF_FIXED") {
+            Ok(p) => {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "FORWARDER_DIFF_FIXED is set under CI: the override is for local runs only"
+                );
+                p
+            }
+            Err(_) => EXPORT.to_string(),
+        };
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
         assert!(
             !text.contains("RDSECRET"),
@@ -948,8 +982,23 @@ mod linux {
             }
             Err(e) => failures.lock().unwrap().push(format!("{name}: {e}")),
         };
-        // Start-up cases in parallel, socket cases one by one.
+        // Every case is replayed: start-up ones in parallel, socket ones
+        // one by one; any other kind fails.
+        for c in cases {
+            assert!(
+                c["kind"] == "startup" || c["kind"] == "socket",
+                "{}: unknown kind {}",
+                c["name"],
+                c["kind"]
+            );
+        }
         let startup: Vec<&Value> = cases.iter().filter(|c| c["kind"] == "startup").collect();
+        let socket: Vec<&Value> = cases.iter().filter(|c| c["kind"] == "socket").collect();
+        assert_eq!(
+            startup.len().checked_add(socket.len()),
+            Some(cases.len()),
+            "start-up + socket cases"
+        );
         let next = AtomicUsize::new(0);
         thread::scope(|sc| {
             for _ in 0..8 {
@@ -960,7 +1009,7 @@ mod linux {
                 });
             }
         });
-        for c in cases.iter().filter(|c| c["kind"] == "socket") {
+        for c in socket {
             record(c["name"].as_str().unwrap(), check(c, ipv6));
         }
         let skipped = skipped.load(Ordering::SeqCst);

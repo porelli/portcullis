@@ -15,7 +15,8 @@ each on fresh loopback ports, and the two runs are compared:
   edge's received bytes (the PROXY v2 header, which must equal the one the
   harness computes from the client's bound port, then the payload), the
   client's received bytes, how each side saw the end (eof / reset / open)
-  and the close class (immediate < 1 s, 5s in 4.5-6 s, after_edge) must be
+  and the close class (immediate < 1 s, 5s in 4.5-6 s, after_edge < 1 s
+  after the edge's end; anything else fails) must be
   equal. Every byte the forwarder forwards is an allow (D4): there is no
   accepted class for them.
 
@@ -497,15 +498,17 @@ class Conn:
 
 class Edge:
     def __init__(self, mode):
-        self.mode, self.ln, self.filler, self.filler_port = mode, None, None, None
+        self.mode, self.ln, self.filler, self.filler_port, self.down = mode, None, None, None, None
         self.pending, self.accepts = [], 0
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.bind(("127.0.0.1", 0))
-        s.listen(0 if mode == "full" else 1024)
         self.port = s.getsockname()[1]
         if mode == "down":
-            s.close()
+            # Bound, never listening: a connect is refused, and the port
+            # stays taken (the listen port can't be the same one).
+            self.down = s
             return
+        s.listen(0 if mode == "full" else 1024)
         self.ln = s
         if mode == "full":
             self.filler = socket.create_connection(("127.0.0.1", self.port), timeout=5)
@@ -590,6 +593,8 @@ class Edge:
             self.ln.close()
         if self.filler is not None:
             self.filler.close()
+        if self.down is not None:
+            self.down.close()
 
 
 def free_port(ipv6):
@@ -653,6 +658,8 @@ def run_side(binary, case, have_ipv6):
         res["error"] = str(e)
     except OSError as e:
         res["error"] = "socket: %s" % (e.strerror or e)
+    except Exception as e:  # noqa: BLE001 - any failure fails the case; the child is still collected below
+        res["error"] = "harness: %s: %s" % (type(e).__name__, e)
     finally:
         for c in conns.values():
             for t in c.send_threads:
@@ -666,7 +673,12 @@ def run_side(binary, case, have_ipv6):
         if inuse is not None:
             inuse.close()
     if proc is not None:
-        code, err, out = proc.finish()
+        try:
+            code, err, out = proc.finish()
+        finally:
+            if proc.p.poll() is None:
+                proc.p.kill()
+                proc.p.wait()
         if res["error"] is None and code is not None and code < 0 and case["kind"] == "socket":
             res["error"] = "killed by signal %d" % -code
         res["exit"] = code
@@ -800,7 +812,9 @@ def close_class(c):
     if c.t_client_end is None:
         return None
     if c.t_edge_end is not None and c.t_client_end >= c.t_edge_end:
-        return "after_edge"
+        # Seen within 1 s of the edge's end; a later close is no class.
+        gap = c.t_client_end - c.t_edge_end
+        return "after_edge" if gap < 1.0 else "unclassified (%.2f s after the edge)" % gap
     d = c.t_client_end - c.t0
     if d < 1.0:
         return "immediate"
@@ -845,6 +859,8 @@ def compare_startup(case, go, rust):
     got_go, got_rust = (go["exit"], go["stderr_lines"]), (rust["exit"], rust["stderr_lines"])
     want_go, want_rust = tuple(case["want_go"]), tuple(case["want_rust"])
     if case.get("recorded"):
+        if case["recorded"] not in ("F2", "F3", "D13"):
+            p.append("recorded %r: not a recorded rule (F2, F3, D13)" % case["recorded"])
         if want_rust != (2, [LISTEN_USAGE]):
             p.append("recorded %s: the record's Rust outcome is not the FORWARDER_LISTEN refusal" % case["recorded"])
         if got_go != want_go:

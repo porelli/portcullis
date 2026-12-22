@@ -19,7 +19,8 @@ cases, the comparison and the rulings are in `forwarder/PORTING.md`
   PROXY v2 header, which must equal the one computed from the client's
   bound port, then the payload), the client's bytes, the connect result,
   how each end saw the close and the close class (`immediate` < 1 s, `5s`
-  in 4.5-6 s, `after_edge`).
+  in 4.5-6 s, `after_edge` within 1 s of the edge's end; any other
+  timing is unclassified and fails).
 - **Secret scan**: every payload carries `RDSECRET<n>`; the marker must
   not reach either side's stderr / stdout, the report, the export or
   run.py's output. Differing bytes are reported as length + sha256.
