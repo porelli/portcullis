@@ -9,3 +9,5 @@ rsync -a --delete --exclude tests/ --exclude target/ --exclude Cargo.lock rust-s
 `.github/ci/gocompat-copies.sh` checks every copy is identical (tests/, target/ and Cargo.lock aside) and has no `tests/`. Every module is pinned by Go-oracle vectors (`tests/vectors/`), which are never regenerated once their Go code is deleted.
 
 Two Go oracles write `tests/vectors/` (the forwarder's and enroll's `oracle_test.go`); `tests/vectors/OWNERS` names each file's oracle, and `.github/ci/gocompat-vector-owners.sh` (run by `gocompat-copies.sh`) fails on a file without one. `src/unicode_tables.rs` is Go 1.27's Unicode data, generated once by enroll's oracle (see its header).
+
+Dependabot doesn't track it (a Dependabot change here would break `.github/ci/gocompat-copies.sh`): bump a dependency by hand in `rust-shared/gocompat/` and copy the tree into every `<crate>/rust-vendor/gocompat/` in the same commit; each consuming crate's own `Cargo.lock` then follows.

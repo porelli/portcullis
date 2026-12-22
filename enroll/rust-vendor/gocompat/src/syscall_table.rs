@@ -1,7 +1,7 @@
 // Errno strings from Go 1.27.4's Linux tables, one per architecture the
 // forwarder image ships (syscall's tables differ: zerrors_linux_arm64.go
 // has 133 "memory page has hardware error", zerrors_linux_amd64.go has no
-// text for 133), as recorded by the oracle (forwarder/oracle_test.go,
+// text for 133), as recorded by the forwarder's Go oracle (now deleted,
 // syscall.Errno(n).Error() for n = 1..133, on linux/amd64 and linux/arm64)
 // in tests/vectors/syscall_errno_<goarch>.json. Generated once, from this
 // crate's directory, by the one-off command:

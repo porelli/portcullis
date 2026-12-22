@@ -2,10 +2,10 @@
 #
 # gocompat-vector-owners.sh — every file in rust-shared/gocompat/tests/vectors
 # (OWNERS aside) has exactly one OWNERS line naming its oracle (forwarder or
-# enroll), and every OWNERS line names an existing file. Two Go oracles write
-# that directory (forwarder/oracle_test.go, enroll/oracle_test.go); each one's
-# CHECK fails on a file it owns but didn't write and on a file it wrote but
-# doesn't own, so an unowned file would escape both. Called by
+# enroll), and every OWNERS line names an existing file. The forwarder's
+# files are fixed expectations (its Go oracle is deleted); enroll's oracle
+# (enroll/oracle_test.go) CHECK fails on a file it owns but didn't write and
+# on a file it wrote but doesn't own, so an unowned file would escape it. Called by
 # gocompat-copies.sh (CI forwarder-rust and enroll-rust). Fail closed.
 set -euo pipefail
 
