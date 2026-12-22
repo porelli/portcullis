@@ -197,7 +197,10 @@ fn forwards_with_header() {
         let mut reply = String::new();
         let mut br = BufReader::new(&mut c);
         let _ = timeout(Duration::from_secs(5), br.read_line(&mut reply)).await;
-        let h = header.recv().await.expect("header");
+        let h = timeout(Duration::from_secs(5), header.recv())
+            .await
+            .expect("no header within 5 s")
+            .expect("header");
         assert!(
             h.version == 2 && h.command == 1 && h.family == 0x11,
             "header {h:?}"
@@ -256,12 +259,14 @@ fn edge_down_closes_client() {
     });
 }
 
-/// Review Focus 1: the client sends 4 bytes and resets before the edge
-/// accepts; the edge still gets the header (with the client's address,
-/// taken at accept as Go's) and reads to EOF or a reset; the forwarder's
-/// connection ends.
+/// The client sends 4 bytes and resets before the edge accepts (the dial
+/// itself completes into the edge's backlog at once, so the reset lands
+/// while splicing); the edge still gets the header (with the client's
+/// address, taken at accept as Go's) and reads to EOF or a reset; the
+/// forwarder's connection ends. Review Focus 1 proper (a reset while the
+/// dial is pending) is `client_reset_before_dial_closes_both`.
 #[test]
-fn client_reset_before_dial_closes_both() {
+fn client_reset_before_edge_accept() {
     run(async {
         assert_eq!(serve::open_connections(), 0, "connections left over");
         let (got, mut done) = mpsc::unbounded_channel();
@@ -288,7 +293,97 @@ fn client_reset_before_dial_closes_both() {
             .expect("edge result");
         assert_eq!((h.family, h.src, h.dst), (0x11, local, fw), "header {h:?}");
         assert!(ended, "edge read neither EOF nor a reset within 5 s");
+        // A prefix of `ping`, empty included: whether the bytes reach the
+        // edge depends on the RST racing the forwarder's read (as in Go).
+        // This doesn't prove `ping` was delivered.
         assert!(b"ping".starts_with(&body), "edge got {body:?}");
+        assert!(
+            wait_for(Duration::from_secs(5), || serve::open_connections() == 0).await,
+            "forwarder connections still open: {}",
+            serve::open_connections()
+        );
+    });
+}
+
+/// Review Focus 1: the client sends 4 bytes and resets while the
+/// forwarder's dial to the edge is still pending (the edge's accept queue
+/// is full: listen(0) with its one slot taken, so the SYN is dropped).
+/// Once the slot frees, the SYN retransmit (~1 s) connects: the edge gets
+/// the header with the reset client's address (taken at accept, as Go's)
+/// and reads to EOF or a reset; the forwarder's connection ends. Never a
+/// hang. Deterministic: no handshake to the edge can complete before the
+/// filler is accepted. Linux's backlog semantics.
+#[cfg(target_os = "linux")]
+#[test]
+fn client_reset_before_dial_closes_both() {
+    use socket2::{Domain, Socket, Type};
+    run(async {
+        assert_eq!(serve::open_connections(), 0, "connections left over");
+        let edge = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
+        let any: SocketAddr = "127.0.0.1:0".parse().expect("addr");
+        edge.bind(&any.into()).expect("bind");
+        edge.listen(0).expect("listen(0)");
+        let Some(SocketAddr::V4(edge_addr)) = edge.local_addr().expect("addr").as_socket() else {
+            panic!("not IPv4");
+        };
+        let filler = std::net::TcpStream::connect(edge_addr).expect("filler");
+        edge.set_nonblocking(true).expect("nonblocking");
+        let edge = TcpListener::from_std(std::net::TcpListener::from(edge)).expect("edge listener");
+        let edge_accepts = AtomicUsize::new(0);
+        let (fw, _stop) = start_forwarder(edge_addr).await;
+        let mut c = TcpStream::connect(fw).await.expect("dial forwarder");
+        let local = c.local_addr().expect("client addr");
+        // The forwarder has accepted (its addresses are taken) and is dialling.
+        assert!(
+            wait_for(Duration::from_secs(5), || serve::open_connections() == 1).await,
+            "forwarder never accepted: {}",
+            serve::open_connections()
+        );
+        c.write_all(b"ping").await.expect("write");
+        socket2::SockRef::from(&c)
+            .set_linger(Some(Duration::ZERO))
+            .expect("SO_LINGER 0");
+        drop(c);
+        // The reset doesn't end the pending dial (Go doesn't watch the
+        // client while dialling either).
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(serve::open_connections(), 1, "the dial ended early");
+        assert_eq!(
+            edge_accepts.load(Ordering::SeqCst),
+            0,
+            "edge accepted already"
+        );
+        // Free the queue slot: the filler is the queue's only connection.
+        let (first, _) = timeout(Duration::from_secs(1), edge.accept())
+            .await
+            .expect("filler accept timed out")
+            .expect("filler accept");
+        let filler_local = filler.local_addr().expect("filler addr");
+        assert_eq!(
+            first.peer_addr().expect("peer"),
+            filler_local,
+            "first accept is the filler"
+        );
+        drop(first);
+        drop(filler);
+        let (up, _) = timeout(Duration::from_secs(5), edge.accept())
+            .await
+            .expect("the forwarder's dial never reached the edge")
+            .expect("edge accept");
+        edge_accepts.fetch_add(1, Ordering::SeqCst);
+        let mut br = BufReader::new(up);
+        let h = timeout(Duration::from_secs(5), read_header(&mut br))
+            .await
+            .expect("no header within 5 s")
+            .expect("header");
+        assert_eq!((h.family, h.src, h.dst), (0x11, local, fw), "header {h:?}");
+        let mut body = Vec::new();
+        let r = timeout(Duration::from_secs(5), br.read_to_end(&mut body)).await;
+        assert!(r.is_ok(), "edge read neither EOF nor a reset within 5 s");
+        // A prefix of `ping`, empty included (the RST may discard it first);
+        // this doesn't prove `ping` was delivered.
+        assert!(b"ping".starts_with(&body), "edge got {body:?}");
+        drop(br);
         assert!(
             wait_for(Duration::from_secs(5), || serve::open_connections() == 0).await,
             "forwarder connections still open: {}",
