@@ -10,9 +10,13 @@
 //
 // The server answers in one of two ways:
 //   - "directory": an LLDAP-like directory (ldDirectory) answers bind and
-//     search the way LLDAP does (case-insensitive uid and member matches,
-//     the requested attributes in order), so the hostile usernames show
-//     the exact filters, DNs and escapes go-ldap sends;
+//     search the way LLDAP v0.6.4 does (case-insensitive uid matches; a
+//     member filter's uid value taken literally, never unescaped, and one
+//     holding "=" matching nothing, as the pinned image answers; memberOf
+//     on the user's entry, present even when empty, its values unescaped
+//     cn=<group>,ou=groups,<base>; the requested attributes in order), so
+//     the hostile usernames show the exact filters, DNs and escapes
+//     go-ldap sends;
 //   - "script": canned raw replies, one step per request (hostile and
 //     malformed answers: result codes, controls, referrals, BER edge
 //     cases, and seeded mutations of well-formed answers).
@@ -31,7 +35,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -300,41 +303,23 @@ var ldPeople = []ldPerson{
 	{"#bob", "", "", ""},
 	{" bob", "", "", ""},
 	{"x\"y<z>;", "", "", ""},
+	{"a=b", "", "", ""},
+	{"a,b", "", "", ""},
+	{"a+b", "", "", ""},
+	{"a\\b", "", "", ""},
+	{"#a", "", "", ""},
+	{"a\"b", "", "", ""},
+	{"a;b", "", "", ""},
 }
 
 var ldGroups = []struct {
 	cn      string
 	members []string
 }{
-	{"lldap_admin", []string{"admin", "ad,min"}},
+	{"lldap_admin", []string{"admin", "ad,min", "a=b", "a,b", "a+b", "a\\b", "#a", "a\"b", "a;b"}},
 	{"staff", []string{"bob", "alice", "*", "(", ")", "\\", "a\x00b", ",", "+", "=", "é", "ad+min", "#bob", " bob", "x\"y<z>;"}},
 	{"devs", []string{"bob", "*"}},
 	{"lldap_password_manager", []string{"ad+min"}},
-}
-
-// ldUnescapeRDN: an RFC 4514 attribute value (\ + a special or two hex).
-func ldUnescapeRDN(s string) (string, bool) {
-	var out []byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c != '\\' {
-			out = append(out, c)
-			continue
-		}
-		if i+1 >= len(s) {
-			return "", false
-		}
-		if i+2 < len(s) {
-			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
-				out = append(out, byte(v))
-				i += 2
-				continue
-			}
-		}
-		out = append(out, s[i+1])
-		i++
-	}
-	return string(out), true
 }
 
 // ldAnswer is the directory's reply to one request element.
@@ -379,6 +364,18 @@ func ldAnswer(raw []byte, bindDN, bindPW, base string) []byte {
 				}
 				var as [][]byte
 				for _, a := range attrs {
+					if strings.EqualFold(a, "memberOf") {
+						var of []string
+						for _, g := range ldGroups {
+							for _, mb := range g.members {
+								if strings.EqualFold(mb, p.uid) {
+									of = append(of, "cn="+g.cn+",ou=groups,"+base)
+								}
+							}
+						}
+						as = append(as, ldAttr(a, of...))
+						continue
+					}
 					var v string
 					switch strings.ToLower(a) {
 					case "uid":
@@ -402,7 +399,11 @@ func ldAnswer(raw []byte, bindDN, bindPW, base string) []byte {
 			ok := len(fval) > len(suffix)+4 && strings.EqualFold(fval[:4], "uid=") &&
 				strings.EqualFold(fval[len(fval)-len(suffix):], suffix)
 			if ok {
-				uid, ok = ldUnescapeRDN(fval[4 : len(fval)-len(suffix)])
+				// LLDAP v0.6.4: the value as written, never unescaped; one
+				// holding "=" matches nothing (both seen on the pinned
+				// image: the member search of a DN-special uid is empty).
+				uid = fval[4 : len(fval)-len(suffix)]
+				ok = !strings.Contains(uid, "=")
 			}
 			for _, g := range ldGroups {
 				member := false
@@ -689,6 +690,10 @@ var ldHostile = []string{
 	" bob", "bob ", " ", "  ", "#bob", "b#ob", "\"bob\"", "<bob>", "bob;x", "x\"y<z>;",
 	"uid=bob,ou=people", "ad,min", "ad+min", "a\nb", "a\rb", "",
 	strings.Repeat("a", 300),
+	// Task 9b: the protected-group fail-open names (each in lldap_admin,
+	// found only through memberOf) and an invalid UTF-8 name (EscapeDN's
+	// U+FFFD). Appended so the earlier cases keep their names.
+	"a=b", "a,b", "a+b", "a\\b", "#a", "a\"b", "a;b", "a\xffb",
 }
 
 func ldDirCase(name, op, user string) ldCase {
@@ -729,6 +734,17 @@ func ldSearchCase(name, op string, replies ...[]byte) ldCase {
 // passes) gets bob and the done.
 func ldBindCase(name string, close bool, replies ...[]byte) ldCase {
 	return ldScriptCase(name, "get_user", "bob", step(close, replies...), step(true, ldBob, ldDone0))
+}
+
+// ldGroupsCase: userGroups's two searches. Bind OK; the member search
+// answered with replies (the connection closed after them when close);
+// then the user's own entry (message 3) with memberOf, given by of (nil =
+// bob in staff).
+func ldGroupsCase(name string, close bool, of [][]byte, replies ...[]byte) ldCase {
+	if of == nil {
+		of = [][]byte{ldEntry(3, ldBobDN, ldAttr("memberOf", "cn=staff,ou=groups,"+ldBase)), ldDone(3, 0, "", "")}
+	}
+	return ldScriptCase(name, "user_groups", "bob", step(false, ldBindOK), step(close, replies...), step(true, of...))
 }
 
 func ldCases(rnd *rand.Rand) []ldCase {
@@ -982,7 +998,7 @@ func ldCases(rnd *rand.Rand) []ldCase {
 		ldSearchCase("search_eof", "get_user"),
 		ldSearchCase("search_time_value", "get_user", ldEntry(2, ldBobDN, ldSeq(ldOct("uid"), ldSet(ldTLV(0x18, []byte("20240102030405Z"))))), ldDone0),
 		ldSearchCase("search_real_value", "get_user", ldEntry(2, ldBobDN, ldSeq(ldOct("uid"), ldSet(ldTLV(0x09, []byte{0x40})))), ldDone0),
-		ldSearchCase("search_big_entry", "user_groups", ldEntry(2, "cn=g", ldAttr("cn", strings.Repeat("g", 70000))), ldDone0),
+		ldGroupsCase("search_big_entry", false, nil, ldEntry(2, "cn=g", ldAttr("cn", strings.Repeat("g", 70000))), ldDone0),
 		ldSearchCase("search_indefinite_entry", "get_user", append(append([]byte{0x30, 0x80}, ldInt(0x02, 2)...), append(ldTLV(0x64, ldOct(ldBobDN), ldSeq(ldAttr("uid", "bob"))), 0, 0)...), ldDone0),
 		ldSearchCase("search_indefinite_attrs", "get_user", ldMsg(2, ldTLV(0x64, ldOct(ldBobDN), append(append([]byte{0x30, 0x80}, ldAttr("uid", "bob")...), 0, 0))), ldDone0),
 		ldSearchCase("search_long_form_lengths", "get_user", ldLongForm(ldBob), ldDone0),
@@ -990,17 +1006,47 @@ func ldCases(rnd *rand.Rand) []ldCase {
 	// userGroups replies.
 	g := func(cn string) []byte { return ldEntry(2, "cn="+cn+",ou=groups,"+ldBase, ldAttr("cn", cn)) }
 	cs = append(cs,
-		ldSearchCase("groups_none", "user_groups", ldDone0),
-		ldSearchCase("groups_two", "user_groups", g("staff"), g("lldap_admin"), ldDone0),
-		ldSearchCase("groups_no_cn", "user_groups", ldEntry(2, "cn=x", ldAttr("description", "d")), g("staff"), ldDone0),
-		ldSearchCase("groups_cn_two_values", "user_groups", ldEntry(2, "cn=x", ldAttr("cn", "a", "lldap_admin")), ldDone0),
-		ldSearchCase("groups_cn_case", "user_groups", ldEntry(2, "cn=x", ldAttr("CN", "lldap_admin")), ldDone0),
-		ldSearchCase("groups_referral", "user_groups", ldRef(2, "ldap://x/"), g("staff"), ldDone0),
-		ldSearchCase("groups_error_after_entries", "user_groups", g("staff"), ldDone(2, 51, "", "busy")),
-		ldSearchCase("groups_eof_after_entries", "user_groups", g("staff"), g("lldap_admin")),
-		ldSearchCase("groups_bad_attr", "user_groups", g("staff"), ldMsg(2, ldTLV(0x64, ldOct("cn=y"), ldSeq(ldSeq(ldOct("cn"), ldSet(ldInt(0x02, 1)))))), ldDone0),
-		ldSearchCase("groups_bad_done", "user_groups", g("staff"), ldMsg(2, ldTLV(0x65, ldInt(0x0a, 0)))),
-		ldSearchCase("groups_many", "user_groups", ldMany(g, 50), ldDone0),
+		ldGroupsCase("groups_none", false, nil, ldDone0),
+		ldGroupsCase("groups_two", false, nil, g("staff"), g("lldap_admin"), ldDone0),
+		ldGroupsCase("groups_no_cn", false, nil, ldEntry(2, "cn=x", ldAttr("description", "d")), g("staff"), ldDone0),
+		ldGroupsCase("groups_cn_two_values", false, nil, ldEntry(2, "cn=x", ldAttr("cn", "a", "lldap_admin")), ldDone0),
+		ldGroupsCase("groups_cn_case", false, nil, ldEntry(2, "cn=x", ldAttr("CN", "lldap_admin")), ldDone0),
+		ldGroupsCase("groups_referral", false, nil, ldRef(2, "ldap://x/"), g("staff"), ldDone0),
+		ldGroupsCase("groups_error_after_entries", false, nil, g("staff"), ldDone(2, 51, "", "busy")),
+		ldGroupsCase("groups_eof_after_entries", true, nil, g("staff"), g("lldap_admin")),
+		ldGroupsCase("groups_bad_attr", false, nil, g("staff"), ldMsg(2, ldTLV(0x64, ldOct("cn=y"), ldSeq(ldSeq(ldOct("cn"), ldSet(ldInt(0x02, 1)))))), ldDone0),
+		ldGroupsCase("groups_bad_done", false, nil, g("staff"), ldMsg(2, ldTLV(0x65, ldInt(0x0a, 0)))),
+		ldGroupsCase("groups_many", false, nil, ldMany(g, 50), ldDone0),
+	)
+	// The memberOf source (Task 9b): the user's own entry, message 3.
+	of := func(attrs ...[]byte) [][]byte {
+		return [][]byte{ldEntry(3, ldBobDN, attrs...), ldDone(3, 0, "", "")}
+	}
+	mo := func(vals ...string) []byte { return ldAttr("memberOf", vals...) }
+	grp := func(cn string) string { return "cn=" + cn + ",ou=groups," + ldBase }
+	cs = append(cs,
+		ldGroupsCase("memberof_protected_only", false, of(mo(grp("staff"), grp("lldap_admin"))), g("staff"), ldDone0),
+		ldGroupsCase("memberof_only_source", false, of(mo(grp("lldap_password_manager"))), ldDone0),
+		ldGroupsCase("memberof_empty", false, of(mo()), g("staff"), ldDone0),
+		ldGroupsCase("memberof_missing", false, of(ldAttr("uid", "bob")), g("staff"), ldDone0),
+		ldGroupsCase("memberof_no_attrs", false, of(), ldDone0),
+		ldGroupsCase("memberof_no_entry", false, [][]byte{ldDone(3, 0, "", "")}, g("staff"), ldDone0),
+		ldGroupsCase("memberof_two_entries", false, [][]byte{ldEntry(3, ldBobDN, mo()), ldEntry(3, "uid=x", mo()), ldDone(3, 0, "", "")}, ldDone0),
+		ldGroupsCase("memberof_search_error", false, [][]byte{ldDone(3, 51, "", "busy")}, g("staff"), ldDone0),
+		ldGroupsCase("memberof_size_limit", false, [][]byte{ldEntry(3, ldBobDN, mo()), ldDone(3, 4, "", "")}, ldDone0),
+		ldGroupsCase("memberof_eof", false, [][]byte{ldEntry(3, ldBobDN, mo(grp("lldap_admin")))}, g("staff"), ldDone0),
+		ldGroupsCase("memberof_attr_case", false, of(ldAttr("MEMBEROF", grp("lldap_admin"))), ldDone0),
+		ldGroupsCase("memberof_attr_twice", false, of(mo(grp("staff")), mo(grp("lldap_admin"))), ldDone0),
+		ldGroupsCase("memberof_prefix_case", false, of(mo("CN=lldap_admin,OU=Groups,DC=Portcullis,DC=local")), ldDone0),
+		ldGroupsCase("memberof_unescaped_comma", false, of(mo(grp("ops, team"))), ldDone0),
+		ldGroupsCase("memberof_duplicate", false, of(mo(grp("staff"))), g("staff"), ldDone0),
+		ldGroupsCase("memberof_other_base", false, of(mo("cn=lldap_admin,ou=groups,dc=other")), ldDone0),
+		ldGroupsCase("memberof_people_dn", false, of(mo("uid=lldap_admin,ou=people,"+ldBase)), ldDone0),
+		ldGroupsCase("memberof_empty_name", false, of(mo("cn=,ou=groups,"+ldBase)), ldDone0),
+		ldGroupsCase("memberof_bad_then_good", false, of(mo("x", grp("lldap_admin"))), ldDone0),
+		ldGroupsCase("memberof_value_integer", false, of(ldSeq(ldOct("memberOf"), ldSet(ldInt(0x02, 1)))), ldDone0),
+		ldGroupsCase("memberof_invalid_utf8", false, of(mo("cn=a\xffb,ou=groups,"+ldBase)), ldDone0),
+		ldGroupsCase("memberof_trailing_rune", false, of(mo("cn=x,ou=groups,dc=portcullis,dc=local\u212a")), ldDone0),
 	)
 	// BER content types inside a done's diagnostic (read errors and values).
 	for i, v := range [][]byte{
@@ -1079,7 +1125,12 @@ func ldCases(rnd *rand.Rand) []ldCase {
 		default:
 			base = bases[i%4]
 		}
-		cs = append(cs, ldSearchCase(fmt.Sprintf("fuzz_search_%03d", i), op, ldMutate(rnd, base)))
+		m := ldMutate(rnd, base)
+		if op == "user_groups" {
+			cs = append(cs, ldGroupsCase(fmt.Sprintf("fuzz_search_%03d", i), false, nil, m))
+			continue
+		}
+		cs = append(cs, ldSearchCase(fmt.Sprintf("fuzz_search_%03d", i), op, m))
 	}
 	for i := 0; i < 120; i++ {
 		b := ldBindOK

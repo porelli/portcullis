@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -182,7 +183,18 @@ func (cfg *Config) getUser(username string) (*User, error) {
 	}, nil
 }
 
-// userGroups: the LLDAP groups (cn) whose member is the user's DN.
+// userGroups: the user's LLDAP groups from two sources, both read on one
+// connection: the cn of each group whose member is the user's DN, and the
+// memberOf values on the user's own entry (the exact-uid search getUser
+// uses). LLDAP v0.6.4 answers the member search with no groups for a uid
+// holding a DN-special character (=, comma, +, backslash, a leading #,
+// a double quote, ;, <, >: checked against the pinned image), so the
+// member search alone can't vouch for those names; memberOf lists every
+// group (lldap_*, console and other groups), unescaped, as
+// cn=<group>,ou=groups,<base>, and is present (maybe empty) on every
+// entry. Fails closed: either search failing, more than one entry, an
+// entry without memberOf, or a memberOf value of another shape is an
+// error. No entry at all = no groups (the user doesn't exist).
 func (cfg *Config) userGroups(username string) ([]string, error) {
 	l, err := cfg.ldapConn()
 	if err != nil {
@@ -204,7 +216,63 @@ func (cfg *Config) userGroups(username string) ([]string, error) {
 	for _, e := range result.Entries {
 		groups = append(groups, e.GetAttributeValue("cn"))
 	}
+	own, err := l.Search(ldap.NewSearchRequest(
+		"ou=people,"+cfg.LDAPBaseDN,
+		ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 1, 0, false,
+		fmt.Sprintf("(uid=%s)", ldap.EscapeFilter(username)),
+		[]string{"memberOf"},
+		nil,
+	))
+	if err != nil {
+		return nil, err
+	}
+	switch len(own.Entries) {
+	case 0:
+		return groups, nil
+	case 1:
+	default:
+		return nil, errMemberOfEntries
+	}
+	found := false
+	for _, a := range own.Entries[0].Attributes {
+		if !strings.EqualFold(a.Name, "memberOf") {
+			continue
+		}
+		found = true
+		for _, v := range a.Values {
+			g, ok := memberOfGroup(v, cfg.LDAPBaseDN)
+			if !ok {
+				return nil, errMemberOfValue
+			}
+			if !slices.Contains(groups, g) {
+				groups = append(groups, g)
+			}
+		}
+	}
+	if !found {
+		return nil, errNoMemberOf
+	}
 	return groups, nil
+}
+
+var (
+	errMemberOfEntries = errors.New("ldap: more than one entry for the user (memberOf)")
+	errNoMemberOf      = errors.New("ldap: the user's entry has no memberOf attribute")
+	errMemberOfValue   = errors.New("ldap: a memberOf value is not cn=<group>,ou=groups,<base>")
+)
+
+// memberOfGroup: the group name in an LLDAP memberOf value,
+// cn=<name>,ou=groups,<base> (LLDAP writes the name unescaped; "cn=" and
+// the suffix compared case-insensitively), or false.
+func memberOfGroup(v, base string) (string, bool) {
+	const prefix = "cn="
+	suffix := ",ou=groups," + base
+	if len(v) <= len(prefix)+len(suffix) ||
+		!strings.EqualFold(v[:len(prefix)], prefix) ||
+		!strings.EqualFold(v[len(v)-len(suffix):], suffix) {
+		return "", false
+	}
+	return v[len(prefix) : len(v)-len(suffix)], true
 }
 
 // Vault authentication

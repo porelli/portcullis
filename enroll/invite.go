@@ -362,10 +362,22 @@ func reservedUser(user string) bool {
 // are cancelled) or the lookup fails (errGroupCheck, fail closed). An invite
 // hands over the account: whoever holds the API secret must not be able to
 // take over an administrator.
+//
+// A name outside usernameRe (the Hub's LLDAP grammar) is refused as
+// errGroupCheck before any lookup: the group check can't vouch for it
+// (LLDAP's member search answers no groups for DN-special characters),
+// so it fails closed with the "can't verify" refusal rather than
+// errProtected, which would claim the account is an administrator's (and
+// cancel its API invites by a name that may not be anyone's). The log line
+// leaves the name out.
 func (s *inviteService) checkNotProtected(user, step string) error {
 	if reservedUser(user) || strings.EqualFold(user, bootstrapAdmin) {
 		s.cancelAPI(user)
 		return errProtected
+	}
+	if !usernameRe.MatchString(user) {
+		log.Printf("INVITE refused step=%s: the username is outside the LLDAP username grammar; its groups can't be verified", step)
+		return errGroupCheck
 	}
 	if s.userGroups == nil {
 		return errGroupCheck
