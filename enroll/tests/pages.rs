@@ -1,0 +1,259 @@
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! web/invite.html as Go renders it (vectors `pages.json`, oracle
+//! `oracle_pages_test.go` `generatePages`): every `s.page` call site of
+//! invite.go (read from the Go source) × hostile strings in every field.
+//! Each case pins Go's body, the handler's write sizes and a Go server's
+//! whole answer (Date masked); pages over 2048 bytes are chunked by those
+//! writes, so the wire replay proves the write boundaries.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use enroll::gocompat::http::server::{self, Body, Config, Handler, HandlerFuture, Request};
+use enroll::invite::ERROR_PAGES;
+use enroll::pages::{page, render_invite, PageData};
+use serde_json::Value;
+
+fn vectors() -> &'static Value {
+    static V: OnceLock<Value> = OnceLock::new();
+    V.get_or_init(|| {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/pages.json");
+        serde_json::from_slice(&std::fs::read(&path).expect("read pages.json")).expect("parse")
+    })
+}
+
+/// "x<hex>" → bytes.
+fn xf(v: &Value) -> Vec<u8> {
+    let s = v.as_str().expect("xf string");
+    hex::decode(s.strip_prefix('x').expect("x prefix")).expect("hex")
+}
+
+/// A case's data map: key → bytes (a missing key is absent).
+fn data_of(c: &Value) -> BTreeMap<String, Vec<u8>> {
+    c["data"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), xf(v)))
+        .collect()
+}
+
+fn page_data(d: &BTreeMap<String, Vec<u8>>) -> PageData<'_> {
+    let get = |k: &str| d.get(k).map(Vec::as_slice).unwrap_or(b"");
+    for k in d.keys() {
+        assert!(
+            ["Error", "User", "Domain", "Expires"].contains(&k.as_str()),
+            "a key PageData lacks: {k}"
+        );
+    }
+    PageData {
+        error: get("Error"),
+        user: get("User"),
+        domain: get("Domain"),
+        expires: get("Expires"),
+    }
+}
+
+/// The body of an HTTP/1.1 answer (Content-Length / close-delimited or
+/// chunked without trailers) and whether it was chunked.
+fn answer_body(resp: &[u8]) -> (Vec<u8>, bool) {
+    let at = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = &resp[..at];
+    let mut rest = &resp[at + 4..];
+    let chunked = head
+        .split(|&b| b == b'\n')
+        .any(|l| l.trim_ascii() == b"Transfer-Encoding: chunked");
+    if !chunked {
+        return (rest.to_vec(), false);
+    }
+    let mut out = Vec::new();
+    loop {
+        let eol = rest.windows(2).position(|w| w == b"\r\n").unwrap();
+        let n = usize::from_str_radix(std::str::from_utf8(&rest[..eol]).unwrap(), 16).unwrap();
+        rest = &rest[eol + 2..];
+        if n == 0 {
+            assert_eq!(rest, b"\r\n", "chunked trailer");
+            return (out, true);
+        }
+        out.extend_from_slice(&rest[..n]);
+        assert_eq!(&rest[n..n + 2], b"\r\n");
+        rest = &rest[n + 2..];
+    }
+}
+
+/// Where two byte strings first differ, with 200 bytes of each from there.
+fn first_diff(want: &[u8], got: &[u8]) -> String {
+    let i = want
+        .iter()
+        .zip(got)
+        .position(|(a, b)| a != b)
+        .unwrap_or(want.len().min(got.len()));
+    let cut =
+        |b: &[u8]| String::from_utf8_lossy(&b[i.min(b.len())..(i + 200).min(b.len())]).into_owned();
+    format!(
+        "first difference at byte {i} (go {} bytes, rust {} bytes)\n  go:   {:?}\n  rust: {:?}",
+        want.len(),
+        got.len(),
+        cut(want),
+        cut(got)
+    )
+}
+
+fn cases() -> &'static [Value] {
+    let c = vectors()["cases"].as_array().unwrap();
+    assert!(c.len() > 600, "pages.json has {} cases", c.len());
+    c
+}
+
+#[test]
+fn pages_byte_identical() {
+    let mut bad = Vec::new();
+    let (mut chunked, mut over) = (0, 0);
+    for c in cases() {
+        let name = c["name"].as_str().unwrap();
+        let d = data_of(c);
+        let (want, was_chunked) = answer_body(&xf(&c["response"]));
+        let want_writes: Vec<usize> = c["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_u64().unwrap() as usize)
+            .collect();
+        assert_eq!(
+            want_writes.iter().sum::<usize>(),
+            want.len(),
+            "{name}: Go's writes"
+        );
+        chunked += usize::from(was_chunked);
+        over += usize::from(want.len() > 2048);
+        let (got, writes) = render_invite(&page_data(&d)).expect("the template cuts");
+        if got != want {
+            bad.push(format!("{name}: {}", first_diff(&want, &got)));
+        } else if writes != want_writes {
+            bad.push(format!("{name}: writes {writes:?}, Go {want_writes:?}"));
+        }
+    }
+    // The 2048-byte carry is exercised: pages over the buffer, chunked.
+    assert!(
+        over > 50 && chunked == over,
+        "over 2048: {over}, chunked: {chunked}"
+    );
+    assert!(
+        bad.is_empty(),
+        "{} of {} differ:\n{}",
+        bad.len(),
+        cases().len(),
+        bad[..bad.len().min(10)].join("\n")
+    );
+}
+
+/// The handler: Go's `page` with the case's status and data.
+type Case = (u16, BTreeMap<String, Vec<u8>>);
+
+struct Pages(Mutex<Option<Case>>);
+
+impl Handler for Pages {
+    fn serve<'a, 'c: 'a>(
+        &'a self,
+        _req: &'a Request,
+        _body: &'a mut Body<'c>,
+    ) -> HandlerFuture<'a> {
+        let (status, d) = self.0.lock().unwrap().clone().expect("a case");
+        Box::pin(async move { page(status, &page_data(&d)) })
+    }
+}
+
+fn date_mask(b: &[u8]) -> Vec<u8> {
+    let Some(i) = b.windows(8).position(|w| w == b"\r\nDate: ") else {
+        return b.to_vec();
+    };
+    let j = b[i + 2..].windows(2).position(|w| w == b"\r\n").unwrap();
+    let mut out = b[..i + 2].to_vec();
+    out.extend_from_slice(b"Date: *");
+    out.extend_from_slice(&b[i + 2 + j..]);
+    out
+}
+
+#[test]
+fn pages_wire_matches_go() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let h = Arc::new(Pages(Mutex::new(None)));
+    let l = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = l.local_addr().unwrap();
+    let hh: Arc<dyn Handler> = h.clone();
+    rt.spawn(async move {
+        let e = server::serve(l, hh, Config::default()).await;
+        panic!("serve: {e}");
+    });
+    let mut bad = Vec::new();
+    for c in cases() {
+        let name = c["name"].as_str().unwrap();
+        let status = c["status"].as_u64().unwrap() as u16;
+        *h.0.lock().unwrap() = Some((status, data_of(c)));
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(
+            b"GET /invite/x HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).unwrap();
+        let got = date_mask(&got);
+        let want = xf(&c["response"]);
+        if got != want {
+            bad.push(format!("{name}: {}", first_diff(&want, &got)));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} of {} differ:\n{}",
+        bad.len(),
+        cases().len(),
+        bad[..bad.len().min(10)].join("\n")
+    );
+}
+
+/// The Go call sites (read from invite.go by the oracle) are Rust's: the
+/// five error pages with their statuses in source order, one show page
+/// with User and Expires, and no key PageData lacks.
+#[test]
+fn pages_call_sites_are_rusts() {
+    let sites = vectors()["sites"].as_array().unwrap();
+    let mut errors = Vec::new();
+    let mut shows = 0;
+    for s in sites {
+        let status = s["status"].as_u64().unwrap() as u16;
+        let lit = s["literal"].as_object().unwrap();
+        let expr = s["expr"].as_object().unwrap();
+        let mut keys: Vec<&str> = lit.keys().chain(expr.keys()).map(String::as_str).collect();
+        keys.sort_unstable();
+        match keys.as_slice() {
+            ["Error"] if expr.is_empty() => errors.push((status, xf(&lit["Error"]))),
+            ["Expires", "User"] if lit.is_empty() => {
+                assert_eq!(status, 200);
+                shows += 1;
+            }
+            k => panic!("a call site Rust doesn't have: {status} {k:?}"),
+        }
+    }
+    assert_eq!(shows, 1);
+    let rust: Vec<(u16, Vec<u8>)> = ERROR_PAGES.iter().map(|(s, t)| (*s, t.to_vec())).collect();
+    assert_eq!(errors, rust);
+}

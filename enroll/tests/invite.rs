@@ -1956,7 +1956,7 @@ fn keygen_rng_failure_is_deny_side() {
 
 #[test]
 fn invite_page_renders_from_the_go_template() {
-    let (body, writes) = enroll::pages::render_invite(&enroll::pages::InviteData {
+    let (body, writes) = enroll::pages::render_invite(&enroll::pages::PageData {
         error: b"",
         user: b"a<b&'\"+\x00",
         domain: b"example.org",
@@ -1971,7 +1971,7 @@ fn invite_page_renders_from_the_go_template() {
     assert!(!s.contains("{{"));
     assert_eq!(writes.iter().sum::<usize>(), body.len());
     assert_eq!(writes.len(), 9);
-    let (body, writes) = enroll::pages::render_invite(&enroll::pages::InviteData {
+    let (body, writes) = enroll::pages::render_invite(&enroll::pages::PageData {
         error: b"x",
         ..Default::default()
     })

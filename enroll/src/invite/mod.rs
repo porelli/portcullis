@@ -107,15 +107,33 @@ impl InviteError {
     }
 }
 
-/// The page texts (invite.go:487-530).
-const PAGE_NOT_ELIGIBLE: &[u8] = b"This account can't use a setup link. Ask an administrator.";
-const PAGE_DIRECTORY: &[u8] =
-    b"The directory is not reachable right now. Try the same link again in a minute.";
-const PAGE_ADMIN: &[u8] = b"This link can no longer be used: the account is now an administrator account. Administrators get their setup link from the server (./portcullis invite).";
-const PAGE_GONE: &[u8] =
-    b"This setup link is invalid, expired or already used. Ask an administrator for a new one.";
-const PAGE_KEYCLOAK: &[u8] =
-    b"The sign-in service is not reachable right now. Try the same link again in a minute.";
+/// The error pages (invite.go:487-563): each call site's status and
+/// Error text (tests/pages.rs checks them against the Go call sites).
+pub const PAGE_NOT_ELIGIBLE: (u16, &[u8]) = (
+    403,
+    b"This account can't use a setup link. Ask an administrator.",
+);
+pub const PAGE_DIRECTORY: (u16, &[u8]) = (
+    503,
+    b"The directory is not reachable right now. Try the same link again in a minute.",
+);
+pub const PAGE_ADMIN: (u16, &[u8]) = (403, b"This link can no longer be used: the account is now an administrator account. Administrators get their setup link from the server (./portcullis invite).");
+pub const PAGE_GONE: (u16, &[u8]) = (
+    404,
+    b"This setup link is invalid, expired or already used. Ask an administrator for a new one.",
+);
+pub const PAGE_KEYCLOAK: (u16, &[u8]) = (
+    503,
+    b"The sign-in service is not reachable right now. Try the same link again in a minute.",
+);
+/// Every error page, in invite.go's source order.
+pub const ERROR_PAGES: [(u16, &[u8]); 5] = [
+    PAGE_NOT_ELIGIBLE,
+    PAGE_DIRECTORY,
+    PAGE_ADMIN,
+    PAGE_GONE,
+    PAGE_KEYCLOAK,
+];
 const TOO_MANY: &[u8] = b"too many attempts, try again in a minute";
 const BAD_BODY: &[u8] =
     b"body must be JSON {\"username\", \"ttl\", \"landing\", \"authenticator\"}";
@@ -491,37 +509,25 @@ impl InviteService {
 
     // ------------------------------------------------------------ pages
 
-    /// Go `page` (invite.go:479).
-    fn page(&self, status: u16, data: pages_data::Data<'_>) -> Reply {
-        let data = pages_data::Data {
+    /// Go `page` (invite.go:479): Domain is the service's.
+    fn page(&self, status: u16, data: crate::pages::PageData<'_>) -> Reply {
+        let data = crate::pages::PageData {
             domain: &self.domain,
             ..data
         };
-        let mut header = no_store();
-        header.set(b"Content-Type", b"text/html; charset=utf-8");
-        match crate::pages::render_invite(&data.view()) {
-            Some((body, writes)) => Reply {
-                answer: Answer {
-                    status,
-                    header,
-                    body: AnswerBody::Plain(body),
-                },
-                writes: Some(writes),
-            },
-            None => gocompat::http::error(Header::new(), b"internal error", 500).into(),
-        }
+        crate::pages::page(status, &data)
     }
 
-    fn error_page(&self, status: u16, text: &'static [u8]) -> Reply {
-        self.page(status, pages_data::Data::error(text))
+    fn error_page(&self, (status, text): (u16, &'static [u8])) -> Reply {
+        self.page(status, crate::pages::PageData::error(text))
     }
 
     /// Go `refuseProtected` (invite.go:487).
     fn refuse_protected(&self, err: &InviteError) -> Reply {
         match err {
-            InviteError::NameNotEligible => self.error_page(403, PAGE_NOT_ELIGIBLE),
-            InviteError::GroupCheck => self.error_page(503, PAGE_DIRECTORY),
-            _ => self.error_page(403, PAGE_ADMIN),
+            InviteError::NameNotEligible => self.error_page(PAGE_NOT_ELIGIBLE),
+            InviteError::GroupCheck => self.error_page(PAGE_DIRECTORY),
+            _ => self.error_page(PAGE_ADMIN),
         }
     }
 
@@ -534,7 +540,7 @@ impl InviteService {
             b" reason=",
             gocompat::strconv::quote(why).as_bytes(),
         ]);
-        self.error_page(404, PAGE_GONE)
+        self.error_page(PAGE_GONE)
     }
 
     fn too_many() -> Reply {
@@ -558,7 +564,7 @@ impl InviteService {
         );
         self.page(
             200,
-            pages_data::Data {
+            crate::pages::PageData {
                 user: &inv.user,
                 expires: expires.as_bytes(),
                 ..Default::default()
@@ -600,7 +606,7 @@ impl InviteService {
                     b": keycloak: ",
                     &e.text(),
                 ]);
-                return self.error_page(503, PAGE_KEYCLOAK);
+                return self.error_page(PAGE_KEYCLOAK);
             }
         }
         let Some(inv) = self.consume(token) else {
@@ -955,43 +961,8 @@ gocompat::go_struct! {
     }
 }
 
-/// The page data with `Domain` filled by `page`.
-mod pages_data {
-    #[derive(Debug, Default, Clone)]
-    pub struct Data<'a> {
-        pub error: &'a [u8],
-        pub user: &'a [u8],
-        pub expires: &'a [u8],
-        pub domain: &'a [u8],
-    }
-
-    impl<'a> Data<'a> {
-        pub fn error(text: &'a [u8]) -> Data<'a> {
-            Data {
-                error: text,
-                ..Default::default()
-            }
-        }
-
-        pub fn view(&self) -> crate::pages::InviteData<'a> {
-            crate::pages::InviteData {
-                error: self.error,
-                user: self.user,
-                domain: self.domain,
-                expires: self.expires,
-            }
-        }
-    }
-}
-
-/// Go `noStore` (invite.go:473) on a fresh header.
-fn no_store() -> Header {
-    let mut h = Header::new();
-    no_store_into(&mut h);
-    h
-}
-
-fn no_store_into(h: &mut Header) {
+/// Go `noStore` (invite.go:473).
+pub(crate) fn no_store_into(h: &mut Header) {
     h.set(b"Cache-Control", b"no-store");
     h.set(b"Referrer-Policy", b"no-referrer");
     h.set(b"X-Robots-Tag", b"noindex");
