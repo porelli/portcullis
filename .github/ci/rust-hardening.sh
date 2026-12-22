@@ -114,15 +114,18 @@ PY
 }
 
 fuzz() {
-  local crate="${1:?crate dir}" secs="${2:?seconds}" nightly targets t corpus art failed=""
+  local crate="${1:?crate dir}" secs="${2:?seconds}" nightly host targets t corpus art failed=""
   nightly="$(tool FUZZ_NIGHTLY)"
   [ -f "$crate/fuzz/Cargo.toml" ] || { echo "::error::$crate has no fuzz/Cargo.toml" >&2; exit 1; }
   crate="$(cd "$crate" && pwd)"
   art="${FUZZ_ARTIFACTS:-$crate/fuzz/artifacts}"
   corpus="$(mktemp -d)"
   cd "$crate"
+  # The toolchain's own host triple: a musl-built cargo-fuzz would default
+  # to musl, whose static libc the sanitizers can't use.
+  host="$(rustc "+$nightly" -vV | sed -n 's/^host: //p')"
   # -a: debug assertions (and overflow checks) on in the fuzz build.
-  cargo "+$nightly" fuzz build -a
+  cargo "+$nightly" fuzz build -a --target "$host"
   # cargo fuzz has no --locked: the build must not have moved the lock.
   git diff --exit-code -- fuzz/Cargo.lock \
     || { echo "::error::fuzz/Cargo.lock changed during the build (commit the lock)" >&2; exit 1; }
@@ -131,7 +134,7 @@ fuzz() {
     [ -d "fuzz/seeds/$t" ] || { echo "::error::fuzz target $t has no fuzz/seeds/$t" >&2; exit 1; }
     mkdir -p "$corpus/$t" "$art/$t"
     echo "::group::fuzz $t (${secs}s)"
-    if ! cargo "+$nightly" fuzz run -a "$t" "$corpus/$t" "fuzz/seeds/$t" -- \
+    if ! cargo "+$nightly" fuzz run -a --target "$host" "$t" "$corpus/$t" "fuzz/seeds/$t" -- \
         -max_total_time="$secs" -timeout=10 -rss_limit_mb=2048 -max_len=16384 \
         -artifact_prefix="$art/$t/" -print_final_stats=1; then
       failed="$failed $t"
