@@ -8,3 +8,6 @@ compile_error!("test-hooks is only allowed in debug builds");
 /// Go's net/netip, net, syscall and log semantics (the vendored copy of
 /// rust-shared/gocompat) that the forwarder's parsing and texts are built on.
 pub use gocompat;
+
+pub mod config;
+pub mod listen;

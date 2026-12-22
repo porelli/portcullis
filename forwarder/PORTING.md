@@ -13,16 +13,43 @@ This document tracks the port of the Go forwarder to Rust.
 | `net.SplitHostPort` (ipsock.go:165) | `gocompat::net::split_host_port` | `split_host_port_vectors` |
 | `net.ParseIP` (ip.go:531) | `gocompat::net::parse_ip` | `parse_ip_vectors` |
 | `net.parsePort` (port.go:15) | `gocompat::net::parse_port` | `parse_port_vectors` |
-| `net.TCPAddr.String` (tcpsock.go:44) | `gocompat::net::tcp_addr_string` | (Task 3 start-up tests) |
-| `syscall.Errno.Error` (zerrors_linux_amd64.go) | `gocompat::syscall::errno_text` | `errno_vectors` |
+| `net.TCPAddr.String` (tcpsock.go:44) | `gocompat::net::tcp_addr_string` | `startup_vectors`, `listen_vectors` (the listen error texts) |
+| `syscall.Errno.Error` (zerrors_linux_amd64.go, zerrors_linux_arm64.go) | `gocompat::syscall::errno_text` (the table of `target_arch`) | `errno_vectors_amd64`, `errno_vectors_arm64`, `errno_text_is_the_build_arch_table` |
 | `log.LstdFlags` prefix (UTC) | `gocompat::log::line` | `log_format_vectors` |
+
+| `run` (main.go): edge check, listen default, SplitHostPort, start line, signals | `forwarder::config::from_env`, `src/main.rs` | `startup_vectors`, `refuses_without_edge` |
+| `Resolver.internetAddrList` (ipsock.go:249; LookupPort :261, empty host :284, `::` + 0.0.0.0 :293-299), `LookupPort` (lookup.go:415), `first(isIPv4)` (dial.go:910) | `forwarder::config` (`resolve_port`, `resolve_host`) | `startup_vectors`, `listen_vectors` |
+| `ListenConfig.Listen` (dial.go:899), `listenMPTCP` (mptcpsock_linux.go:76), `initMPTCPavailable` (:36), `favoriteAddrFamily` (ipsock_posix.go:140), `probe` (ipsock_posix.go:28), `socket` (sock_posix.go:18), `listenStream` (sock_posix.go:147), `setDefaultSockopts` / `setDefaultListenerSockopts` (sockopt_linux.go:12, :26), `ipToSockaddrInet4/6` (ipsock_posix.go:176, :189), `maxListenerBacklog` (sock_linux.go:33) | `forwarder::listen::bind` | `startup_vectors`, `listen_vectors`, `listen_socket_like_go`, `listen::tests` |
 
 ## Go test → Rust test mapping
 
 | Go test | Rust test |
 |---------|-----------|
+| `TestRefusesWithoutEdge` | `tests/startup.rs::refuses_without_edge` |
 
 ## Rulings
 
 - **`gocompat::net::parse_ip` returns IPv4 and IPv4-mapped IPv6 (`::ffff:a.b.c.d`) as `IpAddr::V4`.** Go's `net.ParseIP` (ip.go:531, `parseIP` :538) returns the 16-byte form for both, but every consumer the forwarder reaches goes through `To4()` (ip.go:217) and so treats a mapped address as IPv4: `TCPAddr.family()` (tcpsock_posix.go:26, `a.IP.To4() != nil` → `AF_INET`, :30) picks the socket family, `TCPAddr.isWildcard()` (tcpsock.go:55 → `IP.IsUnspecified` ip.go:121, which equals `::ffff:0.0.0.0` to `0.0.0.0`) decides dual-stack, and `IP.String()` (ip.go:300 → `appendTo` :341, "If IPv4, use dotted notation") prints the dotted form in `TCPAddr.String()`. `V4` is the form with the same behaviour; `parse_ip_vectors` checks Go's `String()`, `To16()` and `To4()` bytes for every vector. (Go 1.27.4 line numbers.)
 - **`parsePort`'s wrap is kept.** Go's loop (port.go:15) multiplies in `uint32` unchecked and checks only the addition, so a long digit string can wrap to a small port: `:4294967303` listens on 7, `:429496730043` on 443 (pinned in `net_parseport.json`, cross-checked against `net.LookupPort` by the oracle). `gocompat::net::parse_port` wraps the same way.
+- **Errno texts per architecture.** Go's `syscall` tables differ between the image's two architectures: `zerrors_linux_arm64.go:1764` has `133: "memory page has hardware error"` (EHWPOISON, :1492), `zerrors_linux_amd64.go` has no text for 133 (`"errno 133"`). The oracle writes `syscall_errno_<GOARCH>.json` (amd64, arm64; a linux host checks only its own GOARCH's file, CI's is amd64; the amd64 file is generated under `docker run --platform linux/amd64`), and gocompat has one table per `target_arch` (x86_64, aarch64; any other is a `compile_error!`).
+- **MPTCP first, as Go.** `ListenConfig.Listen` (dial.go:913) listens through `listenMPTCP` by default (`defaultMPTCPEnabledListen = true`, dial.go:32): IPPROTO_MPTCP when `initMPTCPavailable` (mptcpsock_linux.go:36: an MPTCP socket of the IPv4 family, IPv6 without IPv4; EPROTONOSUPPORT / EINVAL = none, anything else = available) says so, plain TCP after any MPTCP error, and the plain attempt's error is the one printed (mptcpsock_linux.go:76-89). `listen::bind` does the same.
+- **IPV6_V6ONLY=0 on every AF_INET6 listener.** `favoriteAddrFamily` (ipsock_posix.go:140) gives `ipv6only = false` for network "tcp", and `setDefaultSockopts` (sockopt_linux.go:12-18) sets it on every AF_INET6 socket, its error ignored. A wildcard listens on one dual-stack AF_INET6 socket when IPv4-mapped addresses work or IPv4 doesn't (`probe`, ipsock_posix.go:28); a socket bound to a specific IPv6 address then reads V6ONLY=1, set by Linux's bind, for Go's listener too (`listen_socket_like_go`).
+- **Backlog as `maxListenerBacklog`** (sock_linux.go:33): the first field of `/proc/sys/net/core/somaxconn`'s first line, Go's `dtoi` (parse.go:130); missing, unreadable, 0, unparsable or ≥ 0xFFFFFF → `syscall.SOMAXCONN` = 128 (zerrors_linux_amd64.go:999, zerrors_linux_arm64.go:1216). Above 65535 `maxAckBacklog` (sock_linux.go:20) caps at 2^32-1 on Linux ≥ 4.1, which a value below 0xFFFFFF never reaches.
+- **`::` listens as `0.0.0.0`.** A host of exactly `::` gets `0.0.0.0` appended (ipsock.go:293-299, issue 18806) and `addrs.first(isIPv4)` (dial.go:910) picks it: the family follows 0.0.0.0 and the error text reads `listen tcp 0.0.0.0:443` for `[::]:443` (pinned in `startup.json`). `[::ffff:0.0.0.0]` prints `0.0.0.0` too (`IP.String` of a mapped address).
+- **Ports: only a name refuses (F2).** Go checks the port before the host (`internetAddrList`, ipsock.go:261 before :284). `parse_port`'s `Service` (a name `parsePort` would look up) refuses with exit 2 and the FORWARDER_LISTEN text; a value it reads as a number (`+1`, `-0`, the uint32 wrap `:429496730043` → 443) listens exactly as Go; `Invalid` is Go's `listen tcp: address <port>: invalid port`, exit 1 (lookup.go:431).
+- **SO_REUSEADDR** is set on every listener, as Go's `setDefaultListenerSockopts` (sockopt_linux.go:26-29).
+- **Environment bytes.** Go's getenv gives bytes; Rust reads the variables with `var_os` and a lossy UTF-8 conversion. A value that isn't UTF-8 can only fail the checks (U+FFFD is no address, digit or port name), so it is always a refusal. A NUL can't be in a process environment at all: `startup_vectors` checks the 32 NUL vectors through `config::from_env`.
+
+## Recorded start-up differences (deny-side, F2 / F3 / D13)
+
+Each case is in `tests/vectors/startup.json` with `"recorded"`, Go's own outcome under `"go"` and Rust's refusal (exit 2, `forwarder: FORWARDER_LISTEN must be [<host>]:<port>`) at the top level. Rust never starts where Go refuses. With the edge valid:
+
+| FORWARDER_LISTEN | Rule | Go (linux, non-root, Go's own resolver) |
+|---|---|---|
+| `:https` | F2 (a port name) | exit 1, `listen tcp :443: bind: permission denied` |
+| `[fe80::1%lo]:0` | F3 (a zone) | exit 1, `listen tcp [fe80::1%lo]:0: bind: cannot assign requested address` |
+| `[fe80::1%lo]:443` | F3 | exit 1, `listen tcp [fe80::1%lo]:443: bind: permission denied` |
+| `[::%lo]:0` | F3 | **starts** (a zoned `::` gets 0.0.0.0 appended) |
+| `127.000.0.1:0` | D13 (not a literal: a name) | exit 1, `listen tcp: lookup 127.000.0.1: no such host` |
+| `127.000.0.1:443` | D13 | exit 1, `listen tcp: lookup 127.000.0.1: no such host` |
+| `localhost:0` | D13 | **starts** (on 127.0.0.1 from /etc/hosts) |

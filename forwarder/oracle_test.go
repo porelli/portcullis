@@ -21,9 +21,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -75,6 +77,10 @@ func TestOracle(t *testing.T) {
 	t.Run("proxyproto_v2_from_addrs", func(t *testing.T) {
 		generateProxyProtoV2FromAddrs(t, outDir, checkMode, seed)
 	})
+
+	t.Run("startup", func(t *testing.T) {
+		generateStartup(t, outDir, checkMode)
+	})
 }
 
 type Vector struct {
@@ -98,6 +104,12 @@ func vectorPath(root, name string) string {
 }
 
 func writeVectors(t *testing.T, outDir string, name string, vectors []Vector, checkMode bool) {
+	t.Helper()
+	writeJSON(t, outDir, name, vectors, checkMode)
+}
+
+// writeJSON writes (OUT mode) or compares (CHECK mode) any vector file.
+func writeJSON(t *testing.T, outDir string, name string, vectors interface{}, checkMode bool) {
 	t.Helper()
 
 	data, err := json.MarshalIndent(vectors, "", "  ")
@@ -487,10 +499,18 @@ func generateParsePort(t *testing.T, outDir string, checkMode bool, seed uint64)
 	writeVectors(t, outDir, "gocompat/net_parseport.json", vectors, checkMode)
 }
 
+// generateSyscallErrno writes Go's own errno texts for this GOARCH:
+// syscall's tables are per architecture (zerrors_linux_arm64.go has 133
+// "memory page has hardware error", zerrors_linux_amd64.go none), and the
+// image ships both. Each linux host writes and checks only its own
+// GOARCH's file: amd64 natively or under docker run --platform linux/amd64,
+// arm64 natively.
 func generateSyscallErrno(t *testing.T, outDir string, checkMode bool) {
-	// Only generate on Linux - errno strings are platform-specific
 	if runtime.GOOS != "linux" {
 		t.Skipf("syscall_errno: skipped on %s (needs linux)", runtime.GOOS)
+	}
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skipf("syscall_errno: skipped on %s (the image ships amd64 and arm64)", runtime.GOARCH)
 	}
 
 	var vectors []Vector
@@ -499,7 +519,7 @@ func generateSyscallErrno(t *testing.T, outDir string, checkMode bool) {
 		vectors = append(vectors, Vector{In: errno, Ok: true, Out: err.Error()})
 	}
 
-	writeVectors(t, outDir, "gocompat/syscall_errno.json", vectors, checkMode)
+	writeVectors(t, outDir, "gocompat/syscall_errno_"+runtime.GOARCH+".json", vectors, checkMode)
 }
 
 func generateLogFormat(t *testing.T, outDir string, checkMode bool) {
@@ -656,4 +676,258 @@ func seedFromEnv() uint64 {
 		panic(fmt.Sprintf("FORWARDER_DIFF_SEED must be a uint64: %v", err))
 	}
 	return seed
+}
+
+// The start-up texts (main.go's run), what the Rust port must print.
+const (
+	edgeUsage   = "forwarder: PORTCULLIS_VPN_EDGE must be the wg edge's <ipv4>:<port> (the Hub sets it on a wired provider)\n"
+	listenUsage = "forwarder: FORWARDER_LISTEN must be [<host>]:<port>\n"
+	// inUseToken stands for the port of a listener the generator (and the
+	// Rust test) binds itself first, so the file holds no host port.
+	inUseToken = "${INUSE}"
+)
+
+// startupOutcome is what run() did: returned (exit, stderr) or started
+// serving (the start log line without its 20-byte timestamp).
+type startupOutcome struct {
+	Exit    *int   `json:"exit,omitempty"`
+	Stderr  string `json:"stderr,omitempty"`
+	Started bool   `json:"started,omitempty"`
+	Log     string `json:"log,omitempty"`
+}
+
+// startupVector: env (a key absent = unset), the expected outcome and,
+// for a recorded start-up difference (F2 / F3 / D13), the rule and Go's
+// own outcome under "go" (the top level is then the Rust side's: exit 2,
+// the FORWARDER_LISTEN text). privileged_port: the outcome is EACCES on
+// that port, true only for a non-root user who can't bind it.
+type startupVector struct {
+	Env map[string]string `json:"env"`
+	startupOutcome
+	Signal         string          `json:"signal,omitempty"`
+	PrivilegedPort int             `json:"privileged_port,omitempty"`
+	Recorded       string          `json:"recorded,omitempty"`
+	Go             *startupOutcome `json:"go,omitempty"`
+}
+
+// syncBuffer is the log output while run() serves in a goroutine.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// startupListens is the brief's FORWARDER_LISTEN list (nil = unset), then
+// Review Focus 4's and the F2 / F3 edges of the rules.
+func startupListens() []*string {
+	str := func(s string) *string { return &s }
+	return []*string{
+		nil, str("nonsense"), str(":"), str(":0443"), str(":99999"), str(":https"), str("+1"),
+		str("127.0.0.1:" + inUseToken), str("127.0.0.1:1"), str("[::1]:0"), str("0.0.0.0:0"), str("[::]:0"),
+		str("127.000.0.1:0"), str("[fe80::1%lo]:0"), str("localhost:0"), str("a:b:c"),
+		// Review Focus 4
+		str("[::]:443"), str("0.0.0.0:443"), str("127.000.0.1:443"), str("[fe80::1%lo]:443"),
+		// set but empty = the default; parsePort's sign, range and wrap;
+		// mapped and wildcard literals; a zoned wildcard; port before host
+		str(""), str(":+1"), str(":-1"), str(":-0"), str(":65536"), str(":429496730043"),
+		str("127.0.0.1:"), str("[::ffff:127.0.0.1]:1"), str("[::ffff:0.0.0.0]:443"), str("[::1]:1"),
+		str("[::%lo]:0"), str("localhost:99999"),
+	}
+}
+
+// startupRecorded names the ruling under which Rust refuses (exit 2, the
+// FORWARDER_LISTEN text) a FORWARDER_LISTEN that Go resolves: F2 a port
+// Go looks up (a service name; "+1", "-0" and the uint32 wrap are numbers
+// to parsePort and listen as Go), F3 a zoned IPv6 literal, D13 any
+// other non-literal host. "" = Rust does what Go does. Go checks the port
+// first (internetAddrList: LookupPort before the host), and so does Rust.
+func startupRecorded(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	p, needsLookup := parsePort(port)
+	if needsLookup {
+		return "F2"
+	}
+	if p < 0 || p > 65535 {
+		return "" // Go's "invalid port", reproduced
+	}
+	if host == "" || net.ParseIP(host) != nil {
+		return ""
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() != "" {
+		return "F3"
+	}
+	return "D13"
+}
+
+// runStartup calls run() with env as its getenv. A run that starts
+// serving is stopped with sig through its own signal.NotifyContext; it
+// must return 0 with nothing on stderr.
+func runStartup(t *testing.T, env map[string]string, logs *syncBuffer, sig syscall.Signal) startupOutcome {
+	t.Helper()
+	var stderr syncBuffer
+	before := len(logs.String())
+	done := make(chan int, 1)
+	go func() { done <- run(func(k string) string { return env[k] }, &stderr) }()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case code := <-done:
+			if len(logs.String()) != before {
+				t.Fatalf("env %q: exit %d after logging %q", env, code, logs.String()[before:])
+			}
+			return startupOutcome{Exit: &code, Stderr: stderr.String()}
+		case <-deadline:
+			t.Fatalf("env %q: neither returned nor logged within 10 s", env)
+		case <-time.After(time.Millisecond):
+		}
+		line := logs.String()[before:]
+		if !strings.HasSuffix(line, "\n") {
+			continue
+		}
+		if err := syscall.Kill(os.Getpid(), sig); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case code := <-done:
+			if code != 0 || stderr.String() != "" {
+				t.Fatalf("env %q: after %v exit %d, stderr %q", env, sig, code, stderr.String())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("env %q: still serving 10 s after %v", env, sig)
+		}
+		if !logStamp.MatchString(line) {
+			t.Fatalf("env %q: start line %q has no log.LstdFlags stamp", env, line)
+		}
+		return startupOutcome{Started: true, Log: line[20:]}
+	}
+}
+
+var logStamp = regexp.MustCompile(`^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} `)
+
+// unprivilegedPortStart reads net.ipv4.ip_unprivileged_port_start (-1
+// when unreadable).
+func unprivilegedPortStart() int {
+	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+	if err != nil {
+		return -1
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// generateStartup runs run() per PORTCULLIS_VPN_EDGE (the fixed list and
+// TestRefusesWithoutEdge's good value) × FORWARDER_LISTEN case. Linux
+// only (listen errors, dual-stack and zones are the shipped platform's),
+// as a non-root user who can't bind ports below 1024 (CI's runner: the
+// EACCES cases), with IPv6 loopback, and through Go's own resolver (the
+// image's static CGO_ENABLED=0 binary has no other): the file is the
+// same for every such host. Elsewhere the whole generator skips, since a
+// partial file can't match the committed one.
+func generateStartup(t *testing.T, outDir string, checkMode bool) {
+	if runtime.GOOS != "linux" {
+		t.Skipf("startup: skipped on %s (needs linux)", runtime.GOOS)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("startup: skipped as root (the EACCES cases need a non-root user)")
+	}
+	if n := unprivilegedPortStart(); n <= 443 {
+		t.Skipf("startup: skipped: net.ipv4.ip_unprivileged_port_start is %d (the EACCES cases need > 443; docker run --sysctl net.ipv4.ip_unprivileged_port_start=1024)", n)
+	}
+	if ln, err := net.Listen("tcp6", "[::1]:0"); err != nil {
+		t.Skipf("startup: skipped: no IPv6 loopback (%v)", err)
+	} else {
+		ln.Close()
+	}
+
+	savedPreferGo := net.DefaultResolver.PreferGo
+	net.DefaultResolver.PreferGo = true
+	defer func() { net.DefaultResolver.PreferGo = savedPreferGo }()
+	logs := &syncBuffer{}
+	log.SetOutput(logs)
+	defer log.SetOutput(os.Stderr)
+	if log.Flags() != log.LstdFlags || log.Prefix() != "" {
+		t.Fatalf("log flags %d prefix %q, want LstdFlags and none", log.Flags(), log.Prefix())
+	}
+
+	inUse, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inUse.Close()
+	inUsePort := strconv.Itoa(inUse.Addr().(*net.TCPAddr).Port)
+
+	edges := uniq(append(fixedCorpus(), "172.31.254.3:9001"))
+	var vectors []startupVector
+	sigintUsed := false
+	for _, edge := range edges {
+		ap, err := netip.ParseAddrPort(edge)
+		edgeOK := err == nil && ap.Addr().Is4() && ap.Port() != 0
+		for _, listen := range startupListens() {
+			env := map[string]string{"PORTCULLIS_VPN_EDGE": edge}
+			real := map[string]string{"PORTCULLIS_VPN_EDGE": edge}
+			if listen != nil {
+				env["FORWARDER_LISTEN"] = *listen
+				real["FORWARDER_LISTEN"] = strings.ReplaceAll(*listen, inUseToken, inUsePort)
+			}
+			given := real["FORWARDER_LISTEN"]
+			if given == "" {
+				given = ":443" // run()'s default
+			}
+			rule := ""
+			if edgeOK {
+				rule = startupRecorded(given)
+			}
+			sig := syscall.SIGTERM
+			if !sigintUsed && rule == "" && edgeOK && listen != nil && *listen == ":" {
+				sig = syscall.SIGINT
+			}
+			got := runStartup(t, real, logs, sig)
+			got.Stderr = strings.ReplaceAll(got.Stderr, "127.0.0.1:"+inUsePort, "127.0.0.1:"+inUseToken)
+			v := startupVector{Env: env}
+			switch {
+			case rule != "":
+				code := 2
+				v.Recorded = rule
+				v.startupOutcome = startupOutcome{Exit: &code, Stderr: listenUsage}
+				v.Go = &got
+			default:
+				v.startupOutcome = got
+				if got.Started && sig == syscall.SIGINT {
+					v.Signal = "SIGINT"
+					sigintUsed = true
+				}
+				if !got.Started && *got.Exit == 1 && strings.HasSuffix(got.Stderr, ": bind: permission denied\n") {
+					_, port, _ := net.SplitHostPort(given)
+					p, _ := parsePort(port)
+					v.PrivilegedPort = p
+				}
+			}
+			if !edgeOK && (got.Started || *got.Exit != 2 || got.Stderr != edgeUsage) {
+				t.Fatalf("edge %q refused by netip but run gave %+v", edge, got)
+			}
+			vectors = append(vectors, v)
+		}
+	}
+	if !sigintUsed {
+		t.Fatal("startup: no case was stopped with SIGINT")
+	}
+
+	writeJSON(t, outDir, "startup.json", vectors, checkMode)
 }

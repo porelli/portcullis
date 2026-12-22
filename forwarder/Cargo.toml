@@ -9,6 +9,12 @@ path = "src/main.rs"
 
 [dependencies]
 gocompat = { path = "rust-vendor/gocompat" }
+# The runtime, the listener and the stop signals (main.rs, listen.rs);
+# group-gate's versions.
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "signal", "macros"] }
+# The listen socket as Go makes it (listen.rs): family, IPV6_V6ONLY,
+# SO_REUSEADDR, MPTCP first, the backlog.
+socket2 = "0.6.7"
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
@@ -18,6 +24,10 @@ test-hooks = []
 # The integration tests get the test-only hooks; `cargo build` never does
 # (dev-dependency features aren't unified into normal builds).
 forwarder = { path = ".", features = ["test-hooks"] }
+# The vector files (tests/vectors/*.json).
+serde_json = "1.0.157"
+# The tests' own euid and the stop signals they send (tests/startup.rs).
+rustix = { version = "1.1.6", features = ["process"] }
 
 [profile.release]
 overflow-checks = true
