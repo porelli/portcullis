@@ -63,3 +63,57 @@ fn decide_policy_is_valid() {
     let doc = group_gate::pyjson::py_json_load_bytes(&harness::POLICY.as_bytes()[start..]).unwrap();
     group_gate::policy::validate_policy_doc(&doc, harness::DOMAIN).unwrap();
 }
+
+/// `cargo fuzz list` (fuzz/Cargo.toml's `[[bin]]` names) = `harness::TARGETS`,
+/// each at `fuzz_targets/<name>.rs`, and every seed / regression directory
+/// is a target's: a target missing from TARGETS would never be replayed
+/// here, one missing from Cargo.toml never fuzzed.
+#[test]
+fn fuzz_bins_are_the_harness_targets() {
+    let fuzz = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
+    let manifest = std::fs::read_to_string(fuzz.join("Cargo.toml")).unwrap();
+    let mut bins: Vec<(String, String)> = Vec::new();
+    let mut in_bin = false;
+    let mut name = None;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_bin = line == "[[bin]]";
+            name = None;
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim().trim_matches('"').to_string();
+        match (in_bin, k.trim()) {
+            (true, "name") => name = Some(v),
+            (true, "path") => bins.push((name.take().expect("[[bin]] name before path"), v)),
+            _ => {}
+        }
+    }
+    let mut want: Vec<&str> = harness::TARGETS.iter().map(|(n, _)| *n).collect();
+    let mut got: Vec<&str> = bins.iter().map(|(n, _)| n.as_str()).collect();
+    want.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(
+        got, want,
+        "fuzz/Cargo.toml [[bin]] names vs harness::TARGETS"
+    );
+    for (n, path) in &bins {
+        assert_eq!(path, &format!("fuzz_targets/{n}.rs"), "{n}'s path");
+        let src = std::fs::read_to_string(fuzz.join(path)).unwrap();
+        assert!(
+            src.contains("group_gate_fuzz::harness::"),
+            "{path} doesn't call the harness"
+        );
+    }
+    for kind in ["seeds", "regressions"] {
+        let Ok(rd) = std::fs::read_dir(fuzz.join(kind)) else {
+            continue;
+        };
+        for e in rd {
+            let d = e.unwrap().file_name().into_string().unwrap();
+            assert!(want.contains(&d.as_str()), "fuzz/{kind}/{d} is no target's");
+        }
+    }
+}

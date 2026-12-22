@@ -1,0 +1,17 @@
+{
+  "user": "10003:10003",
+  "group_add": ["10001", "10007"],
+  "networks": ["portcullis"],
+  "memory": 134217728,
+  "pids_limit": 64,
+  "tmpfs": ["/tmp"],
+  "mounts": {
+    "/etc/group-gate/map.conf": false,
+    "/hub-data": false,
+    "/vpn-doc": false,
+    "/etc/group-gate/revocation": false,
+    "/etc/group-gate/ca/yubikey-ca.crt": false,
+    "/etc/group-gate/ca/browser-ca.crt": false,
+    "/data": true
+  }
+}

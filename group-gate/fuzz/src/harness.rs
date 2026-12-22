@@ -19,7 +19,7 @@
 
 use group_gate::config::Config;
 use group_gate::decision::{latin1_decode, Decision, GateRequest};
-use group_gate::handler::{decide, endpoint_for, gate_path, State};
+use group_gate::handler::{decide, endpoint_for, gate_path, header_check, Handler, State};
 use group_gate::metrics::Metrics;
 use group_gate::opened_log::LogSink;
 use group_gate::pyjson::{py_json_load_bytes, py_json_load_bytes_unique_keys, PyValue};
@@ -186,6 +186,7 @@ pub fn request_path(data: &[u8]) {
                     && !rd.starts_with("//")
                     && !rd.contains('\\')
                     && !rd.to_ascii_lowercase().contains("%5c")
+                    && rd.bytes().all(|b| (0x21..=0x7e).contains(&b))
                     && rd.len() <= group_gate::session::RETURN_PATH_MAX),
             "return_path let {rd:?} through"
         );
@@ -322,6 +323,13 @@ pub fn http_response(data: &[u8]) {
 /// The gate's state for `decide`: the fixture CAs, the shipped map file,
 /// a v7 policy with app hosts, path groups, public paths, an extra domain
 /// and VPN hosts, both CAs' CRLs ready (nothing revoked).
+///
+/// Its files live in `$TMPDIR/gg-fuzz-<pid>-<n>/` (six small files) for
+/// the whole process: the gate re-reads them on every request, and a
+/// static is never dropped, so nothing removes the directory at exit.
+/// `rust-hardening.sh fuzz` points TMPDIR at its own scratch directory,
+/// removed when the run ends; a `cargo test` of tests/fuzz_regressions.rs
+/// leaves one directory per run in the system temp dir.
 static GATE: LazyLock<State> = LazyLock::new(|| {
     static N: AtomicUsize = AtomicUsize::new(0);
     let dir: PathBuf = std::env::temp_dir().join(format!(
@@ -417,6 +425,25 @@ fn ready_cache(ca_files: &[&str]) -> group_gate::crl::CrlCache {
 static DECIDED: AtomicUsize = AtomicUsize::new(0);
 
 /// One forward-auth request: the first line is `METHOD target`, the rest
+/// A request hyper (httparse 1.10) can hand to the gate: the target's
+/// bytes `!`..=0x7e or 0x80.., every header name a token, every value's
+/// bytes TAB, SP..=0x7e or 0x80.. (no other control byte, no DEL).
+fn on_the_wire(req: &GateRequest) -> bool {
+    let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    let target = req.path.chars().all(|c| {
+        let c = u32::from(c);
+        (0x21..=0x7e).contains(&c) || (0x80..=0xff).contains(&c)
+    });
+    target
+        && !req.path.is_empty()
+        && req.headers.iter().all(|(k, v)| {
+            !k.is_empty()
+                && k.bytes().all(token)
+                && v.iter()
+                    .all(|&b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80)
+        })
+}
+
 /// `Name: value` header lines (values as raw bytes), decided on the fixed
 /// gate at NOW.
 pub fn decide_request(data: &[u8]) {
@@ -440,17 +467,21 @@ pub fn decide_request(data: &[u8]) {
         headers,
     };
     let d = decide(&req, &GATE, NOW);
-    let sent = match &d {
-        Decision::Allow { headers } | Decision::Page { headers, .. } => Some(headers),
-        _ => None,
-    };
-    for (k, v) in sent.into_iter().flatten() {
-        // No header injection: decide's header_check turns these into 500s.
-        assert!(
-            !k.is_empty() && !k.contains(['\r', '\n', ':', ' ']),
-            "header name {k:?}"
-        );
-        assert!(!v.contains(['\r', '\n', '\0']), "header {k} value {v:?}");
+    if req.method == "GET" && on_the_wire(&req) {
+        // No header injection: a header the gate builds must be sendable.
+        // decide() would turn one that isn't into a silent 500 (header_check,
+        // fail closed), so the invariant looks at do_get's own answer: a
+        // reflected CR / LF / NUL / non-token name is the finding, the 500
+        // only hides it. Only for requests hyper can deliver: a request
+        // byte httparse refuses never reaches decide (400), and the gate
+        // reflects header values by design.
+        if let Ok(raw) = Handler::new(&req, &GATE, NOW).do_get() {
+            let shown = format!("{raw:?}");
+            assert!(
+                header_check(raw).is_some(),
+                "an unsendable header (decide answers 500): {shown}"
+            );
+        }
     }
     if let Decision::Allow { .. } = &d {
         // The gate's own paths (not the portal / public guard / pages):

@@ -38,9 +38,11 @@ it on `group-gate/Cargo.lock` and on `group-gate/fuzz/Cargo.lock`:
   the repo has no LICENSE file of its own). Anything else fails, and so does
   an unknown or missing licence. Our own crates are `publish = false` and
   are skipped.
-- **bans**: wildcard versions are refused, and so are `openssl`,
-  `openssl-sys` and `native-tls` (the gate uses ring and the vendored pyca
-  parser only). Duplicate versions are reported but don't fail; the one
+- **bans**: wildcard versions are refused, and so is any second crypto
+  stack or C TLS library: `openssl`, `openssl-sys`, `openssl-src`,
+  `native-tls`, `aws-lc-rs`, `aws-lc-sys`, `aws-lc-fips-sys`, `boring`,
+  `boring-sys`, `mbedtls`, `mbedtls-sys` and `mbedtls-sys-auto` (the gate
+  uses ring and the vendored pyca parser only). Duplicate versions are reported but don't fail; the one
   duplicate today is windows-sys, which is never built for the Linux targets.
 - `[graph] targets` limits the check to what ships (x86_64 / aarch64 musl)
   and to the CI runner (x86_64 gnu).
@@ -117,12 +119,12 @@ what group-gate parses from a request or from the network:
 | `client_cert` | `X-Forwarded-Tls-Client-Cert` / `-Info` (URL-encoded PEM, the Info text): leaf parse, CN, serials, issuer check | — |
 | `x509_der` | DER / PEM certificates and CRLs (a CRL comes over plain http): parse, names, validity, CRL extensions and signatures | — |
 | `token` | `X-Forwarded-Access-Token` (unverified JWT claims): amr, session id, impersonation claims | — |
-| `request_path` | request target / `X-Forwarded-Uri` / `-Host` / `-For`: gate path, path candidates (percent-decoding, dot segments), path groups, sign-in paths, VPN core classes, hostnames, IPv4 | the step-up return path is `/` or a same-host path (never `//`, `\`, `%5c`, > 2048 bytes) |
+| `request_path` | request target / `X-Forwarded-Uri` / `-Host` / `-For`: gate path, path candidates (percent-decoding, dot segments), path groups, sign-in paths, VPN core classes, hostnames, IPv4 | the step-up return path is `/` or a same-host path (never `//`, `\`, `%5c`, a byte outside 0x21–0x7e, > 2048 bytes) |
 | `public_guard` | the public guard's URI (path + query) and headers (Cookie, credential headers): PHP name normalisation, credential detection, public path match | — |
 | `rules` | a sign-in rule (JSON) and method sets: validation, `rule_satisfied`, alternatives, step-up choice | `rule_satisfied` = some alternative ⊆ the session's methods |
 | `json_docs` | the Hub's documents (policy, vpn.json, impersonation, user attributes): Python `json.loads` semantics, depth limits, each document's validation | — |
 | `http_response` | a CRL server's raw HTTP answer, read as http.client would | — |
-| `decide` | a whole forward-auth request (method, target, header bytes) through `handler::decide` on a gate with a v7 policy (app hosts, path groups, public paths, an extra domain, VPN hosts) and ready CRLs | no CR / LF / NUL in a sent header; no allow on the gate's own paths without `X-Auth-Request-Preferred-Username`; `/metrics` series stay bounded (a label never follows the input) |
+| `decide` | a whole forward-auth request (method, target, header bytes) through `handler::decide` on a gate with a v7 policy (app hosts, path groups, public paths, an extra domain, VPN hosts) and ready CRLs | every header the gate builds is sendable, checked on `do_get`'s own answer before `header_check` (which would turn a bad one into a fail-closed 500 and hide it), for requests hyper can deliver (httparse refuses control bytes but TAB in a header value, so such a request never reaches the gate); no allow on the gate's own paths without `X-Auth-Request-Preferred-Username`; `/metrics` series stay bounded (a label never follows the input) |
 
 - **Builds** always run with debug assertions (`cargo fuzz … -a`), so
   overflow checks are on. The harness's ready CRL cache needs the
@@ -131,16 +133,31 @@ what group-gate parses from a request or from the network:
 - **Seeds**: `fuzz/seeds/<target>/` holds at most 40 files a target,
   each ≤ 8 KiB. `fuzz/make_seeds.py` builds them from `tests/vectors/` and
   `tests/fixtures/pki/`: stdlib only, deterministic, run it again after a
-  vector change (`python3 -I group-gate/fuzz/make_seeds.py`). libFuzzer
-  grows its own corpus in a scratch directory and never writes here.
+  vector change (`python3 -I group-gate/fuzz/make_seeds.py`). CI gate-rust
+  (`rust-hardening.sh seeds`) fails when the committed seeds differ from
+  what it writes. libFuzzer grows its own corpus in a scratch directory and
+  never writes here.
 - **Regressions**: a crash input goes in `fuzz/regressions/<target>/` together
   with its fix. `tests/fuzz_regressions.rs` (stable, part of `cargo test`)
   replays every seed and every regression through the same harness. It
-  also checks that every target has seeds and that the decide policy
-  loads, because a refused policy would deny everything and leave the real
-  paths unfuzzed.
-- **CI** (`gate-fuzz`): installs the pinned nightly and cargo-fuzz, builds
-  every target, checks that `fuzz/Cargo.lock` didn't move, and runs each
+  also checks that every target has seeds, that `fuzz/Cargo.toml`'s
+  `[[bin]]` targets (what `cargo fuzz list` prints) are exactly
+  `harness::TARGETS`, and that the decide policy loads, because a refused
+  policy would deny everything and leave the real paths unfuzzed.
+- **Locks**: `fuzz/Cargo.lock` holds every version of `Cargo.lock`
+  (`rust-hardening.sh locks`, CI gate-rust), so the fuzz build tests the
+  versions that ship. A lock never holds two semver-compatible versions of
+  one crate, so a version only the fuzz lock has is another range that a
+  fuzz-only dependency needs (today getrandom 0.4, via cc's jobserver in
+  libfuzzer-sys's build).
+- **Scratch files**: the decide target's gate reads its fixture files
+  (CAs, map, policy) from `$TMPDIR/gg-fuzz-<pid>-<n>/` for the whole
+  process, so the process never removes them. `rust-hardening.sh fuzz`
+  points TMPDIR at its own scratch directory and removes it at the end; a
+  `cargo test` leaves one such directory per run in the system temp dir.
+- **CI** (`gate-fuzz`): installs the pinned nightly and cargo-fuzz, fetches
+  `fuzz/Cargo.lock`'s crates (`cargo fetch --locked`), builds every target
+  offline (`CARGO_NET_OFFLINE`), checks that `fuzz/Cargo.lock` didn't move, and runs each
   target for 60 s from its seeds. A crash fails the job and uploads its
   input as `gate-fuzz-crashes`.
 - **Locally**:
@@ -156,7 +173,7 @@ what group-gate parses from a request or from the network:
 **Runs before this change**: all nine targets ran in parallel for 10.5
 minutes each, locally on aarch64 macOS (nightly-2026-12-15, cargo-fuzz
 0.13.2, `-a`, `-max_len=16384`, `-timeout=10`). There was no crash, timeout,
-leak or invariant failure, so `fuzz/regressions/` is empty:
+leak or invariant failure:
 
 | Target | Runs | Coverage (edges) |
 |---|---|---|
@@ -170,6 +187,16 @@ leak or invariant failure, so `fuzz/regressions/` is empty:
 | http_response | 4.67 M | 1053 |
 | decide | 2.06 M | 10962 |
 
+The stricter header invariant (above) fired at once on a request
+whose username carried 0x02: the gate copies the username into
+`X-Forwarded-User`, and `header_check` answered 500. No such request can
+reach the gate (hyper's parser refuses the byte), so the harness now limits
+the invariant to deliverable requests. The input is kept as
+`fuzz/regressions/decide/5f9673f9…` so the limit stays in place. decide and
+request_path then ran 10 more minutes each with the new invariants and
+found nothing: decide 1.92 M runs (coverage 9941 edges), request_path
+3.76 M runs (2779 edges).
+
 (public_guard is the slowest: the public guard compiles the host's
 `token_pattern` on every request, as the Python gate did. The pattern is
 the Hub's, not the client's, and `pyre`'s size limits bound it.)
@@ -180,18 +207,36 @@ the Hub's, not the client's, and `pyre`'s size limits bound it.)
   binary `/usr/local/bin/group-gate` and `/data` (10003:10001 0750), so
   there is no shell, libc, package manager or CA bundle. It runs as
   `USER 10003:10003`, and `CMD` is the binary alone. CI checks the image
-  (`.github/ci/rust-image-check.sh`): the user, the command, the exact
-  file list, and an ELF that is static (no interpreter) with a
-  non-executable stack and RELRO. `.github/ci/gate-image-data.sh` checks
+  (`.github/ci/rust-image-check.sh` + `rust-image-files.py`, on `docker
+  save`'s layers, so nothing Docker adds to a container counts): the user,
+  the command, the exact file list (no whiteout, link or device), no
+  setuid / setgid bit, a binary owned by root that the runtime uid can't
+  write, and an ELF that is static (no interpreter) with a non-executable
+  stack and full RELRO (PT_GNU_RELRO plus BIND_NOW; the musl target links
+  static-pie with `-z relro -z now`). `tests/test_rust_image_files.py`
+  proves each rule fails on a synthetic bad image. `.github/ci/gate-image-data.sh` checks
   `/data`'s owner and mode.
 - **Compose** (`docker-compose.yml`, service `group-gate`): `cap_drop: [ALL]`,
   `security_opt: ["no-new-privileges:true"]` (the `x-hardening` anchor),
   `read_only: true`, `user: "10003:10003"` with `group_add ["10001",
   "10007"]` only, a tmpfs `/tmp`, `mem_limit` 128m, `pids_limit` 64, no
   published port and no engine socket. CI unit-tests checks the baseline on
-  every service. build-and-test now also inspects the running container:
-  user, groups, read-only root, no capabilities, no-new-privileges, not
-  privileged, no socket, no port. Before this change that step only
+  every service. build-and-test now also checks the running container
+  against `.github/ci/container-specs/group-gate.json`
+  (`.github/ci/rust-container-check.sh`):
+  - the user and groups, read-only root, no capability, no-new-privileges,
+    not privileged;
+  - a named network only: no host or `container:` network, PID, IPC,
+    UTS, user or cgroup namespace;
+  - no seccomp / AppArmor `unconfined`, no `label=disable`;
+  - no device or device rule, nothing published, PublishAllPorts off;
+  - memory 128 MiB and 64 pids;
+  - tmpfs `/tmp` only, and an allowlist of mount destinations, each with
+    its read-write flag (only `/data` is writable), so the engine socket or
+    any host path fails.
+
+  `tests/test_rust_container_check.sh` (CI unit-tests) proves each rule
+  fails on a bad inspect document. Before this change the step only
   claimed "non-root, read-only" in its message.
 - **Kubernetes** (`charts/portcullis/templates/group-gate.yaml` via
   `portcullis.deployment`): `runAsNonRoot`, uid/gid 10003,

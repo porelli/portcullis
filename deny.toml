@@ -85,6 +85,15 @@ deny = [
     { crate = "openssl", reason = "C TLS stack; the gates use ring" },
     { crate = "openssl-sys", reason = "C TLS stack; the gates use ring" },
     { crate = "native-tls", reason = "platform TLS; the gates use ring" },
+    { crate = "openssl-src", reason = "vendored OpenSSL build; the gates use ring" },
+    { crate = "aws-lc-rs", reason = "second crypto stack; the gates use ring" },
+    { crate = "aws-lc-sys", reason = "second crypto stack (C); the gates use ring" },
+    { crate = "aws-lc-fips-sys", reason = "second crypto stack (C); the gates use ring" },
+    { crate = "boring", reason = "BoringSSL stack; the gates use ring" },
+    { crate = "boring-sys", reason = "BoringSSL (C); the gates use ring" },
+    { crate = "mbedtls", reason = "C TLS stack; the gates use ring" },
+    { crate = "mbedtls-sys-auto", reason = "C TLS stack; the gates use ring" },
+    { crate = "mbedtls-sys", reason = "C TLS stack; the gates use ring" },
 ]
 
 [sources]

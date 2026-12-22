@@ -3,6 +3,8 @@
 
 Stdlib only, deterministic (every k-th case, no randomness): run it from
 anywhere, `python3 -I group-gate/fuzz/make_seeds.py`, and commit the result.
+`make_seeds.py <dir>` writes into <dir> instead (`rust-hardening.sh seeds`
+compares that with the committed fuzz/seeds/).
 The seeds are small (at most MAX_FILES per target, each at most MAX_BYTES):
 libFuzzer grows its own corpus from them in CI's scratch directory, never
 here. tests/fuzz_regressions.rs replays every seed on each `cargo test`.
@@ -13,6 +15,7 @@ import json
 import hashlib
 import pathlib
 import shutil
+import sys
 import urllib.parse
 
 GATE = pathlib.Path(__file__).resolve().parent.parent
@@ -155,8 +158,9 @@ TARGETS = {
 
 
 def main():
+    out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else OUT
     for name, build in TARGETS.items():
-        d = OUT / name
+        d = out / name
         if d.exists():
             shutil.rmtree(d)
         d.mkdir(parents=True)

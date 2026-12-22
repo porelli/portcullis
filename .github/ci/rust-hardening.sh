@@ -10,10 +10,17 @@
 #                           sources) with the repo's deny.toml, on the crate's
 #                           Cargo.lock and, when present, its fuzz/Cargo.lock
 #   lints <crate-dir>       the crate's [lints] table = rust-lints.toml
+#   locks <crate-dir>       every package version of Cargo.lock is the one in
+#                           fuzz/Cargo.lock too (the fuzz build tests the
+#                           code that ships; a fuzz-only dependency may add
+#                           another semver range of a shared crate)
+#   seeds <crate-dir>       fuzz/seeds/ = what fuzz/make_seeds.py writes
 #   fuzz <crate-dir> <secs> build every fuzz target (debug assertions on) and
 #                           run each for <secs> seconds from its seed corpus;
 #                           a crash fails, its input is kept under
-#                           $FUZZ_ARTIFACTS (default <crate-dir>/fuzz/artifacts)
+#                           $FUZZ_ARTIFACTS (default <crate-dir>/fuzz/artifacts);
+#                           dependencies fetched --locked first, then the
+#                           build and runs are offline
 #
 # Tools install into $RUST_TOOLS_DIR (default $RUNNER_TEMP/rust-tools) and,
 # under GitHub Actions, are added to GITHUB_PATH. Linux x86_64 only (the
@@ -113,17 +120,68 @@ print(f"{sys.argv[1]}: [lints] = {sys.argv[2]}")
 PY
 }
 
+locks() {
+  local crate="${1:?crate dir}"
+  [ -f "$crate/fuzz/Cargo.lock" ] || { echo "::error::$crate has no fuzz/Cargo.lock" >&2; exit 1; }
+  python3 -I - "$crate/Cargo.lock" "$crate/fuzz/Cargo.lock" <<'PY'
+import sys, tomllib
+def versions(path):
+    with open(path, "rb") as f:
+        out = {}
+        for p in tomllib.load(f).get("package", []):
+            out.setdefault(p["name"], set()).add(p["version"])
+        return out
+main, fuzz = versions(sys.argv[1]), versions(sys.argv[2])
+# Every version the crate ships with is the one the fuzz build has: a lock
+# never holds two semver-compatible versions of a crate, so the crate's
+# dependencies resolve to exactly these. A version only the fuzz lock has
+# is then another semver range a fuzz-only dependency needs (listed).
+shared = main.keys() & fuzz.keys()
+bad = sorted(n for n in shared if not main[n] <= fuzz[n])
+if bad:
+    print(f"::error::{sys.argv[2]} and {sys.argv[1]} disagree (cargo update -p <name> --precise <version> in fuzz/):")
+    for n in bad:
+        print(f"  {n}: {sorted(main[n])} vs fuzz {sorted(fuzz[n])}")
+    sys.exit(1)
+for n in sorted(n for n in shared if fuzz[n] - main[n]):
+    print(f"  fuzz-only range: {n} {sorted(fuzz[n] - main[n])}")
+print(f"{sys.argv[2]}: {len(shared)} shared packages at {sys.argv[1]}'s versions")
+PY
+}
+
+seeds() {
+  local crate="${1:?crate dir}" out rc=0
+  out="$(mktemp -d)"
+  python3 -I "$crate/fuzz/make_seeds.py" "$out" >/dev/null
+  diff -r "$out" "$crate/fuzz/seeds" || rc=1
+  rm -rf -- "$out"
+  [ "$rc" -eq 0 ] || { echo "::error::$crate/fuzz/seeds differs from make_seeds.py's output (re-run it and commit)" >&2; exit 1; }
+  echo "$crate/fuzz/seeds = make_seeds.py's output"
+}
+
+
 fuzz() {
   local crate="${1:?crate dir}" secs="${2:?seconds}" nightly host targets t corpus art failed=""
   nightly="$(tool FUZZ_NIGHTLY)"
   [ -f "$crate/fuzz/Cargo.toml" ] || { echo "::error::$crate has no fuzz/Cargo.toml" >&2; exit 1; }
   crate="$(cd "$crate" && pwd)"
   art="${FUZZ_ARTIFACTS:-$crate/fuzz/artifacts}"
-  corpus="$(mktemp -d)"
+  # Global, not local: the EXIT trap runs after this function returned.
+  FUZZ_SCRATCH="$(mktemp -d)"
+  corpus="$FUZZ_SCRATCH/corpus"
+  # The harness's fixture directories (one per process, never removed by
+  # the process: its State is a static) land here and go with the run.
+  export TMPDIR="$FUZZ_SCRATCH/tmp"
+  mkdir -p "$corpus" "$TMPDIR"
+  trap 'rm -rf -- "$FUZZ_SCRATCH"' EXIT
   cd "$crate"
   # The toolchain's own host triple: a musl-built cargo-fuzz would default
   # to musl, whose static libc the sanitizers can't use.
   host="$(rustc "+$nightly" -vV | sed -n 's/^host: //p')"
+  # cargo fuzz has no --locked: fetch exactly the lock's versions, then
+  # nothing may reach the network (a missing or changed crate fails).
+  cargo "+$nightly" fetch --locked --manifest-path fuzz/Cargo.toml
+  export CARGO_NET_OFFLINE=true
   # -a: debug assertions (and overflow checks) on in the fuzz build.
   cargo "+$nightly" fuzz build -a --target "$host"
   # cargo fuzz has no --locked: the build must not have moved the lock.
@@ -153,6 +211,8 @@ case "$cmd" in
   install-fuzz) install_fuzz ;;
   deny) deny "$@" ;;
   lints) lints "$@" ;;
+  locks) locks "$@" ;;
+  seeds) seeds "$@" ;;
   fuzz) fuzz "$@" ;;
-  *) echo "usage: rust-hardening.sh install-deny|install-fuzz|deny <crate>|lints <crate>|fuzz <crate> <secs>" >&2; exit 2 ;;
+  *) echo "usage: rust-hardening.sh install-deny|install-fuzz|deny <crate>|lints <crate>|locks <crate>|seeds <crate>|fuzz <crate> <secs>" >&2; exit 2 ;;
 esac

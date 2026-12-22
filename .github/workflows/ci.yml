@@ -279,6 +279,10 @@ jobs:
         run: bash .github/automerge/test.sh
       - name: CI flake re-run tests (fake gh / curl; tests/test_flake_rerun.sh)
         run: bash tests/test_flake_rerun.sh
+      - name: Rust container check rules (tests/test_rust_container_check.sh)
+        run: bash tests/test_rust_container_check.sh
+      - name: Rust image file check rules (tests/test_rust_image_files.py)
+        run: python3 tests/test_rust_image_files.py
       - name: realm export fits Keycloak's columns
         run: |
           # Most Keycloak columns are varchar(255) (an import with a longer
@@ -845,6 +849,13 @@ jobs:
         run: bash .github/ci/rust-hardening.sh install-deny
       - name: cargo deny check
         run: bash .github/ci/rust-hardening.sh deny group-gate
+      # The fuzz build resolves the shipping versions (fuzz/Cargo.lock has
+      # every Cargo.lock version), and the committed seeds are what
+      # fuzz/make_seeds.py writes from the test vectors.
+      - name: fuzz lock and seeds
+        run: |
+          bash .github/ci/rust-hardening.sh locks group-gate
+          bash .github/ci/rust-hardening.sh seeds group-gate
       # Includes tests/diff_fixed.rs: every answer of the last green
       # differential harness run (Python gate against this one, pass bar B;
       # tests/vectors/diff_fixed.json, CI run 50896926517) replayed through
@@ -859,7 +870,8 @@ jobs:
       - name: The image's /data is 10003:10001 0750
         run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
       # The binary alone (no shell, libc or CA bundle), as 10003:10003, a
-      # static ELF with a non-executable stack and RELRO.
+      # root-owned static ELF with a non-executable stack and full RELRO,
+      # nothing setuid / setgid (the image's own layers).
       - name: The image is the static binary alone, non-root
         run: bash .github/ci/rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data
       - name: Save Cargo cache
@@ -1638,20 +1650,13 @@ jobs:
             done
           done
           echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy"
-          # group-gate as it runs (group-gate/SECURITY.md "Container"): its
-          # own uid with the two shared groups only, read-only root, every
-          # capability dropped, no-new-privileges, not privileged, no
-          # engine socket, nothing published.
-          docker inspect "$(docker compose ps -q group-gate)" | jq -e '.[0] as $c
-              | $c.Config.User == "10003:10003" and $c.HostConfig.GroupAdd == ["10001", "10007"]
-              and $c.HostConfig.ReadonlyRootfs == true and $c.HostConfig.CapDrop == ["ALL"]
-              and ($c.HostConfig.CapAdd // []) == []
-              and ($c.HostConfig.SecurityOpt | index("no-new-privileges:true")) != null
-              and ($c.HostConfig.Privileged | not)
-              and ([$c.Mounts[] | select(.Source | test("docker\\.sock"))] == [])
-              and ($c.HostConfig.PortBindings // {} | length) == 0' >/dev/null \
-            || { echo "FAIL: group-gate container (user, groups, read-only, caps, no-new-privileges, socket, ports)"; exit 1; }
-          echo "PASS: group-gate runs as 10003 (+10001, 10007), read-only, no capabilities, no-new-privileges"
+          # group-gate as it runs (group-gate/SECURITY.md "Container"): the
+          # spec's user, groups, networks, limits, tmpfs and mount allowlist
+          # (each with its RW flag); read-only root, no capability,
+          # no-new-privileges, nothing privileged / host-namespaced /
+          # unconfined / published, no device (tests/test_rust_container_check.sh).
+          docker inspect "$(docker compose ps -q group-gate)" > "$RUNNER_TEMP/group-gate-inspect.json"
+          bash .github/ci/rust-container-check.sh .github/ci/container-specs/group-gate.json "$RUNNER_TEMP/group-gate-inspect.json"
 
           TRAEFIK_CID=$(docker compose ps -q traefik)
           GOT_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis-proxy").IPAddress}}' "$TRAEFIK_CID")
