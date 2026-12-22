@@ -3,12 +3,15 @@ name: Forwarder image
 # ghcr.io/porelli/portcullis-forwarder (contract §16): built and pushed as
 # `edge` on every push to main that touches forwarder/, and on dispatch
 # (dispatched on another branch it only builds). Release tags are pushed by
-# release.yml. Templates pin it tag@sha256 like any image.
+# release.yml. Templates pin it tag@sha256 like any image. The image is
+# the Rust binary alone in scratch; the Dockerfile cross-compiles each
+# platform on the build host (FROM --platform=$BUILDPLATFORM), never QEMU.
 on:
   push:
     branches: [main]
     paths:
       - 'forwarder/**'
+      - 'rust-shared/gocompat/**'
       - '.github/workflows/forwarder.yml'
   workflow_dispatch:
 
@@ -28,16 +31,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: forwarder/go.mod
-          cache-dependency-path: forwarder/go.sum
-      - name: vet and test
+      # The runner's own rustup at forwarder/rust-toolchain.toml's channel.
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh forwarder
+      - name: Format, clippy and test
         working-directory: forwarder
+        # The start-up vectors' EACCES cases fail instead of skipping.
+        env:
+          FORWARDER_ORACLE_REQUIRE: "1"
         run: |
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -race -count=1 ./...
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
 
   build:
     needs: test
@@ -56,9 +61,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
+      # No QEMU: the Dockerfile's builder runs on the build platform and
+      # cross-compiles the other musl triple.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -93,6 +97,9 @@ jobs:
           annotations: ${{ steps.meta.outputs.annotations }}
           provenance: mode=max
           sbom: true
+          # Layer cache scope keyed on Cargo.lock; written by main pushes only.
+          cache-from: type=gha,scope=forwarder-rust-${{ hashFiles('forwarder/Cargo.lock') }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,scope=forwarder-rust-{0},mode=max', hashFiles('forwarder/Cargo.lock')) || '' }}
 
       - name: Install cosign
         if: env.PUSH == 'true'
