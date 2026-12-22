@@ -217,6 +217,16 @@ fn install_panic_hook() {
     });
 }
 
+/// The answer of a route whose Go code panics where the Rust port returns
+/// an error instead (a Keycloak `[null]` user list, a failed
+/// `crypto/rand` read in `randomToken`): the same log line and answer as
+/// a caught panic (the recorded deny-side class above), without
+/// unwinding. `route` is the route's pattern.
+pub fn recovered_panic(route: &str) -> Reply {
+    gocompat::log::printf(&format!("ERROR: request handler panicked ({route})"));
+    panic_answer()
+}
+
 /// The answer to a route that panicked.
 fn panic_answer() -> Reply {
     let mut a = gocompat::http::error(Header::new(), b"internal error", 500);
