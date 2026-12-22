@@ -43,5 +43,15 @@ grep -qF 'cargo clippy --locked --all-targets -- -D warnings' "$root/.github/ci/
   && echo "ok: rust-hardening.sh clippy denies warnings" \
   || { echo "FAIL: rust-hardening.sh clippy no longer runs clippy -D warnings"; fails=1; }
 
+# Every subcommand dispatches to a function the script defines (a renamed
+# or swallowed definition is exit 127 at run time, in CI only).
+hs="$root/.github/ci/rust-hardening.sh"
+while read -r fn; do
+  if grep -q "^$fn() {" "$hs"; then echo "ok: rust-hardening.sh defines $fn"
+  else echo "FAIL: rust-hardening.sh dispatches to $fn, which it doesn't define"; fails=1; fi
+done < <(sed -n 's/^  [a-z-]*) \([a-z_]*\) .*;;$/\1/p' "$hs")
+[ "$(grep -c '^  [a-z-]*) [a-z_]* .*;;$' "$hs")" -ge 9 ] \
+  || { echo "FAIL: rust-hardening.sh's dispatch table not found"; fails=1; }
+
 [ "$fails" -eq 0 ] && echo "PASS: lint_rust_ci.sh"
 exit "$fails"

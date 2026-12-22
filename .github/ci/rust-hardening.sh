@@ -80,22 +80,7 @@ install_deny() {
   "$d/bin/cargo-deny" --version
 }
 
-install_container() {
-  local spec="${1:?spec.json}" svc="${2:?compose service}" ids
-  ids="$(docker compose ps -q "$svc")"
-  [ "$(wc -w <<<"$ids")" -eq 1 ] || { echo "FAIL: want exactly one $svc container, got: ${ids:-none}" >&2; exit 1; }
-  # Global, not local: the EXIT trap runs after this function returned.
-  CONTAINER_TMP="$(mktemp -d)"
-  trap 'rm -rf -- "$CONTAINER_TMP"' EXIT
-  docker inspect "$ids" > "$CONTAINER_TMP/inspect.json"
-  # Its named volumes: driver local, no bind options.
-  jq -r '.[0].Mounts[] | select(.Type == "volume") | .Name' "$CONTAINER_TMP/inspect.json" \
-    | xargs -r docker volume inspect > "$CONTAINER_TMP/volumes.json"
-  [ -s "$CONTAINER_TMP/volumes.json" ] || echo '[]' > "$CONTAINER_TMP/volumes.json"
-  bash "$here/rust-container-check.sh" "$spec" "$CONTAINER_TMP/inspect.json" "$CONTAINER_TMP/volumes.json" "$root"
-}
-
-fuzz() {
+install_fuzz() {
   need_linux_x86_64
   local d v dl nightly
   d="$(tools_dir)"
@@ -188,6 +173,21 @@ seeds() {
 }
 
 
+container() {
+  local spec="${1:?spec.json}" svc="${2:?compose service}" ids
+  ids="$(docker compose ps -q "$svc")"
+  [ "$(wc -w <<<"$ids")" -eq 1 ] || { echo "FAIL: want exactly one $svc container, got: ${ids:-none}" >&2; exit 1; }
+  # Global, not local: the EXIT trap runs after this function returned.
+  CONTAINER_TMP="$(mktemp -d)"
+  trap 'rm -rf -- "$CONTAINER_TMP"' EXIT
+  docker inspect "$ids" > "$CONTAINER_TMP/inspect.json"
+  # Its named volumes: driver local, no bind options.
+  jq -r '.[0].Mounts[] | select(.Type == "volume") | .Name' "$CONTAINER_TMP/inspect.json" \
+    | xargs -r docker volume inspect > "$CONTAINER_TMP/volumes.json"
+  [ -s "$CONTAINER_TMP/volumes.json" ] || echo '[]' > "$CONTAINER_TMP/volumes.json"
+  bash "$here/rust-container-check.sh" "$spec" "$CONTAINER_TMP/inspect.json" "$CONTAINER_TMP/volumes.json" "$root"
+}
+
 fuzz() {
   local crate="${1:?crate dir}" secs="${2:?seconds}" nightly host targets t corpus art failed=""
   nightly="$(tool FUZZ_NIGHTLY)"
@@ -232,6 +232,10 @@ fuzz() {
   echo
 }
 
+# The pinned tools (install-deny / install-fuzz) are found by a later
+# subcommand even within the same CI step (GITHUB_PATH only applies to the
+# next step).
+PATH="${RUST_TOOLS_DIR:-${RUNNER_TEMP:-/tmp}/rust-tools}/bin:$PATH"
 cmd="${1:-}"
 shift || true
 case "$cmd" in
