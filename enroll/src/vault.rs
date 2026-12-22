@@ -654,14 +654,20 @@ impl Vault {
             hu.host = url.host.clone();
             let mut header = gocompat::http::Header::new();
             header.set(b"X-Vault-Request", b"true");
+            // The token only ever in a zeroed secret slot.
+            let mut secret_header = Vec::new();
             if !token.is_empty() {
-                header.set(b"X-Vault-Token", token.expose());
+                secret_header.push(goclient::SecretHeader::new(
+                    b"X-Vault-Token",
+                    token.expose(),
+                ));
             }
             let req = goclient::Request {
                 method,
                 url: hu.clone(),
                 host: host.clone(),
                 header,
+                secret_header,
                 body: body.clone(),
             };
             let res = goclient::client_do(&self.transport, req, deadline).await;

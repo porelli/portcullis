@@ -981,11 +981,37 @@ pub struct Request {
     pub url: Url,
     /// req.Host (the Host header).
     pub host: Vec<u8>,
-    /// Header fields (canonical keys), written sorted.
+    /// Header fields (canonical keys), written sorted. Never a secret:
+    /// [`request_bytes`] refuses [`SECRET_HEADER_KEYS`] here.
     pub header: Header,
+    /// The secret header fields (a Vault token, Basic / Bearer
+    /// credentials), zeroed on drop; written in Go's sorted position among
+    /// `header`'s keys (a key here replaces the same key there).
+    pub secret_header: Vec<SecretHeader>,
     /// The body (None = no body).
     pub body: Option<Zeroizing<Vec<u8>>>,
 }
+
+/// One secret header field: its canonical key and a value that is zeroed
+/// on drop (every copy of it is a `Zeroizing` too).
+#[derive(Clone)]
+pub struct SecretHeader {
+    pub key: &'static [u8],
+    pub value: Zeroizing<Vec<u8>>,
+}
+
+impl SecretHeader {
+    /// A field from bytes copied once into an exactly sized buffer.
+    pub fn new(key: &'static [u8], value: &[u8]) -> SecretHeader {
+        let mut v = Zeroizing::new(Vec::with_capacity(value.len()));
+        v.extend_from_slice(value);
+        SecretHeader { key, value: v }
+    }
+}
+
+/// The header keys that only ever go into [`Request::secret_header`].
+pub const SECRET_HEADER_KEYS: [&[u8]; 3] =
+    [b"Authorization", b"Proxy-Authorization", b"X-Vault-Token"];
 
 /// A response: status, header, its unread body.
 pub struct Response {
@@ -1081,22 +1107,45 @@ fn request_bytes(req: &Request, service: &str) -> Result<Zeroizing<Vec<u8>>, Err
     } else if matches!(req.method, "POST" | "PUT" | "PATCH") {
         put(b"Content-Length: 0\r\n");
     }
-    // Header.writeSubset: sorted keys, newlines to spaces, trimmed.
+    // Header.writeSubset: sorted keys, newlines to spaces, trimmed. The
+    // secret fields merge in at their keys' places.
+    let mut fields: Vec<(&[u8], Vec<&[u8]>)> = Vec::new();
     for (k, vals) in req.header.iter() {
+        if SECRET_HEADER_KEYS.contains(&k.as_slice()) {
+            return Err(Error::text(
+                "enroll: a secret header field outside the request's secret slots",
+            ));
+        }
+        if req.secret_header.iter().any(|h| h.key == k.as_slice()) {
+            continue;
+        }
+        fields.push((k.as_slice(), vals.iter().map(Vec::as_slice).collect()));
+    }
+    for h in &req.secret_header {
+        match fields.iter_mut().find(|(k, _)| *k == h.key) {
+            Some((_, vals)) => vals.push(h.value.as_slice()),
+            None => fields.push((h.key, vec![h.value.as_slice()])),
+        }
+    }
+    fields.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, vals) in fields {
         if matches!(
-            k.as_slice(),
+            k,
             b"Host" | b"User-Agent" | b"Content-Length" | b"Transfer-Encoding" | b"Trailer"
         ) {
             continue;
         }
         for v in vals {
-            let v: Vec<u8> = v
-                .iter()
-                .map(|&c| if c == b'\n' || c == b'\r' { b' ' } else { c })
-                .collect();
+            // The transformed copy is sized once and zeroed (it may be a
+            // secret's).
+            let mut t: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(v.len()));
+            t.extend(
+                v.iter()
+                    .map(|&c| if c == b'\n' || c == b'\r' { b' ' } else { c }),
+            );
             put(k);
             put(b": ");
-            put(trim_string(&v));
+            put(trim_string(&t));
             put(b"\r\n");
         }
     }
@@ -1335,23 +1384,25 @@ impl Body {
             return Ok(out);
         };
         let res = read_raw(&mut c, self.kind, &mut out, deadline).await;
-        let res = match res {
-            Ok(()) => {
-                if self.alive && !c.saw_eof {
-                    self.transport.put_idle(c);
-                }
-                Ok(())
-            }
-            Err(e) => Err(e),
-        };
+        let reusable = res.is_ok() && self.alive && !c.saw_eof;
         if !self.gzip {
+            if reusable {
+                self.transport.put_idle(c);
+            }
             return res.map(|()| out);
         }
         let tail = res.err();
         if matches!(tail, Some(Error::Deadline)) {
             return Err(Error::Deadline);
         }
-        gunzip(&out, tail)
+        // The gzip reader sits between the caller and bodyEOFSignal: a
+        // gunzip error stops the read before the body's EOF, so Go's Close
+        // drops the connection. Pooled only after a clean gunzip.
+        let plain = gunzip(&out, tail)?;
+        if reusable {
+            self.transport.put_idle(c);
+        }
+        Ok(plain)
     }
 }
 
@@ -1533,6 +1584,19 @@ async fn read_trailer(c: &mut Conn, deadline: Option<Instant>) -> Result<(), Err
 /// `tail` (None = a clean io.EOF).
 fn gunzip(data: &[u8], tail: Option<Error>) -> Result<Zeroizing<Vec<u8>>, Error> {
     let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+    gunzip_into(data, tail, &mut out)?;
+    Ok(out)
+}
+
+/// [`gunzip`] for a reader that keeps what was decompressed before an
+/// error (`io.ReadAll` over Go's gzip.Reader: the bytes, then the error).
+/// The partial output after a corrupt stream is best-effort (flate's
+/// chunking), never vector-pinned.
+pub(crate) fn gunzip_into(
+    data: &[u8],
+    tail: Option<Error>,
+    out: &mut Zeroizing<Vec<u8>>,
+) -> Result<(), Error> {
     let mut pos = 0usize;
     // Running out of input: the body's own error, else EOF.
     let short = |tail: &Option<Error>, partial: bool| -> Error {
@@ -1548,7 +1612,7 @@ fn gunzip(data: &[u8], tail: Option<Error>) -> Result<Zeroizing<Vec<u8>>, Error>
         if rest.is_empty() {
             return match tail {
                 // The first header's io.EOF ends the body too.
-                None => Ok(out),
+                None => Ok(()),
                 Some(e) => Err(e),
             };
         }
@@ -1559,7 +1623,7 @@ fn gunzip(data: &[u8], tail: Option<Error>) -> Result<Zeroizing<Vec<u8>>, Error>
             return Err(Error::text("gzip: invalid header"));
         }
         let flg = hdr.get(3).copied().unwrap_or(0);
-        let mut digest = crc32fast::Hasher::new();
+        let mut digest = flate2::Crc::new();
         digest.update(hdr);
         pos = pos.saturating_add(10);
         if flg & 4 != 0 {
@@ -1608,7 +1672,7 @@ fn gunzip(data: &[u8], tail: Option<Error>) -> Result<Zeroizing<Vec<u8>>, Error>
                 x.first().copied().unwrap_or(0),
                 x.get(1).copied().unwrap_or(0),
             ]);
-            let have = digest.clone().finalize().to_le_bytes();
+            let have = digest.sum().to_le_bytes();
             if want
                 != u16::from_le_bytes([
                     have.first().copied().unwrap_or(0),
@@ -1621,7 +1685,7 @@ fn gunzip(data: &[u8], tail: Option<Error>) -> Result<Zeroizing<Vec<u8>>, Error>
         }
         // The deflate stream.
         let mut z = flate2::Decompress::new(false);
-        let mut crc = crc32fast::Hasher::new();
+        let mut crc = flate2::Crc::new();
         let mut size: u32 = 0;
         let start_in = pos;
         let mut chunk = Zeroizing::new(vec![0u8; 32 * 1024]);
@@ -1636,7 +1700,7 @@ fn gunzip(data: &[u8], tail: Option<Error>) -> Result<Zeroizing<Vec<u8>>, Error>
             let produced = chunk.get(..made).unwrap_or_default();
             crc.update(produced);
             size = size.wrapping_add(u32::try_from(made).unwrap_or(u32::MAX));
-            push_secret(&mut out, produced);
+            push_secret(out, produced);
             match st {
                 Ok(flate2::Status::StreamEnd) => break,
                 Ok(_) => {
@@ -1668,7 +1732,7 @@ fn gunzip(data: &[u8], tail: Option<Error>) -> Result<Zeroizing<Vec<u8>>, Error>
                 t.get(i.saturating_add(3)).copied().unwrap_or(0),
             ])
         };
-        if le(0) != crc.finalize() || le(4) != size {
+        if le(0) != crc.sum() || le(4) != size {
             return Err(Error::text("gzip: invalid checksum"));
         }
         pos = pos.saturating_add(8);
@@ -1735,13 +1799,25 @@ pub async fn client_do(
     deadline: Option<Instant>,
 ) -> Result<Response, Error> {
     if let Some(u) = &req.url.user {
-        if req.header.get(b"Authorization").is_empty() {
-            let mut cred = Zeroizing::new(u.username.clone());
-            cred.push(b':');
-            cred.extend_from_slice(&u.password);
-            let mut v = b"Basic ".to_vec();
-            v.extend_from_slice(gocompat::base64::std_encode(&cred).as_bytes());
-            req.header.set(b"Authorization", &v);
+        let has_auth = !req.header.get(b"Authorization").is_empty()
+            || req
+                .secret_header
+                .iter()
+                .any(|h| h.key == b"Authorization" && !h.value.is_empty());
+        if !has_auth {
+            let mut cred: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+            push_secret(&mut cred, &u.username);
+            push_secret(&mut cred, b":");
+            push_secret(&mut cred, &u.password);
+            let encoded = Zeroizing::new(gocompat::base64::std_encode(&cred));
+            let mut v: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+            push_secret(&mut v, b"Basic ");
+            push_secret(&mut v, encoded.as_bytes());
+            req.secret_header.retain(|h| h.key != b"Authorization");
+            req.secret_header.push(SecretHeader {
+                key: b"Authorization",
+                value: v,
+            });
         }
     }
     let resp = match t.round_trip(&req, deadline).await {
@@ -1762,4 +1838,57 @@ pub async fn client_do(
         }
     }
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(header: Header, secret_header: Vec<SecretHeader>) -> Request {
+        let url = gocompat::url::parse(b"http://vault:8200/v1/a").unwrap_or_default();
+        Request {
+            method: "GET",
+            host: url.host.clone(),
+            url,
+            header,
+            secret_header,
+            body: None,
+        }
+    }
+
+    /// A secret header value is a `Zeroizing` (type-level: this only
+    /// compiles while it is one), and the slot is the only way one goes
+    /// out: a plain header map with a secret key is refused.
+    #[test]
+    fn secret_headers_only_in_zeroed_slots() {
+        fn zeroed(_: &Zeroizing<Vec<u8>>) {}
+        let s = SecretHeader::new(b"X-Vault-Token", b"RDSECRETTOKEN");
+        zeroed(&s.value);
+        for k in SECRET_HEADER_KEYS {
+            let mut h = Header::new();
+            h.set(k, b"RDSECRET");
+            let Err(Error::Text(t)) = request_bytes(&req(h, vec![]), "Vault") else {
+                unreachable!("a plain {k:?} was sent");
+            };
+            assert!(!t.windows(8).any(|w| w == b"RDSECRET"));
+        }
+    }
+
+    /// The slots are written in Go's sorted position among the keys.
+    #[test]
+    fn secret_headers_in_sorted_position() {
+        let mut h = Header::new();
+        h.set(b"X-Vault-Request", b"true");
+        h.set(b"Accept", b"*/*");
+        let r = req(
+            h,
+            vec![
+                SecretHeader::new(b"X-Vault-Token", b"tok"),
+                SecretHeader::new(b"Authorization", b"Basic eDp5"),
+            ],
+        );
+        let b = request_bytes(&r, "Vault").unwrap_or_default();
+        let want = b"GET /v1/a HTTP/1.1\r\nHost: vault:8200\r\nUser-Agent: Go-http-client/1.1\r\nAccept: */*\r\nAuthorization: Basic eDp5\r\nX-Vault-Request: true\r\nX-Vault-Token: tok\r\nAccept-Encoding: gzip\r\n\r\n";
+        assert_eq!(String::from_utf8_lossy(&b), String::from_utf8_lossy(want));
+    }
 }

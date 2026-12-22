@@ -42,7 +42,6 @@ dependencies = [
 name = "enroll"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
  "enroll",
  "flate2",
  "gocompat",

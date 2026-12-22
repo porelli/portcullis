@@ -247,23 +247,37 @@ fn post_to_sends_gos_request_and_reads_every_framing() {
     }
 }
 
-/// A gzip answer (any case) is refused: enroll's listeners never
-/// compress, and the port does not decompress for the CLI.
+/// A gzip answer (any case) is decompressed as Go's transport does (the
+/// port's gunzip, shared with goclient); a corrupt one ends the body
+/// there, ReadAll's error ignored.
 #[test]
-fn post_to_refuses_only_gzip() {
+fn post_to_decompresses_gzip() {
+    use std::io::Write as _;
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(b"{\"link\":\"x\"}\n").unwrap();
+    let gz = z.finish().unwrap();
     for enc in ["gzip", "GZIP", "Gzip"] {
-        let mut resp =
-            format!("HTTP/1.1 201 Created\r\nContent-Encoding: {enc}\r\nContent-Length: 4\r\n\r\n")
-                .into_bytes();
-        resp.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00]);
+        let mut resp = format!(
+            "HTTP/1.1 201 Created\r\nContent-Encoding: {enc}\r\nContent-Length: {}\r\n\r\n",
+            gz.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(&gz);
         let (addr, h) = one_shot(resp);
-        let err = cli::post_to(addr, b"{}").unwrap_err();
-        assert!(
-            err.to_string().ends_with(": unsupported Content-Encoding"),
-            "{err}"
+        let (status, body) = cli::post_to(addr, b"{}").unwrap();
+        assert_eq!(
+            (status, body.as_slice()),
+            (201, b"{\"link\":\"x\"}\n".as_slice())
         );
         let _ = h.join();
     }
+    let mut resp =
+        b"HTTP/1.1 201 Created\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\n".to_vec();
+    resp.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00]);
+    let (addr, h) = one_shot(resp);
+    let (status, body) = cli::post_to(addr, b"{}").unwrap();
+    assert_eq!((status, body.as_slice()), (201, b"".as_slice()));
+    let _ = h.join();
 }
 
 /// Nothing listening: Go's exact text (with the port swapped for the
@@ -435,6 +449,26 @@ fn serve_refuses_url_credentials() {
         (
             "LLDAP_URL",
             "ldapi://RDSECRETLDAP%zz",
+            "LLDAP_URL is not a valid URL",
+        ),
+        (
+            "LLDAP_URL",
+            "ldapi://u%3ARDSECRETLDAP%40%2Frun%2Fldapi",
+            "LLDAP_URL must not carry user information",
+        ),
+        (
+            "LLDAP_URL",
+            "ldapi:///run/u:RDSECRETLDAP@ldapi",
+            "LLDAP_URL must not carry user information",
+        ),
+        (
+            "LLDAP_URL",
+            "ldapi:///run/RDSECRETLDAP%40ldapi",
+            "LLDAP_URL must not carry user information",
+        ),
+        (
+            "LLDAP_URL",
+            "ldapi:///run/RDSECRETLDAP%zz",
             "LLDAP_URL is not a valid URL",
         ),
         (

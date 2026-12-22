@@ -195,7 +195,13 @@ pub fn query_unescape(s: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Go `escape` (url.go:196).
 pub fn escape(s: &[u8], mode: Mode) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
+    // Go counts the escapes first (hexCount) and allocates the result
+    // once: no reallocation leaves a copy of a secret behind.
+    let hex = s
+        .iter()
+        .filter(|&&c| !(c == b' ' && mode == Mode::QueryComponent) && should_escape(c, mode))
+        .count();
+    let mut out = Vec::with_capacity(s.len().saturating_add(hex.saturating_mul(2)));
     for &c in s {
         if c == b' ' && mode == Mode::QueryComponent {
             out.push(b'+');

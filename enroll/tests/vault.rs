@@ -178,6 +178,20 @@ async fn run_call(c: &Value, bad: &mut Vec<String>) {
             }
         }
     }
+    // No error text, Go's or Rust's, ever carries the marker (the
+    // accepted redirect-userinfo case below is the one place it is sent).
+    for r in results
+        .iter()
+        .chain(c["results"].as_array().unwrap().iter())
+    {
+        if hex::decode(r["err"].as_str().unwrap_or(""))
+            .unwrap()
+            .windows(MARKER.len())
+            .any(|w| w == MARKER)
+        {
+            bad.push(format!("{name}: an error text carries the marker"));
+        }
+    }
     let want_nce = c["new_client_err"].as_str().unwrap();
     if nce != want_nce {
         bad.push(format!(
@@ -390,6 +404,147 @@ fn vault_transcript_vectors() {
     }
 }
 
+/// The marker a refused or accepted case's secret carries.
+const MARKER: &[u8] = b"RDSECRET";
+
+/// The recorded deny-side differences (tests/vectors/accepted/).
+#[test]
+fn vault_accepted_differences() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/accepted/vault_transcript.json");
+    let v: Value = serde_json::from_slice(&fs::read(&path).expect("read accepted")).expect("parse");
+    let cases = v["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    let mut bad = Vec::new();
+    rt().block_on(async {
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            assert_eq!(c["go_allows"], false, "{name}: only deny-side classes");
+            let srv = FakeVault::start(answers(c)).await;
+            let addr = c["addr"]
+                .as_str()
+                .unwrap()
+                .replace("$HOSTPORT", &srv.hostport);
+            let v = Vault::new(&addr).unwrap();
+            let tok = Token::new(c["token"].as_str().unwrap().as_bytes().to_vec());
+            let r = v
+                .read(&tok, c["path"].as_str().unwrap().as_bytes(), None)
+                .await;
+            let rust: Vec<String> = match &r {
+                Ok(_) => vec![String::new()],
+                Err(e) => {
+                    if u64::from(e.status()) != c["status"].as_u64().unwrap() {
+                        bad.push(format!("{name}: status {}", e.status()));
+                    }
+                    vec![String::from_utf8_lossy(&srv.scrub(e.text_bytes())).into_owned()]
+                }
+            };
+            let want: Vec<String> = c["rust"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect();
+            if rust != want {
+                bad.push(format!("{name}: rust {rust:?}, want {want:?}"));
+            }
+            if rust.iter().any(|t| t.contains("RDSECRET")) {
+                bad.push(format!("{name}: a Rust text carries the marker"));
+            }
+            let go: Vec<&str> = c["go"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap())
+                .collect();
+            if go == want.iter().map(String::as_str).collect::<Vec<_>>() {
+                bad.push(format!(
+                    "{name}: recorded as a difference but Go's text is the same"
+                ));
+            }
+            let (reqs, conns, problems, _) = srv.finish(settle(c)).await;
+            for p in problems {
+                bad.push(format!("{name}: server: {p}"));
+            }
+            let got: Vec<String> = reqs
+                .iter()
+                .map(|r| {
+                    String::from_utf8_lossy(&r.head).into_owned()
+                        + &String::from_utf8_lossy(&r.body)
+                })
+                .collect();
+            let want_reqs: Vec<String> = c["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect();
+            if got != want_reqs {
+                bad.push(format!(
+                    "{name}: requests\n  got  {got:?}\n  want {want_reqs:?}"
+                ));
+            }
+            if conns as u64 != c["connections"].as_u64().unwrap() {
+                bad.push(format!("{name}: connections {conns}"));
+            }
+        }
+    });
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A response whose gzip body fails to decompress gives its connection up
+/// (Go's gzipReader error closes the body's connection); a good one is
+/// pooled and the next request reuses it.
+#[test]
+fn vault_failed_gunzip_is_not_pooled() {
+    use flate2::{write::GzEncoder, Compression};
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(br#"{"data":{"k":"v"}}"#).unwrap();
+    let good = enc.finish().unwrap();
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+        .to_vec();
+    let gz = |body: &[u8]| {
+        let mut a = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        a.extend_from_slice(body);
+        Answer {
+            segs: vec![(0, a)],
+            close: false,
+        }
+    };
+    let next = Answer {
+        segs: vec![(0, ok)],
+        close: false,
+    };
+    let mut corrupt = good.clone();
+    let mid = corrupt.len() / 2;
+    corrupt[mid] ^= 0xff;
+    let trailer = corrupt.len() - 8;
+    corrupt[trailer] ^= 0xff;
+    rt().block_on(async {
+        for (body, fails, want_conns) in [(good, false, 1), (corrupt, true, 2)] {
+            let srv = FakeVault::start(vec![gz(&body), next.clone()]).await;
+            let v = Vault::new(&format!("http://{}", srv.hostport)).unwrap();
+            let tok = Token::new(b"s.enroll-fixture-token".to_vec());
+            let first = v.read(&tok, b"a", None).await;
+            assert_eq!(
+                first.is_err(),
+                fails,
+                "first read {:?}",
+                first.err().map(|e| e.text_bytes().to_vec())
+            );
+            assert!(v.read(&tok, b"b", None).await.is_ok());
+            let (reqs, conns, problems, _) = srv.finish(Duration::from_millis(50)).await;
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(reqs.len(), 2);
+            assert_eq!(conns, want_conns, "corrupt gzip {fails}");
+        }
+    });
+}
+
 // ---- vault_auth_test.go
 
 /// The Go tests' fakeVault: AppRole login issues numbered tokens; the
@@ -579,13 +734,38 @@ fn vault_auth_no_credentials_no_fallback() {
 
 /// TestVaultClientIgnoresEnvToken: VAULT_TOKEN in the environment is
 /// never used. The port reads no environment at all (D13): a client
-/// starts without a token, and the request it sends carries none.
+/// starts without a token, and the request it sends carries none. The
+/// check runs in a child process of this test binary that starts with
+/// VAULT_TOKEN set (no `set_var` in a threaded test process).
 #[test]
 fn vault_client_ignores_env_token() {
-    let _g = LOG.lock().unwrap_or_else(|p| p.into_inner());
-    // The variable is set for this process only while the test runs
-    // (env changes are why this test holds the lock).
-    std::env::set_var("VAULT_TOKEN", "myroot");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "vault_client_ignores_env_token_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("VAULT_TOKEN", "myroot")
+        .env("ENROLL_ENV_TOKEN_CHILD", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "child: {stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The child of `vault_client_ignores_env_token` (runs only there).
+#[test]
+#[ignore = "run by vault_client_ignores_env_token in a child process"]
+fn vault_client_ignores_env_token_child() {
+    if std::env::var("ENROLL_ENV_TOKEN_CHILD").as_deref() != Ok("1") {
+        return; // only meaningful as the parent's child
+    }
+    assert_eq!(std::env::var("VAULT_TOKEN").as_deref(), Ok("myroot"));
     rt().block_on(async {
         let srv = FakeVault::start(vec![Answer {
             segs: vec![(0, b"HTTP/1.1 204 No Content\r\n\r\n".to_vec())],
@@ -600,5 +780,4 @@ fn vault_client_ignores_env_token() {
         assert!(!head.contains("x-vault-token"), "{head}");
         assert!(!head.contains("myroot"), "{head}");
     });
-    std::env::remove_var("VAULT_TOKEN");
 }

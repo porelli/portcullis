@@ -51,7 +51,7 @@ use tokio::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::{self, SecretBytes};
-use crate::goclient::{self, Error as HttpError, Request, Transport};
+use crate::goclient::{self, Error as HttpError, Request, SecretHeader, Transport};
 use crate::vault_auth::Clock;
 
 /// Go `passkeyAction`.
@@ -465,7 +465,7 @@ impl Keycloak {
         method: &'static str,
         raw_url: &[u8],
         query: Option<&[u8]>,
-        header: Header,
+        (header, secret_header): (Header, Vec<SecretHeader>),
         body: Option<Zeroizing<Vec<u8>>>,
         ctx: Instant,
     ) -> Result<Resp, Vec<u8>> {
@@ -476,6 +476,7 @@ impl Keycloak {
             url: u,
             host,
             header,
+            secret_header,
             body,
         };
         let client_deadline = Instant::now().checked_add(CLIENT_TIMEOUT).unwrap_or(ctx);
@@ -543,15 +544,19 @@ impl Keycloak {
 
     /// The bearer request's headers (`GetRequestWithBearerAuth` +
     /// `parseRequestHeader` + `addCredentials`).
-    fn bearer_header(token: &[u8]) -> Header {
+    fn bearer_header(token: &[u8]) -> (Header, Vec<SecretHeader>) {
         let mut h = Header::new();
-        let mut auth = b"Bearer ".to_vec();
-        auth.extend_from_slice(token);
-        h.set(b"Authorization", gocompat::strings::trim_space(&auth));
+        let mut auth: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+        goclient::push_secret(&mut auth, b"Bearer ");
+        goclient::push_secret(&mut auth, token);
+        let secret = vec![SecretHeader::new(
+            b"Authorization",
+            gocompat::strings::trim_space(&auth),
+        )];
         h.set(b"Content-Type", b"application/json");
         h.set(b"User-Agent", USER_AGENT);
         h.set(b"Accept", b"application/json");
-        h
+        (h, secret)
     }
 
     /// `checkForError` for an answer: None = no error.
@@ -625,17 +630,26 @@ impl Keycloak {
         let mut auth: Zeroizing<Vec<u8>> = Zeroizing::new(b"Basic ".to_vec());
         let encoded = Zeroizing::new(gocompat::base64::std_encode(&cred));
         goclient::push_secret(&mut auth, encoded.as_bytes());
-        h.set(b"Authorization", &auth);
+        let secret = vec![SecretHeader {
+            key: b"Authorization",
+            value: auth,
+        }];
         h.set(b"User-Agent", USER_AGENT);
         // FormData's map, url.Values.Encode (sorted keys).
-        let form = concat(&[
-            b"client_id=",
-            &url::query_escape(&self.client_id),
-            b"&grant_type=client_credentials&response_type=token",
-        ]);
+        let id = url::query_escape(&self.client_id);
+        let rest: &[u8] = b"&grant_type=client_credentials&response_type=token";
+        let mut form: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(
+            b"client_id="
+                .len()
+                .saturating_add(id.len())
+                .saturating_add(rest.len()),
+        ));
+        goclient::push_secret(&mut form, b"client_id=");
+        goclient::push_secret(&mut form, &id);
+        goclient::push_secret(&mut form, rest);
         let u = self.url(&[b"realms", &self.realm, b"protocol/openid-connect/token"]);
         let resp = self
-            .exchange("POST", &u, None, h, Some(Zeroizing::new(form)), ctx)
+            .exchange("POST", &u, None, (h, secret), Some(form), ctx)
             .await
             .map_err(|e| concat(&[WHAT, b": ", &e]))?;
         let mut tok = Jwt::default();
@@ -799,6 +813,8 @@ fn req_clone(r: &Request) -> Request {
         url: r.url.clone(),
         host: r.host.clone(),
         header: r.header.clone(),
+        // Zeroizing copies.
+        secret_header: r.secret_header.clone(),
         body: r.body.clone(),
     }
 }

@@ -17,10 +17,9 @@ socket2 = { version = "0.6.7", features = ["all"] }
 # Secrets zeroed on drop (config.rs, cli.rs): gocompat's version.
 zeroize = "1.9.1"
 # Go's transport decompresses gzip answers (goclient.rs): raw DEFLATE
-# (pure Rust miniz_oxide backend, no C) under a ported gzip framing.
+# (pure Rust miniz_oxide backend, no C) under a ported gzip framing;
+# its Crc is the gzip header / trailer CRC-32.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
-# The gzip trailer's CRC-32 (already in flate2's tree).
-crc32fast = "1.5.0"
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).

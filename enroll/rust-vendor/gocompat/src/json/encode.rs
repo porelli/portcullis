@@ -8,6 +8,13 @@
 
 use super::value::{GoMap, Number, Slice, Value};
 use std::collections::BTreeMap;
+use zeroize::Zeroize;
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: how often [`Encoder::grow`] reallocated.
+    static GROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// The output under construction.
 #[derive(Debug, Default)]
@@ -44,22 +51,53 @@ pub fn encode<T: GoEncode + ?Sized>(v: &T) -> Vec<u8> {
 impl Encoder {
     /// A Go string (any bytes).
     pub fn string(&mut self, s: &[u8]) {
+        // Quoting grows a byte to at most 6 (`\u00XX`), plus the quotes.
+        self.grow(s.len().saturating_mul(6).saturating_add(2));
         super::wire::append_quote(&mut self.buf, s);
+    }
+
+    /// Raw bytes.
+    fn raw(&mut self, b: &[u8]) {
+        self.grow(b.len());
+        self.buf.extend_from_slice(b);
+    }
+
+    /// One byte.
+    fn byte(&mut self, b: u8) {
+        self.grow(1);
+        self.buf.push(b);
+    }
+
+    /// Makes room for `n` more bytes. The only way the buffer grows: the
+    /// old allocation is zeroed before it is freed, so marshalling a
+    /// secret (an AppRole secret_id) leaves no copy behind.
+    fn grow(&mut self, n: usize) {
+        let need = self.buf.len().saturating_add(n);
+        if need <= self.buf.capacity() {
+            return;
+        }
+        let cap = need.max(self.buf.capacity().saturating_mul(2)).max(64);
+        let mut grown = Vec::with_capacity(cap);
+        grown.extend_from_slice(&self.buf);
+        let mut old = std::mem::replace(&mut self.buf, grown);
+        old.zeroize();
+        #[cfg(test)]
+        GROWS.with(|g| g.set(g.get().saturating_add(1)));
     }
 
     /// `null`.
     pub fn null(&mut self) {
-        self.buf.extend_from_slice(b"null");
+        self.raw(b"null");
     }
 
     /// Starts a struct or map.
     pub fn begin_object(&mut self) {
-        self.buf.push(b'{');
+        self.byte(b'{');
     }
 
     /// Ends a struct or map.
     pub fn end_object(&mut self) {
-        self.buf.push(b'}');
+        self.byte(b'}');
     }
 
     /// One struct field with its JSON tag ("name" or "name,omitempty");
@@ -76,11 +114,11 @@ impl Encoder {
 
     fn member(&mut self, first: &mut bool, name: &str) {
         if !*first {
-            self.buf.push(b',');
+            self.byte(b',');
         }
         *first = false;
         self.string(name.as_bytes());
-        self.buf.push(b':');
+        self.byte(b':');
     }
 }
 
@@ -140,7 +178,7 @@ impl<T: GoEncode + ?Sized> GoEncode for &T {
 /// Go `int`.
 impl GoEncode for i64 {
     fn encode_go(&self, e: &mut Encoder) {
-        e.buf.extend_from_slice(self.to_string().as_bytes());
+        e.raw(self.to_string().as_bytes());
     }
     fn is_empty_go(&self) -> bool {
         *self == 0
@@ -149,8 +187,7 @@ impl GoEncode for i64 {
 
 impl GoEncode for bool {
     fn encode_go(&self, e: &mut Encoder) {
-        e.buf
-            .extend_from_slice(if *self { b"true" } else { b"false" });
+        e.raw(if *self { b"true" } else { b"false" });
     }
     fn is_empty_go(&self) -> bool {
         !*self
@@ -160,7 +197,7 @@ impl GoEncode for bool {
 /// `json.Number`: its literal.
 impl GoEncode for Number {
     fn encode_go(&self, e: &mut Encoder) {
-        e.buf.extend_from_slice(self.as_str().as_bytes());
+        e.raw(self.as_str().as_bytes());
     }
     fn is_empty_go(&self) -> bool {
         self.as_str().is_empty()
@@ -205,14 +242,14 @@ impl<T: GoEncode> GoEncode for Vec<T> {
 }
 
 fn encode_list<T: GoEncode>(e: &mut Encoder, xs: &[T]) {
-    e.buf.push(b'[');
+    e.byte(b'[');
     for (i, x) in xs.iter().enumerate() {
         if i > 0 {
-            e.buf.push(b',');
+            e.byte(b',');
         }
         x.encode_go(e);
     }
-    e.buf.push(b']');
+    e.byte(b']');
 }
 
 /// A non-nil `map[string]V`: keys sorted by bytes (Deterministic).
@@ -278,7 +315,7 @@ impl GoEncode for Value {
                     Value::Number(n) => n.encode_go(e),
                     Value::String(s) => e.string(s.as_bytes()),
                     Value::Array(a) => {
-                        e.buf.push(b'[');
+                        e.byte(b'[');
                         stack.push(Frame::Arr(a.iter(), true));
                     }
                     Value::Object(m) => {
@@ -292,13 +329,13 @@ impl GoEncode for Value {
                 Some(Frame::Arr(it, first)) => match it.next() {
                     Some(v) => {
                         if !*first {
-                            e.buf.push(b',');
+                            e.byte(b',');
                         }
                         *first = false;
                         next = Some(v);
                     }
                     None => {
-                        e.buf.push(b']');
+                        e.byte(b']');
                         stack.pop();
                     }
                 },
@@ -323,5 +360,31 @@ impl GoEncode for Value {
 impl std::fmt::Debug for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&String::from_utf8_lossy(&marshal(self)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every reallocation goes through `grow` (which zeroes the old
+    /// buffer): the buffer's final capacity is the one `grow` chose, so
+    /// Vec never reallocated on its own.
+    #[test]
+    fn marshal_grows_only_through_the_zeroing_path() {
+        let secret = vec![b'<'; 10_000];
+        GROWS.with(|g| g.set(0));
+        let mut e = Encoder::default();
+        let mut first = true;
+        e.begin_object();
+        e.field(&mut first, "secret_id", &GoStr(&secret));
+        e.end_object();
+        let grows = GROWS.with(std::cell::Cell::get);
+        assert!(grows >= 1, "{grows}");
+        let cap = e.buf.capacity();
+        let len = e.buf.len();
+        assert!(len <= cap && len > 60_000, "{len} {cap}");
+        // The quoted string was reserved in one step: 6 × 10000 + 2 fits.
+        assert!(cap >= 60_002 + 14, "{cap}");
     }
 }

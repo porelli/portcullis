@@ -390,12 +390,10 @@ pub fn post_to(addr: SocketAddr, body: &[u8]) -> io::Result<(u16, Zeroizing<Vec<
     let mut out = Zeroizing::new(Vec::new());
     // Go's transport decompresses only `Content-Encoding: gzip` (any case,
     // a body present); every other encoding is read raw, as Go does.
-    // enroll's listeners never compress: a gzip answer is refused.
     let has_body = !(status == 204 || status == 304 || (100..200).contains(&status))
         && get(b"content-length") != Some(b"0".as_slice());
-    if has_body && get(b"content-encoding").is_some_and(|v| v.eq_ignore_ascii_case(b"gzip")) {
-        return Err(wrap("unsupported Content-Encoding".to_string()));
-    }
+    let gzip =
+        has_body && get(b"content-encoding").is_some_and(|v| v.eq_ignore_ascii_case(b"gzip"));
     if status == 204 || status == 304 || (100..200).contains(&status) {
         return Ok((status, out));
     }
@@ -432,6 +430,14 @@ pub fn post_to(addr: SocketAddr, body: &[u8]) -> io::Result<(u16, Zeroizing<Vec<
     } else {
         while let Ok(true) = r.fill() {}
         push_secret(&mut out, r.rest());
+    }
+    if gzip {
+        // The transport's gzip reader over the body read above (goclient's
+        // port of it); ReadAll keeps what it decompressed and its error is
+        // ignored, as for a plain body.
+        let mut plain = Zeroizing::new(Vec::new());
+        let _ = crate::goclient::gunzip_into(&out, None, &mut plain);
+        return Ok((status, plain));
     }
     Ok((status, out))
 }
