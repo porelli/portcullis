@@ -280,47 +280,64 @@ async fn run_handler(
     let reply = poll_fn(|cx| {
         // connReader.backgroundRead (server.go:745) runs before the
         // handler in every round: Go starts its goroutine before
-        // ServeHTTP. One byte; any error cancels the connection's
-        // context.
-        if bg.is_none() && bg_flag.load(Ordering::SeqCst) {
-            loop {
-                match stream.poll_read_ready(cx) {
-                    Poll::Pending => break,
-                    Poll::Ready(Err(_)) => {
-                        conn_ctx.cancel();
-                        bg = Some(Bg::Gone);
-                        break;
-                    }
-                    Poll::Ready(Ok(())) => {
-                        let mut b = [0u8; 1];
-                        match stream.try_read(&mut b) {
-                            Ok(0) => {
-                                conn_ctx.cancel();
-                                bg = Some(Bg::Gone);
-                            }
-                            Ok(_) => bg = Some(Bg::Byte(b[0])),
-                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(_) => {
-                                conn_ctx.cancel();
-                                bg = Some(Bg::Gone);
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+        // ServeHTTP.
+        poll_background_read(cx, &stream, &bg_flag, &mut bg, conn_ctx);
         match std::panic::catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
             Ok(Poll::Ready(r)) => return Poll::Ready(Some(r)),
             Ok(Poll::Pending) => {}
             Err(_) => return Poll::Ready(None),
         }
+        // And again after it: a handler that read its body to the end
+        // in this round (onHitEOF set the flag) and is now waiting must
+        // still get the read-readiness wake (a no-op once bg is set).
+        poll_background_read(cx, &stream, &bg_flag, &mut bg, conn_ctx);
         Poll::Pending
     })
     .await;
     drop(fut);
     (reply, bg)
+}
+
+/// One round of the background read once it has started (`bg_flag`) and
+/// until it has seen something (`bg`): one byte; EOF or any error cancels
+/// the connection's context. Pending registers the read-readiness waker.
+fn poll_background_read(
+    cx: &mut std::task::Context<'_>,
+    stream: &TcpStream,
+    bg_flag: &AtomicBool,
+    bg: &mut Option<Bg>,
+    conn_ctx: &Ctx,
+) {
+    if bg.is_some() || !bg_flag.load(Ordering::SeqCst) {
+        return;
+    }
+    loop {
+        match stream.poll_read_ready(cx) {
+            Poll::Pending => return,
+            Poll::Ready(Err(_)) => {
+                conn_ctx.cancel();
+                *bg = Some(Bg::Gone);
+                return;
+            }
+            Poll::Ready(Ok(())) => {
+                let mut b = [0u8; 1];
+                match stream.try_read(&mut b) {
+                    Ok(0) => {
+                        conn_ctx.cancel();
+                        *bg = Some(Bg::Gone);
+                    }
+                    Ok(_) => *bg = Some(Bg::Byte(b[0])),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        conn_ctx.cancel();
+                        *bg = Some(Bg::Gone);
+                    }
+                }
+                return;
+            }
+        }
+    }
 }
 
 /// The body of a Reply split into the handler's writes.

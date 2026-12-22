@@ -664,6 +664,10 @@ func serverCorpus() []serverVector {
 		one("trailer_decl_501", "public", post("/invite/ch", "b=all", te+"Trailer: "+elems(501)+"\r\n", "3\r\nabc\r\n0\r\n\r\n"), 1),
 		one("trailer_lines_500", "public", post("/invite/ch", "b=all", te, "3\r\nabc\r\n0\r\n"+lines(500, "X-T%d: v\r\n")+"\r\n"), 1),
 		one("trailer_lines_501", "public", post("/invite/ch", "b=all", te, "3\r\nabc\r\n0\r\n"+lines(501, "X-T%d: v\r\n")+"\r\n"), 1),
+		// Short lines stay under the 4 KiB "suspiciously long trailer"
+		// cut, so these pin the trailer's value count itself.
+		one("trailer_lines_500_short", "public", post("/invite/ch", "b=all", te, "3\r\nabc\r\n0\r\n"+strings.Repeat("a:\r\n", 500)+"\r\n"), 1),
+		one("trailer_lines_501_short", "public", post("/invite/ch", "b=all", te, "3\r\nabc\r\n0\r\n"+strings.Repeat("a:\r\n", 501)+"\r\n"), 1),
 	)
 
 	// Byte sweeps (every byte 0x00-0xff): a header name, a header value,

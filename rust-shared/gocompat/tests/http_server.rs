@@ -899,3 +899,60 @@ fn background_read_runs_before_the_handler() {
     let s = String::from_utf8_lossy(&out);
     assert!(s.ends_with("\r\n\r\ndone=true"), "{s:?}");
 }
+
+/// Reads its whole body, then waits for the request's context: answers
+/// "cancelled" when the client went away, "timeout" after 5 s.
+struct ReadThenWait;
+
+impl Handler for ReadThenWait {
+    fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let (_, err) = server::read_all(body).await;
+            assert!(err.is_none(), "{err:?}");
+            let text = tokio::select! {
+                _ = req.ctx.done() => "cancelled",
+                _ = tokio::time::sleep(Duration::from_secs(5)) => "timeout",
+            };
+            Answer {
+                status: 0,
+                header: Header::new(),
+                body: gocompat::http::Body::Plain(text.as_bytes().to_vec()),
+            }
+            .into()
+        })
+    }
+}
+
+/// The background read is polled again after the handler returns Pending
+/// (Task 6b review M1): a handler that reaches its body's end (onHitEOF
+/// starts the read inside its own poll) and then waits still sees the
+/// client's FIN cancel its context, as Go's goroutine would.
+#[test]
+fn background_read_started_inside_the_handler_wakes() {
+    let rt = runtime();
+    let l = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    rt.spawn(async move {
+        let e = server::serve(l, Arc::new(ReadThenWait), Config::default()).await;
+        panic!("serve: {e}");
+    });
+    let mut c = TcpStream::connect(&addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")
+        .unwrap();
+    // The handler has read the body and is waiting on its context.
+    std::thread::sleep(Duration::from_millis(500));
+    let start = std::time::Instant::now();
+    c.shutdown(Shutdown::Write).unwrap();
+    let mut out = Vec::new();
+    let _ = c.read_to_end(&mut out);
+    let s = String::from_utf8_lossy(&out);
+    assert!(s.ends_with("\r\n\r\ncancelled"), "{s:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+}
