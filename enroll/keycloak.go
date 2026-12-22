@@ -27,7 +27,6 @@ type keycloakClient struct {
 	realm, clientID string
 	secretFile      string
 	gc              *gocloak.GoCloak
-	now             func() time.Time
 
 	mu    sync.Mutex
 	token string
@@ -42,10 +41,10 @@ func (quietLogger) Errorf(string, ...any) {}
 func (quietLogger) Warnf(string, ...any)  {}
 func (quietLogger) Debugf(string, ...any) {}
 
-func newKeycloakClient(base, realm, clientID, secretFile string, now func() time.Time) *keycloakClient {
+func newKeycloakClient(base, realm, clientID, secretFile string) *keycloakClient {
 	gc := gocloak.NewClient(strings.TrimRight(base, "/"))
 	gc.RestyClient().SetTimeout(15 * time.Second).SetLogger(quietLogger{})
-	return &keycloakClient{realm: realm, clientID: clientID, secretFile: secretFile, gc: gc, now: now}
+	return &keycloakClient{realm: realm, clientID: clientID, secretFile: secretFile, gc: gc}
 }
 
 // accessToken: client-credentials token of the service account, cached
@@ -54,7 +53,7 @@ func newKeycloakClient(base, realm, clientID, secretFile string, now func() time
 func (k *keycloakClient) accessToken(ctx context.Context) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.token != "" && k.now().Before(k.exp) {
+	if k.token != "" && clockNow().Before(k.exp) {
 		return k.token, nil
 	}
 	secret, err := readInviteSecret(k.secretFile)
@@ -68,7 +67,7 @@ func (k *keycloakClient) accessToken(ctx context.Context) (string, error) {
 	if tok.AccessToken == "" {
 		return "", fmt.Errorf("token endpoint: no access_token")
 	}
-	k.token, k.exp = tok.AccessToken, k.now().Add(time.Duration(tok.ExpiresIn-15)*time.Second)
+	k.token, k.exp = tok.AccessToken, clockNow().Add(time.Duration(tok.ExpiresIn-15)*time.Second)
 	return k.token, nil
 }
 

@@ -1,136 +1,209 @@
-// oracle_test.go generates test vectors for the gocompat crate and enroll.
-// These vectors pin Go stdlib behavior that the Rust port must match exactly.
+// oracle_test.go generates the test vectors that pin Go's behaviour for
+// the Rust port of enroll (enroll's own, and the shared gocompat crate's).
 //
-// Usage:
+// Usage (from enroll/):
 //
-//	ENROLL_ORACLE_OUT=$PWD go test -run TestOracle ./...   (from enroll/)
-//	ENROLL_ORACLE_CHECK=1 go test -run TestOracle ./...
+//	ENROLL_ORACLE_OUT=$PWD go test -run TestOracle ./...   (regenerate, seed 1)
+//	ENROLL_ORACLE_CHECK=1 go test -run TestOracle ./...    (CI: regenerate into a temp dir, compare byte for byte)
+//	ENROLL_DIFF_SEED=7 ENROLL_ORACLE_OUT=/tmp/x go test -run TestOracle ./...   (an experiment)
 //
-// ENROLL_ORACLE_REQUIRE=1 turns a generator's host-precondition skip into a failure.
+// ENROLL_ORACLE_REQUIRE=1 (CI) turns a generator's host-precondition skip
+// into a failure, so a CHECK can't pass with a generator left out.
 //
-// The test is skipped when neither env var is set.
-// Committed vectors are seed 1, so CHECK mode always uses 1; OUT mode
-// honours ENROLL_DIFF_SEED (default 1).
+// The committed vectors are seed 1: CHECK always uses seed 1, OUT honours
+// ENROLL_DIFF_SEED (default 1) and refuses any other seed into the
+// committed directories. Each generator draws from its own PCG stream
+// (oracleRand), so adding a generator never shifts another's corpus.
+//
+// The test is skipped when neither ENROLL_ORACLE_OUT nor ENROLL_ORACLE_CHECK
+// is set.
 package main
 
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"hash/fnv"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 )
 
+// oracle is the run's state: where writeVectors writes and whether it
+// compares what it wrote with the committed file.
+var oracle struct {
+	check bool
+	root  string // enroll's vectors go to <root>/tests/vectors
+	// gocompat is where "gocompat/<x>" names go: the committed shared
+	// directory (OUT, seed 1), a temp dir (CHECK) or <root>/gocompat/tests/vectors
+	// (OUT, another seed).
+	gocompat string
+	seed     uint64
+}
+
+// committedGocompat is the shared crate's vector directory, from enroll/
+// (go test's working directory).
+var committedGocompat = filepath.Join("..", "rust-shared", "gocompat", "tests", "vectors")
+
 func TestOracle(t *testing.T) {
 	outDir := os.Getenv("ENROLL_ORACLE_OUT")
-	checkMode := os.Getenv("ENROLL_ORACLE_CHECK") != ""
-
-	if outDir == "" && !checkMode {
+	check := os.Getenv("ENROLL_ORACLE_CHECK") != ""
+	if outDir == "" && !check {
 		t.Skip("oracle: set ENROLL_ORACLE_OUT or ENROLL_ORACLE_CHECK")
 	}
+	if outDir != "" && check {
+		t.Fatal("oracle: set ENROLL_ORACLE_OUT or ENROLL_ORACLE_CHECK, not both")
+	}
 
-	// Refuse OUT mode with seed != 1 into the committed vectors directory.
-	// The committed vectors are seed 1, so a different seed would overwrite them
-	// with different content, which is a mistake. Use a different directory for
-	// experiments. The committed dir is "." or the enroll/ directory itself.
-	if !checkMode {
-		seed := seedFromEnv()
-		wd, _ := os.Getwd()
-		isCommittedDir := outDir == "." || outDir == "" || outDir == wd
-		if seed != 1 && isCommittedDir {
-			t.Fatalf("oracle: OUT mode with ENROLL_DIFF_SEED=%d into the committed vectors directory (. or empty or %s) is refused; use a different directory for experiments", seed, wd)
+	oracle.check = check
+	oracle.seed = 1
+	if check {
+		tmp := t.TempDir()
+		oracle.root = tmp
+		oracle.gocompat = filepath.Join(tmp, "gocompat", "tests", "vectors")
+	} else {
+		oracle.seed = seedFromEnv(t)
+		oracle.root = outDir
+		oracle.gocompat = committedGocompat
+		if oracle.seed != 1 {
+			// The committed vectors are seed 1: another seed never
+			// writes into enroll/ or the shared crate's directory.
+			wd, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sameDir(t, outDir, wd) {
+				t.Fatalf("oracle: ENROLL_DIFF_SEED=%d with ENROLL_ORACLE_OUT = the committed directory %s is refused; use another directory", oracle.seed, wd)
+			}
+			oracle.gocompat = filepath.Join(outDir, "gocompat", "tests", "vectors")
+			if sameDir(t, oracle.gocompat, committedGocompat) {
+				t.Fatalf("oracle: ENROLL_DIFF_SEED=%d would write into the committed %s; use another directory", oracle.seed, committedGocompat)
+			}
 		}
-		t.Logf("oracle: ENROLL_DIFF_SEED=%d", seed)
-		fmt.Printf("oracle: ENROLL_DIFF_SEED=%d\n", seed)
+		t.Logf("oracle: ENROLL_DIFF_SEED=%d", oracle.seed)
 	}
 
-	// Seed for CHECK mode is always 1 (the committed vectors).
-	seed := uint64(1)
-	if !checkMode {
-		seed = seedFromEnv()
+	t.Run("version", generateVersion)
+}
+
+// sameDir reports whether a and b name the same directory (symlinks and
+// relative forms resolved; a directory that doesn't exist yet compares by
+// its absolute path).
+func sameDir(t *testing.T, a, b string) bool {
+	t.Helper()
+	resolve := func(p string) string {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := filepath.EvalSymlinks(abs); err == nil {
+			return r
+		}
+		return filepath.Clean(abs)
 	}
-	_ = seed // Will be used by future generators
-
-	t.Run("version", func(t *testing.T) {
-		generateVersion(t, outDir, checkMode)
-	})
+	return resolve(a) == resolve(b)
 }
 
-type Vector struct {
-	In  interface{} `json:"in"`
-	Ok  bool        `json:"ok"`
-	Out string      `json:"out,omitempty"`
-	Err string      `json:"err,omitempty"`
-}
-
-// vectorPath resolves a vector name. "gocompat/<file>" names belong to the
-// shared crate and always resolve, from this package's directory (go test's
-// working directory), to <repo>/rust-shared/gocompat/tests/vectors/<file>,
-// in both modes and whatever ENROLL_ORACLE_OUT says. Other names are enroll's
-// own and resolve to <root>/tests/vectors/<name>, where root is
-// ENROLL_ORACLE_OUT in OUT mode and "." in CHECK mode.
-func vectorPath(root, name string) string {
+// vectorPath: "gocompat/<x>" → the gocompat directory's <x>.json, any
+// other name → <root>/tests/vectors/<name>.json.
+func vectorPath(name string) string {
 	if rest, ok := strings.CutPrefix(name, "gocompat/"); ok {
-		return filepath.Join("..", "rust-shared", "gocompat", "tests", "vectors", rest)
+		return filepath.Join(oracle.gocompat, rest+".json")
 	}
-	return filepath.Join(root, "tests", "vectors", name)
+	return filepath.Join(oracle.root, "tests", "vectors", name+".json")
 }
 
-func writeVectors(t *testing.T, outDir string, name string, vectors []Vector, checkMode bool) {
-	t.Helper()
-	writeJSON(t, outDir, name, vectors, checkMode)
+// committedPath is where CHECK compares vectorPath(name) with.
+func committedPath(name string) string {
+	if rest, ok := strings.CutPrefix(name, "gocompat/"); ok {
+		return filepath.Join(committedGocompat, rest+".json")
+	}
+	return filepath.Join("tests", "vectors", name+".json")
 }
 
-// writeJSON writes (OUT mode) or compares (CHECK mode) any vector file.
-func writeJSON(t *testing.T, outDir string, name string, vectors interface{}, checkMode bool) {
-	t.Helper()
+// stableJSON: sorted keys at every level (struct fields included),
+// 2-space indent, numbers as their literal text, a trailing "\n".
+func stableJSON(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var generic any
+	if err := dec.Decode(&generic); err != nil {
+		return nil, err
+	}
+	out, err := json.MarshalIndent(generic, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
 
-	data, err := json.MarshalIndent(vectors, "", "  ")
+// writeVectors writes v as stable JSON to vectorPath(name); in CHECK mode
+// (a temp dir) it then compares the file byte for byte with the committed
+// one.
+func writeVectors(t *testing.T, name string, v any) {
+	t.Helper()
+	if name == "" || strings.Contains(name, "..") || strings.HasSuffix(name, ".json") || filepath.IsAbs(name) {
+		t.Fatalf("oracle: bad vector name %q", name)
+	}
+	data, err := stableJSON(v)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = append(data, '\n')
-
-	if checkMode {
-		path := vectorPath(".", name)
-		existing, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("check mode: cannot read %s: %v", path, err)
-		}
-		if !bytes.Equal(existing, data) {
-			t.Errorf("check mode: %s differs from generated vectors", path)
-		}
+	path := vectorPath(name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !oracle.check {
+		t.Logf("wrote %s", path)
 		return
 	}
-	fullPath := vectorPath(outDir, name)
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+	got, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(fullPath, data, 0644); err != nil {
-		t.Fatal(err)
+	want, err := os.ReadFile(committedPath(name))
+	if err != nil {
+		t.Fatalf("check mode: cannot read %s: %v", committedPath(name), err)
 	}
-	t.Logf("wrote %s", fullPath)
+	if !bytes.Equal(got, want) {
+		t.Errorf("check mode: %s differs from the regenerated %s (regenerate with ENROLL_ORACLE_OUT=$PWD)", committedPath(name), path)
+	}
 }
 
-func seedFromEnv() uint64 {
-	seedStr := os.Getenv("ENROLL_DIFF_SEED")
-	if seedStr == "" {
-		seedStr = "1"
+// oracleRand is generator's own PCG stream for the run's seed (the stream
+// id is FNV-1a of the generator's name).
+func oracleRand(generator string) *rand.Rand {
+	h := fnv.New64a()
+	h.Write([]byte(generator))
+	return rand.New(rand.NewPCG(oracle.seed, h.Sum64()))
+}
+
+func seedFromEnv(t *testing.T) uint64 {
+	t.Helper()
+	s := os.Getenv("ENROLL_DIFF_SEED")
+	if s == "" {
+		return 1
 	}
-	seed, err := strconv.ParseUint(seedStr, 10, 64)
+	seed, err := strconv.ParseUint(s, 10, 64)
 	if err != nil {
-		panic(fmt.Sprintf("ENROLL_DIFF_SEED must be a uint64: %v", err))
+		t.Fatalf("ENROLL_DIFF_SEED must be a uint64: %v", err)
 	}
 	return seed
 }
 
 // preconditionSkip skips a generator whose host can't produce its file;
-// with ENROLL_ORACLE_REQUIRE=1 (CI) the same condition fails instead,
-// so a CHECK can't pass with a generator silently left out.
-func preconditionSkip(t *testing.T, format string, args ...interface{}) {
+// with ENROLL_ORACLE_REQUIRE=1 (CI) the same condition fails instead.
+func preconditionSkip(t *testing.T, format string, args ...any) {
 	t.Helper()
 	if os.Getenv("ENROLL_ORACLE_REQUIRE") == "1" {
 		t.Fatalf("ENROLL_ORACLE_REQUIRE=1: "+format, args...)
@@ -138,10 +211,44 @@ func preconditionSkip(t *testing.T, format string, args ...interface{}) {
 	t.Skipf(format, args...)
 }
 
-// generateVersion writes a simple version vector as a proof that the oracle runs.
-func generateVersion(t *testing.T, outDir string, checkMode bool) {
-	vectors := []Vector{
-		{In: "enroll", Ok: true, Out: "1.0.0"},
+// goMinor is "go1.27" for go1.27.4: the stdlib the vectors pin, without
+// the patch (a patch release must not change them).
+func goMinor() string {
+	v := runtime.Version()
+	if i := strings.Index(v, "."); i >= 0 {
+		if j := strings.Index(v[i+1:], "."); j >= 0 {
+			return v[:i+1+j]
+		}
 	}
-	writeVectors(t, outDir, "version.json", vectors, checkMode)
+	return v
+}
+
+// generateVersion: the frame's own vector, the Go release whose stdlib
+// the vectors pin.
+func generateVersion(t *testing.T) {
+	if !strings.HasPrefix(runtime.Version(), "go1.") {
+		preconditionSkip(t, "version: not a release toolchain (%s)", runtime.Version())
+	}
+	writeVectors(t, "version", map[string]any{"component": "enroll", "go": goMinor()})
+}
+
+// TestStableJSON: struct fields come out sorted like map keys, nested
+// too, numbers keep their literal text, 2-space indent, one trailing "\n".
+func TestStableJSON(t *testing.T) {
+	type inner struct {
+		Z int    `json:"z"`
+		A string `json:"a"`
+	}
+	got, err := stableJSON(struct {
+		Ok  bool        `json:"ok"`
+		In  inner       `json:"in"`
+		Big json.Number `json:"big"`
+	}{true, inner{1, "<x>"}, "12345678901234567890"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"big\": 12345678901234567890,\n  \"in\": {\n    \"a\": \"\\u003cx\\u003e\",\n    \"z\": 1\n  },\n  \"ok\": true\n}\n"
+	if string(got) != want {
+		t.Fatalf("stableJSON = %q, want %q", got, want)
+	}
 }

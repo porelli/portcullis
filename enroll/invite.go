@@ -192,7 +192,7 @@ func newInviteService(domain, clientSecret, apiSecret string, lookupUser func(st
 	}
 	return &inviteService{
 		domain: domain, clientSecret: clientSecret, apiSecret: apiSecret, lookupUser: lookupUser,
-		requirePasskey: requirePasskey, requireTotp: requireTotp, now: time.Now,
+		requirePasskey: requirePasskey, requireTotp: requireTotp, now: clockNow,
 		invites: map[string]*invite{}, redemptions: map[string]*redemption{},
 		codes: map[string]*authCode{}, fails: map[string][]time.Time{},
 		key: key, kid: randomToken(9),

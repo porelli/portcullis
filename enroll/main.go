@@ -53,11 +53,15 @@ func (cfg *Config) findUser(username string) (*User, error) {
 	return cfg.getUser(username)
 }
 
+// clockNow is the default for every now hook (the diffharness build tag
+// points it at a file clock; production leaves it time.Now).
+var clockNow = time.Now
+
 func (cfg *Config) clock() time.Time {
 	if cfg.now != nil {
 		return cfg.now()
 	}
-	return time.Now()
+	return clockNow()
 }
 
 type User struct {
@@ -194,7 +198,7 @@ type vaultAuth struct {
 }
 
 func newVaultAuth(addr, mount, roleIDFile, secretIDFile string) *vaultAuth {
-	return &vaultAuth{addr: addr, mount: mount, roleIDFile: roleIDFile, secretIDFile: secretIDFile, now: time.Now}
+	return &vaultAuth{addr: addr, mount: mount, roleIDFile: roleIDFile, secretIDFile: secretIDFile, now: clockNow}
 }
 
 func readSecretFile(path string) (string, error) {
@@ -525,7 +529,7 @@ func main() {
 	if err != nil {
 		log.Printf("WARNING: Hub invite API disabled: %v", err)
 	}
-	kc := newKeycloakClient(envOr("KEYCLOAK_URL", "http://keycloak:8080"), "portcullis", "portcullis-enroll", secretDir+"/keycloak-client-secret", time.Now)
+	kc := newKeycloakClient(envOr("KEYCLOAK_URL", "http://keycloak:8080"), "portcullis", "portcullis-enroll", secretDir+"/keycloak-client-secret")
 	inv, err := newInviteService(cfg.Domain, clientSecret, apiSecret, cfg.getUser, kc.RequirePasskey, kc.RequireTotp)
 	if err != nil {
 		log.Fatalf("invite service: %v", err)

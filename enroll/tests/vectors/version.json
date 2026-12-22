@@ -1,7 +1,4 @@
-[
-  {
-    "in": "enroll",
-    "ok": true,
-    "out": "1.0.0"
-  }
-]
+{
+  "component": "enroll",
+  "go": "go1.27"
+}
