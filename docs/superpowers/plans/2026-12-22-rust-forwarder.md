@@ -4,7 +4,7 @@
 
 **Goal:** Replace the Go `forwarder/` (PROXY v2 forwarder image `ghcr.io/porelli/portcullis-forwarder`) with a Rust binary whose externally visible behaviour is identical, proven by ported tests, Go-oracle vectors and a differential harness (proof bar B), then cut over and delete the Go code in the same PR. This PR also lands stage 2's shared conventions: `rust-shared/gocompat`, its copy check, the toolchain-equality check, the `<comp>-rust` / `<comp>-diff` CI shape, the Go-oracle pattern and the Rust release path.
 
-**Architecture:** One binary crate in `forwarder/` (modules `config`, `listen`, `forward`, `splice`, `main`). Go-semantics pieces live in the shared crate `rust-shared/gocompat` (byte-copied into `forwarder/vendor/gocompat/`). An in-package Go `oracle_test.go` writes JSON vectors that the Rust tests read; a stdlib-Python harness runs the Go and Rust binaries against a recording fake edge and compares every byte.
+**Architecture:** One binary crate in `forwarder/` (modules `config`, `listen`, `forward`, `splice`, `main`). Go-semantics pieces live in the shared crate `rust-shared/gocompat` (byte-copied into `forwarder/rust-vendor/gocompat/`). An in-package Go `oracle_test.go` writes JSON vectors that the Rust tests read; a stdlib-Python harness runs the Go and Rust binaries against a recording fake edge and compares every byte.
 
 **Tech Stack:** Rust 1.100.1 (group-gate's `rust-toolchain.toml` channel and builder digest), tokio (rt-multi-thread, net, time, signal, macros, io-util), socket2 (dual-stack bind, keepalive, nodelay), no HTTP stack. Harness: Python 3 stdlib. Oracle: Go (the forwarder module's own go.mod, go-proxyproto v0.16.0).
 
@@ -56,14 +56,14 @@
 ### Task 1: Crates, toolchain, lints, images, CI shape
 
 **Files:**
-- Create: `rust-shared/gocompat/Cargo.toml` (lib `gocompat`, no dependencies), `rust-shared/gocompat/Cargo.lock`, `rust-shared/gocompat/rust-toolchain.toml` (copy of group-gate's), `rust-shared/gocompat/src/lib.rs`, `rust-shared/gocompat/README.md` (one paragraph: canonical source, byte-copied into `<crate>/vendor/gocompat/`, every module pinned by Go-oracle vectors, vectors never regenerated once their Go is gone)
-- Create: `forwarder/Cargo.toml`, `forwarder/Cargo.lock`, `forwarder/rust-toolchain.toml`, `forwarder/src/main.rs`, `forwarder/src/lib.rs`, `forwarder/vendor/gocompat/` (byte copy), `forwarder/Dockerfile.rust`, `forwarder/.dockerignore` (excludes `target/`, `*.go`, `go.mod`, `go.sum`, `tests/`), `forwarder/PORTING.md`
-- Create: `.github/ci/rust-toolchains-match.sh` (every `rust-toolchain.toml` tracked in the repo is byte-identical; prints the differing paths), `.github/ci/gocompat-copies.sh` (`diff -r` of `rust-shared/gocompat` against every `*/vendor/gocompat`, excluding `target/` and `Cargo.lock`)
+- Create: `rust-shared/gocompat/Cargo.toml` (lib `gocompat`, no dependencies), `rust-shared/gocompat/Cargo.lock`, `rust-shared/gocompat/rust-toolchain.toml` (copy of group-gate's), `rust-shared/gocompat/src/lib.rs`, `rust-shared/gocompat/README.md` (one paragraph: canonical source, byte-copied into `<crate>/rust-vendor/gocompat/`, every module pinned by Go-oracle vectors, vectors never regenerated once their Go is gone)
+- Create: `forwarder/Cargo.toml`, `forwarder/Cargo.lock`, `forwarder/rust-toolchain.toml`, `forwarder/src/main.rs`, `forwarder/src/lib.rs`, `forwarder/rust-vendor/gocompat/` (byte copy), `forwarder/Dockerfile.rust`, `forwarder/.dockerignore` (excludes `target/`, `*.go`, `go.mod`, `go.sum`, `tests/`), `forwarder/PORTING.md`
+- Create: `.github/ci/rust-toolchains-match.sh` (every `rust-toolchain.toml` tracked in the repo is byte-identical; prints the differing paths), `.github/ci/gocompat-copies.sh` (`diff -r` of `rust-shared/gocompat` against every `*/rust-vendor/gocompat`, excluding `target/` and `Cargo.lock`)
 - Modify: `.github/workflows/ci.yml` (new job `forwarder-rust`, gate-rust's exact shape: builder-switchable `runs-on`, toolchain from `forwarder/rust-toolchain.toml`, guarded cargo cache keyed on `forwarder/Cargo.lock` + `rust-shared/gocompat/Cargo.lock`, `cargo fmt --check` / `cargo clippy --locked --all-targets -- -D warnings` / `cargo test --locked` in `rust-shared/gocompat` and in `forwarder`, the two scripts above, `docker build -f Dockerfile.rust`, then `.github/ci/forwarder-image.sh portcullis-forwarder:test` (Task 1 creates it: the image's config says `User` = `65534:65534`, `Entrypoint` = `["/forwarder"]`, and the exported filesystem holds exactly `/forwarder`)); the "pinned base images" loop gains `forwarder/Dockerfile.rust`, and a new check there: every Rust Dockerfile (`group-gate/Dockerfile`, `forwarder/Dockerfile.rust`, later the others) pins the same `rust:` builder line.
 - Modify: `.github/dependabot.yml` (cargo entries `/forwarder` and `/rust-shared/gocompat`, in the existing cargo group if there is one, else a new one shaped like group-gate's)
 
 **Interfaces:**
-- Produces: crate `forwarder` (lib + `[[bin]] name = "forwarder"`, `path = "src/main.rs"`), path dependency `gocompat = { path = "vendor/gocompat" }`; `PORTING.md` with the table header `| Go | Rust | Tests |` and a second table `| Go test | Rust test |`.
+- Produces: crate `forwarder` (lib + `[[bin]] name = "forwarder"`, `path = "src/main.rs"`), path dependency `gocompat = { path = "rust-vendor/gocompat" }`; `PORTING.md` with the table header `| Go | Rust | Tests |` and a second table `| Go test | Rust test |`.
 
 - [ ] **Step 1:** test `cli_runs_and_refuses_without_edge` in `forwarder/tests/cli.rs`: run `env!("CARGO_BIN_EXE_forwarder")` with an empty environment → exit 2 and stderr exactly the PORTCULLIS_VPN_EDGE text + `\n` (Task 4 fills the rest of `config`; here `main` may carry only this one check).
 - [ ] **Step 2:** run `cargo test --locked` in `forwarder/` → FAIL before the crate exists, PASS after.
@@ -75,7 +75,7 @@
 
 **Files:**
 - Create: `forwarder/oracle_test.go` (F9), `rust-shared/gocompat/src/{netip,net,syscall,log}.rs`, `rust-shared/gocompat/tests/{netip,net,syscall,log}.rs`, vectors `rust-shared/gocompat/tests/vectors/{netip_addrport,net_splithostport,net_parseip,net_parseport,syscall_errno,log_format}.json`
-- Modify: the vendored copy (`forwarder/vendor/gocompat/`), `.github/workflows/ci.yml` (unit-tests' forwarder step gains `FORWARDER_ORACLE_CHECK=1 go test -run TestOracle ./...`)
+- Modify: the vendored copy (`forwarder/rust-vendor/gocompat/`), `.github/workflows/ci.yml` (unit-tests' forwarder step gains `FORWARDER_ORACLE_CHECK=1 go test -run TestOracle ./...`)
 
 **Interfaces:**
 - Produces:

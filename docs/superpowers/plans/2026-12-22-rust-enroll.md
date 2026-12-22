@@ -4,7 +4,7 @@
 
 **Goal:** Replace the Go `enroll/` (setup links, the `portcullis-invite` OIDC provider, YubiKey / browser / node / SSH certificates through Vault, revocation) with a Rust binary whose externally visible behaviour is identical, proven by the 60 ported Go tests, Go-oracle vectors, a differential harness against a real Vault and recording fakes (proof bar B) and a tee shadow on the test server, then cut over and delete the Go code in the same PR.
 
-**Architecture:** One binary crate in `enroll/`; modules mirror the Go files (design table "enroll → Modules"). Go-semantics pieces (JSON, net/http answers, strings/unicode, time, url, html escaping, pem, x509 acceptance, ssh authorized-key text) go into `rust-shared/gocompat` (canonical, byte-copied into `enroll/vendor/gocompat/`, the forwarder PR's convention). Every handler returns one `Answer`; signing is reachable only with an `Authorized<…>` bearer proof plus a validated request type built by the Go-order checks.
+**Architecture:** One binary crate in `enroll/`; modules mirror the Go files (design table "enroll → Modules"). Go-semantics pieces (JSON, net/http answers, strings/unicode, time, url, html escaping, pem, x509 acceptance, ssh authorized-key text) go into `rust-shared/gocompat` (canonical, byte-copied into `enroll/rust-vendor/gocompat/`, the forwarder PR's convention). Every handler returns one `Answer`; signing is reachable only with an `Authorized<…>` bearer proof plus a validated request type built by the Go-order checks.
 
 **Tech Stack:** Rust 1.100.1 (group-gate's channel and builder digest), tokio, hyper 1 + hyper-util (HTTP/1.1 server and client), serde_json (output/tests only), `ldap3`, RustCrypto `der` / `x509-cert` / `pem-rfc7468` / `p256` / `p384` / `ecdsa` / `rsa` (verify only) / `ed25519-dalek` / `sha1` / `sha2` / `hmac` / `pkcs5` / `aes` / `cbc`, `ssh-key`, `base64`, `zeroize` / `secrecy`, `regex`. Harness: Python 3 stdlib (+ the pinned compose Vault image in dev mode). Oracle: Go in-package `oracle_test.go`.
 
@@ -56,7 +56,7 @@
 ### Task 1: Crate, CI job, PORTING skeleton
 
 **Files:**
-- Create: `enroll/Cargo.toml`, `enroll/Cargo.lock`, `enroll/rust-toolchain.toml`, `enroll/src/{main,lib}.rs`, `enroll/vendor/gocompat/` (byte copy), `enroll/Dockerfile.rust`, `enroll/.dockerignore` (excludes `target/`, `*.go`, `go.mod`, `go.sum`, `tests/`), `enroll/PORTING.md` (`| Go | Rust | Tests |` and `| Go test | Rust test |` with all 60 Go tests listed, Rust column `TODO` until their task), `.github/ci/enroll-image.sh <image>` (User 10002:10002, Entrypoint `["enroll"]`, `PATH=/usr/local/bin` in Env, filesystem = `/usr/local/bin/enroll` only)
+- Create: `enroll/Cargo.toml`, `enroll/Cargo.lock`, `enroll/rust-toolchain.toml`, `enroll/src/{main,lib}.rs`, `enroll/rust-vendor/gocompat/` (byte copy), `enroll/Dockerfile.rust`, `enroll/.dockerignore` (excludes `target/`, `*.go`, `go.mod`, `go.sum`, `tests/`), `enroll/PORTING.md` (`| Go | Rust | Tests |` and `| Go test | Rust test |` with all 60 Go tests listed, Rust column `TODO` until their task), `.github/ci/enroll-image.sh <image>` (User 10002:10002, Entrypoint `["enroll"]`, `PATH=/usr/local/bin` in Env, filesystem = `/usr/local/bin/enroll` only)
 - Modify: `.github/workflows/ci.yml` (job `enroll-rust`: the `forwarder-rust` shape for `enroll/` — fmt, clippy, test, `Dockerfile.rust` build, `enroll-image.sh`), the pinned-builder check (add `enroll/Dockerfile.rust`), `.github/dependabot.yml` (cargo `/enroll`)
 
 **Interfaces:**

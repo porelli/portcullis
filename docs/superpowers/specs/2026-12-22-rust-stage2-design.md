@@ -211,7 +211,8 @@ tunnel is ported exactly:
 - **`gocompat`** (ruling D6) is the shared Rust crate that reproduces Go
   standard-library and dependency semantics. It plays the part that
   group-gate's `py*` modules played. Its canonical source is `rust-shared/gocompat/`.
-  It is byte-copied into each crate's `vendor/gocompat/`, so build contexts
+  It is byte-copied into each crate's `rust-vendor/gocompat/` (not `vendor/`: a
+  `vendor/` directory next to a `go.mod` switches Go to `-mod=vendor`), so build contexts
   stay per-component. A CI step ("gocompat copies match") fails on any
   difference, the same convention as `enroll/testdata/ssh_vectors.json`.
   mcp-gate (Go, stage 3) will reuse it.
