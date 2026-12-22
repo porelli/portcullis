@@ -16,11 +16,10 @@
 //! two must stay one definition (tests/forwarder_diff/README.md).
 //!
 //! `tests/vectors/diff_fixed.json` is the export of the last green CI run
-//! of the harness against Go (plan Task 8 commits it and pins its run id,
-//! case and step counts in `PINNED`). Until then `replay_diff_fixed` is
-//! ignored and `diff_fixed_json_absent_while_ignored` makes sure it can't
-//! stay ignored once the file exists. A local export replays with
-//! `FORWARDER_DIFF_FIXED=<file> cargo test --test diff_fixed -- --ignored`.
+//! of the harness against Go (plan Task 8): fixed expectations, never
+//! regenerated; `PINNED` holds its run id, case and step counts and its
+//! sha256. A local export replays with
+//! `FORWARDER_DIFF_FIXED=<file> cargo test --test diff_fixed`.
 
 #![allow(
     clippy::expect_used,
@@ -29,30 +28,22 @@
     clippy::indexing_slicing
 )]
 
-use std::path::Path;
-
 /// The committed export.
+#[cfg(target_os = "linux")]
 const EXPORT: &str = "tests/vectors/diff_fixed.json";
 
 /// The committed export's (CI run id, case count, step count, the file's
-/// sha256 in lowercase hex): set with the file (plan Task 8). `None` = no
-/// export committed yet; a `None` digest = the file's bytes aren't pinned.
-const PINNED: Option<(&str, usize, usize, Option<&str>)> = None;
-
-/// While the export is absent, `replay_diff_fixed` is ignored; once it is
-/// committed the ignore must go and `PINNED` must name it.
-#[test]
-fn diff_fixed_json_absent_while_ignored() {
-    assert!(
-        !Path::new(EXPORT).exists(),
-        "{EXPORT} exists: remove #[ignore] from replay_diff_fixed, set PINNED to its run id, counts and sha256, and delete this test"
-    );
-    assert!(PINNED.is_none(), "PINNED is set but {EXPORT} is absent");
-}
+/// sha256 in lowercase hex).
+#[cfg(target_os = "linux")]
+const PINNED: (&str, usize, usize, &str) = (
+    "51055660818",
+    1907,
+    4619,
+    "af924fc4de0d18dc6d402bd10cd6ded455620fb816127e3f9604eca178d3a2f0",
+);
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "tests/vectors/diff_fixed.json is absent until the harness's CI export is committed (plan Task 8); a local export: FORWARDER_DIFF_FIXED=<file> cargo test --test diff_fixed -- --ignored"]
 fn replay_diff_fixed() {
     linux::replay();
 }
@@ -966,19 +957,17 @@ mod linux {
             u64::try_from(steps).ok()
         );
         if path == EXPORT {
-            let (id, n, s, sum) = PINNED.expect("PINNED must name the committed export");
+            let (id, n, s, sum) = PINNED;
             assert_eq!(
                 (run_id, cases.len(), steps),
                 (id, n, s),
                 "the committed export"
             );
-            if let Some(sum) = sum {
-                assert_eq!(
-                    hex(&Sha256::digest(text.as_bytes())),
-                    sum,
-                    "sha256 of the committed export"
-                );
-            }
+            assert_eq!(
+                hex(&Sha256::digest(text.as_bytes())),
+                sum,
+                "sha256 of the committed export"
+            );
         }
         let ipv6 = have_ipv6();
         let failures = Mutex::new(Vec::new());
