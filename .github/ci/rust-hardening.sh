@@ -10,6 +10,8 @@
 #   deny <crate-dir>        cargo deny check (advisories, bans, licenses,
 #                           sources) with the repo's deny.toml, on the crate's
 #                           Cargo.lock and, when present, its fuzz/Cargo.lock
+#   clippy <crate-dir>      cargo clippy --locked --all-targets -- -D warnings
+#                           (the [lints] table's lints are errors)
 #   lints <crate-dir>       the crate's [lints] table = rust-lints.toml
 #   locks <crate-dir>       every package version of Cargo.lock is the one in
 #                           fuzz/Cargo.lock too (the fuzz build tests the
@@ -118,6 +120,11 @@ deny() {
     echo "cargo deny: $m"
     cargo-deny --manifest-path "$m" --locked --config "$root/deny.toml" check
   done
+}
+
+clippy() {
+  local crate="${1:?crate dir}"
+  (cd "$crate" && cargo clippy --locked --all-targets -- -D warnings)
 }
 
 lints() {
@@ -231,10 +238,11 @@ case "$cmd" in
   install-deny) install_deny ;;
   install-fuzz) install_fuzz ;;
   deny) deny "$@" ;;
+  clippy) clippy "$@" ;;
   lints) lints "$@" ;;
   locks) locks "$@" ;;
   seeds) seeds "$@" ;;
   container) container "$@" ;;
   fuzz) fuzz "$@" ;;
-  *) echo "usage: rust-hardening.sh install-deny|install-fuzz|deny <crate>|lints <crate>|locks <crate>|seeds <crate>|container <spec> <svc>|fuzz <crate> <secs>" >&2; exit 2 ;;
+  *) echo "usage: rust-hardening.sh install-deny|install-fuzz|deny <crate>|clippy <crate>|lints <crate>|locks <crate>|seeds <crate>|container <spec> <svc>|fuzz <crate> <secs>" >&2; exit 2 ;;
 esac

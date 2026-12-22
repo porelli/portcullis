@@ -10,15 +10,17 @@ summary.
 
 | Defence | What it stops | Where | Checked by |
 |---|---|---|---|
-| Supply chain (cargo-deny) | known-vulnerable, unmaintained, unsound or yanked crates; non-crates.io sources; incompatible licences | `/deny.toml` (repo root, shared) | CI `gate-rust` "Rust hardening (lints, cargo deny, fuzz lock, seeds)" |
-| Security lints | panics on input, silent overflow / truncation, unsafe code | `[lints]` in `Cargo.toml` = `/.github/ci/rust-lints.toml` | CI `gate-rust` "Rust hardening (lints, cargo deny, fuzz lock, seeds)" + "Clippy" |
+| Supply chain (cargo-deny) | known-vulnerable, unmaintained, unsound or yanked crates; non-crates.io sources; incompatible licences | `/deny.toml` (repo root, shared) | CI `gate-rust` "Rust hardening (clippy, lints, cargo deny, fuzz lock, seeds)" |
+| Security lints | panics on input, silent overflow / truncation, unsafe code | `[lints]` in `Cargo.toml` = `/.github/ci/rust-lints.toml` | CI `gate-rust` "Rust hardening (clippy, lints, cargo deny, fuzz lock, seeds)" |
 | Fuzzing | crashes, hangs and invariant breaks in the attacker-facing parsers | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `gate-fuzz` (60 s a target); `cargo test` replays seeds and regressions |
 | Container | a foothold after a compromise | `Dockerfile` (scratch), compose / chart wiring | CI `gate-rust` image check, `build-and-test` runtime check, `tests/k8s_hardening.py` |
 
 The shared script `.github/ci/rust-hardening.sh` runs every check that is the
 same for all Rust crates: `install-deny`, `install-fuzz`, `deny <crate>`,
-`lints <crate>` and `fuzz <crate> <secs>`. A ported crate adds its calls to
-its own CI job. `.github/ci/rust-image-check.sh <image> <uid:gid> <binary>
+`clippy <crate>`, `lints <crate>`, `locks <crate>`, `seeds <crate>`,
+`container <spec> <service>` and `fuzz <crate> <secs>`. A ported crate adds
+its calls to its own CI job. `tests/lint_rust_ci.sh` (unit-tests) fails when
+one of group-gate's hardening steps leaves its job. `.github/ci/rust-image-check.sh <image> <uid:gid> <binary>
 [<extra>…]` is the shared image check.
 
 ## Supply chain
