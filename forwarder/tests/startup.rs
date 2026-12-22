@@ -127,7 +127,9 @@ mod linux {
     }
 
     fn wait_timeout(child: &mut Child, limit: Duration) -> Option<i32> {
-        let deadline = std::time::Instant::now().checked_add(limit).expect("deadline fits");
+        let deadline = std::time::Instant::now()
+            .checked_add(limit)
+            .expect("deadline fits");
         loop {
             if let Some(status) = child.try_wait().expect("try_wait") {
                 return status.code();
