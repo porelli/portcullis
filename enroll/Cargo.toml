@@ -14,6 +14,8 @@ gocompat = { path = "rust-vendor/gocompat" }
 # The listeners (src/server.rs): forwarder's pins.
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync"] }
 socket2 = { version = "0.6.7", features = ["all"] }
+# Secrets zeroed on drop (config.rs, cli.rs): gocompat's version.
+zeroize = "1.9.1"
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).

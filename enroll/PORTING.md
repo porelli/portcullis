@@ -6,10 +6,10 @@ This document tracks the port of the Go `enroll/` component to Rust (plan `docs/
 
 | Go | Rust | Tests |
 |----|------|-------|
-| `main` (main.go): argv dispatch — `os.Args[1] == "invite"` → `runInviteCommand`, else serve | `src/main.rs` `main`, `cli::command` | `tests/cli.rs::cli_usage_exit_2` |
-| `enroll healthcheck` (D11, new: replaces the image's `wget`) | `cli::command` → `cli::healthcheck` (stub until Task 7) | TODO (Task 7: `healthcheck_ok_and_down`) |
-| `runInviteCommand` (invite.go): the user before / after the flags, `flag.FlagSet("invite", ContinueOnError)` (`-ttl`, `-landing`), the usage line, exit 2 | `cli::parse_invite_args`, `cli::run_invite` (the POST is Task 7) | `tests/cli.rs::cli_usage_exit_2` (texts from Go 1.27.4's own output); TODO (Task 7: `cli_invite_vectors`) |
-| `loadConfig`, `envOr`, `readSecretFile`, `readInviteSecret`, `protectedGroupSet` (main.go, invite.go) | `config` | TODO (Task 7) |
+| `main` (main.go): argv dispatch — `os.Args[1] == "invite"` → `runInviteCommand`, else serve; `os.Args` as bytes | `src/main.rs` `main` (`OsStringExt::into_vec`), `cli::command` | `cli::tests::command_dispatch`, `tests/cli.rs::cli_usage_exit_2` |
+| `enroll healthcheck` (D11, new: replaces the image's `wget`): GET `http://127.0.0.1:8443/healthz`, 3 s, exit 0 on 200 only, silent | `cli::healthcheck` → `cli::healthcheck_at` (group-gate's shape; a read interrupted by a signal is retried) | `tests/cli.rs::healthcheck_ok_and_down` |
+| `runInviteCommand`, `inviteCommandBody` (invite.go:871-910): the user before / after the flags, `flag.FlagSet("invite", ContinueOnError)` (`-ttl`, `-landing`; `parseOne`'s `-x`, `--x`, `-x=v`, `--`, `-h` / `-help` / `-h=v`), the usage line, exit 2; `http.Post` to 127.0.0.1:8446 (Go's request line and headers), the body printed and exit 0 on 201, `invite refused: <body>` exit 1, `enroll is not running in this container: <Post error>` exit 1 | `cli::parse_invite_args`, `cli::invite_command_body` (gocompat json, never `authenticator`), `cli::run_invite` / `run_invite_io`, `cli::post_to` / `post_local` (Content-Length, chunked and close-delimited bodies, 1xx skipped, the 201 body in `Zeroizing`) | `tests/cli.rs::{cli_usage_exit_2, cli_invite_vectors, cli_never_sends_authenticator, post_to_sends_gos_request_and_reads_every_framing, cli_refused_is_gos_text}` (vectors `cli_invite.json`) |
+| `loadConfig`, `envOr`, `readSecretFile`, `readInviteSecret`, `protectedGroupSet` (main.go:75-101, 204-214; invite.go:913-947), main's env and secret reads and its start-up lines (main.go:523-553, 580-581), `os.ReadFile`'s `*PathError` texts | `config::{load, Config, Config::ready_lines, read_secret_file, read_invite_secret, protected_group_set, read_file, path_error_text, env_get}` (secrets as `SecretBytes` = `Zeroizing<Vec<u8>>`, redacted Debug) | `tests/config.rs::{startup_vectors, non_utf8_env_refuses_to_start, secrets_never_in_debug_and_only_documented_env, protected_groups_from_the_map}` (vectors `startup.json`; the Vault line in between is Task 8's) |
 | `vaultAuth` (vault_auth.go), vault/api v1.23.0 | `vault_auth`, `vault` | TODO (Task 8) |
 | `getUser`, `userGroups`, `existingUser` (main.go), go-ldap v3.4.15 | `ldap` | TODO (Task 9) |
 | keycloak.go (gocloak v14.0.4) | `keycloak` | TODO (Task 9) |
@@ -35,7 +35,7 @@ This document tracks the port of the Go `enroll/` component to Rust (plan `docs/
 
 ## Go test → Rust test mapping
 
-All 60 `func Test…` of `enroll/*_test.go`, Task 2's three oracle / diffharness tests and Task 3's two oracle routing tests (no `t.Run` subtests today, ruling E2). The Rust cell names the task that ports it until it is ported.
+All 60 `func Test…` of `enroll/*_test.go`, Task 2's three oracle / diffharness tests, Task 3's two oracle routing tests and Task 7's oracle subprocess helper (no `t.Run` subtests today, ruling E2). The Rust cell names the task that ports it until it is ported.
 
 | Go test | Rust test |
 |---------|-----------|
@@ -68,11 +68,11 @@ All 60 `func Test…` of `enroll/*_test.go`, Task 2's three oracle / diffharness
 | `TestInviteExpiryAndLanding` | TODO (Task 10; `invite_test.go`) |
 | `TestInviteKeycloakDownKeepsTheLink` | TODO (Task 10; `invite_test.go`) |
 | `TestInviteAPIRefusesAdministrators` | TODO (Task 10; `invite_test.go`) |
-| `TestProtectedGroupsFromTheMap` | TODO (Task 10; `invite_test.go`) |
+| `TestProtectedGroupsFromTheMap` | `tests/config.rs::protected_groups_from_the_map` |
 | `TestInviteAPIRecheckAfterPromotion` | TODO (Task 10; `invite_test.go`) |
 | `TestCreateAuthenticatorStrictBody` | TODO (Task 10; `invite_test.go`) |
 | `TestRedeemAddsTotpAfterPasskey` | TODO (Task 10; `invite_test.go`) |
-| `TestCLINeverAuthenticator` | TODO (Task 7; `invite_test.go`) |
+| `TestCLINeverAuthenticator` | `tests/cli.rs::cli_never_sends_authenticator` (the CLI body); its loopback-API half (`authenticator` refused on the local listener, `errAuthenticatorCLI`, the 503 without `requireTotp`) TODO (Task 10) |
 | `TestKeycloakRequirePasskey` | TODO (Task 9; `keycloak_test.go`) |
 | `TestKeycloakBadSecret` | TODO (Task 9; `keycloak_test.go`) |
 | `TestKeycloakRequireTotp` | TODO (Task 9; `keycloak_test.go`) |
@@ -84,7 +84,7 @@ All 60 `func Test…` of `enroll/*_test.go`, Task 2's three oracle / diffharness
 | `TestNodeRevoke` | TODO (Task 16; `nodes_test.go`) |
 | `TestNodeadmBearer` | TODO (Task 16; `nodes_test.go`) |
 | `TestVaultSerial` | TODO (Task 14; `self_test.go`) |
-| `TestLiveSSHVault` | TODO (Task None; `ssh_live_test.go`) |
+| `TestLiveSSHVault` | TODO (Task 17; `ssh_live_test.go`) |
 | `TestSSHVectors` | TODO (Task 17; `ssh_test.go`) |
 | `TestSSHRoutesNeedBearer` | TODO (Task 17; `ssh_test.go`) |
 | `TestSSHRoleBodyChecks` | TODO (Task 17; `ssh_test.go`) |
@@ -102,12 +102,15 @@ All 60 `func Test…` of `enroll/*_test.go`, Task 2's three oracle / diffharness
 | `TestStableJSON` | `rust-shared/gocompat/tests/vector_reader.rs::stable_json_reader` (the vector reader reads the oracle's stable JSON; `missing_vector_file_fails`, `zero_vectors_fail`) |
 | `TestOracleOutTempDirLeavesSharedAlone` | none: a Go-only check of the oracle's routing (an OUT run into a temp dir writes nothing under `../rust-shared`), deleted with the Go code (Task 3) |
 | `TestOracleOutRefusesSharedDir` | none: a Go-only check of the oracle's routing (`ENROLL_ORACLE_OUT=../rust-shared` refused), deleted with the Go code (Task 3) |
+| `TestOracleStartupMain` | none: the startup oracle's subprocess (Go's real `main()` under a case's env, skipped unless `ENROLL_ORACLE_MAIN=1`), deleted with the Go code (Task 7); its output is `startup.json`, replayed by `tests/config.rs::startup_vectors` |
 | `TestDiffharnessClock` | TODO (Task 19; the `test-hooks` file clock reaches every clock hook, `diffharness_test.go`) |
 | `TestDiffharnessClockFatal` | TODO (Task 19; a missing or malformed `test-hooks` clock file is fatal, `diffharness_test.go`) |
 
 `.github/ci/porting-go-tests.sh enroll` checks this table (every Go test has a row with a non-empty Rust cell).
 
 ## Rulings
+
+- **Config, start-up, CLI, healthcheck (Task 7).** `config::load` reads exactly Go's 17 env names (D13; `secrets_never_in_debug_and_only_documented_env` lists them), an empty value is unset (`envOr`), nothing is trimmed, and the files in Go's order (client secret, API secret, the group-gate map, nodeadm), returning main's WARNING lines; the Vault line (Task 8) and the two ready lines (`Config::ready_lines`) follow it. Secret files are bytes (`strings.TrimSpace` over Go's Unicode spaces, length in bytes, invalid UTF-8 kept); paths are concatenated as Go concatenates strings (`$DIR/s/` gives `$DIR/s//invite-client-secret`); errors are Go's `*PathError` (`open` / `read` + gocompat's errno text), nodeadm silent only on ENOENT (`os.IsNotExist`). `startup.json` (33 cases) comes from Go's real `main()` as a subprocess (`TestOracleStartupMain`) plus the derived values from Go's own functions in-process; the oracle needs a non-root user (mode 000) and free :8443-8446 (`preconditionSkip`, fatal under REQUIRE). `cli_invite.json`: `runInviteCommand` itself on 200 argv shapes against a recording server on 127.0.0.1:8446 (Go's request: `POST /internal/invites`, Host, `User-Agent: Go-http-client/1.1`, Content-Length, `Content-Type: application/json`, `Accept-Encoding: gzip`) and the refused text. Recorded strictness (D13 class): an env value Go uses as a string that is not UTF-8 refuses to start (`<KEY> is not valid UTF-8`, exit 1, never the value); `LLDAP_BIND_PASSWORD` and `INVITE_PROTECTED_GROUPS` stay bytes. Not pinned by a vector (the CLI's own listener never produces them): Go's client following a redirect, decompressing gzip, and its texts for a connection broken after connect (`EOF`, malformed answer) — the port's texts for those are best-effort. The healthcheck is D11's (no Go counterpart).
 
 - **`enroll <anything else>` serves, as Go.** main.go dispatches on `os.Args[1] == "invite"` only and starts the server for any other argv, so `enroll frob` is not a usage error; the Rust dispatch keeps that (`cli::command` → `Command::Serve`). The only usage texts are `runInviteCommand`'s (`usage: enroll invite <user> [-ttl 24h] [-landing https://...]`) and Go `flag`'s; `cli_usage_exit_2` pins them. `enroll healthcheck` is D11's recorded addition (Go would serve).
 - **Image (Task 1).** `enroll/Dockerfile.rust`: group-gate / forwarder's cross-compiling shape, `FROM scratch`, `/usr/local/bin/enroll` alone, `ENV PATH=/usr/local/bin`, `USER 10002:10002`, `EXPOSE 8443`, `ENTRYPOINT ["enroll"]`, no `HEALTHCHECK` (compose and the chart carry it, Task 20); `.github/ci/enroll-image.sh` checks it (CI `enroll-rust`). Its ignore file is `enroll/Dockerfile.rust.dockerignore`, not `.dockerignore`: `enroll/` is still the Go image's context, which copies `*.go`, `go.mod` and `go.sum`.

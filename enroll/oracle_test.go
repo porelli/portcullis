@@ -111,6 +111,8 @@ var oracleGenerators = []oracleGen{
 	{"http_answer", generateAnswer},
 	{"http_header_limit", generateHeaderLimit},
 	{"http_server", generateServer},
+	{"startup", generateStartup},
+	{"cli_invite", generateCLIInvite},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to

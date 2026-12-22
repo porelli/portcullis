@@ -1,0 +1,2571 @@
+{
+  "cases": [
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open /run/secrets/portcullis-enroll/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open /run/secrets/portcullis-enroll/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": ":8445",
+        "keycloak_secret_file": "/run/secrets/portcullis-enroll/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": ":8443",
+        "nodeadm_api_secret": {
+          "err": "open /run/secrets/portcullis-enroll/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open /run/secrets/portcullis-enroll/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open /run/secrets/portcullis-enroll/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "/run/secrets/portcullis-enroll",
+        "vault_addr": "http://vault:8200",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "/run/secrets/portcullis-enroll/role-id",
+        "vault_secret_id_file": "/run/secrets/portcullis-enroll/secret-id"
+      },
+      "env": {},
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open /run/secrets/portcullis-enroll/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open /run/secrets/portcullis-enroll/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open /run/secrets/portcullis-enroll/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on :8443",
+        "Domain: portcullis.local"
+      ],
+      "name": "defaults"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open /run/secrets/portcullis-enroll/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open /run/secrets/portcullis-enroll/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": ":8445",
+        "keycloak_secret_file": "/run/secrets/portcullis-enroll/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": ":8443",
+        "nodeadm_api_secret": {
+          "err": "open /run/secrets/portcullis-enroll/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open /run/secrets/portcullis-enroll/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open /run/secrets/portcullis-enroll/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "/run/secrets/portcullis-enroll",
+        "vault_addr": "http://vault:8200",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "/run/secrets/portcullis-enroll/role-id",
+        "vault_secret_id_file": "/run/secrets/portcullis-enroll/secret-id"
+      },
+      "env": {
+        "CERT_TTL": "",
+        "ENROLL_SECRETS_DIR": "",
+        "GATE_MAP_FILE": "",
+        "INVITE_OIDC_ADDR": "",
+        "INVITE_PROTECTED_GROUPS": "",
+        "KEYCLOAK_URL": "",
+        "LISTEN_ADDR": "",
+        "LLDAP_BASE_DN": "",
+        "LLDAP_BIND_DN": "",
+        "LLDAP_BIND_PASSWORD": "",
+        "LLDAP_URL": "",
+        "PKI_ROLE": "",
+        "PORTCULLIS_DOMAIN": "",
+        "VAULT_ADDR": "",
+        "VAULT_APPROLE_MOUNT": "",
+        "VAULT_ROLE_ID_FILE": "",
+        "VAULT_SECRET_ID_FILE": ""
+      },
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open /run/secrets/portcullis-enroll/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open /run/secrets/portcullis-enroll/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open /run/secrets/portcullis-enroll/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on :8443",
+        "Domain: portcullis.local"
+      ],
+      "name": "empty_values_are_defaults"
+    },
+    {
+      "derived": {
+        "cert_ttl": "48h",
+        "domain": "Example.ORG",
+        "invite_api_secret": {
+          "err": "",
+          "value": "303132333435363738396162636465663031323334353637383961626364656678"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080//",
+        "ldap_base_dn": "dc=example,dc=org",
+        "ldap_bind_dn": "uid=svc,ou=people,dc=example,dc=org",
+        "ldap_bind_password": "666978747572652d62696e642d70617373776f7264",
+        "ldap_url": "ldaps://lldap.example:6360",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert-2",
+        "protected_groups": [
+          "62",
+          "6875625f61646d696e73",
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572",
+          "6f7073",
+          "736563",
+          "7465616d"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:2/",
+        "vault_approle_mount": "approle-enroll",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "CERT_TTL": "48h",
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "INVITE_PROTECTED_GROUPS": "ops, sec,,team b",
+        "KEYCLOAK_URL": "http://keycloak:8080//",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_BASE_DN": "dc=example,dc=org",
+        "LLDAP_BIND_DN": "uid=svc,ou=people,dc=example,dc=org",
+        "LLDAP_BIND_PASSWORD": "fixture-bind-password",
+        "LLDAP_URL": "ldaps://lldap.example:6360",
+        "PKI_ROLE": "client-cert-2",
+        "PORTCULLIS_DOMAIN": "Example.ORG",
+        "VAULT_ADDR": "http://127.0.0.1:2/",
+        "VAULT_APPROLE_MOUNT": "approle-enroll",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "303132333435363738396162636465663031323334353637383961626364656678",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "0a203031323334353637383961626364656630313233343536373839616263646566200a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "6875623d6875625f61646d696e730a",
+          "dir": false,
+          "mode": 384,
+          "path": "map.conf"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: Example.ORG"
+      ],
+      "name": "all_set"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_missing"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_dir_missing"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "30313233343536373839616263646566303132333435363738396162636465",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "20303132333435363738396162636465663031323334353637383961626364650a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "30313233343536373839616263646566303132333435363738396162636465",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: invite client secret not configured",
+        "WARNING: Hub invite API disabled: invite client secret not configured",
+        "WARNING: nodeadm's node signing disabled: invite client secret not configured",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_short"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "0930313233343536373839616263646566303132333435363738396162636465660d0a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_exactly_32"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "20200a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: invite client secret not configured",
+        "WARNING: Hub invite API disabled: invite client secret not configured",
+        "WARNING: nodeadm's node signing disabled: invite client secret not configured",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_empty"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "30313233343536373839616263646566303132333435363738396162636465c2a0",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "c2853031323334353637383961626364656630313233343536373839616263646566e38080",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "30313233343536373839616263646566303132333435363738396162636465e280a8",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: invite client secret not configured",
+        "WARNING: nodeadm's node signing disabled: invite client secret not configured",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_unicode_space_trimmed"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "e282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ac"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a978",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "e282ace282ace282ace282ace282ace282ace282ace282ace282ace282ace282ac",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: Hub invite API disabled: invite client secret not configured",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_multibyte_counted_in_bytes"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "fffe3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "fffe3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "80808080808080808080808080808080808080808080808080808080808080",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: nodeadm's node signing disabled: invite client secret not configured",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_invalid_utf8"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "read $DIR/s/invite-api-secret: is a directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "read $DIR/s/invite-client-secret: is a directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "read $DIR/s/nodeadm-api-secret: is a directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: read $DIR/s/invite-client-secret: is a directory",
+        "WARNING: Hub invite API disabled: read $DIR/s/invite-api-secret: is a directory",
+        "WARNING: nodeadm's node signing disabled: read $DIR/s/nodeadm-api-secret: is a directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_are_dirs"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: permission denied",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: permission denied",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: permission denied",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 0,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 128,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 0,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: permission denied",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: permission denied",
+        "WARNING: nodeadm's node signing disabled: open $DIR/s/nodeadm-api-secret: permission denied",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_unreadable"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: permission denied",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: permission denied",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: permission denied",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: permission denied",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: permission denied",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 384,
+          "path": "s"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: permission denied",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: permission denied",
+        "WARNING: nodeadm's node signing disabled: open $DIR/s/nodeadm-api-secret: permission denied",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: permission denied (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_dir_unreadable"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: not a directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: not a directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: not a directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: not a directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: not a directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: not a directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: not a directory",
+        "WARNING: nodeadm's node signing disabled: open $DIR/s/nodeadm-api-secret: not a directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: not a directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_dir_is_a_file"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s//keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s/",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s/",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "30313233343536373839616263646566303132333435363738396162636465",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: Hub invite API disabled: invite client secret not configured",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_dir_trailing_slash"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open no/such/dir/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open no/such/dir/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "no/such/dir/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open no/such/dir/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "no/such/dir",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "no/such/dir",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open no/such/dir/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open no/such/dir/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "secrets_dir_relative"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "nodeadm_only_missing"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "invite client secret not configured",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "78",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        }
+      ],
+      "log": [
+        "WARNING: nodeadm's node signing disabled: invite client secret not configured",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "nodeadm_short"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "$DIR/s/role-id is empty",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "200a09",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle role-id: $DIR/s/role-id is empty (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "role_id_empty"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "read $DIR/s/role-id: is a directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s/role-id"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle role-id: read $DIR/s/role-id: is a directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "role_id_dir"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c65"
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "0a20726f6c65200a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle secret-id: open $DIR/s/secret-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "role_id_ok_secret_id_missing"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "72"
+        },
+        "secret_id": {
+          "err": "$DIR/s/secret-id is empty",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "72",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "c2a0",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle secret-id: $DIR/s/secret-id is empty (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "role_id_ok_secret_id_empty"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: permission denied",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "72",
+          "dir": false,
+          "mode": 0,
+          "path": "s/role-id"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: permission denied (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "role_id_unreadable"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "3d6571",
+          "612062",
+          "617574685f61646d696e73",
+          "6469725f61646d696e73",
+          "646f747465645f69",
+          "656e726f6c6c5f61646d696e73",
+          "67726166616e615f61646d696e73",
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572",
+          "7472616566696b5f61646d696e73",
+          "fffe"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "data": "2320636f6d6d656e740a20202320696e64656e74656420636f6d6d656e740a6875623d6c6c6461705f61646d696e0a6d6574726963733d67726166616e615f61646d696e730a77696b693d75736572735f77696b690a41555448203d20617574685f61646d696e73200d0a5472616566696b3d7472616566696b5f61646d696e730a6469726563746f72793d6469725f61646d696e730a656e726f6c6c3d656e726f6c6c5f61646d696e730a0a6d657472c4b063733d646f747465645f690a6875620a617574683d0a617574683d3d65710a6875623d6120620a236875623d636f6d6d656e7465640a687562203d20090a6875623dfffe0a",
+          "dir": false,
+          "mode": 384,
+          "path": "map.conf"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "map_core_groups"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6875625f6d69786564",
+          "6964656f",
+          "6c656164",
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572",
+          "6e6273705f6b6579"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "data": "e284aa75623d780a6855623d6875625f6d697865640a454e524f4c4cc2a03d6e6273705f6b65790a61757468e380803d6964656f0a7472616566696b2e783d6e6f0a206875623d6c6561640a",
+          "dir": false,
+          "mode": 384,
+          "path": "map.conf"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "map_unicode_keys"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "data": "6875623d670a",
+          "dir": false,
+          "mode": 0,
+          "path": "map.conf"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "map_unreadable"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "map.conf"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "map_dir"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6731",
+          "6732",
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "data": "6875623d67310d0a6d6574726963733d67320d",
+          "dir": false,
+          "mode": 384,
+          "path": "map.conf"
+        }
+      ],
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "map_crlf_only"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "0965c2a066",
+          "61",
+          "62",
+          "63",
+          "64",
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "INVITE_PROTECTED_GROUPS": " a,b  c,,,d ,\te f , lldap_admin",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "protected_groups_env"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "INVITE_PROTECTED_GROUPS": ", ,",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "protected_groups_separators_only"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "ü.example",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "localhost:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "localhost:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "PORTCULLIS_DOMAIN": "ü.example",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: ü.example"
+      ],
+      "name": "listen_addr_custom"
+    },
+    {
+      "derived": {
+        "cert_ttl": " 1h",
+        "domain": " spaced.example ",
+        "invite_api_secret": {
+          "err": "open $DIR/s/invite-api-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_client_secret": {
+          "err": "open $DIR/s/invite-client-secret: no such file or directory",
+          "value": ""
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://kc/ ",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "20",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "open $DIR/s/nodeadm-api-secret: no such file or directory",
+          "value": ""
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "open $DIR/s/role-id: no such file or directory",
+          "value": ""
+        },
+        "secret_id": {
+          "err": "open $DIR/s/secret-id: no such file or directory",
+          "value": ""
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "CERT_TTL": " 1h",
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "KEYCLOAK_URL": "http://kc/ ",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_BIND_PASSWORD": " ",
+        "PORTCULLIS_DOMAIN": " spaced.example ",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": null,
+      "log": [
+        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
+        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
+        "WARNING: Vault AppRole login failed: vault approle role-id: open $DIR/s/role-id: no such file or directory (run ./portcullis vault init)",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain:  spaced.example "
+      ],
+      "name": "env_with_spaces_kept"
+    }
+  ]
+}
