@@ -6,7 +6,7 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use crate::strconv::quote;
+use crate::strconv::{quote, quote_bytes};
 
 /// Go `netip.Addr` (valid addresses only: parsing never yields the zero
 /// Addr). `zone` is only ever `Some` for IPv6 and never empty (Go
@@ -22,6 +22,21 @@ pub struct AddrPort {
     pub addr: IpAddr,
     pub zone: Option<String>,
     pub port: u16,
+}
+
+/// Go `netip.Addr` as [`parse_addr_bytes`] returns it: the zone as the
+/// Go string's bytes (never empty when `Some`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedAddr {
+    pub ip: IpAddr,
+    pub zone: Option<Vec<u8>>,
+}
+
+impl ParsedAddr {
+    /// Go `Addr.Is4` (netip.go:460): a 4-byte address only.
+    pub fn is4(&self) -> bool {
+        matches!(self.ip, IpAddr::V4(_))
+    }
 }
 
 impl Addr {
@@ -45,36 +60,53 @@ impl AddrPort {
 }
 
 /// Go `parseAddrError.Error` (netip.go:146).
-fn parse_addr_error(input: &str, msg: &str, at: &str) -> String {
+fn parse_addr_error(input: &[u8], msg: &str, at: &[u8]) -> String {
     if !at.is_empty() {
-        return format!("ParseAddr({}): {} (at {})", quote(input), msg, quote(at));
+        return format!(
+            "ParseAddr({}): {} (at {})",
+            quote_bytes(input),
+            msg,
+            quote_bytes(at)
+        );
     }
-    format!("ParseAddr({}): {}", quote(input), msg)
+    format!("ParseAddr({}): {}", quote_bytes(input), msg)
 }
 
 /// Go `ParseAddr` (netip.go:114).
 pub fn parse_addr(s: &str) -> Result<Addr, String> {
-    for c in s.bytes() {
+    let p = parse_addr_bytes(s.as_bytes())?;
+    Ok(Addr {
+        ip: p.ip,
+        // The zone follows an ASCII '%' in a &str, so it is valid UTF-8.
+        zone: p.zone.map(|z| String::from_utf8_lossy(&z).into_owned()),
+    })
+}
+
+/// Go `ParseAddr` (netip.go:114) of a Go string that may hold invalid
+/// UTF-8 (net/url's unescaped host literal): the zone keeps its bytes,
+/// the error texts quote them as Go does.
+pub fn parse_addr_bytes(s: &[u8]) -> Result<ParsedAddr, String> {
+    for &c in s {
         match c {
             b'.' => return parse_ipv4(s),
             b':' => return parse_ipv6(s),
             b'%' => {
                 // Assume that this was trying to be an IPv6 address with
                 // a zone specifier, but the address is missing.
-                return Err(parse_addr_error(s, "missing IPv6 address", ""));
+                return Err(parse_addr_error(s, "missing IPv6 address", b""));
             }
             _ => {}
         }
     }
-    Err(parse_addr_error(s, "unable to parse IP", ""))
+    Err(parse_addr_error(s, "unable to parse IP", b""))
 }
 
 /// Go `parseIPv4Fields` (netip.go:154). Go passes `in[off:end]`; every
 /// caller's slice is a `&str` suffix cut at ASCII bytes, so `s` is that
 /// slice and `input` is Go's `in` (the whole string, for the error text).
-fn parse_ipv4_fields(input: &str, s: &str) -> Result<[u8; 4], String> {
+fn parse_ipv4_fields(input: &[u8], s: &[u8]) -> Result<[u8; 4], String> {
     let mut fields = [0u8; 4];
-    let b = s.as_bytes();
+    let b = s;
     let mut val: u32 = 0;
     let mut pos: usize = 0;
     let mut dig_len: u32 = 0; // number of digits in current octet
@@ -84,7 +116,7 @@ fn parse_ipv4_fields(input: &str, s: &str) -> Result<[u8; 4], String> {
                 return Err(parse_addr_error(
                     input,
                     "IPv4 field has octet with leading zero",
-                    "",
+                    b"",
                 ));
             }
             // val <= 255 here, so neither step saturates.
@@ -93,7 +125,7 @@ fn parse_ipv4_fields(input: &str, s: &str) -> Result<[u8; 4], String> {
                 .saturating_add(u32::from(c.wrapping_sub(b'0')));
             dig_len = dig_len.saturating_add(1);
             if val > 255 {
-                return Err(parse_addr_error(input, "IPv4 field has value >255", ""));
+                return Err(parse_addr_error(input, "IPv4 field has value >255", b""));
             }
         } else if c == b'.' {
             // .1.2.3
@@ -105,12 +137,12 @@ fn parse_ipv4_fields(input: &str, s: &str) -> Result<[u8; 4], String> {
                 return Err(parse_addr_error(
                     input,
                     "IPv4 field must have at least one digit",
-                    s.get(i..).unwrap_or(""),
+                    s.get(i..).unwrap_or_default(),
                 ));
             }
             // 1.2.3.4.5
             if pos == 3 {
-                return Err(parse_addr_error(input, "IPv4 address too long", ""));
+                return Err(parse_addr_error(input, "IPv4 address too long", b""));
             }
             if let Some(f) = fields.get_mut(pos) {
                 *f = u8::try_from(val).unwrap_or(u8::MAX);
@@ -123,12 +155,12 @@ fn parse_ipv4_fields(input: &str, s: &str) -> Result<[u8; 4], String> {
             return Err(parse_addr_error(
                 input,
                 "unexpected character",
-                s.get(i..).unwrap_or(""),
+                s.get(i..).unwrap_or_default(),
             ));
         }
     }
     if pos < 3 {
-        return Err(parse_addr_error(input, "IPv4 address too short", ""));
+        return Err(parse_addr_error(input, "IPv4 address too short", b""));
     }
     if let Some(f) = fields.get_mut(3) {
         *f = u8::try_from(val).unwrap_or(u8::MAX);
@@ -137,41 +169,41 @@ fn parse_ipv4_fields(input: &str, s: &str) -> Result<[u8; 4], String> {
 }
 
 /// Go `parseIPv4` (netip.go:195).
-fn parse_ipv4(s: &str) -> Result<Addr, String> {
+fn parse_ipv4(s: &[u8]) -> Result<ParsedAddr, String> {
     let fields = parse_ipv4_fields(s, s)?;
-    Ok(Addr {
+    Ok(ParsedAddr {
         ip: IpAddr::V4(Ipv4Addr::from(fields)),
         zone: None,
     })
 }
 
 /// Go `AddrFrom16(ip).WithZone(zone)` (netip.go:101, :491).
-fn addr6(ip: [u8; 16], zone: &str) -> Addr {
-    Addr {
+fn addr6(ip: [u8; 16], zone: &[u8]) -> ParsedAddr {
+    ParsedAddr {
         ip: IpAddr::V6(Ipv6Addr::from(ip)),
         zone: if zone.is_empty() {
             None
         } else {
-            Some(zone.to_string())
+            Some(zone.to_vec())
         },
     }
 }
 
 /// Go `parseIPv6` (netip.go:205).
-fn parse_ipv6(input: &str) -> Result<Addr, String> {
+fn parse_ipv6(input: &[u8]) -> Result<ParsedAddr, String> {
     let mut s = input;
 
     // Split off the zone right from the start.
-    let mut zone = "";
-    if let Some(i) = s.find('%') {
-        zone = s.get(i.saturating_add(1)..).unwrap_or("");
-        s = s.get(..i).unwrap_or("");
+    let mut zone: &[u8] = &[];
+    if let Some(i) = s.iter().position(|&c| c == b'%') {
+        zone = s.get(i.saturating_add(1)..).unwrap_or_default();
+        s = s.get(..i).unwrap_or_default();
         if zone.is_empty() {
             // Not allowed to have an empty zone if explicitly specified.
             return Err(parse_addr_error(
                 input,
                 "zone must be a non-empty string",
-                "",
+                b"",
             ));
         }
     }
@@ -180,7 +212,7 @@ fn parse_ipv6(input: &str) -> Result<Addr, String> {
     let mut ellipsis: Option<usize> = None; // position of ellipsis in ip
 
     // Might have leading ellipsis
-    if let Some(rest) = s.strip_prefix("::") {
+    if let Some(rest) = s.strip_prefix(b"::") {
         ellipsis = Some(0);
         s = rest;
         // Might be only ellipsis
@@ -192,7 +224,7 @@ fn parse_ipv6(input: &str) -> Result<Addr, String> {
     // Loop, parsing hex numbers followed by colon.
     let mut i: usize = 0;
     while i < 16 {
-        let b = s.as_bytes();
+        let b = s;
         let mut off: usize = 0;
         let mut acc: u32 = 0;
         while let Some(&c) = b.get(off) {
@@ -252,7 +284,7 @@ fn parse_ipv6(input: &str) -> Result<Addr, String> {
             if let Some(dst) = ip.get_mut(i..end4) {
                 dst.copy_from_slice(&fields);
             }
-            s = "";
+            s = &[];
             i = end4;
             break;
         }
@@ -268,13 +300,13 @@ fn parse_ipv6(input: &str) -> Result<Addr, String> {
         i = i.saturating_add(2);
 
         // Stop at end of string.
-        s = s.get(off..).unwrap_or("");
+        s = s.get(off..).unwrap_or_default();
         if s.is_empty() {
             break;
         }
 
         // Otherwise must be followed by colon and more.
-        if !s.starts_with(':') {
+        if s.first() != Some(&b':') {
             return Err(parse_addr_error(
                 input,
                 "unexpected character, want colon",
@@ -287,16 +319,16 @@ fn parse_ipv6(input: &str) -> Result<Addr, String> {
                 s,
             ));
         }
-        s = s.get(1..).unwrap_or("");
+        s = s.get(1..).unwrap_or_default();
 
         // Look for ellipsis.
-        if s.starts_with(':') {
+        if s.first() == Some(&b':') {
             if ellipsis.is_some() {
                 // already have one
                 return Err(parse_addr_error(input, "multiple :: in address", s));
             }
             ellipsis = Some(i);
-            s = s.get(1..).unwrap_or("");
+            s = s.get(1..).unwrap_or_default();
             if s.is_empty() {
                 // can be at end
                 break;
@@ -312,7 +344,7 @@ fn parse_ipv6(input: &str) -> Result<Addr, String> {
     // If didn't parse enough, expand ellipsis.
     if i < 16 {
         let Some(e) = ellipsis else {
-            return Err(parse_addr_error(input, "address string too short", ""));
+            return Err(parse_addr_error(input, "address string too short", b""));
         };
         let n = 16usize.saturating_sub(i);
         // Go: for j := i - 1; j >= ellipsis; j-- { ip[j+n] = ip[j] }
@@ -331,7 +363,7 @@ fn parse_ipv6(input: &str) -> Result<Addr, String> {
         return Err(parse_addr_error(
             input,
             "the :: must expand to at least one field of zeros",
-            "",
+            b"",
         ));
     }
     Ok(addr6(ip, zone))

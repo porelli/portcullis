@@ -20,6 +20,9 @@ test-hooks = []
 # The integration tests get the test-only hooks; `cargo build` never does
 # (dev-dependency features aren't unified into normal builds).
 enroll = { path = ".", features = ["test-hooks"] }
+# The vector files (tests/vectors/*.json; byte strings as hex).
+serde_json = "1.0.157"
+hex = "0.4.3"
 
 [profile.release]
 overflow-checks = true

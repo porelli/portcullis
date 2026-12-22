@@ -10,15 +10,19 @@
 
 pub mod base64;
 pub mod gotime;
+pub mod html;
 pub mod json;
 pub mod log;
 pub mod net;
 pub mod netip;
+pub mod pem;
 pub mod proxyproto;
+pub mod regexp;
 pub mod strconv;
 pub mod strings;
 pub mod subtle;
 pub mod syscall;
 pub mod unicode;
 pub mod unicode_tables;
+pub mod url;
 pub mod utf8;
