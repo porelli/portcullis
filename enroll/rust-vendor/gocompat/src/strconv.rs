@@ -72,6 +72,18 @@ fn append_escaped_rune(buf: &mut String, r: char, quote: char) {
     }
 }
 
+/// Go `strconv.QuoteRune` (`src/strconv/quote.go:163`, via `quoteRuneWith`
+/// :27): `r` in single quotes, escaped as [`quote`] escapes it (a Rust
+/// `char` is always a valid rune, so Go's `RuneError` substitution can't
+/// apply).
+pub fn quote_rune(r: char) -> String {
+    let mut buf = String::with_capacity(8);
+    buf.push('\'');
+    append_escaped_rune(&mut buf, r, '\'');
+    buf.push('\'');
+    buf
+}
+
 /// Go `bsearch` (`src/strconv/quote.go:495`): the first index `i` with
 /// `s[i] >= v`, and whether `s[i] == v`.
 fn bsearch<T: Copy + Ord>(s: &[T], v: T) -> (usize, bool) {

@@ -105,6 +105,40 @@ pub fn decode_rune(p: &[u8]) -> (char, usize) {
     )
 }
 
+/// Go `utf8.FullRune` (utf8.go:110): whether `p` begins with a full UTF-8
+/// encoding of a rune (an invalid encoding counts as full: it decodes as
+/// a width-1 `RuneError`).
+pub fn full_rune(p: &[u8]) -> bool {
+    let Some(&p0) = p.first() else {
+        return false;
+    };
+    let x = first(p0);
+    let n = p.len();
+    if n >= usize::from(x & 7) {
+        // ASCII, invalid or valid.
+        return true;
+    }
+    // Must be short or invalid.
+    let (lo, hi) = accept_range(x >> 4);
+    if let Some(&b1) = p.get(1) {
+        if b1 < lo || hi < b1 {
+            return true;
+        }
+    }
+    if let Some(&b2) = p.get(2) {
+        if !(LOCB..=HICB).contains(&b2) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Go `utf8.RuneCount` (utf8.go:434): the number of runes in `p`, each
+/// invalid byte counting as one.
+pub fn rune_count(p: &[u8]) -> usize {
+    runes(p).count()
+}
+
 /// Go `utf8.RuneStart` (utf8.go:437).
 fn rune_start(b: u8) -> bool {
     b & 0xC0 != 0x80

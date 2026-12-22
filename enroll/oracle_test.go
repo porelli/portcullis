@@ -99,6 +99,7 @@ var oracleGenerators = []oracleGen{
 	{"time", generateTime},
 	{"base64", generateBase64},
 	{"subtle", generateSubtle},
+	{"json", generateJSON},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to

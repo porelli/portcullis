@@ -17,3 +17,5 @@ strings.json enroll
 subtle.json enroll
 time.json enroll
 unicode_tables.json enroll
+json_decode.json enroll
+json_encode.json enroll
