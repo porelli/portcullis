@@ -288,7 +288,9 @@ impl ConnReader {
 pub(crate) struct ConnIo {
     pub(crate) cr: ConnReader,
     // bufio.Reader (bufio.go:32)
-    buf: Vec<u8>,
+    // The 4 KiB read buffer: request heads and bodies (secrets) pass
+    // through it; zeroed when the connection drops.
+    buf: Zeroizing<Vec<u8>>,
     r: usize,
     w: usize,
     err: Option<Err>,
@@ -311,7 +313,7 @@ impl ConnIo {
                 deadline: None,
                 ctx,
             },
-            buf: vec![0u8; BUF_SIZE],
+            buf: Zeroizing::new(vec![0u8; BUF_SIZE]),
             r: 0,
             w: 0,
             err: None,
@@ -515,7 +517,7 @@ impl ConnIo {
             // Buffer full?
             if self.buffered() >= self.buf.len() {
                 self.r = self.w;
-                line = self.buf.clone();
+                line = self.buf.to_vec();
                 err = Some(Err::BufferFull);
                 break;
             }

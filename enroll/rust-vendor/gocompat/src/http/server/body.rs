@@ -11,10 +11,11 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use super::conn_io::{ConnIo, Err};
+use super::conn_io::{zeroizing_extend, ConnIo, Err};
 use super::request::Request;
 use crate::http::io::{ReadError, SliceReader, MAX_BYTES_ERROR};
 use crate::http::Header;
+use zeroize::Zeroizing;
 
 /// Go `maxPostHandlerReadBytes` (server.go:1161).
 pub(crate) const MAX_POST_HANDLER_READ_BYTES: i64 = 256 << 10;
@@ -180,10 +181,9 @@ impl ConnIo {
                 return;
             }
         };
-        cr.excess = cr
-            .excess
-            .saturating_add(len_i64(line.len()))
-            .saturating_add(2); // header, plus \r\n after the chunk data
+        // Go's int64 arithmetic wraps; so does this (C1: saturating
+        // here accepted sizes >= 2^62 that Go refuses).
+        cr.excess = cr.excess.wrapping_add(len_i64(line.len()).wrapping_add(2)); // header, plus \r\n after the chunk data
         let line = trim_trailing_whitespace(&line);
         // removeChunkExtension: everything from the first ';'.
         let line = match line.iter().position(|&c| c == b';') {
@@ -200,10 +200,12 @@ impl ConnIo {
         // A sender who sends one byte per chunk will send 16 bytes of
         // overhead for every byte of data. Subtract a generous amount
         // for every byte of chunk data, plus 16 bytes of overhead.
-        let data = i64::try_from(cr.n).unwrap_or(i64::MAX);
+        // `cr.excess -= 16 + (2 * int64(cr.n))`: int64(cr.n)
+        // reinterprets the bits, and every step wraps.
+        let data = i64::from_ne_bytes(cr.n.to_ne_bytes());
         cr.excess = cr
             .excess
-            .saturating_sub(data.saturating_mul(2).saturating_add(16));
+            .wrapping_sub(data.wrapping_mul(2).wrapping_add(16));
         cr.excess = cr.excess.max(0);
         if cr.excess > 16 * 1024 {
             cr.err = Some(Err::Text(
@@ -490,7 +492,7 @@ impl ConnIo {
     /// `io.CopyN(io.Discard, bodyLocked{b}, n)` (io.go:363): the count,
     /// `Eof` when fewer than n came, else the read error.
     async fn discard_body(&mut self, st: &mut BodyState, n: i64) -> (i64, Option<Err>, bool) {
-        let mut buf = vec![0u8; 8192];
+        let mut buf = Zeroizing::new(vec![0u8; 8192]);
         let mut written: i64 = 0;
         let mut hit = false;
         let mut err = None;
@@ -742,23 +744,29 @@ impl AsyncGoReader for MaxBytes<'_, '_> {
 
 /// Go `io.ReadAll` (io.go:709): everything until `Eof` (not an error) or
 /// the first other error, returned with the bytes read so far. Its read
-/// sizes are Go's: a 512-byte slice, then slices of 256, 384, ... bytes
-/// once less than 1/16 of the current one is left.
-pub async fn read_all<R: AsyncGoReader + ?Sized>(r: &mut R) -> (Vec<u8>, Option<ReadError>) {
-    let mut out: Vec<u8> = Vec::new();
+/// sizes are Go's: a 512-byte slice, then once less than 1/16 of the
+/// current slice is left, a new one of `append([]byte(nil),
+/// make([]byte, next)...)`'s capacity, `next` = 256, 384, 576, ...
+/// rounded up as growslice rounds it ([`go_roundupsize`]). Every buffer
+/// is zeroed when it is dropped, the result included.
+pub async fn read_all<R: AsyncGoReader + ?Sized>(
+    r: &mut R,
+) -> (Zeroizing<Vec<u8>>, Option<ReadError>) {
+    let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
     let mut cap: usize = 512;
     let mut len: usize = 0;
     let mut next: usize = 256;
-    let mut buf = vec![0u8; cap];
+    let mut buf = Zeroizing::new(vec![0u8; cap]);
     loop {
         let room = cap.saturating_sub(len);
         if buf.len() < room {
-            buf.resize(room, 0);
+            // The old buffer is zeroed as it drops.
+            buf = Zeroizing::new(vec![0u8; room]);
         }
         let dst = buf.get_mut(..room).unwrap_or_default();
         let (n, err) = r.read(dst).await;
         let n = n.min(room);
-        out.extend_from_slice(dst.get(..n).unwrap_or_default());
+        zeroizing_extend(&mut out, dst.get(..n).unwrap_or_default());
         len = len.saturating_add(n);
         match err {
             Some(ReadError::Eof) => return (out, None),
@@ -767,10 +775,40 @@ pub async fn read_all<R: AsyncGoReader + ?Sized>(r: &mut R) -> (Vec<u8>, Option<
         }
         if cap.saturating_sub(len) < cap.checked_div(16).unwrap_or(0) {
             // Move to the next intermediate slice.
-            cap = next;
+            cap = go_roundupsize(next);
             len = 0;
             next = next.saturating_add(next.checked_div(2).unwrap_or(0));
         }
+    }
+}
+
+/// Go's malloc size classes (internal/runtime/gc/sizeclasses.go
+/// `SizeClassToSize`, Go 1.27.4).
+const GO_SIZE_CLASSES: [usize; 67] = [
+    8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 288, 320, 352,
+    384, 416, 448, 480, 512, 576, 640, 704, 768, 896, 1024, 1152, 1280, 1408, 1536, 1792, 2048,
+    2304, 2688, 3072, 3200, 3456, 4096, 4864, 5376, 6144, 6528, 6784, 6912, 8192, 9472, 9728,
+    10240, 10880, 12288, 13568, 14336, 16384, 18432, 19072, 20480, 21760, 24576, 27264, 28672,
+    32768,
+];
+
+/// Go `roundupsize(size, noscan=true)` (runtime/msize.go:16): the
+/// capacity growslice gives a byte slice of `size` grown from nil. Up to
+/// `maxSmallSize - mallocHeaderSize` (32760) the smallest size class
+/// that holds it, past it the next multiple of the 8 KiB page (an
+/// overflow keeps `size`).
+pub(crate) fn go_roundupsize(size: usize) -> usize {
+    const PAGE: usize = 8192;
+    if size <= 32768 - 8 {
+        return GO_SIZE_CLASSES
+            .iter()
+            .copied()
+            .find(|&c| c >= size)
+            .unwrap_or(size);
+    }
+    match size.checked_add(PAGE - 1) {
+        Some(s) => s & !(PAGE - 1),
+        None => size,
     }
 }
 
@@ -810,7 +848,7 @@ pub async fn parse_form(
     let reads =
         posts && crate::http::form::parse_media_type(&ct).0 == b"application/x-www-form-urlencoded";
     let (data, err) = if !reads {
-        (Vec::new(), None)
+        (Zeroizing::new(Vec::new()), None)
     } else {
         match max_bytes {
             Some(n) => read_all(&mut MaxBytes::new(body, n)).await,

@@ -278,13 +278,10 @@ async fn run_handler(
         handler.serve(req, &mut body)
     };
     let reply = poll_fn(|cx| {
-        match std::panic::catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
-            Ok(Poll::Ready(r)) => return Poll::Ready(Some(r)),
-            Ok(Poll::Pending) => {}
-            Err(_) => return Poll::Ready(None),
-        }
-        // connReader.backgroundRead (server.go:745): one byte, any
-        // error cancels the connection's context.
+        // connReader.backgroundRead (server.go:745) runs before the
+        // handler in every round: Go starts its goroutine before
+        // ServeHTTP. One byte; any error cancels the connection's
+        // context.
         if bg.is_none() && bg_flag.load(Ordering::SeqCst) {
             loop {
                 match stream.poll_read_ready(cx) {
@@ -313,6 +310,11 @@ async fn run_handler(
                     }
                 }
             }
+        }
+        match std::panic::catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
+            Ok(Poll::Ready(r)) => return Poll::Ready(Some(r)),
+            Ok(Poll::Pending) => {}
+            Err(_) => return Poll::Ready(None),
         }
         Poll::Pending
     })

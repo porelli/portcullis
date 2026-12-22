@@ -625,6 +625,122 @@ func serverCorpus() []serverVector {
 	// A head over the limit that also fails to parse: 431 still.
 	add(serverVector{"limit_over_bad_line", "public", []serverStep{{Pre: "GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad ", Pad: "a", PadLen: limit, Post: "\r\n\r\n", N: 1}}})
 	add(serverVector{"limit_request_line", "public", []serverStep{{Pre: "GET /", Pad: "a", PadLen: limit + 10, Post: " HTTP/1.1\r\n\r\n", N: 1}}})
+
+	// Chunk sizes at and past 2^62: chunked.go's excess arithmetic wraps
+	// in int64 (fix round 1, C1). Each is sent with a write-side shutdown
+	// so a size Go accepts ends in an unexpected EOF, not a timeout.
+	for _, sz := range []string{"4000000000000008", "4000000000010000", "ffffffffffff0000",
+		"3fffffffffffffff", "7fffffffffffffff", "8000000000000000", "c000000000000000", "fffffffffffffff0"} {
+		body := sz + "\r\nhello"
+		add(serverVector{"chunk_bigsize_" + sz + "_all", "public", []serverStep{{Pre: post("/invite/ch", "b=all", te, body), Shut: true, N: 1}}},
+			serverVector{"chunk_bigsize_" + sz + "_lim4096", "public", []serverStep{{Pre: post("/invite/ch", "b=lim4096", te, body), Shut: true, N: 1}}},
+			serverVector{"chunk_bigsize_" + sz + "_get_unread", "public", []serverStep{{Pre: get("/invite/ch", "X-Probe: x\r\n"+te) + body, Shut: true, N: 1}}},
+			// No shutdown: what the connection does after the unread
+			// body's discard (an error closes it, an accepted size
+			// keeps reading the probe as chunk data).
+			one("chunk_bigsize_"+sz+"_get_unread_noshut", "public", get("/invite/ch", "X-Probe: x\r\n"+te)+body, 1),
+		)
+	}
+
+	// Header value counts (DefaultMaxHeaderValueCount 500, server.go:940;
+	// fixTrailer, transfer.go:775).
+	lines := func(n int, f string) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, f, i)
+		}
+		return b.String()
+	}
+	elems := func(n int) string {
+		var e []string
+		for i := range n {
+			e = append(e, fmt.Sprintf("X-T%d", i))
+		}
+		return strings.Join(e, ", ")
+	}
+	add(one("hdr_count_500", "public", get("/invite/hc", "X-Probe: x\r\n"+lines(498, "X-H%d: v\r\n")), 1),
+		one("hdr_count_501", "public", get("/invite/hc", "X-Probe: x\r\n"+lines(499, "X-H%d: v\r\n")), 1),
+		one("trailer_decl_500", "public", post("/invite/ch", "b=all", te+"Trailer: "+elems(500)+"\r\n", "3\r\nabc\r\n0\r\n\r\n"), 1),
+		one("trailer_decl_501", "public", post("/invite/ch", "b=all", te+"Trailer: "+elems(501)+"\r\n", "3\r\nabc\r\n0\r\n\r\n"), 1),
+		one("trailer_lines_500", "public", post("/invite/ch", "b=all", te, "3\r\nabc\r\n0\r\n"+lines(500, "X-T%d: v\r\n")+"\r\n"), 1),
+		one("trailer_lines_501", "public", post("/invite/ch", "b=all", te, "3\r\nabc\r\n0\r\n"+lines(501, "X-T%d: v\r\n")+"\r\n"), 1),
+	)
+
+	// Byte sweeps (every byte 0x00-0xff): a header name, a header value,
+	// a method, a target and a Host.
+	for c := range 256 {
+		bs := string([]byte{byte(c)})
+		x := fmt.Sprintf("%02x", c)
+		add(one("sweep_hdr_name_"+x, "public", get("/invite/s", "X-Probe: x\r\nX"+bs+"Y: 1\r\n"), 1),
+			one("sweep_hdr_value_"+x, "public", get("/invite/s", "X-Probe: x\r\nX: a"+bs+"b\r\n"), 1),
+			one("sweep_method_"+x, "public", "G"+bs+"T /invite/s HTTP/1.1\r\n"+h+"X-Probe: x\r\n\r\n", 1),
+			one("sweep_target_"+x, "public", "GET /invite/a"+bs+"b HTTP/1.1\r\n"+h+"X-Probe: x\r\n\r\n", 1),
+			one("sweep_host_"+x, "public", "GET /invite/s HTTP/1.1\r\nHost: a"+bs+"b\r\nX-Probe: x\r\n\r\n", 1),
+		)
+	}
+
+	// Content-Length forms.
+	clv := func(name, v, body string) serverVector {
+		return one(name, "public", post("/invite/c", "b=all", "Content-Length: "+v+"\r\n", body), 1)
+	}
+	add(clv("cl_hex", "0x1", "a"),
+		clv("cl_leading_zeros", "007", "abcdefg"),
+		clv("cl_minus1", "-1", ""),
+		clv("cl_tab_padded", "\t3\t", "abc"),
+		clv("cl_underscore", "1_0", "abcdefghij"),
+		serverVector{"cl_max_int64", "public", []serverStep{{Pre: post("/invite/c", "b=all", "Content-Length: 9223372036854775807\r\n", "abc"), Shut: true, N: 1}}},
+		one("cl_second_empty", "public", post("/invite/c", "b=all", "Content-Length: 3\r\nContent-Length: \r\n", "abc"), 1),
+	)
+
+	// Chunk-size forms.
+	add(chunk("chunked_size_0x", "0x1\r\na\r\n0\r\n\r\n", "b=all"),
+		chunk("chunked_size_leading_space", " 1\r\na\r\n0\r\n\r\n", "b=all"),
+		chunk("chunked_size_minus1", "-1\r\na\r\n0\r\n\r\n", "b=all"),
+		chunk("chunked_size_21_digits", "000000000000000000005\r\nhello\r\n0\r\n\r\n", "b=all"),
+		chunk("chunked_last_ext", "5\r\nhello\r\n0;ext\r\n\r\n", "b=all"),
+		chunk("chunked_line_4095_unread", "5;"+strings.Repeat("e", 4093)+"\r\nhello\r\n0\r\n\r\n", "x"),
+		chunk("chunked_line_4096_unread", "5;"+strings.Repeat("e", 4094)+"\r\nhello\r\n0\r\n\r\n", "x"),
+	)
+
+	// Trailer edges.
+	add(chunk("trailer_folded", "3\r\nabc\r\n0\r\nX-T: 1\r\n  more\r\n\r\n", "b=all"),
+		chunk("trailer_bare_lf", "3\r\nabc\r\n0\r\nX-T: 1\n\n", "b=all"),
+		chunk("trailer_host", "3\r\nabc\r\n0\r\nHost: y\r\n\r\n", "b=all"),
+		chunk("trailer_content_length", "3\r\nabc\r\n0\r\nContent-Length: 9\r\n\r\n", "b=all"),
+	)
+
+	// TE on HTTP/1.0, Expect, Connection.
+	add(one("http10_te_and_cl", "public", "POST /invite/s HTTP/1.0\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nX-Probe: b=all\r\n\r\n5\r\nhello\r\n0\r\n\r\n", 1),
+		one("http10_te_keepalive_pipelined", "public", "POST /invite/s HTTP/1.0\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\nX-Probe: b=all\r\n\r\n5\r\nhello\r\n0\r\n\r\n"+get("/healthz", ""), 2),
+		one("expect_continue_chunked", "public", post("/invite/e", "b=all", "Expect: 100-continue\r\n"+te, "5\r\nhello\r\n0\r\n\r\n"), 2),
+		one("expect_foo_and_continue", "public", post("/invite/e", "b=all", "Expect: foo, 100-continue\r\n"+cl("hi"), "hi"), 2),
+		one("expect_two_continue_first", "public", post("/invite/e", "b=all", "Expect: 100-continue\r\nExpect: foo\r\n"+cl("hi"), "hi"), 2),
+		one("expect_two_foo_first", "public", post("/invite/e", "b=all", "Expect: foo\r\nExpect: 100-continue\r\n"+cl("hi"), "hi"), 2),
+		one("connection_keepalive_close", "public", get("/healthz", "Connection: keep-alive, close\r\n"), 1),
+		one("connection_two_headers", "public", get("/healthz", "Connection: keep-alive\r\nConnection: close\r\n"), 1),
+	)
+
+	// Bytes after a body, HTTP/1.0 keep-alive.
+	add(one("U2_post_cr1", "public", post("/invite/p", "b=all", cl("a"), "a")+"\r"+get("/healthz", ""), 2),
+		one("U2_post_lf1", "public", post("/invite/p", "b=all", cl("a"), "a")+"\n"+get("/healthz", ""), 2),
+		one("U2_post_crlfcr3", "public", post("/invite/p", "b=all", cl("a"), "a")+"\r\n\r"+get("/healthz", ""), 2),
+		one("U2_post_crlflf3", "public", post("/invite/p", "b=all", cl("a"), "a")+"\r\n\n"+get("/healthz", ""), 2),
+		one("U1_get_then_crlf", "public", get("/healthz", "")+"\r\n"+get("/healthz", ""), 2),
+		one("http10_keepalive_unread_pipelined", "public", "POST /invite/k HTTP/1.0\r\nConnection: keep-alive\r\nX-Probe: x\r\nContent-Length: 5\r\n\r\nhello"+get("/healthz", ""), 2),
+		serverVector{"http10_keepalive_head", "public", []serverStep{{Pre: "HEAD /invite/h HTTP/1.0\r\nConnection: keep-alive\r\nX-Probe: x\r\n\r\n", N: 1, Head: true}}},
+	)
+
+	// Request lines, targets, headers.
+	add(one("request_line_tabs", "public", "GET\t/healthz\tHTTP/1.1\r\n"+h+"\r\n", 1),
+		one("request_line_trailing_space", "public", "GET /healthz HTTP/1.1 \r\n"+h+"\r\n", 1),
+		one("http_01_1", "public", "GET /healthz HTTP/01.1\r\n"+h+"\r\n", 1),
+		one("http_1_dot", "public", "GET /healthz HTTP/1.\r\n"+h+"\r\n", 1),
+		one("http_11x", "public", "GET /healthz HTTP/1.1x\r\n"+h+"\r\n", 1),
+		one("host_utf8", "public", "GET /invite/u HTTP/1.1\r\nHost: \xc3\xa9.example\r\nX-Probe: x\r\n\r\n", 1),
+		one("target_foo_scheme", "public", "GET foo://x/invite/a HTTP/1.1\r\n"+h+"X-Probe: x\r\n\r\n", 1),
+		one("upgrade_h2c", "public", get("/invite/u", "X-Probe: x\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAoAAAAAIAAAAA\r\n"), 1),
+		one("chunked_bad_size_get_unread_pipelined", "public", get("/invite/ch", "X-Probe: x\r\n"+te)+"zz\r\nhello\r\n0\r\n\r\n"+get("/healthz", ""), 2),
+	)
 	return v
 }
 

@@ -27,7 +27,18 @@ const PATTERNS: &[&str] = &[
     "POST /echo",
     "GET /slow",
     "GET /healthz",
+    "GET /double",
 ];
+
+/// Panics in its Drop: dropped while GET /double's panic unwinds, so
+/// the process aborts (a panic cannot unwind out of a cleanup).
+struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        panic!("secret-in-drop-panic");
+    }
+}
 
 /// The test routes: GET /panic panics (its message must never be
 /// logged), POST /echo answers its body, GET /slow waits 300 ms, the
@@ -54,11 +65,15 @@ impl Routes for TestRoutes {
                 0 => panic!("secret-in-panic-message"),
                 2 => {
                     let (b, _) = server::read_all(body).await;
-                    ok(b)
+                    ok(b.to_vec())
                 }
                 3 => {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     ok(b"slow\n".to_vec())
+                }
+                5 => {
+                    let _d = PanicsOnDrop;
+                    panic!("secret-in-panic-message")
                 }
                 _ => ok(b"ok\n".to_vec()),
             }
@@ -350,4 +365,50 @@ fn bind_errors_are_go_texts() {
     assert_eq!(e, "listen tcp: address 99999: invalid port");
     // Names are refused, never resolved.
     assert!(rt.block_on(async { bind("localhost:0") }).is_err());
+}
+
+/// A panic while a guarded panic unwinds (fix round 1, M4) aborts the
+/// process: the hook's one fixed line names the route, never either
+/// message. Run in a child copy of this test binary.
+#[test]
+fn panic_while_unwinding_aborts_with_a_fixed_line() {
+    if std::env::var_os("ENROLL_SHELL_ABORT_CHILD").is_some() {
+        let addr = start(false, ServeOpts::go());
+        roundtrip(&addr, b"GET /double HTTP/1.1\r\nHost: x\r\n\r\n");
+        // Not reached: the process aborts first.
+        std::thread::sleep(Duration::from_secs(10));
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "panic_while_unwinding_aborts_with_a_fixed_line",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("ENROLL_SHELL_ABORT_CHILD", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    // "2006/01/02 15:04:05 " then the fixed text, exactly once.
+    const TEXT: &str =
+        "ERROR: request handler panicked while unwinding a panic (GET /double): aborting";
+    let hits: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("while unwinding"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{err}");
+    let (ts, text) = hits[0].split_at(20);
+    assert_eq!(text, TEXT, "{err}");
+    assert!(
+        ts.bytes().enumerate().all(|(i, c)| match i {
+            4 | 7 => c == b'/',
+            10 | 19 => c == b' ',
+            13 | 16 => c == b':',
+            _ => c.is_ascii_digit(),
+        }),
+        "{err}"
+    );
+    assert!(!err.contains("secret-in"), "{err}");
 }

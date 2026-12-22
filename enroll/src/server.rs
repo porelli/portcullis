@@ -180,19 +180,36 @@ impl<R: Routes> Handler for ListenerHandler<R> {
 // ---------------------------------------------------------------- panics
 
 thread_local! {
-    /// Set while a guarded route is polled: the panic hook stays silent
-    /// (the panic's message never reaches stderr).
-    static IN_GUARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The route whose future is being polled under the guard: the panic
+    /// hook stays silent there (the panic's message never reaches
+    /// stderr).
+    static IN_GUARD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// Set by the hook for a guarded panic until the guard caught it: a
+    /// second panic meanwhile (a Drop panicking while the first unwinds)
+    /// cannot unwind and aborts the process.
+    static UNWINDING: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// Installs, once, a panic hook that is silent inside a guarded route
-/// and Rust's default hook everywhere else.
+/// and Rust's default hook everywhere else. Inside the guard, a panic
+/// raised while an earlier one still unwinds is about to abort: the hook
+/// then writes one fixed line (the route, never the message) straight to
+/// stderr, without the log's lock (the first panic may hold it).
 fn install_panic_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if IN_GUARD.with(|g| g.get()) {
+            if let Some(route) = IN_GUARD.with(std::cell::Cell::get) {
+                // Once per abort: the escaping Drop panic and the
+                // runtime's own "panic in a destructor during cleanup".
+                if UNWINDING.with(|u| u.replace(u.get().saturating_add(1))) == 1 {
+                    let msg = format!(
+                        "ERROR: request handler panicked while unwinding a panic ({route}): aborting"
+                    );
+                    let line = gocompat::log::line(std::time::SystemTime::now(), &msg);
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+                }
                 return;
             }
             prev(info);
@@ -217,9 +234,10 @@ impl Future for Guard<'_> {
     type Output = Reply;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Reply> {
-        let was = IN_GUARD.with(|g| g.replace(true));
+        let was = IN_GUARD.with(|g| g.replace(Some(self.route)));
         let r = std::panic::catch_unwind(AssertUnwindSafe(|| self.fut.as_mut().poll(cx)));
         IN_GUARD.with(|g| g.set(was));
+        UNWINDING.with(|u| u.set(0));
         match r {
             Ok(p) => p,
             Err(_) => {

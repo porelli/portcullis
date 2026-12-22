@@ -177,7 +177,7 @@ async fn probe(req: &Request, body: &mut Body<'_>, pattern: &str, m: &Matched<'_
             .and_then(|n| n.parse().ok())
             .unwrap_or(0)
     };
-    let mut data = Vec::new();
+    let mut data = zeroize::Zeroizing::new(Vec::new());
     let mut berr = None;
     let mut form = String::new();
     if b == "all" {
@@ -808,4 +808,94 @@ fn invalid_content_length_logged_in_go_format() {
     )
     .unwrap();
     assert!(re.is_match(&log), "{log:?}");
+}
+
+/// A reader that records every read's size and fills it.
+struct Rec {
+    left: usize,
+    sizes: Vec<usize>,
+}
+
+impl server::AsyncGoReader for Rec {
+    async fn read(&mut self, p: &mut [u8]) -> (usize, Option<ReadError>) {
+        self.sizes.push(p.len());
+        if self.left == 0 {
+            return (0, Some(ReadError::Eof));
+        }
+        let n = p.len().min(self.left);
+        p[..n].fill(b'r');
+        self.left -= n;
+        (n, None)
+    }
+}
+
+/// io.ReadAll's read sizes (fix round 1, M2): Go 1.27.4's own sequence
+/// for a 3,000,000-byte body (recorded with `go run` of an io.ReadAll
+/// over a reader that logs len(p)), size-class rounding included.
+#[test]
+fn read_all_read_sizes_are_go_s() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut r = Rec {
+        left: 3_000_000,
+        sizes: Vec::new(),
+    };
+    let (out, err) = rt.block_on(server::read_all(&mut r));
+    assert!(err.is_none());
+    assert_eq!(out.len(), 3_000_000);
+    assert_eq!(
+        r.sizes,
+        [
+            512, 256, 384, 576, 896, 1408, 2048, 3072, 4864, 6784, 10240, 16384, 24576, 40960,
+            57344, 81920, 114688, 172032, 253952, 385024, 573440, 851968, 1277952, 881280
+        ]
+    );
+}
+
+/// Answers whether the request's context was already done when the
+/// handler first ran.
+struct CtxState;
+
+impl Handler for CtxState {
+    fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, _body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let done = req.ctx.is_done();
+            Answer {
+                status: 0,
+                header: Header::new(),
+                body: gocompat::http::Body::Plain(format!("done={done}").into_bytes()),
+            }
+            .into()
+        })
+    }
+}
+
+/// The background read starts before the handler (fix round 1, M1; Go
+/// `startBackgroundRead` before ServeHTTP, server.go:2107): a GET whose
+/// client already half-closed has its context cancelled by the time a
+/// synchronous handler runs.
+#[test]
+fn background_read_runs_before_the_handler() {
+    // The request and the FIN are in the socket before the server
+    // accepts it (the kernel's backlog completes the handshake), so the
+    // first round's background read sees the EOF.
+    let rt = runtime();
+    let l = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let mut c = TcpStream::connect(&addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    c.shutdown(Shutdown::Write).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    rt.spawn(async move {
+        let e = server::serve(l, Arc::new(CtxState), Config::default()).await;
+        panic!("serve: {e}");
+    });
+    let mut out = Vec::new();
+    let _ = c.read_to_end(&mut out);
+    let s = String::from_utf8_lossy(&out);
+    assert!(s.ends_with("\r\n\r\ndone=true"), "{s:?}");
 }
