@@ -2,8 +2,9 @@
 // These vectors pin Go stdlib behavior that the Rust port must match exactly.
 //
 // Usage:
-//   FORWARDER_ORACLE_OUT=/path/to/output go test -run TestOracle ./...
-//   FORWARDER_ORACLE_CHECK=1 go test -run TestOracle ./...
+//
+//	FORWARDER_ORACLE_OUT=$PWD go test -run TestOracle ./...   (from forwarder/)
+//	FORWARDER_ORACLE_CHECK=1 go test -run TestOracle ./...
 //
 // The test is skipped when neither env var is set.
 package main
@@ -31,10 +32,6 @@ func TestOracle(t *testing.T) {
 
 	if outDir == "" && !checkMode {
 		t.Skip("oracle: set FORWARDER_ORACLE_OUT or FORWARDER_ORACLE_CHECK")
-	}
-
-	if checkMode {
-		outDir = t.TempDir()
 	}
 
 	t.Run("netip_addrport", func(t *testing.T) {
@@ -69,7 +66,20 @@ type Vector struct {
 	Err string      `json:"err,omitempty"`
 }
 
-func writeVectors(t *testing.T, outDir string, relPath string, vectors []Vector, checkMode bool) {
+// vectorPath resolves a vector name. "gocompat/<file>" names belong to the
+// shared crate and always resolve, from this package's directory (go test's
+// working directory), to <repo>/rust-shared/gocompat/tests/vectors/<file>,
+// in both modes and whatever FORWARDER_ORACLE_OUT says. Other names are the
+// forwarder's own and resolve to <root>/tests/vectors/<name>, where root is
+// FORWARDER_ORACLE_OUT in OUT mode and "." in CHECK mode.
+func vectorPath(root, name string) string {
+	if rest, ok := strings.CutPrefix(name, "gocompat/"); ok {
+		return filepath.Join("..", "rust-shared", "gocompat", "tests", "vectors", rest)
+	}
+	return filepath.Join(root, "tests", "vectors", name)
+}
+
+func writeVectors(t *testing.T, outDir string, name string, vectors []Vector, checkMode bool) {
 	t.Helper()
 
 	data, err := json.MarshalIndent(vectors, "", "  ")
@@ -79,26 +89,24 @@ func writeVectors(t *testing.T, outDir string, relPath string, vectors []Vector,
 	data = append(data, '\n')
 
 	if checkMode {
-		// In check mode, read from the canonical location relative to the test
-		existing, err := os.ReadFile(filepath.Join("..", relPath))
+		path := vectorPath(".", name)
+		existing, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("check mode: cannot read %s: %v", relPath, err)
+			t.Fatalf("check mode: cannot read %s: %v", path, err)
 		}
 		if !bytes.Equal(existing, data) {
-			t.Errorf("check mode: %s differs from generated vectors", relPath)
+			t.Errorf("check mode: %s differs from generated vectors", path)
 		}
-	} else {
-		// In out mode, write to outDir + relPath
-		fullPath := filepath.Join(outDir, relPath)
-		dir := filepath.Dir(fullPath)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(fullPath, data, 0644); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("wrote %s", fullPath)
+		return
 	}
+	fullPath := vectorPath(outDir, name)
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fullPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote %s", fullPath)
 }
 
 func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
@@ -125,6 +133,47 @@ func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
 		" :80",
 		"1.2.3.4: 80",
 		"1.2.3.4:80 ",
+		// Every PORTCULLIS_VPN_EDGE value of TestRefusesWithoutEdge
+		"edge",
+		"edge:9001",
+		"172.31.254.3",
+		"172.31.254.3:0",
+		"[fd00::3]:9001",
+		"172.31.254.3:70000",
+		// 300-byte inputs
+		strings.Repeat("1", 298) + ":1",
+		"1.2.3.4:" + strings.Repeat("9", 292),
+		"[" + strings.Repeat("a", 295) + "]:1",
+		"[fe80::1%" + strings.Repeat("z", 287) + "]:1",
+		// strconv.Quote in the error texts: escapes, control and
+		// non-printable runes, non-ASCII printable runes
+		"\"\\:1",
+		"\t\n\r\a\b\f\v:1",
+		"1.2.3.4\x00:1",
+		"\x7f:1",
+		"\u00e9:1",
+		"\u00ad:1",
+		"\u200b1.2.3.4:1",
+		"\u0378:1",
+		"\U0001F600:1",
+		"\U000E0001:1",
+		"\U00020000:1",
+		"\U0001000c:1",
+		"1.2.3.4:\u00e9",
+		"[fe80::1%\u00e9]:1",
+		"[fe80::1%\x01]:1",
+		// IPv6 printing: zero compression, embedded IPv4, zones
+		"[1:0:0:2:0:0:0:3]:1",
+		"[1:0:2:0:3:0:4:0]:1",
+		"[0:0:1:0:0:1:0:0]:1",
+		"[::1.2.3.4]:1",
+		"[::ffff:1.2.3.4%eth0]:1",
+		"[1:2:3:4:5:6:1.2.3.4]:1",
+		"[1:2:3:4:5:6:7::]:1",
+		"[ABCD:EF01::]:1",
+		"[00001::]:1",
+		"[::%]:1",
+		"[%eth0]:1",
 	}
 
 	// Add seeded random strings
@@ -151,6 +200,8 @@ func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
 				"addr": ap.Addr().String(),
 				"port": ap.Port(),
 				"is4":  ap.Addr().Is4(),
+				// AddrPort.String(), what the forwarder's start log prints
+				"string": ap.String(),
 			}
 			if ap.Addr().Zone() != "" {
 				out["zone"] = ap.Addr().Zone()
@@ -160,7 +211,7 @@ func generateNetipAddrPort(t *testing.T, outDir string, checkMode bool) {
 		}
 	}
 
-	writeVectors(t, outDir, "rust-shared/gocompat/tests/vectors/netip_addrport.json", vectors, checkMode)
+	writeVectors(t, outDir, "gocompat/netip_addrport.json", vectors, checkMode)
 }
 
 func generateSplitHostPort(t *testing.T, outDir string, checkMode bool) {
@@ -204,7 +255,7 @@ func generateSplitHostPort(t *testing.T, outDir string, checkMode bool) {
 		}
 	}
 
-	writeVectors(t, outDir, "rust-shared/gocompat/tests/vectors/net_splithostport.json", vectors, checkMode)
+	writeVectors(t, outDir, "gocompat/net_splithostport.json", vectors, checkMode)
 }
 
 func generateParseIP(t *testing.T, outDir string, checkMode bool) {
@@ -245,7 +296,7 @@ func generateParseIP(t *testing.T, outDir string, checkMode bool) {
 		}
 	}
 
-	writeVectors(t, outDir, "rust-shared/gocompat/tests/vectors/net_parseip.json", vectors, checkMode)
+	writeVectors(t, outDir, "gocompat/net_parseip.json", vectors, checkMode)
 }
 
 // parsePort is copied from $(go env GOROOT)/src/net/port.go (Go 1.26.5)
@@ -345,7 +396,7 @@ func generateParsePort(t *testing.T, outDir string, checkMode bool) {
 		vectors = append(vectors, Vector{In: in, Ok: true, Out: kind})
 	}
 
-	writeVectors(t, outDir, "rust-shared/gocompat/tests/vectors/net_parseport.json", vectors, checkMode)
+	writeVectors(t, outDir, "gocompat/net_parseport.json", vectors, checkMode)
 }
 
 func generateSyscallErrno(t *testing.T, outDir string, checkMode bool) {
@@ -361,7 +412,7 @@ func generateSyscallErrno(t *testing.T, outDir string, checkMode bool) {
 		vectors = append(vectors, Vector{In: errno, Ok: true, Out: err.Error()})
 	}
 
-	writeVectors(t, outDir, "rust-shared/gocompat/tests/vectors/syscall_errno.json", vectors, checkMode)
+	writeVectors(t, outDir, "gocompat/syscall_errno.json", vectors, checkMode)
 }
 
 func generateLogFormat(t *testing.T, outDir string, checkMode bool) {
@@ -399,7 +450,7 @@ func generateLogFormat(t *testing.T, outDir string, checkMode bool) {
 		}
 	}
 
-	writeVectors(t, outDir, "rust-shared/gocompat/tests/vectors/log_format.json", vectors, checkMode)
+	writeVectors(t, outDir, "gocompat/log_format.json", vectors, checkMode)
 }
 
 func seedFromEnv() uint64 {

@@ -1,31 +1,27 @@
 //! Tests for gocompat::syscall pinned by Go oracle vectors.
 
 #![allow(
-    clippy::arithmetic_side_effects,
     clippy::expect_used,
     clippy::unwrap_used,
-    clippy::panic
+    clippy::panic,
+    clippy::indexing_slicing
 )]
 
-use std::fs;
+mod common;
+
+use common::{load, Mismatches};
 
 #[test]
 fn errno_vectors() {
-    let vectors_json = fs::read_to_string("tests/vectors/syscall_errno.json")
-        .expect("failed to read syscall_errno.json");
-    let vectors: Vec<serde_json::Value> =
-        serde_json::from_str(&vectors_json).expect("failed to parse vectors");
-
-    for (i, v) in vectors.iter().enumerate() {
-        let errno = v["in"].as_i64().unwrap() as i32;
-        let expected = v["out"].as_str().unwrap();
-
-        let result = gocompat::syscall::errno_text(errno);
-
-        assert_eq!(
-            result, expected,
-            "vector {}: errno text mismatch for errno {}",
-            i, errno
-        );
+    let mut m = Mismatches::default();
+    for (i, v) in load("syscall_errno.json").iter().enumerate() {
+        m.checked();
+        let errno = i32::try_from(v["in"].as_i64().expect("in")).expect("errno fits i32");
+        let want = v["out"].as_str().expect("out");
+        let got = gocompat::syscall::errno_text(errno);
+        if got != want {
+            m.add(format!("#{i} errno {errno}: want {want:?}, got {got:?}"));
+        }
     }
+    m.finish("syscall_errno");
 }

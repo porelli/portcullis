@@ -3,7 +3,6 @@
 // $(GOTOOLCHAIN=go1.27.4 go env GOROOT)/src/syscall/zerrors_linux_amd64.go
 // DO NOT EDIT - this file is generated once and never regenerated
 
-#[allow(clippy::unreadable_literal)]
 pub(crate) const ERRNO_STRINGS: &[(i32, &str)] = &[
     (1, "operation not permitted"),
     (2, "no such file or directory"),

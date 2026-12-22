@@ -5,54 +5,58 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// line formats a log line with Go's log.LstdFlags format: "2006/01/02 15:04:05 " prefix (UTC),
 /// appending '\n' unless msg already ends with one.
 pub fn line(t: SystemTime, msg: &str) -> String {
-    let duration = t.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
-    let secs = duration.as_secs();
+    let secs = t
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let days = secs.checked_div(86_400).unwrap_or(0);
+    let rem = secs.checked_rem(86_400).unwrap_or(0);
+    let hour = rem.checked_div(3_600).unwrap_or(0);
+    let minute = rem
+        .checked_rem(3_600)
+        .and_then(|r| r.checked_div(60))
+        .unwrap_or(0);
+    let second = rem.checked_rem(60).unwrap_or(0);
+    let (year, month, day) = civil_from_days(i64::try_from(days).unwrap_or(i64::MAX));
 
-    // Convert Unix timestamp to civil date/time (UTC)
-    let (year, month, day, hour, minute, second) = unix_to_civil(secs as i64);
-
-    let mut result = format!(
-        "{:04}/{:02}/{:02} {:02}:{:02}:{:02} {}",
-        year, month, day, hour, minute, second, msg
-    );
-
+    let mut result =
+        format!("{year:04}/{month:02}/{day:02} {hour:02}:{minute:02}:{second:02} {msg}");
     if !msg.ends_with('\n') {
         result.push('\n');
     }
-
     result
 }
 
-/// Convert Unix timestamp to civil date/time components (UTC).
-#[allow(clippy::arithmetic_side_effects)]
-fn unix_to_civil(unix_secs: i64) -> (i32, u32, u32, u32, u32, u32) {
-    let days = unix_secs / 86400;
-    let rem_secs = unix_secs % 86400;
-
-    let hour = (rem_secs / 3600) as u32;
-    let minute = ((rem_secs % 3600) / 60) as u32;
-    let second = (rem_secs % 60) as u32;
-
-    // Convert days since epoch to civil date
-    let (year, month, day) = civil_from_days(days as i32);
-
-    (year, month, day, hour, minute, second)
-}
-
-/// Convert days since Unix epoch (1970-01-01) to civil date.
-#[allow(clippy::arithmetic_side_effects)]
-fn civil_from_days(days: i32) -> (i32, u32, u32) {
-    // Algorithm from Howard Hinnant's date library
-    let z = days + 719468; // Days since 0000-03-01
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u32; // Day of era [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // Year of era [0, 399]
-    let y = yoe as i32 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // Day of year [0, 365]
-    let mp = (5 * doy + 2) / 153; // Month [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // Day [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // Month [1, 12]
-
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
+/// Days since 1970-01-01 → (year, month, day), Howard Hinnant's
+/// `civil_from_days` (days >= 0 here, so every step stays in range; the
+/// checked operations only keep the lints honest).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let civil = || -> Option<(i64, i64, i64)> {
+        let z = days.checked_add(719_468)?; // days since 0000-03-01
+        let era = z.checked_div(146_097)?;
+        let doe = z.checked_sub(era.checked_mul(146_097)?)?; // [0, 146096]
+        let yoe = doe
+            .checked_sub(doe.checked_div(1_460)?)?
+            .checked_add(doe.checked_div(36_524)?)?
+            .checked_sub(doe.checked_div(146_096)?)?
+            .checked_div(365)?; // [0, 399]
+        let y = yoe.checked_add(era.checked_mul(400)?)?;
+        let doy = doe.checked_sub(
+            yoe.checked_mul(365)?
+                .checked_add(yoe.checked_div(4)?)?
+                .checked_sub(yoe.checked_div(100)?)?,
+        )?; // [0, 365]
+        let mp = doy.checked_mul(5)?.checked_add(2)?.checked_div(153)?; // [0, 11]
+        let d = doy
+            .checked_sub(mp.checked_mul(153)?.checked_add(2)?.checked_div(5)?)?
+            .checked_add(1)?; // [1, 31]
+        let m = if mp < 10 {
+            mp.checked_add(3)?
+        } else {
+            mp.checked_sub(9)?
+        }; // [1, 12]
+        let year = if m <= 2 { y.checked_add(1)? } else { y };
+        Some((year, m, d))
+    };
+    civil().unwrap_or((1970, 1, 1))
 }

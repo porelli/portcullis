@@ -1,149 +1,84 @@
-//! net — Go net package functions (SplitHostPort, ParseIP, parsePort, etc).
-//! Ported from Go 1.27.4
+//! net — Go 1.27.4 `net` package functions (SplitHostPort, ParseIP,
+//! parsePort, TCPAddr.String, the listen error text), ported from
+//! `$(GOTOOLCHAIN=go1.27.4 go env GOROOT)/src/net/` (file:line cited on each).
 
 use std::net::IpAddr;
 
-/// split_host_port splits hostport into host and port.
-/// Port of Go 1.27.4 net/ipsock.go SplitHostPort.
-#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+use crate::netip;
+
+/// Go `AddrError.Error` (net.go:587).
+fn addr_error(addr: &str, why: &str) -> String {
+    if addr.is_empty() {
+        return why.to_string();
+    }
+    format!("address {addr}: {why}")
+}
+
+/// Go `SplitHostPort` (ipsock.go:165).
 pub fn split_host_port(hostport: &str) -> Result<(String, String), String> {
-    // Go's net.SplitHostPort implementation
+    const MISSING_PORT: &str = "missing port in address";
+    const TOO_MANY_COLONS: &str = "too many colons in address";
+    let (mut j, mut k) = (0usize, 0usize);
 
-    if hostport.is_empty() {
-        return Err("missing port in address".to_string());
-    }
-
-    // Find the last colon
-    // For bracketed addresses, only consider ':' after ']'
-    let colon_port = if hostport.starts_with('[') {
-        hostport.find(']').and_then(|close_bracket| {
-            let next_pos = close_bracket.wrapping_add(1);
-            if next_pos < hostport.len() && hostport.as_bytes()[next_pos] == b':' {
-                Some(next_pos)
-            } else {
-                None
-            }
-        })
-    } else {
-        hostport.rfind(':')
-    };
-
-    // Check for missing ']' if it starts with '[' and we found no valid colon
-    if hostport.starts_with('[') && colon_port.is_none() {
-        // If there's no ':' anywhere, report missing port (not missing ']')
-        if !hostport.contains(':') {
-            return Err(format!("address {}: missing port in address", hostport));
-        }
-        // If there's ':' but no ']', report missing ']'
-        if hostport.find(']').is_none() {
-            return Err(format!("address {}: missing ']' in address", hostport));
-        }
-        // Otherwise there's ']' but ':' is not right after it - missing port
-        return Err(format!("address {}: missing port in address", hostport));
-    }
-
-    let Some(colon) = colon_port else {
-        return Err(format!("address {}: missing port in address", hostport));
+    // The port starts after the last colon.
+    let Some(i) = hostport.rfind(':') else {
+        return Err(addr_error(hostport, MISSING_PORT));
     };
 
     let host;
-    let port;
-
     if hostport.starts_with('[') {
-        // IPv6 literal - we know ']' is at colon - 1
-        host = hostport[1..colon.wrapping_sub(1)].to_string();
-        port = hostport[colon.wrapping_add(1)..].to_string();
-
-        // Check for unexpected '[' or ']' in the host part
-        if host.contains('[') {
-            return Err(format!("address {}: unexpected '[' in address", hostport));
-        }
-        if host.contains(']') {
-            return Err(format!("address {}: unexpected ']' in address", hostport));
-        }
-    } else {
-        host = hostport[..colon].to_string();
-        port = hostport[colon + 1..].to_string();
-
-        // Check for more colons first - highest priority
-        if host.contains(':') {
-            return Err(format!("address {}: too many colons in address", hostport));
-        }
-
-        // Check for '[' next
-        if host.contains('[') || port.contains('[') {
-            return Err(format!("address {}: unexpected '[' in address", hostport));
-        }
-
-        // Check for ']' last
-        if host.contains(']') || port.contains(']') {
-            return Err(format!("address {}: unexpected ']' in address", hostport));
-        }
-    }
-
-    Ok((host, port))
-}
-
-pub fn parse_ip(s: &str) -> Option<IpAddr> {
-    // Go's net.ParseIP accepts both IPv4 and IPv6, but has stricter rules than Rust's parser
-    // For IPv4: no leading zeros allowed, no whitespace
-    // For IPv6: standard notation, NO zones (unlike ParseAddr)
-    // Go converts IPv4-mapped IPv6 addresses (::ffff:1.2.3.4) to IPv4
-
-    // Reject zones - ParseIP doesn't accept them
-    if s.contains('%') {
-        return None;
-    }
-
-    // Try IPv4 first - check for leading zeros
-    if !s.contains(':') {
-        // Looks like IPv4
-        return parse_ipv4(s);
-    }
-
-    // Try IPv6
-    let ip = parse_ipv6(s)?;
-
-    // Convert IPv4-mapped IPv6 to IPv4 (Go behavior)
-    if let IpAddr::V6(v6) = ip {
-        if let Some(v4) = v6.to_ipv4_mapped() {
-            return Some(IpAddr::V4(v4));
-        }
-    }
-
-    Some(ip)
-}
-
-#[allow(clippy::indexing_slicing)]
-fn parse_ipv4(s: &str) -> Option<IpAddr> {
-    let parts: Vec<&str> = s.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-
-    let mut octets = [0u8; 4];
-    for (i, part) in parts.iter().enumerate() {
-        if part.is_empty() {
-            return None;
-        }
-        // Reject leading zeros (except "0" itself)
-        if part.len() > 1 && part.starts_with('0') {
-            return None;
-        }
-        let Ok(val) = part.parse::<u8>() else {
-            return None;
+        // Expect the first ']' just before the last ':'.
+        let Some(end) = hostport.find(']') else {
+            return Err(addr_error(hostport, "missing ']' in address"));
         };
-        octets[i] = val;
+        let after = end.saturating_add(1);
+        if after == hostport.len() {
+            // There can't be a ':' behind the ']' now.
+            return Err(addr_error(hostport, MISSING_PORT));
+        } else if after != i {
+            // Either ']' isn't followed by a colon, or it is
+            // followed by a colon that is not the last one.
+            if hostport.as_bytes().get(after) == Some(&b':') {
+                return Err(addr_error(hostport, TOO_MANY_COLONS));
+            }
+            return Err(addr_error(hostport, MISSING_PORT));
+        }
+        host = hostport.get(1..end).unwrap_or("");
+        (j, k) = (1, after); // there can't be a '[' resp. ']' before these positions
+    } else {
+        host = hostport.get(..i).unwrap_or("");
+        if host.contains(':') {
+            return Err(addr_error(hostport, TOO_MANY_COLONS));
+        }
+    }
+    if hostport.get(j..).unwrap_or("").contains('[') {
+        return Err(addr_error(hostport, "unexpected '[' in address"));
+    }
+    if hostport.get(k..).unwrap_or("").contains(']') {
+        return Err(addr_error(hostport, "unexpected ']' in address"));
     }
 
-    Some(IpAddr::V4(std::net::Ipv4Addr::from(octets)))
+    let port = hostport.get(i.saturating_add(1)..).unwrap_or("");
+    Ok((host.to_string(), port.to_string()))
 }
 
-fn parse_ipv6(s: &str) -> Option<IpAddr> {
-    // Strip zone if present (e.g., "fe80::1%eth0" -> "fe80::1")
-    let s = s.split('%').next()?;
-
-    s.parse::<std::net::Ipv6Addr>().ok().map(IpAddr::V6)
+/// Go `net.ParseIP` (ip.go:531 → `parseIP` :538): `netip.ParseAddr`, a
+/// zone refused. Go returns 16 bytes for both families; an IPv4 or
+/// IPv4-mapped address comes back here as `IpAddr::V4` (what Go's
+/// `To4()`, `IP.String` (ip.go:341) and the listen family choice see),
+/// every other address as `IpAddr::V6`.
+pub fn parse_ip(s: &str) -> Option<IpAddr> {
+    let addr = netip::parse_addr(s).ok()?;
+    if addr.zone.is_some() {
+        return None;
+    }
+    match addr.ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => Some(IpAddr::V4(v4)),
+            None => Some(IpAddr::V6(v6)),
+        },
+        v4 => Some(v4),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,78 +88,81 @@ pub enum Port {
     Service,
 }
 
-/// parse_port parses a port string following Go's net.parsePort behavior.
-/// Ported from $(go env GOROOT)/src/net/port.go (Go 1.26.5).
-#[allow(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    clippy::manual_range_contains
-)]
+/// Go `parsePort` (port.go:15), mapped to `Port`: `needsLookup` →
+/// `Service`, a result outside 0..=65535 → `Invalid`.
 pub fn parse_port(service: &str) -> Port {
     if service.is_empty() {
         return Port::Number(0);
     }
-
     const MAX: u32 = u32::MAX;
     const CUTOFF: u32 = 1 << 30;
-
-    let mut service_bytes = service.as_bytes();
+    let mut s = service.as_bytes();
     let mut neg = false;
-
-    if service_bytes[0] == b'+' {
-        service_bytes = &service_bytes[1..];
-    } else if service_bytes[0] == b'-' {
+    if let Some(rest) = s.strip_prefix(b"+") {
+        s = rest;
+    } else if let Some(rest) = s.strip_prefix(b"-") {
         neg = true;
-        service_bytes = &service_bytes[1..];
+        s = rest;
     }
-
+    // Go ranges over runes; any non-digit rune (so any non-ASCII byte)
+    // means a lookup, so a byte loop decides the same.
     let mut n: u32 = 0;
-    for &d in service_bytes {
-        if d >= b'0' && d <= b'9' {
-            let digit = u32::from(d.wrapping_sub(b'0'));
-            if n >= CUTOFF {
-                n = MAX;
-                break;
-            }
-            // Use saturating arithmetic to avoid overflow
-            n = n.saturating_mul(10);
-            let nn = n.saturating_add(digit);
-            if nn < n {
-                n = MAX;
-                break;
-            }
-            n = nn;
-        } else {
-            // Contains non-digit, it's a service name
+    for &d in s {
+        if !d.is_ascii_digit() {
             return Port::Service;
         }
+        if n >= CUTOFF {
+            n = MAX;
+            break;
+        }
+        // n < 2^30 here, so n*10 + 9 fits in u32 (Go's `nn < n` never hits).
+        n = n
+            .saturating_mul(10)
+            .saturating_add(u32::from(d.wrapping_sub(b'0')));
     }
-
-    let port = if !neg && n >= CUTOFF {
-        (CUTOFF.wrapping_sub(1)) as i32
+    let port: i64 = if !neg && n >= CUTOFF {
+        i64::from(CUTOFF).saturating_sub(1)
     } else if neg && n > CUTOFF {
-        CUTOFF as i32
+        i64::from(CUTOFF)
     } else {
-        n as i32
+        i64::from(n)
     };
-
-    let port = if neg { port.wrapping_neg() } else { port };
-
-    if port < 0 || port > 65535 {
-        Port::Invalid
-    } else {
-        Port::Number(port as u16)
+    let port = if neg { port.saturating_neg() } else { port };
+    match u16::try_from(port) {
+        Ok(p) => Port::Number(p),
+        Err(_) => Port::Invalid,
     }
 }
 
+/// Go `TCPAddr.String` (tcpsock.go:44) without a zone: `ipEmptyString`
+/// (ip.go:332) then `JoinHostPort` (ipsock.go:236). No ip → `:443`.
 pub fn tcp_addr_string(ip: Option<IpAddr>, port: u16) -> String {
-    match ip {
-        None => format!(":{}", port),
-        Some(IpAddr::V4(v4)) => format!("{}:{}", v4, port),
-        Some(IpAddr::V6(v6)) => format!("[{}]:{}", v6, port),
+    let host = match ip {
+        None => String::new(),
+        // IP.appendTo (ip.go:341): an address with a To4 form prints dotted.
+        Some(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => netip::Addr {
+                ip: IpAddr::V4(v4),
+                zone: None,
+            }
+            .to_string(),
+            None => netip::Addr {
+                ip: IpAddr::V6(v6),
+                zone: None,
+            }
+            .to_string(),
+        },
+        Some(ip) => netip::Addr { ip, zone: None }.to_string(),
+    };
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 
+/// Go's `*net.OpError` text for a failed `net.Listen("tcp", …)`:
+/// `listen tcp <addr>: <syscall>: <errno text>`.
 pub fn listen_error_text(addr: &str, syscall: &str, errno: i32) -> String {
     format!(
         "listen tcp {}: {}: {}",

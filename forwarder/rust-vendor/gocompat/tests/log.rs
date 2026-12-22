@@ -8,33 +8,28 @@
     clippy::indexing_slicing
 )]
 
-use std::fs;
+mod common;
+
+use common::{load, Mismatches};
 use std::time::SystemTime;
 
 #[test]
 fn log_format_vectors() {
-    let vectors_json = fs::read_to_string("tests/vectors/log_format.json")
-        .expect("failed to read log_format.json");
-    let vectors: Vec<serde_json::Value> =
-        serde_json::from_str(&vectors_json).expect("failed to parse vectors");
-
-    for (i, v) in vectors.iter().enumerate() {
+    let mut m = Mismatches::default();
+    for (i, v) in load("log_format.json").iter().enumerate() {
+        m.checked();
         let in_obj = v["in"].as_object().unwrap();
         let time_str = in_obj["time"].as_str().unwrap();
         let msg = in_obj["msg"].as_str().unwrap();
-        let expected = v["out"].as_str().unwrap();
-
-        // Parse RFC3339 timestamp
-        let time = parse_rfc3339(time_str);
-
-        let result = gocompat::log::line(time, msg);
-
-        assert_eq!(
-            result, expected,
-            "vector {}: log format mismatch for time {:?} msg {:?}",
-            i, time_str, msg
-        );
+        let want = v["out"].as_str().unwrap();
+        let got = gocompat::log::line(parse_rfc3339(time_str), msg);
+        if got != want {
+            m.add(format!(
+                "#{i} time {time_str:?} msg {msg:?}: want {want:?}, got {got:?}"
+            ));
+        }
     }
+    m.finish("log_format");
 }
 
 fn parse_rfc3339(s: &str) -> SystemTime {

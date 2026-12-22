@@ -37,7 +37,7 @@
   {
     "in": "1.2.3.4:9001",
     "ok": true,
-    "out": "{\"addr\":\"1.2.3.4\",\"is4\":true,\"port\":9001}"
+    "out": "{\"addr\":\"1.2.3.4\",\"is4\":true,\"port\":9001,\"string\":\"1.2.3.4:9001\"}"
   },
   {
     "in": "01.2.3.4:9001",
@@ -47,7 +47,7 @@
   {
     "in": "1.2.3.4:09001",
     "ok": true,
-    "out": "{\"addr\":\"1.2.3.4\",\"is4\":true,\"port\":9001}"
+    "out": "{\"addr\":\"1.2.3.4\",\"is4\":true,\"port\":9001,\"string\":\"1.2.3.4:9001\"}"
   },
   {
     "in": "1.2.3.4:+1",
@@ -62,7 +62,7 @@
   {
     "in": "[::ffff:1.2.3.4]:9001",
     "ok": true,
-    "out": "{\"addr\":\"::ffff:1.2.3.4\",\"is4\":false,\"port\":9001}"
+    "out": "{\"addr\":\"::ffff:1.2.3.4\",\"is4\":false,\"port\":9001,\"string\":\"[::ffff:1.2.3.4]:9001\"}"
   },
   {
     "in": "1.2.3.4%eth0:9001",
@@ -72,12 +72,12 @@
   {
     "in": "[fe80::1%eth0]:1",
     "ok": true,
-    "out": "{\"addr\":\"fe80::1%eth0\",\"is4\":false,\"port\":1,\"zone\":\"eth0\"}"
+    "out": "{\"addr\":\"fe80::1%eth0\",\"is4\":false,\"port\":1,\"string\":\"[fe80::1%eth0]:1\",\"zone\":\"eth0\"}"
   },
   {
     "in": "[::]:0",
     "ok": true,
-    "out": "{\"addr\":\"::\",\"is4\":false,\"port\":0}"
+    "out": "{\"addr\":\"::\",\"is4\":false,\"port\":0,\"string\":\"[::]:0\"}"
   },
   {
     "in": "[1.2.3.4]:80",
@@ -98,6 +98,186 @@
     "in": "1.2.3.4:80 ",
     "ok": false,
     "err": "invalid port \"80 \" parsing \"1.2.3.4:80 \""
+  },
+  {
+    "in": "edge",
+    "ok": false,
+    "err": "not an ip:port"
+  },
+  {
+    "in": "edge:9001",
+    "ok": false,
+    "err": "ParseAddr(\"edge\"): unable to parse IP"
+  },
+  {
+    "in": "172.31.254.3",
+    "ok": false,
+    "err": "not an ip:port"
+  },
+  {
+    "in": "172.31.254.3:0",
+    "ok": true,
+    "out": "{\"addr\":\"172.31.254.3\",\"is4\":true,\"port\":0,\"string\":\"172.31.254.3:0\"}"
+  },
+  {
+    "in": "[fd00::3]:9001",
+    "ok": true,
+    "out": "{\"addr\":\"fd00::3\",\"is4\":false,\"port\":9001,\"string\":\"[fd00::3]:9001\"}"
+  },
+  {
+    "in": "172.31.254.3:70000",
+    "ok": false,
+    "err": "invalid port \"70000\" parsing \"172.31.254.3:70000\""
+  },
+  {
+    "in": "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111:1",
+    "ok": false,
+    "err": "ParseAddr(\"1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\"): unable to parse IP"
+  },
+  {
+    "in": "1.2.3.4:9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+    "ok": false,
+    "err": "invalid port \"9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\" parsing \"1.2.3.4:9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\""
+  },
+  {
+    "in": "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]:1",
+    "ok": false,
+    "err": "ParseAddr(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"): unable to parse IP"
+  },
+  {
+    "in": "[fe80::1%zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz]:1",
+    "ok": true,
+    "out": "{\"addr\":\"fe80::1%zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\",\"is4\":false,\"port\":1,\"string\":\"[fe80::1%zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz]:1\",\"zone\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}"
+  },
+  {
+    "in": "\"\\:1",
+    "ok": false,
+    "err": "ParseAddr(\"\\\"\\\\\"): unable to parse IP"
+  },
+  {
+    "in": "\t\n\r\u0007\b\f\u000b:1",
+    "ok": false,
+    "err": "ParseAddr(\"\\t\\n\\r\\a\\b\\f\\v\"): unable to parse IP"
+  },
+  {
+    "in": "1.2.3.4\u0000:1",
+    "ok": false,
+    "err": "ParseAddr(\"1.2.3.4\\x00\"): unexpected character (at \"\\x00\")"
+  },
+  {
+    "in": ":1",
+    "ok": false,
+    "err": "ParseAddr(\"\\x7f\"): unable to parse IP"
+  },
+  {
+    "in": "é:1",
+    "ok": false,
+    "err": "ParseAddr(\"é\"): unable to parse IP"
+  },
+  {
+    "in": "­:1",
+    "ok": false,
+    "err": "ParseAddr(\"\\u00ad\"): unable to parse IP"
+  },
+  {
+    "in": "​1.2.3.4:1",
+    "ok": false,
+    "err": "ParseAddr(\"\\u200b1.2.3.4\"): unexpected character (at \"\\u200b1.2.3.4\")"
+  },
+  {
+    "in": "͸:1",
+    "ok": false,
+    "err": "ParseAddr(\"\\u0378\"): unable to parse IP"
+  },
+  {
+    "in": "😀:1",
+    "ok": false,
+    "err": "ParseAddr(\"😀\"): unable to parse IP"
+  },
+  {
+    "in": "󠀁:1",
+    "ok": false,
+    "err": "ParseAddr(\"\\U000e0001\"): unable to parse IP"
+  },
+  {
+    "in": "𠀀:1",
+    "ok": false,
+    "err": "ParseAddr(\"𠀀\"): unable to parse IP"
+  },
+  {
+    "in": "𐀌:1",
+    "ok": false,
+    "err": "ParseAddr(\"\\U0001000c\"): unable to parse IP"
+  },
+  {
+    "in": "1.2.3.4:é",
+    "ok": false,
+    "err": "invalid port \"é\" parsing \"1.2.3.4:é\""
+  },
+  {
+    "in": "[fe80::1%é]:1",
+    "ok": true,
+    "out": "{\"addr\":\"fe80::1%é\",\"is4\":false,\"port\":1,\"string\":\"[fe80::1%é]:1\",\"zone\":\"é\"}"
+  },
+  {
+    "in": "[fe80::1%\u0001]:1",
+    "ok": true,
+    "out": "{\"addr\":\"fe80::1%\\u0001\",\"is4\":false,\"port\":1,\"string\":\"[fe80::1%\\u0001]:1\",\"zone\":\"\\u0001\"}"
+  },
+  {
+    "in": "[1:0:0:2:0:0:0:3]:1",
+    "ok": true,
+    "out": "{\"addr\":\"1:0:0:2::3\",\"is4\":false,\"port\":1,\"string\":\"[1:0:0:2::3]:1\"}"
+  },
+  {
+    "in": "[1:0:2:0:3:0:4:0]:1",
+    "ok": true,
+    "out": "{\"addr\":\"1:0:2:0:3:0:4:0\",\"is4\":false,\"port\":1,\"string\":\"[1:0:2:0:3:0:4:0]:1\"}"
+  },
+  {
+    "in": "[0:0:1:0:0:1:0:0]:1",
+    "ok": true,
+    "out": "{\"addr\":\"::1:0:0:1:0:0\",\"is4\":false,\"port\":1,\"string\":\"[::1:0:0:1:0:0]:1\"}"
+  },
+  {
+    "in": "[::1.2.3.4]:1",
+    "ok": true,
+    "out": "{\"addr\":\"::102:304\",\"is4\":false,\"port\":1,\"string\":\"[::102:304]:1\"}"
+  },
+  {
+    "in": "[::ffff:1.2.3.4%eth0]:1",
+    "ok": true,
+    "out": "{\"addr\":\"::ffff:1.2.3.4%eth0\",\"is4\":false,\"port\":1,\"string\":\"[::ffff:1.2.3.4%eth0]:1\",\"zone\":\"eth0\"}"
+  },
+  {
+    "in": "[1:2:3:4:5:6:1.2.3.4]:1",
+    "ok": true,
+    "out": "{\"addr\":\"1:2:3:4:5:6:102:304\",\"is4\":false,\"port\":1,\"string\":\"[1:2:3:4:5:6:102:304]:1\"}"
+  },
+  {
+    "in": "[1:2:3:4:5:6:7::]:1",
+    "ok": true,
+    "out": "{\"addr\":\"1:2:3:4:5:6:7:0\",\"is4\":false,\"port\":1,\"string\":\"[1:2:3:4:5:6:7:0]:1\"}"
+  },
+  {
+    "in": "[ABCD:EF01::]:1",
+    "ok": true,
+    "out": "{\"addr\":\"abcd:ef01::\",\"is4\":false,\"port\":1,\"string\":\"[abcd:ef01::]:1\"}"
+  },
+  {
+    "in": "[00001::]:1",
+    "ok": false,
+    "err": "ParseAddr(\"00001::\"): each group must have 4 or less digits (at \"00001::\")"
+  },
+  {
+    "in": "[::%]:1",
+    "ok": false,
+    "err": "ParseAddr(\"::%\"): zone must be a non-empty string"
+  },
+  {
+    "in": "[%eth0]:1",
+    "ok": false,
+    "err": "ParseAddr(\"%eth0\"): missing IPv6 address"
   },
   {
     "in": "2+-5-%2f57 780+23755:]27",
