@@ -61,7 +61,7 @@ There are no advisory ignores.
 cargo-fuzz **0.13.2** are the Linux x86_64 musl release assets, and each
 download must match its sha256 before it is unpacked. cargo-deny's hash comes
 from its release's `.sha256` asset. cargo-fuzz publishes no hash, so its hash
-was recorded from the release asset when it was pinned. The fuzz toolchain
+was recorded from the release asset when it was pinned. They install into `$RUST_TOOLS_DIR` (default `$RUNNER_TEMP/rust-tools`, with no shared fallback such as /tmp). That directory must be owned by the current user and not group- or world-writable. The tools run by absolute path; only `fuzz` puts the directory on PATH, after that check, so cargo finds `cargo fuzz`. The fuzz toolchain
 is **nightly-2026-12-15** (cargo-fuzz needs nightly for its sanitizer
 flags), installed by rustup. Nothing nightly-built ever ships. To bump a
 tool, change its version and hash together.

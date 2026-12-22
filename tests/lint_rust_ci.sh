@@ -53,5 +53,23 @@ done < <(sed -n 's/^  [a-z-]*) \([a-z_]*\) .*;;$/\1/p' "$hs")
 [ "$(grep -c '^  [a-z-]*) [a-z_]* .*;;$' "$hs")" -ge 9 ] \
   || { echo "FAIL: rust-hardening.sh's dispatch table not found"; fails=1; }
 
+# The pinned tools' directory: never a fixed shared path (another user could
+# plant a cargo-deny / cargo-fuzz there), never on PATH but once, in fuzz,
+# from the checked tools_dir; no GITHUB_PATH.
+code="$(grep -v '^ *#' "$hs")"
+if grep -nE -e '^/tmp' -e '[^[:alnum:]_}]/tmp' <<<"$code"; then
+  echo "FAIL: rust-hardening.sh names /tmp (the tools dir needs RUST_TOOLS_DIR or RUNNER_TEMP)"; fails=1
+else echo "ok: rust-hardening.sh has no /tmp fallback"; fi
+paths="$(grep -nE -e '^ *(export +)?PATH=' -e '[^[:alnum:]_]PATH=' -e 'GITHUB_PATH' <<<"$code" || true)"
+if [ "$(wc -l <<<"$paths")" -eq 1 ] && grep -qF 'PATH="$tools/bin:$PATH"' <<<"$paths" \
+   && grep -qF 'tools="$(tools_dir)"' <<<"$code"; then
+  echo "ok: rust-hardening.sh changes PATH once, to the checked tools dir"
+else
+  echo "FAIL: rust-hardening.sh PATH changes: $paths"; fails=1
+fi
+grep -qF '[ -O "$p" ]' "$hs" && grep -qF 'group- or world-writable' "$hs" \
+  && echo "ok: tools_dir checks owner and mode" \
+  || { echo "FAIL: tools_dir no longer checks the directory's owner and mode"; fails=1; }
+
 [ "$fails" -eq 0 ] && echo "PASS: lint_rust_ci.sh"
 exit "$fails"

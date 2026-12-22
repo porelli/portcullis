@@ -29,9 +29,12 @@
 #                           dependencies fetched --locked first, then the
 #                           build and runs are offline
 #
-# Tools install into $RUST_TOOLS_DIR (default $RUNNER_TEMP/rust-tools) and,
-# under GitHub Actions, are added to GITHUB_PATH. Linux x86_64 only (the
-# pinned hashes are of those release assets).
+# Tools install into $RUST_TOOLS_DIR (default $RUNNER_TEMP/rust-tools; no
+# other fallback: a shared directory such as /tmp would let another user
+# plant a tool), which must be owned by this user and not group- or
+# world-writable. They are run by absolute path; only `fuzz` puts the
+# directory on PATH (cargo finds `cargo fuzz` there), after that check.
+# Linux x86_64 only (the pinned hashes are of those release assets).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -45,8 +48,20 @@ tool() { # tool <KEY>: a value of rust-tools.env (never sourced)
 }
 
 tools_dir() {
-  local d="${RUST_TOOLS_DIR:-${RUNNER_TEMP:-/tmp}/rust-tools}"
-  mkdir -p "$d/bin"
+  local d p m
+  if [ -n "${RUST_TOOLS_DIR:-}" ]; then d="$RUST_TOOLS_DIR"
+  elif [ -n "${RUNNER_TEMP:-}" ]; then d="$RUNNER_TEMP/rust-tools"
+  else echo "::error::set RUST_TOOLS_DIR (or RUNNER_TEMP): the pinned tools' directory" >&2; exit 1
+  fi
+  (umask 077 && mkdir -p "$d/bin")
+  for p in "$d" "$d/bin"; do
+    [ -d "$p" ] && [ ! -L "$p" ] && [ -O "$p" ] \
+      || { echo "::error::$p must be a directory owned by $(id -un), not a link" >&2; exit 1; }
+    m="$(ls -ld "$p")"
+    case "${m:5:1}${m:8:1}" in
+      *w*) echo "::error::$p is group- or world-writable" >&2; exit 1 ;;
+    esac
+  done
   printf '%s' "$d"
 }
 
@@ -62,10 +77,6 @@ fetch() {
     || { echo "::error::sha256 mismatch for $1" >&2; exit 1; }
 }
 
-on_path() {
-  [ -z "${GITHUB_PATH:-}" ] || echo "$1" >> "$GITHUB_PATH"
-}
-
 install_deny() {
   need_linux_x86_64
   local d v dl
@@ -76,7 +87,6 @@ install_deny() {
     "$(tool CARGO_DENY_SHA256_X86_64_LINUX_MUSL)" "$dl/cargo-deny.tar.gz"
   tar -xzf "$dl/cargo-deny.tar.gz" -C "$dl"
   install -m 0755 "$dl/cargo-deny-$v-x86_64-unknown-linux-musl/cargo-deny" "$d/bin/cargo-deny"
-  on_path "$d/bin"
   "$d/bin/cargo-deny" --version
 }
 
@@ -93,17 +103,18 @@ install_fuzz() {
     "$(tool CARGO_FUZZ_SHA256_X86_64_LINUX_MUSL)" "$dl/cargo-fuzz.tar.gz"
   tar -xzf "$dl/cargo-fuzz.tar.gz" -C "$dl"
   install -m 0755 "$dl/cargo-fuzz" "$d/bin/cargo-fuzz"
-  on_path "$d/bin"
   "$d/bin/cargo-fuzz" --version
   rustc "+$nightly" --version
 }
 
 deny() {
-  local crate="${1:?crate dir}" m
+  local crate="${1:?crate dir}" m deny_bin
+  deny_bin="$(tools_dir)/bin/cargo-deny"
+  [ -x "$deny_bin" ] || { echo "::error::no $deny_bin (run install-deny first)" >&2; exit 1; }
   for m in "$crate/Cargo.toml" "$crate/fuzz/Cargo.toml"; do
     [ -f "$m" ] || continue
     echo "cargo deny: $m"
-    cargo-deny --manifest-path "$m" --locked --config "$root/deny.toml" check
+    "$deny_bin" --manifest-path "$m" --locked --config "$root/deny.toml" check
   done
 }
 
@@ -189,7 +200,7 @@ container() {
 }
 
 fuzz() {
-  local crate="${1:?crate dir}" secs="${2:?seconds}" nightly host targets t corpus art failed=""
+  local crate="${1:?crate dir}" secs="${2:?seconds}" nightly host targets t corpus art tools failed=""
   nightly="$(tool FUZZ_NIGHTLY)"
   [ -f "$crate/fuzz/Cargo.toml" ] || { echo "::error::$crate has no fuzz/Cargo.toml" >&2; exit 1; }
   crate="$(cd "$crate" && pwd)"
@@ -202,6 +213,10 @@ fuzz() {
   export TMPDIR="$FUZZ_SCRATCH/tmp"
   mkdir -p "$corpus" "$TMPDIR"
   trap 'rm -rf -- "$FUZZ_SCRATCH"' EXIT
+  # cargo runs `cargo fuzz` from PATH: only the checked tools dir, first.
+  tools="$(tools_dir)"
+  [ -x "$tools/bin/cargo-fuzz" ] || { echo "::error::no $tools/bin/cargo-fuzz (run install-fuzz first)" >&2; exit 1; }
+  PATH="$tools/bin:$PATH"
   cd "$crate"
   # The toolchain's own host triple: a musl-built cargo-fuzz would default
   # to musl, whose static libc the sanitizers can't use.
@@ -232,10 +247,6 @@ fuzz() {
   echo
 }
 
-# The pinned tools (install-deny / install-fuzz) are found by a later
-# subcommand even within the same CI step (GITHUB_PATH only applies to the
-# next step).
-PATH="${RUST_TOOLS_DIR:-${RUNNER_TEMP:-/tmp}/rust-tools}/bin:$PATH"
 cmd="${1:-}"
 shift || true
 case "$cmd" in
