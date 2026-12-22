@@ -40,6 +40,9 @@ use support::fake_vault::{Answer, FakeVault};
 
 mod support;
 
+/// The secret marker of the URL refusal vectors (never in any output).
+const MARKER: &str = "RDSECRET";
+
 fn vectors() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/startup.json");
     serde_json::from_slice(&fs::read(&path).expect("read startup.json")).expect("parse")
@@ -106,6 +109,9 @@ fn hex_list(v: &Value) -> Vec<String> {
 
 #[test]
 fn startup_vectors() {
+    // Every startup vector's output and error texts (the log, the refusal,
+    // the derived secret-read errors) are scanned for the marker the URL
+    // cases put in their user information.
     assert!(
         euid_nonzero(),
         "startup_vectors must run as a non-root user (mode 000 must refuse)"
@@ -159,6 +165,31 @@ fn startup_vectors() {
             })
             .collect();
         let get = |k: &str| env.get(k).map(|x| x.as_bytes().to_vec());
+        let want_log: Vec<String> = hex_list(&c["log"]);
+        for l in &want_log {
+            assert!(!l.contains(MARKER), "{name}: a secret marker in Go's log");
+        }
+        if c["fatal"].as_bool() == Some(true) {
+            // main refused to start: its one log.Fatal line, exit 1.
+            let e = match config::load(&get, &config::read_file) {
+                Err(e) => e,
+                Ok(_) => panic!("{name}: Go refused to start, Rust loaded"),
+            };
+            let line = e.log_line();
+            assert!(
+                !line.contains(MARKER),
+                "{name}: a secret marker in the refusal"
+            );
+            assert_eq!(vec![sub(&line)], want_log, "{name}: refusal line");
+            if let Some(srv) = srv {
+                let (_, _, problems, used) =
+                    rt.block_on(srv.finish(std::time::Duration::from_millis(20)));
+                assert!(problems.is_empty() && used == 0, "{name}: Vault reached");
+            }
+            unmake_tree(&dir, &files);
+            seen += 1;
+            continue;
+        }
         let (cfg, lines) = config::load(&get, &config::read_file)
             .unwrap_or_else(|e| panic!("{name}: load refused: {e}"));
         let want = &c["derived"];
@@ -182,7 +213,9 @@ fn startup_vectors() {
             assert_eq!(got_reqs, want_reqs, "{name}: vault requests");
         }
         got.extend(cfg.ready_lines().iter().map(|l| sub(l)));
-        let want_log: Vec<String> = hex_list(&c["log"]);
+        for l in &got {
+            assert!(!l.contains(MARKER), "{name}: a secret marker in the log");
+        }
         assert_eq!(got, want_log, "{name}: log lines");
         unmake_tree(&dir, &files);
         seen += 1;
@@ -229,6 +262,10 @@ fn check_derived(name: &str, cfg: &Config, want: &Value, sub: &dyn Fn(&str) -> S
         assert!(secret_hex(got) == s(w, "value"), "{name}: {k} value");
         let (val, err) = invite_read(&format!("{dir}/{file}"), sub);
         assert!(val == s(w, "value"), "{name}: {k} re-read value");
+        assert!(
+            !err.contains(MARKER),
+            "{name}: {k}: a secret marker in the error"
+        );
         assert_eq!(err, s(w, "err"), "{name}: {k} error");
     }
     for (k, p) in [
@@ -237,6 +274,10 @@ fn check_derived(name: &str, cfg: &Config, want: &Value, sub: &dyn Fn(&str) -> S
     ] {
         let (val, err) = secret_file_read(p.to_str().unwrap(), sub);
         assert!(val == s(&want[k], "value"), "{name}: {k} value");
+        assert!(
+            !err.contains(MARKER),
+            "{name}: {k}: a secret marker in the error"
+        );
         assert_eq!(err, s(&want[k], "err"), "{name}: {k} error");
     }
     let groups: Vec<String> = cfg.protected_groups.iter().map(hex::encode).collect();

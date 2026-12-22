@@ -714,13 +714,10 @@
         "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
         "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
       },
+      "fatal": true,
       "files": null,
       "log": [
-        "WARNING: invite login disabled: open $DIR/s/invite-client-secret: no such file or directory",
-        "WARNING: Hub invite API disabled: open $DIR/s/invite-api-secret: no such file or directory",
-        "WARNING: Vault AppRole login failed: parse \"http://[::1\": missing ']' in host",
-        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
-        "Domain: portcullis.local"
+        "VAULT_ADDR is not a valid URL"
       ],
       "name": "vault_addr_unparsable"
     },
@@ -819,6 +816,1156 @@
         "Domain: portcullis.local"
       ],
       "name": "vault_addr_no_host"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://user:RDSECRETVAULT@vault:8200",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://user:RDSECRETVAULT@vault:8200",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "VAULT_ADDR must not carry user information"
+      ],
+      "name": "vault_addr_userinfo_refused"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://RDSECRETVAULT@vault:8200",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://RDSECRETVAULT@vault:8200",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "VAULT_ADDR must not carry user information"
+      ],
+      "name": "vault_addr_user_only_refused"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://:RDSECRETVAULT@vault:8200",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://:RDSECRETVAULT@vault:8200",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "VAULT_ADDR must not carry user information"
+      ],
+      "name": "vault_addr_empty_user_refused"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://user:RDSECRETVAULT@[::1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://user:RDSECRETVAULT@[::1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "VAULT_ADDR is not a valid URL"
+      ],
+      "name": "vault_addr_unparsable_userinfo"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://uid=svc:RDSECRETLDAP@lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_URL": "ldap://uid=svc:RDSECRETLDAP@lldap:3890",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "LLDAP_URL must not carry user information"
+      ],
+      "name": "ldap_url_userinfo_refused"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://u:RDSECRETLDAP@%zz",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_URL": "ldap://u:RDSECRETLDAP@%zz",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "LLDAP_URL is not a valid URL"
+      ],
+      "name": "ldap_url_unparsable"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldapi://u:RDSECRETLDAP@%2Frun%2Fldapi",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_URL": "ldapi://u:RDSECRETLDAP@%2Frun%2Fldapi",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "LLDAP_URL must not carry user information"
+      ],
+      "name": "ldapi_url_userinfo_refused"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldapi://RDSECRETLDAP%zz",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_URL": "ldapi://RDSECRETLDAP%zz",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "LLDAP_URL is not a valid URL"
+      ],
+      "name": "ldapi_url_bad_escape"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldapi://%2Frun%2Fslapd%2Fldapi",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_URL": "ldapi://%2Frun%2Fslapd%2Fldapi",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "WARNING: Vault AppRole login failed: vault approle login: Put \"http://127.0.0.1:1/v1/auth/approle/login\": dial tcp 127.0.0.1:1: connect: connection refused",
+        "Portcullis enroll (setup links) listening on 127.0.0.1:0",
+        "Domain: portcullis.local"
+      ],
+      "name": "ldapi_url_ok"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://kc:RDSECRETKC@keycloak:8080",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "KEYCLOAK_URL": "http://kc:RDSECRETKC@keycloak:8080",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "KEYCLOAK_URL must not carry user information"
+      ],
+      "name": "keycloak_url_userinfo_refused"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://u:RDSECRETKC@[::1",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://lldap:3890",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://127.0.0.1:1",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "KEYCLOAK_URL": "http://u:RDSECRETKC@[::1",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "VAULT_ADDR": "http://127.0.0.1:1",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "KEYCLOAK_URL is not a valid URL"
+      ],
+      "name": "keycloak_url_unparsable"
+    },
+    {
+      "derived": {
+        "cert_ttl": "720h",
+        "domain": "portcullis.local",
+        "invite_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_client_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "invite_oidc_addr": "127.0.0.1:0",
+        "keycloak_secret_file": "$DIR/s/keycloak-client-secret",
+        "keycloak_url": "http://RDSECRETKC@k",
+        "ldap_base_dn": "dc=portcullis,dc=local",
+        "ldap_bind_dn": "uid=admin,ou=people,dc=portcullis,dc=local",
+        "ldap_bind_password": "6368616e67656d65",
+        "ldap_url": "ldap://RDSECRETLDAP@l",
+        "listen_addr": "127.0.0.1:0",
+        "nodeadm_api_secret": {
+          "err": "",
+          "value": "3031323334353637383961626364656630313233343536373839616263646566"
+        },
+        "pki_role": "client-cert",
+        "protected_groups": [
+          "6c6c6461705f61646d696e",
+          "6c6c6461705f70617373776f72645f6d616e61676572"
+        ],
+        "role_id": {
+          "err": "",
+          "value": "726f6c652d31"
+        },
+        "secret_id": {
+          "err": "",
+          "value": "7365637265742d31"
+        },
+        "secrets_dir": "$DIR/s",
+        "vault_addr": "http://RDSECRETVAULT@v",
+        "vault_approle_mount": "approle",
+        "vault_role_id_file": "$DIR/s/role-id",
+        "vault_secret_id_file": "$DIR/s/secret-id"
+      },
+      "env": {
+        "ENROLL_SECRETS_DIR": "$DIR/s",
+        "GATE_MAP_FILE": "$DIR/map.conf",
+        "INVITE_OIDC_ADDR": "127.0.0.1:0",
+        "KEYCLOAK_URL": "http://RDSECRETKC@k",
+        "LISTEN_ADDR": "127.0.0.1:0",
+        "LLDAP_URL": "ldap://RDSECRETLDAP@l",
+        "VAULT_ADDR": "http://RDSECRETVAULT@v",
+        "VAULT_ROLE_ID_FILE": "$DIR/s/role-id",
+        "VAULT_SECRET_ID_FILE": "$DIR/s/secret-id"
+      },
+      "fatal": true,
+      "files": [
+        {
+          "dir": true,
+          "mode": 448,
+          "path": "s"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-client-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/invite-api-secret"
+        },
+        {
+          "data": "3031323334353637383961626364656630313233343536373839616263646566",
+          "dir": false,
+          "mode": 384,
+          "path": "s/nodeadm-api-secret"
+        },
+        {
+          "data": "726f6c652d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/role-id"
+        },
+        {
+          "data": "7365637265742d310a",
+          "dir": false,
+          "mode": 384,
+          "path": "s/secret-id"
+        }
+      ],
+      "log": [
+        "VAULT_ADDR must not carry user information"
+      ],
+      "name": "url_refusals_in_order"
     },
     {
       "derived": {

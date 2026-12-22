@@ -573,14 +573,18 @@ func vtCalls() []vtCase {
 	for _, tk := range []string{"", "s.abc", "\x01", "é", "a b", "a\tb", "\u00a0", "\u2028", "x\x7f", "\xff"} {
 		add("token_"+hexs(tk), vtAddr, hexs(tk), one(vtRead("a")), vtJSON(403, `{"errors":["denied"]}`))
 	}
-	// Addresses: NewClient's ParseAddress, the request URL, userinfo.
-	for _, a := range []string{"http://$HOSTPORT/", "http://$HOSTPORT/pre", "http://$HOSTPORT/pre/", "http://$HOSTPORT/a%20b/", "http://u:p%40ss@$HOSTPORT", "http://u@$HOSTPORT",
+	// Addresses: NewClient's ParseAddress, the request URL. main() refuses
+	// an address that doesn't parse or carries user information before any
+	// Vault call (startupURLProblem), so those are not vectors: unreachable.
+	reachable := func(a string) bool { return startupURLProblem("VAULT_ADDR", a) == "" }
+	for _, a := range []string{"http://$HOSTPORT/", "http://$HOSTPORT/pre", "http://$HOSTPORT/pre/", "http://$HOSTPORT/a%20b/",
 		"http://localhost:$PORT", "HTTP://$HOSTPORT", "http://$HOSTPORT?q=1", "http://$HOSTPORT#frag", "http://$HOSTPORT/v1"} {
 		add("addr_"+hexs(a), a, vtToken, one(vtRead("pki_int/cert/ca")), vtJSON(403, `{"errors":["denied"]}`))
 	}
-	add("addr_userinfo_refused", "http://u:pw@127.0.0.1:1", vtToken, one(vtRead("a")))
 	for _, a := range []string{"http://[::1", "127.0.0.1:8200", "ftp://$HOSTPORT", "http://", "", "vault:8200", "http://a b", "http://%zz", "http:///v1", " http://x"} {
-		add("addr_bad_"+hexs(a), a, vtToken, one(vtRead("a")))
+		if reachable(a) {
+			add("addr_bad_"+hexs(a), a, vtToken, one(vtRead("a")))
+		}
 	}
 	// The ParseSecret corpus (a 200 read).
 	for i, b := range vtParseBodies() {

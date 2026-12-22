@@ -9051,84 +9051,6 @@
       "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
     },
     {
-      "addr": "http://u:p%40ss@$HOSTPORT",
-      "answers": [
-        {
-          "close": false,
-          "segments": [
-            {
-              "data": "485454502f312e312034303320466f7262696464656e0d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a436f6e74656e742d4c656e6774683a2032310d0a0d0a7b226572726f7273223a5b2264656e696564225d7d",
-              "delay_ms": 0
-            }
-          ]
-        }
-      ],
-      "connections": 1,
-      "name": "addr_687474703a2f2f753a7025343073734024484f5354504f5254",
-      "new_client_err": "",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "706b695f696e742f636572742f6361"
-        }
-      ],
-      "requests": [
-        {
-          "body": "",
-          "head": "474554202f76312f706b695f696e742f636572742f636120485454502f312e310d0a486f73743a2024484f5354504f52540d0a557365722d4167656e743a20476f2d687474702d636c69656e742f312e310d0a417574686f72697a6174696f6e3a204261736963206454707751484e7a0d0a582d5661756c742d526571756573743a20747275650d0a582d5661756c742d546f6b656e3a20732e656e726f6c6c2d666978747572652d746f6b656e0d0a4163636570742d456e636f64696e673a20677a69700d0a0d0a"
-        }
-      ],
-      "results": [
-        {
-          "err": "4572726f72206d616b696e672041504920726571756573742e0a0a55524c3a2047455420687474703a2f2f753a7025343073734024484f5354504f52542f76312f706b695f696e742f636572742f63610a436f64653a203430332e204572726f72733a0a0a2a2064656e696564",
-          "is_err": true,
-          "secret": null,
-          "status": 403
-        }
-      ],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
-      "addr": "http://u@$HOSTPORT",
-      "answers": [
-        {
-          "close": false,
-          "segments": [
-            {
-              "data": "485454502f312e312034303320466f7262696464656e0d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a436f6e74656e742d4c656e6774683a2032310d0a0d0a7b226572726f7273223a5b2264656e696564225d7d",
-              "delay_ms": 0
-            }
-          ]
-        }
-      ],
-      "connections": 1,
-      "name": "addr_687474703a2f2f754024484f5354504f5254",
-      "new_client_err": "",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "706b695f696e742f636572742f6361"
-        }
-      ],
-      "requests": [
-        {
-          "body": "",
-          "head": "474554202f76312f706b695f696e742f636572742f636120485454502f312e310d0a486f73743a2024484f5354504f52540d0a557365722d4167656e743a20476f2d687474702d636c69656e742f312e310d0a417574686f72697a6174696f6e3a2042617369632064546f3d0d0a582d5661756c742d526571756573743a20747275650d0a582d5661756c742d546f6b656e3a20732e656e726f6c6c2d666978747572652d746f6b656e0d0a4163636570742d456e636f64696e673a20677a69700d0a0d0a"
-        }
-      ],
-      "results": [
-        {
-          "err": "4572726f72206d616b696e672041504920726571756573742e0a0a55524c3a2047455420687474703a2f2f754024484f5354504f52542f76312f706b695f696e742f636572742f63610a436f64653a203430332e204572726f72733a0a0a2a2064656e696564",
-          "is_err": true,
-          "secret": null,
-          "status": 403
-        }
-      ],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
       "addr": "http://localhost:$PORT",
       "answers": [
         {
@@ -9324,64 +9246,6 @@
       "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
     },
     {
-      "addr": "http://u:pw@127.0.0.1:1",
-      "answers": null,
-      "connections": 0,
-      "name": "addr_userinfo_refused",
-      "new_client_err": "",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "61"
-        }
-      ],
-      "requests": [],
-      "results": [
-        {
-          "err": "4765742022687474703a2f2f753a2a2a2a403132372e302e302e313a312f76312f61223a206469616c20746370203132372e302e302e313a313a20636f6e6e6563743a20636f6e6e656374696f6e2072656675736564",
-          "is_err": true,
-          "secret": null,
-          "status": 0
-        }
-      ],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
-      "addr": "http://[::1",
-      "answers": null,
-      "connections": 0,
-      "name": "addr_bad_687474703a2f2f5b3a3a31",
-      "new_client_err": "70617273652022687474703a2f2f5b3a3a31223a206d697373696e6720275d2720696e20686f7374",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "61"
-        }
-      ],
-      "requests": [],
-      "results": [],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
-      "addr": "127.0.0.1:8200",
-      "answers": null,
-      "connections": 0,
-      "name": "addr_bad_3132372e302e302e313a38323030",
-      "new_client_err": "706172736520223132372e302e302e313a38323030223a2066697273742070617468207365676d656e7420696e2055524c2063616e6e6f7420636f6e7461696e20636f6c6f6e",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "61"
-        }
-      ],
-      "requests": [],
-      "results": [],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
       "addr": "ftp://$HOSTPORT",
       "answers": null,
       "connections": 0,
@@ -9478,40 +9342,6 @@
       "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
     },
     {
-      "addr": "http://a b",
-      "answers": null,
-      "connections": 0,
-      "name": "addr_bad_687474703a2f2f612062",
-      "new_client_err": "70617273652022687474703a2f2f612062223a20696e76616c6964206368617261637465722022202220696e20686f7374206e616d65",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "61"
-        }
-      ],
-      "requests": [],
-      "results": [],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
-      "addr": "http://%zz",
-      "answers": null,
-      "connections": 0,
-      "name": "addr_bad_687474703a2f2f257a7a",
-      "new_client_err": "70617273652022687474703a2f2f257a7a223a20696e76616c69642055524c206573636170652022257a7a22",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "61"
-        }
-      ],
-      "requests": [],
-      "results": [],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
       "addr": "http:///v1",
       "answers": null,
       "connections": 0,
@@ -9533,23 +9363,6 @@
           "status": 0
         }
       ],
-      "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
-    },
-    {
-      "addr": " http://x",
-      "answers": null,
-      "connections": 0,
-      "name": "addr_bad_20687474703a2f2f78",
-      "new_client_err": "7061727365202220687474703a2f2f78223a2066697273742070617468207365676d656e7420696e2055524c2063616e6e6f7420636f6e7461696e20636f6c6f6e",
-      "ops": [
-        {
-          "deadline_ms": 0,
-          "op": "read",
-          "path": "61"
-        }
-      ],
-      "requests": [],
-      "results": [],
       "token": "732e656e726f6c6c2d666978747572652d746f6b656e"
     },
     {

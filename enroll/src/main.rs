@@ -30,7 +30,7 @@ fn serve() -> i32 {
         Ok(r) => r,
         Err(e) => {
             // log.Fatal's shape: one line, exit 1.
-            log::printf(&format!("enroll: {e}"));
+            log::printf(&e.log_line());
             return 1;
         }
     };

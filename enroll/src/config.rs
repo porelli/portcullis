@@ -109,14 +109,61 @@ pub enum StartupError {
     /// An env value Go uses as a string is not UTF-8 (recorded; the value
     /// is never printed).
     NotUtf8(&'static str),
+    /// A URL setting (VAULT_ADDR, LLDAP_URL, KEYCLOAK_URL) that url.Parse
+    /// refuses (main.go `startupURLProblem`; the value is never printed).
+    NotUrl(&'static str),
+    /// A URL setting with user information (main.go `startupURLProblem`:
+    /// its password would reach logs and error texts).
+    UrlUserinfo(&'static str),
+}
+
+impl StartupError {
+    /// The line main logs before exit 1: main.go's `log.Fatal` text for
+    /// the URL refusals, `enroll: <text>` for the recorded D13 one.
+    pub fn log_line(&self) -> String {
+        match self {
+            StartupError::NotUtf8(_) => format!("enroll: {self}"),
+            StartupError::NotUrl(_) | StartupError::UrlUserinfo(_) => self.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StartupError::NotUtf8(key) => write!(f, "{key} is not valid UTF-8"),
+            StartupError::NotUrl(key) => write!(f, "{key} is not a valid URL"),
+            StartupError::UrlUserinfo(key) => write!(f, "{key} must not carry user information"),
         }
     }
+}
+
+/// main.go `startupURLProblem`: the URL must parse (url.Parse) and carry
+/// no user information.
+pub fn startup_url_check(name: &'static str, raw: &str) -> Result<(), StartupError> {
+    match gocompat::url::parse(raw.as_bytes()) {
+        Err(_) => Err(StartupError::NotUrl(name)),
+        Ok(u) if u.user.is_some() => Err(StartupError::UrlUserinfo(name)),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// main.go `ldapURLProblem`: LLDAP_URL as go-ldap's parseLDAPURL reads
+/// it (an `ldapi://` host is path-unescaped, an '@' in it is the user
+/// information there).
+pub fn ldap_url_check(raw: &str) -> Result<(), StartupError> {
+    const LDAPI: &str = "ldapi://";
+    let Some(rest) = raw.strip_prefix(LDAPI) else {
+        return startup_url_check("LLDAP_URL", raw);
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    if gocompat::url::path_unescape(host.as_bytes()).is_err() {
+        return Err(StartupError::NotUrl("LLDAP_URL"));
+    }
+    if host.contains('@') {
+        return Err(StartupError::UrlUserinfo("LLDAP_URL"));
+    }
+    Ok(())
 }
 
 impl std::error::Error for StartupError {}
@@ -344,6 +391,11 @@ pub fn load(get: GetEnv<'_>, read: ReadFile<'_>) -> Result<(Config, Vec<String>)
     let gate_map_file = env_or(get, "GATE_MAP_FILE", "/etc/group-gate/map.conf")?;
     let invite_oidc_addr = env_or(get, "INVITE_OIDC_ADDR", ":8445")?;
     let extra_groups = get("INVITE_PROTECTED_GROUPS").unwrap_or_default();
+    // main.go: right after loadConfig, before any other line (security
+    // fix: a password in one of these would reach logs and error texts).
+    startup_url_check("VAULT_ADDR", &vault_addr)?;
+    ldap_url_check(&ldap_url)?;
+    startup_url_check("KEYCLOAK_URL", &keycloak_url)?;
 
     let mut lines = Vec::new();
     let in_dir = |name: &str| format!("{secrets_dir}/{name}");

@@ -213,7 +213,12 @@ impl VaultAuth {
                 l.extend_from_slice(e.text_bytes());
                 l
             }
-            Ok(_) => format!("Vault AppRole login OK ({})", self.addr).into_bytes(),
+            Ok(_) => {
+                let mut l = b"Vault AppRole login OK (".to_vec();
+                l.extend_from_slice(&crate::vault::addr_for_log(&self.addr));
+                l.push(b')');
+                l
+            }
         }
     }
 }

@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -147,6 +148,20 @@ func startupCases() []startupCase {
 		{Name: "vault_login_connection_refused", Files: files, Env: base(nil)},
 		{Name: "vault_addr_unparsable", Env: vaultAt("http://[::1")},
 		{Name: "vault_addr_no_host", Files: files, Env: vaultAt("http:///v1")},
+		// Start-up refusals of a URL setting (security fix): the value — the
+		// RDSECRET marker — never in the log.
+		{Name: "vault_addr_userinfo_refused", Files: files, Env: vaultAt("http://user:RDSECRETVAULT@vault:8200")},
+		{Name: "vault_addr_user_only_refused", Files: files, Env: vaultAt("http://RDSECRETVAULT@vault:8200")},
+		{Name: "vault_addr_empty_user_refused", Files: files, Env: vaultAt("http://:RDSECRETVAULT@vault:8200")},
+		{Name: "vault_addr_unparsable_userinfo", Files: files, Env: vaultAt("http://user:RDSECRETVAULT@[::1")},
+		{Name: "ldap_url_userinfo_refused", Files: files, Env: base(map[string]string{"LLDAP_URL": "ldap://uid=svc:RDSECRETLDAP@lldap:3890"})},
+		{Name: "ldap_url_unparsable", Files: files, Env: base(map[string]string{"LLDAP_URL": "ldap://u:RDSECRETLDAP@%zz"})},
+		{Name: "ldapi_url_userinfo_refused", Files: files, Env: base(map[string]string{"LLDAP_URL": "ldapi://u:RDSECRETLDAP@%2Frun%2Fldapi"})},
+		{Name: "ldapi_url_bad_escape", Files: files, Env: base(map[string]string{"LLDAP_URL": "ldapi://RDSECRETLDAP%zz"})},
+		{Name: "ldapi_url_ok", Files: files, Env: base(map[string]string{"LLDAP_URL": "ldapi://%2Frun%2Fslapd%2Fldapi"})},
+		{Name: "keycloak_url_userinfo_refused", Files: files, Env: base(map[string]string{"KEYCLOAK_URL": "http://kc:RDSECRETKC@keycloak:8080"})},
+		{Name: "keycloak_url_unparsable", Files: files, Env: base(map[string]string{"KEYCLOAK_URL": "http://u:RDSECRETKC@[::1"})},
+		{Name: "url_refusals_in_order", Files: files, Env: base(map[string]string{"VAULT_ADDR": "http://RDSECRETVAULT@v", "LLDAP_URL": "ldap://RDSECRETLDAP@l", "KEYCLOAK_URL": "http://RDSECRETKC@k"})},
 		{Name: "defaults", Env: map[string]string{}},
 		{Name: "empty_values_are_defaults", Env: empty},
 		{Name: "all_set", Files: with(secrets(good, good+"x", "\n "+good+" \n"), file("map.conf", "hub=hub_admins\n")), Env: all},
@@ -185,7 +200,10 @@ func startupCases() []startupCase {
 
 // startupMain runs the real main() for c and returns its log lines (the
 // timestamps cut) up to and including "Domain: …".
-func startupMain(t *testing.T, env []string) []string {
+// startupMain runs main() under env and returns its log lines up to the
+// Domain line, or every line when main exits first (fatal: a log.Fatal
+// start-up refusal, exit 1).
+func startupMain(t *testing.T, env []string) (out []string, fatal bool) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestOracleStartupMain$", "-test.count=1")
 	cmd.Env = append(env, "ENROLL_ORACLE_MAIN=1")
@@ -210,13 +228,17 @@ func startupMain(t *testing.T, env []string) []string {
 		close(lines)
 	}()
 	stamp := regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d `)
-	var out []string
 	timeout := time.After(20 * time.Second)
 	for {
 		select {
 		case l, ok := <-lines:
 			if !ok {
-				t.Fatalf("startup: main exited before its Domain line: %q", out)
+				err := cmd.Wait()
+				var ee *exec.ExitError
+				if len(out) == 0 || !errors.As(err, &ee) || ee.ExitCode() != 1 {
+					t.Fatalf("startup: main exited before its Domain line (%v): %q", err, out)
+				}
+				return out, true
 			}
 			if !stamp.MatchString(l) {
 				// A message with newlines (a Vault ResponseError) goes on.
@@ -232,7 +254,7 @@ func startupMain(t *testing.T, env []string) []string {
 			}
 			out = append(out, msg)
 			if strings.HasPrefix(msg, "Domain: ") {
-				return out
+				return out, false
 			}
 		case <-timeout:
 			t.Fatalf("startup: no Domain line within 20 s: %q", out)
@@ -253,6 +275,7 @@ func generateStartup(t *testing.T) {
 		startupCase
 		Derived       startupDerived `json:"derived"`
 		Log           []string       `json:"log"`
+		Fatal         bool           `json:"fatal,omitempty"` // main refused to start (log.Fatal, exit 1)
 		VaultRequests []vtRequest    `json:"vault_requests,omitempty"`
 	}
 	var res []out
@@ -331,10 +354,16 @@ func generateStartup(t *testing.T) {
 		}
 		sort.Strings(dv.ProtectedGroups)
 		var log []string
-		for _, l := range startupMain(t, env) {
+		lines, fatal := startupMain(t, env)
+		for _, l := range lines {
 			log = append(log, sub(l))
 		}
-		o := out{startupCase: c, Derived: dv, Log: log}
+		for _, l := range log {
+			if strings.Contains(l, "RDSECRET") {
+				t.Fatalf("startup %s: a secret marker in the log: %q", c.Name, l)
+			}
+		}
+		o := out{startupCase: c, Derived: dv, Log: log, Fatal: fatal}
 		if srv != nil {
 			srv.close()
 			srv.mu.Lock()

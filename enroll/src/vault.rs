@@ -534,7 +534,7 @@ impl Raw {
         t.extend_from_slice(b"URL: ");
         t.extend_from_slice(self.method.as_bytes());
         t.push(b' ');
-        t.extend_from_slice(&self.url.string());
+        t.extend_from_slice(&url_text(&self.url));
         t.extend_from_slice(
             format!(
                 "\nCode: {}. {}:\n\n",
@@ -561,6 +561,24 @@ impl Raw {
     }
 }
 
+/// Every text built from a Vault URL goes through here: Go net/http's
+/// `stripPassword` (a password shows as `***`), so no error text or log
+/// line can print one — even a redirect's Location with user information.
+pub fn url_text(u: &Url) -> Vec<u8> {
+    goclient::strip_password(u)
+}
+
+/// The address as main.go's `Vault AppRole login OK (%s)` prints it (as
+/// given), or `url_text` of it if it ever held user information (refused
+/// at start-up; defence in depth), or a fixed text if it doesn't parse.
+pub fn addr_for_log(addr: &str) -> Vec<u8> {
+    match gocompat::url::parse(addr.as_bytes()) {
+        Ok(u) if u.user.is_none() => addr.as_bytes().to_vec(),
+        Ok(u) => url_text(&u),
+        Err(_) => b"<VAULT_ADDR is not a valid URL>".to_vec(),
+    }
+}
+
 /// One vault.Client (its own connection pool, as enroll makes one per
 /// vaultAuth.client call).
 pub struct Vault {
@@ -578,7 +596,17 @@ impl Vault {
                 "enroll: unix:// Vault addresses are not supported",
             ));
         }
-        let u = gocompat::url::parse(addr.as_bytes()).map_err(VaultError::new)?;
+        // main refuses both at start-up (config::startup_url_check), so
+        // these are defence in depth; the texts never hold the address
+        // (Go's parse error quotes it, and userinfo would put a password
+        // into every error text).
+        let u = gocompat::url::parse(addr.as_bytes())
+            .map_err(|_| VaultError::new("VAULT_ADDR is not a valid URL"))?;
+        if u.user.is_some() {
+            return Err(VaultError::new(
+                "VAULT_ADDR must not carry user information",
+            ));
+        }
         Ok(Vault {
             addr: u,
             transport: Transport::default(),
@@ -604,7 +632,8 @@ impl Vault {
         req_path.extend_from_slice(path);
         let mut url = Url {
             scheme: self.addr.scheme.clone(),
-            user: self.addr.user.clone(),
+            // Vault::new refused an address with user information.
+            user: None,
             host: self.addr.host.clone(),
             path: path_join(&self.addr.path, &req_path),
             ..Url::default()
@@ -792,6 +821,48 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Defence in depth behind main's start-up refusal: no text built
+    /// from a Vault address can print its password or the raw value.
+    #[test]
+    fn address_texts_never_print_a_password() {
+        for (addr, want) in [
+            (
+                "http://u:RDSECRETVAULT@vault:8200",
+                "VAULT_ADDR must not carry user information",
+            ),
+            (
+                "http://RDSECRETVAULT@vault:8200",
+                "VAULT_ADDR must not carry user information",
+            ),
+            (
+                "http://u:RDSECRETVAULT@[::1",
+                "VAULT_ADDR is not a valid URL",
+            ),
+        ] {
+            assert_eq!(
+                Vault::new(addr).err().map(|e| e.text()),
+                Some(want.to_string())
+            );
+        }
+        let u = gocompat::url::parse(b"http://u:RDSECRETVAULT@vault:8200/v1/a");
+        assert_eq!(
+            u.map(|u| url_text(&u)),
+            Ok(b"http://u:***@vault:8200/v1/a".to_vec())
+        );
+        assert_eq!(
+            addr_for_log("http://vault:8200//pre/"),
+            b"http://vault:8200//pre/"
+        );
+        assert_eq!(
+            addr_for_log("http://u:RDSECRETVAULT@vault:8200"),
+            b"http://u:***@vault:8200"
+        );
+        assert_eq!(
+            addr_for_log("http://u:RDSECRETVAULT@[::1"),
+            b"<VAULT_ADDR is not a valid URL>"
+        );
+    }
 
     #[test]
     fn errorf_noargs_is_gos() {

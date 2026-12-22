@@ -361,3 +361,113 @@ fn healthcheck_ok_and_down() {
         "{req:?}"
     );
 }
+
+fn run_env(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_enroll"))
+        .args(args)
+        .env_clear()
+        .envs(env.iter().copied())
+        .output()
+        .expect("run enroll");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// main.go's start-up URL refusal (security fix): a URL setting with user
+/// information or one that doesn't parse exits 1 with the one fixed line,
+/// and the value (the RDSECRET marker) is nowhere in the output — neither
+/// when serving nor from the healthcheck.
+#[test]
+fn serve_refuses_url_credentials() {
+    let stamp = |l: &str| {
+        let b = l.as_bytes();
+        b.len() > 20 && b[4] == b'/' && b[7] == b'/' && b[10] == b' ' && b[19] == b' '
+    };
+    for (key, value, want) in [
+        (
+            "VAULT_ADDR",
+            "http://user:RDSECRETVAULT@vault:8200",
+            "VAULT_ADDR must not carry user information",
+        ),
+        (
+            "VAULT_ADDR",
+            "http://RDSECRETVAULT@vault:8200",
+            "VAULT_ADDR must not carry user information",
+        ),
+        (
+            "VAULT_ADDR",
+            "http://:RDSECRETVAULT@vault:8200",
+            "VAULT_ADDR must not carry user information",
+        ),
+        (
+            "VAULT_ADDR",
+            "http://user:RDSECRETVAULT@[::1",
+            "VAULT_ADDR is not a valid URL",
+        ),
+        (
+            "VAULT_ADDR",
+            "http://RDSECRET VAULT@vault:8200",
+            "VAULT_ADDR is not a valid URL",
+        ),
+        (
+            "LLDAP_URL",
+            "ldap://uid=svc:RDSECRETLDAP@lldap:3890",
+            "LLDAP_URL must not carry user information",
+        ),
+        (
+            "LLDAP_URL",
+            "ldaps://RDSECRETLDAP@lldap:6360",
+            "LLDAP_URL must not carry user information",
+        ),
+        (
+            "LLDAP_URL",
+            "ldap://u:RDSECRETLDAP@%zz",
+            "LLDAP_URL is not a valid URL",
+        ),
+        (
+            "LLDAP_URL",
+            "ldapi://u:RDSECRETLDAP@%2Frun%2Fldapi",
+            "LLDAP_URL must not carry user information",
+        ),
+        (
+            "LLDAP_URL",
+            "ldapi://RDSECRETLDAP%zz",
+            "LLDAP_URL is not a valid URL",
+        ),
+        (
+            "KEYCLOAK_URL",
+            "http://kc:RDSECRETKC@keycloak:8080",
+            "KEYCLOAK_URL must not carry user information",
+        ),
+        (
+            "KEYCLOAK_URL",
+            "http://RDSECRETKC@keycloak:8080",
+            "KEYCLOAK_URL must not carry user information",
+        ),
+        (
+            "KEYCLOAK_URL",
+            "http://u:RDSECRETKC@[::1",
+            "KEYCLOAK_URL is not a valid URL",
+        ),
+    ] {
+        let (code, out, err) = run_env(&[], &[(key, value)]);
+        assert_eq!(code, Some(1), "{want}");
+        let lines: Vec<&str> = err.lines().collect();
+        assert!(
+            lines.len() == 1 && stamp(lines[0]) && &lines[0][20..] == want,
+            "{want}: {lines:?}"
+        );
+        assert!(
+            !(out + &err).contains("RDSECRET"),
+            "{want}: the value reached the output"
+        );
+        let (_, out, err) = run_env(&["healthcheck"], &[(key, value)]);
+        assert!(
+            !(out + &err).contains("RDSECRET"),
+            "healthcheck: the value reached the output"
+        );
+    }
+}
