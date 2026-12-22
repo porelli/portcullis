@@ -49,7 +49,7 @@ pub fn random_token(c: &dyn InviteCrypto, n: usize) -> Result<Zeroizing<String>,
     Ok(Zeroizing::new(gocompat::base64::url_nopad_encode(&b)))
 }
 
-/// How many candidate scalars [`RustCrypto::generate_with`] draws before
+/// How many candidate scalars `RustCrypto::keygen` draws before
 /// it gives up: a uniform 32-byte value is outside [1, n) with
 /// probability below 2^-32, so this bound is only ever reached by a
 /// broken source, which then fails closed.
@@ -77,20 +77,33 @@ impl RustCrypto {
     /// no service (Go: `newInviteService` returns the error and main
     /// stops), never a weak key.
     pub fn generate() -> Result<RustCrypto, RngError> {
-        RustCrypto::generate_with(&mut os_random)
+        RustCrypto::keygen(&mut os_random)
     }
 
-    /// [`RustCrypto::generate`] with the random source given: rejection
-    /// sampling of a 32-byte big-endian scalar in [1, n) (a value outside
-    /// is drawn again, up to [`KEYGEN_TRIES`] times). Tests inject a
-    /// failing source here.
+    /// [`RustCrypto::generate`] with the random source given (test hook).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn generate_with(
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), RngError>,
+    ) -> Result<RustCrypto, RngError> {
+        RustCrypto::keygen(fill)
+    }
+
+    /// The key whose scalar is `d` (test hook: the replay of the Go
+    /// oracle's fixed test key, vectors `jose.json`).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn from_scalar(d: &[u8; 32]) -> Option<RustCrypto> {
+        RustCrypto::with_scalar(d)
+    }
+
+    /// Rejection sampling of a 32-byte big-endian scalar in [1, n): a
+    /// value outside is drawn again, up to [`KEYGEN_TRIES`] times.
+    fn keygen(
         fill: &mut dyn FnMut(&mut [u8]) -> Result<(), RngError>,
     ) -> Result<RustCrypto, RngError> {
         for _ in 0..KEYGEN_TRIES {
             let mut d = Zeroizing::new([0u8; 32]);
             fill(&mut d[..])?;
-            if let Some(c) = RustCrypto::from_scalar(&d) {
+            if let Some(c) = RustCrypto::with_scalar(&d) {
                 return Ok(c);
             }
         }
@@ -98,11 +111,11 @@ impl RustCrypto {
     }
 
     /// The key whose scalar is `d` (32 bytes big-endian), or None when
-    /// `d` is 0 or not below the group order. Used by `generate_with` and
-    /// by the replay of the Go oracle's fixed test key (vectors
-    /// `jose.json`).
-    pub fn from_scalar(d: &[u8; 32]) -> Option<RustCrypto> {
-        let key = SigningKey::from_bytes(&(*d).into()).ok()?;
+    /// `d` is 0 or not below the group order. `d` is borrowed as the
+    /// curve's `FieldBytes` in place (no unzeroed copy of the scalar).
+    fn with_scalar(d: &[u8; 32]) -> Option<RustCrypto> {
+        let fb: &p256::FieldBytes = d.into();
+        let key = SigningKey::from_bytes(fb).ok()?;
         Some(RustCrypto { key })
     }
 }

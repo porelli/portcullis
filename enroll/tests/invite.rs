@@ -1239,6 +1239,11 @@ fn name_not_eligible_at_every_step() {
         assert_eq!(t.dir.group_calls.load(Ordering::SeqCst), 0);
         let logs = t.logs();
         assert!(!logs.contains(u), "{u}: the log names it:\n{logs}");
+        let escaped = String::from_utf8(enroll::gocompat::url::query_escape(u.as_bytes())).unwrap();
+        assert!(
+            !logs.contains(&escaped),
+            "{u}: the log names it escaped ({escaped}):\n{logs}"
+        );
         assert_eq!(
             logs.matches("the username is outside the LLDAP username grammar")
                 .count(),
@@ -1282,6 +1287,119 @@ fn rng_failure_is_the_panic_answer() {
         .logs()
         .contains("ERROR: request handler panicked (POST /internal/invites)"));
     assert!(t.svc.with_state(|s: &mut State| s.invites.is_empty()));
+}
+
+/// The panic answer's shape: 500, Connection: close, no cookie, no
+/// redirect, no token body, the route's guard line.
+fn assert_rng_panic(t: &T, w: &Resp, route: &str) {
+    assert!(
+        w.code == 500 && w.header("Connection") == "close",
+        "{route}: {w:?}"
+    );
+    assert_eq!(w.body, b"internal error\n", "{route}");
+    assert!(
+        w.headers
+            .iter()
+            .all(|(k, _)| !k.eq_ignore_ascii_case("Set-Cookie")),
+        "{route}: {w:?}"
+    );
+    assert_eq!(w.header("Location"), "", "{route}");
+    assert!(
+        t.logs()
+            .contains(&format!("ERROR: request handler panicked ({route})")),
+        "{route}: {}",
+        t.logs()
+    );
+}
+
+/// D23 on the other three steps: the RNG fails after setup. Nothing is
+/// issued; what the step already took stays consumed, as in Go (redeem
+/// burns the invite, authorize removes the redemption, token removes the
+/// code).
+#[test]
+fn rng_failure_at_redeem_authorize_and_token() {
+    // redeem: no redemption cookie.
+    let t = harness();
+    let tok = t.mint("alice");
+    t.crypto.fail_rng.store(true, Ordering::SeqCst);
+    let w = t.redeem(&tok);
+    assert_rng_panic(&t, &w, "POST /invite/{token}");
+    assert!(t.svc.with_state(|s: &mut State| s.redemptions.is_empty()));
+    drop(t);
+
+    // authorize: no code in a redirect.
+    let t = harness();
+    let cookie = t.redeem(&t.mint("alice")).cookie();
+    t.crypto.fail_rng.store(true, Ordering::SeqCst);
+    let w = t.authorize(&t.authz_query(None), Some(&cookie));
+    assert_rng_panic(&t, &w, "GET /invite/authorize");
+    assert!(t.svc.with_state(|s: &mut State| s.codes.is_empty()));
+    drop(t);
+
+    // token: no access token, no id_token.
+    let t = harness();
+    let cookie = t.redeem(&t.mint("alice")).cookie();
+    let cb = t
+        .authorize(&t.authz_query(None), Some(&cookie))
+        .header("Location");
+    t.crypto.fail_rng.store(true, Ordering::SeqCst);
+    let w = t.token_req(TEST_SECRET, VERIFIER, &query_get(&cb, "code"));
+    assert_rng_panic(&t, &w, "POST /oidc/token");
+    let body = String::from_utf8_lossy(&w.body);
+    assert!(
+        !body.contains("access_token") && !body.contains("id_token"),
+        "{body}"
+    );
+    // As Go (invite.go:711): handleToken logs "token issued" after signing
+    // and before randomToken, so the line precedes the panic's line.
+    let logs = t.logs();
+    let issued = logs.find("INVITE token issued user=alice").unwrap();
+    let panicked = logs
+        .find("ERROR: request handler panicked (POST /oidc/token)")
+        .unwrap();
+    assert!(issued < panicked, "{logs}");
+}
+
+/// Plan acceptance #1 from one client IP, as Go: one POST wins (303);
+/// every loser is a 404 that counts one failure for the IP or, once 20
+/// are counted, a 429 that counts none.
+#[test]
+fn redeem_single_use_under_64_concurrent_posts_one_ip() {
+    let t = harness();
+    let tok = t.mint("alice");
+    t.kc.delay_ms.store(300, Ordering::SeqCst);
+    let codes: Vec<u16> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..64)
+            .map(|_| {
+                let (t, tok) = (&t, &tok);
+                sc.spawn(move || {
+                    t.do_(
+                        L::Public,
+                        "POST",
+                        &format!("/invite/{tok}"),
+                        "",
+                        &[
+                            ("Sec-Fetch-Site", "same-origin"),
+                            ("X-Forwarded-For", "192.0.2.77"),
+                        ],
+                    )
+                    .code
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(codes.iter().filter(|&&c| c == 303).count(), 1, "{codes:?}");
+    assert!(
+        codes.iter().all(|&c| c == 303 || c == 404 || c == 429),
+        "{codes:?}"
+    );
+    let n404 = codes.iter().filter(|&&c| c == 404).count();
+    let fails: Vec<(Vec<u8>, usize)> = t
+        .svc
+        .with_state(|s: &mut State| s.fails.iter().map(|(k, v)| (k.clone(), v.len())).collect());
+    assert_eq!(fails, vec![(b"192.0.2.77".to_vec(), n404)], "{codes:?}");
+    assert_eq!(t.svc.with_state(|s: &mut State| s.redemptions.len()), 1);
 }
 
 #[test]
@@ -1746,26 +1864,39 @@ fn jwks_coordinates_keep_leading_zeros() {
 /// `InviteCrypto` implementation.
 #[test]
 fn rust_crypto_is_the_only_implementation() {
-    fn walk(d: &std::path::Path, n: &mut usize) {
+    // Any path to the trait (`crate::invite::crypto::InviteCrypto`),
+    // generics, blanket impls and `Box<…>` targets.
+    let re = pattern(r"impl\b[^{]*\bInviteCrypto\s+for\s+(\S+)");
+    fn walk(d: &std::path::Path, re: &enroll::gocompat::regexp::Pattern, out: &mut Vec<String>) {
         for e in std::fs::read_dir(d).unwrap() {
             let p = e.unwrap().path();
             if p.is_dir() {
-                walk(&p, n);
+                walk(&p, re, out);
             } else if p.extension().is_some_and(|x| x == "rs") {
-                let s = std::fs::read_to_string(&p).unwrap();
-                *n += s.matches("impl InviteCrypto for").count();
-                if s.contains("impl InviteCrypto for") {
-                    assert!(s.contains("impl InviteCrypto for RustCrypto"), "{p:?}");
+                let s = std::fs::read(&p).unwrap();
+                let mut rest: &[u8] = &s;
+                while let Some(m) = re.find_submatch(rest) {
+                    out.push(String::from_utf8_lossy(m[1]).into_owned());
+                    let end = m[0].as_ptr() as usize - rest.as_ptr() as usize + m[0].len();
+                    rest = &rest[end..];
                 }
             }
         }
     }
-    let mut n = 0;
+    let mut targets = vec![];
     walk(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut n,
+        &re,
+        &mut targets,
     );
-    assert_eq!(n, 1);
+    assert_eq!(targets, vec!["RustCrypto".to_string()]);
+    for probe in [
+        "impl crate::invite::crypto::InviteCrypto for Fake {",
+        "impl<T: Send + Sync> InviteCrypto for T {",
+        "impl InviteCrypto for Box<dyn Fn()> {",
+    ] {
+        assert!(re.is_match(probe.as_bytes()), "{probe}");
+    }
 }
 
 /// D23 at start: no key without the CSPRNG. A failing source, or one
