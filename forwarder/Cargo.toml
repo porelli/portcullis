@@ -8,7 +8,7 @@ name = "forwarder"
 path = "src/main.rs"
 
 [dependencies]
-gocompat = { path = "vendor/gocompat" }
+gocompat = { path = "rust-vendor/gocompat" }
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).

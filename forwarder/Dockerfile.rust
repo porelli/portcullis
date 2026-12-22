@@ -32,7 +32,7 @@ RUN ARCH="${TARGETARCH:-$(uname -m)}" && \
 # Copy dependency manifests
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 # The vendored gocompat.
-COPY vendor/ vendor/
+COPY rust-vendor/ rust-vendor/
 
 # The dependencies alone first, against an empty crate: a layer keyed on
 # the manifests, Cargo.lock and the vendored crate (CI's buildx cache

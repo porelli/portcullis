@@ -646,6 +646,7 @@ jobs:
           test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
           CGO_ENABLED=0 go build -o /dev/null .
           CGO_ENABLED=1 go test -race ./...
+          FORWARDER_ORACLE_CHECK=1 go test -run TestOracle ./...
       - name: mailctl unit tests (config, the Hub API guard, the JMAP envelope, the schema snapshot, spam rules; contract §19)
         working-directory: mailctl
         run: |
