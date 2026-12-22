@@ -492,8 +492,10 @@ impl ConnIo {
         self.last_byte = None;
     }
 
-    /// Go `Reader.ReadSlice` (bufio.go:348), the line copied out.
-    pub(crate) async fn read_slice(&mut self, delim: u8) -> (Vec<u8>, Option<Err>) {
+    /// Go `Reader.ReadSlice` (bufio.go:348), the line copied out
+    /// (into zeroizing memory: a request line or a header line can hold a
+    /// token or a secret).
+    pub(crate) async fn read_slice(&mut self, delim: u8) -> (Zeroizing<Vec<u8>>, Option<Err>) {
         let mut s = 0usize; // search start index
         let (line, err);
         loop {
@@ -502,14 +504,14 @@ impl ConnIo {
             let hay = self.buf.get(from..self.w).unwrap_or_default();
             if let Some(i) = hay.iter().position(|&c| c == delim) {
                 let end = from.saturating_add(i).saturating_add(1);
-                line = self.buf.get(self.r..end).unwrap_or_default().to_vec();
+                line = Zeroizing::new(self.buf.get(self.r..end).unwrap_or_default().to_vec());
                 self.r = end;
                 err = None;
                 break;
             }
             // Pending error?
             if self.err.is_some() {
-                line = self.buf.get(self.r..self.w).unwrap_or_default().to_vec();
+                line = Zeroizing::new(self.buf.get(self.r..self.w).unwrap_or_default().to_vec());
                 self.r = self.w;
                 err = self.read_err();
                 break;
@@ -517,7 +519,7 @@ impl ConnIo {
             // Buffer full?
             if self.buffered() >= self.buf.len() {
                 self.r = self.w;
-                line = self.buf.to_vec();
+                line = Zeroizing::new(self.buf.to_vec());
                 err = Some(Err::BufferFull);
                 break;
             }
@@ -533,7 +535,7 @@ impl ConnIo {
 
     /// Go `Reader.ReadLine` (bufio.go:405): the line without its
     /// end-of-line bytes, whether it continues, the error.
-    pub(crate) async fn read_line(&mut self) -> (Vec<u8>, bool, Option<Err>) {
+    pub(crate) async fn read_line(&mut self) -> (Zeroizing<Vec<u8>>, bool, Option<Err>) {
         let (mut line, err) = self.read_slice(b'\n').await;
         if err == Some(Err::BufferFull) {
             // Handle the case where "\r\n" straddles the buffer.
@@ -546,7 +548,7 @@ impl ConnIo {
             return (line, true, None);
         }
         if line.is_empty() {
-            return (Vec::new(), false, err);
+            return (Zeroizing::new(Vec::new()), false, err);
         }
         if line.last() == Some(&b'\n') {
             let drop = if line.len() > 1 && line.get(line.len().saturating_sub(2)) == Some(&b'\r') {
@@ -554,7 +556,8 @@ impl ConnIo {
             } else {
                 1
             };
-            line.truncate(line.len().saturating_sub(drop));
+            let n = line.len().saturating_sub(drop);
+            line.truncate(n);
         }
         (line, false, None)
     }

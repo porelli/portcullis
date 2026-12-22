@@ -14,6 +14,9 @@
 //! url.go:963).
 
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::netip;
 use crate::strconv::quote_bytes;
@@ -248,6 +251,35 @@ pub struct Url {
     pub fragment: Vec<u8>,
     pub raw_fragment: Vec<u8>,
     pub omit_host: bool,
+}
+
+impl Zeroize for Userinfo {
+    fn zeroize(&mut self) {
+        self.username.zeroize();
+        self.password.zeroize();
+        self.password_set = false;
+    }
+}
+
+impl Zeroize for Url {
+    /// Every byte field zeroed and emptied (a request's URL holds the
+    /// setup-link token in its path, the codes in its query).
+    fn zeroize(&mut self) {
+        self.scheme.zeroize();
+        self.opaque.zeroize();
+        if let Some(u) = self.user.as_mut() {
+            u.zeroize();
+        }
+        self.user = None;
+        self.host.zeroize();
+        self.path.zeroize();
+        self.raw_path.zeroize();
+        self.force_query = false;
+        self.raw_query.zeroize();
+        self.fragment.zeroize();
+        self.raw_fragment.zeroize();
+        self.omit_host = false;
+    }
 }
 
 impl Url {
@@ -884,8 +916,60 @@ fn resolve_path(base: &[u8], r: &[u8]) -> Vec<u8> {
 }
 
 /// Go `url.Values` (url.go:892): keys sort as Go's `slices.Sort` of
-/// strings does (bytewise), which `Encode` relies on.
-pub type Values = BTreeMap<Vec<u8>, Vec<Vec<u8>>>;
+/// strings does (bytewise), which `Encode` relies on. A form's or a
+/// query's values can be secrets (codes, verifiers, client secrets):
+/// every key and value is zeroed when the map is dropped. It derefs to
+/// the map.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Values(BTreeMap<Vec<u8>, Vec<Vec<u8>>>);
+
+impl Values {
+    pub fn new() -> Values {
+        Values::default()
+    }
+}
+
+impl Deref for Values {
+    type Target = BTreeMap<Vec<u8>, Vec<Vec<u8>>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Values {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a Values {
+    type Item = (&'a Vec<u8>, &'a Vec<Vec<u8>>);
+    type IntoIter = std::collections::btree_map::Iter<'a, Vec<u8>, Vec<Vec<u8>>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Zeroize for Values {
+    /// Every key and value zeroed, then the map emptied.
+    fn zeroize(&mut self) {
+        let map = std::mem::take(&mut self.0);
+        for (mut k, mut vs) in map {
+            k.zeroize();
+            for v in vs.iter_mut() {
+                v.zeroize();
+            }
+        }
+    }
+}
+
+impl Drop for Values {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Values {}
 
 /// Go `Values.Get` (url.go:898): the first value, or empty.
 pub fn values_get<'a>(v: &'a Values, key: &[u8]) -> &'a [u8] {

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub mod cookie;
 pub mod cop;
@@ -114,9 +114,36 @@ pub fn canonical_mime_header_key(s: &[u8]) -> Vec<u8> {
 /// Go `http.Header` (header.go:24): canonical key → values. Keys iterate
 /// in bytewise order, which is the order Go's `Header.Write` sorts them
 /// into (`sortedKeyValues`). `Debug` shows the keys only: values can hold
-/// credentials.
+/// credentials (a bearer, a cookie, a code in a Location), so every value
+/// is zeroed when the map is dropped and when `set`, `del` or
+/// `insert_raw` replace it.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Header(BTreeMap<Vec<u8>, Vec<Vec<u8>>>);
+
+/// Zeroes every value of `vs` (its bytes and spare capacity).
+fn zeroize_values(vs: &mut [Vec<u8>]) {
+    for v in vs.iter_mut() {
+        v.zeroize();
+    }
+}
+
+impl Zeroize for Header {
+    /// Every value zeroed, then the map emptied.
+    fn zeroize(&mut self) {
+        for vs in self.0.values_mut() {
+            zeroize_values(vs);
+        }
+        self.0.clear();
+    }
+}
+
+impl Drop for Header {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Header {}
 
 impl fmt::Debug for Header {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -150,21 +177,24 @@ impl Header {
 
     /// Go `Header.Set` (header.go:39).
     pub fn set(&mut self, key: &[u8], value: &[u8]) {
-        self.0
-            .insert(canonical_mime_header_key(key), vec![value.to_vec()]);
+        if let Some(mut old) = self
+            .0
+            .insert(canonical_mime_header_key(key), vec![value.to_vec()])
+        {
+            zeroize_values(&mut old);
+        }
     }
 
     /// Go `Header.Add` (header.go:30).
     pub fn add(&mut self, key: &[u8], value: &[u8]) {
-        self.0
-            .entry(canonical_mime_header_key(key))
-            .or_default()
-            .push(value.to_vec());
+        self.add_raw(canonical_mime_header_key(key), value.to_vec());
     }
 
     /// Go `Header.Del` (header.go:80).
     pub fn del(&mut self, key: &[u8]) {
-        self.0.remove(&canonical_mime_header_key(key));
+        if let Some(mut old) = self.0.remove(&canonical_mime_header_key(key)) {
+            zeroize_values(&mut old);
+        }
     }
 
     /// Go `h[key]` with the key as given (no canonicalisation).
@@ -174,7 +204,9 @@ impl Header {
 
     /// Go `h[key] = values` with the key as given.
     pub fn insert_raw(&mut self, key: Vec<u8>, values: Vec<Vec<u8>>) {
-        self.0.insert(key, values);
+        if let Some(mut old) = self.0.insert(key, values) {
+            zeroize_values(&mut old);
+        }
     }
 
     /// Go `_, ok := h[key]` with the key as given.
@@ -184,6 +216,8 @@ impl Header {
 
     /// Go `h[key] = append(h[key], value)` with the key as given.
     pub fn add_raw(&mut self, key: Vec<u8>, value: Vec<u8>) {
+        // A growth of the list moves the values' (pointer, length) slots
+        // only, never their bytes.
         self.0.entry(key).or_default().push(value);
     }
 

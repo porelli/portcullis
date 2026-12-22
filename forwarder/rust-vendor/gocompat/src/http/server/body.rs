@@ -144,7 +144,7 @@ fn len_i64(n: usize) -> i64 {
 
 impl ConnIo {
     /// Go `readChunkLine` (chunked.go:136).
-    async fn read_chunk_line(&mut self) -> Result<Vec<u8>, Err> {
+    async fn read_chunk_line(&mut self) -> Result<Zeroizing<Vec<u8>>, Err> {
         let (mut p, err) = self.read_slice(b'\n').await;
         if let Some(e) = err {
             // We always know when EOF is coming. If the caller asked for
@@ -164,7 +164,8 @@ impl ConnIo {
             }
             Some(_) => {}
         }
-        p.truncate(p.len().saturating_sub(2)); // trim CRLF
+        let n = p.len().saturating_sub(2);
+        p.truncate(n); // trim CRLF
         if p.len() >= MAX_LINE_LENGTH {
             return Err(Err::Text("header line too long".to_string()));
         }

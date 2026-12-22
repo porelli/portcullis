@@ -4,7 +4,9 @@
 //! `upcomingHeaderKeys`' buffer load (:630), `mustHaveFieldNameColon`
 //! (:619) and `validHeaderValueByte` (:733).
 
-use super::conn_io::{ConnIo, Err};
+use zeroize::Zeroizing;
+
+use super::conn_io::{zeroizing_extend, ConnIo, Err};
 use crate::http::{canonical_mime_header_key_checked, Header};
 use crate::strconv::quote_bytes;
 
@@ -43,15 +45,16 @@ fn len_i64(n: usize) -> i64 {
 
 impl ConnIo {
     /// Go `Reader.readLineSlice` (reader.go:60); `lim` < 0 = no limit.
-    pub(crate) async fn read_line_slice(&mut self, lim: i64) -> Result<Vec<u8>, Err> {
-        let mut line: Option<Vec<u8>> = None;
+    /// The line is in zeroizing memory (it can hold a token or a secret).
+    pub(crate) async fn read_line_slice(&mut self, lim: i64) -> Result<Zeroizing<Vec<u8>>, Err> {
+        let mut line: Option<Zeroizing<Vec<u8>>> = None;
         loop {
             let (l, more, err) = self.read_line().await;
             if let Some(e) = err {
                 return Err(e);
             }
             // Avoid unlimited growth of the line.
-            let have = line.as_ref().map_or(0, Vec::len);
+            let have = line.as_ref().map_or(0, |l| l.len());
             if lim >= 0 && len_i64(have).saturating_add(len_i64(l.len())) > lim {
                 return Err(Err::MessageTooLarge);
             }
@@ -61,7 +64,7 @@ impl ConnIo {
             }
             // Go's append(nil, empty...) stays nil.
             if line.is_some() || !l.is_empty() {
-                line.get_or_insert_with(Vec::new).extend_from_slice(&l);
+                zeroizing_extend(line.get_or_insert_with(Zeroizing::default), &l);
             }
             if !more {
                 break;
@@ -76,7 +79,7 @@ impl ConnIo {
         &mut self,
         lim: i64,
         colon: bool,
-    ) -> Result<Vec<u8>, Err> {
+    ) -> Result<Zeroizing<Vec<u8>>, Err> {
         // Read the first line.
         let line = self.read_line_slice(lim).await?;
         if line.is_empty() {
@@ -99,26 +102,26 @@ impl ConnIo {
             let peek = self.window(k);
             let first = peek.first().copied();
             if first.is_some_and(|c| is_ascii_letter(c) || c == b'\n') || peek == b"\r\n" {
-                return Ok(trim(&line).to_vec());
+                return Ok(Zeroizing::new(trim(&line).to_vec()));
             }
         }
 
         // ReadByte or the next readLineSlice will flush the read buffer;
         // copy the slice into buf.
-        let mut buf = trim(&line).to_vec();
+        let mut buf = Zeroizing::new(trim(&line).to_vec());
         let mut lim = if lim < 0 { i64::MAX } else { lim };
         lim = lim.saturating_sub(len_i64(buf.len()));
 
         // Read continuation lines.
         while self.skip_space().await > 0 {
-            buf.push(b' ');
+            zeroizing_extend(&mut buf, b" ");
             if len_i64(buf.len()) >= lim {
                 return Err(Err::MessageTooLarge);
             }
             let line = self
                 .read_line_slice(lim.saturating_sub(len_i64(buf.len())))
                 .await?;
-            buf.extend_from_slice(trim(&line));
+            zeroizing_extend(&mut buf, trim(&line));
         }
         Ok(buf)
     }

@@ -43,6 +43,19 @@ pub struct Request {
     pub ctx: Ctx,
 }
 
+/// The request target, its URL and its header hold the setup-link token,
+/// codes and secrets: they are zeroed when the request is dropped (the
+/// header map zeroes its own values).
+impl Drop for Request {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.request_uri.zeroize();
+        self.url.zeroize();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for Request {}
+
 impl Request {
     /// Go `Request.ProtoAtLeast` (request.go:422).
     pub fn proto_at_least(&self, major: u64, minor: u64) -> bool {
@@ -401,6 +414,7 @@ impl ConnIo {
         let Some((method, request_uri, proto)) = parse_request_line(s) else {
             return Err(bad_string("malformed HTTP request", s));
         };
+        let mut request_uri = zeroize::Zeroizing::new(request_uri);
         if !is_token(&method) {
             return Err(bad_string("invalid method", &method));
         }
@@ -414,7 +428,7 @@ impl ConnIo {
         let just_authority = method == b"CONNECT" && !request_uri.starts_with(b"/");
         let mut rawurl = request_uri.clone();
         if just_authority {
-            rawurl = [b"http://".as_slice(), &request_uri].concat();
+            rawurl = zeroize::Zeroizing::new([b"http://".as_slice(), &request_uri].concat());
         }
         let mut url = crate::url::parse_request_uri(&rawurl).map_err(Err::Text)?;
         if just_authority {
@@ -516,7 +530,7 @@ impl ConnIo {
         let header_len = header.len();
         let mut req = Request {
             method,
-            request_uri,
+            request_uri: std::mem::take(&mut *request_uri),
             url,
             proto,
             proto_major,
