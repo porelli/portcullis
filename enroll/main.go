@@ -12,6 +12,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -77,6 +78,41 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// startupURLProblem is the start-up refusal of a URL setting, "" when it
+// is fine: it must parse (url.Parse) and carry no user information. The
+// text never holds the value.
+func startupURLProblem(name, raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return name + " is not a valid URL"
+	}
+	if u.User != nil {
+		return name + " must not carry user information"
+	}
+	return ""
+}
+
+// ldapURLProblem is startupURLProblem for LLDAP_URL as go-ldap's DialURL
+// reads it (parseLDAPURL): an ldapi:// host is path-unescaped, not parsed
+// as a URL authority, so an '@' in it is the user information there.
+func ldapURLProblem(raw string) string {
+	const ldapi = "ldapi://"
+	if !strings.HasPrefix(raw, ldapi) {
+		return startupURLProblem("LLDAP_URL", raw)
+	}
+	host := raw[len(ldapi):]
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	if _, err := url.PathUnescape(host); err != nil {
+		return "LLDAP_URL is not a valid URL"
+	}
+	if strings.Contains(host, "@") {
+		return "LLDAP_URL must not carry user information"
+	}
+	return ""
 }
 
 func loadConfig() Config {
@@ -509,6 +545,19 @@ func main() {
 		os.Exit(runInviteCommand(os.Args[2:]))
 	}
 	cfg := loadConfig()
+	// A URL setting that doesn't parse or carries user information is
+	// refused before anything else: its raw value (a password) would reach
+	// log lines and error texts (url.Parse's error quotes it, vault/api's
+	// ResponseError prints the URL with its password). Never the value.
+	for _, p := range []string{
+		startupURLProblem("VAULT_ADDR", cfg.VaultAddr),
+		ldapURLProblem(cfg.LDAPUrl),
+		startupURLProblem("KEYCLOAK_URL", envOr("KEYCLOAK_URL", "http://keycloak:8080")),
+	} {
+		if p != "" {
+			log.Fatal(p)
+		}
+	}
 	srv := &Server{cfg: cfg}
 
 	var err error
