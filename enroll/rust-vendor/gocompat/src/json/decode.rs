@@ -8,9 +8,11 @@
 //!
 //! The syntax pass is iterative (Go recurses): nesting is bounded by Go's
 //! 10000 (`maxNestingDepth`, jsontext/state.go:53) without using the
-//! stack. The read buffer follows Go's growth (`fetch`, decode.go:120)
+//! stack. The read buffer follows Go's growth (`fetch`, jsontext/decode.go:175)
 //! for a reader that fills every read (a `bytes.Reader`), so the error
-//! texts that quote the buffered input are Go's for such a reader.
+//! texts that quote the buffered input are Go's for such a reader. Under
+//! another reader's chunking Go's texts AND offsets can differ: see
+//! [`DecodeError::text`].
 
 use super::value::{Number, Slice, Value};
 use super::wire::{self, add, NumState, WireError};
@@ -61,7 +63,17 @@ pub enum DecodeError {
 }
 
 impl DecodeError {
-    /// Go's `err.Error()`.
+    /// Go's `err.Error()`, as Go writes it when the input arrives through
+    /// a reader that fills every read (a `bytes.Reader`).
+    ///
+    /// Under a reader that returns short reads (a network body), Go's
+    /// errors that quote buffered input depend on where a read ended: an
+    /// invalid character cut at the buffer's end is quoted truncated, and
+    /// its offset is `pos + len(the truncated rune)`, so both the text and
+    /// [`DecodeError::offset`] can differ from Go's for such a reader.
+    /// Request-body decode texts must therefore never be logged or
+    /// answered: enroll's two request-decode sites (certapi.go:237-262,
+    /// invite.go:788-793) answer fixed texts, and any new caller must too.
     pub fn text(&self) -> String {
         match self {
             DecodeError::Eof => "EOF".to_string(),
@@ -78,7 +90,7 @@ impl DecodeError {
                 field,
                 ..
             } => {
-                // UnmarshalTypeError.Error (v2_decode.go:106).
+                // UnmarshalTypeError.Error (v2_decode.go:132).
                 if !struct_name.is_empty() || !field.is_empty() {
                     let last = field.rsplit('.').next().unwrap_or_default();
                     let into = if !last.is_empty() && last.bytes().all(|c| c.is_ascii_digit()) {
@@ -151,7 +163,7 @@ impl Stream<'_> {
         }
     }
 
-    /// Go `decoderState.fetch` (decode.go:120) for a reader that fills
+    /// Go `decoderState.fetch` (jsontext/decode.go:175) for a reader that fills
     /// every read.
     fn fetch(&mut self) -> Result<(), ReadErr> {
         if self.cap == 0 {
@@ -179,7 +191,7 @@ impl Stream<'_> {
     }
 
     /// Whitespace, fetching while the buffer ends (`consumeWhitespace`,
-    /// decode.go:648, after the inline `ConsumeWhitespace`).
+    /// jsontext/decode.go:839, after the inline `ConsumeWhitespace`).
     fn skip_ws(&mut self, mut pos: usize) -> Result<usize, (usize, ReadErr)> {
         loop {
             pos = add(pos, wire::consume_whitespace(self.buf(pos)));
@@ -245,7 +257,7 @@ impl Stream<'_> {
     }
 
     /// One scalar starting at `pos` (buffered) or the opening of a
-    /// container (`consumeValue`, decode.go:664, without the recursion).
+    /// container (`consumeValue`, jsontext/decode.go:857, without the recursion).
     fn consume_scalar(&mut self, pos: usize, k: u8) -> Result<usize, (usize, ReadErr)> {
         match k {
             b'n' | b'f' | b't' => {
@@ -277,7 +289,7 @@ impl Stream<'_> {
         }
     }
 
-    /// Go `consumeValue` / `consumeObject` / `consumeArray` (decode.go:664,
+    /// Go `consumeValue` / `consumeObject` / `consumeArray` (jsontext/decode.go:857, 972, 1075,
     /// :767, :862) at depth 1, iterative: the end of the value at `pos`.
     fn consume_value(&mut self, mut pos: usize) -> Result<usize, (usize, ReadErr)> {
         // true = object, false = array.
@@ -378,7 +390,7 @@ impl Stream<'_> {
         }
     }
 
-    /// Go `ReadValue` (decode.go:509) at the top level: the value's span.
+    /// Go `ReadValue` (jsontext/decode.go:681) at the top level: the value's span.
     fn read_value(&mut self) -> Result<(usize, usize), StreamErr> {
         // invalidatePreviousRead
         self.prev_start = self.prev_end;
@@ -411,7 +423,7 @@ impl Stream<'_> {
         }
     }
 
-    /// Go `wrapSyntacticError` (jsontext/errors.go:73) with
+    /// Go `wrapSyntacticError` (jsontext/errors.go:74) with
     /// ReportErrorsWithLegacySemantics.
     fn wrap(&self, e: ReadErr, pos: usize) -> StreamErr {
         match e {
@@ -427,7 +439,7 @@ impl Stream<'_> {
         }
     }
 
-    /// Go `PeekKind` (decode.go:178) at the top level, for `More`.
+    /// Go `PeekKind` (jsontext/decode.go:317) at the top level, for `More`.
     fn peek_kind(&mut self) -> Result<u8, StreamErr> {
         let pos = match self.skip_ws(self.prev_end) {
             Ok(p) => p,
@@ -461,7 +473,7 @@ enum StreamErr {
     Syntax(WireError, usize),
 }
 
-/// `transformSyntacticError` (v2_scanner.go:62), then `Decode`'s
+/// `transformSyntacticError` (v2_scanner.go:56), then `Decode`'s
 /// "unexpected end of JSON input" → `io.ErrUnexpectedEOF`.
 fn transform(e: StreamErr) -> DecodeError {
     match e {
@@ -551,7 +563,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// `More()` (v2_stream.go:268): another value follows (anything but the
+    /// `More()` (v2_stream.go:270): another value follows (anything but the
     /// end of the input, `]` or `}`).
     pub fn more(&mut self) -> bool {
         match self.s.peek_kind() {
@@ -766,7 +778,7 @@ impl<'b> Unmarshaler<'b> {
         });
     }
 
-    /// The struct arshaler (arshal_default.go:1288) over the fields' JSON
+    /// The struct arshaler (`makeStructArshaler`, v2/arshal_default.go:1108) over the fields' JSON
     /// tags; `field(u, tag)` decodes the member into the field with that
     /// tag.
     pub fn decode_struct(
@@ -839,7 +851,7 @@ pub trait GoDecode {
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>);
 }
 
-/// Go `string` (arshal_default.go:257).
+/// Go `string` (`makeStringArshaler`, v2/arshal_default.go:211).
 impl GoDecode for String {
     fn go_type() -> String {
         "string".to_string()
@@ -854,7 +866,7 @@ impl GoDecode for String {
     }
 }
 
-/// Go `int` (64-bit; arshal_default.go:492).
+/// Go `int` (64-bit; `makeIntArshaler`, v2/arshal_default.go:467).
 impl GoDecode for i64 {
     fn go_type() -> String {
         "int".to_string()
@@ -886,7 +898,7 @@ impl GoDecode for i64 {
     }
 }
 
-/// Go `bool` (arshal_default.go:160).
+/// Go `bool` (`makeBoolArshaler`, v2/arshal_default.go:126).
 impl GoDecode for bool {
     fn go_type() -> String {
         "bool".to_string()
@@ -905,7 +917,7 @@ impl GoDecode for bool {
     }
 }
 
-/// Go `*T` (arshal_default.go:1755): `null` = nil, else the pointee
+/// Go `*T` (`makePointerArshaler`, v2/arshal_default.go:1718): `null` = nil, else the pointee
 /// (allocated when nil) gets the value.
 impl<T: GoDecode + Default> GoDecode for Option<T> {
     fn go_type() -> String {
@@ -921,7 +933,7 @@ impl<T: GoDecode + Default> GoDecode for Option<T> {
     }
 }
 
-/// Go `[]T` (arshal_default.go:1541) with v1's merge: the existing backing
+/// Go `[]T` (`makeSliceArshaler`, v2/arshal_default.go:1468) with v1's merge: the existing backing
 /// array is reused up to its capacity and its elements are decoded into,
 /// not zeroed (so `null` keeps an old element), grown as Go grows it.
 impl<T: GoDecode + Default + super::value::GoElem> GoDecode for Slice<T> {
@@ -957,7 +969,7 @@ impl<T: GoDecode + Default + super::value::GoElem> GoDecode for Slice<T> {
     }
 }
 
-/// Go `any` (arshal_default.go:1860) with UseNumber: always a fresh value
+/// Go `any` (`makeInterfaceArshaler`, v2/arshal_default.go:1798) with UseNumber: always a fresh value
 /// (v1 replaces an interface's non-pointer value), numbers as their text.
 impl GoDecode for Value {
     fn go_type() -> String {

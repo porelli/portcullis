@@ -20,7 +20,7 @@ pub struct Encoder {
 pub trait GoEncode {
     /// Append the value's JSON.
     fn encode_go(&self, e: &mut Encoder);
-    /// Go's legacy `isEmptyValue` (arshal_default.go:1449), for
+    /// Go's legacy `isLegacyEmpty` (v2/arshal_default.go:1449), for
     /// `omitempty`.
     fn is_empty_go(&self) -> bool {
         false

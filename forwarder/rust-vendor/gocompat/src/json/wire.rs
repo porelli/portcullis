@@ -29,7 +29,7 @@ pub(crate) enum WireError {
     MaxDepth,
 }
 
-/// Go `jsonwire.InvalidTextError` (wire.go:166).
+/// Go `jsonwire.InvalidTextError` (wire.go:141).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InvalidText {
     pub label: &'static str,
@@ -38,7 +38,7 @@ pub(crate) struct InvalidText {
 }
 
 impl InvalidText {
-    /// `InvalidTextError.Error` (wire.go:172).
+    /// `InvalidTextError.Error` (wire.go:147).
     pub fn text(&self) -> String {
         let need_escape = utf8::runes(&self.what).any(|(_, r)| {
             r == '`'
@@ -61,7 +61,7 @@ impl InvalidText {
     }
 }
 
-/// Go `jsonwire.QuoteRune` (wire.go:66): an invalid byte as `'\xNN'`, a
+/// Go `jsonwire.QuoteRune` (wire.go:62): an invalid byte as `'\xNN'`, a
 /// rune as `strconv.QuoteRune`.
 pub(crate) fn quote_rune_bytes(b: &[u8]) -> String {
     let (r, n) = utf8::decode_rune(b);
@@ -71,7 +71,7 @@ pub(crate) fn quote_rune_bytes(b: &[u8]) -> String {
     crate::strconv::quote_rune(r)
 }
 
-/// Go `NewInvalidCharacterError` (wire.go:153): the first rune of `prefix`.
+/// Go `NewInvalidCharacterError` (wire.go:129): the first rune of `prefix`.
 pub(crate) fn invalid_character(prefix: &[u8], where_: &str) -> WireError {
     let (_, n) = utf8::decode_rune(prefix);
     WireError::Text(InvalidText {
@@ -81,7 +81,7 @@ pub(crate) fn invalid_character(prefix: &[u8], where_: &str) -> WireError {
     })
 }
 
-/// Go `NewInvalidEscapeSequenceError` (wire.go:158).
+/// Go `NewInvalidEscapeSequenceError` (wire.go:134).
 pub(crate) fn invalid_escape(what: &[u8]) -> WireError {
     let label = if what.len() > 6 {
         "surrogate pair"
@@ -95,19 +95,19 @@ pub(crate) fn invalid_escape(what: &[u8]) -> WireError {
     })
 }
 
-/// Go `escapeASCII` (encode.go:19): the ASCII bytes a string must escape.
+/// Go `escapeASCII` (encode.go:21): the ASCII bytes a string must escape.
 pub(crate) fn escape_ascii(c: u8) -> bool {
     c < 0x20 || matches!(c, b'"' | b'&' | b'<' | b'>' | b'\\')
 }
 
-/// Go `ConsumeWhitespace` (decode.go:41).
+/// Go `ConsumeWhitespace` (decode.go:33).
 pub(crate) fn consume_whitespace(b: &[u8]) -> usize {
     b.iter()
         .take_while(|&&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
         .count()
 }
 
-/// Go `ConsumeNull` / `ConsumeFalse` / `ConsumeTrue` (decode.go:51-76).
+/// Go `ConsumeNull` / `ConsumeFalse` / `ConsumeTrue` (decode.go:43-75).
 pub(crate) fn consume_exact(b: &[u8], lit: &[u8]) -> usize {
     if b.starts_with(lit) {
         lit.len()
@@ -116,7 +116,7 @@ pub(crate) fn consume_exact(b: &[u8], lit: &[u8]) -> usize {
     }
 }
 
-/// Go `ConsumeLiteral` (decode.go:81).
+/// Go `ConsumeLiteral` (decode.go:76).
 pub(crate) fn consume_literal(b: &[u8], lit: &[u8]) -> (usize, Result<(), WireError>) {
     for (i, (&c, &l)) in b.iter().zip(lit.iter()).enumerate() {
         if c != l {
@@ -134,7 +134,7 @@ pub(crate) fn consume_literal(b: &[u8], lit: &[u8]) -> (usize, Result<(), WireEr
     (lit.len(), Ok(()))
 }
 
-/// Go `ConsumeSimpleString` (decode.go:99): the length of a string without
+/// Go `ConsumeSimpleString` (decode.go:97): the length of a string without
 /// escapes or non-ASCII, or 0.
 pub(crate) fn consume_simple_string(b: &[u8]) -> usize {
     if at(b, 0) != Some(b'"') {
@@ -170,7 +170,7 @@ fn parse_hex_u16(b: &[u8]) -> Option<u16> {
     Some(v)
 }
 
-/// Go `hasEscapedUTF16Prefix` (decode.go:387).
+/// Go `hasEscapedUTF16Prefix` (decode.go:390).
 fn has_escaped_utf16_prefix(b: &[u8], lower_surrogate_half: bool) -> bool {
     for (i, &c) in b.iter().enumerate() {
         let hex = c.is_ascii_hexdigit();
@@ -205,7 +205,7 @@ fn decode_surrogates(r1: u32, r2: u32) -> char {
     utf8::RUNE_ERROR
 }
 
-/// Go `ConsumeStringResumable` (decode.go:126) with `validateUTF8 =
+/// Go `ConsumeStringResumable` (decode.go:123) with `validateUTF8 =
 /// false` (v1's AllowInvalidUTF8): `(n, result)`; on `UnexpectedEof` `n`
 /// is the offset to resume from.
 pub(crate) fn consume_string_resumable(b: &[u8], resume: usize) -> (usize, Result<(), WireError>) {
@@ -289,9 +289,9 @@ pub(crate) fn consume_string_resumable(b: &[u8], resume: usize) -> (usize, Resul
     (n, Err(WireError::UnexpectedEof))
 }
 
-/// Go `AppendUnquote` (decode.go:265): the unquoted string, invalid UTF-8
+/// Go `AppendUnquote` (decode.go:257): the unquoted string, invalid UTF-8
 /// and lone surrogates as U+FFFD. The error is dropped (`UnquoteMayCopy`,
-/// decode.go:411).
+/// decode.go:413).
 pub(crate) fn unquote(src: &[u8]) -> Vec<u8> {
     let mut dst: Vec<u8> = Vec::with_capacity(src.len());
     if at(src, 0) != Some(b'"') {
@@ -387,7 +387,7 @@ pub(crate) fn unquote(src: &[u8]) -> Vec<u8> {
     dst
 }
 
-/// Go `ConsumeSimpleNumber` (decode.go:422).
+/// Go `ConsumeSimpleNumber` (decode.go:426).
 pub(crate) fn consume_simple_number(b: &[u8]) -> usize {
     let mut n = 1usize;
     match at(b, 0) {
@@ -407,7 +407,7 @@ pub(crate) fn consume_simple_number(b: &[u8]) -> usize {
     }
 }
 
-/// Go `ConsumeNumberState` (decode.go:447).
+/// Go `ConsumeNumberState` (decode.go:446).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NumState {
     Init,
@@ -426,7 +426,7 @@ fn digits(b: &[u8], mut n: usize) -> usize {
     n
 }
 
-/// Go `ConsumeNumberResumable` (decode.go:466).
+/// Go `ConsumeNumberResumable` (decode.go:472).
 pub(crate) fn consume_number_resumable(
     b: &[u8],
     resume: usize,
@@ -549,7 +549,7 @@ pub(crate) fn consume_number_resumable(
     (n, state, Ok(()))
 }
 
-/// Go `ParseUint` (decode.go:582): `(value, ok)`, `(u64::MAX, false)` on
+/// Go `ParseUint` (decode.go:593): `(value, ok)`, `(u64::MAX, false)` on
 /// overflow.
 pub(crate) fn parse_uint(b: &[u8]) -> (u64, bool) {
     const UNSAFE_WIDTH: usize = 20;
@@ -575,7 +575,7 @@ pub(crate) fn parse_uint(b: &[u8]) -> (u64, bool) {
     (v, true)
 }
 
-/// Go `AppendQuote` (encode.go:58) with v1's flags: EscapeForHTML,
+/// Go `AppendQuote` (encode.go:65) with v1's flags: EscapeForHTML,
 /// EscapeForJS, AllowInvalidUTF8 (each invalid byte becomes U+FFFD).
 pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8]) {
     dst.reserve(add(src.len(), 2));
@@ -611,7 +611,7 @@ pub(crate) fn append_quote(dst: &mut Vec<u8>, src: &[u8]) {
     dst.push(b'"');
 }
 
-/// Go `appendEscapedASCII` (encode.go:105).
+/// Go `appendEscapedASCII` (encode.go:112).
 fn append_escaped_ascii(dst: &mut Vec<u8>, c: u8) {
     match c {
         b'"' | b'\\' => dst.extend_from_slice(&[b'\\', c]),
@@ -624,7 +624,7 @@ fn append_escaped_ascii(dst: &mut Vec<u8>, c: u8) {
     }
 }
 
-/// Go `appendEscapedUTF16` (encode.go:134).
+/// Go `appendEscapedUTF16` (encode.go:142).
 fn append_escaped_utf16(dst: &mut Vec<u8>, x: u32) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     dst.extend_from_slice(b"\\u");
@@ -645,8 +645,8 @@ pub(crate) fn kind(c: u8) -> u8 {
 }
 
 /// The syntax error message as v1 reports it (`transformSyntacticError`,
-/// v2_scanner.go:62): " (expecting ...)" cut unless in a literal, then
-/// `syntaxErrorReplacer` (v2_scanner.go:84).
+/// v2_scanner.go:56): " (expecting ...)" cut unless in a literal, then
+/// `syntaxErrorReplacer` (v2_scanner.go:85).
 pub(crate) fn v1_message(msg: &str) -> String {
     let mut msg = msg.to_string();
     if let Some(i) = msg.find(" (expecting") {

@@ -84,6 +84,45 @@ type (
 	}
 )
 
+// The anonymous answer structs (writeCreated's struct literals), as
+// aliases; checkAnonStructs compares each with the handler's literal.
+type (
+	jBrowserCertAnswer = struct {
+		P12      []byte `json:"p12"`
+		Password string `json:"password"`
+		Serial   string `json:"serial"`
+		NotAfter string `json:"not_after"`
+		Filename string `json:"filename"`
+	}
+	jIssuedAnswer = struct {
+		Certificate string `json:"certificate"`
+		Serial      string `json:"serial"`
+		NotAfter    string `json:"not_after"`
+	}
+	jNodeSignedAnswer = struct {
+		Certificate string `json:"certificate"`
+		Serial      string `json:"serial"`
+		NotAfter    string `json:"not_after"`
+		CA          string `json:"ca"`
+	}
+)
+
+// jsonAnswerStructs: each answer alias and the function whose one
+// anonymous struct literal it copies.
+func jsonAnswerStructs() []struct {
+	file, fn string
+	typ      reflect.Type
+} {
+	return []struct {
+		file, fn string
+		typ      reflect.Type
+	}{
+		{"certapi.go", "handleBrowserCert", reflect.TypeFor[jBrowserCertAnswer]()},
+		{"certapi.go", "issuedAnswer", reflect.TypeFor[jIssuedAnswer]()},
+		{"nodes.go", "handleNodeSign", reflect.TypeFor[jNodeSignedAnswer]()},
+	}
+}
+
 // jsonProbe pins what enroll's structs don't have but gocompat offers:
 // pointers (Option) and an any field (Value), decoded without
 // DisallowUnknownFields and with UseNumber.
@@ -125,66 +164,110 @@ func jsonTargets() []jsonTarget {
 }
 
 // checkAnonStructs: each alias above has exactly the fields (names, types,
-// tags, in order) of the `var req struct{...}` in its handler.
+// tags, order) of the handler's anonymous struct: the request's `var req
+// struct` and the answer's struct literal.
 func checkAnonStructs(t *testing.T) {
 	t.Helper()
 	fset := gotoken.NewFileSet()
 	files := map[string]*ast.File{}
+	parse := func(name string) *ast.File {
+		f := files[name]
+		if f == nil {
+			var err error
+			f, err = parser.ParseFile(fset, name, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[name] = f
+		}
+		return f
+	}
+	// found: the field lists of every struct type in fn that pick selects.
+	found := func(file, fn string, pick func(ast.Node) (*ast.StructType, bool)) [][]string {
+		var out [][]string
+		for _, d := range parse(file).Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Name.Name != fn {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				st, ok := pick(n)
+				if !ok {
+					return true
+				}
+				out = append(out, astStructFields(st))
+				return false
+			})
+		}
+		return out
+	}
+	check := func(file, fn, what string, got [][]string, rt reflect.Type) {
+		want := strings.Join(reflectStructFields(rt), "; ")
+		if len(got) != 1 || strings.Join(got[0], "; ") != want {
+			t.Fatalf("json oracle: %s %s's %s struct is %q, the oracle's copy %q", file, fn, what, got, want)
+		}
+	}
 	for _, tg := range jsonTargets() {
 		if tg.file == "" {
 			continue
 		}
-		f := files[tg.file]
-		if f == nil {
-			var err error
-			f, err = parser.ParseFile(fset, tg.file, nil, 0)
-			if err != nil {
-				t.Fatal(err)
+		got := found(tg.file, tg.fn, func(n ast.Node) (*ast.StructType, bool) {
+			vs, ok := n.(*ast.ValueSpec)
+			if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "req" {
+				return nil, false
 			}
-			files[tg.file] = f
-		}
-		var src []string
-		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Name.Name != tg.fn {
-				continue
+			st, ok := vs.Type.(*ast.StructType)
+			return st, ok
+		})
+		check(tg.file, tg.fn, "request", got, reflect.TypeOf(tg.newV()).Elem())
+	}
+	for _, a := range jsonAnswerStructs() {
+		got := found(a.file, a.fn, func(n ast.Node) (*ast.StructType, bool) {
+			cl, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return nil, false
 			}
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				vs, ok := n.(*ast.ValueSpec)
-				if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "req" {
-					return true
-				}
-				st, ok := vs.Type.(*ast.StructType)
-				if !ok {
-					return true
-				}
-				for _, fl := range st.Fields.List {
-					typ := ""
-					switch x := fl.Type.(type) {
-					case *ast.Ident:
-						typ = x.Name
-					case *ast.ArrayType:
-						if id, ok := x.Elt.(*ast.Ident); ok && x.Len == nil {
-							typ = "[]" + id.Name
-						}
-					}
-					for _, nm := range fl.Names {
-						src = append(src, nm.Name+" "+typ+" "+fl.Tag.Value)
-					}
-				}
-				return false
-			})
+			st, ok := cl.Type.(*ast.StructType)
+			return st, ok
+		})
+		check(a.file, a.fn, "answer", got, a.typ)
+	}
+}
+
+// astStructFields: "Name type `tag`" per field, in reflect's type names.
+func astStructFields(st *ast.StructType) []string {
+	var out []string
+	for _, fl := range st.Fields.List {
+		typ := ""
+		switch x := fl.Type.(type) {
+		case *ast.Ident:
+			typ = x.Name
+		case *ast.ArrayType:
+			if id, ok := x.Elt.(*ast.Ident); ok && x.Len == nil {
+				typ = "[]" + id.Name
+			}
 		}
-		var want []string
-		rt := reflect.TypeOf(tg.newV()).Elem()
-		for i := range rt.NumField() {
-			fl := rt.Field(i)
-			want = append(want, fl.Name+" "+fl.Type.String()+" `"+string(fl.Tag)+"`")
+		if typ == "[]byte" {
+			typ = "[]uint8"
 		}
-		if strings.Join(src, "; ") != strings.Join(want, "; ") {
-			t.Fatalf("json oracle: %s %s's request struct is %q, the oracle's copy %q", tg.file, tg.fn, src, want)
+		tag := ""
+		if fl.Tag != nil {
+			tag = fl.Tag.Value
+		}
+		for _, nm := range fl.Names {
+			out = append(out, nm.Name+" "+typ+" "+tag)
 		}
 	}
+	return out
+}
+
+func reflectStructFields(rt reflect.Type) []string {
+	var out []string
+	for i := range rt.NumField() {
+		fl := rt.Field(i)
+		out = append(out, fl.Name+" "+fl.Type.String()+" `"+string(fl.Tag)+"`")
+	}
+	return out
 }
 
 // jsonDump is the canonical text of a decoded value: fields in order,
@@ -958,28 +1041,13 @@ func jsonEncodeVectors(t *testing.T, rng *rand.Rand) map[string]any {
 			p12in = hex.EncodeToString(p12)
 		}
 		pw, se, na, fn := jsonEncStr(rng), jsonEncStr(rng), jsonEncStr(rng), jsonEncStr(rng)
-		rec("browser_cert", jsonMarshal(t, struct {
-			P12      []byte `json:"p12"`
-			Password string `json:"password"`
-			Serial   string `json:"serial"`
-			NotAfter string `json:"not_after"`
-			Filename string `json:"filename"`
-		}{p12, pw, se, na, fn}), p12in, hx(pw), hx(se), hx(na), hx(fn))
+		rec("browser_cert", jsonMarshal(t, jBrowserCertAnswer{p12, pw, se, na, fn}), p12in, hx(pw), hx(se), hx(na), hx(fn))
 		// issuedAnswer (certapi.go:408)
 		c1, s1, n1 := jsonEncStr(rng), jsonEncStr(rng), jsonEncStr(rng)
-		rec("issued", jsonMarshal(t, struct {
-			Certificate string `json:"certificate"`
-			Serial      string `json:"serial"`
-			NotAfter    string `json:"not_after"`
-		}{c1, s1, n1}), hx(c1), hx(s1), hx(n1))
+		rec("issued", jsonMarshal(t, jIssuedAnswer{c1, s1, n1}), hx(c1), hx(s1), hx(n1))
 		// handleNodeSign's 201 (nodes.go:288)
 		ca := jsonEncStr(rng)
-		rec("node_signed", jsonMarshal(t, struct {
-			Certificate string `json:"certificate"`
-			Serial      string `json:"serial"`
-			NotAfter    string `json:"not_after"`
-			CA          string `json:"ca"`
-		}{c1, s1, n1, ca}), hx(c1), hx(s1), hx(n1), hx(ca))
+		rec("node_signed", jsonMarshal(t, jNodeSignedAnswer{c1, s1, n1, ca}), hx(c1), hx(s1), hx(n1), hx(ca))
 		// sshSigned (ssh.go:293)
 		rec("ssh_signed", jsonMarshal(t, sshSigned{c1, s1, n1}), hx(c1), hx(s1), hx(n1))
 		// handleSSHPutRole's answer (ssh.go:124 sshRoleSpec)
