@@ -8,9 +8,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod base64;
+pub mod gotime;
 pub mod log;
 pub mod net;
 pub mod netip;
 pub mod proxyproto;
 pub mod strconv;
+pub mod strings;
+pub mod subtle;
 pub mod syscall;
+pub mod unicode;
+pub mod unicode_tables;
+pub mod utf8;

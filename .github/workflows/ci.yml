@@ -852,7 +852,10 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: cargo-${{ runner.os }}-${{ hashFiles('enroll/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('enroll/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      # The vendored copy carries no tests/: the canonical tests run here.
+      - name: Format check, Clippy, Tests (gocompat)
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat
       - name: Format check, Clippy, Tests (enroll)
         run: bash .github/ci/rust-crate-check.sh enroll
       - name: rust-toolchains-match.sh, gocompat-copies.sh, porting-go-tests.sh enroll

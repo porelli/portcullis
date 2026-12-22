@@ -1,0 +1,19 @@
+# Which Go oracle writes each vector file here: "<file> <owner> [host=<goos>/<goarch>]".
+# forwarder = forwarder/oracle_test.go, enroll = enroll/oracle_test.go. Each
+# oracle fails on a file it writes that isn't listed as its own, and its
+# CHECK on a file listed as its own (for its host) that it didn't write;
+# .github/ci/gocompat-vector-owners.sh fails on a file without a line.
+log_format.json forwarder
+net_parseip.json forwarder
+net_parseport.json forwarder
+net_splithostport.json forwarder
+netip_addrport.json forwarder
+proxyproto_v2_from_addrs.json forwarder
+syscall_errno_amd64.json forwarder host=linux/amd64
+syscall_errno_arm64.json forwarder host=linux/arm64
+base64.json enroll
+strconv.json enroll
+strings.json enroll
+subtle.json enroll
+time.json enroll
+unicode_tables.json enroll

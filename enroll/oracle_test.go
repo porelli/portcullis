@@ -20,8 +20,12 @@
 //
 // CHECK also fails on a file under enroll/tests/vectors that this run
 // didn't write (stale), except oracleNonVectors, and when nothing was
-// written. The shared gocompat directory is not globbed here: the
-// forwarder's oracle writes there too (Task 3 adds an ownership guard).
+// written. The shared gocompat directory is written by two oracles (the
+// forwarder's and this one): its OWNERS file names each file's oracle.
+// Both modes fail on a gocompat file written here that OWNERS doesn't give
+// enroll; CHECK also fails on a file OWNERS gives enroll that no generator
+// wrote. .github/ci/gocompat-vector-owners.sh fails on a file without an
+// owner.
 //
 // The test is skipped when neither ENROLL_ORACLE_OUT nor ENROLL_ORACLE_CHECK
 // is set.
@@ -30,6 +34,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
 	"os"
@@ -75,43 +80,163 @@ func TestOracle(t *testing.T) {
 	if outDir != "" && check {
 		t.Fatal("oracle: set ENROLL_ORACLE_OUT or ENROLL_ORACLE_CHECK, not both")
 	}
+	runOracle(t, outDir, check, oracleGenerators)
+}
 
+// oracleGen is one generator: TestOracle runs each as a subtest.
+type oracleGen struct {
+	name string
+	fn   func(t *testing.T)
+}
+
+// oracleGenerators: every generator, in run order (each draws from its own
+// PCG stream, so the order never changes a corpus).
+var oracleGenerators = []oracleGen{
+	{"version", generateVersion},
+	{"unicode_tables", generateUnicodeTables},
+	{"strings", generateStrings},
+	{"strconv", generateStrconv},
+	{"time", generateTime},
+	{"base64", generateBase64},
+	{"subtle", generateSubtle},
+}
+
+// oracleRoute decides where a run writes: root (enroll's own vectors go to
+// <root>/tests/vectors) and the directory for "gocompat/<x>" names. CHECK
+// writes into tmp; OUT = enroll/ itself (wd) with seed 1 writes the
+// committed directories; any other OUT gets the gocompat vectors under
+// <OUT>/gocompat/tests/vectors and is refused if that is the committed
+// shared directory (OUT = ../rust-shared) or if OUT is the committed
+// directory with another seed.
+func oracleRoute(outDir, wd, tmp string, check bool, seed uint64) (root, gocompat string, err error) {
+	if check {
+		return tmp, filepath.Join(tmp, "gocompat", "tests", "vectors"), nil
+	}
+	committed, err := sameDir(outDir, wd)
+	if err != nil {
+		return "", "", err
+	}
+	if committed {
+		if seed != 1 {
+			// The committed vectors are seed 1.
+			return "", "", fmt.Errorf("oracle: ENROLL_DIFF_SEED=%d with ENROLL_ORACLE_OUT = the committed directory %s is refused; use another directory", seed, wd)
+		}
+		return outDir, committedGocompat, nil
+	}
+	gocompat = filepath.Join(outDir, "gocompat", "tests", "vectors")
+	shared, err := sameDir(gocompat, committedGocompat)
+	if err != nil {
+		return "", "", err
+	}
+	if shared {
+		return "", "", fmt.Errorf("oracle: ENROLL_ORACLE_OUT=%s would put gocompat vectors into the committed %s; use ENROLL_ORACLE_OUT=$PWD from enroll/ or another directory", outDir, committedGocompat)
+	}
+	return outDir, gocompat, nil
+}
+
+// runOracle runs gens (OUT into outDir, or CHECK) and then the frame's
+// checks: something was written, every gocompat name written is enroll's
+// in OWNERS, and (CHECK) no stale file under tests/vectors and every
+// gocompat file OWNERS gives enroll was written.
+func runOracle(t *testing.T, outDir string, check bool, gens []oracleGen) {
+	t.Helper()
 	oracle.check = check
 	oracle.seed = 1
 	oracle.written = map[string]bool{}
-	if check {
-		oracle.root = t.TempDir()
-		oracle.gocompat = filepath.Join(oracle.root, "gocompat", "tests", "vectors")
-	} else {
+	if !check {
 		oracle.seed = seedFromEnv(t)
-		oracle.root = outDir
-		wd, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
-		committed := sameDir(t, outDir, wd)
-		if committed && oracle.seed != 1 {
-			// The committed vectors are seed 1.
-			t.Fatalf("oracle: ENROLL_DIFF_SEED=%d with ENROLL_ORACLE_OUT = the committed directory %s is refused; use another directory", oracle.seed, wd)
-		}
-		if committed {
-			oracle.gocompat = committedGocompat
-		} else {
-			oracle.gocompat = filepath.Join(outDir, "gocompat", "tests", "vectors")
-			if sameDir(t, oracle.gocompat, committedGocompat) {
-				t.Fatalf("oracle: ENROLL_ORACLE_OUT=%s would put gocompat vectors into the committed %s; use ENROLL_ORACLE_OUT=$PWD from enroll/ or another directory", outDir, committedGocompat)
-			}
-		}
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := ""
+	if check {
+		tmp = t.TempDir()
+	}
+	oracle.root, oracle.gocompat, err = oracleRoute(outDir, wd, tmp, check, oracle.seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !check {
 		t.Logf("oracle: ENROLL_DIFF_SEED=%d", oracle.seed)
 	}
 
-	t.Run("version", generateVersion)
+	for _, g := range gens {
+		t.Run(g.name, g.fn)
+	}
 
 	if len(oracle.written) == 0 {
 		t.Fatal("oracle: no generator wrote a vector")
 	}
+	checkGocompatOwnership(t, check)
 	if check {
 		checkNoStaleVectors(t)
+	}
+}
+
+// vectorOwners reads the shared directory's OWNERS: "<file> <owner>
+// [host=<goos>/<goarch>]" per line, # comments. host= marks a file only
+// that host writes.
+type vectorOwner struct {
+	owner, host string
+}
+
+func readVectorOwners(t *testing.T) map[string]vectorOwner {
+	t.Helper()
+	path := filepath.Join(committedGocompat, "OWNERS")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("oracle: %v", err)
+	}
+	owners := map[string]vectorOwner{}
+	for i, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 2 || len(f) > 3 || (len(f) == 3 && !strings.HasPrefix(f[2], "host=")) {
+			t.Fatalf("oracle: %s:%d: want \"<file> <owner> [host=<goos>/<goarch>]\", got %q", path, i+1, line)
+		}
+		if _, dup := owners[f[0]]; dup {
+			t.Fatalf("oracle: %s:%d: %s listed twice", path, i+1, f[0])
+		}
+		o := vectorOwner{owner: f[1]}
+		if len(f) == 3 {
+			o.host = strings.TrimPrefix(f[2], "host=")
+		}
+		owners[f[0]] = o
+	}
+	return owners
+}
+
+// checkGocompatOwnership: every "gocompat/<x>" this run wrote is listed as
+// enroll's; in CHECK every file listed as enroll's (for this host) was
+// written.
+func checkGocompatOwnership(t *testing.T, check bool) {
+	t.Helper()
+	owners := readVectorOwners(t)
+	for name := range oracle.written {
+		rest, ok := strings.CutPrefix(name, "gocompat/")
+		if !ok {
+			continue
+		}
+		file := rest + ".json"
+		if o, ok := owners[file]; !ok || o.owner != "enroll" {
+			t.Errorf("oracle: wrote gocompat/%s, which OWNERS does not list as enroll's (owner %q)", file, o.owner)
+		}
+	}
+	if !check {
+		return
+	}
+	host := runtime.GOOS + "/" + runtime.GOARCH
+	for file, o := range owners {
+		if o.owner != "enroll" || (o.host != "" && o.host != host) {
+			continue
+		}
+		if !oracle.written["gocompat/"+strings.TrimSuffix(file, ".json")] {
+			t.Errorf("check mode: %s/%s is enroll's in OWNERS but no generator wrote it (stale; delete it or its OWNERS line)", committedGocompat, file)
+		}
 	}
 }
 
@@ -154,19 +279,26 @@ func checkNoStaleVectors(t *testing.T) {
 // sameDir reports whether a and b name the same directory (symlinks and
 // relative forms resolved; a directory that doesn't exist yet compares by
 // its absolute path).
-func sameDir(t *testing.T, a, b string) bool {
-	t.Helper()
-	resolve := func(p string) string {
+func sameDir(a, b string) (bool, error) {
+	resolve := func(p string) (string, error) {
 		abs, err := filepath.Abs(p)
 		if err != nil {
-			t.Fatal(err)
+			return "", err
 		}
 		if r, err := filepath.EvalSymlinks(abs); err == nil {
-			return r
+			return r, nil
 		}
-		return filepath.Clean(abs)
+		return filepath.Clean(abs), nil
 	}
-	return resolve(a) == resolve(b)
+	ra, err := resolve(a)
+	if err != nil {
+		return false, err
+	}
+	rb, err := resolve(b)
+	if err != nil {
+		return false, err
+	}
+	return ra == rb, nil
 }
 
 // vectorPath: "gocompat/<x>" → the gocompat directory's <x>.json, any
@@ -221,6 +353,13 @@ func writeVectors(t *testing.T, name string, v any) {
 	}
 	if oracle.written[name] {
 		t.Fatalf("oracle: vector %q written twice", name)
+	}
+	if rest, ok := strings.CutPrefix(name, "gocompat/"); ok {
+		// Checked before writing: an OUT run never overwrites another
+		// oracle's file.
+		if o := readVectorOwners(t)[rest+".json"]; o.owner != "enroll" {
+			t.Fatalf("oracle: gocompat/%s.json is not enroll's in OWNERS (owner %q): not written", rest, o.owner)
+		}
 	}
 	oracle.written[name] = true
 	path := vectorPath(name)
@@ -297,6 +436,72 @@ func generateVersion(t *testing.T) {
 		preconditionSkip(t, "version: not a release toolchain (%s)", runtime.Version())
 	}
 	writeVectors(t, "version", map[string]any{"component": "enroll", "go": goMinor()})
+}
+
+// TestOracleOutTempDirLeavesSharedAlone: an OUT run into a temp dir puts
+// the gocompat vectors under <OUT>/gocompat/tests/vectors and writes
+// nothing under ../rust-shared (two cheap generators, one of each kind).
+func TestOracleOutTempDirLeavesSharedAlone(t *testing.T) {
+	saved := oracle
+	defer func() { oracle = saved }()
+	t.Setenv("ENROLL_DIFF_SEED", "")
+	before := treeSnapshot(t, filepath.Join("..", "rust-shared"))
+	out := t.TempDir()
+	runOracle(t, out, false, []oracleGen{{"version", generateVersion}, {"subtle", generateSubtle}})
+	for _, f := range []string{filepath.Join(out, "tests", "vectors", "version.json"), filepath.Join(out, "gocompat", "tests", "vectors", "subtle.json")} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("OUT run into a temp dir: %v", err)
+		}
+	}
+	if after := treeSnapshot(t, filepath.Join("..", "rust-shared")); after != before {
+		t.Fatal("OUT run into a temp dir changed ../rust-shared")
+	}
+}
+
+// treeSnapshot: every path under dir with its size and modification time.
+func treeSnapshot(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == "target" {
+			return filepath.SkipDir
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// TestOracleOutRefusesSharedDir: OUT = ../rust-shared (whose gocompat
+// subdirectory is the committed one), in any spelling, is refused, and so
+// is OUT = enroll/ with a seed other than 1.
+func TestOracleOutRefusesSharedDir(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{"../rust-shared", "../rust-shared/", filepath.Join(wd, "..", "rust-shared"), "./../rust-shared/."} {
+		if _, _, err := oracleRoute(out, wd, "", false, 1); err == nil || !strings.Contains(err.Error(), "committed") {
+			t.Errorf("ENROLL_ORACLE_OUT=%s: err = %v, want a refusal", out, err)
+		}
+	}
+	if _, _, err := oracleRoute(wd, wd, "", false, 7); err == nil {
+		t.Error("ENROLL_ORACLE_OUT=enroll/ with seed 7 was not refused")
+	}
+	root, gc, err := oracleRoute(wd, wd, "", false, 1)
+	if err != nil || root != wd || gc != committedGocompat {
+		t.Errorf("ENROLL_ORACLE_OUT=enroll/: %q %q %v", root, gc, err)
+	}
 }
 
 // TestStableJSON: struct fields come out sorted like map keys, nested
