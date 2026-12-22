@@ -150,11 +150,12 @@ PY
 }
 
 seeds() {
-  local crate="${1:?crate dir}" out rc=0
-  out="$(mktemp -d)"
-  python3 -I "$crate/fuzz/make_seeds.py" "$out" >/dev/null
-  diff -r "$out" "$crate/fuzz/seeds" || rc=1
-  rm -rf -- "$out"
+  local crate="${1:?crate dir}" rc=0
+  # Global, not local: the EXIT trap runs after this function returned.
+  SEEDS_OUT="$(mktemp -d)"
+  trap 'rm -rf -- "$SEEDS_OUT"' EXIT
+  python3 -I "$crate/fuzz/make_seeds.py" "$SEEDS_OUT" >/dev/null
+  diff -r "$SEEDS_OUT" "$crate/fuzz/seeds" || rc=1
   [ "$rc" -eq 0 ] || { echo "::error::$crate/fuzz/seeds differs from make_seeds.py's output (re-run it and commit)" >&2; exit 1; }
   echo "$crate/fuzz/seeds = make_seeds.py's output"
 }

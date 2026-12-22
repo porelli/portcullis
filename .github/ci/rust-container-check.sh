@@ -1,43 +1,70 @@
 #!/usr/bin/env bash
 #
-# rust-container-check.sh <spec.json> <inspect.json> [<checkout>] — a running Rust
-# service container is configured exactly as its spec says
-# (group-gate/SECURITY.md "Container"). <inspect.json> is `docker inspect
-# <container>` output; <spec.json> (e.g. .github/ci/container-specs/
-# group-gate.json) names the user, the extra groups, the networks, the
-# memory / pids limits, the tmpfs mounts and every mount destination with
-# its type, its source (a bind's host path relative to <checkout>, default
-# this repo's root; a volume's name) and its read-write flag — an
-# allowlist: a mount not listed, or listed with another type, source or
-# RW flag fails. Refused at any destination, whatever the spec says: a
-# source naming docker.sock / containerd.sock / podman.sock, and the host
-# roots /, /proc, /sys, /var/run, /run, /dev (or anything under /proc,
-# /sys, /dev). Also refused
-# whatever the spec says: root, a capability, no no-new-privileges,
-# privileged, a host network / pid / ipc / uts / user / cgroup namespace or
-# `container:` sharing, seccomp / apparmor unconfined, label=disable,
-# devices, published ports or PublishAllPorts, a writable root.
+# rust-container-check.sh <spec.json> <inspect.json> <volumes.json> [<checkout>]
+# — a running Rust service container is configured exactly as its spec says
+# (group-gate/SECURITY.md "Container"). <inspect.json> is `docker inspect`
+# of exactly one container, <volumes.json> `docker volume inspect` of its
+# named volumes. <spec.json> (e.g. .github/ci/container-specs/group-gate.json)
+# names the user, the extra groups, the networks, the memory / pids limits,
+# the tmpfs mounts and every mount destination with its type, its source (a
+# bind's host path relative to <checkout>, default this repo's root; a
+# volume's name) and its read-write flag — an allowlist: a mount not
+# listed, or listed with another type, source or RW flag fails, and every
+# volume must be driver `local` without options (a local volume with
+# `o=bind` options is a bind in disguise).
+#
+# Refused whatever the spec says:
+# - a mount source (after collapsing // and resolving . / ..) whose name
+#   is or contains docker.sock / containerd.sock / podman.sock; equal to
+#   or under /proc, /sys, /dev, /run/podman, /var/run/podman or
+#   /run/user/<uid>/podman; equal to /, /var, /run, /var/run, /run/docker,
+#   /run/containerd, /var/run/docker or /var/run/containerd;
+# - root, a capability, no no-new-privileges, privileged, a writable root;
+# - a host network / pid / ipc / uts / user / cgroup namespace or
+#   `container:` sharing;
+# - a seccomp profile other than Docker's default, AppArmor or system paths
+#   unconfined, label=disable or a label=type: override, no masked or no
+#   read-only paths;
+# - devices or device rules, published ports or PublishAllPorts.
+#
 # Prints every failure and exits 1; tests/test_rust_container_check.sh
-# proves each rule fails on a bad spec. CI build-and-test (group-gate).
+# proves each rule fails on a bad document. CI build-and-test (group-gate).
 set -euo pipefail
-spec="${1:?usage: rust-container-check.sh <spec.json> <inspect.json>}"
-inspect="${2:?usage: rust-container-check.sh <spec.json> <inspect.json> [<checkout>]}"
-checkout="${3:-$(cd "$(dirname "$0")/../.." && pwd)}"
+usage="usage: rust-container-check.sh <spec.json> <inspect.json> <volumes.json> [<checkout>]"
+spec="${1:?$usage}"
+inspect="${2:?$usage}"
+volumes="${3:?$usage}"
+checkout="${4:-$(cd "$(dirname "$0")/../.." && pwd)}"
 
 # shellcheck disable=SC2016 # a jq program, not shell
 prog='
-  $s[0] as $s | .[0] as $c | $c.HostConfig as $h
+  $s[0] as $s | $v[0] as $v | .[0] as $c | $c.HostConfig as $h
   | def bad(cond; msg): if cond then msg else empty end;
     def hostish: . == "host" or (. // "" | startswith("container:"));
-  [ bad($c.Config.User != $s.user; "user is \($c.Config.User | tojson), want \($s.user)"),
+    # An absolute path with // collapsed and . / .. resolved (lexically).
+    def norm: split("/") | reduce .[] as $p ([];
+        if $p == "" or $p == "." then . elif $p == ".." then .[:-1] else . + [$p] end)
+      | "/" + join("/");
+    def under($d): . == $d or startswith($d + "/");
+  [ bad(length != 1; "inspect document holds \(length) containers, want 1"),
+    bad($c.Config.User != $s.user; "user is \($c.Config.User | tojson), want \($s.user)"),
     bad(($c.Config.User // "" | test("^(0|root)?(:|$)")); "runs as root"),
     bad(($h.GroupAdd // []) != $s.group_add; "extra groups \($h.GroupAdd | tojson), want \($s.group_add | tojson)"),
     bad($h.ReadonlyRootfs != true; "root filesystem is writable"),
     bad($h.CapDrop != ["ALL"]; "cap_drop is \($h.CapDrop | tojson), want [\"ALL\"]"),
     bad(($h.CapAdd // []) != []; "capabilities added: \($h.CapAdd | tojson)"),
     bad(($h.SecurityOpt // [] | index("no-new-privileges:true")) == null; "no no-new-privileges"),
-    bad([$h.SecurityOpt // [] | .[] | select(test("^(seccomp|apparmor)[:=]unconfined$|^label[:=]disable$"))] != [];
+    # The default seccomp profile of Docker shows as no seccomp entry (or
+    # `seccomp=builtin`); any other profile, an unconfined AppArmor or
+    # system paths, and any SELinux label override are refused.
+    bad([$h.SecurityOpt // [] | .[]
+         | select(test("^seccomp[:=]") and (test("^seccomp[:=]builtin$") | not))] != [];
+        "seccomp profile other than the default: \($h.SecurityOpt | tojson)"),
+    bad([$h.SecurityOpt // [] | .[]
+         | select(test("^(apparmor|systempaths)[:=]unconfined$|^label[:=](disable|type:)"))] != [];
         "confinement off: \($h.SecurityOpt | tojson)"),
+    bad(($h.MaskedPaths // []) == []; "no masked paths (Docker masks /proc/kcore etc. by default)"),
+    bad(($h.ReadonlyPaths // []) == []; "no read-only paths (Docker mounts /proc/sys etc. read-only by default)"),
     bad($h.Privileged != false; "privileged"),
     bad(($s.networks | index($h.NetworkMode)) == null; "network mode \($h.NetworkMode | tojson), want one of \($s.networks | tojson)"),
     bad(($c.NetworkSettings.Networks // {} | keys) != ($s.networks | sort); "networks \($c.NetworkSettings.Networks // {} | keys | tojson), want \($s.networks | tojson)"),
@@ -59,14 +86,25 @@ prog='
         | bad($g.Type != $w.type; "mount \($d) type \($g.Type), want \($w.type)"),
           bad($w.type == "bind" and $g.Source != ($root + "/" + $w.source); "mount \($d) source \($g.Source), want \($root)/\($w.source)"),
           bad($w.type == "volume" and $g.Name != $w.name; "mount \($d) volume \($g.Name | tojson), want \($w.name)"),
+          ( select($w.type == "volume") | [$v[] | select(.Name == $w.name)] as $vi
+            # A local volume with driver options can be a bind in disguise
+            # (--opt type=none --opt o=bind --opt device=/var/run).
+            | bad(($vi | length) != 1; "volume \($w.name): \($vi | length) volume inspect entries, want 1"),
+              bad(($vi | length) == 1 and ($vi[0].Driver != "local" or ($vi[0].Options // {} | length) != 0 or ($g.Driver // "local") != "local");
+                  "volume \($w.name): driver \($vi[0].Driver | tojson) options \($vi[0].Options | tojson), want local without options") ),
           bad($g.RW != $w.rw; "mount \($d) read-write=\($g.RW), want \($w.rw)") ),
     bad(([$c.Mounts // [] | .[] | .Destination] | length) != ([$c.Mounts // [] | .[] | .Destination] | unique | length); "a mount destination twice"),
-    ( $c.Mounts // [] | .[] | (.Source // "") as $src | ($src | sub("/+$"; "") | if . == "" then "/" else . end) as $n
-      | bad($src | test("(docker|containerd|podman)\\.sock"); "mount \(.Destination) source \($src) is an engine socket"),
-        bad(($n | IN("/", "/proc", "/sys", "/var/run", "/run", "/dev")) or ($n | test("^/(proc|sys|dev)/")); "mount \(.Destination) source \($src) is a host root") )
+    ( $c.Mounts // [] | .[] | (.Source // "") as $src | ($src | norm) as $n | ($n | split("/") | last // "") as $base
+      | bad(($base | test("^(docker|containerd|podman)\\.sock$")) or ($n | test("(docker|containerd|podman)\\.sock"));
+            "mount \(.Destination) source \($src) is an engine socket"),
+        bad(($n | under("/proc") or under("/sys") or under("/dev") or under("/run/podman") or under("/var/run/podman"))
+            or ($n | IN("/", "/var", "/run", "/var/run", "/run/docker", "/run/containerd", "/var/run/docker", "/var/run/containerd"))
+            or ($n | test("^(/var)?/run/user/[^/]+/podman(/|$)"));
+            "mount \(.Destination) source \($src) is a host root or engine directory") )
   ] | .[]'
 
-fails="$(jq -r --slurpfile s "$spec" --arg root "${checkout%/}" "$prog" "$inspect")" || { echo "FAIL: unreadable spec or inspect JSON" >&2; exit 1; }
+fails="$(jq -r --slurpfile s "$spec" --slurpfile v "$volumes" --arg root "${checkout%/}" "$prog" "$inspect")" \
+  || { echo "FAIL: unreadable spec, inspect or volume JSON" >&2; exit 1; }
 if [ -n "$fails" ]; then
   while IFS= read -r line; do echo "FAIL: $line"; done <<<"$fails" >&2
   exit 1

@@ -1655,8 +1655,14 @@ jobs:
           # (each with its RW flag); read-only root, no capability,
           # no-new-privileges, nothing privileged / host-namespaced /
           # unconfined / published, no device (tests/test_rust_container_check.sh).
-          docker inspect "$(docker compose ps -q group-gate)" > "$RUNNER_TEMP/group-gate-inspect.json"
-          bash .github/ci/rust-container-check.sh .github/ci/container-specs/group-gate.json "$RUNNER_TEMP/group-gate-inspect.json"
+          GG_IDS="$(docker compose ps -q group-gate)"
+          [ "$(wc -w <<<"$GG_IDS")" -eq 1 ] || { echo "FAIL: want exactly one group-gate container, got: $GG_IDS"; exit 1; }
+          docker inspect "$GG_IDS" > "$RUNNER_TEMP/group-gate-inspect.json"
+          # The named volumes it mounts (driver local, no bind options).
+          jq -r '.[0].Mounts[] | select(.Type == "volume") | .Name' "$RUNNER_TEMP/group-gate-inspect.json" \
+            | xargs -r docker volume inspect > "$RUNNER_TEMP/group-gate-volumes.json"
+          bash .github/ci/rust-container-check.sh .github/ci/container-specs/group-gate.json \
+            "$RUNNER_TEMP/group-gate-inspect.json" "$RUNNER_TEMP/group-gate-volumes.json"
 
           TRAEFIK_CID=$(docker compose ps -q traefik)
           GOT_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis-proxy").IPAddress}}' "$TRAEFIK_CID")

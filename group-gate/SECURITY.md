@@ -223,24 +223,35 @@ the Hub's, not the client's, and `pyre`'s size limits bound it.)
   published port and no engine socket. CI unit-tests checks the baseline on
   every service. build-and-test now also checks the running container
   against `.github/ci/container-specs/group-gate.json`
-  (`.github/ci/rust-container-check.sh`):
+  (`.github/ci/rust-container-check.sh`, given `docker inspect` of the one
+  group-gate container — the step fails unless `compose ps -q` names
+  exactly one — and `docker volume inspect` of its volumes):
   - the user and groups, read-only root, no capability, no-new-privileges,
     not privileged;
   - a named network only: no host or `container:` network, PID, IPC,
     UTS, user or cgroup namespace;
-  - no seccomp / AppArmor `unconfined`, no `label=disable`;
+  - Docker's default seccomp profile (no `seccomp` entry, or
+    `seccomp=builtin`); no AppArmor or `systempaths` `unconfined`, no
+    `label=disable` or `label=type:` override; masked paths and read-only
+    paths present, as Docker sets them by default;
   - no device or device rule, nothing published, PublishAllPorts off;
   - memory 128 MiB and 64 pids;
   - tmpfs `/tmp` only, and an allowlist of mount destinations, each with
     its type, its source (a bind's path in the checkout, a volume's name)
-    and its read-write flag (only `/data` is writable);
-  - at any destination, whatever the spec says: no source naming
-    `docker.sock`, `containerd.sock` or `podman.sock`, and no host root
-    (`/`, `/proc`, `/sys`, `/var/run`, `/run`, `/dev`, or anything under
-    `/proc`, `/sys` or `/dev`).
+    and its read-write flag (only `/data` is writable); every volume
+    driver `local` without options, so a volume created with
+    `--opt o=bind --opt device=…` (a bind in disguise) fails;
+  - at any destination, whatever the spec says, a source path, after
+    `//` is collapsed and `.` / `..` resolved, that:
+    - is or contains `docker.sock`, `containerd.sock` or `podman.sock`;
+    - is or is under `/proc`, `/sys`, `/dev`, `/run/podman`,
+      `/var/run/podman` or `/run/user/<uid>/podman`;
+    - is `/`, `/var`, `/run`, `/var/run`, `/run/docker`, `/run/containerd`,
+      `/var/run/docker` or `/var/run/containerd`.
 
   `tests/test_rust_container_check.sh` (CI unit-tests) proves each rule
-  fails on a bad inspect document. Before this change the step only
+  fails on a bad inspect or volume document (`//proc`, `/var//run`, a
+  bind-option volume, `systempaths=unconfined`, two containers, …). Before this change the step only
   claimed "non-root, read-only" in its message.
 - **Kubernetes** (`charts/portcullis/templates/group-gate.yaml` via
   `portcullis.deployment`): `runAsNonRoot`, uid/gid 10003,

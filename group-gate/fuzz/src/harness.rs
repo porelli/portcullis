@@ -424,7 +424,6 @@ fn ready_cache(ca_files: &[&str]) -> group_gate::crl::CrlCache {
 
 static DECIDED: AtomicUsize = AtomicUsize::new(0);
 
-/// One forward-auth request: the first line is `METHOD target`, the rest
 /// A request hyper (httparse 1.10) can hand to the gate: the target's
 /// bytes `!`..=0x7e or 0x80.., every header name a token, every value's
 /// bytes TAB, SP..=0x7e or 0x80.. (no other control byte, no DEL).
@@ -444,6 +443,7 @@ fn on_the_wire(req: &GateRequest) -> bool {
         })
 }
 
+/// One forward-auth request: the first line is `METHOD target`, the rest
 /// `Name: value` header lines (values as raw bytes), decided on the fixed
 /// gate at NOW.
 pub fn decide_request(data: &[u8]) {
