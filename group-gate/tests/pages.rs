@@ -210,7 +210,10 @@ fn constants_and_csp_match_python() {
         assert_eq!(*MARK_HTML, format!("{wrap}{}</span>", MARK_SVG.trim()));
         for path in recorded.split("d=\"").skip(1) {
             let d = path.split('"').next().unwrap();
-            assert!(MARK_SVG.contains(&format!("d=\"{d}\"")), "the mark lost {d:?}");
+            assert!(
+                MARK_SVG.contains(&format!("d=\"{d}\"")),
+                "the mark lost {d:?}"
+            );
         }
         // The recorded sheets (`portal_css`, `signin_css`, `signed_out_css`)
         // are gone: every page inlines PAGE_CSS (Plan 10a Task 2,
@@ -531,7 +534,12 @@ fn uses_the_new_classes_only() {
         let own = own_markup(&p);
         let old = old_classes(&own);
         assert!(old.is_empty(), "{} on {:?}: {old:?}", p.kind, p.domain);
-        assert!(!own.contains("class=\"btn\""), "{} on {:?}", p.kind, p.domain);
+        assert!(
+            !own.contains("class=\"btn\""),
+            "{} on {:?}",
+            p.kind,
+            p.domain
+        );
     }
     for d in VECTORS["domains"].as_array().unwrap() {
         let domain = s(&d["domain"]);

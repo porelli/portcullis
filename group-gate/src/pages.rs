@@ -804,7 +804,14 @@ fn way_icon(alt: MethodSet) -> &'static str {
 /// `_signin_page(title, body, banner)` on `domain`: the banner, the slim
 /// bar, one card with the title and `body`.
 fn signin_page(title: &str, body: &str, banner: &str, domain: &str) -> String {
-    document(title, banner, &slim_bar(domain), &card(title, body), false, false)
+    document(
+        title,
+        banner,
+        &slim_bar(domain),
+        &card(title, body),
+        false,
+        false,
+    )
 }
 
 /// `render_stepup_page(app, method, url, banner, after_setup)` on
@@ -836,7 +843,12 @@ pub fn render_stepup_page(
         ));
     }
     let w = method_words(method).ok_or(PageError::KeyError)?;
-    Ok(signin_page(&format!("{app} needs a {w}"), &button, banner, domain))
+    Ok(signin_page(
+        &format!("{app} needs a {w}"),
+        &button,
+        banner,
+        domain,
+    ))
 }
 
 /// `render_certificate_page(app, method, banner)` on `domain` (the slim
@@ -999,7 +1011,9 @@ pub fn render_needs_page(
         } else {
             ""
         };
-        links.push(format!("<a class=\"pc-btn{kind}\" id=\"{id}\" href=\"{acct}\">{text}</a>"));
+        links.push(format!(
+            "<a class=\"pc-btn{kind}\" id=\"{id}\" href=\"{acct}\">{text}</a>"
+        ));
     }
     links.push(format!(
         "<a class=\"pc-btn pc-btn--ghost\" id=\"portcullis-sign-in-methods\" href=\"{acct}\">Sign-in methods</a>"
