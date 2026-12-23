@@ -151,6 +151,10 @@ SSH_KEY_RE = re.compile(r"\b(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|52
 UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 INVITE_RE = re.compile(r"/invite/(?!authorize\b)([A-Za-z0-9_-]{20,})")
 QUERY_RE = re.compile(r"[?&](code|state|token|session_state)=([^&\s\"'<>]+)")
+# Vault answer values enroll only passes back (never checks): the export's
+# raw Vault answers carry them as their placeholders, so a dev Vault's
+# token never lands in a file; diff_fixed.rs feeds its own stand-ins.
+OPAQUE_KINDS = ("VTOKEN", "ACCESSOR", "ENTITY", "REQID", "LEASE")
 PEM_RE = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----((?:\\n|\\r|[\r\n]|[A-Za-z0-9+/=])+?)-----END \1-----")
 
 
@@ -519,7 +523,24 @@ def settle(world, proc, min_s=DEFAULT_SETTLE, max_s=3.0):
             return
 
 
-def transcripts(world, binder, conns):
+def raw_vault_answer(resp, binder):
+    """A recorded Vault answer as the export's replay input: the bytes as
+    latin-1 with every OPAQUE_KINDS value as its placeholder (binder.text's
+    replacement rule). A private key is never exported."""
+    text = resp.decode("latin-1")
+    if "PRIVATE KEY" in text:
+        raise HarnessError("a Vault answer carries a private key: it can't go into the export")
+    for value in sorted(binder.map, key=len, reverse=True):
+        ph = binder.map[value]
+        if not ph.startswith("${") or not ph[2:-1].rstrip("0123456789") in OPAQUE_KINDS:
+            continue
+        text = text.replace(value, ph) if len(value) >= 8 else text.replace('"%s"' % value, '"%s"' % ph)
+    return text
+
+
+def transcripts(world, binder, conns, raw=None):
+    """The three transcripts; raw (a list) also gets each Vault answer's
+    replay input {answer, close, delay} (raw_vault_answer), in order."""
     vault = []
     for e in world.vault.take():
         req = e["req"]
@@ -541,6 +562,9 @@ def transcripts(world, binder, conns):
             "answer": binder.text(ans),
             "close": e["close"], "fault": e["meta"].get("fault"),
         })
+        if raw is not None:
+            raw.append({"answer": raw_vault_answer(e["resp"] or b"", binder), "close": e["close"],
+                        "delay": e.get("delay", 0)})
     ldap = []
     for e in world.ldap.take():
         e = dict(e)
@@ -698,8 +722,10 @@ def run_side(binary, side, scen, ctx):
         proc = Proc(binary, env, work)
         state = proc.wait_ready(START_TIMEOUT)
         settle(world, proc)
+        vraw = []
         start = {"name": "start", "kind": "start", "state": state, "status": 0,
-                 "transcripts": transcripts(world, binder, conns), "logs": norm_logs(proc.new_err(), binder)}
+                 "transcripts": transcripts(world, binder, conns, vraw), "vault_raw": vraw,
+                 "logs": norm_logs(proc.new_err(), binder)}
         start["shapes"], start["vtimes"] = binder.take_shapes(), binder.take_vtimes()
         results.append(start)
         for step in scen["steps"]:
@@ -715,12 +741,14 @@ def run_side(binary, side, scen, ctx):
             r["clock"] = format_ns(now)
             world.configure(scen, step=step, upstream=upstream)
             since = len(binder.order)
+            vraw = []
             if "cli" in step:
                 code, out, err = run_cli(binary, [binder.sub(x) for x in step["cli"]], env, work,
                                          step.get("timeout", 30.0))
                 raw_answers.append(out + err)
                 settle(world, proc, min_s=quiet)
-                r["transcripts"] = transcripts(world, binder, conns)
+                r["transcripts"] = transcripts(world, binder, conns, vraw)
+                r["vault_raw"] = vraw
                 r["cli"] = {"exit": code, "stdout": binder.text(out.decode("latin-1")),
                             "stderr": norm_logs(err, binder)}
                 r["status"] = None
@@ -733,7 +761,8 @@ def run_side(binary, side, scen, ctx):
                 settle(world, proc, min_s=quiet)
                 # Transcripts first (the order of first appearance follows the
                 # request's own flow: Vault / LDAP / Keycloak, then the answer).
-                r["transcripts"] = transcripts(world, binder, conns)
+                r["transcripts"] = transcripts(world, binder, conns, vraw)
+                r["vault_raw"] = vraw
                 r["answer"] = answer_summary(a, binder, head)
                 r["status"] = a.status
             r["logs"] = norm_logs(proc.new_err(), binder)
@@ -744,8 +773,10 @@ def run_side(binary, side, scen, ctx):
             results.append(r)
         code = proc.stop()
         tail = proc.err[proc.mark:]
+        vraw = []
         stop = {"name": "stop", "kind": "stop", "status": 0, "exit": code,
-                "transcripts": transcripts(world, binder, conns), "logs": norm_logs(bytes(tail), binder)}
+                "transcripts": transcripts(world, binder, conns, vraw), "vault_raw": vraw,
+                "logs": norm_logs(bytes(tail), binder)}
         stop["shapes"], stop["vtimes"] = binder.take_shapes(), binder.take_vtimes()
         results.append(stop)
         forms = set(_forms) | set(fx.marker_forms([secret_id] if len(secret_id) >= 8 else []))
@@ -919,21 +950,39 @@ def report_side(r):
     return out
 
 
+def jsonable(o):
+    return json.loads(json.dumps(o, default=lambda b: {"hex": bytes(b).hex()}))
+
+
+def export_bindings(binder):
+    """The Rust side's binding table as ({placeholder: sha256 of the value},
+    {placeholder: its length}), the fixed values aside: diff_fixed.rs checks
+    every value it binds, and feeds stand-ins of the same length for the
+    OPAQUE_KINDS placeholders of the raw Vault answers."""
+    kept = [(v, ph) for v, ph in binder.map.items()
+            if not ph.startswith("${FIX:") and ph not in ("${ROLE_ID}", "${SECRET_ID}")]
+    return {ph: fx.sha(v) for v, ph in kept}, {ph: len(v) for v, ph in kept}
+
+
 def export_step(scen, step_def, r):
     a = r.get("answer") or {}
     heads = a.get("heads") or []
     final = heads[-1] if heads else {}
-    req = None
+    req, setup, timeout = None, None, None
     if step_def is not None:
-        req = json.loads(json.dumps(step_def["request"] if "request" in step_def else {"cli": step_def["cli"]},
-                                    default=lambda b: {"hex": bytes(b).hex()}))
+        req = jsonable(step_def["request"] if "request" in step_def else {"cli": step_def["cli"]})
+        # The step's own fake reconfiguration (run_side's world.configure).
+        setup = jsonable({k: step_def[k] for k in ("vault", "ldap", "keycloak") if k in step_def})
+        timeout = step_def.get("timeout", 30.0)
     return {"scenario": scen["name"], "step": r["name"], "kind": r["kind"], "clock": r.get("clock", scen["_clock"]),
-            "listener": r.get("listener"), "request": req,
+            "listener": r.get("listener"), "request": req, "setup": setup, "timeout": timeout,
+            "vault_raw": r.get("vault_raw"),
             "rust": {"status": r.get("status"), "heads": [[h["status_line"], h["headers"]] for h in heads],
                      "headers": final.get("headers"), "body": final.get("body"), "framing": final.get("framing"),
-                     "end": a.get("end"), "shapes": r.get("shapes"), "transcript": r.get("transcripts"),
-                     "logs": r.get("logs"), "exit": r.get("exit"), "state": r.get("state"),
-                     "vtimes": r.get("vtimes"), "cli": r.get("cli"), "captured": r.get("captured")}}
+                     "end": a.get("end"), "extra": a.get("extra"), "shapes": r.get("shapes"),
+                     "transcript": r.get("transcripts"), "logs": r.get("logs"), "exit": r.get("exit"),
+                     "state": r.get("state"), "vtimes": r.get("vtimes"), "cli": r.get("cli"),
+                     "captured": r.get("captured")}}
 
 
 def write_scanned(path, obj, what, forms):
@@ -1087,9 +1136,16 @@ def main():
             else:
                 say("ok   %s (%d steps)" % (scen["name"], len(scen["steps"])))
             report["scenarios"].append(rep)
-            export["scenarios"].append({"name": scen["name"], "clock": scen["_clock"], "setup": json.loads(json.dumps(
-                {k: scen.get(k) for k in ("env", "files", "vault", "ldap", "keycloak")},
-                default=lambda b: {"hex": bytes(b).hex()}))})
+            setup = {k: scen.get(k) for k in ("env", "files", "vault", "ldap", "keycloak")}
+            if (scen.get("vault") or {}).get("mode", "down") != "proxy":
+                # The AppRole files the side got (a proxy run's are its dev Vault's: never exported).
+                setup.update(role_id=scen.get("role_id", "role"), secret_id=scen.get("secret_id", "secret"))
+            else:
+                setup["approle_lens"] = [len(vaults["rust"][1]), len(vaults["rust"][2])]
+            shas, lens = export_bindings(rust["binder"])
+            export["scenarios"].append({"name": scen["name"], "clock": scen["_clock"], "setup": jsonable(setup),
+                                        "rust_seed": "enroll-diff:%s:%s" % (a.seed, scen["name"]),
+                                        "bindings": shas, "lens": lens})
     finally:
         world.close()
     for p in pins:

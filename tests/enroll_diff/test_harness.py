@@ -121,7 +121,8 @@ def hexed(s):
     return binascii.hexlify(s.encode()).decode()
 
 
-SIGN = {"PUT /v1/pki_int/sign/client-cert": [{"status": 200, "body": hexed('{"data":{"serial_number":"1a:2b:3c"}}')}]}
+SIGN = {"PUT /v1/pki_int/sign/client-cert": [{"status": 200, "body": hexed(
+    '{"request_id":"selftest-request-id-1","data":{"serial_number":"1a:2b:3c"}}')}]}
 BEARER = [["Authorization", "Bearer ${FIX:API_SECRET}"], ["Content-Type", "application/json"]]
 
 
@@ -137,7 +138,7 @@ def scenarios(seed):
          "steps": [
              {"name": "ok", "listener": "api",
               "request": {"method": "POST", "target": "/internal/sign", "headers": BEARER, "body": "{}"}},
-             {"name": "no_bearer", "listener": "api",
+             {"name": "no_bearer", "listener": "api", "keycloak": {"mode": "token_500"},
               "request": {"method": "POST", "target": "/internal/sign", "body": "{}"}},
          ]},
     ]
@@ -209,6 +210,37 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertIn("${TOKEN1}", ok["rust"]["body"], ok)
         self.assertEqual(ok["rust"]["status"], 201)
         self.assertTrue(ok["rust"]["transcript"]["vault"], ok)
+
+    def test_a2_the_export_carries_the_replay_inputs(self):
+        """What diff_fixed.rs replays from: each step's own fake set-up and
+        timeout, the bytes left after the answers, the Rust side's raw Vault
+        answers (opaque values as placeholders, never as values), the binding
+        table as sha256s and the derived RNG seed."""
+        code, out, _, export = self.harness("go")
+        self.assertEqual(code, 0, out)
+        text = Path(export).read_text()
+        self.assertNotIn("selftest-request-id-1", text, "an opaque Vault value exported as a value")
+        exp = json.loads(text)
+        steps = {s["step"]: s for s in exp["steps"] if s["scenario"] == "sign"}
+        self.assertEqual(steps["no_bearer"]["setup"], {"keycloak": {"mode": "token_500"}})
+        self.assertEqual(steps["ok"]["setup"], {})
+        self.assertEqual(steps["ok"]["timeout"], 30.0)
+        self.assertIsNone(steps["start"]["setup"])
+        self.assertEqual(steps["ok"]["rust"]["extra"], "")
+        raw = steps["ok"]["vault_raw"]
+        self.assertEqual(len(raw), 1, steps["ok"])
+        self.assertTrue(raw[0]["answer"].startswith("HTTP/1.1 200 "), raw)
+        self.assertIn('"request_id":"${REQID1}"', raw[0]["answer"])
+        self.assertIn('"serial_number":"1a:2b:3c"', raw[0]["answer"])
+        self.assertEqual(raw[0]["close"], False)
+        scen = [s for s in exp["scenarios"] if s["name"] == "sign"][0]
+        self.assertEqual(scen["rust_seed"], "enroll-diff:7:sign")
+        self.assertEqual(scen["setup"]["role_id"], "role")
+        self.assertEqual(scen["bindings"]["${REQID1}"],
+                         __import__("hashlib").sha256(b"selftest-request-id-1").hexdigest())
+        self.assertIn("${TOKEN1}", scen["bindings"])
+        self.assertEqual(scen["lens"]["${REQID1}"], len("selftest-request-id-1"))
+        self.assertFalse([k for k in scen["bindings"] if k.startswith("${FIX:")])
 
     def test_b_allow_side_diff_fails(self):
         code, out, _, _ = self.harness("allow_diff")
