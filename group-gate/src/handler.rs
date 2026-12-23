@@ -379,12 +379,20 @@ impl<'a> Handler<'a> {
             &[("endpoint", self.endpoint), ("result", "deny")],
         );
         self.inc("group_gate_denials_total", &[("reason", reason)]);
-        let mut headers = vec![(
-            "Content-Type".to_string(),
-            "text/html; charset=utf-8".to_string(),
-        )];
+        // Plan 10a Task 5: the sign-in pages' CSP (`form-action 'none'`:
+        // a deny page has no form; Stop in the banner is a link).
+        let mut headers = vec![
+            (
+                "Content-Type".to_string(),
+                "text/html; charset=utf-8".to_string(),
+            ),
+            (
+                "Content-Security-Policy".to_string(),
+                self.st.signin_csp.clone(),
+            ),
+        ];
         headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        let body = render_deny_page(title, body_html, &self.banner);
+        let body = render_deny_page(title, body_html, &self.banner, self.domain(), reason);
         self.st.print(format!("group-gate: {log}"));
         Decision::Page {
             status: 403,
@@ -741,7 +749,7 @@ impl<'a> Handler<'a> {
 
     /// `_vpn_answer(reason, text, log)`.
     fn vpn_answer(&self, reason: &str, text: &str, log: &str) -> Decision {
-        let body = render_vpn_page(text);
+        let body = render_vpn_page(text, self.domain());
         self.inc(
             "group_gate_requests_total",
             &[("endpoint", self.endpoint), ("result", "deny")],
@@ -892,7 +900,7 @@ impl<'a> Handler<'a> {
 
     /// `_vpn_required_page()`.
     fn vpn_required_page(&self) -> Decision {
-        let body = render_vpn_page(VPN_REQUIRED_TEXT);
+        let body = render_vpn_page(VPN_REQUIRED_TEXT, self.domain());
         self.inc(
             "group_gate_requests_total",
             &[("endpoint", "vpn_required"), ("result", "deny")],

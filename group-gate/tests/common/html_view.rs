@@ -67,8 +67,8 @@ pub const OLD_STYLE_HASHES: [&str; 3] = [
 /// The one Content-Type an answer compared by projection has.
 pub const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 
-/// The deny page's start (rule 3): `render_deny_page` writes no document
-/// around it, its first bytes are the favicon link.
+/// The recorded deny page's start (rule 3): the oracle's `_deny` wrote no
+/// document around it, its first bytes are the favicon link.
 pub const DENY_BODY_START: &[u8] = b"<link rel=\"icon\"";
 
 // ── the projection ─────────────────────────────────────────────────────
@@ -376,11 +376,10 @@ pub fn live_style_hash(recorded_headers: &[(String, String)]) -> String {
     }
 }
 
-/// The CSP the live gate puts on a deny page (rule 3's `deny_csp`). Until
-/// Plan 10a Task 5 deny pages carry none: "" (rule 3 off, byte equality).
-/// Task 5 makes it `signin_csp()`.
+/// The CSP the live gate puts on a deny page (rule 3's `deny_csp`): since
+/// Plan 10a Task 5 every deny carries the sign-in pages' `signin_csp()`.
 pub fn live_deny_csp() -> String {
-    String::new()
+    group_gate::pages::signin_csp()
 }
 
 /// Rule 3's `deny_csp` for one recorded answer: `live` when it is a

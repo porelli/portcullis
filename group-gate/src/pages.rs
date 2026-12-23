@@ -11,7 +11,8 @@
 //! and favicon and every word are constants; banners are
 //! `render_banner`'s HTML (already escaped), like Python.
 //!
-//! Every page with a style sheet inlines the one `PAGE_CSS` (the Hub's
+//! Every page (Access Denied and VPN only included, since plan 10a Task 5)
+//! is a whole document that inlines the one `PAGE_CSS` (the Hub's
 //! shared tokens + base sheets, `assets/`): `portal_csp`, `signin_csp`,
 //! `signout_csp` and `signed_out_csp` all hash those bytes
 //! (`page_style_hash`), and differ only in `form-action`.
@@ -33,6 +34,7 @@ use crate::pyunicode::{py_isspace, py_lower, py_strip};
 use crate::pyurl::urlsplit;
 use crate::rules::{alternatives, Method, MethodSet, Rule, PASSKEY_KINDS};
 use crate::session::{sign_out_url, signin_page_url};
+use crate::vpn::VPN_REQUIRED_TEXT;
 use num_traits::ToPrimitive;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -657,13 +659,33 @@ pub fn app_name_failure(apps: Option<&[PyMap]>) -> Option<String> {
 
 // ── VPN page, impersonation banner, deny body ───────────────────────
 
-/// `render_vpn_page(text)`.
-pub fn render_vpn_page(text: &str) -> String {
-    format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Portcullis VPN</title>{}<h1>{}VPN only</h1><p>{}</p>",
-        *FAVICON_LINK,
-        *MARK_HTML,
-        html_escape(text)
+/// A page's title: `name`, then the domain when there is one (`document`
+/// escapes it). Never empty while `name` isn't.
+fn titled(name: &str, domain: &str) -> String {
+    if domain.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} · {domain}")
+    }
+}
+
+/// `render_vpn_page(text)` on `domain` (the slim bar's), drawn as
+/// gate.html's VPN only card: one alert with the wifi icon, info for
+/// VPN_REQUIRED_TEXT, a warning for every other text (not yours, stale).
+pub fn render_vpn_page(text: &str, domain: &str) -> String {
+    let tone = if text == VPN_REQUIRED_TEXT {
+        Tone::Info
+    } else {
+        Tone::Warn
+    };
+    let body = alert(tone, icons::WIFI, &format!("<p>{}</p>", html_escape(text)));
+    document(
+        &titled("VPN only", domain),
+        "",
+        &slim_bar(domain),
+        &card("VPN only", &body),
+        false,
+        false,
     )
 }
 
@@ -690,14 +712,54 @@ pub fn render_banner(rec: &ImpSession, now: f64, domain: &str) -> String {
     )
 }
 
-/// `_deny`'s body: `f"{FAVICON_LINK}{banner}<h1>{MARK_HTML}{html.escape(title)}</h1>{body_html}"`
-/// (`body_html` is the caller's HTML).
-pub fn render_deny_page(title: &str, body_html: &str, banner: &str) -> String {
-    format!(
-        "{}{banner}<h1>{}{}</h1>{body_html}",
-        *FAVICON_LINK,
-        *MARK_HTML,
-        html_escape(title)
+/// The tone and icon name (`icons::ALL`'s) of an Access Denied page, by
+/// the deny's metric reason (handler.rs): a group or a revoked certificate
+/// is a danger, everything else (not signed in, a public link, the
+/// configuration, a transient failure) a warning.
+pub fn deny_tone(reason: &str) -> (Tone, &'static str) {
+    match reason {
+        "group" | "path_group" | "reserved_group" => (Tone::Danger, "ban"),
+        "revoked_cert" => (Tone::Danger, "xc"),
+        "public_guard" => (Tone::Warn, "link"),
+        "unauthenticated" | "no_user" | "service_account" | "claims_unreadable" => {
+            (Tone::Warn, "user")
+        }
+        _ => (Tone::Warn, "alert"),
+    }
+}
+
+/// The icon `icons::ALL` names `name` (the alert icon when none).
+fn icon_named(name: &str) -> &'static str {
+    icons::ALL
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(icons::ALERT, |(_, svg)| *svg)
+}
+
+/// `_deny`'s page on `domain` (the slim bar's), drawn as gate.html's
+/// Access Denied card: the banner first, the slim bar, then the escaped
+/// title and one alert (`deny_tone(reason)`) holding `body_html`, the
+/// caller's HTML (constants and escaped values), unchanged.
+pub fn render_deny_page(
+    title: &str,
+    body_html: &str,
+    banner: &str,
+    domain: &str,
+    reason: &str,
+) -> String {
+    let (tone, icon) = deny_tone(reason);
+    let name = if title.is_empty() {
+        "Access Denied"
+    } else {
+        title
+    };
+    document(
+        &titled(name, domain),
+        banner,
+        &slim_bar(domain),
+        &card(title, &alert(tone, icon_named(icon), body_html)),
+        false,
+        false,
     )
 }
 
@@ -789,10 +851,8 @@ fn card(title: &str, body: &str) -> String {
 }
 
 /// An alert's tone (`.pc-alert--info|warn|danger`).
-// Info and Danger: the VPN and deny pages (plan 10a Task 5).
-#[allow(dead_code)]
-#[derive(Clone, Copy)]
-enum Tone {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
     Info,
     Warn,
     Danger,

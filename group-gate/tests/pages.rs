@@ -20,12 +20,12 @@ use common::b64decode;
 use common::html_view::{compare_csp, project, projection_diff};
 use group_gate::impersonation::ImpSession;
 use group_gate::pages::{
-    app_name, b64encode, form_action, html_escape, impersonation_stop_url, methods_html,
+    app_name, b64encode, deny_tone, form_action, html_escape, impersonation_stop_url, methods_html,
     page_style_hash, portal_csp, render_banner, render_certificate_page, render_deny_page,
     render_ended_page, render_needs_page, render_portal, render_signed_out_page,
     render_signin_unavailable_page, render_signout_page, render_site_bar, render_stepup_page,
     render_vpn_page, safe_url, signed_out_csp, signin_csp, signout_csp, signout_form, svg_url,
-    PageError, ARCH_SVG, FAVICON_LINK, FAVICON_SVG, GATE_SVG, MARK_HTML, MARK_SVG, PAGE_CSS,
+    PageError, Tone, ARCH_SVG, FAVICON_LINK, FAVICON_SVG, GATE_SVG, MARK_HTML, MARK_SVG, PAGE_CSS,
 };
 use group_gate::policy::load_portal_apps;
 use group_gate::pyipaddress::is_ipv6_address;
@@ -243,15 +243,11 @@ fn constants_and_csp_match_python() {
     }
 }
 
-/// Vector pages with no style sheet yet: VPN only and the deny body
-/// (Plan 10a Task 5). Each task that gives one a sheet takes it off this
-/// list.
-const NO_SHEET_YET: &[&str] = &["vpn", "deny"];
-
-/// The page kinds drawn in the shared style so far (Plan 10a Task 3: the
-/// sign-in pages; Task 4 the portal; Task 5 adds vpn and deny).
+/// The page kinds drawn in the shared style: every page (Plan 10a Task 3:
+/// the sign-in pages; Task 4 the portal; Task 5 deny and vpn).
 const RESTYLED: &[&str] = &[
     "certificate",
+    "deny",
     "ended",
     "needs",
     "portal",
@@ -259,7 +255,33 @@ const RESTYLED: &[&str] = &[
     "signin_unavailable",
     "signout",
     "stepup",
+    "vpn",
 ];
+
+/// Every metric reason handler.rs denies with (`_deny`'s `reason`).
+const DENY_REASONS: &[&str] = &[
+    "group",
+    "path_group",
+    "reserved_group",
+    "revoked_cert",
+    "public_guard",
+    "unauthenticated",
+    "no_user",
+    "service_account",
+    "claims_unreadable",
+    "policy_error",
+    "attributes_unreadable",
+    "app_unavailable",
+    "host",
+    "path_invalid",
+    "revocation_unavailable",
+];
+
+/// The reason a vector deny case `i` is rendered with: the cases cycle
+/// through `DENY_REASONS`, so every tone and icon is drawn.
+fn deny_reason(i: usize) -> &'static str {
+    DENY_REASONS[i % DENY_REASONS.len()]
+}
 
 /// One page rendered from the vectors.
 struct VectorPage {
@@ -367,15 +389,17 @@ fn vector_pages() -> Vec<VectorPage> {
             push("signed_out", Ok(render_signed_out_page(domain)), &[]);
         }
         for c in d["vpn"].as_array().unwrap() {
-            push("vpn", Ok(render_vpn_page(s(&c["text"]))), &[]);
+            push("vpn", Ok(render_vpn_page(s(&c["text"]), domain)), &[]);
         }
-        for c in d["deny"].as_array().unwrap() {
+        for (i, c) in d["deny"].as_array().unwrap().iter().enumerate() {
             push(
                 "deny",
                 Ok(render_deny_page(
                     s(&c["title"]),
                     s(&c["body"]),
                     s(&c["banner"]),
+                    domain,
+                    deny_reason(i),
                 )),
                 &[s(&c["body"]), s(&c["banner"])],
             );
@@ -794,13 +818,6 @@ fn one_style_hash_for_every_page() {
         let (kind, domain, page) = (p.kind, &p.domain, &p.page);
         let what = format!("{kind} on {domain:?}");
         let n = page.matches("<style").count();
-        if NO_SHEET_YET.contains(&kind) {
-            assert_eq!(
-                n, 0,
-                "{what}: a sheet appeared; take {kind} off NO_SHEET_YET"
-            );
-            continue;
-        }
         assert_eq!(n, 1, "{what}: {n} <style> elements");
         let (_, rest) = page
             .split_once("<style>")
@@ -811,16 +828,7 @@ fn one_style_hash_for_every_page() {
         same_bytes(sheet.as_bytes(), PAGE_CSS.as_bytes(), &what);
         kinds.insert(kind);
     }
-    let want = BTreeSet::from([
-        "certificate",
-        "ended",
-        "needs",
-        "portal",
-        "signed_out",
-        "signin_unavailable",
-        "signout",
-        "stepup",
-    ]);
+    let want: BTreeSet<&str> = RESTYLED.iter().copied().collect();
     assert_eq!(kinds, want, "page kinds with a sheet");
     let source = format!("style-src 'sha256-{hash}';");
     for d in VECTORS["domains"].as_array().unwrap() {
@@ -1218,7 +1226,7 @@ fn pages_show_the_same() {
         }
         for c in d["vpn"].as_array().unwrap() {
             check_page(
-                Ok(render_vpn_page(s(&c["text"]))),
+                Ok(render_vpn_page(s(&c["text"]), domain)),
                 &c["page"],
                 "render_vpn_page",
             );
@@ -1245,13 +1253,175 @@ fn pages_show_the_same() {
             same_fragment(&got, s(&c["html"]), &format!("signout_form {c}"));
             count += 1;
         }
-        for c in d["deny"].as_array().unwrap() {
-            let got = render_deny_page(s(&c["title"]), s(&c["body"]), s(&c["banner"]));
+        for (i, c) in d["deny"].as_array().unwrap().iter().enumerate() {
+            let got = render_deny_page(
+                s(&c["title"]),
+                s(&c["body"]),
+                s(&c["banner"]),
+                domain,
+                deny_reason(i),
+            );
             check_page(Ok(got), &c["page"], "_deny body");
             count += 1;
         }
     }
     assert!(count > 2000, "{count} pages");
+}
+
+/// Plan 10a Task 5: every `deny` and `vpn` vector case shows what Python's
+/// showed (the projection: words, ids, links, forms, hooks), the deny
+/// page drawn with every reason's tone and icon.
+#[test]
+fn deny_and_vpn_show_the_same() {
+    let (mut denies, mut vpns) = (0usize, 0usize);
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["vpn"].as_array().unwrap() {
+            check_page(
+                Ok(render_vpn_page(s(&c["text"]), domain)),
+                &c["page"],
+                &format!("render_vpn_page({}) on {domain:?}", c["text"]),
+            );
+            vpns += 1;
+        }
+        for c in d["deny"].as_array().unwrap() {
+            for reason in DENY_REASONS {
+                let got = render_deny_page(
+                    s(&c["title"]),
+                    s(&c["body"]),
+                    s(&c["banner"]),
+                    domain,
+                    reason,
+                );
+                check_page(
+                    Ok(got),
+                    &c["page"],
+                    &format!(
+                        "render_deny_page({}, {}, banner {}) for {reason} on {domain:?}",
+                        c["title"], c["body"], c["banner"]
+                    ),
+                );
+            }
+            denies += 1;
+        }
+    }
+    assert!(denies > 100, "{denies} deny cases");
+    assert!(vpns > 100, "{vpns} vpn cases");
+}
+
+/// Plan 10a Task 5: Access Denied is a whole document on every vector
+/// case: the head, the slim bar, one card titled as the caller asked, and
+/// one alert holding the caller's body byte for byte.
+#[test]
+fn deny_is_a_full_document() {
+    let card_title = Selector::parse("main.pc-main section.pc-card > h1.pc-title").unwrap();
+    let alerts = Selector::parse("main section.pc-card > div.pc-alert").unwrap();
+    let slim = Selector::parse("body > header.pc-top > span.pc-brand").unwrap();
+    let mut n = 0usize;
+    for p in vector_pages().into_iter().filter(|p| p.kind == "deny") {
+        let what = format!("deny on {:?}", p.domain);
+        assert!(
+            p.page.starts_with("<!doctype html><html lang=\"en\"><head>"),
+            "{what}"
+        );
+        assert!(p.page.ends_with("</main></body></html>"), "{what}");
+        let doc = Html::parse_document(&p.page);
+        assert_eq!(doc.select(&slim).count(), 1, "{what}: the slim bar");
+        assert_eq!(doc.select(&card_title).count(), 1, "{what}: the card");
+        assert_eq!(doc.select(&alerts).count(), 1, "{what}: the alert");
+        // The caller's body sits inside the alert, unchanged.
+        let body = p.foreign.first().cloned().unwrap_or_default();
+        assert!(!body.is_empty(), "{what}: no body");
+        assert!(
+            p.page.contains(&format!("</svg><div>{body}</div></div></section>")),
+            "{what}: the body isn't the alert's, byte for byte"
+        );
+        n += 1;
+    }
+    assert!(n > 100, "{n} deny pages");
+    // The title: the caller's, then the domain.
+    let page = render_deny_page("Access Denied", "<p>x</p>", "", "example.com", "group");
+    assert!(page.contains("<title>Access Denied · example.com</title>"));
+    let page = render_deny_page("Access Denied", "<p>x</p>", "", "", "group");
+    assert!(page.contains("<title>Access Denied</title>"));
+    let page = render_vpn_page("x", "example.com");
+    assert!(page.contains("<title>VPN only · example.com</title>"));
+}
+
+/// Plan 10a Task 5: `deny_tone`'s table (gate.html's Access Denied
+/// shapes): a group or a revoked certificate is a danger, the rest warn.
+#[test]
+fn deny_tone_table() {
+    let rows: [(&str, Tone, &str); 17] = [
+        ("group", Tone::Danger, "ban"),
+        ("path_group", Tone::Danger, "ban"),
+        ("reserved_group", Tone::Danger, "ban"),
+        ("revoked_cert", Tone::Danger, "xc"),
+        ("public_guard", Tone::Warn, "link"),
+        ("unauthenticated", Tone::Warn, "user"),
+        ("no_user", Tone::Warn, "user"),
+        ("service_account", Tone::Warn, "user"),
+        ("claims_unreadable", Tone::Warn, "user"),
+        ("policy_error", Tone::Warn, "alert"),
+        ("attributes_unreadable", Tone::Warn, "alert"),
+        ("app_unavailable", Tone::Warn, "alert"),
+        ("host", Tone::Warn, "alert"),
+        ("path_invalid", Tone::Warn, "alert"),
+        ("revocation_unavailable", Tone::Warn, "alert"),
+        ("nonsense", Tone::Warn, "alert"),
+        ("", Tone::Warn, "alert"),
+    ];
+    let mut seen = 0usize;
+    for (r, tone, icon) in rows {
+        assert_eq!(deny_tone(r), (tone, icon), "{r:?}");
+        if DENY_REASONS.contains(&r) {
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, DENY_REASONS.len(), "every handler reason in the table");
+    // The tone shows as the alert's class and role.
+    let danger = render_deny_page("Access Denied", "<p>x</p>", "", "example.com", "group");
+    assert!(danger.contains("<div class=\"pc-alert pc-alert--danger\" role=\"alert\">"));
+    let warn = render_deny_page("Access Denied", "<p>x</p>", "", "example.com", "nonsense");
+    assert!(warn.contains("<div class=\"pc-alert pc-alert--warn\" role=\"status\">"));
+    let info = render_vpn_page(
+        "This app is only reachable over a Portcullis VPN. Connect your device and reload.",
+        "example.com",
+    );
+    assert!(info.contains("<div class=\"pc-alert pc-alert--info\" role=\"status\">"));
+    let other = render_vpn_page("your VPN's device list is out of date", "example.com");
+    assert!(other.contains("<div class=\"pc-alert pc-alert--warn\" role=\"status\">"));
+}
+
+/// Plan 10a Task 5: with a banner, the impersonation banner comes before
+/// the slim bar (`#pc-imp-banner` before `header.pc-top`), as on the
+/// sign-in pages.
+#[test]
+fn deny_keeps_the_banner_first() {
+    let mut n = 0usize;
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["banner"].as_array().unwrap() {
+            let banner = render_banner(&session(&c["rec"]), c["now"].as_f64().unwrap(), domain);
+            if banner.is_empty() {
+                continue;
+            }
+            let page = render_deny_page(
+                "Access Denied",
+                "<p>Not signed in.</p>",
+                &banner,
+                domain,
+                "unauthenticated",
+            );
+            let at_banner = page.find("id=\"pc-imp-banner\"").expect("the banner");
+            let at_bar = page.find("<header class=\"pc-top\"").expect("the bar");
+            assert!(at_banner < at_bar, "banner after the bar on {domain:?}");
+            let body_at = page.find("<body").unwrap();
+            assert!(body_at < at_banner);
+            n += 1;
+        }
+    }
+    assert!(n > 10, "{n} banners");
 }
 
 #[test]
