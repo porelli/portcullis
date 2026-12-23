@@ -20,13 +20,13 @@ mod client;
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use client::{ipv4_udp, ipv6_udp, Client, Got};
 use tokio::sync::mpsc;
 use wg::tunnel::{
-    self, bind_pair_with, route_inbound, route_outbound, truncate_to_second, Family, OpenError,
-    Packets, PeerConfig, Stack, StackConfig,
+    self, bind_pair_with, route_inbound, route_outbound, truncate_to_second, Family, HandshakeLoad,
+    OpenError, Packets, PeerConfig, Ratelimiter, Stack, StackConfig, UNDER_LOAD_MESSAGES,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -780,4 +780,349 @@ async fn private_key_never_in_debug_or_logs() {
     check("bind error", &busy);
     assert_eq!(stack.public_key(), tunnel::key_string(&own));
     assert!(stack.packets().is_some() && stack.packets().is_none());
+}
+
+// noise-protocol.go:405-416: an initiation within HandshakeInitationRate
+// (20 ms) of the last one consumed for the peer is dropped as a flood, even
+// though it is fresh (a newer timestamp) and authentic. The same bytes
+// later are accepted, so the first drop was the flood check alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn handshake_flood_dropped() {
+    let srv = server("10.213.0.1");
+    let mut a = Client::new(srv.public, srv.endpoint).await;
+    srv.stack
+        .sync_peers(&[peer(a.public, "10.213.0.5")])
+        .unwrap();
+    let other = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let init1 = a.initiation();
+    let init2 = a.initiation();
+    a.send_raw(&init1).await;
+    other.send_to(&init2, srv.endpoint).await.unwrap();
+    let resp = a.recv_raw(WAIT).await.expect("no response to the first");
+    assert_eq!(resp.len(), 92, "not a response: {resp:02x?}");
+    let mut buf = vec![0u8; 2048];
+    assert!(
+        tokio::time::timeout(QUIET, other.recv_from(&mut buf))
+            .await
+            .is_err(),
+        "the flooding initiation was answered"
+    );
+    assert_eq!(endpoint_of(&srv.stack, &a.public), Some(a.local()));
+    assert!(a.recv_raw(Duration::from_millis(100)).await.is_none());
+
+    // Past the 20 ms, the same (fresh) initiation is consumed.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    other.send_to(&init2, srv.endpoint).await.unwrap();
+    let (n, _) = tokio::time::timeout(WAIT, other.recv_from(&mut buf))
+        .await
+        .expect("the later initiation was not answered")
+        .unwrap();
+    assert_eq!(n, 92);
+    assert_eq!(
+        endpoint_of(&srv.stack, &a.public),
+        Some(other.local_addr().unwrap())
+    );
+}
+
+// Sockets for spread-source load: distinct loopback addresses where the
+// host has them (Linux: 127.0.0.0/8), else distinct ports of 127.0.0.1.
+async fn spread_sockets(n: u8) -> Vec<tokio::net::UdpSocket> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let a = Ipv4Addr::new(127, 0, 0, 2 + i);
+        let s = match tokio::net::UdpSocket::bind((a, 0)).await {
+            Ok(s) => s,
+            Err(_) => tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        };
+        out.push(s);
+    }
+    out
+}
+
+// device.go:217-227 + receive.go:325-339: handshake messages from many
+// sources (none over any per-source count) put the device under load;
+// then an initiation without mac2 gets a cookie reply (64 bytes, type 3),
+// and the retry carrying the cookie's mac2 is answered. A second after the
+// load ends, no cookie is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn under_load_requires_cookie() {
+    let srv = server("10.213.0.1");
+    let mut a = Client::new(srv.public, srv.endpoint).await;
+    srv.stack
+        .sync_peers(&[peer(a.public, "10.213.0.5")])
+        .unwrap();
+    // Not under load: a plain initiation is answered.
+    a.handshake().await;
+
+    let socks = spread_sockets(20).await;
+    let mut junk = vec![0u8; 148];
+    junk[0] = 1;
+    let per = UNDER_LOAD_MESSAGES as usize / socks.len() + 2;
+    for (i, s) in socks.iter().enumerate() {
+        for j in 0..per {
+            junk[4] = i as u8;
+            junk[5] = j as u8;
+            s.send_to(&junk, srv.endpoint).await.unwrap();
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let init = a.initiation();
+    a.send_raw(&init).await;
+    let cookie = a.recv_raw(WAIT).await.expect("no cookie reply");
+    assert_eq!(cookie.len(), 64, "not a cookie reply: {cookie:02x?}");
+    assert_eq!(&cookie[..4], &[3, 0, 0, 0]);
+    assert!(matches!(a.process(&cookie, srv.endpoint), Got::Nothing));
+    let retry = a.initiation();
+    a.send_raw(&retry).await;
+    let resp = a.recv_raw(WAIT).await.expect("the mac2 retry got nothing");
+    assert_eq!(resp.len(), 92, "not a response: {resp:02x?}");
+    assert!(matches!(a.process(&resp, srv.endpoint), Got::Network(_)));
+
+    // The load is over a second after it was last seen.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let init = a.initiation();
+    a.send_raw(&init).await;
+    let resp = a.recv_raw(WAIT).await.expect("no response after the load");
+    assert_eq!(resp.len(), 92, "still under load: {resp:02x?}");
+}
+
+// The load signal is device-wide and Go's 1 s hold (UnderLoadAfterTime):
+// 128 messages within a second set it whatever their sources, it holds for
+// a second after it was last set, and a quiet second clears it.
+#[test]
+fn handshake_load_device_wide() {
+    let t0 = Instant::now();
+    let mut l = HandshakeLoad::new(t0);
+    for i in 1..UNDER_LOAD_MESSAGES {
+        assert!(!l.observe(t0), "under load after {i}");
+    }
+    assert!(l.observe(t0), "not under load at {UNDER_LOAD_MESSAGES}");
+    assert!(l.observe(t0 + Duration::from_millis(999)));
+    // A new window: one message, and the hold (set at 999 ms) still runs.
+    assert!(l.observe(t0 + Duration::from_millis(1500)));
+    assert!(!l.observe(t0 + Duration::from_millis(2000)));
+    assert!(!l.observe(t0 + Duration::from_millis(2001)));
+}
+
+// wireguard-go ratelimiter_test.go TestRatelimiter, on the port: 14
+// addresses, the burst of 5, refills by elapsed time (each wait + 1 ns, then
+// the collector, as Go's timeSleep).
+#[test]
+fn test_ratelimiter() {
+    let cost = Duration::from_nanos(1_000_000_000 / 20);
+    let steps: Vec<(bool, Duration, &str)> = vec![
+        (true, Duration::ZERO, "initial burst"),
+        (true, Duration::ZERO, "initial burst"),
+        (true, Duration::ZERO, "initial burst"),
+        (true, Duration::ZERO, "initial burst"),
+        (true, Duration::ZERO, "initial burst"),
+        (false, Duration::ZERO, "after burst"),
+        (true, cost, "filling tokens for single packet"),
+        (false, Duration::ZERO, "not having refilled enough"),
+        (true, cost * 2, "filling tokens for two packet burst"),
+        (true, Duration::ZERO, "second packet in 2 packet burst"),
+        (false, Duration::ZERO, "packet following 2 packet burst"),
+    ];
+    let ips: Vec<std::net::IpAddr> = [
+        "127.0.0.1",
+        "192.168.1.1",
+        "172.167.2.3",
+        "97.231.252.215",
+        "248.97.91.167",
+        "188.208.233.47",
+        "104.2.183.179",
+        "72.129.46.120",
+        "2001:0db8:0a0b:12f0:0000:0000:0000:0001",
+        "f5c2:818f:c052:655a:9860:b136:6894:25f0",
+        "b2d7:15ab:48a7:b07c:a541:f144:a9fe:54fc",
+        "a47b:786e:1671:a22b:d6f9:4ab0:abc7:c918",
+        "ea1e:d155:7f7a:98fb:2bf5:9483:80f6:5445",
+        "3f0e:54a2:f5b4:cd19:a21d:58e1:3746:84c4",
+    ]
+    .iter()
+    .map(|s| s.parse().unwrap())
+    .collect();
+    let mut rate = Ratelimiter::new();
+    let mut now = Instant::now();
+    for (i, (want, wait, text)) in steps.iter().enumerate() {
+        now += *wait + Duration::from_nanos(1);
+        rate.cleanup(now);
+        for ip in &ips {
+            assert_eq!(rate.allow(*ip, now), *want, "{i}: {text}: allow({ip})");
+        }
+    }
+    assert_eq!(rate.len(), ips.len());
+    // The collector: entries untouched for more than a second go.
+    rate.cleanup(now + Duration::from_secs(1));
+    assert_eq!(rate.len(), ips.len());
+    rate.cleanup(now + Duration::from_secs(1) + Duration::from_nanos(1));
+    assert!(rate.is_empty());
+}
+
+// The per-address bucket under load (receive.go:333): a source with a
+// valid mac2 still gets at most the burst of 5 handshakes answered, then
+// about 20 a second.
+#[tokio::test(flavor = "multi_thread")]
+async fn under_load_bucket_caps_a_source() {
+    let srv = server("10.213.0.1");
+    // Eight peers on 127.0.0.1 (one source address, one bucket); separate
+    // peers so the per-peer flood check never decides.
+    let mut cs = Vec::new();
+    for _ in 0..8 {
+        cs.push(Client::new(srv.public, srv.endpoint).await);
+    }
+    let cfg: Vec<PeerConfig> = cs
+        .iter()
+        .enumerate()
+        .map(|(i, c)| peer(c.public, &format!("10.213.0.{}", 10 + i)))
+        .collect();
+    srv.stack.sync_peers(&cfg).unwrap();
+    let socks = spread_sockets(20).await;
+    let mut junk = vec![0u8; 148];
+    junk[0] = 1;
+    for s in &socks {
+        for _ in 0..(UNDER_LOAD_MESSAGES as usize / socks.len() + 2) {
+            s.send_to(&junk, srv.endpoint).await.unwrap();
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Each gets its cookie (no token is spent on a missing mac2).
+    for c in &mut cs {
+        let init = c.initiation();
+        c.send_raw(&init).await;
+        let cookie = c.recv_raw(WAIT).await.expect("no cookie reply");
+        assert_eq!(cookie.len(), 64, "not a cookie reply: {cookie:02x?}");
+        assert!(matches!(c.process(&cookie, srv.endpoint), Got::Nothing));
+    }
+    // Then eight mac2-valid initiations back to back, inside the load's
+    // hold: the bucket answers its burst of 5 (a token refills every 50 ms).
+    let inits: Vec<Vec<u8>> = cs.iter_mut().map(|c| c.initiation()).collect();
+    for (c, i) in cs.iter().zip(&inits) {
+        c.send_raw(i).await;
+    }
+    let mut answered = 0;
+    for c in &cs {
+        if let Some(r) = c.recv_raw(Duration::from_millis(300)).await {
+            assert_eq!(r.len(), 92, "not a response: {r:02x?}");
+            answered += 1;
+        }
+    }
+    assert!(
+        (5..=6).contains(&answered),
+        "{answered} of 8 mac2-valid initiations answered"
+    );
+}
+
+// receive.go:129-208: the whole 4-byte type must be exact (reserved bytes
+// zero) and the size exact. The noise crate reads only the first byte, and
+// a transport message's header isn't authenticated, so a data packet with
+// a reserved byte set would decrypt: it is dropped before, and the
+// untouched packet still arrives (it wasn't consumed).
+#[tokio::test(flavor = "multi_thread")]
+async fn reserved_type_bytes_dropped() {
+    let mut srv = server("10.213.0.1");
+    let mut a = Client::new(srv.public, srv.endpoint).await;
+    srv.stack
+        .sync_peers(&[peer(a.public, "10.213.0.5")])
+        .unwrap();
+    a.handshake().await;
+    let p = udp("10.213.0.5", "10.213.0.1", b"r");
+    let d = a.encapsulate(&p);
+    for b in 1..4 {
+        let mut bad = d.clone();
+        bad[b] = 1;
+        a.send_raw(&bad).await;
+    }
+    expect_none(&mut srv.packets.rx).await;
+    a.send_raw(&d).await;
+    expect_packet(&mut srv.packets.rx, &p).await;
+
+    // The shape check itself, every type.
+    let mk = |t: [u8; 4], n: usize| {
+        let mut v = vec![0u8; n];
+        v[..4].copy_from_slice(&t);
+        v
+    };
+    assert_eq!(tunnel::message_type(&mk([1, 0, 0, 0], 148)), Some(1));
+    assert_eq!(tunnel::message_type(&mk([2, 0, 0, 0], 92)), Some(2));
+    assert_eq!(tunnel::message_type(&mk([3, 0, 0, 0], 64)), Some(3));
+    assert_eq!(tunnel::message_type(&mk([4, 0, 0, 0], 32)), Some(4));
+    assert_eq!(tunnel::message_type(&mk([4, 0, 0, 0], 1500)), Some(4));
+    for (t, n) in [
+        ([1, 0, 0, 0], 149),
+        ([1, 0, 0, 0], 147),
+        ([2, 0, 0, 0], 93),
+        ([3, 0, 0, 0], 65),
+        ([4, 0, 0, 0], 31),
+        ([1, 0, 0, 1], 148),
+        ([2, 1, 0, 0], 92),
+        ([3, 0, 1, 0], 64),
+        ([4, 0, 0, 1], 64),
+        ([5, 0, 0, 0], 64),
+        ([0, 0, 0, 0], 64),
+    ] {
+        assert_eq!(tunnel::message_type(&mk(t, n)), None, "{t:?} {n}");
+    }
+    assert_eq!(tunnel::message_type(&[4, 0, 0]), None);
+}
+
+// receive.go:164: a data message on a session older than RejectAfterTime
+// (180 s) is dropped, checked on the session's own start rather than on
+// the noise crate's whole-second timers.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_session_data_dropped() {
+    let mut srv = server("10.213.0.1");
+    let mut a = Client::new(srv.public, srv.endpoint).await;
+    srv.stack
+        .sync_peers(&[peer(a.public, "10.213.0.5")])
+        .unwrap();
+    a.handshake().await;
+    let p1 = udp("10.213.0.5", "10.213.0.1", b"1");
+    a.send_ip(&p1).await;
+    expect_packet(&mut srv.packets.rx, &p1).await;
+    srv.stack.age_sessions(Duration::from_secs(179));
+    let p2 = udp("10.213.0.5", "10.213.0.1", b"2");
+    a.send_ip(&p2).await;
+    expect_packet(&mut srv.packets.rx, &p2).await;
+    srv.stack.age_sessions(Duration::from_secs(2));
+    a.send_ip(&udp("10.213.0.5", "10.213.0.1", b"3")).await;
+    expect_none(&mut srv.packets.rx).await;
+}
+
+// Go's Close closes the bind: once close returns, the same UDP port can be
+// bound again, both families.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_releases_port() {
+    let srv = server("10.213.0.1");
+    let port = srv.stack.listen_port();
+    assert!(tunnel::open_udp(Family::V4, port).is_err(), "port not held");
+    srv.stack.close().await;
+    tunnel::open_udp(Family::V4, port).expect("udp4 port still held after close");
+    match tunnel::open_udp(Family::V6, port) {
+        Ok(_) => {}
+        Err(e) if e.err.raw_os_error() == Some(tunnel::EAFNOSUPPORT) => {}
+        Err(e) => panic!("udp6 port still held after close: {e:?}"),
+    }
+}
+
+// uapi.go:258-270: a sync with keepalive 0 writes no keepalive line, so
+// the old interval stays in effect; peers() reports that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn peers_report_keepalive_in_effect() {
+    let srv = server("10.213.0.1");
+    let key = tunnel::public_key_of(&tunnel::generate_key().unwrap()).unwrap();
+    let mut p = peer(key, "10.213.0.5");
+    p.keepalive = 25;
+    srv.stack.sync_peers(&[p]).unwrap();
+    assert_eq!(srv.stack.peers()[0].keepalive, 25);
+    p.keepalive = 0;
+    srv.stack.sync_peers(&[p]).unwrap();
+    assert_eq!(
+        srv.stack.peers()[0].keepalive,
+        25,
+        "not the interval in effect"
+    );
+    p.keepalive = 10;
+    srv.stack.sync_peers(&[p]).unwrap();
+    assert_eq!(srv.stack.peers()[0].keepalive, 10);
 }

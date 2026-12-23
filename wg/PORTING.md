@@ -27,7 +27,7 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 | internal/linkdoc (`Parse`, `checkShape`, `validate`, `parseKey`, `Load`, `PeerByID`, `PeerByAddr`, `RelayByToken`, `Peer.Key` / `Addr`, `PeerAddr`, `ValidInstance`, `IDRe`, `InstanceRe`, `tokenRe`, `TokenSHA256`, `Watcher`, the constants; `Subnet` / `LinkAddr` → `subnet()` / `link_addr()`) | `linkdoc` (`parse`, `load`, `Doc`, `Peer`, `Relay`, `peer_addr`, `valid_id`, `valid_instance`, `valid_token_hash`, `token_sha256`, `Watcher`, `VERSION`, `SUBNET`, `LINK_ADDR`, `MAX_PEERS`, `MAX_RELAYS`, `MAX_SIZE`, …), `watch` | `tests/linkdoc.rs`; vectors `linkdoc_parse.json` (7070 cases), `linkdoc_patterns.json` (1823 strings, 270 addresses) from `internal/linkdoc/oracle_test.go`; deny-side `accepted/linkdoc_trailing_close.json` (20 cases) |
 | internal/status (`Write`, `Read`, `CheckDir`, `Run`, `Version`, `Interval`, `MaxAge`, `SharedGID`, the document types; `Time.MarshalJSON`'s strict RFC 3339) | `status` (`write`, `document`, `read`, `parse`, `check_dir`, `run`, `marshal_time`, `Doc`, `Role`, `People`, `Peer`, `Link`, `LinkPeer`, `VERSION`, `INTERVAL`, `MAX_AGE_NS`, `SHARED_GID`) | `tests/status.rs` (`status_json_vectors`, `status_document`, `check_dir`, `people_peers_sorted_by_public_key`, `write_error_texts`); vectors `status_json.json` (400 writes, 648 reads) |
 | internal/tunnel: `GenerateKey`, `PublicKeyOf`, `KeyString` | `tunnel::{generate_key, clamp, public_key_of, key_string, RngError, KeyError}` (`PublicKeyOf`'s panic → `KeyError`, D23) | `tests/cli.rs::tunnel_keys`, `keypair_never_logs`, `cli_vectors` (keypair / genkey shapes); `tests/tunnel.rs::test_keys` |
-| internal/tunnel: `Config`, `PeerConfig`, `Stack`, `New`, `SyncPeers` (+ `resyncLocked`: our sync can't fail half-way, so there is nothing to resync), `Handshakes`, `PeerStat`, `PeerStats`, `PublicKey`, `Close`; wireguard-go's `device` + `conn.NewDefaultBind` under them (W5, table "Device loop" below) | `tunnel::{Stack, StackConfig, PeerConfig, PeerInfo, PeerStat, Packets}` (`Stack::{new, sync_peers, handshakes, peer_stats, peers, public_key, address, listen_port, packets, close}`), `tunnel::{route_inbound, route_outbound, truncate_to_second, bind_pair_with, open_udp, Bound, Family, OpenError}`; files `src/tunnel/{device,peers,routing,stats}.rs`. Go's IPv4 and port-range refusals in `New` / `SyncPeers` are the types (`Ipv4Addr`, `u16`). `ListenTCP` / `ListenUDP` / `DialTCP` / `Net`: Task 9 on `packets()` | `tests/tunnel.rs` (16 tests); the client `tests/support/client.rs` (the same noise crate: a cross-check, not an independent client) |
+| internal/tunnel: `Config`, `PeerConfig`, `Stack`, `New`, `SyncPeers` (+ `resyncLocked`: our sync can't fail half-way, so there is nothing to resync), `Handshakes`, `PeerStat`, `PeerStats`, `PublicKey`, `Close`; wireguard-go's `device` + `conn.NewDefaultBind` under them (W5, table "Device loop" below) | `tunnel::{Stack, StackConfig, PeerConfig, PeerInfo, PeerStat, Packets}` (`Stack::{new, sync_peers, handshakes, peer_stats, peers, public_key, address, listen_port, packets, close}`), `tunnel::{route_inbound, route_outbound, truncate_to_second, bind_pair_with, open_udp, message_type, Bound, Family, OpenError}`, `tunnel::{HandshakeLoad, Ratelimiter, UNDER_LOAD_MESSAGES}` (wireguard-go's `IsUnderLoad` and ratelimiter package); files `src/tunnel/{device,peers,ratelimit,routing,stats}.rs`. Go's IPv4 and port-range refusals in `New` / `SyncPeers` are the types (`Ipv4Addr`, `u16`). `ListenTCP` / `ListenUDP` / `DialTCP` / `Net`: Task 9 on `packets()` | `tests/tunnel.rs` (25 tests); the client `tests/support/client.rs` (the same noise crate: a cross-check, not an independent client) |
 | (wireguard-go's netstack) | `netstack` — TODO (Task 9) | |
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
@@ -132,9 +132,13 @@ What the device uses of it (Task 8, `src/tunnel/device.rs`): `Tunn::new`
 (one per peer: a clone of the stack's `StaticSecret`, the peer's key, no
 PSK, the keepalive, the device's shared `IndexTable` and `RateLimiter`),
 `handle_incoming_packet`, `handle_outgoing_packet`, `get_queued_packets`,
-`update_timers`, `set_persistent_keepalive`;
-`rate_limiter::RateLimiter::{new (limit 100 / source / s, gotatun's own
-device value), verify_packet, try_reset_count}`;
+`update_timers`, `set_persistent_keepalive`, `persistent_keepalive`;
+`rate_limiter::RateLimiter::{new, verify_packet, try_reset_count}` as two
+limiters (fix round 1): `normal` with limit `u64::MAX` (mac1 only, it
+never asks for a cookie; the Tunns get this one) and `strict` with limit 0
+(mac1 + mac2: every message without a valid mac2 gets a cookie reply),
+the device choosing between them by its own load signal
+(`src/tunnel/ratelimit.rs`; see "Device loop");
 `handshake::parse_handshake_anon` (an initiation names its peer);
 `index_table::IndexTable::{from_os_rng, in_use}`; `packet::{Packet,
 WgKind}`. Not used: the crate's `Tunn` byte counters and
@@ -151,7 +155,12 @@ wireguard-go `v0.0.0-20261024220952-b3bc704ef0ee` (wg/go.mod).
 | Socket options: SO_BROADCAST on udp4 (Go net's `setDefaultSockopts`), 7 MiB SO_RCVBUF / SO_SNDBUF best effort | conn/controlfns_linux.go:55-56, controlfns.go `socketBufferSize` | `open_udp` | — |
 | Only EAFNOSUPPORT is tolerated: the plan's "EADDRNOTAVAIL" isn't in the pinned code, so it refuses as Go | bind_std.go:160, :171 | `bind_pair_with` | `ipv6_bind_failure_tolerated` (EACCES refuses) |
 | Peer lookup: an initiation by the key it carries, everything else by our receiver index | noise-protocol.go `ConsumeMessageInitiation` / `ConsumeMessageResponse`, device/indextable.go | `Shared::incoming` (`parse_handshake_anon`, `Table::by_idx`) | every test |
-| mac1 check and cookie replies under load before any peer state (cookie replies aren't counted) | receive.go `RoutineHandshake` (cookie checker), device.go `SendHandshakeCookie` | `RateLimiter::verify_packet` | — (load: Task 20 replay, transport class) |
+| Message shape before anything else: the whole 4-byte little-endian type exactly 1 / 2 / 3 / 4 (the reserved bytes zero) and the exact size 148 / 92 / 64, a transport message ≥ 32; else dropped (the noise crate reads only the first byte, and a data message's header isn't authenticated, so a set reserved byte would otherwise decrypt) | receive.go:129-208; noise-protocol.go:56-59, :64-68 | `message_type`, `Shared::incoming` | `reserved_type_bytes_dropped` |
+| mac1 check before any peer state; under load (device-wide, below) an initiation / response needs a valid mac2, else a cookie reply goes back; a valid mac2 then needs a token of its source address's bucket (20/s, burst 5), else dropped | receive.go:325-339 (`CheckMAC2` → `SendHandshakeCookie`, then `rate.limiter.Allow`); device.go `SendHandshakeCookie` | `Shared::verify` (`normal` / `strict` `RateLimiter::verify_packet`, `Ratelimiter::allow`) | `under_load_requires_cookie`, `under_load_bucket_caps_a_source` |
+| Under load: device-wide (no source address in it), on until a second after it was last detected; every handshake-typed message (initiation, response, cookie reply, before mac1) counts, as each fills Go's handshake queue (threshold: transport class `handshake-under-load`) | device.go:217-227 (`IsUnderLoad`), constants.go:38 (`UnderLoadAfterTime`), receive.go:211-220 (the enqueue) | `ratelimit::HandshakeLoad` (its own mutex, outside the table's) | `handshake_load_device_wide`, `under_load_requires_cookie` (spread sources) |
+| The per-address token bucket: 20 per second, burst 5, a new entry starts at `maxTokens - packetCost` and allows, refill by the elapsed nanoseconds capped at the burst, allow while tokens > cost; the collector drops entries untouched for more than 1 s, once a second | ratelimiter/ratelimiter.go:15-19, :64-82, :84-97, :99-137 | `ratelimit::Ratelimiter::{allow, cleanup}` (collector from `timer_loop`, every `CLEANUP_EVERY`) | `test_ratelimiter` (ratelimiter_test.go `TestRatelimiter`, ported) |
+| Handshake flood: an initiation consumed within `HandshakeInitationRate` (20 ms, `time.Since(last) <= rate`) of the peer's last consumed one is dropped; the time is set only when an initiation is consumed (after it authenticated) | noise-protocol.go:405-416, :431-432; constants.go:25 | `Peer::last_init`, `Shared::incoming` (checked before the Tunn; set on its `WriteToNetwork`) | `handshake_flood_dropped` |
+| Session age: a data message under a receiver index whose session began more than `RejectAfterTime` (180 s) ago is dropped; a session begins when we send our response, or when we consume the response to our initiation | receive.go:164; constants.go:22; noise-protocol.go `BeginSymmetricSession` | `IdxEntry::created`, `Shared::incoming` (the noise crate's own expiry runs on whole-second timers, so up to ~1.25 s later) | `old_session_data_dropped` (test hook `Stack::age_sessions`) |
 | Endpoint set only by a consumed initiation, a consumed response, or a data message that decrypted and passed the replay filter | receive.go:374, :401, :459, :515 | `Shared::incoming` | `roam_on_authenticated_only` |
 | rx = a consumed initiation's / response's length, each authenticated data message whole (`len(plaintext) + MinMessageSize`, keepalives included, before the source check) | receive.go:377, :404, :463, :513 | `Counters::add_rx` | `peer_stats_byte_counts` |
 | tx = every datagram sent to the peer that went out (initiations, responses, keepalives, data) | peer.go:116-143 (`SendBuffers`) | `Shared::send_all`, `Counters::add_tx` | `peer_stats_byte_counts` |
@@ -161,7 +170,9 @@ wireguard-go `v0.0.0-20261024220952-b3bc704ef0ee` (wg/go.mod).
 | Outbound: IPv4 with a whole header → the peer whose `/32` is the destination, else dropped; IPv6 / other / empty dropped | send.go:244-274 | `route_outbound`, `Shared::outgoing` | `outbound_without_peer_dropped`, `routing_rules_match_wireguard_go` |
 | SyncPeers: refusals (duplicate key or address, the own key) before any change, in Go's order; removed peers lose their sessions at once; unchanged peers untouched; a changed peer updated in place: `replace_allowed_ips` + `allowed_ip`, `endpoint=` only when given, `persistent_keepalive_interval` only when > 0 | tunnel.go:121-175; uapi.go:317-324 (`remove`), :340-348, :350-361, :363-371; device.go:129-136 (`removePeerLocked`) | `peers::validate`, `Table::sync` | `test_sync_peers_diff`, `removed_peer_session_gone`, `unchanged_peer_keeps_session`, `address_change_keeps_session`, `own_key_refused_before_change` |
 | A peer with a keepalive switched on sends one at once (an initiation without a session) | uapi.go:258-270 (`pkaOn`) | gotatun's keepalive-due on the next 250 ms tick | `handshake_time_truncated_wall` (the dialling stack) |
-| Timers every 250 ms (rekey, keepalives, retransmits, expiry), the rate limiter's counts reset, stale indices dropped | timers.go (per-peer timers) | `timer_loop` → `Tunn::update_timers`, `try_reset_count`, `by_idx.retain(in_use)` | `handshake_time_truncated_wall` |
+| Timers every 250 ms (rekey, keepalives, retransmits, expiry), the rate limiters' counts reset, stale indices dropped | timers.go (per-peer timers) | `timer_loop` → `Tunn::update_timers`, `try_reset_count` (both limiters), `by_idx.retain(in_use)` | `handshake_time_truncated_wall` |
+| The keepalive a peer reports is the one in effect: a sync with keepalive 0 writes no line, so the old interval stays (and `peers()` shows it) | uapi.go:258-270; tunnel.go:121-175 | `Stack::peers` (`Tunn::persistent_keepalive`) | `peers_report_keepalive_in_effect` |
+| Close closes the bind: when `close` returns, the UDP port is free (the loops are stopped and awaited, the sockets dropped); dropping the stack aborts the loops and drops the sockets as they unwind | device.go:370-395 (`Close` → `downLocked` → `closeBindLocked`, :425-435, which waits for the receive loops); conn/bind_std.go:301 (`Close`) | `Stack::close` (async), `Drop for Stack` | `close_releases_port` |
 
 ## Deny-side classes
 
@@ -392,14 +403,61 @@ listed here. Each delivers or answers no more than Go.
   (W5); the netstack's own retransmission covers TCP. Less delivered,
   nothing opened; the wire is the same until the peer's first handshake.
   `no_initiation_without_endpoint`.
-- **`handshake-under-load`** (Task 8, spec "Proof of equality" load case).
-  *Go:* under load when the handshake queue is ≥ 1/8 full
-  (device.go:217-223 `IsUnderLoad`), then only initiations / responses with a
-  valid mac2 cookie are processed. *Rust:* the noise crate's rule, more
-  than 100 handshake messages from one source address in the current
-  second (`RateLimiter`), then the same cookie mechanism (RFC: mac2).
-  Different thresholds, the same refusal; the replay's load case (Task 20)
-  checks no crash and cookie replies.
+- **`handshake-under-load`** (Task 8, rewritten in fix round 1 as a
+  stricter port, controller ruling: deny-side allowed). What is the same
+  as Go: the signal is device-wide (no source address in it) and holds for
+  `UnderLoadAfterTime` (1 s) after it was last detected (device.go:217-227);
+  under load an initiation / response without a valid mac2 gets a cookie
+  reply and nothing else (receive.go:325-330), one with a valid mac2 then
+  needs a token of its source address's ratelimiter.go bucket (20/s, burst
+  5, the 1 s collector; receive.go:333-337), ported exactly
+  (`ratelimit::Ratelimiter`, `test_ratelimiter`); cookie replies are never
+  mac2-checked; the order (mac1, then load → mac2 → bucket, then the flood
+  check) is Go's. Every remaining difference:
+  1. *Threshold.* Go: the handshake queue holds ≥ `QueueHandshakeSize / 8`
+     = 128 waiting messages (a depth: it depends on how fast its handshake
+     workers drain it, one per CPU). Rust has no queue (each datagram is
+     handled as it arrives), so the same 128 is a rate: 128 handshake-typed
+     messages within a fixed one-second window (`UNDER_LOAD_MESSAGES`).
+     A Go device on a fast host drains 128 queued messages well within a
+     second, so Rust's rate trips at or below the load that fills Go's
+     queue: it asks for cookies at least as early (stricter). On a slow
+     host Go may trip first; both then refuse only by asking for a cookie,
+     which a real peer answers at once.
+  2. *What counts.* As in Go's queue: every datagram of type 1 / 2 / 3 with
+     its exact size, before mac1 (Go enqueues before `CheckMAC1`). Go's
+     full queue also drops (receive.go:211-220, `default:`); Rust drops
+     nothing for fullness (no queue).
+  3. *The cookie.* gotatun's: a random secret per limiter (the `strict`
+     one), the cookie keyed on the source IP and port and a time counter
+     that changes every 128 s from the device's start (`COOKIE_REFRESH`);
+     Go's secret is replaced lazily when older than 120 s
+     (`CookieRefreshTime`, cookie.go:90, :126). A cookie made just before
+     gotatun's counter changes is refused once (the peer gets a new cookie
+     reply): a deny, never an accept Go refuses. The wire format of the
+     reply (XChaCha20-Poly1305, mac1 as AD) is the protocol's.
+  4. *Bucket key.* The source `IpAddr` (an IPv6 address whole; our udp6
+     socket is V6ONLY, so no v4-mapped form appears); Go's is
+     `netip.Addr` of the endpoint, the same.
+  5. *Collector cadence.* Go runs it every second while the table is
+     non-empty; Rust every `CLEANUP_EVERY` (1 s) from the 250 ms timer
+     loop. Same rule (`now - last > 1 s` removed); an entry idle that long
+     has refilled to the full burst anyway, so its removal changes no
+     answer.
+  6. *Bounds (M6).* Both gotatun limiters keep a per-source-IP count of
+     mac1-valid handshake messages (`normal` too: its limit `u64::MAX`
+     never asks for a cookie but still counts); each map holds at most the
+     addresses that sent a mac1-valid initiation / response in the current
+     second and is emptied by `try_reset_count` once a second (from the
+     timer loop). mac1 needs only our public key, so spoofed sources can
+     fill it within a second, bounded by the datagrams that arrive in that
+     second (Go's ratelimiter table has the same exposure, bounded the same
+     way, under load only). Our bucket holds only addresses that sent a
+     valid mac2 under load (they received our cookie, so they own the
+     address and port), removed after 1 s idle.
+  `under_load_requires_cookie`, `under_load_bucket_caps_a_source`,
+  `handshake_load_device_wide`; the replay's load case (Task 20) checks no
+  crash and cookie replies.
 - **`no-sticky-source`** (Task 8). wireguard-go sets IP_PKTINFO /
   IPV6_RECVPKTINFO (controlfns_linux.go) and answers from the address a
   packet came to; Rust's replies leave by the routing table. The same on a
@@ -410,9 +468,29 @@ listed here. Each delivers or answers no more than Go.
   initiation: no known endpoint for peer", device.go:173 "Unable to update
   bind"). They aren't `wg:` lines (D14 is about those) and carry no
   secret; the Rust device writes no log line.
-- **`queue-sizes`** (Task 8). The device ↔ netstack queues hold 1024
-  packets each way and drop when full; wireguard-go's per-peer queues and
-  its TUN batch differ. Drops only.
+- **`queue-sizes`** (Task 8, corrected in fix round 1). The device ↔
+  netstack queues are bounded tokio channels of 1024 packets each way.
+  `Packets::rx` (decrypted, toward the netstack): the device puts with
+  `try_send`, so a full queue drops the packet (as a full TUN queue
+  does). `Packets::tx` (toward the device): a bounded channel, so the
+  device never drops there itself; the sender chooses: `send().await`
+  waits for room (backpressure), `try_send` returns `Full`. **Contract
+  for Task 9:** the netstack's output must never block its own poll loop
+  on the device: send with `try_send` and treat `Full` as a dropped packet
+  (TCP retransmits), as wireguard-go's full per-peer staged / outbound
+  queues drop; awaiting is allowed only from a task that can stall
+  without holding the netstack. wireguard-go's per-peer queues and its TUN
+  batch sizes differ. Drops only.
+- **`bind-port-eafnosupport`** (Task 8, M4). When IPv6's socket fails with
+  EAFNOSUPPORT, Go's `Open` returns the port of the last `listenNet`
+  call, 0 (bind_std.go:125/:135 `listenNet` returns 0 with its error,
+:165 the failed IPv6 call, :198 the return), which
+  `BindUpdate` stores as the device's port (device.go:490), while
+  `bind_pair_with` returns the IPv4 socket's bound port. Unobservable: the
+  sockets are the same, Go would use the stored port only on a later
+  `BindUpdate` (a `listen_port=` line or a down/up; `SyncPeers` writes
+  peer lines only and nothing downs a stack), and tunnel.go's three
+  `IpcGet` readers (:181, :247, :266) read peer lines only.
 
 ## Recorded differences
 
@@ -475,7 +553,11 @@ listed here. Each delivers or answers no more than Go.
   runtime ("tunnel: up: no runtime", after the bind, so Go's bind errors
   come first); `MTU` 0 means 1280 as Go's `<= 0`. `peers()`,
   `listen_port()` and `address()` are new read-only accessors (Go's tests
-  read `IpcGet`); none carries a secret.
+  read `IpcGet`); none carries a secret; `peers()`' keepalive is the one in
+  effect (what `IpcGet` would show). `Stack::close` is `async` (Go's
+  `Close` blocks until the receive loops are gone, closeBindLocked's
+  `stopping.Wait()`; Rust awaits the aborted loops the same way), and
+  `Stack::age_sessions` exists only with the `test-hooks` feature.
 - **D24** One new metric, `wg_panics_total{task}`, from the supervisors and
   the handlers' `catch_unwind`; absent from Go's vectors. (Tasks 14, 18.)
 

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use gotatun::noise::Tunn;
 
@@ -25,7 +25,8 @@ pub struct PeerConfig {
 
 /// A configured peer as the device has it (what Go's `IpcGet` shows):
 /// the base64 key, its allowed address, its current endpoint and the
-/// configured keepalive.
+/// keepalive in effect (a sync with keepalive 0 keeps the old interval,
+/// as uapi.go:258-270 does; 0 = none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerInfo {
     pub public_key: String,
@@ -69,6 +70,18 @@ pub(crate) struct Peer {
     /// The receiver index of a session this peer started with us that no
     /// data packet has confirmed yet (wireguard-go's `keypairs.next`).
     pub(crate) unconfirmed: Option<u32>,
+    /// noise-protocol.go:431-432 `lastInitiationConsumption`: when an
+    /// initiation from this peer was last consumed (the flood check).
+    pub(crate) last_init: Option<Instant>,
+}
+
+/// One of our receiver indices: its peer, and when the session under it
+/// began (wireguard-go's `keypair.created`: the response we sent, or the
+/// response we consumed for our initiation).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IdxEntry {
+    pub(crate) key: [u8; 32],
+    pub(crate) created: Instant,
 }
 
 /// The device's peers by key, with the two lookups of the loop: by allowed
@@ -79,7 +92,7 @@ pub(crate) struct Peer {
 pub(crate) struct Table {
     pub(crate) peers: BTreeMap<[u8; 32], Peer>,
     pub(crate) by_ip: HashMap<Ipv4Addr, [u8; 32]>,
-    pub(crate) by_idx: HashMap<u32, [u8; 32]>,
+    pub(crate) by_idx: HashMap<u32, IdxEntry>,
 }
 
 impl Table {
@@ -95,7 +108,7 @@ impl Table {
         mut new_tunn: impl FnMut(&PeerConfig) -> Tunn,
     ) {
         self.peers.retain(|k, _| want.contains_key(k));
-        self.by_idx.retain(|_, k| want.contains_key(k));
+        self.by_idx.retain(|_, e| want.contains_key(&e.key));
         for (k, p) in want {
             match self.peers.get_mut(&k) {
                 Some(old) if old.cfg == p => {}
@@ -119,6 +132,7 @@ impl Table {
                             counters: Arc::default(),
                             last_handshake: None,
                             unconfirmed: None,
+                            last_init: None,
                         },
                     );
                 }

@@ -9,14 +9,16 @@
 mod device;
 mod keys;
 mod peers;
+mod ratelimit;
 mod routing;
 mod stats;
 
 pub use device::{
-    bind_pair_with, open_udp, Bound, Family, OpenError, Packets, Stack, StackConfig, EADDRINUSE,
-    EAFNOSUPPORT,
+    bind_pair_with, message_type, open_udp, Bound, Family, OpenError, Packets, Stack, StackConfig,
+    EADDRINUSE, EAFNOSUPPORT,
 };
 pub use keys::{clamp, generate_key, key_string, public_key_of, KeyError, RngError};
 pub use peers::{PeerConfig, PeerInfo};
+pub use ratelimit::{HandshakeLoad, Ratelimiter, UNDER_LOAD_MESSAGES};
 pub use routing::{route_inbound, route_outbound};
 pub use stats::{truncate_to_second, PeerStat};

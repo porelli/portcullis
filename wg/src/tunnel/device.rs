@@ -16,7 +16,7 @@ use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gotatun::noise::handshake::parse_handshake_anon;
 use gotatun::noise::index_table::IndexTable;
@@ -31,7 +31,8 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use super::keys::key_string;
-use super::peers::{validate, PeerConfig, PeerInfo, Table};
+use super::peers::{validate, IdxEntry, PeerConfig, PeerInfo, Table};
+use super::ratelimit::{HandshakeLoad, Ratelimiter};
 use super::routing::{route_inbound, route_outbound};
 use super::stats::{truncate_to_second, Counters, PeerStat};
 
@@ -50,17 +51,41 @@ pub const EADDRINUSE: i32 = 48;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("tunnel: the errno numbers are known for Linux and macOS only");
 
-/// Handshake messages per source address per second before the noise
-/// crate's rate limiter answers with cookies (its own device's value;
-/// wireguard-go's under-load rule differs: transport class).
-const HANDSHAKE_RATE_LIMIT: u64 = 100;
+/// The noise crate's per-source limit, set so that it never decides: the
+/// device decides under-load itself (`ratelimit::HandshakeLoad`) and then
+/// uses the `strict` limiter, which requires mac2 from everyone.
+const LIMIT_NEVER: u64 = u64::MAX;
+/// Every handshake message counts as "under load" for the strict limiter.
+const LIMIT_ALWAYS: u64 = 0;
+/// constants.go:25 `HandshakeInitationRate`: an initiation within this of
+/// the last one consumed for the peer is a flood (noise-protocol.go:408).
+const HANDSHAKE_INITIATION_RATE: Duration = Duration::from_millis(20);
+/// constants.go `RejectAfterTime`: a data message on an older session is
+/// dropped (receive.go:164).
+const REJECT_AFTER_TIME: Duration = Duration::from_secs(180);
 /// gotatun's timer period (W5).
 const TIMER_TICK: Duration = Duration::from_millis(250);
+/// ratelimiter.go's collector period.
+const CLEANUP_EVERY: Duration = Duration::from_secs(1);
 /// conn/controlfns.go `socketBufferSize` (7 << 20), best effort.
 const SOCKET_BUFFER: usize = 7_340_032;
-/// Packets queued between the device and the netstack, each way; a full
-/// queue drops (as a TUN queue overflow).
+/// Packets queued between the device and the netstack, each way. The
+/// device puts decrypted packets on `rx` with `try_send` (a full queue
+/// drops, as a full TUN queue); `tx` is a bounded channel, so a sender that
+/// awaits `send` waits for room (backpressure) and one that uses
+/// `try_send` sees `Full` (see `Packets`).
 const QUEUE: usize = 1024;
+/// wireguard-go's message types (noise-protocol.go:56-59) and exact sizes
+/// (:64-68), checked as receive.go:129-208 does, on the whole 4-byte
+/// little-endian type (so the reserved bytes must be zero).
+const TYPE_INITIATION: u32 = 1;
+const TYPE_RESPONSE: u32 = 2;
+const TYPE_COOKIE_REPLY: u32 = 3;
+const TYPE_TRANSPORT: u32 = 4;
+const SIZE_INITIATION: usize = 148;
+const SIZE_RESPONSE: usize = 92;
+const SIZE_COOKIE_REPLY: usize = 64;
+const SIZE_MIN_TRANSPORT: usize = 32;
 /// The largest UDP payload.
 const MAX_DATAGRAM: usize = 65_536;
 /// Go `New`'s default MTU.
@@ -137,7 +162,7 @@ pub struct Bound {
 
 /// conn/bind_std.go:122 `listenNet` with Go's socket options: `udp4` on
 /// `0.0.0.0:<port>` (SO_BROADCAST, as Go's `setDefaultSockopts`), `udp6`
-/// on `[::]:<port>` with IPV6_V6ONLY; both with controlfns_linux.go:56-57's
+/// on `[::]:<port>` with IPV6_V6ONLY; both with controlfns_linux.go:55-56's
 /// 7 MiB buffers, best effort. (The sticky-socket IP_PKTINFO option isn't
 /// set: replies leave by the routing table, transport class.)
 pub fn open_udp(family: Family, port: u16) -> Result<std::net::UdpSocket, OpenError> {
@@ -230,20 +255,36 @@ struct Out {
     counters: Option<Arc<Counters>>,
 }
 
+/// The device's UDP sockets; `close` takes them out (Go's `Close` closes
+/// the bind), so the port is free once the loops are gone.
+#[derive(Default)]
+struct Sockets {
+    v4: Option<Arc<UdpSocket>>,
+    v6: Option<Arc<UdpSocket>>,
+}
+
 /// What the loops share.
 struct Shared {
     table: Mutex<Table>,
-    v4: Option<UdpSocket>,
-    v6: Option<UdpSocket>,
+    sockets: Mutex<Sockets>,
     inbound: mpsc::Sender<Vec<u8>>,
-    rate_limiter: Arc<RateLimiter>,
+    /// The Tunns' limiter and the mac1 check when not under load: its
+    /// limit never asks for a cookie.
+    normal: Arc<RateLimiter>,
+    /// The mac1 + mac2 check under load: its limit 0 makes every handshake
+    /// message without a valid mac2 get a cookie reply.
+    strict: RateLimiter,
+    /// device.go:217-227, device-wide (its own lock, outside the table's).
+    load: Mutex<HandshakeLoad>,
+    /// ratelimiter.go's per-address bucket, after a valid mac2 under load.
+    bucket: Mutex<Ratelimiter>,
     secret: StaticSecret,
     public: PublicKey,
     index_table: IndexTable,
     mtu: u16,
 }
 
-fn lock(m: &Mutex<Table>) -> MutexGuard<'_, Table> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -254,39 +295,96 @@ fn wire(k: WgKind) -> Vec<u8> {
 
 /// Our index in an outgoing handshake message (gotatun's
 /// `register_handshake_idx`): the peer answers with it as receiver index.
-fn register(by_idx: &mut std::collections::HashMap<u32, [u8; 32]>, k: &WgKind, key: [u8; 32]) {
+/// `created` starts at the send (the session of a response we send begins
+/// there; an initiation's is moved to the response's consumption).
+fn register(
+    by_idx: &mut std::collections::HashMap<u32, IdxEntry>,
+    k: &WgKind,
+    key: [u8; 32],
+    created: Instant,
+) {
     let idx = match k {
         WgKind::HandshakeInit(p) => p.sender_idx.get(),
         WgKind::HandshakeResp(p) => p.sender_idx.get(),
         WgKind::CookieReply(_) | WgKind::Data(_) => return,
     };
-    by_idx.insert(idx, key);
+    by_idx.insert(idx, IdxEntry { key, created });
 }
 
 fn now() -> SystemTime {
     truncate_to_second(SystemTime::now())
 }
 
+/// receive.go:129-208's shape check: the whole 4-byte little-endian type
+/// (noise-protocol.go:56-59, so the reserved bytes are zero) and its exact
+/// size (:64-68; a transport message at least its header + tag). Anything
+/// else is dropped before any other check (the noise crate reads only the
+/// first byte). Returns the type of a datagram that passes.
+pub fn message_type(data: &[u8]) -> Option<u32> {
+    let head: [u8; 4] = data.get(..4)?.try_into().ok()?;
+    let t = u32::from_le_bytes(head);
+    let ok = match t {
+        TYPE_INITIATION => data.len() == SIZE_INITIATION,
+        TYPE_RESPONSE => data.len() == SIZE_RESPONSE,
+        TYPE_COOKIE_REPLY => data.len() == SIZE_COOKIE_REPLY,
+        TYPE_TRANSPORT => data.len() >= SIZE_MIN_TRANSPORT,
+        _ => false,
+    };
+    ok.then_some(t)
+}
+
 impl Shared {
+    fn socket_of(&self, family: Family) -> Option<Arc<UdpSocket>> {
+        let s = lock(&self.sockets);
+        match family {
+            Family::V4 => s.v4.clone(),
+            Family::V6 => s.v6.clone(),
+        }
+    }
+
+    /// The mac checks (receive.go:325-339): under load an initiation or a
+    /// response needs a valid mac2 (else a cookie reply goes back) and then
+    /// a token of its source address's bucket.
+    fn verify(&self, data: &[u8], t: u32, from: SocketAddr) -> Result<WgKind, Option<Out>> {
+        let handshake = matches!(t, TYPE_INITIATION | TYPE_RESPONSE | TYPE_COOKIE_REPLY);
+        // Every handshake-queue message counts toward the load, as each
+        // fills Go's handshake queue (receive.go:211-220).
+        let under_load = handshake && lock(&self.load).observe(Instant::now());
+        let checked = matches!(t, TYPE_INITIATION | TYPE_RESPONSE);
+        let limiter = if under_load && checked {
+            &self.strict
+        } else {
+            &*self.normal
+        };
+        match limiter.verify_packet(from, Packet::copy_from(data)) {
+            Ok(k) => {
+                if under_load && checked && !lock(&self.bucket).allow(from.ip(), Instant::now()) {
+                    return Err(None);
+                }
+                Ok(k)
+            }
+            Err(TunnResult::WriteToNetwork(cookie)) => Err(Some(Out {
+                bytes: wire(cookie),
+                to: from,
+                counters: None,
+            })),
+            Err(_) => Err(None),
+        }
+    }
+
     /// One received datagram (receive.go `RoutineReceiveIncoming` /
     /// `RoutineHandshake` / `RoutineSequentialReceiver`).
     fn incoming(&self, data: &[u8], from: SocketAddr) -> Vec<Out> {
         let mut out = Vec::new();
-        // The mac1 check, and a cookie reply under load (not the peer's).
-        let kind = match self
-            .rate_limiter
-            .verify_packet(from, Packet::copy_from(data))
-        {
+        let Some(t) = message_type(data) else {
+            return out;
+        };
+        let kind = match self.verify(data, t, from) {
             Ok(k) => k,
-            Err(TunnResult::WriteToNetwork(cookie)) => {
-                out.push(Out {
-                    bytes: wire(cookie),
-                    to: from,
-                    counters: None,
-                });
+            Err(cookie) => {
+                out.extend(cookie);
                 return out;
             }
-            Err(_) => return out,
         };
         // The peer: an initiation names its key (noise-protocol.go
         // `ConsumeMessageInitiation` looks it up; the DH runs before the
@@ -300,33 +398,57 @@ impl Shared {
         };
         let mut table = lock(&self.table);
         let Table { peers, by_idx, .. } = &mut *table;
-        let (key, data_idx) = match &kind {
+        let at = Instant::now();
+        let (key, idx) = match &kind {
             WgKind::HandshakeInit(_) => match init_key {
                 Some(k) => (k, None),
                 None => return out,
             },
-            WgKind::HandshakeResp(p) => match by_idx.get(&p.receiver_idx.get()) {
-                Some(k) => (*k, None),
-                None => return out,
-            },
+            WgKind::HandshakeResp(p) => {
+                let i = p.receiver_idx.get();
+                match by_idx.get(&i) {
+                    Some(e) => (e.key, Some(i)),
+                    None => return out,
+                }
+            }
             WgKind::CookieReply(p) => match by_idx.get(&p.receiver_idx.get()) {
-                Some(k) => (*k, None),
+                Some(e) => (e.key, None),
                 None => return out,
             },
             WgKind::Data(p) => {
                 let i = p.header.receiver_idx.get();
                 match by_idx.get(&i) {
-                    Some(k) => (*k, Some(i)),
+                    // receive.go:164: a session older than RejectAfterTime
+                    // takes no data (the noise crate's expiry is checked on
+                    // whole seconds only).
+                    Some(e)
+                        if e.created
+                            .checked_add(REJECT_AFTER_TIME)
+                            .is_none_or(|t| t < at) =>
+                    {
+                        return out
+                    }
+                    Some(e) => (e.key, Some(i)),
                     None => return out,
                 }
             }
         };
         let is_init = matches!(kind, WgKind::HandshakeInit(_));
         let is_resp = matches!(kind, WgKind::HandshakeResp(_));
+        let data_idx = if is_resp { None } else { idx };
         // An unknown key (or a removed peer) gets silence.
         let Some(peer) = peers.get_mut(&key) else {
             return out;
         };
+        // noise-protocol.go:408 / :414: an initiation within
+        // HandshakeInitationRate of the last one consumed is a flood.
+        if is_init
+            && peer
+                .last_init
+                .is_some_and(|t| at.saturating_duration_since(t) <= HANDSHAKE_INITIATION_RATE)
+        {
+            return out;
+        }
         let counters = peer.counters.clone();
         let mtu = self.mtu;
         match peer.tunn.handle_incoming_packet(kind) {
@@ -338,20 +460,27 @@ impl Shared {
                 if is_resp {
                     // receive.go:421 timersHandshakeComplete (timers.go:183).
                     peer.last_handshake = Some(now());
+                    // noise-protocol.go ConsumeMessageResponse →
+                    // BeginSymmetricSession: our session starts now.
+                    if let Some(e) = idx.and_then(|i| by_idx.get_mut(&i)) {
+                        e.created = at;
+                    }
                 }
                 if is_init {
+                    // noise-protocol.go:431-432.
+                    peer.last_init = Some(at);
                     if let WgKind::HandshakeResp(r) = &reply {
                         peer.unconfirmed = Some(r.sender_idx.get());
                     }
                 }
-                register(by_idx, &reply, key);
+                register(by_idx, &reply, key, at);
                 out.push(Out {
                     bytes: wire(reply),
                     to: from,
                     counters: Some(counters.clone()),
                 });
                 for q in peer.tunn.get_queued_packets(|| mtu) {
-                    register(by_idx, &q, key);
+                    register(by_idx, &q, key, at);
                     out.push(Out {
                         bytes: wire(q),
                         to: from,
@@ -372,7 +501,7 @@ impl Shared {
                     peer.unconfirmed = None;
                 }
                 for q in peer.tunn.get_queued_packets(|| mtu) {
-                    register(by_idx, &q, key);
+                    register(by_idx, &q, key, at);
                     out.push(Out {
                         bytes: wire(q),
                         to: from,
@@ -418,7 +547,7 @@ impl Shared {
             .handle_outgoing_packet(Packet::copy_from(packet), || mtu)
         {
             Some(k) => {
-                register(by_idx, &k, key);
+                register(by_idx, &k, key, Instant::now());
                 vec![Out {
                     bytes: wire(k),
                     to,
@@ -433,17 +562,19 @@ impl Shared {
     /// limiter's counts reset, stale indices dropped, each peer with an
     /// endpoint ticked (rekeys, keepalives, retransmits, expiry).
     fn timers(&self) -> Vec<Out> {
-        self.rate_limiter.try_reset_count();
+        self.normal.try_reset_count();
+        self.strict.try_reset_count();
         let mut out = Vec::new();
         let mut table = lock(&self.table);
         let Table { peers, by_idx, .. } = &mut *table;
         by_idx.retain(|i, _| self.index_table.in_use(*i));
+        let at = Instant::now();
         for (key, peer) in peers.iter_mut() {
             let Some(to) = peer.endpoint else {
                 continue;
             };
             if let Ok(Some(k)) = peer.tunn.update_timers() {
-                register(by_idx, &k, *key);
+                register(by_idx, &k, *key, at);
                 out.push(Out {
                     bytes: wire(k),
                     to,
@@ -454,17 +585,14 @@ impl Shared {
         out
     }
 
-    fn socket(&self, to: &SocketAddr) -> Option<&UdpSocket> {
-        if to.is_ipv4() {
-            self.v4.as_ref()
-        } else {
-            self.v6.as_ref()
-        }
-    }
-
     async fn send_all(&self, outs: Vec<Out>) {
         for o in outs {
-            let Some(sock) = self.socket(&o.to) else {
+            let family = if o.to.is_ipv4() {
+                Family::V4
+            } else {
+                Family::V6
+            };
+            let Some(sock) = self.socket_of(family) else {
                 continue;
             };
             if sock.send_to(&o.bytes, o.to).await.is_ok() {
@@ -479,11 +607,7 @@ impl Shared {
 async fn recv_loop(sh: Arc<Shared>, family: Family) {
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
-        let sock = match family {
-            Family::V4 => sh.v4.as_ref(),
-            Family::V6 => sh.v6.as_ref(),
-        };
-        let Some(sock) = sock else {
+        let Some(sock) = sh.socket_of(family) else {
             return;
         };
         match sock.recv_from(&mut buf).await {
@@ -509,8 +633,15 @@ async fn outbound_loop(sh: Arc<Shared>, mut rx: mpsc::Receiver<Vec<u8>>) {
 async fn timer_loop(sh: Arc<Shared>) {
     let mut tick = tokio::time::interval(TIMER_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut cleaned = Instant::now();
     loop {
         tick.tick().await;
+        // ratelimiter.go:64-82: the bucket's collector, once a second.
+        let at = Instant::now();
+        if at.saturating_duration_since(cleaned) >= CLEANUP_EVERY {
+            lock(&sh.bucket).cleanup(at);
+            cleaned = at;
+        }
         let outs = sh.timers();
         sh.send_all(outs).await;
     }
@@ -524,7 +655,7 @@ pub struct Stack {
     address: Ipv4Addr,
     port: u16,
     packets: Mutex<Option<Packets>>,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for Stack {
@@ -556,26 +687,29 @@ impl Stack {
                 .transpose()
                 .map_err(|e| format!("tunnel: up: {e}"))
         };
-        let v4 = tokio_sock(bound.v4)?;
-        let v6 = tokio_sock(bound.v6)?;
+        let v4 = tokio_sock(bound.v4)?.map(Arc::new);
+        let v6 = tokio_sock(bound.v6)?.map(Arc::new);
+        let (has_v4, has_v6) = (v4.is_some(), v6.is_some());
         let (in_tx, in_rx) = mpsc::channel(QUEUE);
         let (out_tx, out_rx) = mpsc::channel(QUEUE);
         let shared = Arc::new(Shared {
             table: Mutex::new(Table::default()),
-            v4,
-            v6,
+            sockets: Mutex::new(Sockets { v4, v6 }),
             inbound: in_tx,
-            rate_limiter: Arc::new(RateLimiter::new(&public, HANDSHAKE_RATE_LIMIT)),
+            normal: Arc::new(RateLimiter::new(&public, LIMIT_NEVER)),
+            strict: RateLimiter::new(&public, LIMIT_ALWAYS),
+            load: Mutex::new(HandshakeLoad::new(Instant::now())),
+            bucket: Mutex::new(Ratelimiter::new()),
             secret,
             public,
             index_table: IndexTable::from_os_rng(),
             mtu,
         });
         let mut tasks = Vec::new();
-        if shared.v4.is_some() {
+        if has_v4 {
             tasks.push(tokio::spawn(recv_loop(shared.clone(), Family::V4)));
         }
-        if shared.v6.is_some() {
+        if has_v6 {
             tasks.push(tokio::spawn(recv_loop(shared.clone(), Family::V6)));
         }
         tasks.push(tokio::spawn(outbound_loop(shared.clone(), out_rx)));
@@ -589,7 +723,7 @@ impl Stack {
                 rx: in_rx,
                 tx: out_tx,
             })),
-            tasks,
+            tasks: Mutex::new(tasks),
         })
     }
 
@@ -613,7 +747,7 @@ impl Stack {
                 None,
                 (p.keepalive > 0).then_some(p.keepalive),
                 sh.index_table.clone(),
-                sh.rate_limiter.clone(),
+                sh.normal.clone(),
             )
         });
         Ok(())
@@ -645,7 +779,8 @@ impl Stack {
             .collect()
     }
 
-    /// The configured peers, sorted by key (what Go's `IpcGet` lists).
+    /// The configured peers, sorted by key (what Go's `IpcGet` lists): the
+    /// keepalive is the one in effect, not the last one written.
     pub fn peers(&self) -> Vec<PeerInfo> {
         lock(&self.shared.table)
             .peers
@@ -654,7 +789,7 @@ impl Stack {
                 public_key: key_string(k),
                 ip: p.cfg.ip,
                 endpoint: p.endpoint,
-                keepalive: p.cfg.keepalive,
+                keepalive: p.tunn.persistent_keepalive().unwrap_or(0),
             })
             .collect()
     }
@@ -674,16 +809,41 @@ impl Stack {
         self.port
     }
 
-    /// Go `Close`: stops the device (also on drop).
-    pub fn close(&self) {
-        for t in &self.tasks {
+    /// Test hook: makes every session `by` older (the 180 s
+    /// RejectAfterTime check without waiting for it).
+    #[cfg(feature = "test-hooks")]
+    pub fn age_sessions(&self, by: Duration) {
+        for e in lock(&self.shared.table).by_idx.values_mut() {
+            if let Some(t) = e.created.checked_sub(by) {
+                e.created = t;
+            }
+        }
+    }
+
+    /// Stops the loops and takes the sockets out; returns the tasks to
+    /// wait for (each holds a socket until it has stopped).
+    fn stop(&self) -> Vec<JoinHandle<()>> {
+        let tasks = std::mem::take(&mut *lock(&self.tasks));
+        for t in &tasks {
             t.abort();
+        }
+        *lock(&self.shared.sockets) = Sockets::default();
+        tasks
+    }
+
+    /// Go `Close` (device.go:370 → `closeBindLocked`, :425): stops the device and
+    /// closes its sockets; when it returns, the UDP port is free. Dropping
+    /// the stack stops it too, the sockets closing as the aborted loops
+    /// unwind.
+    pub async fn close(&self) {
+        for t in self.stop() {
+            let _ = t.await;
         }
     }
 }
 
 impl Drop for Stack {
     fn drop(&mut self) {
-        self.close();
+        let _ = self.stop();
     }
 }
