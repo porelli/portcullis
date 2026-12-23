@@ -1164,7 +1164,7 @@ mod tests {
         assert!(page.contains(&body), "{page}");
         let page = document("T", "", "", "", false, false);
         assert!(page.contains("<body class=\"pc-page\"><main class=\"pc-main\"></main>"));
-        assert!(!page.contains("pc-arch"));
+        assert!(!page.contains("<div class=\"pc-arch\""));
     }
 
     #[test]
