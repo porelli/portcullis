@@ -115,6 +115,14 @@ type fakePKI struct {
 	signDelay  time.Duration
 	// swapKey makes sign certify a fresh key instead of the CSR's.
 	swapKey bool
+	// lie, when set, may change the leaf sign makes (its template) and
+	// return another signer (nil = the mount's CA); lieSerial replaces
+	// the answer's serial_number ("-" leaves it out).
+	lie       func(tmpl *x509.Certificate) *fakeCA
+	lieSerial string
+	// lieRevoke / lieRotate, when set, are the raw 200 bodies of revoke
+	// and crl/rotate.
+	lieRevoke, lieRotate string
 }
 
 func newFakePKI(t *testing.T) (*fakePKI, *Config) {
@@ -253,6 +261,12 @@ func (fp *fakePKI) serve(w http.ResponseWriter, r *http.Request) {
 		default:
 			vaultAnswer(w, 200, map[string]any{"data": data})
 		}
+	case rest == "revoke" && (method == http.MethodPut || method == http.MethodPost) && fp.lieRevoke != "":
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(fp.lieRevoke))
+	case rest == "crl/rotate" && method == http.MethodGet && fp.lieRotate != "":
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(fp.lieRotate))
 	case rest == "revoke" && (method == http.MethodPut || method == http.MethodPost):
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
@@ -267,7 +281,9 @@ func (fp *fakePKI) serve(w http.ResponseWriter, r *http.Request) {
 			vaultAnswer(w, 400, map[string]any{"errors": []string{"no such serial"}})
 			return
 		}
-		vaultAnswer(w, 200, map[string]any{"data": map[string]any{"revocation_time": 1767225600}})
+		// Vault 2.2.2's answer (TestLiveCertVault); revoked again: the same.
+		vaultAnswer(w, 200, map[string]any{"data": map[string]any{"revocation_time": 1767225600,
+			"revocation_time_rfc3339": "2026-01-01T00:00:00Z", "state": "revoked"}})
 	case rest == "crl/rotate" && method == http.MethodGet:
 		fp.mu.Lock()
 		fail := fp.failRotate
@@ -291,7 +307,7 @@ func (fp *fakePKI) sign(w http.ResponseWriter, r *http.Request, mount string, ca
 	}
 	fp.mu.Lock()
 	fp.signs = append(fp.signs, body)
-	delay, swap := fp.signDelay, fp.swapKey
+	delay, swap, lie, lieSerial := fp.signDelay, fp.swapKey, fp.lie, fp.lieSerial
 	fp.mu.Unlock()
 	// enroll.hcl: node-nodeadm alone takes its one alt_names value and
 	// exclude_cn_from_sans "true".
@@ -324,17 +340,43 @@ func (fp *fakePKI) sign(w http.ResponseWriter, r *http.Request, mount string, ca
 		k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		pub = &k.PublicKey
 	}
+	// Vault's own SANs: the CN when it is a hostname (unless the request
+	// excludes it), then alt_names (TestLiveCertVault measures the rule).
 	var dns []string
-	if alt, _ := body["alt_names"].(string); alt != "" {
-		dns = []string{alt}
+	if body["exclude_cn_from_sans"] != "true" && vaultHostnameRe.MatchString(cn) {
+		dns = append(dns, cn)
 	}
-	c := ca.leafDNS(fp.t, cn, dns, pub, time.Now().Add(-time.Minute), time.Now().Add(ttl))
+	if alt, _ := body["alt_names"].(string); alt != "" {
+		dns = append(dns, alt)
+	}
+	tmpl := &x509.Certificate{SerialNumber: nextSerial(), Subject: pkix.Name{CommonName: cn}, DNSNames: dns,
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(ttl),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	signer := ca
+	if lie != nil {
+		if other := lie(tmpl); other != nil {
+			signer = other
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, signer.cert, pub, signer.key)
+	if err != nil {
+		fp.t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
 	s := fp.add(mount, c, false)
-	vaultAnswer(w, 200, map[string]any{"data": map[string]any{
+	data := map[string]any{
 		"certificate": pemCert(c), "issuing_ca": pemCert(ca.cert),
 		"ca_chain":      []string{pemCert(ca.cert), pemCert(fp.root.cert)},
 		"serial_number": s,
-	}})
+	}
+	switch lieSerial {
+	case "":
+	case "-":
+		delete(data, "serial_number")
+	default:
+		data["serial_number"] = lieSerial
+	}
+	vaultAnswer(w, 200, map[string]any{"data": data})
 }
 
 // syncBuffer collects log output from several goroutines.

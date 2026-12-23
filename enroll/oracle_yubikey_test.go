@@ -12,12 +12,13 @@
 // order (method, request URI, body; the login's body left out), the
 // whole answer (Date masked) and the log (loopback ports masked).
 //
-// The scenarios include the hostile Vault answers ("Vault lies"): Go
-// refuses most (wrong CN, another key, no certificate, unreadable
-// revocation state), and some it accepts as Go does today (a leaf of
-// another issuer, a server or CA leaf from sign, a cert/<serial> answer
-// for another serial on revoke): those are pinned here as Go's
-// behaviour and reported in task-14-report.md.
+// The scenarios include the hostile Vault answers ("Vault lies"), each
+// refused: wrong CN, another key, no certificate, a leaf of another
+// issuer, a server or CA leaf, other SANs, a validity that isn't the one
+// asked for, a serial_number that isn't the leaf's (signOn); a
+// cert/<serial> answer for another serial, unreadable revocation state
+// (lookupIssued); a revoke answer that doesn't confirm it (revokeCert);
+// and a rotate without success, which is only the WARNING.
 
 package main
 
@@ -25,6 +26,7 @@ import (
 	"bytes"
 	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -76,7 +78,7 @@ const (
 // ykUsers is the LLDAP stub (newFakePKI's).
 func ykUsers(u string) (*User, error) {
 	switch u {
-	case "alice", "bob":
+	case "alice", "bob", "a_b":
 		return &User{Username: u, Email: u + "@example.org"}, nil
 	case "ldapdown":
 		return nil, errYkLDAPDown
@@ -124,6 +126,8 @@ func generateYubiKey(t *testing.T) {
 		ekus    []int
 		ca      bool
 		extra   [][]byte
+		san     []byte // the SAN extension's value (leaf: Vault's DNS:<cn> by default)
+		noSAN   bool
 	}
 	leafDER := func(l lf) []byte {
 		if l.issuer == nil {
@@ -136,7 +140,8 @@ func generateYubiKey(t *testing.T) {
 			l.serial = xint(0x1a2b3c)
 		}
 		if l.val == nil {
-			l.val = xvalidity("261201000000Z", "270201000000Z")
+			// What the client-cert role makes at ykNow: 30 s back, 720h on.
+			l.val = xvalidity("270101115930Z", "270131120000Z")
 		}
 		if l.ekus == nil {
 			l.ekus = []int{ekuClient}
@@ -152,6 +157,9 @@ func generateYubiKey(t *testing.T) {
 			}
 			exts = append(exts, xext(xoid(2, 5, 29, 37), nil, xseq(oids...)))
 		}
+		if l.san != nil && !l.noSAN {
+			exts = append(exts, xext(xoid(2, 5, 29, 17), nil, l.san))
+		}
 		exts = append(exts, l.extra...)
 		return xcert{serial: l.serial, issuer: l.issuer, subject: l.subject, validity: l.val, spki: l.spki,
 			extList: exts, alg: alg, signer: l.signer}.build(rng)
@@ -159,6 +167,9 @@ func generateYubiKey(t *testing.T) {
 	cn := func(s string) []byte { return xname(xcn(xutf8(s))) }
 	leaf := func(name string, l lf) []byte {
 		l.subject = cn(name)
+		if l.san == nil && vaultHostnameRe.MatchString(name) {
+			l.san = xsan(tlv(0x82, []byte(name)))
+		}
 		return leafDER(l)
 	}
 	csrPEM := func(subject []byte, k xKey, a xAlg) string {
@@ -186,9 +197,14 @@ func generateYubiKey(t *testing.T) {
 		return clAnswer{Status: status, Body: hex.EncodeToString([]byte(body))}
 	}
 	one := func(a clAnswer) []clAnswer { return []clAnswer{a} }
+	// signed is Vault's sign answer for der: serial_number is der's.
 	signed := func(der []byte) clAnswer {
+		sn := "1a:2b:3c"
+		if c, err := x509.ParseCertificate(der); err == nil {
+			sn = vaultSerial(c.SerialNumber)
+		}
 		return js(map[string]any{"data": map[string]any{"certificate": cert(der), "issuing_ca": cert(caInt),
-			"ca_chain": []string{cert(caInt)}, "serial_number": "1a:2b:3c"}})
+			"ca_chain": []string{cert(caInt)}, "serial_number": sn}})
 	}
 	data := func(d map[string]any) clAnswer { return js(map[string]any{"data": d}) }
 	issued := func(der []byte, rt any) clAnswer {
@@ -217,7 +233,15 @@ func generateYubiKey(t *testing.T) {
 	// ---- issue
 	const issueT = "/internal/yubikey-certificates"
 	good := leaf("alice", lf{})
+	// issue answers cert/ca with pki_int's CA unless the scenario says
+	// otherwise (the issue reads it before signing, to check the leaf).
 	issue := func(name, user, csr string, ans map[string][]clAnswer) {
+		if ans == nil {
+			ans = map[string][]clAnswer{}
+		}
+		if _, ok := ans[ykCA]; !ok {
+			ans[ykCA] = one(caAns)
+		}
 		add("issue_"+name, issueT, body("user", user, "csr", csr), ans)
 	}
 	issue("ok", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(good))})
@@ -232,6 +256,11 @@ func generateYubiKey(t *testing.T) {
 	issue("unknown_user", "carol", csrPEM(cn("carol"), kA, alg), nil)
 	issue("ldap_down", "ldapdown", csrPEM(cn("ldapdown"), kA, alg), nil)
 	issue("login_fails", "alice", csrA, map[string][]clAnswer{ykLogin: one(raw(500, `{"errors":["sealed"]}`))})
+	issue("ca_500", "alice", csrA, map[string][]clAnswer{ykCA: one(e500), ykSign: one(signed(good))})
+	issue("ca_404", "alice", csrA, map[string][]clAnswer{ykCA: one(raw(404, `{"errors":[]}`)), ykSign: one(signed(good))})
+	issue("ca_garbage", "alice", csrA, map[string][]clAnswer{ykCA: one(data(map[string]any{"certificate": "garbage"})), ykSign: one(signed(good))})
+	issue("ca_is_browser_ca", "alice", csrA, map[string][]clAnswer{ykCA: one(data(map[string]any{"certificate": cert(caFile)})), ykSign: one(signed(good))})
+	issue("ca_403_then_ok", "alice", csrA, map[string][]clAnswer{ykCA: {e403, caAns}, ykSign: one(signed(good))})
 	issue("sign_500", "alice", csrA, map[string][]clAnswer{ykSign: one(e500)})
 	issue("sign_403_then_ok", "alice", csrA, map[string][]clAnswer{ykSign: {e403, signed(good)}})
 	issue("sign_403_twice", "alice", csrA, map[string][]clAnswer{ykSign: {e403}})
@@ -252,21 +281,43 @@ func generateYubiKey(t *testing.T) {
 	issue("sign_cn_quoted", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("al\"ice\u00e9\x01", lf{})))})
 	issue("sign_no_cn", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leafDER(lf{subject: xname()})))})
 	issue("sign_other_key", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{spki: kO.spki})))})
-	issue("sign_two_blocks", "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good) + cert(caInt)}))})
-	// Go accepts these answers (CN and key match): pinned as Go's.
+	issue("sign_two_blocks", "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good) + cert(caInt), "serial_number": "1a:2b:3c"}))})
+	// Answers whose CN and key match but whose leaf isn't what the role
+	// makes: signOn refuses each (the issuer, the client shape, the SANs,
+	// the validity, serial_number).
 	issue("sign_foreign_issuer", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{issuer: dnElse, signer: kElse})))})
 	issue("sign_server_leaf", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{ekus: []int{ekuServer}})))})
 	issue("sign_ca_leaf", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{ca: true})))})
-	issue("sign_extra_san", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{extra: [][]byte{xext(xoid(2, 5, 29, 17), nil, xsan(tlv(0x82, []byte("evil.example.org"))))}})))})
+	issue("sign_extra_san", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{noSAN: true, extra: [][]byte{xext(xoid(2, 5, 29, 17), nil, xsan(tlv(0x82, []byte("alice")), tlv(0x82, []byte("evil.example.org"))))}})))})
 	issue("sign_expired_leaf", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xvalidity("200101000000Z", "200201000000Z")})))})
 	issue("sign_serial_mismatch", "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good), "serial_number": "ff:ff"}))})
+	issue("sign_no_serial", "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good)}))})
+	issue("sign_serial_number_type", "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good), "serial_number": 0x1a2b3c}))})
+	issue("sign_serial_upper", "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good), "serial_number": "1A:2B:3C"}))})
+	issue("sign_impostor_issuer", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{issuer: dnInt, signer: kImp})))})
+	issue("sign_browser_ca_leaf", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{issuer: dnFile, signer: kFile})))})
+	issue("sign_both_usages", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{ekus: []int{ekuClient, ekuServer}})))})
+	issue("sign_no_eku", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{ekus: []int{-1}})))})
+	issue("sign_no_san", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{noSAN: true})))})
+	issue("sign_other_dns_san", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{san: xsan(tlv(0x82, []byte("bob")))})))})
+	issue("sign_email_san", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{san: xsan(tlv(0x82, []byte("alice")), tlv(0x81, []byte("alice@example.org")))})))})
+	issue("sign_critical_san", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{noSAN: true, extra: [][]byte{xext(xoid(2, 5, 29, 17), &tru, xsan(tlv(0x82, []byte("alice"))))}})))})
+	issue("sign_not_yet_valid", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xvalidity("270101120501Z", "270131120000Z")})))})
+	issue("sign_too_long", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xvalidity("270101115930Z", "270131120501Z")})))})
+	issue("sign_not_after_now", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xvalidity("261201000000Z", "270101120000Z")})))})
+	// The edges signOn allows: 5 minutes of skew either way.
+	issue("sign_skew_not_before_ok", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xvalidity("270101120500Z", "270131120000Z")})))})
+	issue("sign_skew_not_after_ok", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xvalidity("270101115930Z", "270131120500Z")})))})
+	issue("sign_underscore_user_no_san", "a_b", csrPEM(cn("a_b"), kA, alg), map[string][]clAnswer{ykSign: one(signed(leaf("a_b", lf{})))})
+	issue("sign_underscore_user_san", "a_b", csrPEM(cn("a_b"), kA, alg), map[string][]clAnswer{ykSign: one(signed(leaf("a_b", lf{san: xsan(tlv(0x82, []byte("a_b")))})))})
 	big20, _ := new(big.Int).SetString("ff0102030405060708090a0b0c0d0e0f10111213", 16)
 	issue("sign_big_serial", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{serial: xintBig(big20)})))})
 	issue("sign_serial_5", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{serial: xint(5)})))})
 	issue("sign_serial_0", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{serial: xint(0)})))})
-	issue("sign_generalized_time", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xseq(tlv(0x18, []byte("20261201000000Z")), tlv(0x18, []byte("20991231235959Z")))})))})
+	issue("sign_generalized_time", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xseq(tlv(0x18, []byte("20270101115930Z")), tlv(0x18, []byte("20270131120000Z")))})))})
+	issue("sign_generalized_time_too_long", "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xseq(tlv(0x18, []byte("20261201000000Z")), tlv(0x18, []byte("20991231235959Z")))})))})
 	for i, chain := range []any{"x", 5, nil, []any{5, "garbage", nil}, []any{cert(caInt) + cert(caFile), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}, map[string]any{"a": 1}} {
-		issue("sign_ca_chain_"+string(rune('a'+i)), "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good), "ca_chain": chain}))})
+		issue("sign_ca_chain_"+string(rune('a'+i)), "alice", csrA, map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(good), "ca_chain": chain, "serial_number": "1a:2b:3c"}))})
 	}
 
 	// ---- renew
@@ -350,6 +401,7 @@ func generateYubiKey(t *testing.T) {
 	for _, name := range sortedKeys(lookups) {
 		renew("lookup_"+name, "alice", cert(cur), csrA, std(map[string][]clAnswer{"GET /v1/pki_int/cert/" + curS: one(lookups[name])}))
 	}
+	renew("lookup_other_serial", "alice", cert(cur), csrA, std(map[string][]clAnswer{"GET /v1/pki_int/cert/" + curS: one(issued(leaf("alice", lf{serial: xint(0x0999)}), 0))}))
 	renew("lookup_403_then_ok", "alice", cert(cur), csrA, std(map[string][]clAnswer{"GET /v1/pki_int/cert/" + curS: {e403, issued(cur, 0)}}))
 	renew("csr_other_key", "alice", cert(cur), csrAO, std(nil))
 	renew("csr_wrong_cn", "alice", cert(cur), csrB, std(nil))
@@ -360,6 +412,11 @@ func generateYubiKey(t *testing.T) {
 	renew("sign_other_key", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{spki: kO.spki})))}))
 	renew("sign_wrong_cn", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("bob", lf{})))}))
 	renew("sign_500", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(e500)}))
+	renew("sign_foreign_issuer", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{issuer: dnElse, signer: kElse})))}))
+	renew("sign_server_leaf", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{ekus: []int{ekuServer}})))}))
+	renew("sign_extra_san", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{san: xsan(tlv(0x82, []byte("alice")), tlv(0x82, []byte("evil.example.org")))})))}))
+	renew("sign_too_long", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{val: xvalidity("270101115930Z", "270131120501Z")})))}))
+	renew("sign_serial_mismatch", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(data(map[string]any{"certificate": cert(leaf("alice", lf{serial: xint(0x77)})), "serial_number": "78"}))}))
 	bigLeaf := leaf("alice", lf{serial: xintBig(big20)})
 	renew("big_serial", "alice", cert(bigLeaf), csrA, std(map[string][]clAnswer{"GET /v1/pki_int/cert/ff:01:02:03:04:05:06:07:08:09:0a:0b:0c:0d:0e:0f:10:11:12:13": one(issued(bigLeaf, 0))}))
 	s5 := leaf("alice", lf{serial: xint(5)})
@@ -377,14 +434,15 @@ func generateYubiKey(t *testing.T) {
 	ri := func(s string) string { return "GET /v1/pki_int/cert/" + s }
 	rf := func(s string) string { return "GET /v1/pki_file/cert/" + s }
 	const revI, revF, rotI, rotF = "PUT /v1/pki_int/revoke", "PUT /v1/pki_file/revoke", "GET /v1/pki_int/crl/rotate", "GET /v1/pki_file/crl/rotate"
-	revOK := js(map[string]any{"data": map[string]any{"revocation_time": 1767225600}})
+	// Vault 2.2.2's revoke answer (TestLiveCertVault).
+	revOK := js(map[string]any{"data": map[string]any{"revocation_time": 1767225600, "revocation_time_rfc3339": "2026-01-01T00:00:00Z", "state": "revoked"}})
 	rotOK := js(map[string]any{"data": map[string]any{"success": true}})
 	bLeaf := leaf("alice", lf{issuer: dnFile, signer: kFile, serial: xint(0x0102)})
 	yLeaf := leaf("alice", lf{serial: xint(0x0304)})
 	revoke("yubikey", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(rotOK)})
 	revoke("browser", "alice", "01:02", map[string][]clAnswer{rf("01:02"): one(issued(bLeaf, 0)), revF: one(revOK), rotF: one(rotOK)})
 	revoke("upper_trim", "alice", "  01:02\n", map[string][]clAnswer{rf("01:02"): one(issued(bLeaf, 0)), revF: one(revOK), rotF: one(rotOK)})
-	revoke("upper", "alice", "AB:CD", map[string][]clAnswer{ri("ab:cd"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(rotOK)})
+	revoke("upper", "alice", "AB:CD", map[string][]clAnswer{ri("ab:cd"): one(issued(leaf("alice", lf{serial: xint(0xabcd)}), 0)), revI: one(revOK), rotI: one(rotOK)})
 	refused := map[string]string{
 		"not_a_serial": "not-a-serial", "dotdot": "../ca", "empty": "", "single_digit": "1",
 		"three": "abc", "colon_end": "ab:", "space_inside": "ab: cd", "unicode": "ａｂ", "kelvin": "\u212a0",
@@ -397,9 +455,9 @@ func generateYubiKey(t *testing.T) {
 	revoke("not_found", "alice", "de:ad:be:ef", nil)
 	revoke("other_user", "bob", "01:02", map[string][]clAnswer{rf("01:02"): one(issued(bLeaf, 0))})
 	revoke("cn_case", "alice", "05:06", map[string][]clAnswer{ri("05:06"): one(issued(leaf("Alice", lf{serial: xint(0x0506)}), 0))})
-	revoke("ca_cert", "alice", "07:08", map[string][]clAnswer{ri("07:08"): one(issued(leaf("alice", lf{ca: true, ekus: []int{-1}}), 0))})
-	revoke("server_leaf", "alice", "07:09", map[string][]clAnswer{ri("07:09"): one(issued(leaf("alice", lf{ekus: []int{ekuServer}}), 0))})
-	revoke("both_usages", "alice", "07:0a", map[string][]clAnswer{ri("07:0a"): one(issued(leaf("alice", lf{ekus: []int{ekuClient, ekuServer}}), 0))})
+	revoke("ca_cert", "alice", "07:08", map[string][]clAnswer{ri("07:08"): one(issued(leaf("alice", lf{serial: xint(0x0708), ca: true, ekus: []int{-1}}), 0))})
+	revoke("server_leaf", "alice", "07:09", map[string][]clAnswer{ri("07:09"): one(issued(leaf("alice", lf{serial: xint(0x0709), ekus: []int{ekuServer}}), 0))})
+	revoke("both_usages", "alice", "07:0a", map[string][]clAnswer{ri("07:0a"): one(issued(leaf("alice", lf{serial: xint(0x070a), ekus: []int{ekuClient, ekuServer}}), 0))})
 	revoke("already_revoked", "alice", "01:02", map[string][]clAnswer{rf("01:02"): one(issued(bLeaf, 1767225600))})
 	revoke("already_revoked_yubikey", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 5))})
 	revoke("lookup_500", "alice", "01:02", map[string][]clAnswer{ri("01:02"): one(e500), rf("01:02"): one(issued(bLeaf, 0))})
@@ -414,13 +472,33 @@ func generateYubiKey(t *testing.T) {
 	revoke("revoke_400", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(raw(400, `{"errors":["no such serial"]}`))})
 	revoke("revoke_403_then_ok", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: {e403, revOK}, rotI: one(rotOK)})
 	revoke("revoke_204", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(raw(204, ``)), rotI: one(rotOK)})
+	// The revoke answer must confirm it (state revoked, a positive
+	// revocation_time), else 503 and no "revoked" line.
+	revAns := map[string]string{
+		"no_state":     `{"data":{"revocation_time":1767225600}}`,
+		"state_active": `{"data":{"revocation_time":1767225600,"state":"active"}}`,
+		"rt_zero":      `{"data":{"revocation_time":0,"state":"revoked"}}`,
+		"rt_negative":  `{"data":{"revocation_time":-5,"state":"revoked"}}`,
+		"rt_string":    `{"data":{"revocation_time":"1767225600","state":"revoked"}}`,
+		"rt_float":     `{"data":{"revocation_time":1.5,"state":"revoked"}}`,
+		"rt_missing":   `{"data":{"state":"revoked"}}`,
+		"data_null":    `{"data":null}`,
+		"empty":        `{}`,
+		"not_json":     `nope`,
+	}
+	for _, name := range sortedKeys(revAns) {
+		revoke("revoke_answer_"+name, "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(raw(200, revAns[name])), rotI: one(rotOK)})
+	}
+	revoke("rotate_success_false", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(200, `{"data":{"success":false}}`))})
+	revoke("rotate_success_string", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(200, `{"data":{"success":"true"}}`))})
+	revoke("rotate_empty_data", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(200, `{"data":{}}`))})
 	revoke("rotate_500", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(500, `{"errors":["rotate failed"]}`))})
 	revoke("rotate_file_500", "alice", "01:02", map[string][]clAnswer{rf("01:02"): one(issued(bLeaf, 0)), revF: one(revOK), rotF: one(raw(500, `{"errors":["rotate failed"]}`))})
 	revoke("rotate_404", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK)})
 	revoke("rotate_not_json", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(200, `nope`))})
 	revoke("rotate_403_twice", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(e403)})
-	// Go accepts a cert/<serial> answer whose certificate has another
-	// serial (it revokes the requested one): pinned as Go's.
+	// A cert/<serial> answer whose certificate has another serial is an
+	// error (lookupIssued), never a revoke of the requested serial.
 	revoke("lookup_other_serial", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(leaf("alice", lf{serial: xint(0x0999)}), 0)), revI: one(revOK), rotI: one(rotOK)})
 	revoke("login_fails", "alice", "03:04", map[string][]clAnswer{ykLogin: one(raw(500, `{"errors":["sealed"]}`))})
 

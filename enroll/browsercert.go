@@ -26,6 +26,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -223,7 +224,11 @@ func (cfg *Config) issueBrowserCert(ctx context.Context, user string, days, maxD
 		return nil, fmt.Errorf("build csr: %w", err)
 	}
 	csrPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}))
-	signed, err := cfg.signOn(ctx, mountBrowser, browserRole, user, csrPEM, fmt.Sprintf("%dh", days*24))
+	ca, err := cfg.caCert(ctx, mountBrowser)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := cfg.signOn(ctx, mountBrowser, browserRole, user, csrPEM, fmt.Sprintf("%dh", days*24), signWant{ca: ca, client: true})
 	if err != nil {
 		return nil, err
 	}
@@ -301,13 +306,68 @@ type signedCert struct {
 	Chain  []*x509.Certificate
 }
 
+// signWant is what a signed leaf must be besides its CN and key: Vault's
+// answer is checked, never trusted.
+type signWant struct {
+	// ca is the mount's own CA (caCert): the leaf must be issuedBy it.
+	ca *x509.Certificate
+	// client: the client-cert / browser-cert roles' shape — clientLeaf
+	// (client auth only, not a CA) and exactly the SANs those roles make
+	// (vaultCNSAN). The node roles check their own SANs (nodes.go).
+	client bool
+}
+
+// signSkew is the clock skew a signed leaf's validity may show (Vault
+// backdates NotBefore by 30 s; enroll's and Vault's clocks may differ).
+const signSkew = 5 * time.Minute
+
+// vaultHostnameRe is Vault's hostnameRegex (builtin/logical/pki): a CN it
+// matches is added as the certificate's one DNS SAN, unless the request
+// says exclude_cn_from_sans. The client-cert and browser-cert roles don't
+// (scripts/lib/pki.sh), so their leaves carry DNS:<user> exactly when the
+// username matches; measured against Vault 2.2.2 (TestLiveCertVault).
+var vaultHostnameRe = regexp.MustCompile(`^(\*\.)?(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]*[a-zA-Z0-9])\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\-]*[A-Za-z0-9])\.?$`)
+
+var oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+
+// vaultCNSAN reports whether leaf's SANs are exactly what the client
+// roles make for cn: one non-critical SAN extension holding only
+// DNS:<cn> when Vault adds the CN (vaultHostnameRe), else none at all.
+// The raw extension is compared, so no other name type (email, IP, URI,
+// otherName, directoryName, ...) can hide in it.
+func vaultCNSAN(leaf *x509.Certificate, cn string) bool {
+	var san []pkix.Extension
+	for _, e := range leaf.Extensions {
+		if e.Id.Equal(oidSubjectAltName) {
+			san = append(san, e)
+		}
+	}
+	if !vaultHostnameRe.MatchString(cn) {
+		return len(san) == 0
+	}
+	want, err := asn1.Marshal([]asn1.RawValue{{Tag: 2, Class: asn1.ClassContextSpecific, Bytes: []byte(cn)}})
+	return err == nil && len(san) == 1 && !san[0].Critical && string(san[0].Value) == string(want)
+}
+
 // signOn has mount sign csrPEM with role, for exactly common_name = user
 // and ttl. It never passes SANs (alt_names, ip_sans, uri_sans, other_sans:
 // enroll's Vault policy denies them). The answer must be one certificate
-// whose CN is user. extra adds request parameters: only the HA
-// node-nodeadm role's fixed alt_names / exclude_cn_from_sans (nodes.go),
-// which enroll's policy pins to their one value.
-func (cfg *Config) signOn(ctx context.Context, mount, role, user, csrPEM, ttl string, extra ...map[string]interface{}) (*signedCert, error) {
+// whose CN is user, for the CSR's key, issued by want.ca, with a validity
+// inside [now − signSkew, now + ttl + signSkew] that hasn't ended, and
+// serial_number must be the certificate's; want.client adds the client
+// roles' shape. Each refusal is a fixed text (Vault's body is never
+// echoed) and an error (503), like the other sign failures. extra adds
+// request parameters: only the HA node-nodeadm role's fixed alt_names /
+// exclude_cn_from_sans (nodes.go), which enroll's policy pins to their
+// one value.
+func (cfg *Config) signOn(ctx context.Context, mount, role, user, csrPEM, ttl string, want signWant, extra ...map[string]interface{}) (*signedCert, error) {
+	life, err := parseVaultDuration(ttl)
+	if err != nil || life > time.Duration(math.MaxInt64)-2*signSkew {
+		return nil, fmt.Errorf("vault sign on %s: the requested ttl can't be checked", mount)
+	}
+	if want.ca == nil {
+		return nil, fmt.Errorf("vault sign on %s: no CA to check the certificate against", mount)
+	}
 	var secret *vault.Secret
 	params := map[string]interface{}{"csr": csrPEM, "common_name": user, "ttl": ttl}
 	for _, e := range extra {
@@ -315,7 +375,7 @@ func (cfg *Config) signOn(ctx context.Context, mount, role, user, csrPEM, ttl st
 			params[k] = v
 		}
 	}
-	err := cfg.vault.do(func(vc *vault.Client) error {
+	err = cfg.vault.do(func(vc *vault.Client) error {
 		var err error
 		secret, err = vc.Logical().WriteWithContext(ctx, mount+"/sign/"+role, params)
 		return err
@@ -340,6 +400,22 @@ func (cfg *Config) signOn(ctx context.Context, mount, role, user, csrPEM, ttl st
 	}
 	if !sameKey(csrPEM, leaf) {
 		return nil, fmt.Errorf("vault sign on %s: the certificate is for another key than the CSR", mount)
+	}
+	if !issuedBy(leaf, want.ca) {
+		return nil, fmt.Errorf("vault sign on %s: the certificate isn't issued by %s's CA", mount, mount)
+	}
+	if want.client && !clientLeaf(leaf) {
+		return nil, fmt.Errorf("vault sign on %s: the certificate isn't a client certificate", mount)
+	}
+	if want.client && !vaultCNSAN(leaf, user) {
+		return nil, fmt.Errorf("vault sign on %s: the certificate names other alternative names", mount)
+	}
+	now := cfg.clock()
+	if leaf.NotBefore.After(now.Add(signSkew)) || !leaf.NotAfter.After(now) || leaf.NotAfter.After(now.Add(life+signSkew)) {
+		return nil, fmt.Errorf("vault sign on %s: the certificate's validity isn't the one asked for", mount)
+	}
+	if sn, _ := secret.Data["serial_number"].(string); sn != vaultSerial(leaf.SerialNumber) {
+		return nil, fmt.Errorf("vault sign on %s: serial_number isn't the certificate's", mount)
 	}
 	out := &signedCert{Leaf: leaf, Serial: vaultSerial(leaf.SerialNumber)}
 	if list, ok := secret.Data["ca_chain"].([]interface{}); ok {

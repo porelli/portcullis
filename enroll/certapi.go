@@ -71,7 +71,11 @@ func (cfg *Config) issueYubiKeyCert(ctx context.Context, user, csrPEM string) (*
 	if err := validateCSR(csrPEM, user, u.Email); err != nil {
 		return nil, refuse(400, "%s", err.Error())
 	}
-	res, err := cfg.signYubiKey(ctx, user, csrPEM)
+	ca, err := cfg.caCert(ctx, mountYubiKey)
+	if err != nil {
+		return nil, err
+	}
+	res, err := cfg.signYubiKey(ctx, user, csrPEM, ca)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +118,7 @@ func (cfg *Config) renewYubiKeyCert(ctx context.Context, user, presentedPEM, csr
 		}
 		return nil, refuse(403, "%s", err.Error())
 	}
-	res, err := cfg.signYubiKey(ctx, user, csrPEM)
+	res, err := cfg.signYubiKey(ctx, user, csrPEM, ca)
 	if err != nil {
 		return nil, err
 	}
@@ -122,9 +126,10 @@ func (cfg *Config) renewYubiKeyCert(ctx context.Context, user, presentedPEM, csr
 	return res, nil
 }
 
-// signYubiKey signs csrPEM on pki_int/sign/<PKIRole> for user, CERT_TTL.
-func (cfg *Config) signYubiKey(ctx context.Context, user, csrPEM string) (*yubiKeyCertResult, error) {
-	signed, err := cfg.signOn(ctx, mountYubiKey, cfg.PKIRole, user, csrPEM, cfg.CertTTL)
+// signYubiKey signs csrPEM on pki_int/sign/<PKIRole> for user, CERT_TTL;
+// the leaf must be a client leaf of ca, pki_int's CA (signOn).
+func (cfg *Config) signYubiKey(ctx context.Context, user, csrPEM string, ca *x509.Certificate) (*yubiKeyCertResult, error) {
+	signed, err := cfg.signOn(ctx, mountYubiKey, cfg.PKIRole, user, csrPEM, cfg.CertTTL, signWant{ca: ca, client: true})
 	if err != nil {
 		return nil, err
 	}
@@ -171,10 +176,55 @@ func (cfg *Config) caCert(ctx context.Context, mount string) (*x509.Certificate,
 	return x509.ParseCertificate(b.Bytes)
 }
 
+// revokeConfirmed: Vault's <mount>/revoke answer confirms the revocation —
+// state "revoked" and a positive integer revocation_time (Vault 2.2.2
+// answers both, and the original time again for a serial revoked before;
+// TestLiveCertVault). Anything else (no answer, a 204, another shape) is
+// unconfirmed.
+func revokeConfirmed(s *vault.Secret) bool {
+	if s == nil || s.Data == nil {
+		return false
+	}
+	state, _ := s.Data["state"].(string)
+	rt, ok := s.Data["revocation_time"].(json.Number)
+	if !ok || state != "revoked" {
+		return false
+	}
+	n, err := rt.Int64()
+	return err == nil && n > 0
+}
+
+// errRevokeUnconfirmed is the answer when Vault's revoke answer doesn't
+// confirm it: 503, never a 204 or a "revoked" log line.
+func errRevokeUnconfirmed() error {
+	return refuse(503, "revocation not confirmed by Vault; try again")
+}
+
+// rotateCRL rotates mount's full CRL. A failed call, or an answer without
+// success true, is the error (callers only log it: the delta CRL catches
+// up within 2 min).
+func (cfg *Config) rotateCRL(ctx context.Context, mount string) error {
+	var secret *vault.Secret
+	err := cfg.vault.do(func(vc *vault.Client) error {
+		var err error
+		secret, err = vc.Logical().ReadWithContext(ctx, mount+"/crl/rotate")
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if secret == nil || secret.Data == nil || secret.Data["success"] != true {
+		return errors.New("vault did not confirm the rotation")
+	}
+	return nil
+}
+
 // revokeCert revokes user's certificate serial on whichever mount holds it
 // (pki_int, then pki_file). Not found, or another CN: 404. Already
-// revoked: nil, no second revoke. Then that mount's CRL is rotated; a
-// failed rotate is only logged (the delta CRL catches up within 2 min).
+// revoked: nil, no second revoke. Vault's revoke answer must confirm it
+// (revokeConfirmed, else 503). Then that mount's CRL is rotated; a failed
+// or unconfirmed rotate is only logged (the delta CRL catches up within
+// 2 min).
 func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
 	s := strings.ToLower(strings.TrimSpace(serial))
 	notFound := refuse(404, "no such certificate")
@@ -207,19 +257,20 @@ func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
 		log.Printf("%s certificate %s of %s: already revoked", certKind(mount), s, user)
 		return nil
 	}
+	var answer *vault.Secret
 	err = cfg.vault.do(func(vc *vault.Client) error {
-		_, err := vc.Logical().WriteWithContext(ctx, mount+"/revoke", map[string]interface{}{"serial_number": s})
+		var err error
+		answer, err = vc.Logical().WriteWithContext(ctx, mount+"/revoke", map[string]interface{}{"serial_number": s})
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("revoke %s on %s: %w", s, mount, err)
 	}
+	if !revokeConfirmed(answer) {
+		return errRevokeUnconfirmed()
+	}
 	log.Printf("revoked %s certificate %s of %s", certKind(mount), s, user)
-	err = cfg.vault.do(func(vc *vault.Client) error {
-		_, err := vc.Logical().ReadWithContext(ctx, mount+"/crl/rotate")
-		return err
-	})
-	if err != nil {
+	if err := cfg.rotateCRL(ctx, mount); err != nil {
 		log.Printf("WARNING: %s/crl/rotate after revoking %s failed (the delta CRL catches up within 2 min): %v", mount, s, err)
 	}
 	return nil

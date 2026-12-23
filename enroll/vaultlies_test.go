@@ -1,0 +1,380 @@
+package main
+
+// Vault's sign and lookup answers are checked, never trusted: every lie
+// signOn and lookupIssued refuse, on each path that reaches them (YubiKey
+// issue and renewal, browser certificates, node certificates, revoke),
+// with a fixed text and the 503 class of the other sign / lookup
+// failures (a plain error, never an *opError), and nothing issued or
+// revoked. TestLiveCertVault measures what the real roles make.
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"errors"
+	"net"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+// sanExt is a raw subjectAltName extension of the given general names.
+func sanExt(t *testing.T, critical bool, names ...asn1.RawValue) pkix.Extension {
+	t.Helper()
+	v, err := asn1.Marshal(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkix.Extension{Id: oidSubjectAltName, Critical: critical, Value: v}
+}
+
+func dnsName(s string) asn1.RawValue {
+	return asn1.RawValue{Tag: 2, Class: asn1.ClassContextSpecific, Bytes: []byte(s)}
+}
+
+// otherName is an otherName general name (type-id 1.2.3.4, a UTF8String),
+// a SAN type x509.Certificate doesn't surface.
+func otherName(t *testing.T) asn1.RawValue {
+	t.Helper()
+	inner, err := asn1.Marshal(struct {
+		ID    asn1.ObjectIdentifier
+		Value asn1.RawValue `asn1:"explicit,tag:0"`
+	}{asn1.ObjectIdentifier{1, 2, 3, 4}, asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte("alice")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seq asn1.RawValue
+	if _, err := asn1.Unmarshal(inner, &seq); err != nil {
+		t.Fatal(err)
+	}
+	return asn1.RawValue{Tag: 0, Class: asn1.ClassContextSpecific, IsCompound: true, Bytes: seq.Bytes}
+}
+
+// nodeFakePKI is nodePKI's fake Vault with its Config.
+func nodeFakePKI(t *testing.T) (*fakePKI, *Config) {
+	t.Helper()
+	fp, cfg := newFakePKI(t)
+	fp.cas[mountNode] = newFakeCA(t, "example.org Node CA", nil)
+	fp.certs[mountNode] = map[string]*fakeIssued{}
+	return fp, cfg
+}
+
+type vaultLie struct {
+	name string
+	// generic: the node path refuses it too (issuer, validity, serial);
+	// else only the client roles' shape (clientLeaf, SANs).
+	generic bool
+	mutate  func(fp *fakePKI, mount string, tmpl *x509.Certificate) *fakeCA
+	serial  string
+	text    string
+}
+
+func vaultLies(t *testing.T) []vaultLie {
+	keep := func(f func(*x509.Certificate)) func(*fakePKI, string, *x509.Certificate) *fakeCA {
+		return func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA { f(tm); return nil }
+	}
+	elsewhere := newFakeCA(t, "Elsewhere CA", nil)
+	return []vaultLie{
+		{name: "another CA", generic: true, text: "the certificate isn't issued by %s's CA",
+			mutate: func(*fakePKI, string, *x509.Certificate) *fakeCA { return elsewhere }},
+		{name: "an impostor with the mount CA's name", generic: true, text: "the certificate isn't issued by %s's CA",
+			mutate: func(fp *fakePKI, mount string, _ *x509.Certificate) *fakeCA {
+				imp := newFakeCA(t, fp.cas[mount].cert.Subject.CommonName, fp.root)
+				if string(imp.cert.RawSubject) != string(fp.cas[mount].cert.RawSubject) {
+					t.Fatal("the impostor's DN differs")
+				}
+				return imp
+			}},
+		{name: "the other mount's CA", text: "the certificate isn't issued by %s's CA",
+			mutate: func(fp *fakePKI, mount string, _ *x509.Certificate) *fakeCA {
+				if mount == mountYubiKey {
+					return fp.cas[mountBrowser]
+				}
+				return fp.cas[mountYubiKey]
+			}},
+		{name: "server auth only", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) { tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth} })},
+		{name: "client and server auth", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+			})},
+		{name: "any extended key usage", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageAny}
+			})},
+		{name: "no extended key usage", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) { tm.ExtKeyUsage = nil })},
+		{name: "a CA certificate", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) { tm.IsCA, tm.BasicConstraintsValid = true, true })},
+		{name: "an extra DNS name", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = append(tm.DNSNames, "evil.example.org") })},
+		{name: "another DNS name only", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = []string{"bob"} })},
+		{name: "no DNS name where Vault adds the CN", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = nil })},
+		{name: "an email name", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) { tm.EmailAddresses = []string{"alice@example.org"} })},
+		{name: "an IP name", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) { tm.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1)} })},
+		{name: "a URI name", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) { tm.URIs = []*url.URL{{Scheme: "spiffe", Host: "x", Path: "/alice"}} })},
+		{name: "an otherName beside the CN", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.DNSNames = nil
+				tm.ExtraExtensions = []pkix.Extension{sanExt(t, false, dnsName("alice"), otherName(t))}
+			})},
+		{name: "a critical SAN extension", text: "the certificate names other alternative names",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.DNSNames = nil
+				tm.ExtraExtensions = []pkix.Extension{sanExt(t, true, dnsName("alice"))}
+			})},
+		{name: "not valid for 10 more minutes", generic: true, text: "the certificate's validity isn't the one asked for",
+			mutate: keep(func(tm *x509.Certificate) { tm.NotBefore = time.Now().Add(10 * time.Minute) })},
+		{name: "expired", generic: true, text: "the certificate's validity isn't the one asked for",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.NotBefore, tm.NotAfter = time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
+			})},
+		{name: "10 minutes longer than asked", generic: true, text: "the certificate's validity isn't the one asked for",
+			mutate: keep(func(tm *x509.Certificate) { tm.NotAfter = tm.NotAfter.Add(10 * time.Minute) })},
+		{name: "serial_number of another certificate", generic: true, serial: "01:02", text: "serial_number isn't the certificate's"},
+		{name: "no serial_number", generic: true, serial: "-", text: "serial_number isn't the certificate's"},
+	}
+}
+
+func (fp *fakePKI) setLie(mount string, l vaultLie) {
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	fp.lie, fp.lieSerial = nil, l.serial
+	if l.mutate != nil {
+		fp.lie = func(tm *x509.Certificate) *fakeCA { return l.mutate(fp, mount, tm) }
+	}
+}
+
+// refusedLie checks err is the lie's fixed text on mount, in the 503
+// class, with no Vault body in it.
+func refusedLie(t *testing.T, path string, l vaultLie, mount string, err error) {
+	t.Helper()
+	want := "vault sign on " + mount + ": " + strings.ReplaceAll(l.text, "%s", mount)
+	if err == nil || err.Error() != want || statusOf(err) != 0 {
+		t.Errorf("%s, %s: %v (status %d), want %q (503)", path, l.name, err, statusOf(err), want)
+	}
+}
+
+func TestSignOnRefusesVaultLies(t *testing.T) {
+	logs := captureLog(t)
+	ctx := context.Background()
+	for _, l := range vaultLies(t) {
+		fp, cfg := newFakePKI(t)
+		k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		csr := csrPEMFor(t, "alice", k)
+		cur, _ := fp.issue(mountYubiKey, "alice", &k.PublicKey, time.Now().Add(24*time.Hour), false)
+		before := len(fp.certs[mountYubiKey]) + len(fp.certs[mountBrowser])
+
+		fp.setLie(mountYubiKey, l)
+		_, err := cfg.issueYubiKeyCert(ctx, "alice", csr)
+		refusedLie(t, "issue", l, mountYubiKey, err)
+		_, err = cfg.renewYubiKeyCert(ctx, "alice", pemCert(cur), csr)
+		refusedLie(t, "renew", l, mountYubiKey, err)
+		fp.setLie(mountBrowser, l)
+		_, err = cfg.issueBrowserCert(ctx, "alice", 5, 30, 0)
+		refusedLie(t, "browser", l, mountBrowser, err)
+		// The fake stores what it signed: 3 signs, none handed out.
+		if n := len(fp.certs[mountYubiKey]) + len(fp.certs[mountBrowser]) - before; n != 3 {
+			t.Errorf("%s: %d signs, want 3", l.name, n)
+		}
+	}
+	if s := logs.String(); strings.Contains(s, "certificate ") && strings.Contains(s, " for alice") {
+		t.Errorf("a lie was logged as issued:\n%s", s)
+	}
+}
+
+func TestNodeSignRefusesVaultLies(t *testing.T) {
+	ctx := context.Background()
+	for _, l := range vaultLies(t) {
+		if !l.generic {
+			continue
+		}
+		fp, cfg := nodeFakePKI(t)
+		fp.setLie(mountNode, l)
+		_, err := cfg.signNodeCert(ctx, "node-worker", "w1.node.portcullis.internal",
+			makeNodeCSR(t, csrOpts{cn: "w1.node.portcullis.internal"}), false)
+		refusedLie(t, "node", l, mountNode, err)
+	}
+}
+
+// The edges the checks allow: a NotBefore up to 5 min ahead (clock skew)
+// and a NotAfter up to 5 min past the requested ttl.
+func TestSignOnAllowsClockSkew(t *testing.T) {
+	ctx := context.Background()
+	for _, l := range []vaultLie{
+		{name: "4 minutes ahead", mutate: func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA {
+			tm.NotBefore = time.Now().Add(4 * time.Minute)
+			return nil
+		}},
+		{name: "4 minutes longer", mutate: func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA {
+			tm.NotAfter = tm.NotAfter.Add(4 * time.Minute)
+			return nil
+		}},
+	} {
+		fp, cfg := newFakePKI(t)
+		k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		fp.setLie(mountYubiKey, l)
+		if _, err := cfg.issueYubiKeyCert(ctx, "alice", csrPEMFor(t, "alice", k)); err != nil {
+			t.Errorf("%s: %v", l.name, err)
+		}
+	}
+}
+
+// TestVaultCNSAN: exactly the client roles' SANs, as Vault 2.2.2 makes
+// them (TestLiveCertVault): DNS:<cn> when cn is a hostname, else none.
+func TestVaultCNSAN(t *testing.T) {
+	ca := newFakeCA(t, "CA", nil)
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leaf := func(cn string, dns []string, extra ...pkix.Extension) *x509.Certificate {
+		tm := &x509.Certificate{SerialNumber: nextSerial(), Subject: pkix.Name{CommonName: cn}, DNSNames: dns,
+			NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), ExtraExtensions: extra,
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+		der, err := x509.CreateCertificate(rand.Reader, tm, ca.cert, &k.PublicKey, ca.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := x509.ParseCertificate(der)
+		return c
+	}
+	for _, c := range []struct {
+		cn   string
+		dns  []string
+		want bool
+	}{
+		{"alice", []string{"alice"}, true},
+		{"alice", nil, false},
+		{"alice", []string{"alice", "alice"}, false},
+		{"alice", []string{"Alice"}, false},
+		{"a.b", []string{"a.b"}, true},
+		{"a.b.", []string{"a.b."}, true},
+		{"1", []string{"1"}, true},
+		{"bob-1", []string{"bob-1"}, true},
+		{"a_b", nil, true},
+		{"a_b", []string{"a_b"}, false},
+		{"a-", nil, true},
+		{"a-", []string{"a-"}, false},
+		{"-a", nil, true},
+		{"a..b", nil, true},
+	} {
+		if got := vaultCNSAN(leaf(c.cn, c.dns), c.cn); got != c.want {
+			t.Errorf("cn %q dns %q: %v, want %v", c.cn, c.dns, got, c.want)
+		}
+	}
+	if vaultCNSAN(leaf("a_b", nil, sanExt(t, false, otherName(t))), "a_b") {
+		t.Error("a_b with an otherName-only SAN accepted")
+	}
+}
+
+// TestLookupIssuedRefusesOtherSerial: a cert/<s> answer holding another
+// serial's certificate is an error on every path, and nothing is revoked
+// or signed.
+func TestLookupIssuedRefusesOtherSerial(t *testing.T) {
+	ctx := context.Background()
+	fp, cfg := newFakePKI(t)
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	a, sa := fp.issue(mountYubiKey, "alice", &k.PublicKey, time.Now().Add(24*time.Hour), false)
+	b, sb := fp.issue(mountYubiKey, "alice", &k.PublicKey, time.Now().Add(24*time.Hour), false)
+	fp.mu.Lock()
+	fp.certs[mountYubiKey][sa].cert = b // cert/<sa> answers b
+	fp.mu.Unlock()
+	want := "pki_int/cert/" + sa + ": vault returned another certificate"
+
+	err := cfg.revokeCert(ctx, "alice", sa)
+	if err == nil || err.Error() != want || statusOf(err) != 0 {
+		t.Errorf("revoke: %v (status %d), want %q (503)", err, statusOf(err), want)
+	}
+	_, err = cfg.renewYubiKeyCert(ctx, "alice", pemCert(a), csrPEMFor(t, "alice", k))
+	if err == nil || err.Error() != "renewal lookup: "+want || statusOf(err) != 0 {
+		t.Errorf("renew: %v (status %d), want %q (503)", err, statusOf(err), "renewal lookup: "+want)
+	}
+	if fp.count("PUT pki_int/revoke") != 0 || fp.count("PUT pki_int/sign/") != 0 ||
+		fp.certs[mountYubiKey][sa].revoked || fp.certs[mountYubiKey][sb].revoked {
+		t.Errorf("something was revoked or signed: %v", fp.callList())
+	}
+	// A cert/<s> that doesn't parse is the same error, never a guess.
+	fp.mu.Lock()
+	fp.certs[mountYubiKey][sb].cert = &x509.Certificate{Raw: []byte{0x30, 0x03, 0x02, 0x01, 0x01}}
+	fp.mu.Unlock()
+	err = cfg.revokeCert(ctx, "alice", sb)
+	if err == nil || err.Error() != "pki_int/cert/"+sb+": vault returned another certificate" {
+		t.Errorf("unparsable: %v", err)
+	}
+
+	// The node revoke reads the same way.
+	nfp, ncfg := nodeFakePKI(t)
+	nk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	_, n1 := nfp.issue(mountNode, "w1.node.portcullis.internal", &nk.PublicKey, nfp.cas[mountNode].cert.NotAfter, false)
+	n2c, _ := nfp.issue(mountNode, "w2.node.portcullis.internal", &nk.PublicKey, nfp.cas[mountNode].cert.NotAfter, false)
+	nfp.mu.Lock()
+	nfp.certs[mountNode][n1].cert = n2c
+	nfp.mu.Unlock()
+	err = ncfg.revokeNodeCert(ctx, n1, false)
+	if err == nil || err.Error() != "pki_node/cert/"+n1+": vault returned another certificate" || nfp.count("PUT pki_node/revoke") != 0 {
+		t.Errorf("node revoke: %v, calls %v", err, nfp.callList())
+	}
+}
+
+// TestRevokeNeedsVaultsConfirmation: a revoke counts only when Vault's
+// answer confirms it (state revoked, a positive revocation_time); else
+// 503 "revocation not confirmed by Vault; try again" and no "revoked"
+// line. A rotate answer without success true is only the WARNING.
+func TestRevokeNeedsVaultsConfirmation(t *testing.T) {
+	ctx := context.Background()
+	for _, body := range []string{
+		`{"data":{"revocation_time":1767225600}}`,
+		`{"data":{"revocation_time":1767225600,"state":"active"}}`,
+		`{"data":{"revocation_time":0,"state":"revoked"}}`,
+		`{"data":{"revocation_time":-5,"state":"revoked"}}`,
+		`{"data":{"revocation_time":"1767225600","state":"revoked"}}`,
+		`{"data":{"revocation_time":1.5,"state":"revoked"}}`,
+		`{"data":{"state":"revoked"}}`,
+		`{"data":null}`,
+		`{}`,
+	} {
+		logs := captureLog(t)
+		fp, cfg := newFakePKI(t)
+		_, s := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(24*time.Hour), false)
+		fp.lieRevoke = body
+		err := cfg.revokeCert(ctx, "alice", s)
+		var oe *opError
+		if !errors.As(err, &oe) || oe.status != 503 || oe.msg != "revocation not confirmed by Vault; try again" {
+			t.Errorf("revoke answer %s: %v", body, err)
+		}
+		if strings.Contains(logs.String(), "revoked ") || fp.count("GET pki_int/crl/rotate") != 0 {
+			t.Errorf("revoke answer %s: logged as revoked or rotated:\n%s", body, logs.String())
+		}
+
+		nfp, ncfg := nodeFakePKI(t)
+		_, ns := nfp.issue(mountNode, "w1.node.portcullis.internal", nil, nfp.cas[mountNode].cert.NotAfter, false)
+		nfp.lieRevoke = body
+		err = ncfg.revokeNodeCert(ctx, ns, false)
+		if !errors.As(err, &oe) || oe.status != 503 || oe.msg != "revocation not confirmed by Vault; try again" {
+			t.Errorf("node revoke answer %s: %v", body, err)
+		}
+	}
+	for _, body := range []string{`{"data":{"success":false}}`, `{"data":{"success":"true"}}`, `{"data":{}}`, `{"data":null}`} {
+		logs := captureLog(t)
+		fp, cfg := newFakePKI(t)
+		_, s := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(24*time.Hour), false)
+		fp.lieRotate = body
+		if err := cfg.revokeCert(ctx, "alice", s); err != nil {
+			t.Errorf("rotate answer %s: %v", body, err)
+		}
+		want := "WARNING: pki_int/crl/rotate after revoking " + s + " failed (the delta CRL catches up within 2 min): vault did not confirm the rotation\n"
+		lg := logs.String()
+		i, j := strings.Index(lg, "revoked yubikey certificate "+s+" of alice\n"), strings.Index(lg, want)
+		if i < 0 || j < i {
+			t.Errorf("rotate answer %s: log\n%s", body, logs.String())
+		}
+	}
+}

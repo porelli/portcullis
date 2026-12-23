@@ -568,6 +568,30 @@ jobs:
             go test -count=1 -v -run 'TestLiveSSHVault' . 2>&1 | tee "$RUNNER_TEMP/ssh-live.log"
           test "${PIPESTATUS[0]}" = 0
           grep -q -- '--- PASS: TestLiveSSHVault' "$RUNNER_TEMP/ssh-live.log" || { echo "::error::TestLiveSSHVault didn't run"; exit 1; }
+      # enroll's certificate paths against a real Vault (the compose pin,
+      # dev mode, throwaway) with the real vault/policies/enroll.hcl and
+      # scripts/lib/pki.sh's own roles: YubiKey issue / renew / revoke, a
+      # browser certificate, node signs — every answer through signOn's
+      # and lookupIssued's checks (Vault's answers checked, not trusted).
+      - name: enroll certificates against a real Vault (TestLiveCertVault)
+        working-directory: enroll
+        timeout-minutes: 5
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          img=$(grep -oE 'docker\.io/hashicorp/vault:[^ ]+@sha256:[0-9a-f]{64}' ../docker-compose.yml | head -1)
+          [ -n "$img" ] || { echo "::error::no pinned Vault image in docker-compose.yml"; exit 1; }
+          VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
+          echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
+          export VAULT_DEV_ROOT_TOKEN_ID
+          docker run -d --rm --name cert-live-vault -p 127.0.0.1:18201:8200 --cap-add IPC_LOCK \
+            -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
+          trap 'docker rm -f cert-live-vault >/dev/null 2>&1' EXIT
+          for _ in $(seq 60); do curl -fsS http://127.0.0.1:18201/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
+          PORTCULLIS_VAULT_LIVE_ADDR=http://127.0.0.1:18201 PORTCULLIS_VAULT_LIVE_TOKEN="$VAULT_DEV_ROOT_TOKEN_ID" \
+            go test -count=1 -v -run 'TestLiveCertVault' . 2>&1 | tee "$RUNNER_TEMP/cert-live.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -q -- '--- PASS: TestLiveCertVault' "$RUNNER_TEMP/cert-live.log" || { echo "::error::TestLiveCertVault didn't run"; exit 1; }
       - name: mcp-gate unit tests (config, token checks, resource metadata; contract §15)
         working-directory: mcp-gate
         run: |

@@ -173,12 +173,11 @@ func (cfg *Config) signNodeCert(ctx context.Context, role, cn, csrPEM string, no
 		extra = append(extra, map[string]interface{}{"alt_names": nodeadmSAN, "exclude_cn_from_sans": "true"})
 		wantDNS = []string{nodeadmSAN}
 	}
-	signed, err := cfg.signOn(ctx, mountNode, role, cn, csrPEM, nodeTTL, extra...)
+	// signOn checks the issuer (pki_node's CA), the validity and the
+	// serial; the node roles' SANs and server / client shape are here.
+	signed, err := cfg.signOn(ctx, mountNode, role, cn, csrPEM, nodeTTL, signWant{ca: ca}, extra...)
 	if err != nil {
 		return nil, err
-	}
-	if !issuedBy(signed.Leaf, ca) {
-		return nil, fmt.Errorf("vault sign on %s: the certificate isn't issued by pki_node's CA", mountNode)
 	}
 	if len(signed.Leaf.IPAddresses)+len(signed.Leaf.URIs)+len(signed.Leaf.EmailAddresses) != 0 ||
 		(len(signed.Leaf.DNSNames) != 0 && !slices.Equal(signed.Leaf.DNSNames, wantDNS)) ||
@@ -233,19 +232,20 @@ func (cfg *Config) revokeNodeCert(ctx context.Context, serial string, nodeadm bo
 	if nodeadm && !nodeadmMayHold(cert.Subject.CommonName) {
 		return refuse(403, "nodeadm's bearer revokes only node-cluster, node-frontdoor and node-nodeadm certificates")
 	}
+	var answer *vault.Secret
 	err = cfg.vault.do(func(vc *vault.Client) error {
-		_, err := vc.Logical().WriteWithContext(ctx, mountNode+"/revoke", map[string]interface{}{"serial_number": s})
+		var err error
+		answer, err = vc.Logical().WriteWithContext(ctx, mountNode+"/revoke", map[string]interface{}{"serial_number": s})
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("revoke %s on %s: %w", s, mountNode, err)
 	}
+	if !revokeConfirmed(answer) {
+		return errRevokeUnconfirmed()
+	}
 	log.Printf("revoked node certificate %s", s)
-	err = cfg.vault.do(func(vc *vault.Client) error {
-		_, err := vc.Logical().ReadWithContext(ctx, mountNode+"/crl/rotate")
-		return err
-	})
-	if err != nil {
+	if err := cfg.rotateCRL(ctx, mountNode); err != nil {
 		log.Printf("WARNING: %s/crl/rotate after revoking %s failed: %v", mountNode, s, err)
 	}
 	return nil

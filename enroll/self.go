@@ -46,8 +46,10 @@ type issuedCert struct {
 }
 
 // lookupIssued reads <mount>/cert/<serial>. A nil result means the mount
-// never issued that serial. The revocation state fails closed: a missing
-// or unreadable revocation_time is an error, never "not revoked".
+// never issued that serial. The certificate must be one that parses with
+// that serial (else an error: Vault's answer is checked, never trusted).
+// The revocation state fails closed: a missing or unreadable
+// revocation_time is an error, never "not revoked".
 func (cfg *Config) lookupIssued(ctx context.Context, mount, serial string) (*issuedCert, error) {
 	var secret *vault.Secret
 	err := cfg.vault.do(func(vc *vault.Client) error {
@@ -65,6 +67,9 @@ func (cfg *Config) lookupIssued(ctx context.Context, mount, serial string) (*iss
 	b, _ := pem.Decode([]byte(certPEM))
 	if b == nil || b.Type != "CERTIFICATE" {
 		return nil, errors.New("vault returned no certificate")
+	}
+	if c, err := x509.ParseCertificate(b.Bytes); err != nil || vaultSerial(c.SerialNumber) != serial {
+		return nil, fmt.Errorf("%s/cert/%s: vault returned another certificate", mount, serial)
 	}
 	revoked, err := revocationState(secret.Data["revocation_time"])
 	if err != nil {
