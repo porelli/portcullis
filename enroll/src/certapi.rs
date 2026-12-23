@@ -18,7 +18,6 @@
 //! certificates (Task 15).
 
 use std::future::Future;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -94,13 +93,45 @@ fn log(parts: &[&[u8]]) {
 
 /// The Hub's bearer (`apiSecret`).
 pub struct HubBearer;
-/// The node routes' bearers ([`node_authorized`]: nodeadm's or the Hub's).
-pub struct NodeBearer;
+
+/// Which bearer a node route's request carried ([`node_authorized`]): the
+/// invites' one or nodeadm's own (Go's `nodeadm` flag).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeBearer {
+    /// The invites' bearer (`apiSecret`).
+    Hub,
+    /// nodeadm's own bearer (`nodeadmSecret`).
+    Nodeadm,
+}
 
 /// Proof that a request carried bearer `B`: only [`api_authorized`] and
-/// [`node_authorized`] make one.
+/// [`node_authorized`] make one (the field is private, so nothing else
+/// can).
 pub struct Authorized<B> {
-    _bearer: PhantomData<B>,
+    bearer: B,
+}
+
+impl Authorized<NodeBearer> {
+    /// The bearer the request carried.
+    pub fn bearer(&self) -> NodeBearer {
+        self.bearer
+    }
+
+    /// Go's `nodeadm`: the request carried nodeadm's own bearer.
+    pub fn is_nodeadm(&self) -> bool {
+        self.bearer == NodeBearer::Nodeadm
+    }
+}
+
+/// A node route hands its proof to the operation it runs on its own task
+/// (the operation reads the bearer from it); a copy needs the original,
+/// so it is still made only by [`node_authorized`].
+impl Clone for Authorized<NodeBearer> {
+    fn clone(&self) -> Self {
+        Authorized {
+            bearer: self.bearer,
+        }
+    }
 }
 
 /// Go `apiAuthorized` (invite.go:754): `Bearer <secret>` by Go's prefix
@@ -125,16 +156,14 @@ pub fn api_authorized(req: &Request, secret: &[u8]) -> Result<Authorized<HubBear
         ]);
         return Err(json_error(401, b"invalid invite API secret"));
     }
-    Ok(Authorized {
-        _bearer: PhantomData,
-    })
+    Ok(Authorized { bearer: HubBearer })
 }
 
 /// Go `nodeAuthorized` (nodes.go:263): the node routes' bearers. nodeadm's
-/// own (`Ok((_, true))`) when the header is `Bearer <secret>` by Go's
+/// own ([`NodeBearer::Nodeadm`]) when the header is `Bearer <secret>` by Go's
 /// prefix cut, not empty, nodeadm's secret is set and differs from the
 /// invites' one, and the two compare equal in constant time; otherwise
-/// the invites' bearer by [`api_authorized`] (`Ok((_, false))`, or its
+/// the invites' bearer by [`api_authorized`] ([`NodeBearer::Hub`], or its
 /// 401 with Go's text and log line). Go compares the two configured
 /// secrets with `!=`; here that compare is constant time too (the same
 /// answer either way).
@@ -142,7 +171,7 @@ pub fn node_authorized(
     req: &Request,
     api_secret: &[u8],
     nodeadm_secret: &[u8],
-) -> Result<(Authorized<NodeBearer>, bool), Reply> {
+) -> Result<Authorized<NodeBearer>, Reply> {
     let (got, ok) = gocompat::strings::cut_prefix(req.header.get(b"Authorization"), b"Bearer ");
     if ok
         && !got.is_empty()
@@ -150,20 +179,12 @@ pub fn node_authorized(
         && !gocompat::subtle::constant_time_compare(nodeadm_secret, api_secret)
         && gocompat::subtle::constant_time_compare(got, nodeadm_secret)
     {
-        return Ok((
-            Authorized {
-                _bearer: PhantomData,
-            },
-            true,
-        ));
+        return Ok(Authorized {
+            bearer: NodeBearer::Nodeadm,
+        });
     }
-    api_authorized(req, api_secret).map(|_| {
-        (
-            Authorized {
-                _bearer: PhantomData,
-            },
-            false,
-        )
+    api_authorized(req, api_secret).map(|_| Authorized {
+        bearer: NodeBearer::Hub,
     })
 }
 

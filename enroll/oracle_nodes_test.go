@@ -521,6 +521,12 @@ func generateNodes(t *testing.T) {
 	revoke("not_chaining", hub, "4e:07", revAns(foreign, "4e:07"))
 	impostor := leafDER(w, nl{serial: xint(0x4e08), issuer: dnNode, signer: kImp})
 	revoke("impostor_chain", hub, "4e:08", revAns(impostor, "4e:08"))
+	// nodeadm's bearer on certificates that don't chain: issuedBy's 403
+	// comes before nodeadmMayHold's, for a CN nodeadm may hold and one it
+	// may not.
+	revoke("nodeadm_not_chaining", nadm, "4e:07", revAns(foreign, "4e:07"))
+	foreignF := leafDER(frontdoorCN, nl{serial: xint(0x4e09), issuer: dnElse, signer: kElse})
+	revoke("nodeadm_not_chaining_frontdoor", nadm, "4e:09", revAns(foreignF, "4e:09"))
 	revoke("ca_500", hub, "4e:01", full(leafW, "4e:01", map[string][]clAnswer{nCA: one(e500)}))
 	revoke("revoke_500", hub, "4e:01", full(leafW, "4e:01", map[string][]clAnswer{nRev: one(e500)}))
 	revoke("revoke_403_then_ok", hub, "4e:01", full(leafW, "4e:01", map[string][]clAnswer{nRev: {e403, revOK}}))

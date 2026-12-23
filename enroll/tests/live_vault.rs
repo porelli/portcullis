@@ -771,7 +771,15 @@ async fn live(addr: String, tok: Token) {
     ] {
         let csr = support::pki::node_csr_pem(&support::pki::CsrOpts::cn(cn), &k);
         let res = must(
-            sign_node_cert(&cfg, &op(), role, cn, &csr, nodeadm).await,
+            sign_node_cert(
+                &cfg,
+                &op(),
+                role,
+                cn,
+                &csr,
+                &support::pki::node_proof(nodeadm),
+            )
+            .await,
             &format!("node sign {role}"),
         );
         let leaf = parse_presented(res.pem.as_bytes())
@@ -779,7 +787,7 @@ async fn live(addr: String, tok: Token) {
         assert_eq!(leaf.subject.common_name, cn, "node {role}'s CN");
         if role == "node-worker" {
             must(
-                revoke_node_cert(&cfg, &op(), &res.serial, false).await,
+                revoke_node_cert(&cfg, &op(), &res.serial, &support::pki::node_proof(false)).await,
                 "node revoke",
             );
             let after = lookup_issued(&auth, &op(), MOUNT_NODE, &res.serial).await;

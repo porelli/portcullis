@@ -35,7 +35,9 @@ use enroll::nodes::{
 use enroll::server::{bind, ListenerHandler, Routes, ServeOpts};
 use enroll::vault_auth::{system_clock, Clock, VaultAuth};
 use serde_json::{json, Value};
-use support::pki::{self, hours, key, node_csr_pem, now, CsrOpts, FakeCa, FakePki, MOUNT_YUBIKEY};
+use support::pki::{
+    self, hours, key, node_csr_pem, node_proof, now, CsrOpts, FakeCa, FakePki, MOUNT_YUBIKEY,
+};
 use zeroize::Zeroizing;
 
 const API_SECRET: &str = "0123456789abcdef0123456789abcdef-api";
@@ -935,7 +937,7 @@ fn node_sign_refuses_vault_lies() {
         let cn = "w1.node.portcullis.internal";
         let csr = csr_cn(cn);
         let r = rt.block_on(async {
-            sign_node_cert(&s.cfg, &op(), "node-worker", cn, &csr, false).await
+            sign_node_cert(&s.cfg, &op(), "node-worker", cn, &csr, &node_proof(false)).await
         });
         let want = format!("vault sign on pki_node: {}", l.text);
         match r {
@@ -983,7 +985,8 @@ fn lookup_issued_refuses_other_serial_node() {
         .get_mut(&n1)
         .unwrap()
         .der = n2c;
-    let r = runtime().block_on(async { revoke_node_cert(&s.cfg, &op(), &n1, false).await });
+    let r = runtime()
+        .block_on(async { revoke_node_cert(&s.cfg, &op(), &n1, &node_proof(false)).await });
     let want = format!("pki_node/cert/{n1}: vault returned another certificate");
     assert!(
         matches!(&r, Err(OpError::Failed { text, .. }) if *text == want.as_bytes()),
@@ -1284,7 +1287,7 @@ fn node_request_vectors() {
             c["role"].as_str().unwrap(),
             c["cn"].as_str().unwrap(),
             &csr,
-            c["nodeadm"].as_bool().unwrap(),
+            &node_proof(c["nodeadm"].as_bool().unwrap()),
         );
         let want_status = c["status"].as_u64().unwrap() as u16;
         let want_msg = c["msg"].as_str().unwrap();

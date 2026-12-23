@@ -795,3 +795,39 @@ impl Handler for PkiHandler {
         })
     }
 }
+
+// ---------------------------------------------------------------- node bearer proof
+
+/// A node route's proof for a direct call of `check_node_request` /
+/// `sign_node_cert` / `revoke_node_cert`: made the only way there is, by
+/// `node_authorized` over a request carrying the invites' bearer
+/// (`nodeadm` false) or nodeadm's (true).
+pub fn node_proof(nodeadm: bool) -> enroll::certapi::Authorized<enroll::certapi::NodeBearer> {
+    const API: &[u8] = b"proof-api-secret-0123456789abcdef";
+    const NODEADM: &[u8] = b"proof-nodeadm-secret-0123456789abcdef";
+    let mut header = Header::new();
+    let mut bearer = b"Bearer ".to_vec();
+    bearer.extend_from_slice(if nodeadm { NODEADM } else { API });
+    header.set(b"Authorization", &bearer);
+    let req = Request {
+        method: b"POST".to_vec(),
+        request_uri: b"/internal/nodes/sign".to_vec(),
+        url: enroll::gocompat::url::parse(b"/internal/nodes/sign").unwrap(),
+        proto: b"HTTP/1.1".to_vec(),
+        proto_major: 1,
+        proto_minor: 1,
+        header,
+        host: b"enroll.example.org".to_vec(),
+        content_length: 0,
+        transfer_encoding: Vec::new(),
+        close: false,
+        trailer: None,
+        remote_addr: "127.0.0.1:1".into(),
+        ctx: enroll::gocompat::http::server::Ctx::new(),
+    };
+    let Ok(p) = enroll::certapi::node_authorized(&req, API, NODEADM) else {
+        panic!("node_authorized refused the test bearer");
+    };
+    assert_eq!(p.is_nodeadm(), nodeadm, "the proof's bearer");
+    p
+}

@@ -35,8 +35,8 @@ pub use crate::certapi::node_authorized;
 use crate::certapi::{
     action_failed, ca_cert, decode_action, err_cert_expired, err_revoke_unconfirmed,
     expired_beyond_skew, near_expiry, revoke_confirmed, revoke_refused_expired, rotate_crl,
-    vault_write, with_deadline, CertConfig, Discard, OpCtx, OpError, OpFuture, CERT_OP_TIMEOUT,
-    MAX_ACTION_BODY, SERIAL_RE,
+    vault_write, with_deadline, Authorized, CertConfig, Discard, NodeBearer, OpCtx, OpError,
+    OpFuture, CERT_OP_TIMEOUT, MAX_ACTION_BODY, SERIAL_RE,
 };
 use crate::csr::{issued_by, supported_csr_key};
 use crate::self_renew::lookup_issued;
@@ -132,8 +132,9 @@ pub fn check_node_request(
     role: &str,
     cn: &str,
     csr_pem: &[u8],
-    nodeadm: bool,
+    auth: &Authorized<NodeBearer>,
 ) -> Result<(), OpError> {
+    let nodeadm = auth.is_nodeadm();
     let ha = role == ROLE_NODE_CLUSTER || role == ROLE_NODE_FRONTDOOR || role == ROLE_NODE_NODEADM;
     if nodeadm && !ha {
         return Err(OpError::refuse(
@@ -278,9 +279,9 @@ pub async fn sign_node_cert(
     role: &str,
     cn: &str,
     csr_pem: &str,
-    nodeadm: bool,
+    auth: &Authorized<NodeBearer>,
 ) -> Result<NodeCertResult, OpError> {
-    check_node_request(role, cn, csr_pem.as_bytes(), nodeadm)?;
+    check_node_request(role, cn, csr_pem.as_bytes(), auth)?;
     let ca = ca_cert(cfg, ctx, MOUNT_NODE).await?;
     let mut extra: Vec<(&str, &[u8])> = Vec::new();
     let want_dns: Vec<String> = if role == ROLE_NODE_NODEADM {
@@ -362,7 +363,7 @@ pub async fn revoke_node_cert(
     cfg: &CertConfig,
     ctx: &OpCtx,
     serial: &str,
-    nodeadm: bool,
+    auth: &Authorized<NodeBearer>,
 ) -> Result<(), OpError> {
     let s = gocompat::strings::to_lower(gocompat::strings::trim_space(serial.as_bytes()));
     let not_found = || OpError::refuse(404, "no such certificate");
@@ -388,7 +389,7 @@ pub async fn revoke_node_cert(
             "the certificate doesn't chain to pki_node",
         ));
     }
-    if nodeadm && !nodeadm_may_hold(&cert.subject.common_name) {
+    if auth.is_nodeadm() && !nodeadm_may_hold(&cert.subject.common_name) {
         return Err(OpError::refuse(
             403,
             "nodeadm's bearer revokes only node-cluster, node-frontdoor and node-nodeadm certificates",
@@ -443,11 +444,16 @@ gocompat::go_struct! {
     }
 }
 
-/// `signNode(ctx, role, cn, csrPEM, nodeadm)`.
-pub type NodeSignOp =
-    Arc<dyn Fn(OpCtx, String, String, String, bool) -> OpFuture<NodeCertResult> + Send + Sync>;
-/// `revokeNode(ctx, serial, nodeadm)`.
-pub type NodeRevokeOp = Arc<dyn Fn(OpCtx, String, bool) -> OpFuture<()> + Send + Sync>;
+/// `signNode(ctx, role, cn, csrPEM, nodeadm)`: Go's `nodeadm` flag is the
+/// request's proof ([`node_authorized`]).
+pub type NodeSignOp = Arc<
+    dyn Fn(OpCtx, String, String, String, Authorized<NodeBearer>) -> OpFuture<NodeCertResult>
+        + Send
+        + Sync,
+>;
+/// `revokeNode(ctx, serial, nodeadm)`, the flag likewise the proof.
+pub type NodeRevokeOp =
+    Arc<dyn Fn(OpCtx, String, Authorized<NodeBearer>) -> OpFuture<()> + Send + Sync>;
 
 /// Go's injected function fields (invite.go:179-180); None = 503.
 #[derive(Default, Clone)]
@@ -461,16 +467,16 @@ pub struct NodeOps {
 pub fn wire_nodes(cfg: &Arc<CertConfig>, ops: &mut NodeOps) {
     let c = cfg.clone();
     ops.sign = Some(Arc::new(
-        move |ctx: OpCtx, role: String, cn: String, csr: String, nodeadm: bool| {
+        move |ctx: OpCtx, role: String, cn: String, csr: String, auth: Authorized<NodeBearer>| {
             let c = c.clone();
-            Box::pin(async move { sign_node_cert(&c, &ctx, &role, &cn, &csr, nodeadm).await })
+            Box::pin(async move { sign_node_cert(&c, &ctx, &role, &cn, &csr, &auth).await })
         },
     ));
     let c = cfg.clone();
     ops.revoke = Some(Arc::new(
-        move |ctx: OpCtx, serial: String, nodeadm: bool| {
+        move |ctx: OpCtx, serial: String, auth: Authorized<NodeBearer>| {
             let c = c.clone();
-            Box::pin(async move { revoke_node_cert(&c, &ctx, &serial, nodeadm).await })
+            Box::pin(async move { revoke_node_cert(&c, &ctx, &serial, &auth).await })
         },
     ));
 }
@@ -527,7 +533,7 @@ impl NodeApi {
 
     /// Go `handleNodeSign` (nodes.go:273).
     pub async fn sign(&self, req: &Request, body: &mut Body<'_>) -> Reply {
-        let (auth, nodeadm) = match node_authorized(req, &self.api_secret, &self.nodeadm_secret) {
+        let auth = match node_authorized(req, &self.api_secret, &self.nodeadm_secret) {
             Ok(a) => a,
             Err(r) => return r,
         };
@@ -539,14 +545,15 @@ impl NodeApi {
             Err(a) => return a,
         };
         // Refused before Vault (and before op), with the request's own text.
-        if let Err(e) = check_node_request(&r.role, &r.common_name, r.csr.as_bytes(), nodeadm) {
+        if let Err(e) = check_node_request(&r.role, &r.common_name, r.csr.as_bytes(), &auth) {
             return action_failed(ROUTE_NODE_SIGN, "node sign", b"a node", e);
         }
         let cn = r.common_name.clone();
         let (role, csr) = (r.role, r.csr);
+        let proof = auth.clone();
         let res = with_deadline(&auth, ROUTE_NODE_SIGN, &req.ctx, self.op_timeout, {
             let cn = cn.clone();
-            move |ctx| op(ctx, role, cn, csr, nodeadm)
+            move |ctx| op(ctx, role, cn, csr, proof)
         })
         .await;
         match res {
@@ -557,7 +564,7 @@ impl NodeApi {
 
     /// Go `handleNodeRevoke` (nodes.go:311).
     pub async fn revoke(&self, req: &Request, body: &mut Body<'_>) -> Reply {
-        let (auth, nodeadm) = match node_authorized(req, &self.api_secret, &self.nodeadm_secret) {
+        let auth = match node_authorized(req, &self.api_secret, &self.nodeadm_secret) {
             Ok(a) => a,
             Err(r) => return r,
         };
@@ -569,12 +576,13 @@ impl NodeApi {
             Err(a) => return a,
         };
         let serial = r.serial;
+        let proof = auth.clone();
         let res = with_deadline(
             &auth,
             ROUTE_NODE_REVOKE,
             &req.ctx,
             self.op_timeout,
-            move |ctx| op(ctx, serial, nodeadm),
+            move |ctx| op(ctx, serial, proof),
         )
         .await;
         if let Err(e) = res {
