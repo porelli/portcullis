@@ -632,15 +632,16 @@ fn test_name(rec: &Value) -> String {
     )
 }
 
+/// Compares one recorded HTML answer: (record, recorded headers, answer) ->
+/// its differences.
+type HtmlCompare<'a> = dyn for<'g> FnMut(&Value, &[(String, String)], &Got<'g>) -> Vec<String> + 'a;
+
 /// Every record of requests.json, replayed in order on one `State`. The
 /// status, a non-HTML answer's headers and body (sha, /metrics gauges), the
 /// log lines and the counter deltas are compared here; a recorded HTML
 /// answer's headers and body (`html_view::is_html` of its headers) by
 /// `html(rec, recorded headers, answer)`, which returns its differences.
-fn replay_all(
-    doc: &Value,
-    html: &mut dyn FnMut(&Value, &[(String, String)], &Got<'_>) -> Vec<String>,
-) -> Replayed {
+fn replay_all(doc: &Value, html: &mut HtmlCompare<'_>) -> Replayed {
     let contents: HashMap<String, Vec<u8>> = doc["contents"]
         .as_object()
         .unwrap()
