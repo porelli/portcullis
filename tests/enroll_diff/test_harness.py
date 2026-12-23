@@ -602,6 +602,55 @@ class RunUnitTest(unittest.TestCase):
             k.close()
 
 
+class ExchangeUnitTest(unittest.TestCase):
+    """fixtures.exchange: a monotonic deadline, and which path ended it."""
+
+    def serve(self, behaviour):
+        import socket
+        import threading
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        stop = threading.Event()
+
+        def run():
+            c, _ = srv.accept()
+            c.recv(4096)
+            c.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+            while not stop.is_set() and behaviour == "trickle":
+                c.sendall(b"x")
+                stop.wait(0.1)
+            stop.wait(5)
+            c.close()
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (stop.set(), srv.close()))
+        return srv.getsockname()[1]
+
+    def test_silent_after_100_continue_is_a_socket_timeout(self):
+        import fixtures as fx
+        a = fx.exchange(self.serve("silent"), b"POST / HTTP/1.1\r\n\r\n", timeout=0.5)
+        self.assertEqual((a.end, a.ended_by, a.status), ("timeout", "socket_timeout", 100))
+
+    def test_bytes_past_the_deadline_end_by_the_deadline(self):
+        import fixtures as fx
+        a = fx.exchange(self.serve("trickle"), b"POST / HTTP/1.1\r\n\r\n", timeout=0.5)
+        self.assertEqual((a.end, a.ended_by), ("timeout", "deadline"))
+
+    def test_a_wall_clock_jump_ends_nothing(self):
+        """time.time() leaping a day ahead mid-read doesn't end the step: the
+        deadline is monotonic."""
+        import fixtures as fx
+        from unittest import mock
+        real = time_mod = __import__("time")
+        jumps = iter(range(10 ** 6))
+        with mock.patch.object(fx.time, "time", lambda: real.monotonic() + 86400 * next(jumps)):
+            t0 = time_mod.monotonic()
+            a = fx.exchange(self.serve("trickle"), b"POST / HTTP/1.1\r\n\r\n", timeout=0.8)
+        self.assertEqual(a.ended_by, "deadline")
+        self.assertGreaterEqual(time_mod.monotonic() - t0, 0.75)
+
+
 class ChecksUnitTest(unittest.TestCase):
     """The .p12 and id_token checks against the Go oracle's own vectors."""
 

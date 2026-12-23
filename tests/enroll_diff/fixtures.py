@@ -132,6 +132,10 @@ class Answer:
         self.raw = b""
         self.heads = []  # [(status_line, [(name, value)], framing, body)]
         self.end = ""  # "fin", "rst", "open", "timeout", "refused"
+        # Which path ended the read: "socket_timeout" (no byte for the
+        # socket's timeout), "deadline" (bytes kept coming past the step's
+        # monotonic deadline), "fin", "rst" or "refused".
+        self.ended_by = ""
         self.err = ""
 
     def final(self):
@@ -230,12 +234,15 @@ def _parse_answers(b, head_request=False):
 
 def exchange(port, req, timeout=30.0, host="127.0.0.1", head_request=False):
     """Sends req (bytes) and reads until the server closes (or, for a
-    connection it keeps, until the answers are whole and 300 ms pass)."""
+    connection it keeps, until the answers are whole and 300 ms pass).
+    The step's deadline is monotonic (time.monotonic): a wall-clock jump
+    (the Docker VM's clock) can't end a step early; Answer.ended_by says
+    which path ended it."""
     a = Answer()
     try:
         c = socket.create_connection((host, port), timeout=5)
     except OSError as e:
-        a.end, a.err = "refused", str(e)
+        a.end, a.err, a.ended_by = "refused", str(e), "refused"
         return a
     c.settimeout(timeout)
     try:
@@ -243,27 +250,28 @@ def exchange(port, req, timeout=30.0, host="127.0.0.1", head_request=False):
     except OSError:
         pass
     buf = b""
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     while True:
         try:
             d = c.recv(65536)
         except socket.timeout:
             a.end = "open" if _whole(buf, head_request) else "timeout"
+            a.ended_by = "socket_timeout"
             break
         except ConnectionResetError:
-            a.end = "rst"
+            a.end = a.ended_by = "rst"
             break
         except OSError as e:
-            a.end, a.err = "rst", str(e)
+            a.end, a.err, a.ended_by = "rst", str(e), "rst"
             break
         if not d:
-            a.end = "fin"
+            a.end = a.ended_by = "fin"
             break
         buf += d
         if _whole(buf, head_request):
             c.settimeout(0.3)
-        elif time.time() > deadline:
-            a.end = "timeout"
+        elif time.monotonic() > deadline:
+            a.end, a.ended_by = "timeout", "deadline"
             break
     c.close()
     a.raw = buf

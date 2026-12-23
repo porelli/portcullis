@@ -911,7 +911,9 @@ def answer_summary(a, binder, head_request):
             hs = [[k, "${LEN}" if k.lower() == "content-length" else v] for k, v in hs]
         heads.append({"status_line": status, "headers": hs, "framing": framing,
                       "body": binder.text(body.decode("latin-1"))})
-    return {"status": a.status, "heads": heads, "end": a.end, "extra": binder.text(rest.decode("latin-1"))}
+    # ended_by: in the report only (never compared or exported).
+    return {"status": a.status, "heads": heads, "end": a.end, "extra": binder.text(rest.decode("latin-1")),
+            "ended_by": a.ended_by}
 
 
 CL_RE = re.compile(r"(?im)^content-length:[ \t]*([0-9]+)[ \t]*$")
