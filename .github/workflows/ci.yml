@@ -898,27 +898,18 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      - name: Format check (gocompat)
-        working-directory: rust-shared/gocompat
-        run: cargo fmt --check
-      - name: Clippy (gocompat)
-        working-directory: rust-shared/gocompat
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests (gocompat)
-        working-directory: rust-shared/gocompat
-        run: cargo test --locked
-      - name: Format check (forwarder)
-        working-directory: forwarder
-        run: cargo fmt --check
-      - name: Clippy (forwarder)
-        working-directory: forwarder
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests (forwarder)
-        working-directory: forwarder
+      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
+      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
+      # required tests prove they ran.
+      - name: Format check, Clippy, Tests (gocompat)
+        env:
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
+      - name: Format check, Clippy, Tests (forwarder)
         # The start-up vectors' EACCES cases fail instead of skipping.
         env:
           FORWARDER_ORACLE_REQUIRE: "1"
-        run: cargo test --locked
+        run: bash .github/ci/rust-crate-check.sh forwarder
       - name: rust-toolchains-match.sh
         run: bash .github/ci/rust-toolchains-match.sh
       - name: gocompat-copies.sh

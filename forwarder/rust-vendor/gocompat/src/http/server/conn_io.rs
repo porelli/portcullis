@@ -1,0 +1,623 @@
+//! The connection's I/O as Go 1.27.4 layers it (server.go:255-310): the
+//! `connReader` (server.go:699-845) with its read limit and its one
+//! background byte, the `bufio.Reader` over it (bufio/bufio.go:99-446,
+//! `defaultBufSize` 4096), the connection's write buffer (`conn.bufw`,
+//! `checkConnErrorWriter` server.go:4278), and the connection and request
+//! contexts (`context.WithCancel`).
+//!
+//! The socket is a tokio `TcpStream` used through `&self` (`try_read` /
+//! `readable`, `try_write` / `writable`), so the server loop can run Go's
+//! background read on it while a handler holds the reader (mod.rs).
+
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+use tokio::time::Instant;
+use zeroize::{Zeroize, Zeroizing};
+
+/// Go `bufio.defaultBufSize` (bufio.go:19): the reader's buffer.
+pub(crate) const BUF_SIZE: usize = 4096;
+
+/// Go `maxConsecutiveEmptyReads` (bufio.go:45).
+const MAX_CONSECUTIVE_EMPTY_READS: usize = 100;
+
+/// An error from the connection or from the request parser, as the Go
+/// value it stands for (the serve loop tells them apart like Go does:
+/// `errTooLarge`, `isUnsupportedTEError`, `isCommonNetReadError`,
+/// `statusError`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Err {
+    /// `io.EOF`.
+    Eof,
+    /// `io.ErrUnexpectedEOF`.
+    UnexpectedEof,
+    /// `bufio.ErrBufferFull`.
+    BufferFull,
+    /// `io.ErrNoProgress`.
+    NoProgress,
+    /// A socket read's `*net.OpError` (Op "read"): its text, and whether
+    /// it is a timeout (the read deadline).
+    Net { text: String, timeout: bool },
+    /// textproto's `errMessageTooLarge` ("message too large").
+    MessageTooLarge,
+    /// net/http's `errTooLarge` (server.go:1025).
+    TooLarge,
+    /// `*unsupportedTEError` (transfer.go:623).
+    UnsupportedTe(String),
+    /// `statusError` (server.go:1922).
+    Status(u16, &'static str),
+    /// Any other error, by its text.
+    Text(String),
+}
+
+impl Err {
+    /// Go's `err.Error()`.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Err::Eof => "EOF".to_string(),
+            Err::UnexpectedEof => "unexpected EOF".to_string(),
+            Err::BufferFull => "bufio: buffer full".to_string(),
+            Err::NoProgress => "multiple Read calls return no data or error".to_string(),
+            Err::Net { text, .. } => text.clone(),
+            Err::MessageTooLarge => "message too large".to_string(),
+            Err::TooLarge => "http: request too large".to_string(),
+            Err::UnsupportedTe(s) => s.clone(),
+            Err::Status(code, text) => format!("{}: {text}", crate::http::status_text(*code)),
+            Err::Text(s) => s.clone(),
+        }
+    }
+
+    /// The handler-side read error (`io.EOF` stays `Eof`).
+    pub(crate) fn read_error(&self) -> crate::http::io::ReadError {
+        match self {
+            Err::Eof => crate::http::io::ReadError::Eof,
+            e => crate::http::io::ReadError::Other(e.text()),
+        }
+    }
+}
+
+/// A Go `context.Context` made with `WithCancel`: done once cancelled or
+/// once its parent is. A request's context (`Request.Context()`) is a
+/// child of its connection's (server.go:1076); the connection's is
+/// cancelled by any socket read or write error (`handleReadErrorLocked`
+/// server.go:809, `checkConnErrorWriter` :4282), the request's also when
+/// its handler returns (`w.cancelCtx()` :2169).
+#[derive(Clone, Debug)]
+pub struct Ctx(Arc<CtxInner>);
+
+#[derive(Debug, Default)]
+struct CtxInner {
+    done: AtomicBool,
+    notify: Notify,
+    children: Mutex<Vec<Weak<CtxInner>>>,
+}
+
+impl Default for Ctx {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Ctx {
+    /// A new, live context (`context.Background()` + `WithCancel`).
+    pub fn new() -> Ctx {
+        Ctx(Arc::new(CtxInner::default()))
+    }
+
+    /// A child: cancelled with this one (already cancelled if this one
+    /// is).
+    pub fn child(&self) -> Ctx {
+        let c = Ctx::new();
+        if self.is_done() {
+            c.cancel();
+            return c;
+        }
+        if let Ok(mut kids) = self.0.children.lock() {
+            kids.retain(|w| w.strong_count() > 0);
+            kids.push(Arc::downgrade(&c.0));
+        }
+        // A cancel racing the push: cancel the child too.
+        if self.is_done() {
+            c.cancel();
+        }
+        c
+    }
+
+    /// Go `ctx.Err() != nil`.
+    pub fn is_done(&self) -> bool {
+        self.0.done.load(Ordering::SeqCst)
+    }
+
+    /// Go's `CancelFunc`: idempotent, cancels every child.
+    pub fn cancel(&self) {
+        cancel_inner(&self.0);
+    }
+
+    /// Go `<-ctx.Done()`.
+    pub async fn done(&self) {
+        loop {
+            let notified = self.0.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_done() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+fn cancel_inner(inner: &Arc<CtxInner>) {
+    if inner.done.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    inner.notify.notify_waiters();
+    let kids: Vec<Weak<CtxInner>> = match inner.children.lock() {
+        Ok(mut k) => std::mem::take(&mut *k),
+        Err(_) => Vec::new(),
+    };
+    for k in kids {
+        if let Some(k) = k.upgrade() {
+            cancel_inner(&k);
+        }
+    }
+}
+
+/// Go `connReader` (server.go:699): the socket under the bufio reader,
+/// with the request-head read limit and the byte a background read kept.
+#[derive(Debug)]
+pub(crate) struct ConnReader {
+    pub(crate) stream: Arc<TcpStream>,
+    /// `rwc.LocalAddr().String()` / `RemoteAddr().String()`, for Go's
+    /// `*net.OpError` texts.
+    laddr: String,
+    raddr: String,
+    /// bytes remaining (`remain`)
+    pub(crate) remain: i64,
+    /// `hasByte` / `byteBuf`
+    pub(crate) has_byte: Option<u8>,
+    /// The socket's read deadline (`SetReadDeadline`; None = zero time).
+    pub(crate) deadline: Option<Instant>,
+    /// The connection's context (`conn.cancelCtx`).
+    pub(crate) ctx: Ctx,
+}
+
+impl ConnReader {
+    /// Go `setReadLimit` (server.go:795).
+    pub(crate) fn set_read_limit(&mut self, remain: i64) {
+        self.remain = remain;
+    }
+
+    /// Go `setInfiniteReadLimit` (server.go:796).
+    pub(crate) fn set_infinite_read_limit(&mut self) {
+        self.remain = i64::MAX;
+    }
+
+    /// Go `hitReadLimit` (server.go:797).
+    pub(crate) fn hit_read_limit(&self) -> bool {
+        self.remain <= 0
+    }
+
+    fn net_err(&self, why: &str, timeout: bool) -> Err {
+        Err::Net {
+            text: format!("read tcp {}->{}: {why}", self.laddr, self.raddr),
+            timeout,
+        }
+    }
+
+    fn io_err(&self, e: &io::Error) -> Err {
+        match e.raw_os_error() {
+            // os.NewSyscallError("read", errno) inside the OpError.
+            Some(errno) => self.net_err(
+                &format!("read: {}", crate::syscall::errno_text(errno)),
+                false,
+            ),
+            None => self.net_err(&e.to_string(), false),
+        }
+    }
+
+    /// `rwc.Read(p)` (net.go:189): the deadline checked first (Go's
+    /// `prepareRead`), then the socket; 0 bytes is `io.EOF` (unwrapped),
+    /// an error a `*net.OpError`. `p` is not empty.
+    async fn sock_read(&self, p: &mut [u8]) -> (usize, Option<Err>) {
+        loop {
+            if let Some(d) = self.deadline {
+                if Instant::now() >= d {
+                    return (0, Some(self.net_err("i/o timeout", true)));
+                }
+            }
+            match self.stream.try_read(p) {
+                Ok(0) => return (0, Some(Err::Eof)),
+                Ok(n) => return (n, None),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return (0, Some(self.io_err(&e))),
+            }
+            let ready = match self.deadline {
+                Some(d) => match tokio::time::timeout_at(d, self.stream.readable()).await {
+                    Ok(r) => r,
+                    Err(_) => return (0, Some(self.net_err("i/o timeout", true))),
+                },
+                None => self.stream.readable().await,
+            };
+            if let Err(e) = ready {
+                return (0, Some(self.io_err(&e)));
+            }
+        }
+    }
+
+    /// Go `connReader.Read` (server.go:819). The background byte is
+    /// handed out without counting against the limit, as Go does.
+    pub(crate) async fn read(&mut self, p: &mut [u8]) -> (usize, Option<Err>) {
+        if self.hit_read_limit() {
+            return (0, Some(Err::Eof));
+        }
+        if p.is_empty() {
+            return (0, None);
+        }
+        let lim = usize::try_from(self.remain).unwrap_or(usize::MAX);
+        let p = if p.len() > lim {
+            p.get_mut(..lim).unwrap_or_default()
+        } else {
+            p
+        };
+        if let Some(b) = self.has_byte.take() {
+            if let Some(first) = p.first_mut() {
+                *first = b;
+            }
+            return (1, None);
+        }
+        let (n, err) = self.sock_read(p).await;
+        if err.is_some() {
+            // handleReadErrorLocked (server.go:809): any read error means
+            // the connection is dead.
+            self.ctx.cancel();
+        }
+        self.remain = self
+            .remain
+            .saturating_sub(i64::try_from(n).unwrap_or(i64::MAX));
+        (n, err)
+    }
+}
+
+/// The connection: its reader stack and its write buffer.
+#[derive(Debug)]
+pub(crate) struct ConnIo {
+    pub(crate) cr: ConnReader,
+    // bufio.Reader (bufio.go:32)
+    // The 4 KiB read buffer: request heads and bodies (secrets) pass
+    // through it; zeroed when the connection drops.
+    buf: Zeroizing<Vec<u8>>,
+    r: usize,
+    w: usize,
+    err: Option<Err>,
+    last_byte: Option<u8>,
+    // conn.bufw: zeroed after every flush (answer bodies can be secrets).
+    out: Zeroizing<Vec<u8>>,
+    /// `conn.werr != nil`: a write to the socket failed.
+    pub(crate) werr: bool,
+}
+
+impl ConnIo {
+    pub(crate) fn new(stream: Arc<TcpStream>, laddr: String, raddr: String, ctx: Ctx) -> Self {
+        ConnIo {
+            cr: ConnReader {
+                stream,
+                laddr,
+                raddr,
+                remain: 0,
+                has_byte: None,
+                deadline: None,
+                ctx,
+            },
+            buf: Zeroizing::new(vec![0u8; BUF_SIZE]),
+            r: 0,
+            w: 0,
+            err: None,
+            last_byte: None,
+            out: Zeroizing::new(Vec::with_capacity(BUF_SIZE)),
+            werr: false,
+        }
+    }
+
+    /// Go `Reader.Buffered` (bufio.go:336).
+    pub(crate) fn buffered(&self) -> usize {
+        self.w.saturating_sub(self.r)
+    }
+
+    /// The first `n` buffered bytes (after a `peek`).
+    pub(crate) fn window(&self, n: usize) -> &[u8] {
+        let end = self.r.saturating_add(n).min(self.w);
+        self.buf.get(self.r..end).unwrap_or_default()
+    }
+
+    /// Go `Reader.fill` (bufio.go:99).
+    async fn fill(&mut self) {
+        // Slide existing data to beginning.
+        if self.r > 0 {
+            self.buf.copy_within(self.r..self.w, 0);
+            self.w = self.w.saturating_sub(self.r);
+            self.r = 0;
+        }
+        if self.w >= self.buf.len() {
+            // Go panics "bufio: tried to fill full buffer"; every caller
+            // checks first.
+            return;
+        }
+        // Read new data: try a limited number of times.
+        for _ in 0..MAX_CONSECUTIVE_EMPTY_READS {
+            let dst = self.buf.get_mut(self.w..).unwrap_or_default();
+            let (n, err) = self.cr.read(dst).await;
+            self.w = self.w.saturating_add(n).min(self.buf.len());
+            if let Some(e) = err {
+                self.err = Some(e);
+                return;
+            }
+            if n > 0 {
+                return;
+            }
+        }
+        self.err = Some(Err::NoProgress);
+    }
+
+    /// Go `Reader.readErr` (bufio.go:129).
+    fn read_err(&mut self) -> Option<Err> {
+        self.err.take()
+    }
+
+    /// Go `Reader.Peek` (bufio.go:143): how many of the `n` bytes are
+    /// buffered (read them with [`ConnIo::window`]) and the error.
+    pub(crate) async fn peek(&mut self, n: usize) -> (usize, Option<Err>) {
+        self.last_byte = None;
+        while self.buffered() < n && self.buffered() < self.buf.len() && self.err.is_none() {
+            self.fill().await; // b.w-b.r < len(b.buf) => buffer is not full
+        }
+        if n > self.buf.len() {
+            return (self.buffered(), Some(Err::BufferFull));
+        }
+        // 0 <= n <= len(b.buf)
+        let avail = self.buffered();
+        if avail < n {
+            // not enough data in buffer
+            let err = self.read_err().unwrap_or(Err::BufferFull);
+            return (avail, Some(err));
+        }
+        (n, None)
+    }
+
+    /// Go `Reader.Discard` (bufio.go:177).
+    pub(crate) async fn discard(&mut self, n: usize) -> (usize, Option<Err>) {
+        if n == 0 {
+            return (0, None);
+        }
+        self.last_byte = None;
+        let mut remain = n;
+        loop {
+            let mut skip = self.buffered();
+            if skip == 0 {
+                self.fill().await;
+                skip = self.buffered();
+            }
+            if skip > remain {
+                skip = remain;
+            }
+            self.r = self.r.saturating_add(skip);
+            remain = remain.saturating_sub(skip);
+            if remain == 0 {
+                return (n, None);
+            }
+            if self.err.is_some() {
+                return (n.saturating_sub(remain), self.read_err());
+            }
+        }
+    }
+
+    /// Go `Reader.Read` (bufio.go:216).
+    pub(crate) async fn read(&mut self, p: &mut [u8]) -> (usize, Option<Err>) {
+        if p.is_empty() {
+            if self.buffered() > 0 {
+                return (0, None);
+            }
+            return (0, self.read_err());
+        }
+        if self.r == self.w {
+            if self.err.is_some() {
+                return (0, self.read_err());
+            }
+            if p.len() >= self.buf.len() {
+                // Large read, empty buffer.
+                // Read directly into p to avoid copy.
+                let (n, err) = self.cr.read(p).await;
+                self.err = err;
+                if n > 0 {
+                    self.last_byte = p.get(n.saturating_sub(1)).copied();
+                }
+                return (n, self.read_err());
+            }
+            // One read.
+            self.r = 0;
+            self.w = 0;
+            let (n, err) = self.cr.read(&mut self.buf).await;
+            self.err = err;
+            if n == 0 {
+                return (0, self.read_err());
+            }
+            self.w = n.min(self.buf.len());
+        }
+        // copy as much as we can
+        let src = self.buf.get(self.r..self.w).unwrap_or_default();
+        let n = src.len().min(p.len());
+        if let (Some(dst), Some(src)) = (p.get_mut(..n), src.get(..n)) {
+            dst.copy_from_slice(src);
+        }
+        self.r = self.r.saturating_add(n);
+        self.last_byte = self.buf.get(self.r.saturating_sub(1)).copied();
+        (n, None)
+    }
+
+    /// Go `Reader.ReadByte` (bufio.go:267).
+    pub(crate) async fn read_byte(&mut self) -> Result<u8, Err> {
+        while self.r == self.w {
+            if self.err.is_some() {
+                return Err(self.read_err().unwrap_or(Err::Eof));
+            }
+            self.fill().await; // buffer is empty
+        }
+        let c = self.buf.get(self.r).copied().unwrap_or(0);
+        self.r = self.r.saturating_add(1);
+        self.last_byte = Some(c);
+        Ok(c)
+    }
+
+    /// Go `Reader.UnreadByte` (bufio.go:286).
+    pub(crate) fn unread_byte(&mut self) {
+        let Some(c) = self.last_byte else {
+            return;
+        };
+        if self.r == 0 && self.w > 0 {
+            return;
+        }
+        if self.r > 0 {
+            self.r = self.r.saturating_sub(1);
+        } else {
+            // b.r == 0 && b.w == 0
+            self.w = 1;
+        }
+        if let Some(slot) = self.buf.get_mut(self.r) {
+            *slot = c;
+        }
+        self.last_byte = None;
+    }
+
+    /// Go `Reader.ReadSlice` (bufio.go:348), the line copied out
+    /// (into zeroizing memory: a request line or a header line can hold a
+    /// token or a secret).
+    pub(crate) async fn read_slice(&mut self, delim: u8) -> (Zeroizing<Vec<u8>>, Option<Err>) {
+        let mut s = 0usize; // search start index
+        let (line, err);
+        loop {
+            // Search buffer.
+            let from = self.r.saturating_add(s).min(self.w);
+            let hay = self.buf.get(from..self.w).unwrap_or_default();
+            if let Some(i) = hay.iter().position(|&c| c == delim) {
+                let end = from.saturating_add(i).saturating_add(1);
+                line = Zeroizing::new(self.buf.get(self.r..end).unwrap_or_default().to_vec());
+                self.r = end;
+                err = None;
+                break;
+            }
+            // Pending error?
+            if self.err.is_some() {
+                line = Zeroizing::new(self.buf.get(self.r..self.w).unwrap_or_default().to_vec());
+                self.r = self.w;
+                err = self.read_err();
+                break;
+            }
+            // Buffer full?
+            if self.buffered() >= self.buf.len() {
+                self.r = self.w;
+                line = Zeroizing::new(self.buf.to_vec());
+                err = Some(Err::BufferFull);
+                break;
+            }
+            s = self.w.saturating_sub(self.r); // do not rescan area we scanned before
+            self.fill().await; // buffer is not full
+        }
+        // Handle last byte, if any.
+        if let Some(&c) = line.last() {
+            self.last_byte = Some(c);
+        }
+        (line, err)
+    }
+
+    /// Go `Reader.ReadLine` (bufio.go:405): the line without its
+    /// end-of-line bytes, whether it continues, the error.
+    pub(crate) async fn read_line(&mut self) -> (Zeroizing<Vec<u8>>, bool, Option<Err>) {
+        let (mut line, err) = self.read_slice(b'\n').await;
+        if err == Some(Err::BufferFull) {
+            // Handle the case where "\r\n" straddles the buffer.
+            if line.last() == Some(&b'\r') {
+                // Put the '\r' back on buf and drop it from line.
+                // Let the next call to ReadLine check for "\r\n".
+                self.r = self.r.saturating_sub(1);
+                line.pop();
+            }
+            return (line, true, None);
+        }
+        if line.is_empty() {
+            return (Zeroizing::new(Vec::new()), false, err);
+        }
+        if line.last() == Some(&b'\n') {
+            let drop = if line.len() > 1 && line.get(line.len().saturating_sub(2)) == Some(&b'\r') {
+                2
+            } else {
+                1
+            };
+            let n = line.len().saturating_sub(drop);
+            line.truncate(n);
+        }
+        (line, false, None)
+    }
+
+    /// `conn.bufw.Write` / `WriteString`: buffered until the next flush
+    /// (dropped once a write failed: bufio's sticky error).
+    pub(crate) fn out_write(&mut self, p: &[u8]) {
+        if !self.werr {
+            zeroizing_extend(&mut self.out, p);
+        }
+    }
+
+    /// `conn.bufw.Flush()` through `checkConnErrorWriter` (server.go:4282):
+    /// the first write error is kept and cancels the connection's context.
+    /// The buffer is zeroed after the write either way.
+    pub(crate) async fn flush(&mut self) {
+        if !self.werr && !self.out.is_empty() {
+            let res = write_all(&self.cr.stream, &self.out).await;
+            if res.is_err() {
+                self.werr = true;
+                self.cr.ctx.cancel();
+            }
+        }
+        self.out.zeroize();
+        self.out.clear();
+    }
+
+    /// `fmt.Fprintf(c.rwc, …)`: straight to the socket, the error ignored.
+    pub(crate) async fn write_direct(&mut self, p: &[u8]) {
+        let _ = write_all(&self.cr.stream, p).await;
+    }
+}
+
+/// `b.extend_from_slice(p)` that never leaves a copy behind: a growth
+/// moves the bytes into a new zeroizing buffer and the old one is zeroed
+/// as it drops.
+pub(crate) fn zeroizing_extend(b: &mut Zeroizing<Vec<u8>>, p: &[u8]) {
+    let need = b.len().saturating_add(p.len());
+    if need > b.capacity() {
+        let mut grown =
+            Zeroizing::new(Vec::with_capacity(need.max(b.capacity().saturating_mul(2))));
+        grown.extend_from_slice(b);
+        grown.extend_from_slice(p);
+        *b = grown;
+    } else {
+        b.extend_from_slice(p);
+    }
+}
+
+/// Every byte of `p` to the socket (Go's `netFD.Write` loops on short
+/// writes); no write deadline (enroll's servers set no `WriteTimeout`).
+pub(crate) async fn write_all(stream: &TcpStream, mut p: &[u8]) -> io::Result<()> {
+    while !p.is_empty() {
+        match stream.try_write(p) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(n) => p = p.get(n..).unwrap_or_default(),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => stream.writable().await?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}

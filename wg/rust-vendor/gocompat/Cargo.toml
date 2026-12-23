@@ -1,0 +1,53 @@
+[package]
+name = "gocompat"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Go regexp on fixed patterns (src/regexp.rs; group-gate's version).
+regex = "1.13.2"
+# Answer bodies and Basic-auth passwords that hold secrets (src/http);
+# group-gate pins none, the locally cached 1.9.1.
+zeroize = "1.9.1"
+# The HTTP/1 server (src/http/server, rulings E7 / E7a): sockets, timers,
+# and the write-side shutdown of closeWriteAndWait. Forwarder's pins.
+tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt"] }
+socket2 = "0.6.7"
+# Go's x509 acceptance and CheckSignature table (src/x509, feature `x509`;
+# ASN.1 / cryptobyte are hand-ported from Go for exact acceptance;
+# user-approved RustCrypto set, 2026-12-22): RSA PKCS#1 v1.5 + PSS,
+# ECDSA P-256 / P-384 / P-521, Ed25519, and SHA-1 for CSRs (Go's
+# allowSHA1). Optional so the forwarder's copy pulls none of them.
+# rsa is verify-only: RUSTSEC-2023-0071 (Marvin) concerns private-key
+# operations, which gocompat never does.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
+p521 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
+rsa = { version = "0.9", default-features = false, features = ["std"], optional = true }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"], optional = true }
+sha1 = { version = "0.10", default-features = false, optional = true }
+sha2 = { version = "0.10", optional = true }
+signature = { version = "2", optional = true }
+
+[features]
+x509 = ["dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:ed25519-dalek", "dep:sha1", "dep:sha2", "dep:signature"]
+# x/crypto/ssh's key parsing (src/ssh.rs), enroll only: reuses x509's curve
+# check, SHA-256 and Ed25519.
+ssh = ["x509"]
+
+[dev-dependencies]
+hex = "0.4"
+serde_json = "1"
+tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt", "rt-multi-thread", "macros", "io-util"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -6,7 +6,7 @@
 # semver-tagged commit), then checks rustc in <dir> is that version. The
 # builder's job image (.github/ci/local/Dockerfile) has no rustup: refused
 # by name, never an unpinned rustup-init download. CI gate-rust,
-# forwarder-rust.
+# forwarder-rust, enroll-rust.
 set -euo pipefail
 dir="${1:?usage: rust-toolchain.sh <crate dir>}"
 job="${GITHUB_JOB:-this job}"
