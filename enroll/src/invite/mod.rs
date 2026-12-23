@@ -839,24 +839,7 @@ impl InviteService {
 
     /// Go `apiAuthorized` (invite.go:754): None = authorized.
     fn api_refusal(&self, req: &Request) -> Option<Reply> {
-        let (got, ok) = gocompat::strings::cut_prefix(req.header.get(b"Authorization"), b"Bearer ");
-        if self.api_secret.is_empty()
-            || !ok
-            || got.is_empty()
-            || !gocompat::subtle::constant_time_compare(got, &self.api_secret)
-        {
-            log(&[
-                b"INVITE api rejected: bad or missing bearer secret (",
-                &req.method,
-                b" ",
-                &req.url.path,
-                b", remote=",
-                req.remote_addr.as_bytes(),
-                b")",
-            ]);
-            return Some(json_error(401, b"invalid invite API secret"));
-        }
-        None
+        crate::certapi::api_authorized(req, &self.api_secret).err()
     }
 
     /// Go `handleAPICreate(local)` (invite.go:821): POST /internal/invites.
@@ -1020,15 +1003,5 @@ fn oidc_error(status: u16, code: &[u8]) -> Reply {
 
 /// Go `jsonError` (invite.go:746).
 fn json_error(status: u16, msg: &[u8]) -> Reply {
-    let mut header = Header::new();
-    header.set(b"Content-Type", b"application/json");
-    let mut b = b"{\"error\":".to_vec();
-    b.extend_from_slice(&marshal(&GoStr(msg)));
-    b.extend_from_slice(b"}\n");
-    Answer {
-        status,
-        header,
-        body: AnswerBody::Plain(b),
-    }
-    .into()
+    crate::answer::json_error(status, msg)
 }

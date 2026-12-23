@@ -258,6 +258,41 @@ impl Future for Guard<'_> {
     }
 }
 
+/// `fut` polled under `catch_unwind` like a route (the panic hook stays
+/// silent, the message never shown): None when it panicked. For work a
+/// handler runs on its own task (certapi's operations), whose panic the
+/// handler answers with [`recovered_panic`] for `route`.
+pub async fn caught<F: Future>(route: &'static str, fut: F) -> Option<F::Output> {
+    install_panic_hook();
+    Caught {
+        fut: Box::pin(fut),
+        route,
+    }
+    .await
+}
+
+struct Caught<F: Future> {
+    fut: Pin<Box<F>>,
+    route: &'static str,
+}
+
+impl<F: Future> Future for Caught<F> {
+    type Output = Option<F::Output>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let route = self.route;
+        let was = IN_GUARD.with(|g| g.replace(Some(route)));
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| self.fut.as_mut().poll(cx)));
+        IN_GUARD.with(|g| g.set(was));
+        UNWINDING.with(|u| u.set(0));
+        match r {
+            Ok(Poll::Ready(v)) => Poll::Ready(Some(v)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(_) => Poll::Ready(None),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- bind
 
 /// Go's `net.Listen("tcp", addr)` (what `ListenAndServe` does,

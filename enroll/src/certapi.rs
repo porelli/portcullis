@@ -1,4 +1,39 @@
-//! certapi — the action decoding, `actionUser`, `withDeadline`, `actionFailed`, `clipText` (certapi.go). Task 13.
+//! certapi — the certificate API's frame (certapi.go:228-508, invite.go's
+//! `apiAuthorized` and `handleAPICertificates`) and the certificates
+//! listing (main.go `issuedCerts` / `issuedCertsWith` / `mountCertsWith`).
+//! The Go code is the spec; each item names its Go original.
+//!
+//! Every action handler runs Go's checks in Go's order: the Hub's bearer
+//! ([`api_authorized`], the only way to get an [`Authorized`] proof, which
+//! [`with_deadline`] requires), the operation being wired (else 503), the
+//! strict body ([`decode_action`]: ≤ 64 KiB, else 413; one object with
+//! the documented fields, else 400), the user ([`action_user`]: 409 for
+//! the protected names, 400 outside the LLDAP grammar), then the
+//! operation under the 15 s deadline ([`with_deadline`]; a late result is
+//! discarded and its secrets cleared) and Go's answer for its error
+//! ([`action_failed`]). The operations themselves (YubiKey issue / renew /
+//! revoke, browser certificates) are injected like Go's function fields
+//! (Tasks 14 and 15).
+
+use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use gocompat::http::server::{self as gserver, Body, Ctx, Reply, Request};
+use gocompat::http::{Answer, Body as AnswerBody, Header};
+use gocompat::json::{DecodeError, DecodeOpts, Decoder, Encoder, GoDecode, GoEncode, GoStr, Value};
+use tokio::sync::{oneshot, Notify};
+use tokio::time::Instant;
+use zeroize::Zeroizing;
+
+use crate::answer::{json_error, write_created, SecretBytes};
+use crate::browsercert::{cert_kind, protected_cert_name, BrowserCertResult, CERT_MOUNTS};
+use crate::csr::{client_leaf, revocation_state};
+use crate::server::{caught, recovered_panic};
+use crate::vault::{CtxErr, Token, Vault, VaultError};
+use crate::vault_auth::VaultAuth;
 
 /// Go `serialRe` (certapi.go:61). Proven on Go's answers by tests/regexp.rs.
 pub const SERIAL_RE: &str = r"^[0-9a-f]{2}(:[0-9a-f]{2}){0,63}$";
@@ -6,3 +41,1099 @@ pub const SERIAL_RE: &str = r"^[0-9a-f]{2}(:[0-9a-f]{2}){0,63}$";
 /// Go `usernameRe` (certapi.go:266). Proven on Go's answers by
 /// tests/regexp.rs.
 pub const USERNAME_RE: &str = r"^[a-z0-9][a-z0-9._-]{0,63}$";
+
+/// Go `maxActionBody` (certapi.go:43): a certificate action's request cap.
+pub const MAX_ACTION_BODY: u64 = 64 << 10;
+/// Go `maxErrorText` (certapi.go:45): an `{"error"}` text's characters.
+pub const MAX_ERROR_TEXT: usize = 200;
+/// Go `certOpTimeout` (certapi.go:50).
+pub const CERT_OP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Go `certListTimeout` (invite.go:769).
+pub const CERT_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The routes' patterns (invite.go:888-892): the panic-class answers
+/// name them.
+pub const ROUTE_CERTIFICATES: &str = "GET /internal/certificates";
+pub const ROUTE_BROWSER_CERT: &str = "POST /internal/browser-certificates";
+pub const ROUTE_YUBIKEY_ISSUE: &str = "POST /internal/yubikey-certificates";
+pub const ROUTE_YUBIKEY_RENEW: &str = "POST /internal/yubikey-certificates/renew";
+pub const ROUTE_REVOKE: &str = "POST /internal/certificates/revoke";
+/// Every route of this module, in invite.go's registration order.
+pub const ROUTES: [&str; 5] = [
+    ROUTE_CERTIFICATES,
+    ROUTE_BROWSER_CERT,
+    ROUTE_YUBIKEY_ISSUE,
+    ROUTE_YUBIKEY_RENEW,
+    ROUTE_REVOKE,
+];
+
+const BAD_BODY: &[u8] = b"body must be one JSON object with the documented fields";
+const BAD_USER: &[u8] = b"user must be an LLDAP username (a-z, 0-9, . _ -)";
+
+fn log(parts: &[&[u8]]) {
+    let mut v = Vec::new();
+    for p in parts {
+        v.extend_from_slice(p);
+    }
+    gocompat::log::printf_bytes(&v);
+}
+
+// ---------------------------------------------------------------- bearer
+
+/// The Hub's bearer (`apiSecret`).
+pub struct HubBearer;
+/// nodeadm's bearer (`nodeadmSecret`, Task 16's `node_authorized`).
+pub struct NodeBearer;
+
+/// Proof that a request carried bearer `B`: only [`api_authorized`] (and
+/// Task 16's `node_authorized`) make one.
+pub struct Authorized<B> {
+    _bearer: PhantomData<B>,
+}
+
+/// Go `apiAuthorized` (invite.go:754): `Bearer <secret>` by Go's prefix
+/// cut and a constant-time compare; missing, empty, another scheme, a
+/// wrong secret or no secret configured is 401 with Go's text and log
+/// line (method, path and peer only: never the header).
+pub fn api_authorized(req: &Request, secret: &[u8]) -> Result<Authorized<HubBearer>, Reply> {
+    let (got, ok) = gocompat::strings::cut_prefix(req.header.get(b"Authorization"), b"Bearer ");
+    if secret.is_empty()
+        || !ok
+        || got.is_empty()
+        || !gocompat::subtle::constant_time_compare(got, secret)
+    {
+        log(&[
+            b"INVITE api rejected: bad or missing bearer secret (",
+            &req.method,
+            b" ",
+            &req.url.path,
+            b", remote=",
+            req.remote_addr.as_bytes(),
+            b")",
+        ]);
+        return Err(json_error(401, b"invalid invite API secret"));
+    }
+    Ok(Authorized {
+        _bearer: PhantomData,
+    })
+}
+
+// ---------------------------------------------------------------- body
+
+/// [`decode_action`] on bytes already read: `data` is the body as read
+/// through `io.LimitReader(body, max+1)` (so more than `max` bytes means
+/// the body is longer than the cap) and `read_err` the read's error, if
+/// any. Returns the value or the status (413 / 400), and whether Go's
+/// `http.MaxBytesReader` was read past its limit (it then calls
+/// `requestTooLarge`: `Connection: close` and no keep-alive).
+///
+/// Go reads the body lazily through the decoder; the model replays the
+/// decoder's reads over the same bytes ([`Decoder::short_read`]), so the
+/// decision and the limit trip are Go's for the same input.
+pub fn decode_action_data<T: GoDecode + Default>(
+    data: &[u8],
+    read_err: Option<&str>,
+    max: u64,
+) -> (Result<T, u16>, bool) {
+    let opts = DecodeOpts {
+        disallow_unknown_fields: true,
+    };
+    let cap = usize::try_from(max).unwrap_or(usize::MAX);
+    let limited = data.len() > cap;
+    let mut dec = if limited {
+        Decoder::with_read_error(
+            data.get(..cap).unwrap_or_default(),
+            opts,
+            gocompat::http::io::MAX_BYTES_ERROR,
+        )
+    } else if let Some(e) = read_err {
+        Decoder::with_read_error(data, opts, e)
+    } else {
+        Decoder::new(data, opts)
+    };
+    let status = |e: &DecodeError| {
+        if limited && matches!(e, DecodeError::Io(_)) {
+            413
+        } else {
+            400
+        }
+    };
+    let out = match dec.decode_into::<T>() {
+        Err(e) => Err(status(&e)),
+        Ok(v) => match dec.decode_raw() {
+            Err(DecodeError::Eof) => Ok(v),
+            // "trailing data"
+            Ok(_) => Err(400),
+            Err(e) => Err(status(&e)),
+        },
+    };
+    (out, limited && dec.short_read())
+}
+
+/// Go `decodeActionMax` (certapi.go:237): `r.Body =
+/// http.MaxBytesReader(w, r.Body, max)`, one strict JSON object (no
+/// unknown field, nothing but whitespace after it) else 400 "body must be
+/// one JSON object with the documented fields", past `max` 413 "request
+/// too large".
+pub async fn decode_action<T: GoDecode + Default>(
+    body: &mut Body<'_>,
+    max: u64,
+) -> Result<T, Reply> {
+    let (data, err) =
+        gserver::read_all(&mut gserver::Limit::new(&mut *body, max.saturating_add(1))).await;
+    let read_err = match &err {
+        Some(gocompat::http::io::ReadError::Other(t)) => Some(t.as_str()),
+        _ => None,
+    };
+    let (out, tripped) = decode_action_data::<T>(&data, read_err, max);
+    if tripped {
+        body.request_too_large();
+    }
+    match out {
+        Ok(v) => Ok(v),
+        Err(413) => Err(json_error(413, b"request too large")),
+        Err(_) => Err(json_error(400, BAD_BODY)),
+    }
+}
+
+/// Go `usernameRe.MatchString` (a pattern that fails to compile matches
+/// nothing: fail closed).
+pub fn username_ok(user: &[u8]) -> bool {
+    static RE: OnceLock<Option<gocompat::regexp::Pattern>> = OnceLock::new();
+    RE.get_or_init(|| gocompat::regexp::Pattern::new(USERNAME_RE).ok())
+        .as_ref()
+        .is_some_and(|p| p.is_match(user))
+}
+
+/// Go `actionUser` (certapi.go:271): the request's user, trimmed; 409
+/// "protected account" for the protected names (any case), then 400
+/// unless it is a plain LLDAP username.
+pub fn action_user(user: &[u8]) -> Result<Vec<u8>, Reply> {
+    let u = gocompat::strings::trim_space(user);
+    if protected_cert_name(u) {
+        return Err(json_error(409, b"protected account"));
+    }
+    if !username_ok(u) {
+        return Err(json_error(400, BAD_USER));
+    }
+    Ok(u.to_vec())
+}
+
+/// Go `clipText` (certapi.go:285): `s` without control characters
+/// (`unicode.IsControl`), at most 200 runes; an invalid byte is U+FFFD.
+pub fn clip_text(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len().min(MAX_ERROR_TEXT.saturating_mul(4)));
+    let mut n = 0usize;
+    let mut rest = s;
+    while !rest.is_empty() {
+        let (r, size) = gocompat::utf8::decode_rune(rest);
+        rest = rest.get(size.max(1)..).unwrap_or_default();
+        if gocompat::unicode::is_control(r) {
+            continue;
+        }
+        if n == MAX_ERROR_TEXT {
+            break;
+        }
+        gocompat::utf8::append_rune(&mut out, r);
+        n = n.saturating_add(1);
+    }
+    out
+}
+
+// ---------------------------------------------------------------- errors
+
+/// An operation's error, as `actionFailed` tells them apart: a refusal
+/// (`*opError`: its status and text), an error that is (or wraps) a
+/// context's (`errors.Is` DeadlineExceeded / Canceled), any other error,
+/// or an operation that panicked (Go would crash the process; here the
+/// route's panic answer, D23).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpError {
+    Refused { status: u16, msg: Vec<u8> },
+    Failed { text: Vec<u8>, ctx: Option<CtxErr> },
+    Panicked,
+}
+
+impl OpError {
+    /// Go `refuse(status, "%s", msg)` (browsercert.go:76).
+    pub fn refuse(status: u16, msg: impl Into<Vec<u8>>) -> OpError {
+        OpError::Refused {
+            status,
+            msg: msg.into(),
+        }
+    }
+
+    /// Any other error with Go's text.
+    pub fn failed(text: impl Into<Vec<u8>>) -> OpError {
+        OpError::Failed {
+            text: text.into(),
+            ctx: None,
+        }
+    }
+
+    /// `ctx.Err()`.
+    pub fn from_ctx(e: CtxErr) -> OpError {
+        OpError::Failed {
+            text: e.text().as_bytes().to_vec(),
+            ctx: Some(e),
+        }
+    }
+
+    /// `fmt.Errorf("<prefix>%w", err)`: a refusal stays itself
+    /// (`errors.As` finds it, its text is its own).
+    pub fn wrap(self, prefix: &str) -> OpError {
+        match self {
+            OpError::Failed { text, ctx } => {
+                let mut t = prefix.as_bytes().to_vec();
+                t.extend_from_slice(&text);
+                OpError::Failed { text: t, ctx }
+            }
+            e => e,
+        }
+    }
+
+    /// Go's `err.Error()`.
+    pub fn text(&self) -> Vec<u8> {
+        match self {
+            OpError::Refused { msg, .. } => msg.clone(),
+            OpError::Failed { text, .. } => text.clone(),
+            OpError::Panicked => b"panic".to_vec(),
+        }
+    }
+}
+
+impl From<VaultError> for OpError {
+    fn from(e: VaultError) -> OpError {
+        OpError::Failed {
+            text: e.text_bytes().to_vec(),
+            ctx: e.ctx_err(),
+        }
+    }
+}
+
+/// Go `actionFailed` (certapi.go:303): a refusal with its status and its
+/// clipped text; a missed deadline (or a cancelled request) and any other
+/// failure a 503 with a fixed text; the log line carries the full error.
+/// `route` names the route for an operation that panicked.
+pub fn action_failed(route: &str, action: &str, user: &[u8], err: OpError) -> Reply {
+    match err {
+        OpError::Refused { status, msg } => {
+            log(&[
+                b"CERTIFICATES ",
+                action.as_bytes(),
+                b" for ",
+                user,
+                b" refused (",
+                status.to_string().as_bytes(),
+                b"): ",
+                &msg,
+            ]);
+            json_error(status, &clip_text(&msg))
+        }
+        OpError::Failed { text, ctx } => {
+            log(&[
+                b"CERTIFICATES ",
+                action.as_bytes(),
+                b" for ",
+                user,
+                b": ",
+                &text,
+            ]);
+            if ctx.is_some() {
+                json_error(503, b"the certificate authority did not answer in time")
+            } else {
+                json_error(503, b"the certificate authority is unavailable")
+            }
+        }
+        OpError::Panicked => recovered_panic(route),
+    }
+}
+
+// ---------------------------------------------------------------- deadline
+
+/// A Go `context.WithTimeout(parent, d)` for an operation: done at the
+/// deadline (DeadlineExceeded), when the parent (the request's context)
+/// is cancelled or when [`OpCtx::cancel`] is called (Canceled), whichever
+/// comes first.
+#[derive(Clone)]
+pub struct OpCtx(Arc<OpInner>);
+
+struct OpInner {
+    deadline: Instant,
+    err: Mutex<Option<CtxErr>>,
+    notify: Notify,
+}
+
+impl OpCtx {
+    /// `context.WithTimeout(parent, d)` (needs a tokio runtime: a watcher
+    /// task ends it at the deadline or with the parent).
+    pub fn with_timeout(parent: &Ctx, d: Duration) -> OpCtx {
+        let now = Instant::now();
+        let deadline = now
+            .checked_add(d)
+            .unwrap_or_else(|| now.checked_add(Duration::from_secs(1 << 30)).unwrap_or(now));
+        let c = OpCtx(Arc::new(OpInner {
+            deadline,
+            err: Mutex::new(None),
+            notify: Notify::new(),
+        }));
+        if parent.is_done() {
+            c.set(CtxErr::Canceled);
+            return c;
+        }
+        let w = c.clone();
+        let p = parent.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = p.done() => w.set(CtxErr::Canceled),
+                _ = tokio::time::sleep_until(deadline) => w.set(CtxErr::Deadline),
+                _ = w.wait_set() => {}
+            }
+        });
+        c
+    }
+
+    fn set(&self, e: CtxErr) {
+        {
+            let mut g = self.0.err.lock().unwrap_or_else(|p| p.into_inner());
+            if g.is_none() {
+                *g = Some(e);
+            }
+        }
+        self.0.notify.notify_waiters();
+    }
+
+    fn stored(&self) -> Option<CtxErr> {
+        *self.0.err.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    async fn wait_set(&self) {
+        loop {
+            let n = self.0.notify.notified();
+            tokio::pin!(n);
+            n.as_mut().enable();
+            if self.stored().is_some() {
+                return;
+            }
+            n.await;
+        }
+    }
+
+    /// The deadline (`ctx.Deadline()`).
+    pub fn deadline(&self) -> Instant {
+        self.0.deadline
+    }
+
+    /// Go `ctx.Err()`.
+    pub fn err(&self) -> Option<CtxErr> {
+        if let Some(e) = self.stored() {
+            return Some(e);
+        }
+        if Instant::now() >= self.0.deadline {
+            self.set(CtxErr::Deadline);
+            return self.stored();
+        }
+        None
+    }
+
+    /// The `CancelFunc`.
+    pub fn cancel(&self) {
+        self.set(CtxErr::Canceled);
+    }
+
+    /// Go `<-ctx.Done()`.
+    pub async fn done(&self) {
+        tokio::select! {
+            _ = self.wait_set() => {}
+            _ = tokio::time::sleep_until(self.0.deadline) => self.set(CtxErr::Deadline),
+        }
+    }
+
+    /// Resolves only once the context is cancelled (never for the
+    /// deadline: the Vault client answers that one itself, with Go's
+    /// text).
+    async fn canceled(&self) {
+        loop {
+            self.wait_set().await;
+            if self.stored() == Some(CtxErr::Canceled) {
+                return;
+            }
+            if self.stored().is_some() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// A Vault call made with this context (`…WithContext(ctx, …)`): it
+    /// gets the deadline, fails at once with the context's error when the
+    /// context is already done (net/http checks it before dialling), and
+    /// is dropped with "context canceled" when the request goes away
+    /// (retryablehttp's CheckRetry returns `ctx.Err()`).
+    pub async fn vault<T, F>(&self, f: impl FnOnce(Option<Instant>) -> F) -> Result<T, VaultError>
+    where
+        F: Future<Output = Result<T, VaultError>>,
+    {
+        if let Some(e) = self.err() {
+            return Err(VaultError::from_ctx(e));
+        }
+        let fut = f(Some(self.0.deadline));
+        tokio::select! {
+            biased;
+            r = fut => r,
+            _ = self.canceled() => Err(VaultError::from_ctx(CtxErr::Canceled)),
+        }
+    }
+}
+
+/// What `withDeadline`'s `discard` does with a late result: clears its
+/// secrets (Go: `b.clear()` for a browser certificate, nothing for the
+/// others).
+pub trait Discard: Send + 'static {
+    fn discard(&mut self);
+}
+
+impl Discard for BrowserCertResult {
+    fn discard(&mut self) {
+        self.clear();
+    }
+}
+
+impl Discard for YubiKeyCertResult {
+    fn discard(&mut self) {}
+}
+
+impl Discard for () {
+    fn discard(&mut self) {}
+}
+
+/// Go `withDeadline` (certapi.go:321): `op` runs on its own task under a
+/// `timeout` context derived from the request's. Its result is the
+/// answer when it comes first (also when it is ready as the deadline
+/// fires); past the deadline (or once the request is cancelled) the
+/// answer is the context's error whatever `op` is doing, and a result
+/// that arrives later is discarded ([`Discard`]). `route` names the
+/// route if `op` panics.
+pub async fn with_deadline<B, T, F, Fut>(
+    _auth: &Authorized<B>,
+    route: &'static str,
+    parent: &Ctx,
+    timeout: Duration,
+    op: F,
+) -> Result<T, OpError>
+where
+    T: Discard,
+    F: FnOnce(OpCtx) -> Fut,
+    Fut: Future<Output = Result<T, OpError>> + Send + 'static,
+{
+    let ctx = OpCtx::with_timeout(parent, timeout);
+    let fut = op(ctx.clone());
+    let (tx, mut rx) = oneshot::channel::<Result<T, OpError>>();
+    let c2 = ctx.clone();
+    tokio::spawn(async move {
+        let r = caught(route, fut).await.unwrap_or(Err(OpError::Panicked));
+        // done <- result, then the deferred cancel.
+        let _ = tx.send(r);
+        c2.cancel();
+    });
+    tokio::select! {
+        biased;
+        r = &mut rx => return r.unwrap_or(Err(OpError::Panicked)),
+        _ = ctx.done() => {}
+    }
+    if let Ok(r) = rx.try_recv() {
+        return r;
+    }
+    let e = ctx.err().unwrap_or(CtxErr::Deadline);
+    tokio::spawn(async move {
+        if let Ok(Ok(mut v)) = rx.await {
+            v.discard();
+        }
+    });
+    Err(OpError::from_ctx(e))
+}
+
+// ---------------------------------------------------------------- results
+
+/// Go `yubiKeyCertResult` (certapi.go:54): a signed YubiKey certificate.
+#[derive(Debug, Clone)]
+pub struct YubiKeyCertResult {
+    pub pem: String,
+    pub serial: String,
+    pub not_after: gocompat::gotime::Time,
+}
+
+fn rfc3339(t: gocompat::gotime::Time) -> String {
+    gocompat::gotime::format_rfc3339(t)
+}
+
+/// handleBrowserCert's answer struct (certapi.go:398).
+struct BrowserAnswer<'a>(&'a BrowserCertResult);
+
+impl GoEncode for BrowserAnswer<'_> {
+    fn encode_go(&self, e: &mut Encoder) {
+        let r = self.0;
+        let mut first = true;
+        e.begin_object();
+        e.field(
+            &mut first,
+            "p12",
+            &SecretBytes(r.p12.as_deref().map(|v| v.as_slice())),
+        );
+        e.field(&mut first, "password", &GoStr(r.password.as_bytes()));
+        e.field(&mut first, "serial", &GoStr(r.serial.as_bytes()));
+        e.field(&mut first, "not_after", rfc3339(r.not_after).as_str());
+        e.field(&mut first, "filename", &GoStr(r.filename.as_bytes()));
+        e.end_object();
+    }
+}
+
+/// Go `issuedAnswer` (certapi.go:407).
+struct IssuedAnswer<'a>(&'a YubiKeyCertResult);
+
+impl GoEncode for IssuedAnswer<'_> {
+    fn encode_go(&self, e: &mut Encoder) {
+        let r = self.0;
+        let mut first = true;
+        e.begin_object();
+        e.field(&mut first, "certificate", &GoStr(r.pem.as_bytes()));
+        e.field(&mut first, "serial", &GoStr(r.serial.as_bytes()));
+        e.field(&mut first, "not_after", rfc3339(r.not_after).as_str());
+        e.end_object();
+    }
+}
+
+// ---------------------------------------------------------------- requests
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    pub struct BrowserCertReq: "struct { User string \"json:\\\"user\\\"\"; Days int \"json:\\\"days\\\"\"; MaxDays int \"json:\\\"max_days\\\"\"; MaxActive int \"json:\\\"max_active\\\"\" }", "" {
+        pub user: String => "user",
+        pub days: i64 => "days",
+        pub max_days: i64 => "max_days",
+        pub max_active: i64 => "max_active",
+    }
+}
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    pub struct YubiKeyIssueReq: "struct { User string \"json:\\\"user\\\"\"; CSR string \"json:\\\"csr\\\"\" }", "" {
+        pub user: String => "user",
+        pub csr: String => "csr",
+    }
+}
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    pub struct YubiKeyRenewReq: "struct { User string \"json:\\\"user\\\"\"; Presented string \"json:\\\"presented\\\"\"; CSR string \"json:\\\"csr\\\"\" }", "" {
+        pub user: String => "user",
+        pub presented: String => "presented",
+        pub csr: String => "csr",
+    }
+}
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    pub struct RevokeReq: "struct { User string \"json:\\\"user\\\"\"; Serial string \"json:\\\"serial\\\"\" }", "" {
+        pub user: String => "user",
+        pub serial: String => "serial",
+    }
+}
+
+// ---------------------------------------------------------------- the operations
+
+/// An operation's future (owned: it runs on its own task).
+pub type OpFuture<T> = Pin<Box<dyn Future<Output = Result<T, OpError>> + Send>>;
+/// `listCertificates`.
+pub type ListOp = Arc<dyn Fn(OpCtx) -> OpFuture<Vec<CertRecord>> + Send + Sync>;
+/// `issueBrowser(ctx, user, days, maxDays, maxActive)`.
+pub type BrowserOp =
+    Arc<dyn Fn(OpCtx, String, i64, i64, i64) -> OpFuture<BrowserCertResult> + Send + Sync>;
+/// `issueYubiKey(ctx, user, csrPEM)`.
+pub type YubiKeyIssueOp =
+    Arc<dyn Fn(OpCtx, String, String) -> OpFuture<YubiKeyCertResult> + Send + Sync>;
+/// `renewYubiKey(ctx, user, presentedPEM, csrPEM)`.
+pub type YubiKeyRenewOp =
+    Arc<dyn Fn(OpCtx, String, String, String) -> OpFuture<YubiKeyCertResult> + Send + Sync>;
+/// `revoke(ctx, user, serial)`.
+pub type RevokeOp = Arc<dyn Fn(OpCtx, String, String) -> OpFuture<()> + Send + Sync>;
+
+/// Go's injected function fields (invite.go:164-176); None = 503.
+#[derive(Default, Clone)]
+pub struct CertOps {
+    pub list_certificates: Option<ListOp>,
+    pub issue_browser: Option<BrowserOp>,
+    pub issue_yubikey: Option<YubiKeyIssueOp>,
+    pub renew_yubikey: Option<YubiKeyRenewOp>,
+    pub revoke: Option<RevokeOp>,
+}
+
+/// The certificate API (Go `inviteService`'s certificate part).
+pub struct CertApi {
+    api_secret: Zeroizing<Vec<u8>>,
+    ops: CertOps,
+    op_timeout: Duration,
+    list_timeout: Duration,
+}
+
+fn user_string(u: &[u8]) -> String {
+    // action_user admits ASCII only.
+    String::from_utf8_lossy(u).into_owned()
+}
+
+impl CertApi {
+    pub fn new(api_secret: Zeroizing<Vec<u8>>, ops: CertOps) -> CertApi {
+        CertApi {
+            api_secret,
+            ops,
+            op_timeout: CERT_OP_TIMEOUT,
+            list_timeout: CERT_LIST_TIMEOUT,
+        }
+    }
+
+    /// Go's tests set `certOpTimeout` / `certListTimeout` (vars there).
+    #[cfg(feature = "test-hooks")]
+    pub fn with_timeouts(mut self, op: Duration, list: Duration) -> CertApi {
+        self.op_timeout = op;
+        self.list_timeout = list;
+        self
+    }
+
+    /// Go `handleAPICertificates` (invite.go:777): GET
+    /// /internal/certificates.
+    pub async fn certificates(&self, req: &Request) -> Reply {
+        if let Err(r) = api_authorized(req, &self.api_secret) {
+            return r;
+        }
+        let Some(list) = self.ops.list_certificates.clone() else {
+            return json_error(503, b"certificates unavailable");
+        };
+        let ctx = OpCtx::with_timeout(&req.ctx, self.list_timeout);
+        let (tx, rx) = oneshot::channel();
+        let fut = list(ctx.clone());
+        tokio::spawn(async move {
+            let _ = tx.send(caught(ROUTE_CERTIFICATES, fut).await);
+        });
+        let listing = |e: CtxErr| {
+            let mut t = b"listing the certificates: ".to_vec();
+            t.extend_from_slice(e.text().as_bytes());
+            t
+        };
+        let res: Result<Vec<CertRecord>, Vec<u8>> = tokio::select! {
+            // At the deadline Go's select sees ctx.Done() first: the
+            // listing's own error comes back later.
+            biased;
+            _ = ctx.done() => Err(listing(ctx.err().unwrap_or(CtxErr::Deadline))),
+            r = rx => match r {
+                Ok(Some(Ok(c))) => Ok(c),
+                Ok(Some(Err(e))) => Err(e.text()),
+                _ => {
+                    ctx.cancel();
+                    return recovered_panic(ROUTE_CERTIFICATES);
+                }
+            },
+        };
+        let res = match res {
+            Ok(c) => match ctx.err() {
+                Some(e) => Err(listing(e)),
+                None => Ok(c),
+            },
+            e => e,
+        };
+        ctx.cancel();
+        let certs = match res {
+            Ok(c) => c,
+            Err(t) => {
+                log(&[b"CERTIFICATES api: ", &t]);
+                return json_error(503, b"cannot read the issued certificates from Vault");
+            }
+        };
+        let mut header = Header::new();
+        header.set(b"Content-Type", b"application/json");
+        header.set(b"Cache-Control", b"no-store");
+        Answer {
+            status: 0,
+            header,
+            body: AnswerBody::Plain(gocompat::json::encode(&CertList(&certs))),
+        }
+        .into()
+    }
+
+    /// Go `handleBrowserCert` (certapi.go:368).
+    pub async fn browser_cert(&self, req: &Request, body: &mut Body<'_>) -> Reply {
+        let auth = match api_authorized(req, &self.api_secret) {
+            Ok(a) => a,
+            Err(r) => return r,
+        };
+        let Some(op) = self.ops.issue_browser.clone() else {
+            return json_error(503, b"browser certificates unavailable");
+        };
+        let r: BrowserCertReq = match decode_action(body, MAX_ACTION_BODY).await {
+            Ok(v) => v,
+            Err(a) => return a,
+        };
+        let user = match action_user(r.user.as_bytes()) {
+            Ok(u) => u,
+            Err(a) => return a,
+        };
+        let u = user_string(&user);
+        let (days, max_days, max_active) = (r.days, r.max_days, r.max_active);
+        let res = with_deadline(
+            &auth,
+            ROUTE_BROWSER_CERT,
+            &req.ctx,
+            self.op_timeout,
+            move |ctx| op(ctx, u, days, max_days, max_active),
+        )
+        .await;
+        match res {
+            Err(e) => action_failed(ROUTE_BROWSER_CERT, "browser certificate", &user, e),
+            Ok(mut res) => {
+                let reply = write_created(&BrowserAnswer(&res));
+                res.clear();
+                reply
+            }
+        }
+    }
+
+    /// Go `handleYubiKeyIssue` (certapi.go:416).
+    pub async fn yubikey_issue(&self, req: &Request, body: &mut Body<'_>) -> Reply {
+        let auth = match api_authorized(req, &self.api_secret) {
+            Ok(a) => a,
+            Err(r) => return r,
+        };
+        let Some(op) = self.ops.issue_yubikey.clone() else {
+            return json_error(503, b"YubiKey certificates unavailable");
+        };
+        let r: YubiKeyIssueReq = match decode_action(body, MAX_ACTION_BODY).await {
+            Ok(v) => v,
+            Err(a) => return a,
+        };
+        let user = match action_user(r.user.as_bytes()) {
+            Ok(u) => u,
+            Err(a) => return a,
+        };
+        let u = user_string(&user);
+        let csr = r.csr;
+        let res = with_deadline(
+            &auth,
+            ROUTE_YUBIKEY_ISSUE,
+            &req.ctx,
+            self.op_timeout,
+            move |ctx| op(ctx, u, csr),
+        )
+        .await;
+        match res {
+            Err(e) => action_failed(ROUTE_YUBIKEY_ISSUE, "yubikey certificate", &user, e),
+            Ok(res) => write_created(&IssuedAnswer(&res)),
+        }
+    }
+
+    /// Go `handleYubiKeyRenew` (certapi.go:447).
+    pub async fn yubikey_renew(&self, req: &Request, body: &mut Body<'_>) -> Reply {
+        let auth = match api_authorized(req, &self.api_secret) {
+            Ok(a) => a,
+            Err(r) => return r,
+        };
+        let Some(op) = self.ops.renew_yubikey.clone() else {
+            return json_error(503, b"YubiKey renewal unavailable");
+        };
+        let r: YubiKeyRenewReq = match decode_action(body, MAX_ACTION_BODY).await {
+            Ok(v) => v,
+            Err(a) => return a,
+        };
+        let user = match action_user(r.user.as_bytes()) {
+            Ok(u) => u,
+            Err(a) => return a,
+        };
+        let u = user_string(&user);
+        let (presented, csr) = (r.presented, r.csr);
+        let res = with_deadline(
+            &auth,
+            ROUTE_YUBIKEY_RENEW,
+            &req.ctx,
+            self.op_timeout,
+            move |ctx| op(ctx, u, presented, csr),
+        )
+        .await;
+        match res {
+            Err(e) => action_failed(ROUTE_YUBIKEY_RENEW, "yubikey renewal", &user, e),
+            Ok(res) => write_created(&IssuedAnswer(&res)),
+        }
+    }
+
+    /// Go `handleRevoke` (certapi.go:479).
+    pub async fn revoke(&self, req: &Request, body: &mut Body<'_>) -> Reply {
+        let auth = match api_authorized(req, &self.api_secret) {
+            Ok(a) => a,
+            Err(r) => return r,
+        };
+        let Some(op) = self.ops.revoke.clone() else {
+            return json_error(503, b"revocation unavailable");
+        };
+        let r: RevokeReq = match decode_action(body, MAX_ACTION_BODY).await {
+            Ok(v) => v,
+            Err(a) => return a,
+        };
+        let user = match action_user(r.user.as_bytes()) {
+            Ok(u) => u,
+            Err(a) => return a,
+        };
+        let u = user_string(&user);
+        let serial = r.serial;
+        let res = with_deadline(&auth, ROUTE_REVOKE, &req.ctx, self.op_timeout, move |ctx| {
+            op(ctx, u, serial)
+        })
+        .await;
+        if let Err(e) = res {
+            return action_failed(ROUTE_REVOKE, "revoke", &user, e);
+        }
+        let mut header = Header::new();
+        header.set(b"Cache-Control", b"no-store");
+        Answer {
+            status: 204,
+            header,
+            body: AnswerBody::default(),
+        }
+        .into()
+    }
+
+    /// Runs the route `pattern` (one of [`ROUTES`]); None = not one of
+    /// this module's.
+    pub async fn dispatch(
+        &self,
+        pattern: &str,
+        req: &Request,
+        body: &mut Body<'_>,
+    ) -> Option<Reply> {
+        Some(match pattern {
+            ROUTE_CERTIFICATES => self.certificates(req).await,
+            ROUTE_BROWSER_CERT => self.browser_cert(req, body).await,
+            ROUTE_YUBIKEY_ISSUE => self.yubikey_issue(req, body).await,
+            ROUTE_YUBIKEY_RENEW => self.yubikey_renew(req, body).await,
+            ROUTE_REVOKE => self.revoke(req, body).await,
+            _ => return None,
+        })
+    }
+}
+
+// ---------------------------------------------------------------- the listing
+
+/// Go `certRecord` (main.go:409): one entry of GET /internal/certificates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertRecord {
+    pub user: Vec<u8>,
+    pub serial: Vec<u8>,
+    pub kind: &'static str,
+    pub not_before: String,
+    pub not_after: String,
+    pub revoked: bool,
+}
+
+impl GoEncode for CertRecord {
+    fn encode_go(&self, e: &mut Encoder) {
+        let mut first = true;
+        e.begin_object();
+        e.field(&mut first, "user", &GoStr(&self.user));
+        e.field(&mut first, "serial", &GoStr(&self.serial));
+        e.field(&mut first, "kind", self.kind);
+        e.field(&mut first, "not_before", self.not_before.as_str());
+        e.field(&mut first, "not_after", self.not_after.as_str());
+        e.field(&mut first, "revoked", &self.revoked);
+        e.end_object();
+    }
+}
+
+/// `map[string]any{"certificates": certs}` (a nil list is `[]`: Go makes
+/// it empty first).
+struct CertList<'a>(&'a [CertRecord]);
+
+impl GoEncode for CertList<'_> {
+    fn encode_go(&self, e: &mut Encoder) {
+        let mut first = true;
+        e.begin_object();
+        e.field(
+            &mut first,
+            "certificates",
+            &gocompat::json::Slice::from_vec(self.0.to_vec()),
+        );
+        e.end_object();
+    }
+}
+
+/// Go's `%v` of a decoded JSON value (an `interface{}`): strings and
+/// numbers as their text, `<nil>`, `true` / `false`, `[a b]`, `map[k:v]`
+/// with sorted keys.
+pub fn go_fmt_v(v: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Iterative: (value, or a literal to write).
+    enum Item<'a> {
+        V(&'a Value),
+        Lit(&'static [u8]),
+        Key(&'a str),
+    }
+    let mut stack = vec![Item::V(v)];
+    while let Some(it) = stack.pop() {
+        match it {
+            Item::Lit(l) => out.extend_from_slice(l),
+            Item::Key(k) => {
+                out.extend_from_slice(k.as_bytes());
+                out.push(b':');
+            }
+            Item::V(v) => match v {
+                Value::Null => out.extend_from_slice(b"<nil>"),
+                Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+                Value::Number(n) => out.extend_from_slice(n.as_str().as_bytes()),
+                Value::String(s) => out.extend_from_slice(s.as_bytes()),
+                Value::Array(a) => {
+                    out.push(b'[');
+                    stack.push(Item::Lit(b"]"));
+                    for (i, x) in a.iter().enumerate().rev() {
+                        stack.push(Item::V(x));
+                        if i > 0 {
+                            stack.push(Item::Lit(b" "));
+                        }
+                    }
+                }
+                Value::Object(m) => {
+                    out.extend_from_slice(b"map[");
+                    stack.push(Item::Lit(b"]"));
+                    for (i, (k, x)) in m.iter().enumerate().rev() {
+                        stack.push(Item::V(x));
+                        stack.push(Item::Key(k));
+                        if i > 0 {
+                            stack.push(Item::Lit(b" "));
+                        }
+                    }
+                }
+            },
+        }
+    }
+    out
+}
+
+fn wrapped(prefix: String, e: VaultError) -> VaultError {
+    e.wrap(&prefix)
+}
+
+/// Go `mountCertsWith` (main.go:446): one mount's client certificates
+/// with Vault's revocation state; anything unreadable fails the whole
+/// list (never a guessed `revoked:false`).
+pub async fn mount_certs_with(
+    ctx: &OpCtx,
+    v: &Vault,
+    t: &Token,
+    mount: &str,
+) -> Result<Vec<CertRecord>, VaultError> {
+    let list_path = format!("{mount}/certs");
+    let secret = ctx
+        .vault(|d| v.list(t, list_path.as_bytes(), d))
+        .await
+        .map_err(|e| wrapped(format!("list {mount}/certs: "), e))?;
+    let keys = match secret.as_ref().and_then(|s| s.data.get("keys")) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(k)) => k,
+        Some(_) => {
+            return Err(VaultError::new(format!(
+                "list {mount}/certs: unexpected response shape"
+            )))
+        }
+    };
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        let serial = match k {
+            Value::String(s)
+                if !s.is_empty() && !gocompat::strings::contains_any(s.as_bytes(), b"/?#") =>
+            {
+                s.as_str()
+            }
+            _ => {
+                let mut t = format!("list {mount}/certs: unexpected key ").into_bytes();
+                t.extend_from_slice(&go_fmt_v(k));
+                return Err(VaultError::new(t));
+            }
+        };
+        if let Some(e) = ctx.err() {
+            return Err(VaultError::from_ctx(e));
+        }
+        let path = format!("{mount}/cert/{serial}");
+        let cs = ctx
+            .vault(|d| v.read(t, path.as_bytes(), d))
+            .await
+            .map_err(|e| wrapped(format!("read {mount}/cert/{serial}: "), e))?;
+        let data = match cs.as_ref().and_then(|s| s.data.0.as_ref()) {
+            Some(d) => d,
+            None => {
+                return Err(VaultError::new(format!(
+                    "read {mount}/cert/{serial}: no data"
+                )))
+            }
+        };
+        let cert_pem: &[u8] = match data.get("certificate") {
+            Some(Value::String(s)) => s.as_bytes(),
+            _ => b"",
+        };
+        let Some((block, _)) = gocompat::pem::decode(cert_pem) else {
+            return Err(VaultError::new(format!(
+                "{mount}/cert/{serial}: no certificate"
+            )));
+        };
+        let parsed = gocompat::x509::parse_certificate(&block.bytes)
+            .map_err(|e| VaultError::new(format!("{mount}/cert/{serial}: {e}")))?;
+        if !client_leaf(&parsed) {
+            continue; // the CA chain, Traefik's server certificate, …
+        }
+        let revoked = revocation_state(data.get("revocation_time"))
+            .map_err(|e| VaultError::new(format!("{mount}/cert/{serial}: {e}")))?;
+        out.push(CertRecord {
+            user: gocompat::strings::to_lower(parsed.subject.common_name.as_bytes()),
+            serial: gocompat::strings::to_lower(serial.as_bytes()),
+            kind: cert_kind(mount),
+            not_before: rfc3339(parsed.not_before),
+            not_after: rfc3339(parsed.not_after),
+            revoked,
+        });
+    }
+    Ok(out)
+}
+
+/// Go `issuedCertsWith` (main.go:433): both mounts, pki_int first.
+pub async fn issued_certs_with(
+    ctx: &OpCtx,
+    v: &Vault,
+    t: &Token,
+) -> Result<Vec<CertRecord>, VaultError> {
+    let mut out = Vec::new();
+    for mount in CERT_MOUNTS {
+        out.extend(mount_certs_with(ctx, v, t, mount).await?);
+    }
+    Ok(out)
+}
+
+/// Go `(*Config).issuedCerts` (main.go:417): the listing with an
+/// authenticated client (`vaultAuth.do`: once more after a fresh login
+/// when Vault answers 403). [`VaultAuth::do_op`]'s steps written out: a
+/// future through its `AsyncFnMut` isn't `Send` (rustc's higher-ranked
+/// `Send` limit), and this one runs on its own task.
+pub async fn issued_certs(auth: &VaultAuth, ctx: &OpCtx) -> Result<Vec<CertRecord>, VaultError> {
+    let (v, t) = auth.client(false).await?;
+    match issued_certs_with(ctx, &v, &t).await {
+        Err(e) if e.is_forbidden() => {
+            gocompat::log::printf("vault: 403 with cached token, logging in again");
+            let (v, t) = auth.client(true).await?;
+            issued_certs_with(ctx, &v, &t).await
+        }
+        r => r,
+    }
+}
+
+/// main.go:681 `inv.listCertificates = cfg.issuedCerts`.
+pub fn list_op(auth: Arc<VaultAuth>) -> ListOp {
+    Arc::new(move |ctx: OpCtx| {
+        let auth = auth.clone();
+        Box::pin(async move { issued_certs(&auth, &ctx).await.map_err(OpError::from) })
+    })
+}

@@ -65,12 +65,32 @@ impl fmt::Debug for Token {
     }
 }
 
+/// A context's error (Go `context.DeadlineExceeded` / `context.Canceled`):
+/// what `errors.Is` finds in a wrapped error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtxErr {
+    Deadline,
+    Canceled,
+}
+
+impl CtxErr {
+    /// Go's `err.Error()`.
+    pub fn text(self) -> &'static str {
+        match self {
+            CtxErr::Deadline => "context deadline exceeded",
+            CtxErr::Canceled => "context canceled",
+        }
+    }
+}
+
 /// A vault/api error: `err.Error()` as Go bytes, the `*ResponseError`'s
-/// status (0 for any other error) and, for a write / delete answered 404
+/// status (0 for any other error), the context error it is (retryablehttp
+/// returns `ctx.Err()` itself) and, for a write / delete answered 404
 /// with data or warnings, the secret Go returns next to the error.
 pub struct VaultError {
     text: Vec<u8>,
     status: u16,
+    ctx: Option<CtxErr>,
     secret: Option<Box<Secret>>,
 }
 
@@ -80,11 +100,23 @@ impl VaultError {
         VaultError {
             text: text.into(),
             status: 0,
+            ctx: None,
             secret: None,
         }
     }
+    /// The context's own error (`ctx.Err()`, unwrapped).
+    pub fn from_ctx(e: CtxErr) -> VaultError {
+        let mut v = VaultError::new(e.text());
+        v.ctx = Some(e);
+        v
+    }
     fn deadline() -> VaultError {
-        VaultError::new("context deadline exceeded")
+        VaultError::from_ctx(CtxErr::Deadline)
+    }
+    /// `errors.Is(err, context.DeadlineExceeded)` /
+    /// `errors.Is(err, context.Canceled)`: which one, if any.
+    pub fn ctx_err(&self) -> Option<CtxErr> {
+        self.ctx
     }
     /// `err.Error()` (Go bytes: a raw Vault answer may hold invalid UTF-8).
     pub fn text_bytes(&self) -> &[u8] {
@@ -107,7 +139,8 @@ impl VaultError {
         self.secret.as_deref()
     }
     /// The text with a prefix (`fmt.Errorf("<prefix>%w", err)`); the
-    /// status stays (errors.As still finds the ResponseError).
+    /// status and the context error stay (errors.As / errors.Is still
+    /// find them).
     pub fn wrap(mut self, prefix: &str) -> VaultError {
         let mut t = prefix.as_bytes().to_vec();
         t.append(&mut self.text);
@@ -556,6 +589,7 @@ impl Raw {
         Some(VaultError {
             text: t,
             status: self.status,
+            ctx: None,
             secret: None,
         })
     }
