@@ -57,6 +57,11 @@ const (
 	// sshClockSlack: Vault backdates ValidAfter by 30 s; the answer's
 	// ValidBefore may be this much past now + valid_seconds.
 	sshClockSlack = 60 * time.Second
+	// sshHostRoleMaxTTL is ssh_host/roles/host's max_ttl (2160h, written
+	// by scripts/lib/pki.sh ssh_setup; TestSSHHostRoleMaxTTLMatchesPKI):
+	// a host certificate's ValidBefore may be at most this, plus
+	// sshClockSlack, past now.
+	sshHostRoleMaxTTL = 7776000
 )
 
 // The grammars (byte-identical to the Hub's internal/cliapi, checked
@@ -376,7 +381,12 @@ func checkHostSign(r *sshHostSign) (ssh.PublicKey, string, error) {
 }
 
 // checkSignedCert parses Vault's signed_key and refuses anything but
-// exactly the certificate asked for.
+// exactly the certificate asked for, in this order: a certificate, its
+// type, key, key id, principals, (user certificates) extensions and
+// critical options, then its lifetime: ValidBefore at most validSeconds
+// (the host role's max_ttl for a host certificate) + sshClockSlack past
+// now, ValidAfter at most signSkew ahead of now, ValidBefore after
+// ValidAfter.
 func checkSignedCert(signed string, want ssh.PublicKey, certType uint32, principals []string, keyID string, ext map[string]string, validSeconds int, now time.Time) (*ssh.Certificate, error) {
 	pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(signed))
 	if err != nil {
@@ -415,8 +425,20 @@ func checkSignedCert(signed string, want ssh.PublicKey, certType uint32, princip
 			}
 		}
 	}
-	if validSeconds > 0 && time.Unix(int64(c.ValidBefore), 0).After(now.Add(time.Duration(validSeconds)*time.Second+sshClockSlack)) {
+	// The lifetime, in uint64 seconds as the certificate holds it (an
+	// int64 conversion would make CertTimeInfinity and every value from
+	// 1<<63 on a time before 1970, never "too long"): ValidBefore at most
+	// now + validSeconds + sshClockSlack (equal passes); ValidAfter at
+	// most signSkew ahead of now (Vault backdates it); a non-empty window.
+	nowS := uint64(max(now.Unix(), 0))
+	if validSeconds < 0 || c.ValidBefore > nowS+uint64(validSeconds)+uint64(sshClockSlack/time.Second) {
 		return nil, errors.New("vault's certificate lives longer than asked")
+	}
+	if c.ValidAfter > nowS+uint64(signSkew/time.Second) {
+		return nil, errors.New("vault's certificate isn't valid yet")
+	}
+	if c.ValidBefore <= c.ValidAfter {
+		return nil, errors.New("vault's certificate is valid for no time")
 	}
 	return c, nil
 }
@@ -561,7 +583,7 @@ func (cfg *Config) signSSHHost(ctx context.Context, r sshHostSign, key ssh.Publi
 	if err != nil {
 		return nil, err
 	}
-	c, err := checkSignedCert(signed, key, ssh.HostCert, r.Principals, keyID, nil, 0, cfg.clock())
+	c, err := checkSignedCert(signed, key, ssh.HostCert, r.Principals, keyID, nil, sshHostRoleMaxTTL, cfg.clock())
 	if err != nil {
 		return nil, err
 	}

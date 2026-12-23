@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -580,6 +582,13 @@ func TestSSHUserSignChecksVaultsAnswer(t *testing.T) {
 		"extra extension": func(c *ssh.Certificate) { c.Permissions.Extensions["permit-user-rc"] = "" },
 		"force-command":   func(c *ssh.Certificate) { c.CriticalOptions = map[string]string{"force-command": "sh"} },
 		"too long":        func(c *ssh.Certificate) { c.ValidBefore += 3600 },
+		// Ruling A: in uint64, so "forever" and 1<<63 (negative as int64)
+		// are too long too; ValidAfter at most signSkew ahead; a window.
+		"valid before infinity": func(c *ssh.Certificate) { c.ValidBefore = ssh.CertTimeInfinity },
+		"valid before 1<<63":    func(c *ssh.Certificate) { c.ValidBefore = 1 << 63 },
+		"not yet valid":         func(c *ssh.Certificate) { c.ValidAfter = uint64(time.Now().Add(6 * time.Minute).Unix()) },
+		"empty window":          func(c *ssh.Certificate) { c.ValidAfter = c.ValidBefore },
+		"window backwards":      func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = c.ValidBefore, c.ValidAfter },
 		"other key": func(c *ssh.Certificate) {
 			k2, _, _ := testKey(t)
 			c.Key = k2
@@ -589,6 +598,74 @@ func TestSSHUserSignChecksVaultsAnswer(t *testing.T) {
 		if _, err := cfg.signSSHUser(context.Background(), r, k, line); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// TestSSHSignedCertLifetimeEdges: the bounds' edges on a fixed clock: a
+// user certificate's ValidBefore may be now + valid_seconds + 60 s, a host
+// certificate's now + the host role's max_ttl + 60 s (one more second is
+// refused), ValidAfter at most signSkew (5 min) ahead of now.
+func TestSSHSignedCertLifetimeEdges(t *testing.T) {
+	fv, cfg := newFakeSSHVault(t)
+	now := time.Now().Truncate(time.Second).Add(400 * time.Millisecond)
+	cfg.now = func() time.Time { return now }
+	k, line, _ := testKey(t)
+	nowS := uint64(now.Unix())
+	r := sshUserSign{User: "alice", HostGroup: "web", PublicKey: line, Principals: []string{"u:alice@web"}, ValidSeconds: 3600, Extensions: []string{"permit-pty"}, KeyID: "pc:alice:web:0123456789abcdef"}
+	h := sshHostSign{PublicKey: line, Principals: []string{"web-1.example.com"}, HostGroup: "web", HostID: "web-1"}
+	for _, c := range []struct {
+		name string
+		host bool
+		mut  func(*ssh.Certificate)
+		ok   bool
+	}{
+		{"user at the limit", false, func(c *ssh.Certificate) { c.ValidBefore = nowS + 3600 + 60 }, true},
+		{"user one second past", false, func(c *ssh.Certificate) { c.ValidBefore = nowS + 3600 + 61 }, false},
+		{"user valid after at the skew", false, func(c *ssh.Certificate) { c.ValidAfter = nowS + 300 }, true},
+		{"user valid after past the skew", false, func(c *ssh.Certificate) { c.ValidAfter = nowS + 301 }, false},
+		{"user window of one second", false, func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = nowS+300, nowS+301 }, true},
+		{"user infinity", false, func(c *ssh.Certificate) { c.ValidBefore = ssh.CertTimeInfinity }, false},
+		{"host at the limit", true, func(c *ssh.Certificate) { c.ValidBefore = nowS + sshHostRoleMaxTTL + 60 }, true},
+		{"host one second past", true, func(c *ssh.Certificate) { c.ValidBefore = nowS + sshHostRoleMaxTTL + 61 }, false},
+		{"host infinity", true, func(c *ssh.Certificate) { c.ValidBefore = ssh.CertTimeInfinity }, false},
+		{"host 1<<63", true, func(c *ssh.Certificate) { c.ValidBefore = 1 << 63 }, false},
+		{"host valid after past the skew", true, func(c *ssh.Certificate) { c.ValidAfter = nowS + 301 }, false},
+		{"host empty window", true, func(c *ssh.Certificate) { c.ValidAfter = c.ValidBefore }, false},
+		// Windows the other bounds pass: only the window check refuses.
+		{"user empty window in the past", false, func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = nowS-30, nowS-30 }, false},
+		{"user window backwards in the past", false, func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = nowS-30, nowS-31 }, false},
+		{"host empty window in the past", true, func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = nowS, nowS }, false},
+		{"host as Vault signs", true, nil, true},
+		{"user as Vault signs", false, nil, true},
+	} {
+		fv.mutate = c.mut
+		var err error
+		if c.host {
+			_, err = cfg.signSSHHost(context.Background(), h, k, line)
+		} else {
+			_, err = cfg.signSSHUser(context.Background(), r, k, line)
+		}
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
+}
+
+// TestSSHHostRoleMaxTTLMatchesPKI: sshHostRoleMaxTTL is the max_ttl
+// scripts/lib/pki.sh writes on ssh_host/roles/host (they can't drift).
+func TestSSHHostRoleMaxTTLMatchesPKI(t *testing.T) {
+	raw, err := os.ReadFile("../scripts/lib/pki.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.ReplaceAll(string(raw), "\\\n", " ")
+	m := regexp.MustCompile(`vault write ssh_host/roles/host [^\n]*?\bmax_ttl=([0-9]+)h\b`).FindAllStringSubmatch(src, -1)
+	if len(m) != 1 {
+		t.Fatalf("pki.sh: %d ssh_host/roles/host writes with max_ttl=<n>h, want 1", len(m))
+	}
+	h, _ := strconv.Atoi(m[0][1])
+	if h*3600 != sshHostRoleMaxTTL {
+		t.Errorf("pki.sh ssh_host/roles/host max_ttl=%dh, sshHostRoleMaxTTL %d s", h, sshHostRoleMaxTTL)
 	}
 }
 

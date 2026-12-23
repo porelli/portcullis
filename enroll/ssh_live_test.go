@@ -181,6 +181,10 @@ func TestLiveSSHVault(t *testing.T) {
 		if life := time.Unix(int64(cert.ValidBefore), 0).Sub(time.Now()); life > time.Hour+time.Minute {
 			t.Errorf("S1 %s: lives %v", name, life)
 		}
+		// Ruling A: Vault backdates ValidAfter (signSkew is never needed).
+		if cert.ValidAfter > uint64(time.Now().Unix()) || cert.ValidBefore <= cert.ValidAfter {
+			t.Errorf("S1 %s: valid %d–%d", name, cert.ValidAfter, cert.ValidBefore)
+		}
 	}
 	rsaPub := "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDMaQ7b2jbNpk1VbLM84Tv0J5vQKX7XpZxS1lkQHkE+2W8BMbZqFSaNzV8jC1Cr+Sb3K0Md7m0Ae4p1eGBQqTGEGl8V/4s4OaLP0Gf3eoRwhETc7Oge2JxzVQc4mRh+o5KTgUJjWbRxrH4PGh9Y2ZTA5LLZWuRZ3A7AnMP2AO6AnQ=="
 	signBody := func(k string, v any) map[string]any {
@@ -290,6 +294,12 @@ func TestLiveSSHVault(t *testing.T) {
 	hc, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(hs.Certificate))
 	if hc.(*ssh.Certificate).CertType != ssh.HostCert || hc.(*ssh.Certificate).KeyId != "pc-host:web-1" {
 		t.Errorf("host certificate %+v", hc)
+	}
+	// Ruling A: the host role's lifetime is exactly sshHostRoleMaxTTL and
+	// Vault backdates ValidAfter.
+	if c := hc.(*ssh.Certificate); c.ValidAfter > uint64(time.Now().Unix()) || c.ValidBefore > uint64(time.Now().Unix())+sshHostRoleMaxTTL+60 ||
+		c.ValidBefore+3600 < uint64(time.Now().Unix())+sshHostRoleMaxTTL {
+		t.Errorf("host certificate valid %d–%d (now %d, role %d s)", c.ValidAfter, c.ValidBefore, time.Now().Unix(), sshHostRoleMaxTTL)
 	}
 
 	// S4d–S4f: the CA keys and checks without sudo.
