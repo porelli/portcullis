@@ -7,6 +7,7 @@ and check_page() (layout / accessibility / CSP / gate-mode static assertions).
 from __future__ import annotations
 
 import os
+import re
 import weakref
 from typing import Iterator
 
@@ -20,6 +21,25 @@ _IGNORE_HTTPS = os.environ.get("E2E_IGNORE_HTTPS_ERRORS") == "1"
 
 # Weak registry to track which pages have console listeners installed
 _pages_with_listeners: weakref.WeakSet[Page] = weakref.WeakSet()
+
+
+def scrub(text: str) -> str:
+    """Scrub one-time tokens and secrets from browser console/error messages.
+
+    Removes:
+      - Query strings and fragments from absolute URLs (https://host/path?x#y → https://host/path)
+      - Query strings and fragments from relative URLs (/path?x#y → /path)
+      - Path segments after /invite/ (/invite/<token> → /invite/<redacted>)
+
+    Returns the scrubbed text.
+    """
+    # Remove query strings and fragments from absolute URLs
+    text = re.sub(r'(https?://[^\s?#]+)[?#]\S*', r'\1', text)
+    # Remove query strings and fragments from relative URLs
+    text = re.sub(r'(/[^\s?#]*)[?#]\S*', r'\1', text)
+    # Redact tokens in /invite/ paths
+    text = re.sub(r'/invite/[^\s/]+', '/invite/<redacted>', text)
+    return text
 
 
 def matrix(pw, engines=("chromium", "webkit"), **ctx_args):
@@ -130,10 +150,18 @@ def check_page(page: Page, name: str, *, gate: bool = False, shoot: bool = True)
     # Check 3: No console errors or CSP violations
     console_errors = getattr(page, "_console_errors", [])
     if console_errors:
-        # Report first error only, truncate if too long
-        first = console_errors[0]
-        msg = first[:200] + "..." if len(first) > 200 else first
-        raise AssertionError(f"{name}: console error or CSP violation: {msg}")
+        if not shoot:
+            # For pages with secrets, report only category + count, never text
+            csp_count = sum(1 for e in console_errors if "Content Security Policy" in e)
+            if csp_count > 0:
+                raise AssertionError(f"{name}: CSP violation ({csp_count} message(s))")
+            else:
+                raise AssertionError(f"{name}: console error or page error ({len(console_errors)} message(s))")
+        else:
+            # Report first error only, truncate if too long
+            first = console_errors[0]
+            msg = first[:200] + "..." if len(first) > 200 else first
+            raise AssertionError(f"{name}: console error or CSP violation: {msg}")
 
     # Check 4 (gate mode): no script elements, no style attributes
     if gate:
@@ -163,13 +191,13 @@ def _install_console_listener(page: Page) -> None:
     setattr(page, "_console_errors", errors)
 
     def on_console(msg):
-        # Record error-level messages and any message mentioning CSP
+        # Record error-level messages and any message mentioning CSP (scrubbed)
         text = msg.text
         if msg.type == "error" or "Content Security Policy" in text:
-            errors.append(text)
+            errors.append(scrub(text))
 
     def on_pageerror(err):
-        errors.append(str(err))
+        errors.append(scrub(str(err)))
 
     page.on("console", on_console)
     page.on("pageerror", on_pageerror)
