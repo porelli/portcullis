@@ -1,0 +1,86 @@
+[package]
+name = "wg"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wg"
+path = "src/main.rs"
+
+# The crate set is the user-approved one (2026-12-23); the controller
+# resolves Cargo.lock with these exact versions. No implementer adds,
+# removes or re-resolves a crate.
+[dependencies]
+# Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
+# gocompat-copies.sh keeps it byte-identical).
+gocompat = { path = "rust-vendor/gocompat" }
+tokio = { version = "=1.55.0", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "signal", "fs"] }
+socket2 = { version = "=0.6.7", features = ["all"] }
+# The WireGuard noise layer (ruling D1 / W4): Mullvad's GotaTun, only its
+# `noise::Tunn` state machine; no device / tun / UAPI module (feature
+# `device` off), ring as its crypto backend (no aws-lc-rs).
+gotatun = { version = "=0.11.0", default-features = false, features = ["ring"] }
+# One userspace TCP/IP interface per role (W6).
+smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv4-fragmentation", "socket-tcp", "socket-udp", "auto-icmp-echo-reply", "async"] }
+# genkey / keypair / the public key (gotatun's version).
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
+getrandom = "=0.2.17"
+# genkey-tls and link-csr (P-256 keys and the CSR signature).
+p256 = { version = "=0.13.2", features = ["ecdsa"] }
+ecdsa = "=0.16.9"
+# The relay token hash; token hex.
+sha2 = "=0.10.9"
+hex = "=0.4.3"
+# The agent scrape client (W10): TLS 1.3 only, ring provider, no tls12,
+# no aws-lc-rs.
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
+# promhttp's gzip and the agent's gzip (pure Rust miniz_oxide backend).
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+# `wg qr` (D17), no image rendering.
+qrcode = { version = "=0.15.0", default-features = false }
+# Key buffers zeroed on drop.
+zeroize = "=1.9.2"
+
+[features]
+# Test-only hooks; refused in release builds (lib.rs).
+test-hooks = []
+# The differential harness's build: Go's `-tags diffharness`. The file
+# clock WG_DIFF_CLOCK_FILE is mandatory. Debug only.
+diffharness = ["test-hooks"]
+
+[dev-dependencies]
+# The integration tests get the test-only hooks; `cargo build` never does.
+wg = { path = ".", features = ["test-hooks"] }
+# The vector files (tests/vectors/*.json).
+serde_json = "=1.0.157"
+# Every emitted DNS message parses (W8), a cross-check only.
+hickory-proto = { version = "=0.26.4", default-features = false, features = ["std"] }
+# `wg qr` decodes to its input (D17), from a greyscale grid (no image).
+rqrr = { version = "=0.11.0", default-features = false }
+
+[profile.release]
+overflow-checks = true
+panic = "unwind"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+get_unwrap = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+unchecked_time_subtraction = "deny"
+mem_forget = "deny"
+dbg_macro = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"

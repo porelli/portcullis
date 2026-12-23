@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>...]
+"""rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>[=<mode>]...]
 
 The file half of rust-image-check.sh, on `docker save` output (the image's
 own layers, so none of the files Docker adds to a container): the image
 holds exactly <binary>, its parent directories and the extra paths; no
-whiteout, device, link or setuid / setgid entry; <binary> is a regular
+whiteout, device, link or setuid / setgid entry — but one exception: an
+extra path given as `<path>=2750` (octal) must be a directory of exactly
+that mode, and it alone may carry the setgid bit (wg's /data: its files
+take the group from it); setuid never passes; <binary> is a regular
 file owned by root that the runtime <uid:gid> can't write; it is a static
 64-bit ELF (no interpreter) with a non-executable stack and full RELRO
 (a PT_GNU_RELRO segment and BIND_NOW, so the GOT is read-only before
@@ -33,8 +36,9 @@ def layers(save_path):
             yield save.extractfile(name).read()
 
 
-def merged(save_path):
-    """path -> TarInfo of the image's filesystem (upper layers win)."""
+def merged(save_path, setgid_dirs=frozenset()):
+    """path -> TarInfo of the image's filesystem (upper layers win). Only
+    the directories in setgid_dirs may carry the setgid bit."""
     files = {}
     for blob in layers(save_path):
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as layer:
@@ -47,7 +51,8 @@ def merged(save_path):
                     continue
                 if not (m.isfile() or m.isdir()):
                     fail(f"{name} is not a plain file or directory (type {m.type!r})")
-                if m.mode & 0o6000:
+                special = m.mode & 0o6000
+                if special and not (special == 0o2000 and m.isdir() and name in setgid_dirs):
                     fail(f"{name} has setuid / setgid bits ({m.mode:o})")
                 data = layer.extractfile(m).read() if m.isfile() else b""
                 files[name] = (m, data)
@@ -100,22 +105,34 @@ def check_elf(binary, elf):
 
 def main(argv):
     if len(argv) < 4:
-        sys.exit("usage: rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>...]")
+        sys.exit("usage: rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>[=<mode>]...]")
     save, binary, runtime = argv[1], argv[2].lstrip("/"), argv[3]
     uid, gid = (int(x) for x in runtime.split(":"))
-    extra = [p.lstrip("/") for p in argv[4:]]
+    extra, modes = [], {}
+    for arg in argv[4:]:
+        path, sep, mode = arg.partition("=")
+        path = path.lstrip("/")
+        extra.append(path)
+        if sep:
+            if mode != "2750":
+                sys.exit(f"rust-image-files.py: {arg}: the only expected mode is 2750 (a setgid data dir)")
+            modes[path] = 0o2750
     allowed = set()
     for p in [binary] + extra:
         parts = p.split("/")
         for i in range(1, len(parts) + 1):
             allowed.add("/".join(parts[:i]))
-    files = merged(save)
+    files = merged(save, frozenset(modes))
     unexpected = sorted(set(files) - allowed)
     if unexpected:
         fail(f"unexpected files in the image: {unexpected[:20]}")
     missing = sorted(p for p in [binary] + extra if p not in files)
     if missing:
         fail(f"missing from the image: {missing}")
+    for path, want in modes.items():
+        m = files[path][0]
+        if not m.isdir() or m.mode & 0o7777 != want:
+            fail(f"{path} is {'a directory' if m.isdir() else 'not a directory'} of mode {m.mode & 0o7777:o}, want a directory of {want:o}")
     m, elf = files[binary]
     if not m.isfile():
         fail(f"{binary} is not a regular file")

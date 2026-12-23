@@ -125,6 +125,7 @@ updates:
     directories:
       - /group-gate
       - /forwarder
+      - /wg
     schedule:
       interval: weekly
     groups:

@@ -495,7 +495,7 @@ jobs:
             [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
             [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
           done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile wg/Dockerfile.rust forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
             if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
           done
           # One Go builder (tag and digest) for every locally built Go service.
@@ -505,8 +505,8 @@ jobs:
             # shellcheck disable=SC2086
             echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
           fi
-          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, later wg/Dockerfile.rust, enroll/Dockerfile.rust).
-          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile"
+          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, wg/Dockerfile.rust, later enroll/Dockerfile.rust).
+          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile wg/Dockerfile.rust"
           # shellcheck disable=SC2086  # a list of paths
           if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
             # shellcheck disable=SC2086
@@ -919,6 +919,81 @@ jobs:
         run: docker build -t portcullis-forwarder:test .
       - name: The image has User 65534:65534, Entrypoint ["/forwarder"], only /forwarder, and runs (no env exit 2; start line, SIGTERM exit 0)
         run: bash .github/ci/forwarder-image.sh portcullis-forwarder:test
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # The Rust wg beside the Go one until the cut-over (plan 2026-12-23-rust-wg):
+  # forwarder-rust's shape plus gate-rust's hardening steps for wg.
+  wg-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's own rustup at wg/rust-toolchain.toml's channel (no rustup on the builder: refused).
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh wg
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('wg/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
+      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
+      # required tests prove they ran.
+      - name: Format check, Clippy, Tests (gocompat)
+        env:
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
+      # group-gate/SECURITY.md's hardening for wg: clippy -D warnings,
+      # [lints] = rust-lints.toml, cargo deny (pinned, sha256; ring the only
+      # TLS crypto provider, no aws-lc-rs).
+      - name: Rust hardening (clippy, lints, cargo deny)
+        run: |
+          bash .github/ci/rust-hardening.sh clippy wg
+          bash .github/ci/rust-hardening.sh lints wg
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny wg
+      - name: Format check, Clippy, Tests (wg)
+        run: bash .github/ci/rust-crate-check.sh wg
+      - name: rust-toolchains-match.sh, gocompat-copies.sh, porting-go-tests.sh wg
+        run: bash .github/ci/rust-toolchains-match.sh && bash .github/ci/gocompat-copies.sh && bash .github/ci/porting-go-tests.sh wg
+      # wg/ is also the Go image's context: Dockerfile.rust.dockerignore.
+      - name: Build Docker image (Dockerfile.rust, BuildKit)
+        run: docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg
+      - name: The image has User 10006:10006, Entrypoint ["/wg"], Cmd ["run"], only /wg and /data (drwxr-s--- 10006/10001)
+        run: bash .github/ci/wg-image.sh portcullis-wg:test
+      # group-gate/SECURITY.md "Container"; /data=2750: the one setgid entry allowed.
+      - name: The image is the static binary alone, non-root
+        env:
+          RUST_IMAGE_ARGS: '["run"]'
+        run: bash .github/ci/rust-image-check.sh portcullis-wg:test 10006:10006 /wg /data=2750
+      # The setgid bit of /data must survive buildah too (Podman builds wg
+      # with it): the same Dockerfile through buildah bud, loaded into
+      # Docker and checked by wg-image.sh.
+      - name: Build with buildah bud; the setgid /data survives
+        run: |
+          command -v buildah >/dev/null || { echo "::error::buildah is not installed on this runner"; exit 1; }
+          sudo buildah bud --layers=false -f wg/Dockerfile.rust -t localhost/portcullis-wg:buildah wg
+          sudo buildah push localhost/portcullis-wg:buildah "docker-archive:$RUNNER_TEMP/wg-buildah.tar:portcullis-wg:buildah"
+          sudo chmod 0644 "$RUNNER_TEMP/wg-buildah.tar"
+          docker load -i "$RUNNER_TEMP/wg-buildah.tar"
+          bash .github/ci/wg-image.sh portcullis-wg:buildah
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -3,7 +3,7 @@
 # tests/lint_rust_ci.sh — ci.yml still runs every Rust hardening check of
 # group-gate/SECURITY.md in its job: gate-rust (fmt, clippy -D warnings,
 # the [lints] table, cargo deny, the fuzz lock and seeds, cargo test, the
-# image checks), gate-fuzz (every target), build-and-test (the running
+# image checks), wg-rust (the same for wg, plus its buildah image), gate-fuzz (every target), build-and-test (the running
 # container). A step merged away or dropped while trimming ci.yml fails
 # here (CI unit-tests).
 set -euo pipefail
@@ -35,6 +35,21 @@ need gate-rust "rust-hardening.sh seeds group-gate"
 need gate-rust "cargo test --locked"
 need gate-rust "gate-image-data.sh portcullis-group-gate:test"
 need gate-rust "rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data"
+need wg-rust "rust-toolchain.sh wg"
+need wg-rust "rust-crate-check.sh rust-shared/gocompat --all-features"
+need wg-rust "rust-hardening.sh clippy wg"
+need wg-rust "rust-hardening.sh lints wg"
+need wg-rust "rust-hardening.sh install-deny"
+need wg-rust "rust-hardening.sh deny wg"
+need wg-rust "rust-crate-check.sh wg"
+need wg-rust "porting-go-tests.sh wg"
+need wg-rust "rust-toolchains-match.sh"
+need wg-rust "gocompat-copies.sh"
+need wg-rust "docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg"
+need wg-rust "wg-image.sh portcullis-wg:test"
+need wg-rust "rust-image-check.sh portcullis-wg:test 10006:10006 /wg /data=2750"
+need wg-rust "buildah bud"
+need wg-rust "wg-image.sh portcullis-wg:buildah"
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"
