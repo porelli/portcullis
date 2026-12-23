@@ -3657,6 +3657,423 @@
     },
     {
       "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_70k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_70k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_270k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_270k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_300k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_300k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_340k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_340k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2264617973223a352c226d61785f64617973223a33302c226d61785f616374697665223a337d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_200k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2264617973223a352c226d61785f64617973223a33302c226d61785f616374697665223a337d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_200k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2264617973223a352c226d61785f64617973223a33302c226d61785f616374697665223a337d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_300k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2264617973223a352c226d61785f64617973223a33302c226d61785f616374697665223a337d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_300k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_small /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 1000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_300k /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "browser \"alice\" 5 30 3",
+      "body": "7b2275736572223a22616c696365222c2264617973223a352c226d61785f64617973223a33302c226d61785f616374697665223a337d",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_ok /internal/browser-certificates",
+      "op": "ok",
+      "pad_char": "",
+      "pad_n": 0,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e312032303120437265617465640d0a43616368652d436f6e74726f6c3a206e6f2d73746f72650d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a203132320d0a0d0a7b22703132223a22415149442f773d3d222c2270617373776f7264223a2250575c7530303363315c7530303365222c2273657269616c223a2230613a3062222c226e6f745f6166746572223a22323032372d30312d30325430323a30343a30355a222c2266696c656e616d65223a22616c6963652e703132227d485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/browser-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
       "body": "7b2275736572223a2261646d696e222c2264617973223a352c226d61785f64617973223a33302c226d61785f616374697665223a337d",
       "chunked": false,
       "header": [
@@ -5514,6 +5931,423 @@
       "pad_char": "",
       "pad_n": 0,
       "response": "485454502f312e312032303120437265617465640d0a43616368652d436f6e74726f6c3a206e6f2d73746f72650d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a203133320d0a0d0a7b226365727469666963617465223a222d2d2d2d2d424547494e2043455254494649434154452d2d2d2d2d5c6e4d4949425c6e2d2d2d2d2d454e442043455254494649434154452d2d2d2d2d5c6e222c2273657269616c223a2231613a3262222c226e6f745f6166746572223a22323032372d30312d30325430323a30343a30355a227d485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_70k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_70k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_270k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_270k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_300k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_300k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_340k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_340k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c22637372223a2278227d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_200k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c22637372223a2278227d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_200k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c22637372223a2278227d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_300k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c22637372223a2278227d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_300k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_small /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 1000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_300k /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates",
+      "wired": true
+    },
+    {
+      "args": "issue \"alice\" \"x\"",
+      "body": "7b2275736572223a22616c696365222c22637372223a2278227d",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_ok /internal/yubikey-certificates",
+      "op": "ok",
+      "pad_char": "",
+      "pad_n": 0,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e312032303120437265617465640d0a43616368652d436f6e74726f6c3a206e6f2d73746f72650d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a203133320d0a0d0a7b226365727469666963617465223a222d2d2d2d2d424547494e2043455254494649434154452d2d2d2d2d5c6e4d4949425c6e2d2d2d2d2d454e442043455254494649434154452d2d2d2d2d5c6e222c2273657269616c223a2231613a3262222c226e6f745f6166746572223a22323032372d30312d30325430323a30343a30355a227d485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
       "tail": "",
       "target": "/internal/yubikey-certificates",
       "wired": true
@@ -7383,6 +8217,423 @@
     },
     {
       "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_70k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_70k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_270k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_270k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_300k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_300k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_340k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_340k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2270726573656e746564223a2278222c22637372223a2278227d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_200k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2270726573656e746564223a2278222c22637372223a2278227d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_200k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2270726573656e746564223a2278222c22637372223a2278227d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_300k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2270726573656e746564223a2278222c22637372223a2278227d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_300k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_small /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 1000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_300k /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "renew \"alice\" \"x\" \"x\"",
+      "body": "7b2275736572223a22616c696365222c2270726573656e746564223a2278222c22637372223a2278227d",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_ok /internal/yubikey-certificates/renew",
+      "op": "ok",
+      "pad_char": "",
+      "pad_n": 0,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e312032303120437265617465640d0a43616368652d436f6e74726f6c3a206e6f2d73746f72650d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a203133320d0a0d0a7b226365727469666963617465223a222d2d2d2d2d424547494e2043455254494649434154452d2d2d2d2d5c6e4d4949425c6e2d2d2d2d2d454e442043455254494649434154452d2d2d2d2d5c6e222c2273657269616c223a2231613a3262222c226e6f745f6166746572223a22323032372d30312d30325430323a30343a30355a227d485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/yubikey-certificates/renew",
+      "wired": true
+    },
+    {
+      "args": "",
       "body": "7b2275736572223a2261646d696e222c2270726573656e746564223a2278222c22637372223a2278227d",
       "chunked": false,
       "header": [
@@ -9240,6 +10491,423 @@
       "pad_char": "",
       "pad_n": 0,
       "response": "485454502f312e3120323034204e6f20436f6e74656e740d0a43616368652d436f6e74726f6c3a206e6f2d73746f72650d0a446174653a202a0d0a0d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_70k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_70k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 70000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_270k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_270k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 270000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_300k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_300k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_bad_340k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_bad_340k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 340000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2273657269616c223a2230313a3032227d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_200k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2273657269616c223a2230313a3032227d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_200k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 200000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2273657269616c223a2230313a3032227d2078",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_trailing_300k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "7b2275736572223a22616c696365222c2273657269616c223a2230313a3032227d2078",
+      "chunked": true,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "chunked_keepalive_trailing_300k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_small /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 1000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "",
+      "body": "78",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_bad_300k /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "a",
+      "pad_n": 300000,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2036380d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a7b226572726f72223a22626f6479206d757374206265206f6e65204a534f4e206f626a65637420776974682074686520646f63756d656e746564206669656c6473227d0a",
+      "tail": "",
+      "target": "/internal/certificates/revoke",
+      "wired": true
+    },
+    {
+      "args": "revoke \"alice\" \"01:02\"",
+      "body": "7b2275736572223a22616c696365222c2273657269616c223a2230313a3032227d",
+      "chunked": false,
+      "header": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "Authorization",
+          "Bearer 0123456789abcdef0123456789abcdef-api"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "keep_alive": true,
+      "listener": "api",
+      "log": "",
+      "method": "POST",
+      "name": "keepalive_expect_ok /internal/certificates/revoke",
+      "op": "ok",
+      "pad_char": "",
+      "pad_n": 0,
+      "response": "485454502f312e312031303020436f6e74696e75650d0a0d0a485454502f312e3120323034204e6f20436f6e74656e740d0a43616368652d436f6e74726f6c3a206e6f2d73746f72650d0a446174653a202a0d0a0d0a485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e3b20636861727365743d7574662d380d0a582d436f6e74656e742d547970652d4f7074696f6e733a206e6f736e6966660d0a446174653a202a0d0a436f6e74656e742d4c656e6774683a2031390d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a3430342070616765206e6f7420666f756e640a",
       "tail": "",
       "target": "/internal/certificates/revoke",
       "wired": true

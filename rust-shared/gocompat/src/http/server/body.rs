@@ -68,6 +68,10 @@ pub(crate) struct BodyState {
     pub(crate) on_hit_eof: bool,
     /// `Request.Trailer`, merged at the end.
     pub(crate) trailer: Option<Header>,
+    /// Bytes the handler read that Go's handler, reading lazily, never
+    /// asked for ([`Body::read_ahead`]): Go's body still holds them, so
+    /// the post-handler reads count them as unread.
+    pub(crate) ahead: i64,
 }
 
 impl BodyState {
@@ -89,6 +93,7 @@ impl BodyState {
             early_close: false,
             on_hit_eof: false,
             trailer,
+            ahead: 0,
         }
     }
 
@@ -97,10 +102,18 @@ impl BodyState {
         !self.saw_eof
     }
 
-    /// Go `body.unreadDataSizeLocked` (transfer.go:997): -1 = unknown.
+    /// Whether Go's body has seen its EOF (`!bodyRemains()`, what the
+    /// expect-continue check and `Close` ask): not while bytes read ahead
+    /// are still in Go's body.
+    pub(crate) fn go_saw_eof(&self) -> bool {
+        self.saw_eof && self.ahead == 0
+    }
+
+    /// Go `body.unreadDataSizeLocked` (transfer.go:997): -1 = unknown;
+    /// the bytes read ahead are Go's unread data.
     pub(crate) fn unread_data_size(&self) -> i64 {
         match self.src {
-            Src::Limited(n) => n,
+            Src::Limited(n) => n.saturating_add(self.ahead),
             _ => -1,
         }
     }
@@ -446,7 +459,12 @@ impl ConnIo {
         }
         let mut err = None;
         let mut hit = false;
-        if st.saw_eof {
+        // The bytes read ahead are still in Go's body (Body::read_ahead):
+        // Go hasn't seen an EOF Rust saw past them, and its reads below
+        // go through them first. (Go 1.27.4's `writeHeader` and
+        // `finishRequest` judge and close `w.reqBody`, the `*body` itself,
+        // whatever the handler set `r.Body` to.)
+        if st.go_saw_eof() {
             // Already saw EOF, so no need going to look for it.
         } else if !st.hdr && st.closing {
             // no trailer and closing the connection next.
@@ -455,7 +473,7 @@ impl ConnIo {
             // Read up to maxPostHandlerReadBytes bytes of the body,
             // looking for EOF (and trailers), so we can re-use this
             // connection.
-            if matches!(st.src, Src::Limited(n) if n > MAX_POST_HANDLER_READ_BYTES) {
+            if st.unread_data_size() > MAX_POST_HANDLER_READ_BYTES {
                 // There was a declared Content-Length, and we have more
                 // bytes remaining than our maxPostHandlerReadBytes
                 // tolerance. So, give up.
@@ -464,7 +482,7 @@ impl ConnIo {
                 // io.CopyN(io.Discard, bodyLocked{b}, max+1): Discard's
                 // ReadFrom reads 8 KiB at a time.
                 let (n, e, h) = self
-                    .discard_body(st, MAX_POST_HANDLER_READ_BYTES.saturating_add(1))
+                    .discard_ahead(st, MAX_POST_HANDLER_READ_BYTES.saturating_add(1))
                     .await;
                 hit = h;
                 st.early_close = true;
@@ -479,7 +497,7 @@ impl ConnIo {
             }
         } else {
             // Fully consume the body (io.Copy).
-            let (_, e, h) = self.discard_body(st, i64::MAX).await;
+            let (_, e, h) = self.discard_ahead(st, i64::MAX).await;
             hit = h;
             err = match e {
                 Some(Err::Eof) => None,
@@ -488,6 +506,22 @@ impl ConnIo {
         }
         st.closed = true;
         (err, hit)
+    }
+
+    /// `io.CopyN(io.Discard, body, n)` from where Go's reader stands: the
+    /// bytes read ahead come first (Rust has them already), then the
+    /// body; the count includes them.
+    async fn discard_ahead(&mut self, st: &mut BodyState, n: i64) -> (i64, Option<Err>, bool) {
+        if st.closed {
+            return self.discard_body(st, n).await;
+        }
+        let used = st.ahead.clamp(0, n.max(0));
+        st.ahead = st.ahead.saturating_sub(used);
+        if used >= n {
+            return (n, None, false);
+        }
+        let (k, e, h) = self.discard_body(st, n.saturating_sub(used)).await;
+        (used.saturating_add(k), e, h)
     }
 
     /// `io.CopyN(io.Discard, bodyLocked{b}, n)` (io.go:363): the count,
@@ -597,6 +631,19 @@ impl Body<'_> {
     /// `MaxBytesReader` on this request calls when its limit is hit.
     pub fn request_too_large(&mut self) {
         self.ex.request_body_limit_hit = true;
+    }
+
+    /// The handler read `n` bytes of the body that Go's handler, reading
+    /// lazily (a `json.Decoder`, say), never asked for: Go's body still
+    /// holds them. The server's checks after the handler then see Go's
+    /// body (its unread size, its EOF) and its drain reads through them
+    /// first.
+    pub fn read_ahead(&mut self, n: u64) {
+        if let Some(st) = self.ex.body.as_mut() {
+            st.ahead = st
+                .ahead
+                .saturating_add(i64::try_from(n).unwrap_or(i64::MAX));
+        }
     }
 }
 

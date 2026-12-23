@@ -610,3 +610,85 @@ func generateInviteFlow(t *testing.T) {
 	}
 	writeVectors(t, "invite_flow", map[string]any{"now": 1766400000, "domain": "example.org", "steps": recs})
 }
+
+// ---------------------------------------------------------------- invite_body
+
+// inviteBodyRecord is one request of invite_body: POST /internal/invites
+// on apiHandler(false) with bodies its decoder stops early in, kept
+// alive (capiNext pipelined after it): after the handler Go's server
+// drains the body from where the decoder stopped (io.LimitReader(r.Body,
+// 4096) leaves r.Body a *body: its unread size, the expect-continue
+// reader's EOF).
+type inviteBodyRecord struct {
+	Name string `json:"name"`
+	capiReq
+	Response string `json:"response"` // hex, Date masked
+	Log      string `json:"log"`      // hex, no timestamps, loopback ports masked
+}
+
+func inviteBodyScript() []inviteBodyRecord {
+	// {api}: the Hub API secret (the replay puts its own in).
+	hub := [][2]string{{"Content-Type", "application/json"}, {"Authorization", "Bearer {api}"}}
+	expect := append(append([][2]string{}, hub...), [2]string{"Expect", "100-continue"})
+	nobody := `{"username":"nobody"}`
+	var out []inviteBodyRecord
+	add := func(name, body string, hdr [][2]string, chunked bool) {
+		hd, n, c, tl := capiBody(body)
+		out = append(out, inviteBodyRecord{Name: name, capiReq: capiReq{Listener: "api", Method: "POST", Target: "/internal/invites",
+			Header: hdr, Body: hd, PadN: n, PadChar: c, Tail: tl, KeepAlive: true, Chunked: chunked}})
+	}
+	bodies := []struct{ name, body string }{
+		{"bad_small", "user=alice"},
+		{"bad_1000", "x" + strings.Repeat("a", 1000)},
+		{"bad_5000", "x" + strings.Repeat("a", 5000)},
+		{"bad_200k", "x" + strings.Repeat("a", 200000)},
+		{"bad_262200", "x" + strings.Repeat("a", 262200)},
+		{"bad_264000", "x" + strings.Repeat("a", 264000)},
+		{"bad_266300", "x" + strings.Repeat("a", 266300)},
+		{"bad_300k", "x" + strings.Repeat("a", 300000)},
+		{"trailing_264000", nobody + " x" + strings.Repeat("a", 264000)},
+		{"ok", nobody},
+		{"ok_ws_5000", nobody + strings.Repeat(" ", 5000)},
+		{"ok_ws_270000", nobody + strings.Repeat(" ", 270000)},
+	}
+	for _, b := range bodies {
+		add(b.name, b.body, hub, false)
+		add("chunked_"+b.name, b.body, hub, true)
+	}
+	for _, b := range []struct{ name, body string }{
+		{"expect_bad_small", "user=alice"},
+		{"expect_bad_1000", "x" + strings.Repeat("a", 1000)},
+		{"expect_ok", nobody},
+		{"expect_ok_ws_5000", nobody + strings.Repeat(" ", 5000)},
+	} {
+		add(b.name, b.body, expect, false)
+		add("chunked_"+b.name, b.body, expect, true)
+	}
+	return out
+}
+
+func generateInviteBody(t *testing.T) {
+	s, _ := testInvites(t)
+	srv := httptest.NewServer(s.apiHandler(false))
+	defer srv.Close()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(lockedWriter{&mu, &buf})
+	log.SetFlags(0)
+	defer func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) }()
+	recs := inviteBodyScript()
+	for i := range recs {
+		mu.Lock()
+		buf.Reset()
+		mu.Unlock()
+		raw := bytes.ReplaceAll(recs[i].bytes(), []byte("{api}"), []byte(testAPISecret))
+		resp := capiRaw(t, strings.TrimPrefix(srv.URL, "http://"), raw)
+		mu.Lock()
+		lines := capiLoopbackPort.ReplaceAll(buf.Bytes(), []byte("127.0.0.1:*"))
+		mu.Unlock()
+		recs[i].Response = hex.EncodeToString(capiMaskDate(resp))
+		recs[i].Log = hex.EncodeToString(lines)
+	}
+	writeVectors(t, "invite_body", map[string]any{"steps": recs})
+}

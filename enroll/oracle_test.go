@@ -124,6 +124,7 @@ var oracleGenerators = []oracleGen{
 	{"client_ip", generateClientIP},
 	{"rate_limit", generateRateLimit},
 	{"invite_flow", generateInviteFlow},
+	{"invite_body", generateInviteBody},
 	{"pages", generatePages},
 	{"x509", generateX509},
 	{"action_user", generateActionUser},

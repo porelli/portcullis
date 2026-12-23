@@ -2186,3 +2186,86 @@ fn invite_flow_matches_go() {
         bad.join("\n")
     );
 }
+
+/// invite_body.json: POST /internal/invites kept alive with bodies its
+/// decoder (io.LimitReader(r.Body, 4096)) stops early in, Content-Length
+/// and chunked, with and without Expect: 100-continue. After the handler
+/// Go's server sees the body from where Go's decoder stopped (its unread
+/// size, the expect-continue reader's EOF): every answer byte (and
+/// whether the pipelined request was served) is Go's.
+#[test]
+fn invite_body_drain_matches_go() {
+    let v = vectors("invite_body");
+    let t = harness();
+    let steps = v["steps"].as_array().unwrap();
+    assert!(steps.len() >= 32, "{}", steps.len());
+    let mut bad = Vec::new();
+    for st in steps {
+        let name = st["name"].as_str().unwrap();
+        let mut body = hx(&st["body"]);
+        let n = st["pad_n"].as_u64().unwrap() as usize;
+        body.extend(st["pad_char"].as_str().unwrap().as_bytes().repeat(n));
+        body.extend(hx(&st["tail"]));
+        let mut req = format!(
+            "{} {} HTTP/1.1\r\nHost: enroll.example.org\r\n",
+            st["method"].as_str().unwrap(),
+            st["target"].as_str().unwrap()
+        )
+        .into_bytes();
+        assert!(st["keep_alive"].as_bool().unwrap());
+        for h in st["header"].as_array().into_iter().flatten() {
+            let val = h[1].as_str().unwrap().replace("{api}", TEST_API_SECRET);
+            req.extend_from_slice(format!("{}: {val}\r\n", h[0].as_str().unwrap()).as_bytes());
+        }
+        if st["chunked"].as_bool().unwrap() {
+            req.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
+            if !body.is_empty() {
+                req.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+                req.extend_from_slice(&body);
+                req.extend_from_slice(b"\r\n");
+            }
+            req.extend_from_slice(b"0\r\n\r\n");
+        } else {
+            req.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+            req.extend_from_slice(&body);
+        }
+        req.extend_from_slice(
+            b"GET /next HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n\r\n",
+        );
+        let before = t.logs.0.lock().unwrap().len();
+        let mut c = TcpStream::connect(t.addr(L::Api)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        // Go's client in the oracle ignores a refused write too.
+        let _ = c.write_all(&req);
+        let mut got = Vec::new();
+        let _ = c.read_to_end(&mut got);
+        let logs = t.logs.0.lock().unwrap()[before..].to_vec();
+        let mine = pattern("\r\nDate: [^\r\n]*\r\n")
+            .replace_all_literal(&got, b"\r\nDate: *\r\n")
+            .unwrap();
+        let want = hx(&st["response"]);
+        if mine != want {
+            bad.push(format!(
+                "{name}: answer\n--- go\n{}\n--- rust\n{}",
+                String::from_utf8_lossy(&want),
+                String::from_utf8_lossy(&mine)
+            ));
+        }
+        let mut lines = Vec::new();
+        for l in logs.split_inclusive(|&b| b == b'\n') {
+            lines.extend_from_slice(l.get(20..).unwrap_or_default());
+        }
+        let lines = pattern(r"127\.0\.0\.1:[0-9]+")
+            .replace_all_literal(&lines, b"127.0.0.1:*")
+            .unwrap();
+        if lines != hx(&st["log"]) {
+            bad.push(format!("{name}: log {}", String::from_utf8_lossy(&lines)));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} differences:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}

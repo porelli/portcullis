@@ -858,8 +858,14 @@ impl InviteService {
             None => Decoder::new(&data, opts),
         };
         let parsed: Result<InviteRequest, _> = dec.decode_into();
+        let ok = parsed.is_ok() && !dec.more();
+        // Go's decoder reads io.LimitReader(r.Body, 4096) lazily: the
+        // rest of what was read here is still in Go's body.
+        body.read_ahead(
+            u64::try_from(data.len().saturating_sub(dec.consumed())).unwrap_or(u64::MAX),
+        );
         let mut r = match parsed {
-            Ok(r) if !dec.more() => r,
+            Ok(r) if ok => r,
             _ => return json_error(400, BAD_BODY),
         };
         let mut ttl: i64 = 0;

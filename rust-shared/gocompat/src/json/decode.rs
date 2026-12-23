@@ -574,6 +574,14 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// How many bytes of the input Go's reader has handed the decoder so
+    /// far (`baseOffset + len(buf)`): where a lazily read body stands when
+    /// the decoder stops, with reads that fill as everywhere in this
+    /// model.
+    pub fn consumed(&self) -> usize {
+        self.s.fetched
+    }
+
     /// Whether a read asked for more than the input had left: for a
     /// reader cut at a limit (`http.MaxBytesReader` over a longer body,
     /// [`Decoder::with_read_error`]), whether Go's reader was asked past

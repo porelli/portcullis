@@ -33,6 +33,7 @@ use enroll::gocompat::http::server::{Body, Ctx, Handler, HandlerFuture, Request}
 use enroll::gocompat::http::{Answer, Body as AnswerBody, Header};
 use enroll::server::{bind, ListenerHandler, Routes, ServeOpts};
 use enroll::vault::{CtxErr, Token, Vault};
+use enroll::vault_auth::VaultAuth;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -208,7 +209,9 @@ fn parse_resp(out: &[u8]) -> Resp {
 fn raw(addr: &str, req: &[u8]) -> Vec<u8> {
     let mut c = TcpStream::connect(addr).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    c.write_all(req).unwrap();
+    // A server that closes without reading the whole body may refuse the
+    // rest (as Go's client in the oracle, the write's error is ignored).
+    let _ = c.write_all(req);
     let mut out = Vec::new();
     let _ = c.read_to_end(&mut out);
     out
@@ -1539,4 +1542,148 @@ fn cert_list_vectors() {
         bad.len(),
         bad.join("\n")
     );
+}
+
+// ---------------------------------------------------------------- the listing's 403 retry
+
+/// A Vault for vaultAuth.do's retry: every AppRole login issues tok-<n>;
+/// the lists answer 403 for the tokens of the first `forbid` logins, else
+/// 404 (no certificate). Requests recorded as "<method> <URI> <token>".
+struct RetryVault {
+    forbid: usize,
+    logins: AtomicUsize,
+    reqs: Mutex<Vec<String>>,
+}
+
+impl Handler for RetryVault {
+    fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, _body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let token = String::from_utf8_lossy(req.header.get(b"X-Vault-Token")).into_owned();
+            let uri = String::from_utf8_lossy(&req.request_uri).into_owned();
+            let method = String::from_utf8_lossy(&req.method).into_owned();
+            self.reqs
+                .lock()
+                .unwrap()
+                .push(format!("{method} {uri} {token}"));
+            let (status, body) = if uri == "/v1/auth/approle/login" {
+                let n = self.logins.fetch_add(1, Ordering::SeqCst) + 1;
+                (
+                    200,
+                    format!(
+                        r#"{{"auth":{{"client_token":"tok-{n}","lease_duration":3600,"renewable":true}}}}"#
+                    ),
+                )
+            } else {
+                let n: usize = token
+                    .strip_prefix("tok-")
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or(0);
+                if n <= self.forbid {
+                    (403, r#"{"errors":["permission denied"]}"#.to_string())
+                } else {
+                    (404, r#"{"errors":[]}"#.to_string())
+                }
+            };
+            let mut header = Header::new();
+            header.set(b"Content-Type", b"application/json");
+            Answer {
+                status,
+                header,
+                body: AnswerBody::Plain(body.into_bytes()),
+            }
+            .into()
+        })
+    }
+}
+
+fn retry_listing(forbid: usize) -> (Resp, Vec<String>, String) {
+    let rt = runtime();
+    let l = rt.block_on(async { bind("127.0.0.1:0") }).unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let fv = Arc::new(RetryVault {
+        forbid,
+        logins: AtomicUsize::new(0),
+        reqs: Mutex::new(Vec::new()),
+    });
+    let h: Arc<dyn Handler> = fv.clone();
+    rt.spawn(async move {
+        let _ = enroll::server::serve(l, h, &ServeOpts::go()).await;
+    });
+    let dir = std::env::temp_dir().join(format!(
+        "enroll-certapi-retry-{forbid}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("role-id"), b"role-1\n").unwrap();
+    std::fs::write(dir.join("secret-id"), b"secret-1").unwrap();
+    let auth = Arc::new(VaultAuth::new(
+        &format!("http://{addr}"),
+        "approle",
+        dir.join("role-id").to_str().unwrap(),
+        dir.join("secret-id").to_str().unwrap(),
+        enroll::vault_auth::system_clock(),
+    ));
+    let ops = CertOps {
+        list_certificates: Some(certapi::list_op(auth)),
+        ..CertOps::default()
+    };
+    let t = harness(ops);
+    let w = t.get_certificates(&hub_auth());
+    let logs = t.logs();
+    drop(t);
+    let _ = std::fs::remove_dir_all(&dir);
+    let reqs = fv.reqs.lock().unwrap().clone();
+    (w, reqs, logs)
+}
+
+/// vaultAuth.do on the listing (issuedCerts, main.go:417): a 403 with
+/// the cached token logs in once more and lists again from pki_int; a
+/// 403 on the retry fails closed (503, nothing listed).
+#[test]
+fn certificates_listing_retries_once_after_403() {
+    let (w, reqs, logs) = retry_listing(1);
+    assert_eq!(w.code, 200, "{}", w.body_str());
+    let v: Value = serde_json::from_slice(&w.body).unwrap();
+    assert!(
+        v.as_array().is_none_or(|a| a.is_empty()),
+        "{}",
+        w.body_str()
+    );
+    assert_eq!(
+        reqs,
+        [
+            "PUT /v1/auth/approle/login ",
+            "GET /v1/pki_int/certs?list=true tok-1",
+            "PUT /v1/auth/approle/login ",
+            "GET /v1/pki_int/certs?list=true tok-2",
+            "GET /v1/pki_file/certs?list=true tok-2",
+        ]
+    );
+    assert_eq!(
+        logs.matches("vault: 403 with cached token, logging in again\n")
+            .count(),
+        1,
+        "{logs}"
+    );
+
+    let (w, reqs, logs) = retry_listing(2);
+    assert_eq!(w.code, 503, "{}", w.body_str());
+    assert_eq!(w.error(), "cannot read the issued certificates from Vault");
+    assert_eq!(
+        reqs,
+        [
+            "PUT /v1/auth/approle/login ",
+            "GET /v1/pki_int/certs?list=true tok-1",
+            "PUT /v1/auth/approle/login ",
+            "GET /v1/pki_int/certs?list=true tok-2",
+        ]
+    );
+    assert_eq!(
+        logs.matches("vault: 403 with cached token, logging in again\n")
+            .count(),
+        1,
+        "{logs}"
+    );
+    assert!(logs.contains("CERTIFICATES api: "), "{logs}");
+    assert!(!logs.contains("tok-"), "{logs}");
 }

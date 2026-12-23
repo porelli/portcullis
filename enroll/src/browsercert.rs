@@ -33,7 +33,8 @@ pub fn cert_kind(mount: &str) -> &'static str {
 
 /// Go `protectedCertName` (browsercert.go:146): admin, portcullis-hub
 /// and every portcullis-* name, after `strings.ToLower(strings.TrimSpace)`
-/// (Go's Unicode lowering: `ADMİN` is not `admin`).
+/// (Go's Unicode lowering: `unicode.ToLower('İ')` is `i`, so `ADMİN` is
+/// `admin`, protected; the vectors in `action_user.json` pin every fold).
 pub fn protected_cert_name(user: &[u8]) -> bool {
     let u = gocompat::strings::to_lower(gocompat::strings::trim_space(user));
     u == crate::invite::BOOTSTRAP_ADMIN

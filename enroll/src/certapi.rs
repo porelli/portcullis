@@ -123,9 +123,10 @@ pub fn api_authorized(req: &Request, secret: &[u8]) -> Result<Authorized<HubBear
 /// [`decode_action`] on bytes already read: `data` is the body as read
 /// through `io.LimitReader(body, max+1)` (so more than `max` bytes means
 /// the body is longer than the cap) and `read_err` the read's error, if
-/// any. Returns the value or the status (413 / 400), and whether Go's
+/// any. Returns the value or the status (413 / 400), whether Go's
 /// `http.MaxBytesReader` was read past its limit (it then calls
-/// `requestTooLarge`: `Connection: close` and no keep-alive).
+/// `requestTooLarge`: `Connection: close` and no keep-alive), and how
+/// many bytes of the body Go's decoder read (where Go's body stands).
 ///
 /// Go reads the body lazily through the decoder; the model replays the
 /// decoder's reads over the same bytes ([`Decoder::short_read`]), so the
@@ -134,7 +135,7 @@ pub fn decode_action_data<T: GoDecode + Default>(
     data: &[u8],
     read_err: Option<&str>,
     max: u64,
-) -> (Result<T, u16>, bool) {
+) -> (Result<T, u16>, bool, usize) {
     let opts = DecodeOpts {
         disallow_unknown_fields: true,
     };
@@ -167,7 +168,7 @@ pub fn decode_action_data<T: GoDecode + Default>(
             Err(e) => Err(status(&e)),
         },
     };
-    (out, limited && dec.short_read())
+    (out, limited && dec.short_read(), dec.consumed())
 }
 
 /// Go `decodeActionMax` (certapi.go:237): `r.Body =
@@ -185,9 +186,14 @@ pub async fn decode_action<T: GoDecode + Default>(
         Some(gocompat::http::io::ReadError::Other(t)) => Some(t.as_str()),
         _ => None,
     };
-    let (out, tripped) = decode_action_data::<T>(&data, read_err, max);
+    let (out, tripped, consumed) = decode_action_data::<T>(&data, read_err, max);
     if tripped {
         body.request_too_large();
+    } else {
+        // Go read lazily: the rest of what was read here is still in
+        // Go's body, which the server judges after the handler (its
+        // unread size, its EOF) and drains from there.
+        body.read_ahead(u64::try_from(data.len().saturating_sub(consumed)).unwrap_or(u64::MAX));
     }
     match out {
         Ok(v) => Ok(v),
@@ -684,6 +690,21 @@ fn user_string(u: &[u8]) -> String {
     String::from_utf8_lossy(u).into_owned()
 }
 
+/// The listing on its own task (Go's goroutine), under the route's panic
+/// guard: only with the bearer's proof.
+fn spawn_list(
+    _auth: &Authorized<HubBearer>,
+    list: ListOp,
+    ctx: &OpCtx,
+) -> oneshot::Receiver<Option<Result<Vec<CertRecord>, OpError>>> {
+    let (tx, rx) = oneshot::channel();
+    let fut = list(ctx.clone());
+    tokio::spawn(async move {
+        let _ = tx.send(caught(ROUTE_CERTIFICATES, fut).await);
+    });
+    rx
+}
+
 impl CertApi {
     pub fn new(api_secret: Zeroizing<Vec<u8>>, ops: CertOps) -> CertApi {
         CertApi {
@@ -705,18 +726,15 @@ impl CertApi {
     /// Go `handleAPICertificates` (invite.go:777): GET
     /// /internal/certificates.
     pub async fn certificates(&self, req: &Request) -> Reply {
-        if let Err(r) = api_authorized(req, &self.api_secret) {
-            return r;
-        }
+        let auth = match api_authorized(req, &self.api_secret) {
+            Ok(a) => a,
+            Err(r) => return r,
+        };
         let Some(list) = self.ops.list_certificates.clone() else {
             return json_error(503, b"certificates unavailable");
         };
         let ctx = OpCtx::with_timeout(&req.ctx, self.list_timeout);
-        let (tx, rx) = oneshot::channel();
-        let fut = list(ctx.clone());
-        tokio::spawn(async move {
-            let _ = tx.send(caught(ROUTE_CERTIFICATES, fut).await);
-        });
+        let rx = spawn_list(&auth, list, &ctx);
         let listing = |e: CtxErr| {
             let mut t = b"listing the certificates: ".to_vec();
             t.extend_from_slice(e.text().as_bytes());

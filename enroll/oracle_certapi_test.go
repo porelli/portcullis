@@ -393,12 +393,34 @@ func capiScript() []capiStep {
 			{"keepalive_at_limit_ws", p.body + strings.Repeat(" ", (64<<10)-len(p.body))},
 			{"keepalive_bad_small", "user=alice"},
 			{"keepalive_ok", p.body},
+			// Long bodies the decoder stops early in: after the handler
+			// Go judges the body (w.reqBody, the *body whatever r.Body
+			// is) from where its decoder stopped: 256 KiB or more unread
+			// (Content-Length) closes, less is drained; a chunked one is
+			// drained up to 256 KiB + 1.
+			{"keepalive_bad_70k", "x" + strings.Repeat("a", 70000)},
+			{"keepalive_bad_270k", "x" + strings.Repeat("a", 270000)},
+			{"keepalive_bad_300k", "x" + strings.Repeat("a", 300000)},
+			{"keepalive_bad_340k", "x" + strings.Repeat("a", 340000)},
+			{"keepalive_trailing_200k", p.body + " x" + strings.Repeat("a", 200000)},
+			{"keepalive_trailing_300k", p.body + " x" + strings.Repeat("a", 300000)},
 		} {
 			st := post(b.name+" "+p.path, p.path, b.body, "ok", hub)
 			st.KeepAlive = true
 			steps = append(steps, st)
 			st.Name = "chunked_" + st.Name
 			st.Chunked = true
+			steps = append(steps, st)
+		}
+		// Expect: 100-continue: Go closes unless its body saw EOF.
+		expect := append(append([][2]string{}, hub...), [2]string{"Expect", "100-continue"})
+		for _, b := range []struct{ name, body string }{
+			{"expect_bad_small", "x" + strings.Repeat("a", 1000)},
+			{"expect_bad_300k", "x" + strings.Repeat("a", 300000)},
+			{"expect_ok", p.body},
+		} {
+			st := post("keepalive_"+b.name+" "+p.path, p.path, b.body, "ok", expect)
+			st.KeepAlive = true
 			steps = append(steps, st)
 		}
 		for i, u := range []string{"admin", "Admin", "ADMİN", "portcullis-hub", "Portcullis-X", " portcullis-enroll ", "portculliſ-hub",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# porting-go-tests.sh <dir> — every Go test of <dir>/*_test.go is mapped in
+# porting-go-tests.sh [--strict] <dir> — every Go test of <dir>/*_test.go is mapped in
 # <dir>/PORTING.md's Go-test table ("## Go test → Rust test mapping"): each
 # `func TestX(` except TestOracle (the vector generator, not a behaviour
 # test) and each literal subtest `t.Run("name"` inside one, listed as
@@ -9,9 +9,18 @@
 # Rust cell, fails. A t.Run whose name isn't a string literal can't be
 # listed: it is printed as a note (the brief's contract covers literals).
 # Fail closed: no test file, no table or zero tests found is a failure.
+# A Rust cell with the word TODO or PARTIAL (a test not ported yet, or
+# ported in part: `PARTIAL (Task N: what is missing)`) is listed; with
+# --strict (or PORTING_STRICT=1) each one fails — CI switches to strict
+# once every task is in (Task 20).
 # CI enroll-rust (enroll); later wg (the forwarder's Go is gone).
 set -euo pipefail
-dir="${1:?usage: porting-go-tests.sh <dir>}"
+strict="${PORTING_STRICT:-0}"
+if [ "${1:-}" = "--strict" ]; then
+  strict=1
+  shift
+fi
+dir="${1:?usage: porting-go-tests.sh [--strict] <dir>}"
 porting="$dir/PORTING.md"
 [ -f "$porting" ] || { echo "porting-go-tests.sh: $porting not found"; exit 1; }
 shopt -s nullglob
@@ -50,16 +59,32 @@ table="$(awk '/^## Go test → Rust test mapping/ { on = 1; next } on && /^## / 
 
 rc=0
 n=0
+open=0
 while IFS= read -r t; do
   n=$((n + 1))
   row="$(printf '%s\n' "$table" | awk -v t="$t" -F'|' '
     { c = $2; gsub(/^[ \t]+|[ \t]+$/, "", c) }
-    c == "`" t "`" { r = $3; gsub(/^[ \t]+|[ \t]+$/, "", r); print (r == "" ? "EMPTY" : "OK"); exit }')"
+    c == "`" t "`" {
+      r = $3; gsub(/^[ \t]+|[ \t]+$/, "", r)
+      if (r == "") print "EMPTY"
+      else if (r ~ /(^|[^A-Za-z])(TODO|PARTIAL)([^A-Za-z]|$)/) print "OPEN " r
+      else print "OK"
+      exit
+    }')"
   case "$row" in
     OK) ;;
+    OPEN\ *)
+      open=$((open + 1))
+      if [ "$strict" = 1 ]; then
+        echo "FAIL: $t is not fully ported: ${row#OPEN }"
+        rc=1
+      else
+        echo "open: $t: ${row#OPEN }"
+      fi
+      ;;
     EMPTY) echo "FAIL: $t has an empty Rust cell in $porting"; rc=1 ;;
     *) echo "FAIL: $t is not in $porting's Go-test table"; rc=1 ;;
   esac
 done <<< "$tests"
-[ "$rc" = 0 ] && echo "porting-go-tests.sh: all $n Go tests of $dir are mapped in $porting"
+[ "$rc" = 0 ] && echo "porting-go-tests.sh: all $n Go tests of $dir are mapped in $porting ($open TODO / PARTIAL)"
 exit "$rc"
