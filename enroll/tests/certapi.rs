@@ -1689,3 +1689,83 @@ fn certificates_listing_retries_once_after_403() {
     assert!(logs.contains("CERTIFICATES api: "), "{logs}");
     assert!(!logs.contains("tok-"), "{logs}");
 }
+
+/// cert_api.json's sweep on the four POST routes: Go's position after
+/// its decoder stops (its bufio.Reader's short reads, the header length,
+/// the error's depth, chunked framing, Expect), found by bisection in the
+/// oracle, and the body lengths around it; every answer byte and whether
+/// the pipelined request was served are Go's (no operation runs).
+#[test]
+fn cert_api_sweep_vectors() {
+    let v = vectors("cert_api");
+    let called = Arc::new(Mutex::new(String::new()));
+    let t = harness_secret(
+        API_SECRET,
+        vector_ops(Arc::new(Mutex::new("ok".to_string())), called.clone()),
+        None,
+    );
+    let sweep = v["sweep"].as_array().unwrap();
+    assert!(sweep.len() > 1000, "{}", sweep.len());
+    let mut bad = Vec::new();
+    for st in sweep {
+        // Up to three sends, as the oracle retried: a direct socket read
+        // of a large room (from about 64 KiB into the body) returns what
+        // TCP has delivered so far, so a rare send reads less there.
+        let want = hx(&st["response"]);
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got = sweep_send(&t.api, st, API_SECRET);
+            if date_mask(&got) == want {
+                break;
+            }
+        }
+        if date_mask(&got) != want {
+            bad.push(format!(
+                "{}: kept {} (Go {})",
+                st["name"].as_str().unwrap(),
+                got.windows(23)
+                    .any(|w| w == b"\r\n\r\n404 page not found\n"),
+                st["kept"]
+            ));
+        }
+    }
+    assert!(called.lock().unwrap().is_empty(), "an operation ran");
+    assert!(
+        bad.is_empty(),
+        "{} of {} differ:\n{}",
+        bad.len(),
+        sweep.len(),
+        bad.join("\n")
+    );
+}
+
+/// A sweep record's request (oracle_bodysweep_test.go `sweepRecord.bytes`),
+/// sent in one write; the answer read to the end.
+fn sweep_send(addr: &str, st: &Value, secret: &str) -> Vec<u8> {
+    let mut body = st["head"].as_str().unwrap().as_bytes().to_vec();
+    body.extend(b"a".repeat(st["an"].as_u64().unwrap() as usize));
+    body.extend(st["mid"].as_str().unwrap().as_bytes());
+    body.extend(b"b".repeat(st["bn"].as_u64().unwrap() as usize));
+    let mut req = format!(
+        "POST {} HTTP/1.1\r\nHost: enroll.example.org\r\nContent-Type: application/json\r\nAuthorization: Bearer {secret}\r\n",
+        st["path"].as_str().unwrap()
+    )
+    .into_bytes();
+    let pad = st["pad"].as_u64().unwrap() as usize;
+    if pad > 0 {
+        req.extend(format!("X-Pad: {}\r\n", "p".repeat(pad)).as_bytes());
+    }
+    if st["expect"].as_bool().unwrap() {
+        req.extend(b"Expect: 100-continue\r\n");
+    }
+    if st["chunked"].as_bool().unwrap() {
+        req.extend(format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len()).as_bytes());
+        req.extend(&body);
+        req.extend(b"\r\n0\r\n\r\n");
+    } else {
+        req.extend(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+        req.extend(&body);
+    }
+    req.extend(b"GET /next HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n\r\n");
+    raw(addr, &req)
+}

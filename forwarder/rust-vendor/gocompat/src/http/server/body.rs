@@ -68,10 +68,6 @@ pub(crate) struct BodyState {
     pub(crate) on_hit_eof: bool,
     /// `Request.Trailer`, merged at the end.
     pub(crate) trailer: Option<Header>,
-    /// Bytes the handler read that Go's handler, reading lazily, never
-    /// asked for ([`Body::read_ahead`]): Go's body still holds them, so
-    /// the post-handler reads count them as unread.
-    pub(crate) ahead: i64,
 }
 
 impl BodyState {
@@ -93,7 +89,6 @@ impl BodyState {
             early_close: false,
             on_hit_eof: false,
             trailer,
-            ahead: 0,
         }
     }
 
@@ -102,18 +97,10 @@ impl BodyState {
         !self.saw_eof
     }
 
-    /// Whether Go's body has seen its EOF (`!bodyRemains()`, what the
-    /// expect-continue check and `Close` ask): not while bytes read ahead
-    /// are still in Go's body.
-    pub(crate) fn go_saw_eof(&self) -> bool {
-        self.saw_eof && self.ahead == 0
-    }
-
-    /// Go `body.unreadDataSizeLocked` (transfer.go:997): -1 = unknown;
-    /// the bytes read ahead are Go's unread data.
+    /// Go `body.unreadDataSizeLocked` (transfer.go:997): -1 = unknown.
     pub(crate) fn unread_data_size(&self) -> i64 {
         match self.src {
-            Src::Limited(n) => n.saturating_add(self.ahead),
+            Src::Limited(n) => n,
             _ => -1,
         }
     }
@@ -459,12 +446,7 @@ impl ConnIo {
         }
         let mut err = None;
         let mut hit = false;
-        // The bytes read ahead are still in Go's body (Body::read_ahead):
-        // Go hasn't seen an EOF Rust saw past them, and its reads below
-        // go through them first. (Go 1.27.4's `writeHeader` and
-        // `finishRequest` judge and close `w.reqBody`, the `*body` itself,
-        // whatever the handler set `r.Body` to.)
-        if st.go_saw_eof() {
+        if st.saw_eof {
             // Already saw EOF, so no need going to look for it.
         } else if !st.hdr && st.closing {
             // no trailer and closing the connection next.
@@ -473,7 +455,7 @@ impl ConnIo {
             // Read up to maxPostHandlerReadBytes bytes of the body,
             // looking for EOF (and trailers), so we can re-use this
             // connection.
-            if st.unread_data_size() > MAX_POST_HANDLER_READ_BYTES {
+            if matches!(st.src, Src::Limited(n) if n > MAX_POST_HANDLER_READ_BYTES) {
                 // There was a declared Content-Length, and we have more
                 // bytes remaining than our maxPostHandlerReadBytes
                 // tolerance. So, give up.
@@ -482,7 +464,7 @@ impl ConnIo {
                 // io.CopyN(io.Discard, bodyLocked{b}, max+1): Discard's
                 // ReadFrom reads 8 KiB at a time.
                 let (n, e, h) = self
-                    .discard_ahead(st, MAX_POST_HANDLER_READ_BYTES.saturating_add(1))
+                    .discard_body(st, MAX_POST_HANDLER_READ_BYTES.saturating_add(1))
                     .await;
                 hit = h;
                 st.early_close = true;
@@ -497,7 +479,7 @@ impl ConnIo {
             }
         } else {
             // Fully consume the body (io.Copy).
-            let (_, e, h) = self.discard_ahead(st, i64::MAX).await;
+            let (_, e, h) = self.discard_body(st, i64::MAX).await;
             hit = h;
             err = match e {
                 Some(Err::Eof) => None,
@@ -506,22 +488,6 @@ impl ConnIo {
         }
         st.closed = true;
         (err, hit)
-    }
-
-    /// `io.CopyN(io.Discard, body, n)` from where Go's reader stands: the
-    /// bytes read ahead come first (Rust has them already), then the
-    /// body; the count includes them.
-    async fn discard_ahead(&mut self, st: &mut BodyState, n: i64) -> (i64, Option<Err>, bool) {
-        if st.closed {
-            return self.discard_body(st, n).await;
-        }
-        let used = st.ahead.clamp(0, n.max(0));
-        st.ahead = st.ahead.saturating_sub(used);
-        if used >= n {
-            return (n, None, false);
-        }
-        let (k, e, h) = self.discard_body(st, n.saturating_sub(used)).await;
-        (used.saturating_add(k), e, h)
     }
 
     /// `io.CopyN(io.Discard, bodyLocked{b}, n)` (io.go:363): the count,
@@ -631,19 +597,6 @@ impl Body<'_> {
     /// `MaxBytesReader` on this request calls when its limit is hit.
     pub fn request_too_large(&mut self) {
         self.ex.request_body_limit_hit = true;
-    }
-
-    /// The handler read `n` bytes of the body that Go's handler, reading
-    /// lazily (a `json.Decoder`, say), never asked for: Go's body still
-    /// holds them. The server's checks after the handler then see Go's
-    /// body (its unread size, its EOF) and its drain reads through them
-    /// first.
-    pub fn read_ahead(&mut self, n: u64) {
-        if let Some(st) = self.ex.body.as_mut() {
-            st.ahead = st
-                .ahead
-                .saturating_add(i64::try_from(n).unwrap_or(i64::MAX));
-        }
     }
 }
 
@@ -827,6 +780,40 @@ pub async fn read_all<R: AsyncGoReader + ?Sized>(
             len = 0;
             next = next.saturating_add(next.checked_div(2).unwrap_or(0));
         }
+    }
+}
+
+/// Go `json.NewDecoder(r)` over a reader read lazily, as Go's decoder
+/// reads it: `f` runs the decode (`Decode`, `More`, ...) on a
+/// [`crate::json::Decoder::with_reads`] decoder over every `Read` so far;
+/// when it fetches past them, the reader is read once more with exactly
+/// that fetch's room (Go's `d.rd.Read(d.buf[len(d.buf):cap(d.buf)])`) and
+/// `f` runs again from the start. The reader is never read further than
+/// Go's decoder reads it: the bytes left in the body, their count and
+/// where it stands are Go's (its `bufio.Reader`'s short reads, chunked
+/// framing and `MaxBytesReader` / `LimitReader` caps included, since
+/// they are the real readers'). Every buffer is zeroed when dropped.
+pub async fn decode_lazily<R, X, F>(r: &mut R, opts: crate::json::DecodeOpts, mut f: F) -> X
+where
+    R: AsyncGoReader + ?Sized,
+    F: FnMut(&mut crate::json::Decoder<'_>) -> X,
+{
+    let mut data: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+    let mut reads: Vec<crate::json::GoRead> = Vec::new();
+    loop {
+        let room = {
+            let mut dec = crate::json::Decoder::with_reads(&data, &reads, opts);
+            let out = f(&mut dec);
+            match dec.wants_read() {
+                None => return out,
+                Some(room) => room,
+            }
+        };
+        let mut buf = Zeroizing::new(vec![0u8; room]);
+        let (n, err) = r.read(&mut buf).await;
+        let n = n.min(room);
+        zeroizing_extend(&mut data, buf.get(..n).unwrap_or_default());
+        reads.push((n, err));
     }
 }
 

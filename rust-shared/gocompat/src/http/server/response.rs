@@ -493,9 +493,7 @@ impl W<'_> {
         // If the client wanted a 100-continue but we never sent it to
         // them (or, more strictly: we never finished reading their
         // request body), don't reuse this connection.
-        // (`w.reqBody.bodyRemains()` as Go's body stands: not at its EOF
-        // while bytes are read ahead.)
-        if self.ex.ec.is_some() && self.ex.body.as_ref().is_some_and(|b| !b.go_saw_eof()) {
+        if self.ex.ec.is_some() && self.ex.body.as_ref().is_some_and(|b| b.body_remains()) {
             self.ex.resp.close_after_reply = true;
         }
 

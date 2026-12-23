@@ -827,36 +827,56 @@ fn unmarshal_sized_numbers_and_any() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// `Decoder::short_read`: set once a fetch asks for more than the input
-/// has left (the moment Go's `http.MaxBytesReader` over a longer body
-/// trips), never while every fetch is filled.
+/// `Decoder::with_reads`: each fetch takes the next recorded read (short
+/// ones included, an error with bytes kept for the next read), a fetch
+/// past them stops the decode with the room of Go's next read.
 #[test]
-fn decoder_short_read() {
+fn decoder_with_reads() {
+    use gocompat::http::io::ReadError;
+    use gocompat::json::GoRead;
     let opts = DecodeOpts::default();
-    // A 64-byte object fills the first 64-byte fetch exactly.
-    let obj = format!("{{\"a\":\"{}\"}}", "x".repeat(56));
-    assert_eq!(obj.len(), 64);
-    let mut d = Decoder::new(obj.as_bytes(), opts);
+    let obj = br#"{"a":"xyz"}"#;
+    // No read yet: the first fetch wants Go's initial 64-byte buffer.
+    let reads: Vec<GoRead> = Vec::new();
+    let mut d = Decoder::with_reads(b"", &reads, opts);
+    let _ = d.decode_into::<Value>();
+    assert_eq!(d.wants_read(), Some(64));
+    // A short read of 4 bytes, then the rest with EOF: the value decodes;
+    // Go's fetch drops an error that comes with bytes, so looking for the
+    // next value reads once more, and that read's EOF ends the stream.
+    let reads: Vec<GoRead> = vec![(4, None), (7, Some(ReadError::Eof))];
+    let mut d = Decoder::with_reads(obj, &reads, opts);
     let _: Value = d.decode_into().unwrap();
-    assert!(!d.short_read(), "a filled fetch is not short");
-    // Looking for the next value asks for more: short.
+    assert_eq!(d.wants_read(), None);
+    let _ = d.decode_raw();
+    assert!(d.wants_read().is_some(), "Go reads again for the EOF");
+    let reads: Vec<GoRead> = vec![
+        (4, None),
+        (7, Some(ReadError::Eof)),
+        (0, Some(ReadError::Eof)),
+    ];
+    let mut d = Decoder::with_reads(obj, &reads, opts);
+    let _: Value = d.decode_into().unwrap();
     assert_eq!(d.decode_raw(), Err(DecodeError::Eof));
-    assert!(d.short_read());
-    // A small body is short at its first fetch.
-    let mut d = Decoder::new(b"{}", opts);
-    let _: Value = d.decode_into().unwrap();
-    assert!(d.short_read());
-    // Cut at a limit: the read error comes with the short fetch.
-    let long = format!("{{\"a\":\"{}\"}}", "x".repeat(200));
-    let mut d = Decoder::with_read_error(
-        &long.as_bytes()[..100],
-        opts,
-        "http: request body too large",
-    );
+    assert_eq!(d.wants_read(), None);
+    // The second read's room is what is left of the 64-byte buffer.
+    let reads: Vec<GoRead> = vec![(4, None)];
+    let mut d = Decoder::with_reads(&obj[..4], &reads, opts);
+    let _ = d.decode_into::<Value>();
+    assert_eq!(d.wants_read(), Some(60));
+    // A read error with no bytes is the decode's error.
+    let reads: Vec<GoRead> = vec![
+        (4, None),
+        (
+            0,
+            Some(ReadError::Other("http: request body too large".into())),
+        ),
+    ];
+    let mut d = Decoder::with_reads(&obj[..4], &reads, opts);
     let r: Result<Value, _> = d.decode_into();
     assert_eq!(
         r.err(),
         Some(DecodeError::Io("http: request body too large".into()))
     );
-    assert!(d.short_read());
+    assert_eq!(d.wants_read(), None);
 }

@@ -690,5 +690,7 @@ func generateInviteBody(t *testing.T) {
 		recs[i].Response = hex.EncodeToString(capiMaskDate(resp))
 		recs[i].Log = hex.EncodeToString(lines)
 	}
-	writeVectors(t, "invite_body", map[string]any{"steps": recs})
+	sweep := bodySweep(t, strings.TrimPrefix(srv.URL, "http://"), "/internal/invites", `{"username":"`, testAPISecret,
+		sweepConfigs([]int{2000, 3000, 3900, 4600}, []int{0}))
+	writeVectors(t, "invite_body", map[string]any{"api_secret": testAPISecret, "steps": recs, "sweep": sweep})
 }

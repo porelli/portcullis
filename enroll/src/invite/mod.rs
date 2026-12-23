@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 use gocompat::http::cookie::{self, Cookie, SameSite};
 use gocompat::http::server::{self as gserver, Body, Reply, Request};
 use gocompat::http::{Answer, Body as AnswerBody, Header};
-use gocompat::json::{marshal, DecodeOpts, Decoder, GoStr};
+use gocompat::json::{marshal, DecodeOpts, GoStr};
 use gocompat::url::{values_get, Values};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -849,21 +849,18 @@ impl InviteService {
                 return r;
             }
         }
-        let (data, rerr) = gserver::read_all(&mut gserver::Limit::new(&mut *body, 4096)).await;
         let opts = DecodeOpts {
             disallow_unknown_fields: true,
         };
-        let mut dec = match rerr {
-            Some(_) => Decoder::with_read_error(&data, opts, "read error"),
-            None => Decoder::new(&data, opts),
-        };
-        let parsed: Result<InviteRequest, _> = dec.decode_into();
-        let ok = parsed.is_ok() && !dec.more();
-        // Go's decoder reads io.LimitReader(r.Body, 4096) lazily: the
-        // rest of what was read here is still in Go's body.
-        body.read_ahead(
-            u64::try_from(data.len().saturating_sub(dec.consumed())).unwrap_or(u64::MAX),
-        );
+        // json.NewDecoder(io.LimitReader(r.Body, 4096)), read as Go's
+        // decoder reads it (what it leaves in the body is Go's).
+        let mut lr = gserver::Limit::new(&mut *body, 4096);
+        let (parsed, ok) = gserver::decode_lazily(&mut lr, opts, |dec| {
+            let parsed: Result<InviteRequest, _> = dec.decode_into();
+            let ok = parsed.is_ok() && !dec.more();
+            (parsed, ok)
+        })
+        .await;
         let mut r = match parsed {
             Ok(r) if ok => r,
             _ => return json_error(400, BAD_BODY),

@@ -130,46 +130,16 @@ pub fn api_authorized(req: &Request, secret: &[u8]) -> Result<Authorized<HubBear
 
 // ---------------------------------------------------------------- body
 
-/// [`decode_action`] on bytes already read: `data` is the body as read
-/// through `io.LimitReader(body, max+1)` (so more than `max` bytes means
-/// the body is longer than the cap) and `read_err` the read's error, if
-/// any. Returns the value or the status (413 / 400), whether Go's
-/// `http.MaxBytesReader` was read past its limit (it then calls
-/// `requestTooLarge`: `Connection: close` and no keep-alive), and how
-/// many bytes of the body Go's decoder read (where Go's body stands).
-///
-/// Go reads the body lazily through the decoder; the model replays the
-/// decoder's reads over the same bytes ([`Decoder::short_read`]), so the
-/// decision and the limit trip are Go's for the same input.
-pub fn decode_action_data<T: GoDecode + Default>(
-    data: &[u8],
-    read_err: Option<&str>,
-    max: u64,
-) -> (Result<T, u16>, bool, usize) {
-    let opts = DecodeOpts {
-        disallow_unknown_fields: true,
+/// The decode of [`decode_action`] on Go's decoder: one value, then
+/// `Decode(&extra)` must be `io.EOF`; the status of a refusal is 413 when
+/// the error is the `MaxBytesReader`'s (`errors.As(err,
+/// &*http.MaxBytesError)`), else 400.
+pub fn decode_action_with<T: GoDecode + Default>(dec: &mut Decoder<'_>) -> Result<T, u16> {
+    let status = |e: &DecodeError| match e {
+        DecodeError::Io(t) if t == gocompat::http::io::MAX_BYTES_ERROR => 413,
+        _ => 400,
     };
-    let cap = usize::try_from(max).unwrap_or(usize::MAX);
-    let limited = data.len() > cap;
-    let mut dec = if limited {
-        Decoder::with_read_error(
-            data.get(..cap).unwrap_or_default(),
-            opts,
-            gocompat::http::io::MAX_BYTES_ERROR,
-        )
-    } else if let Some(e) = read_err {
-        Decoder::with_read_error(data, opts, e)
-    } else {
-        Decoder::new(data, opts)
-    };
-    let status = |e: &DecodeError| {
-        if limited && matches!(e, DecodeError::Io(_)) {
-            413
-        } else {
-            400
-        }
-    };
-    let out = match dec.decode_into::<T>() {
+    match dec.decode_into::<T>() {
         Err(e) => Err(status(&e)),
         Ok(v) => match dec.decode_raw() {
             Err(DecodeError::Eof) => Ok(v),
@@ -177,8 +147,7 @@ pub fn decode_action_data<T: GoDecode + Default>(
             Ok(_) => Err(400),
             Err(e) => Err(status(&e)),
         },
-    };
-    (out, limited && dec.short_read(), dec.consumed())
+    }
 }
 
 /// Go `decodeActionMax` (certapi.go:237): `r.Body =
@@ -186,25 +155,22 @@ pub fn decode_action_data<T: GoDecode + Default>(
 /// unknown field, nothing but whitespace after it) else 400 "body must be
 /// one JSON object with the documented fields", past `max` 413 "request
 /// too large".
+///
+/// The body is read as Go's decoder reads it, read by read
+/// ([`gserver::decode_lazily`] through [`gserver::MaxBytes`]): the
+/// decision, the limit's trip (`requestTooLarge`: `Connection: close`)
+/// and what is left in the body for the server after the handler (its
+/// unread size, its EOF, the drain) are Go's. Every request-body JSON
+/// decode of enroll (nodes, ssh) goes through here.
 pub async fn decode_action<T: GoDecode + Default>(
     body: &mut Body<'_>,
     max: u64,
 ) -> Result<T, Reply> {
-    let (data, err) =
-        gserver::read_all(&mut gserver::Limit::new(&mut *body, max.saturating_add(1))).await;
-    let read_err = match &err {
-        Some(gocompat::http::io::ReadError::Other(t)) => Some(t.as_str()),
-        _ => None,
+    let opts = DecodeOpts {
+        disallow_unknown_fields: true,
     };
-    let (out, tripped, consumed) = decode_action_data::<T>(&data, read_err, max);
-    if tripped {
-        body.request_too_large();
-    } else {
-        // Go read lazily: the rest of what was read here is still in
-        // Go's body, which the server judges after the handler (its
-        // unread size, its EOF) and drains from there.
-        body.read_ahead(u64::try_from(data.len().saturating_sub(consumed)).unwrap_or(u64::MAX));
-    }
+    let mut mb = gserver::MaxBytes::new(&mut *body, max);
+    let out = gserver::decode_lazily(&mut mb, opts, |dec| decode_action_with::<T>(dec)).await;
     match out {
         Ok(v) => Ok(v),
         Err(413) => Err(json_error(413, b"request too large")),

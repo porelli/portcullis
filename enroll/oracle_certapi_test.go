@@ -615,7 +615,14 @@ func generateCertAPI(t *testing.T) {
 		mu.Unlock()
 		recs = append(recs, capiRecord{capiStep: st, Response: hex.EncodeToString(capiMaskDate(resp)), Log: hex.EncodeToString(lg), Args: a})
 	}
-	writeVectors(t, "cert_api", map[string]any{"timeout_ms": capiTimeoutMs, "api_secret": testAPISecret, "steps": recs})
+	// The body sweep on every POST route (bad bodies: no operation runs).
+	wire()
+	var sweep []sweepRecord
+	for _, p := range capiPaths {
+		sweep = append(sweep, bodySweep(t, strings.TrimPrefix(servers["api"].URL, "http://"), p.path, `{"user":"`, testAPISecret,
+			sweepConfigs([]int{2500, 4096, 5000, 7000}, []int{0, 40000}))...)
+	}
+	writeVectors(t, "cert_api", map[string]any{"timeout_ms": capiTimeoutMs, "api_secret": testAPISecret, "steps": recs, "sweep": sweep})
 }
 
 type lockedWriter struct {

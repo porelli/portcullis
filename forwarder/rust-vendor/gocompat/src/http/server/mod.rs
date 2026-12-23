@@ -50,7 +50,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 
 pub use body::{
-    parse_form, read_all, AsyncGoReader, Body, Limit, MaxBytes, ERR_BODY_READ_AFTER_CLOSE,
+    decode_lazily, parse_form, read_all, AsyncGoReader, Body, Limit, MaxBytes,
+    ERR_BODY_READ_AFTER_CLOSE,
 };
 pub use conn_io::Ctx;
 pub use request::Request;

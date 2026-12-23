@@ -277,6 +277,10 @@ fn start(
 }
 
 fn harness_with(f: impl FnOnce(InviteService) -> InviteService) -> T {
+    harness_secret_with(TEST_API_SECRET, f)
+}
+
+fn harness_secret_with(api_secret: &str, f: impl FnOnce(InviteService) -> InviteService) -> T {
     let guard = serial();
     let logs = Sink(Arc::new(Mutex::new(Vec::new())));
     enroll::gocompat::log::set_output(Some(Box::new(logs.clone())));
@@ -300,7 +304,7 @@ fn harness_with(f: impl FnOnce(InviteService) -> InviteService) -> T {
     let svc = InviteService::new(InviteDeps {
         domain: b"example.org".to_vec(),
         client_secret: Zeroizing::new(TEST_SECRET.as_bytes().to_vec()),
-        api_secret: Zeroizing::new(TEST_API_SECRET.as_bytes().to_vec()),
+        api_secret: Zeroizing::new(api_secret.as_bytes().to_vec()),
         directory: dir.clone(),
         protected,
         keycloak: kc.clone(),
@@ -2268,4 +2272,77 @@ fn invite_body_drain_matches_go() {
         bad.len(),
         bad.join("\n")
     );
+}
+
+/// invite_body.json's sweep: Go's own position after its decoder stops
+/// (its bufio.Reader's short reads, the 4 KiB LimitReader), found per
+/// header pad, error depth, framing and Expect by bisection in the
+/// oracle, and the body lengths around it; every answer byte and whether
+/// the pipelined request was served are Go's.
+#[test]
+fn invite_body_sweep_matches_go() {
+    let v = vectors("invite_body");
+    let secret = v["api_secret"].as_str().unwrap().to_string();
+    let t = harness_secret_with(&secret, |s| s);
+    let sweep = v["sweep"].as_array().unwrap();
+    assert!(sweep.len() > 250, "{}", sweep.len());
+    let mut bad = Vec::new();
+    for st in sweep {
+        let got = sweep_send(t.addr(L::Api), st, &secret);
+        let mine = pattern("\r\nDate: [^\r\n]*\r\n")
+            .replace_all_literal(&got, b"\r\nDate: *\r\n")
+            .unwrap();
+        if mine != hx(&st["response"]) {
+            bad.push(format!(
+                "{}: kept {} (Go {})",
+                st["name"].as_str().unwrap(),
+                got.windows(23)
+                    .any(|w| w == b"\r\n\r\n404 page not found\n"),
+                st["kept"]
+            ));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} of {} differ:\n{}",
+        bad.len(),
+        sweep.len(),
+        bad.join("\n")
+    );
+}
+
+/// A sweep record's request (oracle_bodysweep_test.go `sweepRecord.bytes`),
+/// sent in one write; the answer read to the end.
+fn sweep_send(addr: &str, st: &Value, secret: &str) -> Vec<u8> {
+    let mut body = st["head"].as_str().unwrap().as_bytes().to_vec();
+    body.extend(b"a".repeat(st["an"].as_u64().unwrap() as usize));
+    body.extend(st["mid"].as_str().unwrap().as_bytes());
+    body.extend(b"b".repeat(st["bn"].as_u64().unwrap() as usize));
+    let mut req = format!(
+        "POST {} HTTP/1.1\r\nHost: enroll.example.org\r\nContent-Type: application/json\r\nAuthorization: Bearer {secret}\r\n",
+        st["path"].as_str().unwrap()
+    )
+    .into_bytes();
+    let pad = st["pad"].as_u64().unwrap() as usize;
+    if pad > 0 {
+        req.extend(format!("X-Pad: {}\r\n", "p".repeat(pad)).as_bytes());
+    }
+    if st["expect"].as_bool().unwrap() {
+        req.extend(b"Expect: 100-continue\r\n");
+    }
+    if st["chunked"].as_bool().unwrap() {
+        req.extend(format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len()).as_bytes());
+        req.extend(&body);
+        req.extend(b"\r\n0\r\n\r\n");
+    } else {
+        req.extend(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+        req.extend(&body);
+    }
+    req.extend(b"GET /next HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n\r\n");
+    let mut c = TcpStream::connect(addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let _ = c.write_all(&req);
+    let mut got = Vec::new();
+    let _ = c.read_to_end(&mut got);
+    got
 }

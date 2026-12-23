@@ -9,9 +9,11 @@
 //! The syntax pass is iterative (Go recurses): nesting is bounded by Go's
 //! 10000 (`maxNestingDepth`, jsontext/state.go:53) without using the
 //! stack. The read buffer follows Go's growth (`fetch`, jsontext/decode.go:175)
-//! for a reader that fills every read (a `bytes.Reader`), so the error
-//! texts that quote the buffered input are Go's for such a reader. Under
-//! another reader's chunking Go's texts AND offsets can differ: see
+//! for a reader that fills every read (a `bytes.Reader`, [`Decoder::new`])
+//! or for the reads a real reader returned ([`Decoder::with_reads`],
+//! driven by `http::server::decode_lazily`), so the error texts that
+//! quote the buffered input are Go's for that reader. Under another
+//! reader's chunking Go's texts AND offsets can differ: see
 //! [`DecodeError::text`].
 
 use super::value::{GoMap, GoTime, Number, Slice, Value};
@@ -152,10 +154,19 @@ struct Stream<'a> {
     base: usize,
     prev_start: usize,
     prev_end: usize,
-    /// A fetch asked for more bytes than `data` had left (Go's reader was
-    /// asked past the input's end).
-    short: bool,
+    /// The reader's reads as they came ([`Decoder::with_reads`]): each
+    /// fetch takes the next one, in place of a read that fills.
+    reads: Option<&'a [GoRead]>,
+    next_read: usize,
+    /// A fetch found no read left: the room Go's next `Read` gets (the
+    /// decode is void; read once more and decode again).
+    want: Option<usize>,
 }
+
+/// One `Read` of Go's reader as it returned: the count and the error that
+/// came with it (Go's `fetch` keeps the bytes and drops the error, which
+/// the reader returns again on its next read).
+pub type GoRead = (usize, Option<crate::http::io::ReadError>);
 
 impl Stream<'_> {
     fn buf(&self, pos: usize) -> &[u8] {
@@ -186,10 +197,39 @@ impl Stream<'_> {
         self.base = self.prev_start;
         let used = self.fetched.saturating_sub(self.base);
         let room = self.cap.saturating_sub(used);
-        let n = room.min(self.data.len().saturating_sub(self.fetched));
-        if n < room {
-            self.short = true;
+        if let Some(reads) = self.reads {
+            // Read more data into the internal buffer: Go's loop, one
+            // recorded read at a time.
+            loop {
+                if self.want.is_some() {
+                    return Err(ReadErr::Io);
+                }
+                let Some((k, e)) = reads.get(self.next_read) else {
+                    self.want = Some(room);
+                    return Err(ReadErr::Io);
+                };
+                self.next_read = add(self.next_read, 1);
+                let n = (*k)
+                    .min(room)
+                    .min(self.data.len().saturating_sub(self.fetched));
+                if n > 0 {
+                    // ignore errors if any bytes are read
+                    self.fetched = add(self.fetched, n);
+                    return Ok(());
+                }
+                match e {
+                    None => {}
+                    Some(crate::http::io::ReadError::Eof) => {
+                        return Err(ReadErr::Wire(WireError::UnexpectedEof))
+                    }
+                    Some(crate::http::io::ReadError::Other(t)) => {
+                        self.read_err = Some(t.clone());
+                        return Err(ReadErr::Io);
+                    }
+                }
+            }
         }
+        let n = room.min(self.data.len().saturating_sub(self.fetched));
         if n > 0 {
             self.fetched = add(self.fetched, n);
             return Ok(());
@@ -524,7 +564,9 @@ impl<'a> Decoder<'a> {
                 base: 0,
                 prev_start: 0,
                 prev_end: 0,
-                short: false,
+                reads: None,
+                next_read: 0,
+                want: None,
             },
             opts,
             err: None,
@@ -574,21 +616,23 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// How many bytes of the input Go's reader has handed the decoder so
-    /// far (`baseOffset + len(buf)`): where a lazily read body stands when
-    /// the decoder stops, with reads that fill as everywhere in this
-    /// model.
-    pub fn consumed(&self) -> usize {
-        self.s.fetched
+    /// A decoder whose reader returns `reads` in turn (Go's `Read`
+    /// results: counts and errors; `data` = their bytes, concatenated).
+    /// A fetch past the last read stops the decode: [`Decoder::wants_read`]
+    /// then gives the room of Go's next `Read`, and the decode is redone
+    /// with that read added. Every fetch is then the one Go made, short
+    /// reads included, so where the decoder stops, the errors it returns
+    /// and how much of the reader it read are Go's by construction.
+    pub fn with_reads(data: &'a [u8], reads: &'a [GoRead], opts: DecodeOpts) -> Decoder<'a> {
+        let mut d = Decoder::new(data, opts);
+        d.s.reads = Some(reads);
+        d
     }
 
-    /// Whether a read asked for more than the input had left: for a
-    /// reader cut at a limit (`http.MaxBytesReader` over a longer body,
-    /// [`Decoder::with_read_error`]), whether Go's reader was asked past
-    /// the limit, which is when `MaxBytesReader` trips (reads fill, as
-    /// everywhere in this model).
-    pub fn short_read(&self) -> bool {
-        self.s.short
+    /// The room of the read a fetch found no recorded read for (see
+    /// [`Decoder::with_reads`]); None = the decode is complete.
+    pub fn wants_read(&self) -> Option<usize> {
+        self.s.want
     }
 
     /// `More()` (v2_stream.go:270): another value follows (anything but the
@@ -626,7 +670,9 @@ pub fn unmarshal_bytes<T: GoDecode>(data: &[u8], v: &mut T) -> Result<(), Decode
         base: 0,
         prev_start: 0,
         prev_end: 0,
-        short: false,
+        reads: None,
+        next_read: 0,
+        want: None,
     };
     let (start, end) = match s.read_value() {
         Ok(span) => span,
