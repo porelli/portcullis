@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #
-# porting-go-tests.sh [--strict] <dir> — every Go test of <dir>/*_test.go is mapped in
+# porting-go-tests.sh [--strict] <dir> — every Go test of <dir>'s *_test.go
+# files, recursively (wg's internal/*/ packages; target/ and rust-vendor/
+# are skipped), is mapped in
 # <dir>/PORTING.md's Go-test table ("## Go test → Rust test mapping"): each
 # `func TestX(` except TestOracle (the vector generator, not a behaviour
 # test) and each literal subtest `t.Run("name"` inside one, listed as
@@ -23,8 +25,10 @@ fi
 dir="${1:?usage: porting-go-tests.sh [--strict] <dir>}"
 porting="$dir/PORTING.md"
 [ -f "$porting" ] || { echo "porting-go-tests.sh: $porting not found"; exit 1; }
-shopt -s nullglob
-files=("$dir"/*_test.go)
+files=()
+while IFS= read -r -d '' f; do files+=("$f"); done < <(
+  find "$dir" \( -name target -o -name rust-vendor -o -name node_modules \) -prune -o \
+    -type f -name '*_test.go' -print0 | sort -z)
 [ "${#files[@]}" -gt 0 ] || { echo "porting-go-tests.sh: no *_test.go in $dir"; exit 1; }
 
 # The Go tests: "Test" lines, then "Test/sub" lines; "NOTE ..." for a
