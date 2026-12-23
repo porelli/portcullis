@@ -1,6 +1,7 @@
 //! internal/tunnel's keys: `GenerateKey`, `PublicKeyOf`, `KeyString`
-//! (tunnel.go). Private keys live in `Zeroizing` buffers and are never
-//! formatted by `Debug` (the error types carry no key bytes).
+//! (tunnel.go). Private keys live in `Zeroizing` buffers. A bare
+//! `Zeroizing<[u8; 32]>`'s `Debug` prints the bytes, so no caller may
+//! format a key; the error types carry no key bytes.
 
 use std::fmt;
 

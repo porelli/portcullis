@@ -17,12 +17,12 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 
 | Go | Rust | Tests |
 |----|------|-------|
-| `main` (main.go): `os.Exit(cli(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))`, `os.Args` as bytes | `src/main.rs` `main` (`OsStringExt::into_vec`; a non-UTF-8 WG_* value refused for the env-reading commands, class `env-non-utf8`), `cli::run` | `tests/cli.rs::cli_usage_exit_2`, `cli_unknown_command_quotes_invalid_utf8`, `env_non_utf8_refused`, `binary_qr_and_keypair` |
+| `main` (main.go): `os.Exit(cli(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))`, `os.Args` as bytes | `src/main.rs` `main` (`OsStringExt::into_vec`; a non-UTF-8 WG_* value refused for the env-reading commands, class `env-non-utf8`), `cli::run` | `tests/cli.rs::cli_usage_exit_2`, `cli_unknown_command_quotes_invalid_utf8`, `env_non_utf8_refused`, `env_non_utf8_pinned`, `binary_qr_and_keypair`; deny-side `accepted/env_non_utf8.json` (5 cases) |
 | `cli` (main.go): usage, help, `genkey`, `genkey-tls`, `link-csr`, `keypair`, `qr`, `healthcheck`, `status`, `providers`, `run`'s config refusals; `envOr`, `genkey`, `providers` | `cli::run(args, stdin, stdout, stderr, getenv)`, `cli::USAGE`, `cli::MAX_QR`; `run` with a valid config refuses ("wg: run: not ported yet", exit 1) until Task 18 | `tests/cli.rs` (`cli_vectors`, `main_usage`, `healthcheck_and_status`, `genkey_writes_in_place_same_inode`, `keypair_never_logs`); vectors `cli.json` (210 cases) from `cli_oracle_test.go`; deny-side `accepted/cli_qr_too_long.json` (2 cases) |
 | `genkeyTLS`, `linkCSR`, `LinkCN` (link_role.go); `x509.MarshalPKCS8PrivateKey` (P-256), `x509.ParsePKCS8PrivateKey` + `parseECPrivateKey` (their acceptance), the `encoding/asn1` subset they use, `CreateCertificateRequest` (CN only) | `cli` (`genkey_tls`, `link_csr`), `goport::pkcs8` (`marshal_p256`, `pem_private_key`, `parse` → `Parsed`), `goport::asn1`, `goport::csr` (`tbs`, `link_csr`, `LINK_CN`, `SIG_ALG`) | `tests/cli.rs` (`linkcsr_key_vectors`: 508 key files, `pkcs8_bytes_match_go`: 10 scalars, `link_csr_structure_matches_go`, `genkey_tls_and_link_csr`); deny-side `accepted/linkcsr_rsa_text.json` (3 cases) |
 | qrterminal `GenerateHalfBlock` + rsc.io/qr `Encode` (one segment, smallest version, level L, mask 0) | `goport::qr` (`half_block`, `modules`) on the `qrcode` crate's codewords / canvas | `tests/cli.rs` (`cli_vectors`: byte-identical to Go's output, `qr_decodes_to_input`: rqrr decodes every output) |
 | `clockNow` (main.go), diffharness.go's file clock | `clock` (`now`, test-hooks `set`, diffharness `WG_DIFF_CLOCK_FILE`; `to_system_time`, `sub_ns` = Go `Time.Sub`) | `tests/cli.rs::cli_vectors` (the pinned clock) |
-| `loadConfig`, `edgeLimits`, `linkConfig`, `metricsAddr`, `metricsNever`, `localAddrs`, `lookupIPs` (main.go); `resolver.Upstreams`; edge's `Default*` | `config` (`load`, `Config`, `metrics_addr`, `metrics_never`, `is_local_addr` = W13's bind probe, `lookup_ipv4`), `resolver::upstreams`, `edge::DEFAULT_*` | `tests/config.rs` (`config_vectors`, `metrics_addr_vectors`, `load_config`, `load_config_pod_mode`, `load_config_link`, `metrics_addr_rules`, `metrics_bind_probe`); vectors `config.json` (3000 environments), `metrics_addr.json` (800 cases) |
+| `loadConfig`, `edgeLimits`, `linkConfig`, `metricsAddr`, `metricsNever`, `localAddrs`, `lookupIPs` (main.go); `resolver.Upstreams`; edge's `Default*` | `config` (`load`, `Config`, `metrics_addr`, `metrics_never`, `is_local_addr` = unicast + `/proc/net/fib_trie` local + W13's bind probe, `is_unicast`, `fib_trie_local`, `lookup_ipv4`), `resolver::upstreams`, `edge::DEFAULT_*` | `tests/config.rs` (`config_vectors`, `metrics_addr_vectors`, `load_config`, `load_config_pod_mode`, `load_config_link`, `metrics_addr_rules`, `metrics_bind_probe`, `fib_trie_local_addresses`); vectors `config.json` (3000 environments), `metrics_addr.json` (800 cases) |
 | internal/vpndoc (`ParseAt` / `Parse`, `checkShape`, `validate`, `ParseKey`, `Load`, `Device`, `ProviderOf`, `ProviderByID`, `Fresh`, `Valid`, `BuiltinPeers`, `Watcher`; the package-global `reserved` + `Reserve` → the value `Reserved::new(core)`; `Parse`'s clock → the caller's `now`) | `vpndoc` (`parse_at`, `parse_key`, `load`, `Doc`, `Provider`, `Reserved`, `Watcher`), `watch` (`Stamp::of`, `run`: Go's `statStamp` + the poll loop, shared with linkdoc in Task 6) | `tests/vpndoc.rs`, `tests/watch.rs`; vectors `vpndoc_parse.json` (7354 cases), `vpndoc_lookup.json` (256 documents) from `internal/vpndoc/oracle_test.go`; deny-side `accepted/vpndoc_trailing_close.json` (21 cases), `accepted/vpndoc_duplicate_key_bytes.json` (18 cases) |
 | internal/linkdoc (`Parse`, `checkShape`, `validate`, `parseKey`, `Load`, `PeerByID`, `PeerByAddr`, `RelayByToken`, `Peer.Key` / `Addr`, `PeerAddr`, `ValidInstance`, `IDRe`, `InstanceRe`, `tokenRe`, `TokenSHA256`, `Watcher`, the constants; `Subnet` / `LinkAddr` → `subnet()` / `link_addr()`) | `linkdoc` (`parse`, `load`, `Doc`, `Peer`, `Relay`, `peer_addr`, `valid_id`, `valid_instance`, `valid_token_hash`, `token_sha256`, `Watcher`, `VERSION`, `SUBNET`, `LINK_ADDR`, `MAX_PEERS`, `MAX_RELAYS`, `MAX_SIZE`, …), `watch` | `tests/linkdoc.rs`; vectors `linkdoc_parse.json` (7070 cases), `linkdoc_patterns.json` (1823 strings, 270 addresses) from `internal/linkdoc/oracle_test.go`; deny-side `accepted/linkdoc_trailing_close.json` (20 cases) |
 | internal/status (`Write`, `Read`, `CheckDir`, `Run`, `Version`, `Interval`, `MaxAge`, `SharedGID`, the document types; `Time.MarshalJSON`'s strict RFC 3339) | `status` (`write`, `document`, `read`, `parse`, `check_dir`, `run`, `marshal_time`, `Doc`, `Role`, `People`, `Peer`, `Link`, `LinkPeer`, `VERSION`, `INTERVAL`, `MAX_AGE_NS`, `SHARED_GID`) | `tests/status.rs` (`status_json_vectors`, `status_document`, `check_dir`, `people_peers_sorted_by_public_key`, `write_error_texts`); vectors `status_json.json` (400 writes, 648 reads) |
@@ -228,12 +228,22 @@ accepts, controller ruling) are listed here as each task records them.
 - **`env-non-utf8`** (Task 7).
   - *Input:* a WG_* environment variable whose value isn't UTF-8, with
     `link-csr`, `healthcheck`, `status`, `providers` or `run`.
-  - *Go:* uses the bytes (a path, or a value the config then refuses).
-  - *Rust:* `wg: <name> must be valid UTF-8`, exit 2, before the command
-    runs (the config and paths are `String`s); the other commands don't
+  - *Go:* uses the bytes and may succeed: a non-UTF-8 path is just a path
+    (`healthcheck`, `status`, `providers`, `link-csr` read it), and `run`
+    with a non-UTF-8 `WG_DOMAIN` in an otherwise valid configuration
+    starts the service (recorded by running the Go binary).
+  - *Rust:* refuses any non-UTF-8 WG_* value at start, exit 2,
+    `wg: <name> must be valid UTF-8`, nothing on stdout, before the command
+    runs (the config and paths are `String`s). The other commands don't
     read the environment and run as Go's.
-  - *Pinned:* `tests/cli.rs::env_non_utf8_refused` (not reachable through
-    the oracle: Go's `getenv` hook takes strings).
+  - *Why:* stricter than Go (Rust refuses what Go accepts), a deny-side
+    class by the controller's ruling (2026-12-23); compose and the chart
+    only ever set ASCII values, so no real deployment reaches it.
+  - *Pinned:* `tests/vectors/accepted/env_non_utf8.json` (5 cases, one per
+    env-reading command, with Go's recorded outcome), replayed on the
+    binary by `tests/cli.rs::env_non_utf8_pinned` (which also requires
+    every `cli::ENV_COMMANDS` entry to be pinned); `env_non_utf8_refused`
+    checks the commands that don't read the environment still run.
 - **`keypair-public-key`** (Task 7, D23): Go's `PublicKeyOf` panics on a
   low-order X25519 result; Rust returns `KeyError` ("wg keypair: deriving
   the public key failed", exit 1). Unreachable with a clamped key (the
@@ -368,9 +378,21 @@ listed here in Task 8. None yet.
   host" / "lookup <h>: i/o timeout", not Go's resolver texts, and a
   name's addresses come from the system resolver as Go's cgo-less
   resolver would read /etc/hosts and the DNS. Every error refuses the
-  start alike. `config::is_local_addr` is a bind probe (UDP, port 0)
-  instead of walking the interface addresses: it accepts exactly the
-  addresses the container can bind.
+  start alike. `config::is_local_addr` stands for Go's
+  `net.InterfaceAddrs` list without walking the interfaces (no netlink
+  crate, `unsafe` forbidden): the address must be unicast (never 0.0.0.0,
+  multicast or 255.255.255.255), a `/32 host LOCAL` entry of
+  `/proc/net/fib_trie` (the kernel's local route for each interface
+  address; a subnet broadcast is `link BROADCAST` and refused), and pass
+  W13's bind probe (UDP, port 0). A bind probe alone accepted the
+  unspecified, multicast and broadcast addresses Go refuses (review fix
+  round 1: `WG_METRICS=0.0.0.0:9100` would have served /metrics on every
+  interface). Stricter than Go only where the local table and the
+  interface list could differ (an address on a down interface, whose
+  local route the kernel removes; no /proc: nothing is local): refused,
+  never accepted. `tests/config.rs::metrics_bind_probe`,
+  `fib_trie_local_addresses`; `metrics_addr.json` has Go's refusal of
+  0.0.0.0, 224.0.0.1, 255.255.255.255 and a subnet broadcast.
 - **Task 7, `run`:** a valid configuration is refused ("wg: run: not
   ported yet", exit 1) until `serve` is ported (Task 18). The refusal
   texts and exit 2 of an invalid configuration are Go's (`cli_vectors`).
@@ -381,5 +403,16 @@ listed here in Task 8. None yet.
   the handlers' `catch_unwind`; absent from Go's vectors. (Tasks 14, 18.)
 
 ## Known gaps
+
+- (Task 7) Secret copies not zeroed: x25519-dalek takes the private
+  scalar by value (`x25519(k, basepoint)`), so `public_key_of` leaves an
+  unzeroed stack copy, and gocompat's `pem::decode` returns the DER in a
+  plain `Vec` (link-csr wraps it in `Zeroizing` at once, but the decoder's
+  own intermediate buffers aren't zeroed). Revisit in Task 8 / 11 with
+  `StaticSecret` (zeroize feature) for the X25519 side.
+- (Task 7) `genkey` / `genkey-tls` drop the key `File` without checking
+  close(2), where Go returns `f.Close()`'s error (exit 1). The write and
+  fchmod are checked; only a deferred write-back error at close would go
+  unreported (as the status.json close note under Recorded differences).
 
 - The arm64 image (`aarch64-unknown-linux-musl`) is a static non-PIE executable (no code ASLR: rustc's target lacks static-pie, which `x86_64-unknown-linux-musl` has). The same holds for group-gate and the forwarder; it is scheduled as a shared hardening item after the port (an arm64 image check in CI, then a static-pie fix). wg's arm64 build stays as group-gate's.

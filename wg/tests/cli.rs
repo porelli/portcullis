@@ -189,6 +189,46 @@ fn env_non_utf8_refused() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+/// The `env-non-utf8` pin (`accepted/env_non_utf8.json`) replayed on the
+/// binary: each case's environment exactly, Rust's exit 2 and text.
+#[test]
+fn env_non_utf8_pinned() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let v = vectors("accepted/env_non_utf8");
+    assert_eq!(v["class"], "env-non-utf8");
+    let cases = v["cases"].as_array().unwrap();
+    let mut cmds = BTreeSet::new();
+    for c in cases {
+        let cmd = c["command"].as_str().unwrap();
+        cmds.insert(cmd);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wg"));
+        command.arg(cmd).env_clear();
+        let mut non_utf8 = 0;
+        for (k, h) in c["env"].as_object().unwrap() {
+            let b = hex::decode(h.as_str().unwrap()).unwrap();
+            if std::str::from_utf8(&b).is_err() {
+                non_utf8 += 1;
+            }
+            command.env(k, OsStr::from_bytes(&b));
+        }
+        assert_eq!(non_utf8, 1, "{cmd}: one non-UTF-8 variable");
+        let out = command.output().expect("run wg");
+        check(
+            &out,
+            i32::try_from(c["rust_exit"].as_i64().unwrap()).unwrap(),
+            "",
+            c["rust_stderr"].as_str().unwrap(),
+        );
+    }
+    // Every subcommand that reads the environment is pinned.
+    let want: BTreeSet<&str> = wg::cli::ENV_COMMANDS
+        .iter()
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    assert_eq!(cmds, want);
+}
+
 /// The binary's stdin reaches qr; stdout is flushed before exit.
 #[test]
 fn binary_qr_and_keypair() {
@@ -498,6 +538,9 @@ fn file_state(
         return Value::Object(st);
     }
     if md.file_type().is_symlink() {
+        // A symlink's own mode is the platform's: not compared (as the
+        // oracle).
+        st.remove("mode");
         st.insert("kind".into(), json!("symlink"));
         return Value::Object(st);
     }
@@ -932,15 +975,14 @@ fn keypair_never_logs() {
         String::from_utf8(err).unwrap(),
         "wg link-csr: the TLS key file holds no PKCS#8 key (run wg genkey-tls)\n"
     );
-    // Debug of the key types carries no key bytes.
+    // p256's SecretKey Debug carries no key bytes; the error types carry
+    // none at all. (The WireGuard key is a bare Zeroizing<[u8; 32]>, whose
+    // Debug would print it: it is never formatted.)
     let k = key_of_pem(&key);
     let dbg = format!("{k:?}");
     assert!(!dbg.contains(&hex::encode(&blk.bytes[36..68])), "{dbg}");
     assert_eq!(format!("{:?}", wg::tunnel::RngError), "RngError");
     assert_eq!(format!("{:?}", wg::tunnel::KeyError), "KeyError");
-    let wgk = wg::tunnel::generate_key().unwrap();
-    let dbg = format!("{wgk:?}");
-    assert!(!dbg.contains(&wg::tunnel::key_string(&wgk)));
 }
 
 /// tunnel's keys: Go's clamp and X25519 with the base point.

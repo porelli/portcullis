@@ -226,7 +226,11 @@ fn write_in_place(path: &Path, content: &[u8]) -> Result<(), &'static str> {
 /// main.go `genkey(path)`.
 fn genkey(path: &Path) -> Result<(), &'static str> {
     let k = tunnel::generate_key().map_err(|_| "no randomness")?;
-    let mut line = Zeroizing::new(tunnel::key_string(&k).into_bytes());
+    // Sized up front: a push that reallocates would leave the old key
+    // buffer unzeroed.
+    let s = Zeroizing::new(tunnel::key_string(&k));
+    let mut line = Zeroizing::new(Vec::with_capacity(s.len().saturating_add(1)));
+    line.extend_from_slice(s.as_bytes());
     line.push(b'\n');
     write_in_place(path, &line)
 }

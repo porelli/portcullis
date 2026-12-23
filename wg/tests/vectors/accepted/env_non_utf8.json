@@ -1,0 +1,11 @@
+{
+  "class": "env-non-utf8",
+  "rule": "A WG_* environment variable whose value isn't UTF-8, with a subcommand that reads the environment (link-csr, healthcheck, status, providers, run). Go uses the bytes (a path, a domain) and may succeed: the Go outcomes below were recorded by running the Go binary (go build in wg/, env -i with exactly this variable; run: WG_DOMAIN with a 0xff byte and a valid docker config started serving). Rust refuses at start, exit 2, \"wg: <name> must be valid UTF-8\", nothing on stdout. A deny-side class by the controller's ruling (2026-12-23): compose and the chart only ever set ASCII values. value_hex is the value's bytes; tests/cli.rs::env_non_utf8_pinned replays every case on the binary.",
+  "cases": [
+    {"command": "healthcheck", "env": {"WG_STATUS_FILE": "2f6e6f6e6578697374656e742d77672fff"}, "go": "exit 1, stdout \"unhealthy: no status file\\n\"", "rust_exit": 2, "rust_stderr": "wg: WG_STATUS_FILE must be valid UTF-8\n"},
+    {"command": "status", "env": {"WG_STATUS_FILE": "2f6e6f6e6578697374656e742d77672fff"}, "go": "exit 1, stderr \"wg status: no status file (is wg running?)\\n\"", "rust_exit": 2, "rust_stderr": "wg: WG_STATUS_FILE must be valid UTF-8\n"},
+    {"command": "providers", "env": {"WG_VPN_FILE": "2f6e6f6e6578697374656e742d77672fff"}, "go": "exit 1, stderr \"wg providers: vpn.json: missing\\n\"", "rust_exit": 2, "rust_stderr": "wg: WG_VPN_FILE must be valid UTF-8\n"},
+    {"command": "link-csr", "env": {"WG_LINK_TLS_KEY": "2f6e6f6e6578697374656e742d77672fff"}, "go": "exit 1, stderr \"wg link-csr: the TLS key file is unreadable\\n\"", "rust_exit": 2, "rust_stderr": "wg: WG_LINK_TLS_KEY must be valid UTF-8\n"},
+    {"command": "run", "env": {"WG_VPN_ADDR": "3137322e33312e3235342e33", "WG_EDGE_ADDR": "3137322e33312e3235342e3637", "WG_TRAEFIK": "3137322e33312e3235342e36363a38343433", "WG_PEOPLE": "6f6e", "WG_DOMAIN": "6578ff2e6f7267"}, "go": "accepted: the service starts (log lines on stderr)", "rust_exit": 2, "rust_stderr": "wg: WG_DOMAIN must be valid UTF-8\n"}
+  ]
+}
