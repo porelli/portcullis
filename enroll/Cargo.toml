@@ -26,6 +26,9 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 p256 = { version = "0.13.2", features = ["ecdsa"] }
 ecdsa = "0.16.9"
 sha2 = "0.10.9"
+# SHA-1 of the leaf for the .p12's localKeyId (go-pkcs12 pkcs12.go:670);
+# the version and features gocompat already pulls in.
+sha1 = { version = "0.10.7", default-features = false }
 getrandom = "0.2.17"
 # PKCS#12 Modern2023 (design § library table: PBES2, PBKDF2-HMAC-SHA256,
 # AES-256-CBC, HMAC-SHA256 MAC), mirroring go-pkcs12's structure.

@@ -132,6 +132,7 @@ var oracleGenerators = []oracleGen{
 	{"cert_api", generateCertAPI},
 	{"cert_list", generateCertList},
 	{"yubikey", generateYubiKey},
+	{"browsercert", generateBrowserCert},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to

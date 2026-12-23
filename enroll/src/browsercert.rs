@@ -1,4 +1,4 @@
-//! browsercert — `issueBrowserCert`, the password, the `.p12`, filename, chain, lock (browsercert.go). Task 15.
+//! browsercert — `issueBrowserCert`, the password, the `.p12` (src/pkcs12), filename, chain, lock, `signOn` (browsercert.go).
 
 /// Go `vaultDurationRe` (browsercert.go:124), `FindStringSubmatch` on the
 /// trimmed value. Proven on Go's answers by tests/regexp.rs.
@@ -379,4 +379,402 @@ pub async fn sign_on(
         serial,
         chain,
     })
+}
+
+// ---------------------------------------------------------------- browser certificates
+
+use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{Signature, SigningKey};
+use p256::elliptic_curve::sec1::ToEncodedPoint;
+
+use crate::certapi::{existing, mount_certs_with, CertConfig, CertOps};
+use crate::invite::crypto::RngError;
+use crate::vault::CtxErr;
+
+/// Go `browserRole` (browsercert.go:46).
+pub const BROWSER_ROLE: &str = "browser-cert";
+/// Go `defaultMaxActive` (browsercert.go:48): a request without
+/// max_active.
+pub const DEFAULT_MAX_ACTIVE: i64 = 3;
+/// Go `maxMaxActive` (browsercert.go:50): the Hub's bound.
+pub const MAX_MAX_ACTIVE: i64 = 20;
+/// Go `crockford` (browsercert.go:51).
+pub const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Go `browserCertLock` (browsercert.go:82): browser certificate creation
+/// is serialised process-wide (the max_active count and the signing are
+/// one step). A one-slot semaphore: waiting for it honours the request's
+/// deadline (`acquire`), and the permit is given back however the
+/// operation ends (Go's `defer func() { <-browserCertLock }()`).
+static BROWSER_CERT_LOCK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Go `newBrowserPassword` (browsercert.go:107): "XXXXX-XXXXX-XXXXX-XXXXX",
+/// 20 characters of the Crockford base32 alphabet, each the low 5 bits of
+/// one byte from the OS CSPRNG (256 is a multiple of 32: uniform, 100
+/// bits). The raw bytes and the answer sit in `Zeroizing` buffers
+/// allocated at their final size. Go's `crypto/rand` failure crashes
+/// the process; here it is the error (D23: answered 503).
+pub fn new_browser_password() -> Result<Zeroizing<String>, RngError> {
+    let mut raw = Zeroizing::new([0u8; 20]);
+    getrandom::getrandom(&mut raw[..]).map_err(|_| RngError)?;
+    Ok(browser_password_from(&raw))
+}
+
+/// The password `new_browser_password` makes of `raw` (the mapping, for
+/// the tests).
+pub fn browser_password_from(raw: &[u8; 20]) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(23));
+    for (i, b) in raw.iter().enumerate() {
+        if i > 0 && i % 5 == 0 {
+            out.push('-');
+        }
+        let c = CROCKFORD.get(usize::from(b & 31)).copied().unwrap_or(b'0');
+        out.push(char::from(c));
+    }
+    out
+}
+
+/// Go `browserFilename` (browsercert.go:258):
+/// `<user>-browser-certificate-<YYYYMMDD>.p12` (the issue date, UTC):
+/// `strings.ToLower`, every run outside `[a-z0-9._-]` one `-`, `user`
+/// put in front when that is empty or doesn't start with a letter or
+/// digit, cut to 64 bytes. (A pattern that doesn't compile can't
+/// happen — tests/regexp.rs — and gives the plain `user`.)
+pub fn browser_filename(user: &[u8], now: Time) -> String {
+    static RE: OnceLock<Option<gocompat::regexp::Pattern>> = OnceLock::new();
+    let lower = gocompat::strings::to_lower(user);
+    let mut u = RE
+        .get_or_init(|| gocompat::regexp::Pattern::new(FILENAME_UNSAFE_RE).ok())
+        .as_ref()
+        .and_then(|p| p.replace_all_literal(&lower, b"-"))
+        .unwrap_or_default();
+    if !u
+        .first()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        let mut v = b"user".to_vec();
+        v.extend_from_slice(&u);
+        u = v;
+    }
+    u.truncate(64);
+    let mut out = String::from_utf8_lossy(&u).into_owned();
+    out.push_str("-browser-certificate-");
+    out.push_str(&gocompat::gotime::format_20060102(now));
+    out.push_str(".p12");
+    out
+}
+
+/// How many candidate scalars the key generation draws (as
+/// `invite::crypto`'s): a uniform 32-byte value is outside [1, n) with
+/// probability below 2^-32, so only a broken source reaches the bound.
+const KEYGEN_TRIES: usize = 64;
+
+/// Go `ecdsa.GenerateKey(elliptic.P256(), rand.Reader)`: rejection
+/// sampling of a scalar from the OS CSPRNG. `SecretKey` zeroes itself on
+/// drop; the candidate bytes sit in `Zeroizing`.
+fn generate_key() -> Result<p256::SecretKey, RngError> {
+    for _ in 0..KEYGEN_TRIES {
+        let mut d = Zeroizing::new([0u8; 32]);
+        getrandom::getrandom(&mut d[..]).map_err(|_| RngError)?;
+        let fb: &p256::FieldBytes = (&*d).into();
+        if let Ok(k) = p256::SecretKey::from_bytes(fb) {
+            return Ok(k);
+        }
+    }
+    Err(RngError)
+}
+
+/// encoding/asn1's `isPrintable` as `Marshal` uses it (no `*`, no `&`):
+/// the PrintableString set.
+fn asn1_printable(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b' ' | b'\'' | b'(' | b')' | b'+' | b',' | b'-' | b'.' | b'/' | b':' | b'=' | b'?'
+        )
+}
+
+/// A DER element (tag, definite length).
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    der_len(&mut out, content.len());
+    out.extend_from_slice(content);
+    out
+}
+
+/// Go `x509.CreateCertificateRequest(rand, &x509.CertificateRequest{
+/// Subject: pkix.Name{CommonName: user}}, key)` (x509.go): version 0, the
+/// subject (one CN, a PrintableString when every byte is in its set,
+/// else a UTF8String; no CN when `user` is empty), the P-256 public key,
+/// an empty `[0]` attributes, ecdsa-with-SHA256 without parameters and
+/// the DER signature. Returns the CSR's DER. The signature's nonce is
+/// RFC 6979's (Go's is hedged random; D3: never compared by value).
+pub fn browser_csr_der(user: &str, key: &p256::SecretKey) -> Result<Vec<u8>, String> {
+    let point = key.public_key().to_encoded_point(false);
+    let spki = gocompat::x509::marshal_pkix_public_key(Some(&gocompat::x509::PublicKey::Ecdsa {
+        curve: gocompat::x509::Curve::P256,
+        point: point.as_bytes().to_vec(),
+    }))?;
+    let name = if user.is_empty() {
+        der(0x30, &[])
+    } else {
+        let tag = if user.bytes().all(asn1_printable) {
+            0x13
+        } else {
+            0x0c
+        };
+        let atv = [der(0x06, &[0x55, 0x04, 0x03]), der(tag, user.as_bytes())].concat();
+        der(0x30, &der(0x31, &der(0x30, &atv)))
+    };
+    let tbs = der(
+        0x30,
+        &[der(0x02, &[0]), name, spki, vec![0xa0, 0x00]].concat(),
+    );
+    let signer = SigningKey::from(key);
+    let sig: Signature = signer
+        .try_sign(&tbs)
+        .map_err(|_| "ecdsa: signing failed".to_string())?;
+    let alg = der(
+        0x30,
+        &der(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
+    );
+    let mut bits = vec![0u8];
+    bits.extend_from_slice(sig.to_der().as_bytes());
+    Ok(der(0x30, &[tbs, alg, der(0x03, &bits)].concat()))
+}
+
+/// Go `browserChain` (browsercert.go:434): [browser CA, root] from
+/// Vault's ca_chain — the first CA that issued `leaf`, then the first
+/// other entry (by position: Go compares pointers) that issued that CA
+/// and itself.
+pub fn browser_chain<'c>(leaf: &Cert, chain: &'c [Cert]) -> Result<[&'c Cert; 2], OpError> {
+    let Some((ci, ca)) = chain.iter().enumerate().find(|(_, c)| issued_by(leaf, c)) else {
+        return Err(OpError::failed("pki_file's answer has no issuing CA"));
+    };
+    let root = chain
+        .iter()
+        .enumerate()
+        .find(|(i, c)| *i != ci && issued_by(ca, c) && issued_by(c, c))
+        .map(|(_, c)| c);
+    match root {
+        Some(r) => Ok([ca, r]),
+        None => Err(OpError::failed("pki_file's answer has no root CA")),
+    }
+}
+
+/// Go `(*Config).activeBrowserCerts` (browsercert.go:272): `user`'s
+/// unrevoked, unexpired pki_file certificates through `vaultAuth.do`
+/// (one 403 retry); a listing error, or a NotAfter that doesn't parse,
+/// fails closed.
+pub async fn active_browser_certs(
+    cfg: &CertConfig,
+    ctx: &OpCtx,
+    user: &str,
+) -> Result<i64, OpError> {
+    let (v, t) = cfg.vault.client(false).await.map_err(OpError::from)?;
+    let recs = match mount_certs_with(ctx, &v, &t, MOUNT_BROWSER).await {
+        Err(e) if e.is_forbidden() => {
+            gocompat::log::printf("vault: 403 with cached token, logging in again");
+            let (v, t) = cfg.vault.client(true).await.map_err(OpError::from)?;
+            mount_certs_with(ctx, &v, &t, MOUNT_BROWSER).await
+        }
+        r => r,
+    }
+    .map_err(OpError::from)?;
+    let now = Time::from_system_time((cfg.clock)());
+    let mut n: i64 = 0;
+    for r in &recs {
+        let exp = gocompat::gotime::parse_rfc3339(r.not_after.as_bytes())
+            .map_err(|e| OpError::failed(e.to_string()))?;
+        if r.user == user.as_bytes() && !r.revoked && now.before(exp) {
+            n = n.saturating_add(1);
+        }
+    }
+    Ok(n)
+}
+
+/// Go `acquire(ctx, browserCertLock)` (browsercert.go:153): the slot, or
+/// the context's error once it ends. A context already done never takes
+/// the slot (Go's select picks at random when both are ready; the
+/// refusal is the fail-closed pick).
+async fn acquire(ctx: &OpCtx) -> Result<tokio::sync::SemaphorePermit<'static>, OpError> {
+    if let Some(e) = ctx.err() {
+        return Err(OpError::from_ctx(e));
+    }
+    tokio::select! {
+        biased;
+        _ = ctx.done() => Err(OpError::from_ctx(ctx.err().unwrap_or(CtxErr::Deadline))),
+        p = BROWSER_CERT_LOCK.acquire() => p.map_err(|_| OpError::failed("browser certificate lock closed")),
+    }
+}
+
+/// Go `(*Config).issueBrowserCert` (browsercert.go:180): a browser
+/// certificate for `user` (contract §8.1). In Go's order:
+/// `CERT_TTL` parses ("CERT_TTL: …"); 1 ≤ days ≤ the ceiling (CERT_TTL in
+/// whole days, lowered to max_days when that is positive) and max_days
+/// ≥ 0, else 400 "days must be 1 to <ceiling>"; max_active 0 = 3, outside
+/// 1–20 400; the one-slot lock (the deadline honoured); the LLDAP user
+/// (404 / 503); fewer than max_active active pki_file certificates (409);
+/// a fresh P-256 key and its CSR; pki_file's CA; `sign_on` on
+/// pki_file/sign/browser-cert with ttl days×24 h (the client roles'
+/// checks); the chain [browser CA, root]; the leaf's key is ours; the
+/// password; the `.p12` (Modern2023). Then the log line
+/// `browser certificate <serial> for <user>`.
+pub async fn issue_browser_cert(
+    cfg: &CertConfig,
+    ctx: &OpCtx,
+    user: &str,
+    days: i64,
+    max_days: i64,
+    max_active: i64,
+) -> Result<BrowserCertResult, OpError> {
+    let ttl = parse_vault_duration(&cfg.cert_ttl)
+        .map_err(|e| OpError::failed(format!("CERT_TTL: {e}")))?;
+    let mut ceiling = ttl.checked_div(24 * 3600 * SECOND).unwrap_or(0);
+    if max_days > 0 && max_days < ceiling {
+        ceiling = max_days;
+    }
+    if max_days < 0 || days < 1 || days > ceiling {
+        return Err(OpError::refuse(
+            400,
+            format!("days must be 1 to {}", ceiling.max(0)),
+        ));
+    }
+    let max_active = match max_active {
+        0 => DEFAULT_MAX_ACTIVE,
+        m if !(0..=MAX_MAX_ACTIVE).contains(&m) => {
+            return Err(OpError::refuse(
+                400,
+                format!("max_active must be 1 to {MAX_MAX_ACTIVE}"),
+            ))
+        }
+        m => m,
+    };
+
+    let _slot = acquire(ctx).await?;
+
+    existing(cfg, user).await?;
+    let n = active_browser_certs(cfg, ctx, user).await?;
+    if n >= max_active {
+        return Err(OpError::refuse(
+            409,
+            format!(
+                "you already have {n} browser certificates, the most allowed: revoke one first"
+            ),
+        ));
+    }
+
+    let key =
+        generate_key().map_err(|_| OpError::failed("generate key: crypto/rand: reading failed"))?;
+    let csr_der =
+        browser_csr_der(user, &key).map_err(|e| OpError::failed(format!("build csr: {e}")))?;
+    let csr_pem = gocompat::pem::encode_to_memory(&gocompat::pem::Block {
+        type_: b"CERTIFICATE REQUEST".to_vec(),
+        headers: Default::default(),
+        bytes: csr_der,
+    })
+    .unwrap_or_default();
+    let ca = crate::certapi::ca_cert(cfg, ctx, MOUNT_BROWSER).await?;
+    let ttl_param = format!("{}h", days.saturating_mul(24));
+    let signed = sign_on(
+        &cfg.vault,
+        &cfg.clock,
+        ctx,
+        MOUNT_BROWSER,
+        BROWSER_ROLE,
+        user,
+        &csr_pem,
+        &ttl_param,
+        SignWant {
+            ca: Some(&ca),
+            client: true,
+        },
+        &[],
+    )
+    .await?;
+    let [chain_ca, chain_root] = browser_chain(&signed.leaf, &signed.chain)?;
+    let ours = gocompat::x509::PublicKey::Ecdsa {
+        curve: gocompat::x509::Curve::P256,
+        point: key.public_key().to_encoded_point(false).as_bytes().to_vec(),
+    };
+    if signed.leaf.public_key.as_ref() != Some(&ours) {
+        return Err(OpError::failed("pki_file signed a different key"));
+    }
+    let password = new_browser_password()
+        .map_err(|_| OpError::failed("password: crypto/rand: reading failed"))?;
+    let p12 = crate::pkcs12::encode_modern2023(
+        &key,
+        &signed.leaf.raw,
+        &[&chain_ca.raw, &chain_root.raw],
+        &password,
+    )
+    .map_err(|_| OpError::failed("encode the .p12 failed"))?;
+    drop(key);
+    #[cfg(feature = "test-hooks")]
+    {
+        let d = test_hooks::issue_delay();
+        if !d.is_zero() {
+            tokio::time::sleep(d).await;
+        }
+    }
+    gocompat::log::printf_bytes(
+        &[
+            b"browser certificate ".as_slice(),
+            signed.serial.as_bytes(),
+            b" for ",
+            user.as_bytes(),
+        ]
+        .concat(),
+    );
+    Ok(BrowserCertResult {
+        p12: Some(p12),
+        password,
+        serial: signed.serial,
+        filename: browser_filename(user.as_bytes(), Time::from_system_time((cfg.clock)())),
+        not_after: signed.leaf.not_after,
+    })
+}
+
+/// main.go's `inv.issueBrowser = cfg.issueBrowserCert`.
+pub fn wire_browser(cfg: &std::sync::Arc<CertConfig>, ops: &mut CertOps) {
+    let c = cfg.clone();
+    ops.issue_browser = Some(std::sync::Arc::new(
+        move |ctx: OpCtx, user: String, days: i64, max_days: i64, max_active: i64| {
+            let c = c.clone();
+            Box::pin(async move {
+                issue_browser_cert(&c, &ctx, &user, days, max_days, max_active).await
+            })
+        },
+    ));
+}
+
+/// Test-only hooks (feature `test-hooks`): a delay before an issued
+/// certificate is returned (a deadline racing a successful issue) and a
+/// count of late results `with_deadline` discarded with their `.p12`.
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    static DELAY_MS: AtomicU64 = AtomicU64::new(0);
+    static DISCARDS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn set_issue_delay(d: Duration) {
+        DELAY_MS.store(
+            u64::try_from(d.as_millis()).unwrap_or(u64::MAX),
+            Ordering::SeqCst,
+        );
+    }
+
+    pub fn issue_delay() -> Duration {
+        Duration::from_millis(DELAY_MS.load(Ordering::SeqCst))
+    }
+
+    pub fn note_discard() {
+        DISCARDS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn discards() -> usize {
+        DISCARDS.load(Ordering::SeqCst)
+    }
 }

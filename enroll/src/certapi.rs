@@ -484,6 +484,10 @@ pub trait Discard: Send + 'static {
 
 impl Discard for BrowserCertResult {
     fn discard(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        if self.p12.is_some() {
+            crate::browsercert::test_hooks::note_discard();
+        }
         self.clear();
     }
 }
@@ -1195,7 +1199,7 @@ pub struct CertConfig {
 
 /// Go `existingUser` (browsercert.go:163) as an operation's error: 404
 /// "no such LLDAP user" (an `*opError`), else "ldap lookup: …".
-async fn existing(cfg: &CertConfig, user: &str) -> Result<User, OpError> {
+pub(crate) async fn existing(cfg: &CertConfig, user: &str) -> Result<User, OpError> {
     existing_user(&*cfg.users, user.as_bytes())
         .await
         .map_err(|e| match e {

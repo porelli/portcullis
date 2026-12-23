@@ -370,6 +370,9 @@ pub struct Issued {
 #[derive(Default)]
 pub struct PkiState {
     pub certs: HashMap<String, HashMap<String, Issued>>,
+    /// Each mount's serials in the order they were stored (Go's `order`:
+    /// the certs LIST answers them so).
+    pub order: HashMap<String, Vec<String>>,
     pub calls: Vec<String>,
     pub signs: Vec<Value>,
     pub fail_rotate: bool,
@@ -429,20 +432,16 @@ impl FakePki {
     /// `add`: stores a certificate as if Vault had issued it.
     pub fn add(&self, mount: &str, der: &[u8], revoked: bool) -> String {
         let s = serial_of(der);
-        self.st
-            .lock()
-            .unwrap()
-            .certs
-            .get_mut(mount)
-            .unwrap()
-            .insert(
-                s.clone(),
-                Issued {
-                    der: der.to_vec(),
-                    revoked,
-                    unreadable: false,
-                },
-            );
+        let mut st = self.st.lock().unwrap();
+        st.order.entry(mount.into()).or_default().push(s.clone());
+        st.certs.get_mut(mount).unwrap().insert(
+            s.clone(),
+            Issued {
+                der: der.to_vec(),
+                revoked,
+                unreadable: false,
+            },
+        );
         s
     }
 
@@ -510,7 +509,12 @@ impl FakePki {
         format!("http://{addr}")
     }
 
-    fn answer(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    fn answer(&self, method: &str, path: &str, query: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let method = if method == "GET" && query.split('&').any(|kv| kv == "list=true") {
+            "LIST"
+        } else {
+            method
+        };
         if path == "/v1/auth/approle/login" {
             return jbody(
                 200,
@@ -611,6 +615,10 @@ impl FakePki {
             }
             return jbody(200, json!({ "data": data }));
         }
+        if rest == "certs" && method == "LIST" {
+            let keys = st.order.get(mount).cloned().unwrap_or_default();
+            return jbody(200, json!({"data": {"keys": keys}}));
+        }
         if rest == "cert/ca" && method == "GET" {
             return jbody(
                 200,
@@ -696,10 +704,12 @@ impl Handler for PkiHandler {
             let (b, _) = gserver::read_all(&mut *body).await;
             let method = String::from_utf8_lossy(&req.method).into_owned();
             let path = String::from_utf8_lossy(&req.url.path).into_owned();
+            let query = String::from_utf8_lossy(&req.url.raw_query).into_owned();
             let pki = self.0.clone();
-            let (status, out) = tokio::task::spawn_blocking(move || pki.answer(&method, &path, &b))
-                .await
-                .unwrap();
+            let (status, out) =
+                tokio::task::spawn_blocking(move || pki.answer(&method, &path, &query, &b))
+                    .await
+                    .unwrap();
             let mut header = Header::new();
             header.set(b"Content-Type", b"application/json");
             Answer {

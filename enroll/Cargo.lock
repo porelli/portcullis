@@ -266,6 +266,7 @@ dependencies = [
  "pbkdf2",
  "pkcs5",
  "serde_json",
+ "sha1",
  "sha2",
  "socket2",
  "ssh-key",

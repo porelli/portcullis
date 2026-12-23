@@ -1,5 +1,5 @@
-//! Go's `TestLiveCertVault` (certs_live_test.go), its YubiKey half: the
-//! Rust certificate operations (src/certapi, src/browsercert `sign_on`,
+//! Go's `TestLiveCertVault` (certs_live_test.go), its YubiKey and browser
+//! halves: the Rust certificate operations (src/certapi, src/browsercert,
 //! src/self_renew `lookup_issued`) against a real Vault (the compose pin,
 //! dev mode is fine) with the real vault/policies/enroll.hcl and the real
 //! roles of scripts/lib/pki.sh, opt-in like Go's:
@@ -18,14 +18,14 @@
 //! username shape (the SANs measured, `vault_cn_san`), renewal, revoke
 //! (again, of another user's, Vault's revoke answers, an expired one
 //! within the clock-skew margin through a proxy that counts the revoke
-//! writes) and the CRL rotate on both mounts — every answer through
+//! writes), the CRL rotate on both mounts, and a browser certificate
+//! (`issue_browser_cert`, its `.p12` decoded) and its revoke (then
+//! `lookup_issued` on pki_file says revoked) — every answer through
 //! `sign_on`'s and `lookup_issued`'s checks, so a check that refuses what
 //! the real roles make fails here. It changes the Vault it is pointed at:
 //! use a throwaway one. The root token is only ever in a [`Token`] (never
 //! printed, never on argv, never in an assert message).
 //!
-//! TODO (Task 15): the browser half — a browser certificate and its
-//! revoke (`issueBrowserCert`, `lookupIssued` on pki_file).
 //! TODO (Task 16): the node half — the node signs and a node revoke
 //! (`signNodeCert`, `revokeNodeCert`).
 
@@ -45,7 +45,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use enroll::browsercert::{vault_cn_san, MOUNT_BROWSER, MOUNT_YUBIKEY, VAULT_HOSTNAME_RE};
+use enroll::browsercert::{
+    issue_browser_cert, vault_cn_san, MOUNT_BROWSER, MOUNT_YUBIKEY, VAULT_HOSTNAME_RE,
+};
 use enroll::certapi::{
     issue_yubikey_cert, parse_presented, renew_yubikey_cert, revoke_cert, revoke_confirmed,
     revoke_refused_expired, rotate_crl, CertConfig, OpCtx, OpError,
@@ -735,9 +737,25 @@ async fn live(addr: String, tok: Token) {
         }
     }
 
-    // TODO (Task 15): a browser certificate and its revoke — Go's
-    // `issueBrowserCert(ctx, "alice", 5, 30, 0)`, `revokeCert`, then
-    // `lookupIssued(mountBrowser, …)` revoked.
+    // A browser certificate and its revoke (Go's `issueBrowserCert(ctx,
+    // "alice", 5, 30, 0)`, `revokeCert`, `lookupIssued(mountBrowser, …)`).
+    let mut b = must(
+        issue_browser_cert(&cfg, &op(), "alice", 5, 30, 0).await,
+        "browser certificate",
+    );
+    let d = support::p12::decode(b.p12.as_ref().unwrap(), &b.password)
+        .unwrap_or_else(|e| panic!("the browser .p12 doesn't decode: {e}"));
+    assert_eq!(d.certs.len(), 3, "the .p12's certificates");
+    must(
+        revoke_cert(&cfg, &op(), "alice", &b.serial).await,
+        "browser revoke",
+    );
+    let after = lookup_issued(&auth, &op(), MOUNT_BROWSER, &b.serial).await;
+    assert!(
+        matches!(&after, Ok(Some(ic)) if ic.revoked),
+        "browser after revoke: {after:?}"
+    );
+    b.clear();
 
     // TODO (Task 16): the node certificates — `signNodeCert` for
     // node-worker, node-control, node-cluster, node-frontdoor and

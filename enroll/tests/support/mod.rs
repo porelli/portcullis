@@ -6,4 +6,6 @@ pub mod fake_ldap;
 #[allow(dead_code)]
 pub mod fake_vault;
 #[allow(dead_code)]
+pub mod p12;
+#[allow(dead_code)]
 pub mod pki;
