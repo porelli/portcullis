@@ -298,6 +298,11 @@ func generateMetricsAddr(t *testing.T, ctx *oracle.Context) {
 	add("10.42.0.17:9100", lk{IPs: []string{"10.42.0.17"}}, []string{"127.0.0.1", "10.42.0.17"}, nil)
 	add("10.42.0.17:9100", lk{IPs: []string{"10.42.0.17"}}, []string{"127.0.0.1", "10.42.0.17"}, []string{"10.42.0.17", "10.42.0.18"})
 	add("wg-metrics:9100", lk{Err: "lookup wg-metrics: no such host"}, tl, tn)
+	// Never an interface address (net.InterfaceAddrs doesn't list them),
+	// though each binds on Linux: refused.
+	for _, ip := range []string{"0.0.0.0", "224.0.0.1", "255.255.255.255", "172.31.254.63"} {
+		add("wg-metrics:9100", lk{IPs: []string{ip}}, tl, tn)
+	}
 	for len(cases) < 800 {
 		hp := hostports[r.IntN(len(hostports))]
 		if r.IntN(3) > 0 {
@@ -447,6 +452,9 @@ func fileState(dir, name string, before map[string]uint64, orig map[string][]byt
 		st["kind"] = "dir"
 		return st
 	case fi.Mode()&os.ModeSymlink != 0:
+		// A symlink's own mode is the platform's (Linux 0777, macOS
+		// umask-masked): not recorded.
+		delete(st, "mode")
 		st["kind"] = "symlink"
 		return st
 	}
