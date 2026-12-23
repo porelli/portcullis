@@ -21,7 +21,7 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 | `cli` (main.go): the `usage` text, help, the unknown-command refusal | `cli::run`, `cli::USAGE` (Task 1); the subcommands fail closed until Task 7 | `tests/cli.rs::cli_usage_exit_2` |
 | `loadConfig`, `edgeLimits`, `linkConfig` (main.go) | `config` — TODO (Task 7) | |
 | internal/vpndoc (`ParseAt` / `Parse`, `checkShape`, `validate`, `ParseKey`, `Load`, `Device`, `ProviderOf`, `ProviderByID`, `Fresh`, `Valid`, `BuiltinPeers`, `Watcher`; the package-global `reserved` + `Reserve` → the value `Reserved::new(core)`; `Parse`'s clock → the caller's `now`) | `vpndoc` (`parse_at`, `parse_key`, `load`, `Doc`, `Provider`, `Reserved`, `Watcher`), `watch` (`Stamp::of`, `run`: Go's `statStamp` + the poll loop, shared with linkdoc in Task 6) | `tests/vpndoc.rs`, `tests/watch.rs`; vectors `vpndoc_parse.json` (7342 cases), `vpndoc_lookup.json` (247 documents) from `internal/vpndoc/oracle_test.go` |
-| internal/linkdoc | `linkdoc` — TODO (Task 6) | |
+| internal/linkdoc (`Parse`, `checkShape`, `validate`, `parseKey`, `Load`, `PeerByID`, `PeerByAddr`, `RelayByToken`, `Peer.Key` / `Addr`, `PeerAddr`, `ValidInstance`, `IDRe`, `InstanceRe`, `tokenRe`, `TokenSHA256`, `Watcher`, the constants; `Subnet` / `LinkAddr` → `subnet()` / `link_addr()`) | `linkdoc` (`parse`, `load`, `Doc`, `Peer`, `Relay`, `peer_addr`, `valid_id`, `valid_instance`, `valid_token_hash`, `token_sha256`, `Watcher`, `VERSION`, `SUBNET`, `LINK_ADDR`, `MAX_PEERS`, `MAX_RELAYS`, `MAX_SIZE`, …), `watch` | `tests/linkdoc.rs`; vectors `linkdoc_parse.json` (7070 cases), `linkdoc_patterns.json` (1823 strings, 270 addresses) from `internal/linkdoc/oracle_test.go`; deny-side `accepted/linkdoc_trailing_close.json` (20 cases) |
 | internal/status | `status` — TODO (Task 7) | |
 | internal/tunnel | `tunnel` — TODO (keys Task 7, device loop Task 8) | |
 | (wireguard-go's netstack) | `netstack` — TODO (Task 9) | |
@@ -75,11 +75,11 @@ Rust column `TODO` until its task ports it.
 | `TestRevokeClosesOpenStreams` | TODO |
 | `TestSeparateStreamCaps` | TODO |
 | `TestWorkerCantReachWorkerThroughLink` | TODO |
-| `TestErrorsCarryNoValues` | TODO |
-| `TestInstanceIDsHubAccepts` | TODO |
-| `TestLinkDocVectors` | TODO |
-| `TestLookups` | TODO |
-| `TestReasons` | TODO |
+| `TestErrorsCarryNoValues` | `tests/linkdoc.rs::test_errors_carry_no_values` (+ the RDSECRET markers at every value) |
+| `TestInstanceIDsHubAccepts` | `tests/linkdoc.rs::test_instance_ids_hub_accepts` |
+| `TestLinkDocVectors` | `tests/linkdoc.rs::test_link_doc_vectors` (+ `linkdoc_parse_vectors`, `linkdoc_patterns_vectors`, `deny_side_trailing_close_pinned`) |
+| `TestLookups` | `tests/linkdoc.rs::test_lookups` (Go's nil-`*Doc` lookups have no Rust value to call them on: an absent document is `Option<Doc>`'s None) |
+| `TestReasons` | `tests/linkdoc.rs::test_reasons` (+ `load_missing_unreadable_and_too_large`) |
 | `TestExpiredPeerDroppedByClock` | TODO |
 | `TestLoadKey` | TODO |
 | `TestPeersDroppedAtValidUntil` | TODO |
@@ -105,7 +105,7 @@ Rust column `TODO` until its task ports it.
 | `TestSourceRules` | `tests/vpndoc.rs::test_source_rules` |
 | `TestStaleAfterRules` | `tests/vpndoc.rs::test_stale_after_rules` |
 | `TestVectors` | `tests/vpndoc.rs::test_vectors` (+ `vpndoc_parse_vectors`, `vpndoc_lookup_vectors`, `errors_name_paths_never_values`) |
-| `TestWatcher` | PARTIAL (Task 6 linkdoc: its TestWatcher) vpndoc's: `tests/watch.rs::test_watcher` (+ `stamp_missing_error_and_change`, `run_first_poll_and_changes_only`) |
+| `TestWatcher` | vpndoc's: `tests/watch.rs::test_watcher` (+ `stamp_missing_error_and_change`, `run_first_poll_and_changes_only`); linkdoc's: `tests/linkdoc.rs::test_watcher` |
 | `TestGenkeyTLSAndLinkCSR` | TODO |
 | `TestHealthcheckAndStatus` | TODO |
 | `TestLinkRoleStatus` | TODO |
@@ -127,9 +127,42 @@ evidence for the choice and the interop proof are recorded here in Task 8.
 ## Deny-side classes
 
 The differences accepted as deny-side (spec "Allow and deny": Rust refuses
-where Go refuses, with identical side effects) are listed here as each task
-records them. None yet (Task 5: vpndoc's accept set, derived maps and
-error texts equal Go's on every vector; no deny-side class).
+where Go refuses, with identical side effects; W2: a stricter deny where Go
+accepts, controller ruling) are listed here as each task records them. Task 5
+(vpndoc) has none: its accept set, derived maps and error texts equal Go's
+on every vector.
+
+- **`linkdoc-trailing-close`** (Task 6, controller ruling 2026-12-23).
+  - *Input:* a link.json document followed, after JSON whitespace, by a `}`
+    or `]` (anything may come after it: `doc}`, `doc]]`, `doc\n]`, `doc]x`,
+    `doc}{}`).
+  - *Go:* `Decoder.More` is false before `}` / `]`, so Go doesn't say
+    "trailing data" and goes on to `validate`: it accepts the document (or
+    gives its validate error).
+  - *Rust:* refuses it as `link.json: trailing data` (Go's own text for
+    trailing data), after Go's `More` check and before `validate`: only the
+    end of the input ends the document (`linkdoc::parse`, a `token()` after
+    `More` must be `io.EOF`). A shape or decode error comes first, as Go's.
+  - *Why:* the Hub writes one JSON value; bytes after it mean a corrupt or
+    foreign file, and the link role must fail closed (no peers) rather than
+    admit worker servers from it.
+  - *Pinned:* `tests/vectors/accepted/linkdoc_trailing_close.json`, 20
+    cases of `linkdoc_parse.json` (11 Go accepts, 9 Go validate errors);
+    `tests/linkdoc.rs::linkdoc_parse_vectors` requires the cases where Rust
+    differs from Go to be exactly these, each of the class and with the
+    pinned answers; `deny_side_trailing_close_pinned` replays them; no Hub
+    vector (`tests/link_json_vectors.json`) is touched
+    (`test_link_doc_vectors`: every one gets exactly Go's answer).
+
+Not tightened (controller ruling 2026-12-23, Go already refuses or the
+ruling says keep): two link.json peers whose keys decode to the same 32
+bytes (CR / LF inside the base64) — Go's duplicate check compares the
+decoded keys, so Go refuses (`peers[1].public_key: duplicate key`;
+`key/same-bytes-newline`, `key/same-bytes-crlf`); relay token hashes are
+matched by `^[0-9a-f]{64}$`, so no two strings name one hash. A
+`written_at` with a `,5` fraction is accepted as Go accepts it; one with
+JSON escapes is refused as Go refuses it (linkdoc's `checkShape` calls
+`time.Time.UnmarshalJSON` directly, which doesn't unescape).
 
 ## Cross-reader differences
 
@@ -167,6 +200,53 @@ Go accepts these (allow side, so ported exactly and pinned in
 - a time with JSON escapes (`"2026-11-13T11\u003a00:00Z"`) or a comma
   before the fraction (`…:00,5Z`): Go 1.27's jsonv2-backed decode unquotes
   the string and uses `time.Parse(RFC3339)` (`time/valid_until/…`).
+
+### link.json (internal/linkdoc, Task 6)
+
+Where wg's Go reader (internal/linkdoc) and `tests/link_json_vectors.json`
+(a byte copy of the Hub's `internal/linkdoc/testdata/`; `valid`, and
+`error` = a substring of the Hub reader's error) disagree. Pre-existing,
+not part of the port: the Rust reader follows Go (plus the deny-side class
+above, which no vector touches). `tests/linkdoc.rs::test_link_doc_vectors`
+pins the list, so a new difference fails.
+
+- **Decisions: none.** All 98 vectors agree on `valid`.
+- **Texts only** (both refuse; Go's error doesn't contain the Hub's
+  `error`; Go's own `TestLinkDocVectors` checks only the refusal): 68 of the
+  88 refusals. The Hub's texts are worded differently throughout, e.g.
+  `unknown field "extra"` / Go `link.json: $: unknown key "extra"`,
+  `missing field "peers"` / `$: missing key "peers"`, `version 2: only
+  version 1` / `version 2, want 1`, `wrong type` / `$.version: not an
+  integer`, `does not decode` / `$.written_at: not an RFC 3339 time` or
+  `peers[0].ip: not a worker address (10.214.0.0/24 .10–.250)`, `peers[0]:
+  id is not a server id` / `peers[0].id: not a server id`, `peers[1]:
+  duplicate peer id` / `peers[1].id: duplicate id`, `more than 250 peers` /
+  `peers: more than 250`, `relays[0]: token_sha256 must be 64 lower-case
+  hex digits` / `relays[0].token_sha256: not 64 lowercase hex digits`, `not
+  valid JSON` / `$: malformed object` or `$: not an object`. The full list
+  is `TEXT_DIFFERENCES` in `tests/linkdoc.rs`.
+- **Vector "peer id trailing hyphen"** (`nas-`): the Hub refuses the id;
+  Go's `IDRe` (`^[a-z][a-z0-9-]{0,30}$`) accepts it, and Go refuses this
+  vector only because its relay names `nas` (`relays[0].server: not a ready
+  peer`). Go accepts a peer id with a trailing or doubled hyphen
+  (`id2/w-`, `id2/w--1` in `linkdoc_parse.json`): allow side, ported as is,
+  raised to the controller.
+- **Vector "top-level null"**: Go's test turns the document `null` into the
+  empty input (`json.Unmarshal(null, &asString)` succeeds and leaves `""`),
+  so it parses `""` (`$: not an object`); the Rust test does the same.
+
+Go oddities where Go accepts (allow side, ported exactly, pinned in
+`linkdoc_parse.json`):
+
+- server ids with a trailing or doubled hyphen (above);
+- `written_at` forms Go 1.27's `Time.UnmarshalJSON` takes (strict RFC 3339
+  checks are off): a one-digit hour (`T1:00:00Z`), a `,5` fraction, more
+  than nine fraction digits, `+00:00` / `-00:00` as UTC, year `0000`, and
+  `0001-01-01T00:00:00.000000001Z` (not zero);
+- with several keys of one object missing, Go's error names one picked by
+  map order (random). The oracle records the smallest of 200 runs; Rust
+  names the alphabetically first (D3: Rust's order is sorted);
+  `missing/subnet,peers` → `$: missing key "peers"`.
 
 ## Transport class
 

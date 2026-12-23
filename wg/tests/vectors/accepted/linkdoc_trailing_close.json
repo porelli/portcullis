@@ -1,0 +1,26 @@
+{
+  "class": "linkdoc-trailing-close",
+  "rule": "a link.json document followed (after JSON whitespace) by a } or ]: Go's Decoder.More is false there, so Go goes on to validate and may accept; Rust refuses it as \"link.json: trailing data\" (Go's own trailing-data text). The inputs are the linkdoc_parse.json cases of these names (Go's answer recorded there); tests/linkdoc.rs requires the differing cases to be exactly these.",
+  "cases": [
+    {"name": "trailing/}", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/]", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/]]", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/}}", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/ }", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/\n]", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/]x", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/}{}", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing/]null", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "trailing-invalid/}", "go": "link.json: version 2, want 1", "rust": "link.json: trailing data"},
+    {"name": "trailing-invalid/]", "go": "link.json: version 2, want 1", "rust": "link.json: trailing data"},
+    {"name": "mut/1050/move+rmitem+trail", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "mut/1181/move+swap+trail", "go": "link.json: peers[0].public_key: not a WireGuard key", "rust": "link.json: trailing data"},
+    {"name": "mut/1990/swap+move+trail", "go": "link.json: peers[1].public_key: not a WireGuard key", "rust": "link.json: trailing data"},
+    {"name": "mut/3360/repeat+move+repeat+trail", "go": "link.json: peers[0].ip: not a worker address (10.214.0.0/24 .10–.250)", "rust": "link.json: trailing data"},
+    {"name": "mut/3649/fold+move+trail", "go": "accepted", "rust": "link.json: trailing data"},
+    {"name": "mut/4318/swap+trail", "go": "link.json: peers[0].public_key: not a WireGuard key", "rust": "link.json: trailing data"},
+    {"name": "mut/4549/swap+trail", "go": "link.json: subnet: must be 10.214.0.0/24", "rust": "link.json: trailing data"},
+    {"name": "mut/4751/type+trail", "go": "link.json: relays[0].server: not a ready peer", "rust": "link.json: trailing data"},
+    {"name": "mut/4942/move+repeat+rmitem+trail", "go": "link.json: version 2, want 1", "rust": "link.json: trailing data"}
+  ]
+}
