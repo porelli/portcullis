@@ -10,3 +10,5 @@ answers pinned here. These files are written by hand, never by the oracle
 | File | Class | Tests |
 |------|-------|-------|
 | `linkdoc_trailing_close.json` | `linkdoc-trailing-close`: a link.json document followed by `}` or `]` → "link.json: trailing data" | `tests/linkdoc.rs` (`linkdoc_parse_vectors`, `deny_side_trailing_close_pinned`) |
+| `vpndoc_trailing_close.json` | `vpndoc-trailing-close`: a vpn.json document followed by `}` or `]` → "vpn.json: trailing data" | `tests/vpndoc.rs` (`vpndoc_parse_vectors`, `vpndoc_lookup_vectors`, `deny_side_classes_pinned`) |
+| `vpndoc_duplicate_key_bytes.json` | `vpndoc-duplicate-key-bytes`: two built-in peers whose keys decode to the same 32 bytes → "vpn.json: builtin.peers[<i>].public_key: duplicate key" | `tests/vpndoc.rs` (same tests) |

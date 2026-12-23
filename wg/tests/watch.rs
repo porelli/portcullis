@@ -140,3 +140,64 @@ async fn run_first_poll_and_changes_only() {
     assert!(!v[1].missing && !v[1].is_error());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Records every stamp `run` calls back with, polling `path` every 10 ms.
+fn spawn_run(path: PathBuf) -> (Arc<Mutex<Vec<Stamp>>>, tokio::task::JoinHandle<()>) {
+    let seen: Arc<Mutex<Vec<Stamp>>> = Arc::default();
+    let s = seen.clone();
+    let task = tokio::spawn(async move {
+        wg::watch::run(&path, Duration::from_millis(10), |st| {
+            s.lock().unwrap().push(*st)
+        })
+        .await;
+    });
+    (seen, task)
+}
+
+/// A stat error (ENOTDIR: the path is under a regular file) is the size -1
+/// stamp through `run`: called back once, not again while it lasts, and
+/// a change once the path becomes statable.
+#[tokio::test]
+async fn run_stat_error_is_one_change() {
+    let dir = temp_dir("enotdir");
+    let file = dir.join("file");
+    std::fs::write(&file, "x").unwrap();
+    let path = file.join("vpn.json");
+    let (seen, task) = spawn_run(path.clone());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    {
+        let v = seen.lock().unwrap();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].is_error() && v[0].size == -1 && !v[0].missing);
+    }
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    task.abort();
+    let v = seen.lock().unwrap().clone();
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(!v[1].is_error() && v[1].size == 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file replaced by a rename with one of the same size is a change (a
+/// new inode), as the Hub's atomic write makes it.
+#[tokio::test]
+async fn run_rename_replace_same_size_is_a_change() {
+    let dir = temp_dir("rename");
+    let path = dir.join("vpn.json");
+    std::fs::write(&path, "aaaa").unwrap();
+    let (seen, task) = spawn_run(path.clone());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let tmp = dir.join("vpn.json.tmp");
+    std::fs::write(&tmp, "bbbb").unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    task.abort();
+    let v = seen.lock().unwrap().clone();
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert_eq!((v[0].size, v[1].size), (4, 4));
+    assert_ne!(v[0].ino, v[1].ino, "the rename's new inode");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

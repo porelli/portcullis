@@ -1,10 +1,23 @@
 //! internal/vpndoc: the `vpn.json` reader and its derived maps
-//! (vpndoc.go). It fails closed exactly where Go does: an unknown version
+//! (vpndoc.go). It fails closed where Go does: an unknown version
 //! or key, a duplicate key, a parse error, overlapping provider ranges or
 //! a duplicate address refuses the whole file. Errors are Go's
-//! `err.Error()` texts, which name JSON paths, never values (the one value
-//! Go prints is the provider id of an overlapped range, "overlaps a range
-//! of <id>").
+//! `err.Error()` texts, which name JSON paths and no string value of the
+//! document; Go does echo a few things that aren't paths: an unknown or
+//! duplicate key's name (`unknown key "<k>"`, `duplicate key "<k>"`), the
+//! version number (`version <n>, want 2`) and the provider id of an
+//! overlapped range (`overlaps a range of <id>`).
+//!
+//! Two deny-side classes (PORTING.md "Deny-side classes", W2, controller
+//! ruling 2026-12-23), where Rust refuses what Go accepts:
+//! - `vpndoc-trailing-close`: a document followed by a `}` or `]` (Go's
+//!   `Decoder.More` is false there) is "vpn.json: trailing data"
+//!   (`tests/vectors/accepted/vpndoc_trailing_close.json`);
+//! - `vpndoc-duplicate-key-bytes`: two built-in peers whose keys decode to
+//!   the same 32 bytes (strings that differ only by CR / LF, which the
+//!   base64 decoder skips; Go compares the strings) is
+//!   "builtin.peers[<i>].public_key: duplicate key"
+//!   (`tests/vectors/accepted/vpndoc_duplicate_key_bytes.json`).
 //!
 //! The steps are Go's, in Go's order: `checkShape` (the strict shape check
 //! on gocompat's `json::Decoder::token` / `more` / `decode_raw`, G-W3),
@@ -22,7 +35,7 @@ use std::time::{Duration, SystemTime};
 
 use gocompat::base64::Encoding;
 use gocompat::gotime::{duration_string, Time};
-use gocompat::json::{self, DecodeOpts, Decoder, GoElem, GoTime, Slice, Token};
+use gocompat::json::{self, DecodeError, DecodeOpts, Decoder, GoElem, GoTime, Slice, Token};
 use gocompat::netip::{self, Addr, Prefix};
 use gocompat::strconv::quote;
 use gocompat::strings::trim_space;
@@ -324,6 +337,12 @@ pub fn parse_at(b: &[u8], now: SystemTime, reserved: &Reserved) -> Result<Doc, S
     if dec.more() {
         return Err("vpn.json: trailing data".to_string());
     }
+    // Deny-side class vpndoc-trailing-close (PORTING.md): Go's More is
+    // false before a `}` or `]` too, and Go goes on; only the end of the
+    // input is the end of the document here.
+    if !matches!(dec.token(), Err(DecodeError::Eof)) {
+        return Err("vpn.json: trailing data".to_string());
+    }
     let mut d = Doc::from(raw);
     d.validate(reserved).map_err(|e| format!("vpn.json: {e}"))?;
     let now = now_ns(now);
@@ -421,7 +440,7 @@ impl Doc {
             let base = p.addr();
             let bc = broadcast(&p);
             let mut ips: HashSet<IpAddr> = HashSet::new();
-            let mut keys: HashSet<&str> = HashSet::new();
+            let mut keys: HashSet<[u8; 32]> = HashSet::new();
             for (i, pe) in b.peers.iter().enumerate() {
                 let a = parse_v4(&pe.ip)
                     .filter(|a| {
@@ -436,12 +455,17 @@ impl Doc {
                 if !ips.insert(a.ip) {
                     return Err(format!("builtin.peers[{i}].ip: duplicate address"));
                 }
-                if parse_key(&pe.public_key).is_err() {
+                let Ok(key) = parse_key(&pe.public_key) else {
                     return Err(format!(
                         "builtin.peers[{i}].public_key: not a WireGuard key"
                     ));
-                }
-                if !keys.insert(pe.public_key.as_str()) {
+                };
+                // Go compares the key strings; equal strings are equal
+                // bytes, so the decoded key catches every case Go does, at
+                // the same index, plus deny-side class
+                // vpndoc-duplicate-key-bytes (PORTING.md): strings that
+                // differ only by CR / LF but name one key.
+                if !keys.insert(key) {
                     return Err(format!("builtin.peers[{i}].public_key: duplicate key"));
                 }
                 if pe.device_id.is_empty() {
@@ -594,9 +618,6 @@ impl Doc {
         let p = self.provider_by_id(provider)?;
         if !p.contains(a) || !p.fresh(now) {
             return None;
-        }
-        if a.zone.is_some() {
-            return None; // no device address carries a zone
         }
         let dv = self.devices.get(*self.by_addr.get(&a.ip)?)?;
         if dv.provider != provider {

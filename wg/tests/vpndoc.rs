@@ -154,28 +154,48 @@ fn reserved_of(c: &Value) -> Reserved {
 fn vpndoc_parse_vectors() {
     let cases = vectors("vpndoc_parse");
     assert!(cases.len() > 6000, "{} cases", cases.len());
+    let names: BTreeSet<&str> = cases.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), cases.len(), "case names are unique");
+    let pinned = pinned();
     let mut bad = Vec::new();
+    let mut differing = BTreeSet::new();
     let (mut ok, mut refused) = (0, 0);
     for c in &cases {
-        let got = parse_at(&input(c), t_of(c["now"].as_str().unwrap()), &reserved_of(c));
-        let fine = match (&got, c.get("error")) {
-            (Err(e), Some(want)) => {
-                refused += 1;
-                e == want.as_str().unwrap()
+        let name = c["name"].as_str().unwrap();
+        let input = input(c);
+        let got = parse_at(&input, t_of(c["now"].as_str().unwrap()), &reserved_of(c));
+        let go = go_answer(c);
+        if answer(&got) != go {
+            differing.insert(name.to_string());
+            // Only the pinned deny-side classes may differ, as pinned.
+            let fine = pinned.get(name).is_some_and(|(class, pg, pr)| {
+                *pg == go
+                    && *pr == answer(&got)
+                    && match class.as_str() {
+                        "vpndoc-trailing-close" => is_trailing_close(&input),
+                        "vpndoc-duplicate-key-bytes" => {
+                            duplicate_key_bytes_at(&input).is_some_and(|i| {
+                                *pr == format!(
+                                    "vpn.json: builtin.peers[{i}].public_key: duplicate key"
+                                )
+                            })
+                        }
+                        _ => false,
+                    }
+            });
+            if !fine {
+                bad.push(format!("{name}: got {:?}, want {go}", answer(&got)));
             }
-            (Ok(d), None) => {
+            continue;
+        }
+        match &got {
+            Err(_) => refused += 1,
+            Ok(d) => {
                 ok += 1;
-                doc_json(d) == c["doc"]
+                if doc_json(d) != c["doc"] {
+                    bad.push(format!("{name}: doc {} != {}", doc_json(d), c["doc"]));
+                }
             }
-            _ => false,
-        };
-        if !fine {
-            bad.push(format!(
-                "{}: got {:?}, want {}",
-                c["name"],
-                got.map(|d| doc_json(&d)),
-                c.get("error").unwrap_or(&c["doc"])
-            ));
         }
     }
     assert!(ok > 300 && refused > 6000, "ok {ok}, refused {refused}");
@@ -186,22 +206,138 @@ fn vpndoc_parse_vectors() {
         cases.len(),
         bad[..bad.len().min(10)].join("\n")
     );
+    let pinned_names: BTreeSet<String> = pinned.keys().cloned().collect();
+    assert_eq!(
+        differing, pinned_names,
+        "the differences are exactly the pinned ones"
+    );
+}
+
+/// The answer of one case as a text: "accepted" or the error.
+fn answer(r: &Result<Doc, String>) -> String {
+    match r {
+        Ok(_) => "accepted".into(),
+        Err(e) => e.clone(),
+    }
+}
+
+fn go_answer(c: &Value) -> String {
+    c.get("error")
+        .map_or_else(|| "accepted".into(), |e| e.as_str().unwrap().to_string())
+}
+
+/// The pinned deny-side classes (tests/vectors/accepted/vpndoc_*.json):
+/// name → (class, Go's answer, Rust's answer).
+fn pinned() -> std::collections::BTreeMap<String, (String, String, String)> {
+    let mut out = std::collections::BTreeMap::new();
+    for (file, class) in [
+        ("accepted/vpndoc_trailing_close", "vpndoc-trailing-close"),
+        (
+            "accepted/vpndoc_duplicate_key_bytes",
+            "vpndoc-duplicate-key-bytes",
+        ),
+    ] {
+        let p = format!("{}/tests/vectors/{file}.json", env!("CARGO_MANIFEST_DIR"));
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(v["class"], class);
+        for c in v["cases"].as_array().unwrap() {
+            let prev = out.insert(
+                c["name"].as_str().unwrap().to_string(),
+                (
+                    class.to_string(),
+                    c["go"].as_str().unwrap().to_string(),
+                    c["rust"].as_str().unwrap().to_string(),
+                ),
+            );
+            assert!(prev.is_none(), "{} pinned twice", c["name"]);
+        }
+    }
+    out
+}
+
+/// Class vpndoc-trailing-close: the input holds a whole JSON value, then
+/// (after JSON whitespace) a `}` or `]`, which Go's `Decoder.More` doesn't
+/// count.
+fn is_trailing_close(input: &[u8]) -> bool {
+    let mut dec = Decoder::new(input, DecodeOpts::default());
+    if dec.decode_raw().is_err() || dec.more() {
+        return false;
+    }
+    !matches!(dec.token(), Err(wg::gocompat::json::DecodeError::Eof))
+}
+
+/// Class vpndoc-duplicate-key-bytes: the first built-in peer index whose
+/// key string decodes to the bytes of an earlier peer's different string.
+fn duplicate_key_bytes_at(input: &[u8]) -> Option<usize> {
+    let v: Value = serde_json::from_slice(input).ok()?;
+    let peers = v.get("builtin")?.get("peers")?.as_array()?;
+    let mut seen: Vec<(String, [u8; 32])> = Vec::new();
+    for (i, p) in peers.iter().enumerate() {
+        let s = p.get("public_key")?.as_str()?.to_string();
+        let k = vpndoc::parse_key(&s).ok()?;
+        if seen.iter().any(|(s0, k0)| *k0 == k && *s0 != s) {
+            return Some(i);
+        }
+        seen.push((s, k));
+    }
+    None
+}
+
+/// Every pinned deny-side case is a case of the oracle, and Rust gives
+/// it the pinned answer (and Go's answer there is the recorded one).
+#[test]
+fn deny_side_classes_pinned() {
+    let cases = vectors("vpndoc_parse");
+    let pinned = pinned();
+    assert!(pinned.len() >= 2, "{} pinned", pinned.len());
+    let mut classes = BTreeSet::new();
+    for (name, (class, go, rust)) in &pinned {
+        let c = cases
+            .iter()
+            .find(|c| c["name"] == name.as_str())
+            .unwrap_or_else(|| panic!("{name}: not a case"));
+        assert_eq!(&go_answer(c), go, "{name}: Go's answer");
+        let got = parse_at(&input(c), t_of(c["now"].as_str().unwrap()), &reserved_of(c));
+        assert_eq!(&answer(&got), rust, "{name}");
+        assert!(got.is_err(), "{name}: a deny-side class only denies");
+        classes.insert(class.clone());
+    }
+    assert_eq!(classes.len(), 2, "both classes have cases");
 }
 
 #[test]
 fn vpndoc_lookup_vectors() {
     let docs = vectors("vpndoc_lookup");
     assert!(docs.len() > 200, "{} documents", docs.len());
+    // The inputs of the pinned deny-side cases: a document Go accepts but
+    // Rust refuses has no lookups to compare, and must be one of them.
+    let parse_cases = vectors("vpndoc_parse");
+    let pinned = pinned();
+    let pinned_inputs: Vec<Vec<u8>> = parse_cases
+        .iter()
+        .filter(|c| pinned.contains_key(c["name"].as_str().unwrap()))
+        .map(input)
+        .collect();
     let mut bad = Vec::new();
     let mut n = 0usize;
+    let mut skipped = 0usize;
     for c in &docs {
         let name = c["name"].as_str().unwrap();
-        let d = parse_at(
+        let d = match parse_at(
             &input(c),
             t_of(c["now"].as_str().unwrap()),
             &Reserved::default(),
-        )
-        .unwrap();
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                assert!(
+                    pinned_inputs.contains(&input(c)),
+                    "{name}: refused ({e}) and not a pinned deny-side case"
+                );
+                skipped += 1;
+                continue;
+            }
+        };
         for v in c["valid"].as_array().unwrap() {
             n += 1;
             if d.valid(t_of(v[0].as_str().unwrap())) != v[1].as_bool().unwrap() {
@@ -256,6 +392,10 @@ fn vpndoc_lookup_vectors() {
         }
     }
     assert!(n > 30000, "{n} lookups");
+    // The lookup documents of the same-bytes peer cases and their
+    // mutations (Go accepted them; deny-side class
+    // vpndoc-duplicate-key-bytes refuses them).
+    assert_eq!(skipped, 14, "lookup documents refused");
     assert!(
         bad.is_empty(),
         "{} of {n} differ:\n{}",
@@ -457,6 +597,12 @@ fn test_vectors() {
         let now = at(field("now").as_str().unwrap());
         let want = field("want").as_str().unwrap().to_string();
         let got = parse_at(&raw, now, &Reserved::default());
+        // The Hub's documents get exactly Go's answer: no deny-side class
+        // touches them.
+        assert_eq!(answer(&got), go_answer(pv), "{name}: Go's answer");
+        if let Ok(d) = &got {
+            assert_eq!(doc_json(d), pv["doc"], "{name}: Go's document");
+        }
         match &got {
             Err(e) if want != "ok" => {
                 if !e.contains(&want) {

@@ -20,7 +20,7 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 | `main` (main.go): `os.Exit(cli(os.Args[1:], …))`, `os.Args` as bytes | `src/main.rs` `main` (`OsStringExt::into_vec`), `cli::run` | `tests/cli.rs::cli_usage_exit_2` |
 | `cli` (main.go): the `usage` text, help, the unknown-command refusal | `cli::run`, `cli::USAGE` (Task 1); the subcommands fail closed until Task 7 | `tests/cli.rs::cli_usage_exit_2` |
 | `loadConfig`, `edgeLimits`, `linkConfig` (main.go) | `config` — TODO (Task 7) | |
-| internal/vpndoc (`ParseAt` / `Parse`, `checkShape`, `validate`, `ParseKey`, `Load`, `Device`, `ProviderOf`, `ProviderByID`, `Fresh`, `Valid`, `BuiltinPeers`, `Watcher`; the package-global `reserved` + `Reserve` → the value `Reserved::new(core)`; `Parse`'s clock → the caller's `now`) | `vpndoc` (`parse_at`, `parse_key`, `load`, `Doc`, `Provider`, `Reserved`, `Watcher`), `watch` (`Stamp::of`, `run`: Go's `statStamp` + the poll loop, shared with linkdoc in Task 6) | `tests/vpndoc.rs`, `tests/watch.rs`; vectors `vpndoc_parse.json` (7342 cases), `vpndoc_lookup.json` (247 documents) from `internal/vpndoc/oracle_test.go` |
+| internal/vpndoc (`ParseAt` / `Parse`, `checkShape`, `validate`, `ParseKey`, `Load`, `Device`, `ProviderOf`, `ProviderByID`, `Fresh`, `Valid`, `BuiltinPeers`, `Watcher`; the package-global `reserved` + `Reserve` → the value `Reserved::new(core)`; `Parse`'s clock → the caller's `now`) | `vpndoc` (`parse_at`, `parse_key`, `load`, `Doc`, `Provider`, `Reserved`, `Watcher`), `watch` (`Stamp::of`, `run`: Go's `statStamp` + the poll loop, shared with linkdoc in Task 6) | `tests/vpndoc.rs`, `tests/watch.rs`; vectors `vpndoc_parse.json` (7354 cases), `vpndoc_lookup.json` (256 documents) from `internal/vpndoc/oracle_test.go`; deny-side `accepted/vpndoc_trailing_close.json` (21 cases), `accepted/vpndoc_duplicate_key_bytes.json` (18 cases) |
 | internal/linkdoc (`Parse`, `checkShape`, `validate`, `parseKey`, `Load`, `PeerByID`, `PeerByAddr`, `RelayByToken`, `Peer.Key` / `Addr`, `PeerAddr`, `ValidInstance`, `IDRe`, `InstanceRe`, `tokenRe`, `TokenSHA256`, `Watcher`, the constants; `Subnet` / `LinkAddr` → `subnet()` / `link_addr()`) | `linkdoc` (`parse`, `load`, `Doc`, `Peer`, `Relay`, `peer_addr`, `valid_id`, `valid_instance`, `valid_token_hash`, `token_sha256`, `Watcher`, `VERSION`, `SUBNET`, `LINK_ADDR`, `MAX_PEERS`, `MAX_RELAYS`, `MAX_SIZE`, …), `watch` | `tests/linkdoc.rs`; vectors `linkdoc_parse.json` (7070 cases), `linkdoc_patterns.json` (1823 strings, 270 addresses) from `internal/linkdoc/oracle_test.go`; deny-side `accepted/linkdoc_trailing_close.json` (20 cases) |
 | internal/status | `status` — TODO (Task 7) | |
 | internal/tunnel | `tunnel` — TODO (keys Task 7, device loop Task 8) | |
@@ -104,7 +104,7 @@ Rust column `TODO` until its task ports it.
 | `TestReservedRanges` | `tests/vpndoc.rs::test_reserved_ranges` |
 | `TestSourceRules` | `tests/vpndoc.rs::test_source_rules` |
 | `TestStaleAfterRules` | `tests/vpndoc.rs::test_stale_after_rules` |
-| `TestVectors` | `tests/vpndoc.rs::test_vectors` (+ `vpndoc_parse_vectors`, `vpndoc_lookup_vectors`, `errors_name_paths_never_values`) |
+| `TestVectors` | `tests/vpndoc.rs::test_vectors` (+ `vpndoc_parse_vectors`, `vpndoc_lookup_vectors`, `deny_side_classes_pinned`, `errors_name_paths_never_values`) |
 | `TestWatcher` | vpndoc's: `tests/watch.rs::test_watcher` (+ `stamp_missing_error_and_change`, `run_first_poll_and_changes_only`); linkdoc's: `tests/linkdoc.rs::test_watcher` |
 | `TestGenkeyTLSAndLinkCSR` | TODO |
 | `TestHealthcheckAndStatus` | TODO |
@@ -128,9 +128,52 @@ evidence for the choice and the interop proof are recorded here in Task 8.
 
 The differences accepted as deny-side (spec "Allow and deny": Rust refuses
 where Go refuses, with identical side effects; W2: a stricter deny where Go
-accepts, controller ruling) are listed here as each task records them. Task 5
-(vpndoc) has none: its accept set, derived maps and error texts equal Go's
-on every vector.
+accepts, controller ruling) are listed here as each task records them.
+
+- **`vpndoc-trailing-close`** (Task 5 fix round 1, controller ruling
+  2026-12-23).
+  - *Input:* a vpn.json document followed, after JSON whitespace, by a `}`
+    or `]` (anything may come after it: `doc}`, `doc]]`, `doc\n]`, `doc]x`,
+    `doc}{}`, `doc]\xff`).
+  - *Go:* `Decoder.More` is false before `}` / `]`, so Go doesn't say
+    "trailing data" and goes on to `validate`: it accepts the document (or
+    gives its validate / clock-bound error).
+  - *Rust:* refuses it as `vpn.json: trailing data` (Go's own text for
+    trailing data), after Go's `More` check and before `validate`
+    (`vpndoc::parse_at`: a `token()` after `More` must be `io.EOF`). A
+    shape or decode error comes first, as Go's.
+  - *Why:* the Hub writes one JSON value; bytes after it mean a corrupt or
+    foreign file, and the edge and the people role must fail closed (no
+    device, no peer) rather than admit from it. Same shape as
+    `linkdoc-trailing-close`.
+  - *Pinned:* `tests/vectors/accepted/vpndoc_trailing_close.json`, 21
+    cases of `vpndoc_parse.json` (12 Go accepts, 9 Go validate errors).
+- **`vpndoc-duplicate-key-bytes`** (Task 5 fix round 1, controller ruling
+  2026-12-23).
+  - *Input:* two built-in peers whose `public_key` strings differ (only by
+    CR / LF, which Go's base64 decoder skips: `"…\n…"`, `"…\r\n…"`,
+    `"…=\r"`) but decode to the same 32 bytes.
+  - *Go:* the duplicate check compares the strings, so Go accepts (or
+    refuses later in `validate`, e.g. a later peer's address or a provider
+    rule).
+  - *Rust:* compares the decoded keys and refuses the whole document at the
+    second peer: `vpn.json: builtin.peers[<i>].public_key: duplicate key`
+    (Go's text for an identical string; a path, no value). Equal strings
+    are equal bytes, so every case Go refuses as a duplicate is refused at
+    the same index with the same text.
+  - *Why:* one WireGuard key on two addresses / devices is a routing and
+    identity ambiguity (which peer a handshake is, which address it may
+    use); the whole file is refused as any invalid vpn.json.
+  - *Pinned:* `tests/vectors/accepted/vpndoc_duplicate_key_bytes.json`, 18
+    cases of `vpndoc_parse.json` (7 Go accepts, 11 Go later errors); the 14
+    documents of `vpndoc_lookup.json` that hold such peers are refused too
+    (`vpndoc_lookup_vectors` requires each to be a pinned input).
+- Both classes: `tests/vpndoc.rs::vpndoc_parse_vectors` requires the cases
+  where Rust differs from Go to be exactly the pinned ones, each of its
+  class (an independent check of the input) and with the pinned answers;
+  `deny_side_classes_pinned` replays them; `test_vectors` requires every
+  Hub document (`tests/vpn_json_vectors.json`) to get exactly Go's answer
+  and document (none is touched).
 
 - **`linkdoc-trailing-close`** (Task 6, controller ruling 2026-12-23).
   - *Input:* a link.json document followed, after JSON whitespace, by a `}`
@@ -189,17 +232,13 @@ test_vectors` pins both lists, so a new difference fails.
   | stale_after not after refreshed_at | `not after` | `vpn.json: providers[1].stale_after: not within 30m0s after refreshed_at` |
   | hook stale window over 30 min | `30 min` | `vpn.json: providers[1].stale_after: not within 30m0s after refreshed_at` |
 
-Go accepts these (allow side, so ported exactly and pinned in
-`vpndoc_parse.json`; raised to the controller, not changed):
-
-- two built-in peers whose `public_key` strings differ only by CR / LF
-  (Go's base64 decoder skips them) but decode to the same key: the
-  duplicate-key check compares the strings (`peer_key/same-bytes-newline`);
-- a document followed by `}` or `]` (`Decoder.More` is false there, so no
-  "trailing data"; `trailing/}`, `trailing/]`, `trailing/]]`);
-- a time with JSON escapes (`"2026-11-13T11\u003a00:00Z"`) or a comma
-  before the fraction (`…:00,5Z`): Go 1.27's jsonv2-backed decode unquotes
-  the string and uses `time.Parse(RFC3339)` (`time/valid_until/…`).
+Go accepts a time with JSON escapes (`"2026-11-13T11\u003a00:00Z"`) or a
+comma before the fraction (`…:00,5Z`): Go 1.27's jsonv2-backed decode
+unquotes the string and uses `time.Parse(RFC3339)` (`time/valid_until/…`).
+Kept as Go has it (controller ruling 2026-12-23). The two other Go
+acceptances found in Task 5 (same-bytes peer keys, a trailing `}` / `]`)
+are refused in Rust: deny-side classes `vpndoc-duplicate-key-bytes` and
+`vpndoc-trailing-close` above.
 
 ### link.json (internal/linkdoc, Task 6)
 

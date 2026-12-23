@@ -462,7 +462,14 @@ type pcase struct {
 
 func handCases(t *testing.T) []pcase {
 	var cs []pcase
+	seen := map[string]int{}
 	add := func(name, in string, now time.Time, reserve ...string) {
+		// Names are unique: a repeated one (two list entries that are the
+		// same value) gets "#<n>".
+		seen[name]++
+		if n := seen[name]; n > 1 {
+			name = fmt.Sprintf("%s#%d", name, n)
+		}
 		cs = append(cs, pcase{name, []byte(in), now, reserve})
 	}
 	// The Go tests' documents.
@@ -532,6 +539,19 @@ func handCases(t *testing.T) []pcase {
 		peers := n.get("builtin", "peers")
 		peers.vals = append(peers.vals, pe)
 		add("peer_key/same-bytes-newline", n.String(), fixNow)
+		pe.set("public_key", jstr(okPeerKey[:10]+"\r\n"+okPeerKey[10:]))
+		add("peer_key/same-bytes-crlf", n.String(), fixNow)
+		pe.set("public_key", jstr(okPeerKey+"\r"))
+		add("peer_key/same-bytes-trailing-cr", n.String(), fixNow)
+		// a third peer with a bad address after the same-bytes one: Go
+		// refuses at peers[2].ip, past the duplicate it doesn't see
+		third := pe.clone()
+		third.set("ip", jstr("10.9.0.1"))
+		third.set("public_key", jstr(okKey))
+		third.set("device_id", jstr("d3"))
+		peers.vals = append(peers.vals, third)
+		add("peer_key/same-bytes-then-bad-ip", n.String(), fixNow)
+		peers.vals = peers.vals[:2]
 		pe.set("public_key", jstr(okPeerKey))
 		add("peer_key/duplicate", n.String(), fixNow)
 	}
@@ -682,6 +702,13 @@ func handCases(t *testing.T) []pcase {
 		add("trailing/"+x, docOK+x, fixNow)
 		add("leading/"+x, x+docOK, fixNow)
 	}
+	// a closing delimiter after the document, then anything
+	for _, x := range []string{" }", "\n]", "]x", "}{}", "]null", "} ", "]\xff"} {
+		add("trailing/"+x, docOK+x, fixNow)
+	}
+	// ...also after a document Go refuses in validate
+	add("trailing-invalid/}", strings.Replace(docOK, `"version":2`, `"version":3`, 1)+"}", fixNow)
+	add("trailing-invalid/]", strings.Replace(docOK, `"version":2`, `"version":3`, 1)+"]", fixNow)
 	add("empty", "", fixNow)
 	add("null", "null", fixNow)
 	add("null-space", " null ", fixNow)

@@ -1,0 +1,24 @@
+{
+  "class": "vpndoc-duplicate-key-bytes",
+  "rule": "two built-in peers whose public_key strings differ (only by CR / LF, which the base64 decoder skips) but decode to the same 32 bytes: Go's duplicate check compares the strings, so Go accepts (or refuses later in validate); Rust compares the decoded keys and refuses the whole document at the second peer as \"vpn.json: builtin.peers[<i>].public_key: duplicate key\" (the text Go gives for an identical string). The inputs are the vpndoc_parse.json cases of these names (Go's answer recorded there); tests/vpndoc.rs requires the differing cases to be exactly the ones pinned in accepted/vpndoc_*.json.",
+  "cases": [
+    {"name": "peer_key/same-bytes-newline", "go": "accepted", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "peer_key/same-bytes-crlf", "go": "accepted", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "peer_key/same-bytes-trailing-cr", "go": "accepted", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "peer_key/same-bytes-then-bad-ip", "go": "vpn.json: builtin.peers[2].ip: not a client address of the subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/221/repeat+repeat+drop", "go": "vpn.json: providers[0].ranges[1]: overlaps a range of builtin", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/384/move", "go": "accepted", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/1086/overlap+rmitem", "go": "vpn.json: providers: builtin ranges differ from builtin.subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/1839/null+rmitem", "go": "accepted", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/1900/move+rmitem+none", "go": "vpn.json: builtin.peers[2].ip: not a client address of the subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/2631/overlap+fold+swap", "go": "vpn.json: providers: builtin ranges differ from builtin.subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/4548/repeat+repeat+move", "go": "vpn.json: providers[1].id: empty or duplicate", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/4691/rmitem+move", "go": "vpn.json: builtin.peers[2].ip: not a client address of the subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/5021/fold+move", "go": "accepted", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/5275/move+rmitem", "go": "vpn.json: providers[0].ranges: 1–8 IPv4 prefixes", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/5348/move+fold+swap+ws", "go": "accepted", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/5528/overlap+move+drop", "go": "vpn.json: providers: builtin ranges differ from builtin.subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/5642/move+repeat", "go": "vpn.json: providers[0].ranges[1]: overlaps a range of builtin", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
+    {"name": "mut/5942/swap+none", "go": "vpn.json: builtin.peers[2].ip: not a client address of the subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"}
+  ]
+}

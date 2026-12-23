@@ -1,0 +1,27 @@
+{
+  "class": "vpndoc-trailing-close",
+  "rule": "a vpn.json document followed (after JSON whitespace) by a } or ]: Go's Decoder.More is false there, so Go goes on to validate and may accept; Rust refuses it as \"vpn.json: trailing data\" (Go's own trailing-data text), after Go's More check and before validate. The inputs are the vpndoc_parse.json cases of these names (Go's answer recorded there); tests/vpndoc.rs requires the differing cases to be exactly the ones pinned in accepted/vpndoc_*.json.",
+  "cases": [
+    {"name": "trailing/}", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/]", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/]]", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/}}", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/ }", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/\n]", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/]x", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/}{}", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/]null", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/} ", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing/]\ufffd", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "trailing-invalid/}", "go": "vpn.json: version 3, want 2", "rust": "vpn.json: trailing data"},
+    {"name": "trailing-invalid/]", "go": "vpn.json: version 3, want 2", "rust": "vpn.json: trailing data"},
+    {"name": "mut/1228/rmitem+none+repeat+trail", "go": "vpn.json: devices[0].provider: not a provider of the file", "rust": "vpn.json: trailing data"},
+    {"name": "mut/1433/move+overlap+trail", "go": "vpn.json: providers: builtin ranges differ from builtin.subnet", "rust": "vpn.json: trailing data"},
+    {"name": "mut/1909/drop+trail", "go": "accepted", "rust": "vpn.json: trailing data"},
+    {"name": "mut/2060/rmitem+trail", "go": "vpn.json: providers[0].ranges: 1–8 IPv4 prefixes", "rust": "vpn.json: trailing data"},
+    {"name": "mut/3699/overlap+overlap+trail", "go": "vpn.json: devices[2].ip: outside its provider's ranges", "rust": "vpn.json: trailing data"},
+    {"name": "mut/4035/move+drop+trail", "go": "vpn.json: valid_until: missing", "rust": "vpn.json: trailing data"},
+    {"name": "mut/4844/rmitem+move+trail", "go": "vpn.json: providers[1].ranges[0]: overlaps a Docker or core network", "rust": "vpn.json: trailing data"},
+    {"name": "mut/5183/repeat+none+trail", "go": "vpn.json: builtin.subnet: not an IPv4 prefix between /8 and /30", "rust": "vpn.json: trailing data"}
+  ]
+}
