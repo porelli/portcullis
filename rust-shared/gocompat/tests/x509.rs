@@ -247,6 +247,7 @@ fn x509_csr_vectors() {
         }
     }
     println!("x509_csr_vectors: {deny_side} recorded deny-side cases (P-224 / ML-DSA signatures)");
+    assert_eq!(deny_side, 8, "the recorded deny-side class changed size");
     m.finish("x509_csr_vectors");
 }
 
@@ -304,11 +305,12 @@ fn x509_cert_vectors() {
         }
     }
     println!("x509_cert_vectors: {deny_side} recorded deny-side pairs (P-224 / ML-DSA signatures)");
+    assert_eq!(deny_side, 9, "the recorded deny-side class changed size");
     m.finish("x509_cert_vectors");
 }
 
-/// x509.go:376-404 (`signatureAlgorithmDetails`, `SignatureAlgorithm.String`)
-/// and the texts of `checkSignature` (x509.go:1055-1135).
+/// x509.go:376-404 (`signatureAlgorithmDetails`), x509.go:266 (`SignatureAlgorithm.String`)
+/// and the texts of `checkSignature` (x509.go:1055-1141).
 #[test]
 fn signature_table_exactly_go() {
     use SignatureAlgorithm as S;

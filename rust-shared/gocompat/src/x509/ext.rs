@@ -150,7 +150,7 @@ fn is_v4_mapped(b: &[u8]) -> bool {
         && b.get(11) == Some(&0xff)
 }
 
-/// `forEachSAN` + `parseSANExtension` (parser.go:452-520).
+/// `forEachSAN` + `parseSANExtension` (parser.go:451-515).
 pub(crate) fn parse_san(der: &[u8]) -> Result<Sans, String> {
     let mut der = Cbs(der);
     let Some(seq) = der.read_asn1(cbs::SEQUENCE) else {
@@ -205,7 +205,7 @@ pub(crate) fn parse_san(der: &[u8]) -> Result<Sans, String> {
     Ok(out)
 }
 
-/// `parseKeyUsageExtension` (parser.go:410).
+/// `parseKeyUsageExtension` (parser.go:413).
 pub(crate) fn parse_key_usage(der: &[u8]) -> Result<i32, String> {
     let mut der = Cbs(der);
     let Some(bits) = der.read_bit_string() else {
@@ -224,7 +224,7 @@ fn key_usage_bits(bits: &BitString) -> i32 {
     usage
 }
 
-/// `parseBasicConstraintsExtension` (parser.go:425): (isCA, maxPathLen).
+/// `parseBasicConstraintsExtension` (parser.go:428): (isCA, maxPathLen).
 pub(crate) fn parse_basic_constraints(der: &[u8]) -> Result<(bool, i64), String> {
     const E: &str = "x509: invalid basic constraints";
     let mut der = Cbs(der);
@@ -244,7 +244,7 @@ pub(crate) fn parse_basic_constraints(der: &[u8]) -> Result<(bool, i64), String>
     Ok((is_ca, max_path_len))
 }
 
-/// `parseExtKeyUsageExtension` (parser.go:539): known and unknown usages.
+/// `parseExtKeyUsageExtension` (parser.go:537): known and unknown usages.
 pub(crate) fn parse_ext_key_usage(der: &[u8]) -> Result<(Vec<i32>, Vec<Oid>), String> {
     const E: &str = "x509: invalid extended key usages";
     let mut der = Cbs(der);
@@ -280,7 +280,7 @@ fn oid_from_der_ok(der: &[u8]) -> bool {
     true
 }
 
-/// `parseCertificatePoliciesExtension` (parser.go:556): the policies'
+/// `parseCertificatePoliciesExtension` (parser.go:557): the policies'
 /// OID contents.
 pub(crate) fn parse_policies(der: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     const E: &str = "x509: invalid certificate policies";
@@ -332,7 +332,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// `getValues` of `parseNameConstraintsExtension` (parser.go:638): whether
+/// `getValues` of `parseNameConstraintsExtension` (parser.go:642): whether
 /// an unhandled name form was seen.
 fn constraint_values(subtrees: &[u8]) -> Result<bool, String> {
     let mut subtrees = Cbs(subtrees);
@@ -405,7 +405,7 @@ fn constraint_values(subtrees: &[u8]) -> Result<bool, String> {
     Ok(unhandled)
 }
 
-/// `parseNameConstraintsExtension` (parser.go:606): whether the extension
+/// `parseNameConstraintsExtension` (parser.go:607): whether the extension
 /// counts as unhandled.
 pub(crate) fn parse_name_constraints(value: &[u8]) -> Result<bool, String> {
     const E: &str = "x509: invalid NameConstraints extension";

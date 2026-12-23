@@ -1445,6 +1445,7 @@ func generateX509Certs(t *testing.T, rng *rand.Rand, ks *xKeys) {
 		"v_prim":             func(c *xcert) { c.version = tlv(0x80, xint(2)) },
 		"v_nonmin":           func(c *xcert) { c.version = tlv(0xa0, tlv(0x02, []byte{0, 2})) },
 		"v_huge":             func(c *xcert) { c.version = tlv(0xa0, xintBig(new(big.Int).Lsh(big.NewInt(1), 64))) },
+		"v_maxint64":         func(c *xcert) { c.version = tlv(0xa0, xint(1<<63-1)) }, // a0 0a 02 08 7f ff .. ff
 		"serial_zero":        func(c *xcert) { c.serial = xint(0) },
 		"serial_neg":         func(c *xcert) { c.serial = xint(-5) },
 		"serial_big":         func(c *xcert) { c.serial = xintBig(new(big.Int).Lsh(big.NewInt(1), 300)) },

@@ -2,7 +2,7 @@
 //! vendored x/crypto) reads DER with it: `String.readASN1`
 //! (cryptobyte/asn1.go:755: no high tag numbers, a definite length of at
 //! most four bytes, minimal), `ReadASN1Integer` into `int64` / `uint64` /
-//! `*big.Int` / `[]byte` (`checkASN1Integer`, asn1.go:279), `ReadASN1Boolean`,
+//! `*big.Int` / `[]byte` (`checkASN1Integer`, asn1.go:298), `ReadASN1Boolean`,
 //! `ReadASN1BitString`, `ReadASN1ObjectIdentifier` (`readBase128Int`),
 //! `ReadASN1UTCTime` / `ReadASN1GeneralizedTime` (time.Parse plus the
 //! round-trip check, see [`super::asn1time`]), `PeekASN1Tag`,
@@ -43,7 +43,7 @@ pub(crate) const fn context_constructed(n: u8) -> u8 {
     0xa0 | n
 }
 
-/// `checkASN1Integer` (asn1.go:279).
+/// `checkASN1Integer` (asn1.go:298).
 pub(crate) fn check_integer(b: &[u8]) -> bool {
     match b {
         [] => false,
@@ -52,7 +52,7 @@ pub(crate) fn check_integer(b: &[u8]) -> bool {
     }
 }
 
-/// `asn1Signed` (asn1.go:333): at most 8 bytes, sign-extended.
+/// `asn1Signed` (asn1.go:358): at most 8 bytes, sign-extended.
 fn signed(n: &[u8]) -> Option<i64> {
     if n.len() > 8 {
         return None;
@@ -69,7 +69,7 @@ fn signed(n: &[u8]) -> Option<i64> {
     Some(i64::from_be_bytes(buf))
 }
 
-/// `asn1Unsigned` (asn1.go:359).
+/// `asn1Unsigned` (asn1.go:381).
 fn unsigned(n: &[u8]) -> Option<u64> {
     let first = *n.first()?;
     if n.len() > 9 || (n.len() == 9 && first != 0) || first & 0x80 != 0 {
@@ -111,7 +111,7 @@ fn strip_zeros(mut b: &[u8]) -> &[u8] {
 }
 
 /// Two's complement big-endian bytes to sign and magnitude
-/// (`readASN1BigInt`, asn1.go:296).
+/// (`readASN1BigInt`, asn1.go:315).
 fn big_from_twos(b: &[u8]) -> BigInt {
     if b.first().is_some_and(|x| x & 0x80 == 0x80) {
         // -(^b + 1)
@@ -288,7 +288,7 @@ impl<'a> Cbs<'a> {
         Some(big_from_twos(b))
     }
 
-    /// `ReadASN1Integer(*[]byte)` (`readASN1Bytes`, asn1.go:314):
+    /// `ReadASN1Integer(*[]byte)` (`readASN1Bytes`, asn1.go:335):
     /// non-negative, leading zeros stripped (one kept for 0).
     pub(crate) fn read_integer_bytes(&mut self) -> Option<&'a [u8]> {
         let mut b = self.read_asn1(INTEGER)?;
@@ -301,7 +301,7 @@ impl<'a> Cbs<'a> {
         Some(b)
     }
 
-    /// `ReadOptionalASN1Integer(*int, tag, 0)` (asn1.go:690): absent = 0;
+    /// `ReadOptionalASN1Integer(*int, tag, 0)` (asn1.go:683): absent = 0;
     /// present = one INTEGER filling the tagged element.
     pub(crate) fn read_optional_int64(&mut self, tag: u8, default: i64) -> Option<i64> {
         match self.read_optional(tag)? {
@@ -314,7 +314,7 @@ impl<'a> Cbs<'a> {
         }
     }
 
-    /// `ReadASN1BitString` (asn1.go:589).
+    /// `ReadASN1BitString` (asn1.go:550).
     pub(crate) fn read_bit_string(&mut self) -> Option<BitString> {
         let b = self.read_asn1(BIT_STRING)?;
         let (&padding, bytes) = b.split_first()?;
@@ -343,7 +343,7 @@ impl<'a> Cbs<'a> {
         })
     }
 
-    /// `readBase128Int` (asn1.go:466).
+    /// `readBase128Int` (asn1.go:421).
     fn read_base128(&mut self) -> Option<u32> {
         let mut ret: u32 = 0;
         let mut i: u32 = 0;
@@ -368,7 +368,7 @@ impl<'a> Cbs<'a> {
         None
     }
 
-    /// `ReadASN1ObjectIdentifier` (asn1.go:490).
+    /// `ReadASN1ObjectIdentifier` (asn1.go:453).
     pub(crate) fn read_oid(&mut self) -> Option<Oid> {
         let bytes = self.read_asn1(OBJECT_IDENTIFIER)?;
         if bytes.is_empty() {
@@ -390,13 +390,13 @@ impl<'a> Cbs<'a> {
         Some(Oid(out))
     }
 
-    /// `ReadASN1UTCTime` (asn1.go:551): the instant.
+    /// `ReadASN1UTCTime` (asn1.go:513): the instant.
     pub(crate) fn read_utc_time(&mut self) -> Option<crate::gotime::Time> {
         let b = self.read_asn1(UTC_TIME)?;
         asn1time::utc_time(b)
     }
 
-    /// `ReadASN1GeneralizedTime` (asn1.go:527).
+    /// `ReadASN1GeneralizedTime` (asn1.go:492).
     pub(crate) fn read_generalized_time(&mut self) -> Option<crate::gotime::Time> {
         let b = self.read_asn1(GENERALIZED_TIME)?;
         asn1time::generalized_time(b)

@@ -1,4 +1,4 @@
-//! Public keys: parser.go's `parsePublicKey` (parser.go:313) with the
+//! Public keys: parser.go's `parsePublicKey` (parser.go:309) with the
 //! checks of `ecdsa.ParseUncompressedPublicKey` (crypto/ecdsa,
 //! fips140/nistec), `mldsa.NewPublicKey` and x509.go's
 //! `MarshalPKIXPublicKey`.
@@ -216,7 +216,7 @@ fn parse_ecdsa(curve: Curve, data: &[u8]) -> Result<PublicKey, String> {
     })
 }
 
-/// `parsePublicKey` (parser.go:313): `params` is the AlgorithmIdentifier
+/// `parsePublicKey` (parser.go:309): `params` is the AlgorithmIdentifier
 /// parameters' full bytes (empty when absent), `data` the right-aligned
 /// subjectPublicKey.
 pub(crate) fn parse_public_key(oid: &Oid, params: &[u8], data: &[u8]) -> Result<PublicKey, String> {
@@ -311,7 +311,7 @@ pub(crate) fn parse_public_key(oid: &Oid, params: &[u8], data: &[u8]) -> Result<
     Err("x509: unknown public key algorithm".into())
 }
 
-/// `MarshalPKIXPublicKey` (x509.go:157) of a parsed key (`None` = Go's
+/// `MarshalPKIXPublicKey` (x509.go:160) of a parsed key (`None` = Go's
 /// nil key).
 pub fn marshal_pkix_public_key(key: Option<&PublicKey>) -> Result<Vec<u8>, String> {
     let (bytes, alg): (Vec<u8>, Vec<u8>) = match key {

@@ -1,5 +1,5 @@
 //! asn1time — cryptobyte's `ReadASN1UTCTime` / `ReadASN1GeneralizedTime`
-//! (x/crypto cryptobyte/asn1.go:527, :551): `time.Parse` with the layouts
+//! (x/crypto cryptobyte/asn1.go:492, :513): `time.Parse` with the layouts
 //! `060102150405Z0700` (then `0601021504Z0700`) / `20060102150405Z0700`,
 //! accepted only when `Format` gives the input back, UTCTime years ≥ 2050
 //! moved back 100 years (`AddDate(-100, 0, 0)`).

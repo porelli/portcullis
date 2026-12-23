@@ -138,7 +138,7 @@ pub(crate) const OID_PUBLIC_KEY_MLDSA65: &[u32] = &[2, 16, 840, 1, 101, 3, 4, 3,
 pub(crate) const OID_PUBLIC_KEY_MLDSA87: &[u32] = &[2, 16, 840, 1, 101, 3, 4, 3, 19];
 pub(crate) const OID_EXTENSION_SUBJECT_ALT_NAME: &[u32] = &[2, 5, 29, 17];
 
-/// `getPublicKeyAlgorithmFromOID` (x509.go:520; ML-DSA is known: the FIPS
+/// `getPublicKeyAlgorithmFromOID` (x509.go:538; ML-DSA is known: the FIPS
 /// module isn't v1.0.0).
 pub(crate) fn public_key_algorithm_from_oid(oid: &Oid) -> PublicKeyAlgorithm {
     let o = oid.0.as_slice();
@@ -160,7 +160,7 @@ pub(crate) fn public_key_algorithm_from_oid(oid: &Oid) -> PublicKeyAlgorithm {
     }
 }
 
-/// `x509.ExtKeyUsage` from its OID (x509.go:735, `extKeyUsageFromOID`).
+/// `x509.ExtKeyUsage` from its OID (x509.go:742, `extKeyUsageFromOID`).
 pub(crate) fn ext_key_usage_from_oid(oid: &Oid) -> Option<i32> {
     const TABLE: &[(i32, &[u32])] = &[
         (0, &[2, 5, 29, 37, 0]),

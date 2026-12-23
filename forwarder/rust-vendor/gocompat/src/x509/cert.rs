@@ -1,4 +1,4 @@
-//! `x509.ParseCertificate` (parser.go:1010, `parseCertificate` +
+//! `x509.ParseCertificate` (parser.go:1158, `parseCertificate` +
 //! `processExtensions`) and `Certificate.CheckSignatureFrom`
 //! (x509.go:999).
 
@@ -50,7 +50,7 @@ pub struct Cert {
     pub unhandled_critical_extensions: Vec<Oid>,
 }
 
-/// `parseAI` (parser.go:238): the OID and the parameters' full bytes.
+/// `parseAI` (parser.go:243): the OID and the parameters' full bytes.
 fn parse_ai(der: &[u8]) -> Result<(Oid, &[u8]), String> {
     let mut der = Cbs(der);
     let Some(oid) = der.read_oid() else {
@@ -65,7 +65,7 @@ fn parse_ai(der: &[u8]) -> Result<(Oid, &[u8]), String> {
     Ok((oid, params))
 }
 
-/// `parseExtension` (parser.go:287).
+/// `parseExtension` (parser.go:291).
 fn parse_extension(der: &[u8]) -> Result<Extension, String> {
     let mut der = Cbs(der);
     let Some(id) = der.read_oid() else {
@@ -87,7 +87,7 @@ fn parse_extension(der: &[u8]) -> Result<Extension, String> {
     })
 }
 
-/// `processExtensions` (parser.go:757).
+/// `processExtensions` (parser.go:750).
 fn process_extensions(out: &mut Cert) -> Result<(), String> {
     let exts = out.extensions.clone();
     for e in &exts {
@@ -167,7 +167,7 @@ fn process_extensions(out: &mut Cert) -> Result<(), String> {
     Ok(())
 }
 
-/// Extension 2.5.29.31 (parser.go:788).
+/// Extension 2.5.29.31 (parser.go:786).
 fn crl_distribution_points(value: &[u8]) -> Result<(), String> {
     const E: &str = "x509: invalid CRL distribution point";
     let Some(seq) = Cbs(value).read_asn1(cbs::SEQUENCE) else {
@@ -201,7 +201,7 @@ fn crl_distribution_points(value: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// `parseAuthorityKeyIdentifier` (parser.go:522), past the critical check.
+/// `parseAuthorityKeyIdentifier` (parser.go:517), past the critical check.
 fn authority_key_id(value: &[u8]) -> Result<Option<Vec<u8>>, String> {
     const E: &str = "x509: invalid authority key identifier";
     let Some(akid) = Cbs(value).read_asn1(cbs::SEQUENCE) else {
@@ -217,7 +217,7 @@ fn authority_key_id(value: &[u8]) -> Result<Option<Vec<u8>>, String> {
     Ok(None)
 }
 
-/// Extension 2.5.29.36 (parser.go:834).
+/// Extension 2.5.29.36 (parser.go:836).
 fn policy_constraints(value: &[u8]) -> Result<(), String> {
     const E: &str = "x509: invalid policy constraints extension";
     let Some(seq) = Cbs(value).read_asn1(cbs::SEQUENCE) else {
@@ -232,7 +232,7 @@ fn policy_constraints(value: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Extension 2.5.29.33 (parser.go:893).
+/// Extension 2.5.29.33 (parser.go:892).
 fn policy_mappings(value: &[u8]) -> Result<(), String> {
     const E: &str = "x509: invalid policy mappings extension";
     let Some(seq) = Cbs(value).read_asn1(cbs::SEQUENCE) else {
@@ -253,7 +253,7 @@ fn policy_mappings(value: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Authority information access (parser.go:913).
+/// Authority information access (parser.go:917).
 fn authority_info_access(value: &[u8]) -> Result<(), String> {
     const E: &str = "x509: invalid authority info access";
     let Some(seq) = Cbs(value).read_asn1(cbs::SEQUENCE) else {
@@ -278,7 +278,7 @@ fn authority_info_access(value: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// `parseCertificate` (parser.go:960).
+/// `parseCertificate` (parser.go:964).
 fn parse(der: &[u8]) -> Result<Cert, String> {
     let mut input = Cbs(der);
     let Some(raw) = input.read_asn1_element(cbs::SEQUENCE) else {
@@ -301,7 +301,9 @@ fn parse(der: &[u8]) -> Result<Cert, String> {
     if version < 0 {
         return Err("x509: malformed version".into());
     }
-    let version = version.saturating_add(1);
+    // Go's `cert.Version++` on an int: 2^63-1 wraps to -2^63, which then
+    // passes the `> 3` check (parser.go:998).
+    let version = version.wrapping_add(1);
     if version > 3 {
         return Err("x509: invalid version".into());
     }

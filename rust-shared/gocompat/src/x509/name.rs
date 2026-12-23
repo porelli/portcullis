@@ -1,5 +1,5 @@
 //! Names: parser.go's `parseName`, `readASN1Any`, `parseASN1String`
-//! (parser.go:35-250) and pkix's `FillFromRDNSequence` (pkix.go:168).
+//! (parser.go:35-241) and pkix's `FillFromRDNSequence` (pkix.go:168).
 
 use super::cbs::{self, Cbs};
 use super::{BitString, Oid};
@@ -111,7 +111,7 @@ fn parse_asn1_string(tag: u8, value: &[u8]) -> Result<String, String> {
     }
 }
 
-/// `readASN1Any` (parser.go:142).
+/// `readASN1Any` (parser.go:143).
 fn read_asn1_any(der: &mut Cbs<'_>) -> Result<AttrValue, String> {
     let Some((tag, full)) = der.read_any_asn1_element() else {
         return Err("invalid ASN.1 element".into());
@@ -162,7 +162,7 @@ fn read_asn1_any(der: &mut Cbs<'_>) -> Result<AttrValue, String> {
     }
 }
 
-/// `readASN1Time` (parser.go:263).
+/// `readASN1Time` (parser.go:261).
 pub(crate) fn read_asn1_time(der: &mut Cbs<'_>) -> Result<crate::gotime::Time, String> {
     if der.peek(cbs::UTC_TIME) {
         der.read_utc_time()
@@ -175,7 +175,7 @@ pub(crate) fn read_asn1_time(der: &mut Cbs<'_>) -> Result<crate::gotime::Time, S
     }
 }
 
-/// `parseName` (parser.go:205) followed by `FillFromRDNSequence`.
+/// `parseName` (parser.go:208) followed by `FillFromRDNSequence`.
 pub(crate) fn parse_name(raw: &[u8]) -> Result<Name, String> {
     let mut raw = Cbs(raw);
     let Some(seq) = raw.read_asn1(cbs::SEQUENCE) else {
