@@ -115,6 +115,14 @@ pub enum StartupError {
     /// A URL setting with user information (main.go `startupURLProblem`:
     /// its password would reach logs and error texts).
     UrlUserinfo(&'static str),
+    /// Go `newInviteService` failed: its key or key id couldn't be made
+    /// (the CSPRNG; `log.Fatalf("invite service: %v")`).
+    InviteService,
+    /// Go `template.ParseFS` failed (the embedded page: unreachable).
+    Templates,
+    /// A mux pattern Go's `ServeMux.Handle` refuses (Go panics there:
+    /// unreachable, the patterns are constants).
+    Routes(String),
 }
 
 impl StartupError {
@@ -123,7 +131,11 @@ impl StartupError {
     pub fn log_line(&self) -> String {
         match self {
             StartupError::NotUtf8(_) => format!("enroll: {self}"),
-            StartupError::NotUrl(_) | StartupError::UrlUserinfo(_) => self.to_string(),
+            StartupError::NotUrl(_)
+            | StartupError::UrlUserinfo(_)
+            | StartupError::InviteService
+            | StartupError::Templates
+            | StartupError::Routes(_) => self.to_string(),
         }
     }
 }
@@ -134,6 +146,11 @@ impl fmt::Display for StartupError {
             StartupError::NotUtf8(key) => write!(f, "{key} is not valid UTF-8"),
             StartupError::NotUrl(key) => write!(f, "{key} is not a valid URL"),
             StartupError::UrlUserinfo(key) => write!(f, "{key} must not carry user information"),
+            StartupError::InviteService => f.write_str("invite service: crypto/rand: read failed"),
+            StartupError::Templates => {
+                f.write_str("Failed to parse templates: web/invite.html: its actions changed")
+            }
+            StartupError::Routes(e) => write!(f, "enroll: routes: {e}"),
         }
     }
 }

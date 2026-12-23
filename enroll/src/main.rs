@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStringExt;
 use enroll::cli::{self, Command};
 use enroll::config;
 use enroll::gocompat::log;
-use enroll::vault_auth::VaultAuth;
+use enroll::server;
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -34,6 +34,11 @@ fn serve() -> i32 {
             return 1;
         }
     };
+    // main.go: the templates parse right after the URL checks.
+    if let Err(e) = server::check_templates() {
+        log::printf(&e.log_line());
+        return 1;
+    }
     for l in &lines {
         log::printf(l);
     }
@@ -47,14 +52,9 @@ fn serve() -> i32 {
             return 1;
         }
     };
-    // Surface Vault credential problems at start-up (non-fatal: every
-    // request retries the login; main.go:574-578).
-    let vault = VaultAuth::from_config(&cfg);
-    log::printf_bytes(&rt.block_on(vault.startup_line()));
-    for l in cfg.ready_lines() {
-        log::printf(&l);
-    }
-    // The listeners are Task 18; until then serving fails closed.
-    log::printf("enroll: serve not ported yet");
-    1
+    // The services, the four listeners and the start-up lines in Go's
+    // order; returns only when a listener failed (log.Fatal: exit 1).
+    let code = rt.block_on(server::run(cfg));
+    rt.shutdown_background();
+    code
 }

@@ -1,8 +1,29 @@
-//! server — the listeners' shell (main.go `main` :556-589): the bind,
-//! each listener's handler (cross-origin protection before the mux on the
-//! public listener, main.go:583; the listener's mux; the route), the
-//! server settings, and the panic guard around every route. The routes
-//! themselves and main's wiring are Task 18.
+//! server — the listeners (main.go `main` :697-727, invite.go `register` /
+//! `internalHandler` / `apiHandler`, ssh.go `registerSSH`, main.go
+//! `publicMux` / `handleHealthz`): the bind, each listener's handler
+//! (cross-origin protection before the mux on the public listener only,
+//! main.go:723; the listener's mux; the route), the server settings, the
+//! panic guard around every route, and main's wiring of the services
+//! ([`start_state`]) and the four listeners ([`run`], [`serve_with`]).
+//!
+//! The four muxes are Go's, pattern for pattern ([`Listener::patterns`]):
+//!
+//! | listener | address | patterns | CrossOriginProtection |
+//! |---|---|---|---|
+//! | public | `LISTEN_ADDR` (:8443) | `GET /healthz`, `GET /invite/authorize`, `GET /invite/{token}`, `POST /invite/{token}` | yes |
+//! | oidc (Keycloak's back channel) | `INVITE_OIDC_ADDR` (:8445) | `POST /oidc/token`, `GET /oidc/jwks` | no |
+//! | api (the Hub, bearer) | :8444 | `POST /internal/invites` and the 13 certificate / SSH / node routes | no |
+//! | local (`enroll invite`) | 127.0.0.1:8446 | `POST /internal/invites` (no bearer) | no |
+//!
+//! Start-up order is main.go's: the services ([`start_state`]; Go's
+//! `newInviteService` failing is `log.Fatalf("invite service: %v")`), the
+//! three goroutine listeners (oidc, api, local), the Vault login line,
+//! the two ready lines, the public listener. Any listener's bind or
+//! final Accept error is `log.Fatal(err)`: Go's text, exit 1. Go's
+//! goroutines bind while main goes on to the Vault login, so Go may print
+//! a goroutine's bind failure before or after the Vault line; Rust binds
+//! them before it (one of Go's orders) and serves them at once, so a
+//! slow Vault never holds them up (as in Go).
 //!
 //! The settings ([`ServeOpts::go`]): `ReadHeaderTimeout` 10 s as Go's
 //! servers (main.go:566, :587), and ruling D12's two limits Go's servers
@@ -29,6 +50,7 @@ use std::time::Duration;
 
 use gocompat::http::mux::{Matched, Mux, Routed};
 use gocompat::http::server::{self, Body, Config, Handler, HandlerFuture, Reply, Request};
+use gocompat::http::Answer;
 use gocompat::http::{cop, Header};
 use gocompat::net::{
     listen_error_text, listen_op_error_text, parse_ip, parse_port, split_host_port,
@@ -36,6 +58,18 @@ use gocompat::net::{
 };
 use gocompat::syscall::errno_text;
 use socket2::{Domain, Protocol, Socket, Type};
+use tokio::sync::mpsc;
+use zeroize::Zeroizing;
+
+use crate::certapi::{self, CertApi, CertConfig, CertOps};
+use crate::config::{Config as EnrollConfig, SecretBytes, StartupError};
+use crate::invite::crypto::RustCrypto;
+use crate::invite::{self, InviteDeps, InviteService};
+use crate::keycloak::Keycloak;
+use crate::ldap::Directory;
+use crate::nodes::{self, NodeApi, NodeOps};
+use crate::ssh::{self, SshApi, SshOps};
+use crate::vault_auth::{system_clock, VaultAuth};
 
 /// The servers' settings (module doc).
 #[derive(Debug, Clone)]
@@ -145,6 +179,22 @@ impl<R: Routes> ListenerHandler<R> {
             cop,
             routes,
         })
+    }
+
+    /// Test hook: the mux (route i = `patterns()[i]`).
+    #[cfg(feature = "test-hooks")]
+    pub fn mux(&self) -> &Mux<usize> {
+        &self.mux
+    }
+
+    /// The patterns, in registration order.
+    pub fn patterns(&self) -> &[&'static str] {
+        &self.patterns
+    }
+
+    /// Whether cross-origin protection runs before the mux.
+    pub fn cop(&self) -> bool {
+        self.cop
     }
 }
 
@@ -491,4 +541,476 @@ fn backlog() -> i32 {
         return SOMAXCONN;
     }
     n
+}
+
+// ---------------------------------------------------------------- the four listeners
+
+/// main.go `publicMux`'s own route (`srv.handleHealthz`).
+pub const ROUTE_HEALTHZ: &str = "GET /healthz";
+
+/// main.go `publicMux`: /healthz, then `inv.register` (invite.go:870).
+pub const PUBLIC_ROUTES: [&str; 4] = [
+    ROUTE_HEALTHZ,
+    invite::ROUTE_AUTHORIZE,
+    invite::ROUTE_SHOW,
+    invite::ROUTE_REDEEM,
+];
+
+/// invite.go `internalHandler` (:876).
+pub const OIDC_ROUTES: [&str; 2] = [invite::ROUTE_TOKEN, invite::ROUTE_JWKS];
+
+/// invite.go `apiHandler(false)` (:883), in Go's registration order (ssh.go
+/// `registerSSH` between the revoke and the node routes).
+pub const API_ROUTES: [&str; 14] = [
+    invite::ROUTE_API_CREATE,
+    certapi::ROUTE_CERTIFICATES,
+    certapi::ROUTE_BROWSER_CERT,
+    certapi::ROUTE_YUBIKEY_ISSUE,
+    certapi::ROUTE_YUBIKEY_RENEW,
+    certapi::ROUTE_REVOKE,
+    ssh::ROUTE_SSH_PUT_ROLE,
+    ssh::ROUTE_SSH_DELETE_ROLE,
+    ssh::ROUTE_SSH_LIST_ROLES,
+    ssh::ROUTE_SSH_SIGN_USER,
+    ssh::ROUTE_SSH_SIGN_HOST,
+    ssh::ROUTE_SSH_CA,
+    nodes::ROUTE_NODE_SIGN,
+    nodes::ROUTE_NODE_REVOKE,
+];
+
+/// invite.go `apiHandler(true)`: the loopback listener takes no secret
+/// and serves nothing else.
+pub const LOCAL_ROUTES: [&str; 1] = [invite::ROUTE_API_CREATE];
+
+/// One of enroll's four listeners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// `LISTEN_ADDR`: the setup links (Traefik routes /invite/* here).
+    Public,
+    /// `INVITE_OIDC_ADDR`: Keycloak's token and JWKS requests.
+    Oidc,
+    /// :8444: the Hub's bearer API.
+    Api,
+    /// 127.0.0.1:8446: `enroll invite`.
+    Local,
+}
+
+impl Listener {
+    pub const ALL: [Listener; 4] = [
+        Listener::Public,
+        Listener::Oidc,
+        Listener::Api,
+        Listener::Local,
+    ];
+
+    /// The patterns Go's mux for this listener registers, in Go's order.
+    pub fn patterns(self) -> &'static [&'static str] {
+        match self {
+            Listener::Public => &PUBLIC_ROUTES,
+            Listener::Oidc => &OIDC_ROUTES,
+            Listener::Api => &API_ROUTES,
+            Listener::Local => &LOCAL_ROUTES,
+        }
+    }
+
+    /// Whether Go wraps this listener's mux in CrossOriginProtection
+    /// (main.go:723: the public one only).
+    pub fn cop(self) -> bool {
+        self == Listener::Public
+    }
+
+    /// The mux's name in the Go oracle's vectors (`enrollMuxPatterns`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Listener::Public => "public",
+            Listener::Oidc => "oidc",
+            Listener::Api => "api",
+            Listener::Local => "local",
+        }
+    }
+}
+
+/// Settings the tests shorten (feature `test-hooks`); production is
+/// [`Tuning::go`].
+#[derive(Debug, Clone)]
+pub struct Tuning {
+    op_timeout: Duration,
+    list_timeout: Duration,
+    serve: ServeOpts,
+}
+
+impl Tuning {
+    /// Go's: `certOpTimeout` / `certListTimeout` 15 s, [`ServeOpts::go`].
+    pub fn go() -> Tuning {
+        Tuning {
+            op_timeout: certapi::CERT_OP_TIMEOUT,
+            list_timeout: certapi::CERT_LIST_TIMEOUT,
+            serve: ServeOpts::go(),
+        }
+    }
+
+    /// Test hook: the certificate operations' deadlines.
+    #[cfg(feature = "test-hooks")]
+    pub fn with_timeouts(mut self, op: Duration, list: Duration) -> Tuning {
+        self.op_timeout = op;
+        self.list_timeout = list;
+        self
+    }
+
+    /// Test hook: the servers' settings.
+    #[cfg(feature = "test-hooks")]
+    pub fn with_serve(mut self, opts: ServeOpts) -> Tuning {
+        self.serve = opts;
+        self
+    }
+}
+
+/// The services every listener routes to (Go's `inviteService` with its
+/// injected operations, and the `Config` they share).
+#[derive(Clone)]
+pub struct State(Arc<Inner>);
+
+struct Inner {
+    invite: InviteService,
+    certs: CertApi,
+    nodes: NodeApi,
+    ssh: SshApi,
+    vault: Arc<VaultAuth>,
+    keycloak: Arc<Keycloak>,
+    cert_cfg: Arc<CertConfig>,
+    listen_addr: String,
+    oidc_addr: String,
+    serve: ServeOpts,
+}
+
+/// main.go `main` from `newKeycloakClient` to `publicMux` (:672-696):
+/// the services with the production crypto (`RustCrypto::generate`, Go's
+/// `ecdsa.GenerateKey(P256, rand.Reader)`) and clocks
+/// (`vault_auth::system_clock`, `Keycloak::with_system_clock`), and every
+/// operation Go injects. Nothing here talks to Vault, LDAP or Keycloak.
+pub fn start_state(cfg: EnrollConfig) -> Result<State, StartupError> {
+    start_state_tuned(cfg, Tuning::go())
+}
+
+/// [`start_state`] with `tuning` (production passes [`Tuning::go`]; only
+/// the `test-hooks` build can make another).
+pub fn start_state_tuned(cfg: EnrollConfig, tuning: Tuning) -> Result<State, StartupError> {
+    let secret = |s: &Option<SecretBytes>| {
+        Zeroizing::new(s.as_ref().map(|s| s.expose().to_vec()).unwrap_or_default())
+    };
+    let api_secret = secret(&cfg.invite_api_secret);
+    let keycloak = Arc::new(Keycloak::with_system_clock(
+        cfg.keycloak_url.as_bytes(),
+        b"portcullis",
+        b"portcullis-enroll",
+        cfg.keycloak_secret_file.clone(),
+    ));
+    let directory = Arc::new(Directory::new(
+        &cfg.ldap_url,
+        cfg.ldap_base_dn.as_bytes(),
+        cfg.ldap_bind_dn.as_bytes(),
+        cfg.ldap_bind_password.clone(),
+    ));
+    let crypto = RustCrypto::generate().map_err(|_| StartupError::InviteService)?;
+    let invite = InviteService::new(InviteDeps {
+        domain: cfg.domain.as_bytes().to_vec(),
+        client_secret: secret(&cfg.invite_client_secret),
+        api_secret: api_secret.clone(),
+        directory: directory.clone(),
+        protected: cfg.protected_groups.clone(),
+        keycloak: keycloak.clone(),
+        crypto: Arc::new(crypto),
+        clock: system_clock(),
+    })
+    .map_err(|_| StartupError::InviteService)?;
+    let vault = Arc::new(VaultAuth::from_config(&cfg));
+    let cert_cfg = Arc::new(CertConfig {
+        vault: vault.clone(),
+        users: directory,
+        cert_ttl: cfg.cert_ttl.clone(),
+        pki_role: cfg.pki_role.clone(),
+        clock: system_clock(),
+    });
+    // main.go:681-695: every operation is wired (none answers 503).
+    let mut ops = CertOps {
+        list_certificates: Some(certapi::list_op(vault.clone())),
+        ..CertOps::default()
+    };
+    crate::browsercert::wire_browser(&cert_cfg, &mut ops);
+    certapi::wire_yubikey(&cert_cfg, &mut ops);
+    let mut ssh_ops = SshOps::default();
+    ssh::wire_ssh(&cert_cfg, &mut ssh_ops);
+    let mut node_ops = NodeOps::default();
+    nodes::wire_nodes(&cert_cfg, &mut node_ops);
+    let certs = CertApi::new(api_secret.clone(), ops);
+    let ssh_api = SshApi::new(api_secret.clone(), ssh_ops);
+    let node_api = NodeApi::new(api_secret, secret(&cfg.nodeadm_api_secret), node_ops);
+    #[cfg(feature = "test-hooks")]
+    let (certs, ssh_api, node_api) = (
+        certs.with_timeouts(tuning.op_timeout, tuning.list_timeout),
+        ssh_api.with_timeout(tuning.op_timeout),
+        node_api.with_timeout(tuning.op_timeout),
+    );
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = (tuning.op_timeout, tuning.list_timeout);
+    let state = State(Arc::new(Inner {
+        invite,
+        certs,
+        nodes: node_api,
+        ssh: ssh_api,
+        vault,
+        keycloak,
+        cert_cfg,
+        listen_addr: cfg.listen_addr.clone(),
+        oidc_addr: cfg.invite_oidc_addr.clone(),
+        serve: tuning.serve,
+    }));
+    // Go's ServeMux.Handle panics on a pattern it refuses: fail at start.
+    for l in Listener::ALL {
+        listener_handler(&state, l).map_err(StartupError::Routes)?;
+    }
+    Ok(state)
+}
+
+impl State {
+    /// main.go's `cfg.vault` (the start-up login line uses it; the token
+    /// it caches is the requests').
+    pub fn vault(&self) -> &Arc<VaultAuth> {
+        &self.0.vault
+    }
+
+    /// The address `l` listens on (`LISTEN_ADDR`, `INVITE_OIDC_ADDR`,
+    /// `inviteAPIAddr`, `inviteLocalAddr`).
+    pub fn addr(&self, l: Listener) -> &str {
+        match l {
+            Listener::Public => &self.0.listen_addr,
+            Listener::Oidc => &self.0.oidc_addr,
+            Listener::Api => invite::INVITE_API_ADDR,
+            Listener::Local => invite::INVITE_LOCAL_ADDR,
+        }
+    }
+
+    /// The servers' settings.
+    pub fn serve_opts(&self) -> &ServeOpts {
+        &self.0.serve
+    }
+
+    /// Test hook: each wired clock's reading now (the invite service, the
+    /// certificate operations, Vault's token cache, Keycloak's).
+    #[cfg(feature = "test-hooks")]
+    pub fn clock_readings(&self) -> Vec<(&'static str, std::time::SystemTime)> {
+        vec![
+            ("invite", self.0.invite.clock_now()),
+            ("certificates", (self.0.cert_cfg.clock)()),
+            ("vault", self.0.vault.clock_now()),
+            ("keycloak", self.0.keycloak.clock_now()),
+        ]
+    }
+
+    /// Test hook: the invite service.
+    #[cfg(feature = "test-hooks")]
+    pub fn invite(&self) -> &InviteService {
+        &self.0.invite
+    }
+
+    /// The route `m` (a pattern of `l`'s mux) of listener `l`.
+    async fn route(
+        &self,
+        l: Listener,
+        m: &Matched<'_, usize>,
+        req: &Request,
+        body: &mut Body<'_>,
+    ) -> Reply {
+        let s = &*self.0;
+        let p = m.pattern;
+        let r = match l {
+            Listener::Public if p == ROUTE_HEALTHZ => Some(healthz()),
+            Listener::Public | Listener::Oidc => {
+                s.invite
+                    .dispatch(p, m.path_value("token"), req, body, false)
+                    .await
+            }
+            Listener::Local => s.invite.dispatch(p, b"", req, body, true).await,
+            Listener::Api if p == invite::ROUTE_API_CREATE => {
+                s.invite.dispatch(p, b"", req, body, false).await
+            }
+            Listener::Api if certapi::ROUTES.contains(&p) => s.certs.dispatch(p, req, body).await,
+            Listener::Api if ssh::ROUTES.contains(&p) => {
+                s.ssh.dispatch(p, m.path_value("hg"), req, body).await
+            }
+            Listener::Api => s.nodes.dispatch(p, req, body).await,
+        };
+        // A registered pattern without a handler can't happen (every one
+        // is proven to dispatch, tests/routes.rs): fail closed.
+        r.unwrap_or_else(|| recovered_panic(p))
+    }
+}
+
+/// main.go `handleHealthz`: `w.Write([]byte("ok\n"))` (the type sniffed).
+fn healthz() -> Reply {
+    Answer {
+        status: 0,
+        header: Header::new(),
+        body: gocompat::http::Body::Plain(b"ok\n".to_vec()),
+    }
+    .into()
+}
+
+/// A listener's route table over the [`State`].
+pub struct ListenerRoutes {
+    state: State,
+    listener: Listener,
+}
+
+impl Routes for ListenerRoutes {
+    fn call<'a, 'c: 'a>(
+        &'a self,
+        m: &'a Matched<'a, usize>,
+        req: &'a Request,
+        body: &'a mut Body<'c>,
+    ) -> HandlerFuture<'a> {
+        Box::pin(async move { self.state.route(self.listener, m, req, body).await })
+    }
+}
+
+/// Listener `l`'s handler: its mux (Go's patterns) behind
+/// CrossOriginProtection where Go wraps it.
+pub fn listener_handler(
+    state: &State,
+    l: Listener,
+) -> Result<ListenerHandler<ListenerRoutes>, String> {
+    ListenerHandler::new(
+        l.patterns(),
+        l.cop(),
+        ListenerRoutes {
+            state: state.clone(),
+            listener: l,
+        },
+    )
+}
+
+/// The text `log.Fatal(srv.Serve(ln))` prints when Accept fails for good
+/// (`*net.OpError` "accept", the listener's address, the syscall).
+fn accept_error_text(laddr: &str, e: &std::io::Error) -> String {
+    let call = if cfg!(target_os = "linux") {
+        "accept4"
+    } else {
+        "accept"
+    };
+    match e.raw_os_error() {
+        Some(n) => format!("accept tcp {laddr}: {call}: {}", errno_text(n)),
+        None => format!("accept tcp {laddr}: {e}"),
+    }
+}
+
+/// Serves listener `l` on `tcp` on its own task; when it stops for good
+/// the `log.Fatal` text goes to `fatal`.
+fn spawn_listener(
+    state: &State,
+    l: Listener,
+    tcp: tokio::net::TcpListener,
+    fatal: mpsc::UnboundedSender<String>,
+) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let inner = tokio::spawn(async move {
+            let laddr = match tcp.local_addr() {
+                Ok(a) => tcp_addr_string(Some(a.ip()), a.port()),
+                Err(_) => String::new(),
+            };
+            let h: Arc<dyn Handler> = match listener_handler(&state, l) {
+                Ok(h) => Arc::new(h),
+                Err(e) => return e,
+            };
+            let e = serve(tcp, h, state.serve_opts()).await;
+            accept_error_text(&laddr, &e)
+        });
+        let text = match inner.await {
+            Ok(t) => t,
+            Err(_) => format!("enroll: the {} listener stopped", l.name()),
+        };
+        let _ = fatal.send(text);
+    });
+}
+
+/// The four listeners, bound.
+pub struct Listeners {
+    pub public: tokio::net::TcpListener,
+    pub oidc: tokio::net::TcpListener,
+    pub api: tokio::net::TcpListener,
+    pub local: tokio::net::TcpListener,
+}
+
+/// Serves `state` on the four bound listeners (on the running tokio
+/// runtime). The handle ends when one of them stops for good, after
+/// logging Go's `log.Fatal` text (main exits 1 there; the tests and the
+/// replay keep running).
+pub fn serve_with(state: State, listeners: Listeners) -> tokio::task::JoinHandle<()> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let Listeners {
+        public,
+        oidc,
+        api,
+        local,
+    } = listeners;
+    spawn_listener(&state, Listener::Oidc, oidc, tx.clone());
+    spawn_listener(&state, Listener::Api, api, tx.clone());
+    spawn_listener(&state, Listener::Local, local, tx.clone());
+    spawn_listener(&state, Listener::Public, public, tx);
+    tokio::spawn(async move {
+        if let Some(t) = rx.recv().await {
+            gocompat::log::printf(&t);
+        }
+    })
+}
+
+/// main.go `template.ParseFS(webFS, "web/*.html")`: the page renders
+/// (`log.Fatalf("Failed to parse templates: %v", err)` otherwise).
+pub fn check_templates() -> Result<(), StartupError> {
+    match crate::pages::render_invite(&crate::pages::PageData::default()) {
+        Some(_) => Ok(()),
+        None => Err(StartupError::Templates),
+    }
+}
+
+/// main.go `main` after `loadConfig` and its start-up lines: the
+/// services, the listeners in Go's order with the Vault and ready lines
+/// between them, then serving until a listener fails (`log.Fatal`).
+/// The exit code (1: Go's `log.Fatal`).
+pub async fn run(cfg: EnrollConfig) -> i32 {
+    let ready = cfg.ready_lines();
+    let state = match start_state(cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            gocompat::log::printf(&e.log_line());
+            return 1;
+        }
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for l in [Listener::Oidc, Listener::Api, Listener::Local] {
+        match bind(state.addr(l)) {
+            Ok(tcp) => spawn_listener(&state, l, tcp, tx.clone()),
+            Err(t) => {
+                gocompat::log::printf(&t);
+                return 1;
+            }
+        }
+    }
+    // Surface Vault credential problems at start-up (non-fatal: every
+    // request retries the login; main.go:711-716).
+    gocompat::log::printf_bytes(&state.vault().startup_line().await);
+    for l in &ready {
+        gocompat::log::printf(l);
+    }
+    match bind(state.addr(Listener::Public)) {
+        Ok(tcp) => spawn_listener(&state, Listener::Public, tcp, tx),
+        Err(t) => {
+            gocompat::log::printf(&t);
+            return 1;
+        }
+    }
+    if let Some(t) = rx.recv().await {
+        gocompat::log::printf(&t);
+    }
+    1
 }

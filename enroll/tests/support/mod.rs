@@ -9,3 +9,5 @@ pub mod fake_vault;
 pub mod p12;
 #[allow(dead_code)]
 pub mod pki;
+#[allow(dead_code)]
+pub mod world;

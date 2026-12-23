@@ -440,6 +440,12 @@ impl Keycloak {
         }
     }
 
+    /// Test hook: the wired clock's reading.
+    #[cfg(feature = "test-hooks")]
+    pub fn clock_now(&self) -> std::time::SystemTime {
+        (self.clock)()
+    }
+
     fn now(&self) -> GoInstant {
         GoInstant::from_system((self.clock)())
     }

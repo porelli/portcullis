@@ -281,6 +281,12 @@ impl InviteService {
         &self.kid
     }
 
+    /// Test hook: the wired clock's reading.
+    #[cfg(feature = "test-hooks")]
+    pub fn clock_now(&self) -> SystemTime {
+        (self.clock)()
+    }
+
     fn now(&self) -> SystemTime {
         (self.clock)()
     }
