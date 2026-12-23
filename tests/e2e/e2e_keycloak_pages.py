@@ -139,6 +139,13 @@ def clean(text: str) -> str:
     return pagecheck.scrub(s.redact(text))
 
 
+def hub_put(path: str, body) -> None:
+    """A switch through the Hub's admin API: 200 / 201, or 204 (add-stronger
+    answers without a body; e2e_signin.hub_ok takes 200 / 201 only)."""
+    code, out = hub("PUT", path, body)
+    assert code in (200, 201, 204), f"PUT {path}: HTTP {code} {str(out)[:400]}"
+
+
 def where(page: Page) -> str:
     """The page's data-page-id (never its text or URL query)."""
     try:
@@ -332,8 +339,8 @@ def main(pw) -> int:
         restore["methods"] = {m["id"]: m["on"] for m in view["methods"]}
         restore["add_stronger"] = view.get("add_stronger", False)
         for m in ("password", "totp"):
-            hub_ok("PUT", f"/api/signin/methods/{m}", {"on": True})
-        hub_ok("PUT", "/api/signin/add-stronger", {"on": True})
+            hub_put(f"/api/signin/methods/{m}", {"on": True})
+        hub_put("/api/signin/add-stronger", {"on": True})
         until("password, totp and add_stronger in signin-keycloak.json",
               lambda: {"password", "totp"} <= set(s.published()["methods"]) and s.published().get("add_stronger") is True,
               60)
@@ -403,12 +410,12 @@ def main(pw) -> int:
         for k in ("password", "totp"):
             if k in m:
                 try:
-                    hub_ok("PUT", f"/api/signin/methods/{k}", {"on": m[k]})
+                    hub_put(f"/api/signin/methods/{k}", {"on": m[k]})
                 except Exception as e:  # noqa: BLE001
                     problems.append(f"{k} back: {e}")
         if "add_stronger" in restore:
             try:
-                hub_ok("PUT", "/api/signin/add-stronger", {"on": bool(restore["add_stronger"])})
+                hub_put("/api/signin/add-stronger", {"on": bool(restore["add_stronger"])})
             except Exception as e:  # noqa: BLE001
                 problems.append(f"add_stronger back: {e}")
         assert not problems, problems
