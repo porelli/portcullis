@@ -30,7 +30,11 @@
 //! `handler::decide` with the recorded clock. Every request goes over a
 //! socket as the harness sent it, and must reproduce, exactly:
 //! - the answer: the status, the reason phrase, every header in order
-//!   (only an HTTP `Date` may differ), the body. A /metrics answer is
+//!   (only an HTTP `Date` may differ), the body. An answer whose
+//!   `Content-Type` is exactly `text/html; charset=utf-8` (Plan 10a Task 1,
+//!   the user's rulings of 2026-12-22) by what it shows (`common::html_view`'s
+//!   projection), its headers byte for byte but the three ruled exceptions
+//!   (`compare_html_headers`). A /metrics answer is
 //!   compared with the CRL fetch failures by name and `crl_last_success` by
 //!   presence (both follow the gate's own refresh clock); every other
 //!   series, the per-request counters included, by value. Content-Length is
@@ -58,6 +62,7 @@
 
 mod common;
 
+use common::html_view;
 use group_gate::config::Config;
 use group_gate::crl::{warn_crl_coverage, Cas};
 use group_gate::handler::{decide, State};
@@ -882,8 +887,11 @@ fn first_line(raw: &[u8]) -> String {
     latin1(&raw[..end]).trim_end().to_string()
 }
 
-/// What differs between two answers' views (empty: equal).
-fn answer_diff(got: &Answer, want: &Answer, metrics: bool) -> Vec<String> {
+/// What differs between two answers' views (empty: equal). Status and
+/// reason byte-exact. A recorded HTML answer (`html_view::is_html`):
+/// headers by `compare_html_headers` (the three ruled exceptions), the body
+/// by its projection. Every other answer: headers and body byte for byte.
+fn answer_diff(got: &Answer, want: &Answer, metrics: bool, head: bool) -> Vec<String> {
     let (vg, vw) = match (view(got, metrics), view(want, metrics)) {
         (Ok(a), Ok(b)) => (a, b),
         (a, b) => return vec![format!("{a:?} / recorded {b:?}")],
@@ -894,6 +902,21 @@ fn answer_diff(got: &Answer, want: &Answer, metrics: bool) -> Vec<String> {
             "status {:?} {:?}, recorded {:?} {:?}",
             vg.status, vg.reason, vw.status, vw.reason
         ));
+    }
+    if let Status::Code(code) = vw.status {
+        if html_view::is_html(&vw.headers) {
+            let live_deny = html_view::live_deny_csp();
+            diff.extend(html_view::compare_html_answer(
+                &vw.headers,
+                &vw.body,
+                &vg.headers,
+                &vg.body,
+                head,
+                &html_view::live_style_hash(&vw.headers),
+                html_view::deny_csp_for(code, &vw.headers, &vw.body, &live_deny),
+            ));
+            return diff;
+        }
     }
     if vg.headers != vw.headers {
         diff.push(format!(
@@ -1041,7 +1064,7 @@ fn harness_run_replays() {
                     .unwrap_or_else(|| panic!("#{i}: a send without its answer"));
                 match r.recorded_send_answer(g, rec, &contents) {
                     Ok(want) => {
-                        let diff = answer_diff(&got, &want, metrics);
+                        let diff = answer_diff(&got, &want, metrics, method == b"HEAD");
                         if !diff.is_empty() {
                             r.problems.push(format!(
                                 "#{i} {}: answer\n    {}",
@@ -1083,7 +1106,7 @@ fn harness_run_replays() {
                     ex["result"].as_str().unwrap(),
                     first_line(raw)
                 );
-                let diff = answer_diff(&got, &want, metrics);
+                let diff = answer_diff(&got, &want, metrics, method == b"HEAD");
                 if !diff.is_empty() {
                     if let Some(d) = std::env::var_os("DIFF_FIXED_DUMP") {
                         let d = PathBuf::from(d);

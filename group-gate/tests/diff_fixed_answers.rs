@@ -31,7 +31,12 @@
 //! is `handler::decide` with the recorded clock. Every request goes over a
 //! socket as the harness sent it, and every recorded answer must come back
 //! exactly: the status, the reason phrase, every header in order (only an
-//! HTTP `Date` may differ), the body. A /metrics answer is compared with
+//! HTTP `Date` may differ), the body. An answer whose `Content-Type` is
+//! exactly `text/html; charset=utf-8` (Plan 10a Task 1, the user's rulings
+//! of 2026-12-22) is compared by what it shows (`common::html_view`'s
+//! projection) and its headers byte for byte but the three ruled
+//! exceptions (`compare_html_headers`); status and reason stay exact. A
+//! /metrics answer is compared with
 //! the background counters (CRL fetch / opened-log failures) by name and
 //! `crl_last_success` by presence, as the harness did, and its
 //! Content-Length checked against its body.
@@ -50,6 +55,7 @@
 
 mod common;
 
+use common::html_view;
 use group_gate::config::Config;
 use group_gate::crl::Cas;
 use group_gate::handler::{decide, State};
@@ -260,6 +266,51 @@ fn view(a: &Answer, metrics: bool) -> Result<Answer, String> {
         out.body = lines.join("\n").into_bytes();
     }
     Ok(out)
+}
+
+/// What differs between a live and a recorded answer's views (empty:
+/// equal). Status and reason byte-exact. A recorded HTML answer
+/// (`html_view::is_html`): headers by `compare_html_headers`, the body by
+/// its projection. Every other answer: headers and body byte for byte.
+fn view_diff(vg: &Answer, vw: &Answer, head: bool) -> Vec<String> {
+    let mut diff = Vec::new();
+    if vg.status != vw.status || vg.reason != vw.reason {
+        diff.push(format!(
+            "status {:?} {:?}, recorded {:?} {:?}",
+            vg.status, vg.reason, vw.status, vw.reason
+        ));
+    }
+    if let Status::Code(code) = vw.status {
+        if html_view::is_html(&vw.headers) {
+            let live_deny = html_view::live_deny_csp();
+            diff.extend(html_view::compare_html_answer(
+                &vw.headers,
+                &vw.body,
+                &vg.headers,
+                &vg.body,
+                head,
+                &html_view::live_style_hash(&vw.headers),
+                html_view::deny_csp_for(code, &vw.headers, &vw.body, &live_deny),
+            ));
+            return diff;
+        }
+    }
+    if vg.headers != vw.headers {
+        diff.push(format!(
+            "headers {:?}\n      recorded {:?}",
+            vg.headers, vw.headers
+        ));
+    }
+    if vg.body != vw.body {
+        diff.push(format!(
+            "body {} bytes {:?}…, recorded {} bytes {:?}…",
+            vg.body.len(),
+            latin1(&vg.body[..vg.body.len().min(200)]),
+            vw.body.len(),
+            latin1(&vw.body[..vw.body.len().min(200)])
+        ));
+    }
+    diff
 }
 
 // ── the wire ───────────────────────────────────────────────────────────
@@ -563,34 +614,13 @@ fn first_export_answers_replay() {
                         continue;
                     }
                 };
-                if vg != vw {
-                    let mut diff = Vec::new();
-                    if vg.status != vw.status || vg.reason != vw.reason {
-                        diff.push(format!(
-                            "status {:?} {:?}, recorded {:?} {:?}",
-                            vg.status, vg.reason, vw.status, vw.reason
-                        ));
-                    }
-                    if vg.headers != vw.headers {
-                        diff.push(format!(
-                            "headers {:?}\n      recorded {:?}",
-                            vg.headers, vw.headers
-                        ));
-                    }
+                let diff = view_diff(&vg, &vw, method == b"HEAD");
+                if !diff.is_empty() {
                     if let Some(d) = std::env::var_os("DIFF_FIXED_DUMP") {
                         let d = PathBuf::from(d);
                         std::fs::create_dir_all(&d).unwrap();
                         std::fs::write(d.join(format!("{i}.got")), &vg.body).unwrap();
                         std::fs::write(d.join(format!("{i}.want")), &vw.body).unwrap();
-                    }
-                    if vg.body != vw.body {
-                        diff.push(format!(
-                            "body {} bytes {:?}…, recorded {} bytes {:?}…",
-                            vg.body.len(),
-                            latin1(&vg.body[..vg.body.len().min(200)]),
-                            vw.body.len(),
-                            latin1(&vw.body[..vw.body.len().min(200)])
-                        ));
                     }
                     problems.push(format!(
                         "#{i} {} {:?} [{}] {}\n    {}",

@@ -151,7 +151,10 @@ what group-gate parses from a request or from the network:
   versions that ship. A lock never holds two semver-compatible versions of
   one crate, so a version only the fuzz lock has is another range that a
   fuzz-only dependency needs (today getrandom 0.4, via cc's jobserver in
-  libfuzzer-sys's build).
+  libfuzzer-sys's build). The tests' `scraper` (the replays' HTML view)
+  brings syn 2 beside the shipped syn 3, so `fuzz/Cargo.toml` lists the
+  same `scraper` as a dev-dependency (never built by `cargo fuzz`) to hold
+  those versions in its lock too.
 - **Scratch files**: the decide target's gate reads its fixture files
   (CAs, map, policy) from `$TMPDIR/gg-fuzz-<pid>-<n>/` for the whole
   process, so the process never removes them. `rust-hardening.sh fuzz`

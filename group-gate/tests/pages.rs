@@ -1,7 +1,10 @@
 //! pages.rs against the oracle's vectors (tests/vectors/pages.json):
 //! every page group-gate.py renders, as the UTF-8 bytes its handler
 //! writes, plus the CSP values, urlsplit / _safe_url (and the code points
-//! it refuses), IPv6 validity and the NFKC netloc table.
+//! it refuses), IPv6 validity and the NFKC netloc table. Pages and the
+//! banner / site bar / sign-out form fragments are compared by what they
+//! show (`common::html_view`'s projection), the CSP values by ruling 4's
+//! rule 2 (Plan 10a Task 1, the user's rulings of 2026-12-22).
 
 #![allow(
     clippy::unwrap_used,
@@ -14,6 +17,7 @@
 mod common;
 
 use common::b64decode;
+use common::html_view::{compare_csp, project, projection_diff, style_hash};
 use group_gate::impersonation::ImpSession;
 use group_gate::pages::{
     app_name, form_action, html_escape, methods_html, portal_csp, render_banner,
@@ -62,11 +66,40 @@ fn same_bytes(got: &[u8], want: &[u8], what: &str) {
     );
 }
 
+/// Two pages show the same (Plan 10a Task 1: compared by projection, the
+/// user's ruling of 2026-12-22).
+fn same_page(got: &[u8], want: &[u8], what: &str) {
+    let g = project(got).unwrap_or_else(|e| panic!("{what}: Rust page {e}"));
+    let w = project(want).unwrap_or_else(|e| panic!("{what}: Python page {e}"));
+    if let Some(d) = projection_diff(&g, &w) {
+        panic!("{what}: the page shows something else: {d}");
+    }
+}
+
+/// Two fragments (banner, site bar, sign-out form) show the same: their
+/// projections inside `<body>…</body>`.
+fn same_fragment(got: &str, want: &str, what: &str) {
+    same_page(
+        format!("<body>{got}</body>").as_bytes(),
+        format!("<body>{want}</body>").as_bytes(),
+        what,
+    );
+}
+
+/// Rule 2 (ruling 4): the live CSP is the recorded one with its style hash
+/// replaced by the live pages' (until Task 2: the recorded hash itself).
+fn same_csp(got: &str, want: &str, what: &str) {
+    let hash = style_hash(want).unwrap_or_else(|e| panic!("{what}: {e}"));
+    if let Err(e) = compare_csp(want, got, hash) {
+        panic!("{what}: {e}");
+    }
+}
+
 /// Compare a page result with the oracle's {"b64"} / {"error"}.
 fn check_page(got: Result<String, PageError>, want: &Value, what: &str) {
     if let Some(b) = want.get("b64") {
         let page = got.unwrap_or_else(|e| panic!("{what}: Rust raised {e}, Python rendered"));
-        same_bytes(page.as_bytes(), &b64decode(s(b)), what);
+        same_page(page.as_bytes(), &b64decode(s(b)), what);
     } else if let Some(e) = want.get("error") {
         match got {
             Err(err) => assert_eq!(err.to_string(), s(e), "{what}"),
@@ -181,10 +214,18 @@ fn constants_and_csp_match_python() {
             s(&c["signed_out_css"]).as_bytes(),
             "SIGNED_OUT_CSS",
         );
-        assert_eq!(portal_csp(domain), s(&c["portal_csp"]), "{domain:?}");
-        assert_eq!(signin_csp(), s(&c["signin_csp"]));
-        assert_eq!(signout_csp(domain), s(&c["signout_csp"]), "{domain:?}");
-        assert_eq!(signed_out_csp(), s(&c["signed_out_csp"]));
+        same_csp(
+            &portal_csp(domain),
+            s(&c["portal_csp"]),
+            &format!("portal_csp({domain:?})"),
+        );
+        same_csp(&signin_csp(), s(&c["signin_csp"]), "signin_csp");
+        same_csp(
+            &signout_csp(domain),
+            s(&c["signout_csp"]),
+            &format!("signout_csp({domain:?})"),
+        );
+        same_csp(&signed_out_csp(), s(&c["signed_out_csp"]), "signed_out_csp");
         assert_eq!(form_action(domain), s(&c["form_action"]));
         assert_eq!(svg_url(ARCH_SVG), s(&c["arch_url"]));
         assert_eq!(svg_url(GATE_SVG), s(&c["gate_url"]));
@@ -470,7 +511,7 @@ fn pages_byte_identical() {
         }
         for c in d["banner"].as_array().unwrap() {
             let got = render_banner(&session(&c["rec"]), c["now"].as_f64().unwrap(), domain);
-            assert_eq!(got, s(&c["html"]), "render_banner({})", c["rec"]);
+            same_fragment(&got, s(&c["html"]), &format!("render_banner({})", c["rec"]));
             count += 1;
         }
         for c in d["needs"].as_array().unwrap() {
@@ -565,12 +606,12 @@ fn pages_byte_identical() {
                 c["impersonated"].as_bool().unwrap(),
                 s(&c["current"]),
             );
-            assert_eq!(got, s(&c["html"]));
+            same_fragment(&got, s(&c["html"]), &format!("render_site_bar {c}"));
             count += 1;
         }
         for c in d["signout_form"].as_array().unwrap() {
             let got = signout_form(domain, s(&c["label"]), s(&c["id"]), s(&c["cls"]));
-            assert_eq!(got, s(&c["html"]));
+            same_fragment(&got, s(&c["html"]), &format!("signout_form {c}"));
             count += 1;
         }
         for c in d["deny"].as_array().unwrap() {
