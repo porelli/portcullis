@@ -430,12 +430,17 @@ fn every_page_is_a_full_document() {
 
 /// What makes `page` not script-free (None: nothing). The projection
 /// doesn't see these, so they are refused here (Plan 10a Task 1's review):
-/// `<script`, `<base`, `javascript:`, a `<meta http-equiv=refresh>`, an
-/// `on…`, `style`, `formaction` or `formmethod` attribute.
+/// `<script`, `<base`, a `javascript:` URL (a URL-bearing attribute's
+/// value, read as a browser does: leading whitespace and C0 controls
+/// dropped, tabs and newlines removed, any case; the same words as text
+/// are only text), a `<meta http-equiv=refresh>`, an `on…`, `style`,
+/// `formaction` or `formmethod` attribute.
 fn script_problem(page: &str) -> Option<String> {
     const BAD_ATTRS: &[&str] = &["style", "formaction", "formmethod"];
+    // `xlink:href` is `href` in scraper's attribute names (local name).
+    const URL_ATTRS: &[&str] = &["href", "src", "action", "formaction", "xlink:href"];
     let low = page.to_ascii_lowercase();
-    for bad in ["<script", "<base", "javascript:"] {
+    for bad in ["<script", "<base"] {
         if low.contains(bad) {
             return Some(format!("contains {bad:?}"));
         }
@@ -448,6 +453,16 @@ fn script_problem(page: &str) -> Option<String> {
             let n = name.to_ascii_lowercase();
             if n.starts_with("on") || BAD_ATTRS.contains(&n.as_str()) {
                 return Some(format!("<{}> has {name}={value:?}", v.name()));
+            }
+            if URL_ATTRS.contains(&n.as_str()) {
+                let url: String = value
+                    .trim_start_matches(|c: char| c <= ' ')
+                    .chars()
+                    .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                    .collect();
+                if url.to_ascii_lowercase().starts_with("javascript:") {
+                    return Some(format!("<{}> has {name}={value:?}", v.name()));
+                }
             }
         }
         let refresh = v
@@ -486,6 +501,10 @@ fn gate_pages_are_script_free() {
         "<p style=\"color:red\">",
         "<SCRIPT>",
         "<a href=\"JavaScript:x\">",
+        "<a href=\" JavaScript:x\">",
+        "<a href=\"\u{1}java\tscript:x\">",
+        "<form action=\"javascript:x\"></form>",
+        "<img src=\"JAVASCRIPT:x\">",
         "<base href=\"https://evil.org/\">",
         "<meta http-equiv=\"Refresh\" content=\"0;url=https://evil.org/\">",
         "<form><button formaction=\"https://evil.org/\">x</button></form>",
@@ -494,6 +513,10 @@ fn gate_pages_are_script_free() {
         assert!(script_problem(bad).is_some(), "{bad}");
     }
     assert_eq!(script_problem("<p class=\"pc-sub\">on, style</p>"), None);
+    // The vectors' hostile names (e.g. the ended page's person
+    // `javascript:alert(1)`) are escaped text: words, not a URL.
+    assert_eq!(script_problem("<p>Your session as javascript:alert(1) has ended.</p>"), None);
+    assert_eq!(script_problem("<a href=\"https://x/?q=javascript:1\">x</a>"), None);
 }
 
 /// The markup the shared style replaced: today's portal classes and the
