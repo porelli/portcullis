@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Page quality checks for e2e tests: responsive layout, accessibility, CSP.
+
+Provides matrix() (a context generator for every engine x viewport x scheme)
+and check_page() (layout / accessibility / CSP / gate-mode static assertions).
+"""
+from __future__ import annotations
+
+import os
+import weakref
+from typing import Iterator
+
+from playwright.sync_api import Browser, BrowserContext, Page
+
+VIEWPORTS = [(390, 844), (1440, 900)]
+SCHEMES = ["dark", "light"]
+
+E2E_ARTIFACTS = os.environ.get("E2E_ARTIFACTS", "e2e-artifacts")
+_IGNORE_HTTPS = os.environ.get("E2E_IGNORE_HTTPS_ERRORS") == "1"
+
+# Weak registry to track which pages have console listeners installed
+_pages_with_listeners: weakref.WeakSet[Page] = weakref.WeakSet()
+
+
+def matrix(pw, engines=("chromium", "webkit"), **ctx_args):
+    """Yield (engine, (w, h), scheme, context) for every combination.
+
+    pw: sync Playwright instance (from sync_playwright()).
+    engines: tuple of browser type names to test.
+    ctx_args: passed to browser.new_context() (e.g., extra_http_headers).
+
+    Contexts get viewport=(w, h), color_scheme=scheme, and ignore_https_errors
+    from E2E_IGNORE_HTTPS_ERRORS=1. Never starts tracing or HAR recording.
+
+    Usage:
+        with sync_playwright() as pw:
+            for engine, (w, h), scheme, ctx in matrix(pw):
+                page = ctx.new_page()
+                # ... test with page
+                page.close()
+    """
+    browsers: list[Browser] = []
+    contexts: list[BrowserContext] = []
+
+    try:
+        for engine_name in engines:
+            browser_type = getattr(pw, engine_name)
+            browser = browser_type.launch()
+            browsers.append(browser)
+
+            for w, h in VIEWPORTS:
+                for scheme in SCHEMES:
+                    context = browser.new_context(
+                        viewport={"width": w, "height": h},
+                        color_scheme=scheme,
+                        ignore_https_errors=_IGNORE_HTTPS,
+                        **ctx_args,
+                    )
+                    contexts.append(context)
+                    yield engine_name, (w, h), scheme, context
+    finally:
+        # Close all contexts and browsers
+        for ctx in contexts:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        for browser in browsers:
+            try:
+                browser.close()
+            except Exception:
+                pass
+
+
+def check_page(page: Page, name: str, *, gate: bool = False, shoot: bool = True) -> None:
+    """Assert page quality: responsive, accessible, CSP-compliant, optionally static.
+
+    Raises AssertionError with a short reason (never page HTML or query strings):
+      - No horizontal scroll (documentElement.scrollWidth <= innerWidth)
+      - At width <= 640: every visible a.pc-btn, button, input:not([type=hidden]),
+        .pc-nav a, .pc-option is >= 44 px tall (bounding box height)
+      - No console error and no message containing 'Content Security Policy' since
+        the page was opened (listener installed on first check_page call for this page)
+      - gate=True: no <script> element and no element with a style attribute
+
+    shoot=True: full-page screenshot to E2E_ARTIFACTS/pages/<name>-<engine>-<w>-<scheme>.png
+    shoot=False: for pages showing secrets (e.g., Keycloak authenticator setup)
+
+    name: filename stem (no extension, no slashes)
+    """
+    # Install console/CSP listener on first use
+    if page not in _pages_with_listeners:
+        _install_console_listener(page)
+        _pages_with_listeners.add(page)
+
+    # Check 1: No horizontal scroll
+    scroll_width = page.evaluate("window.innerWidth")
+    doc_scroll_width = page.evaluate("document.documentElement.scrollWidth")
+    if doc_scroll_width > scroll_width:
+        raise AssertionError(
+            f"{name}: horizontal scroll detected "
+            f"(documentElement.scrollWidth {doc_scroll_width} > innerWidth {scroll_width})"
+        )
+
+    # Check 2: 44px minimum touch target height for interactive elements (mobile only)
+    viewport = page.viewport_size
+    if viewport and viewport["width"] <= 640:
+        selectors = [
+            "a.pc-btn",
+            "button",
+            "input:not([type=hidden])",
+            ".pc-nav a",
+            ".pc-option",
+        ]
+        for selector in selectors:
+            elements = page.locator(selector).all()
+            for i, el in enumerate(elements):
+                box = el.bounding_box()
+                # Only check visible elements (box exists and has non-zero size)
+                if box and box["width"] > 0 and box["height"] > 0:
+                    if box["height"] < 44:
+                        # Get tag/class info for the error message
+                        tag = el.evaluate("el => el.tagName.toLowerCase()")
+                        class_attr = el.get_attribute("class") or ""
+                        raise AssertionError(
+                            f"{name}: {selector}[{i}] (<{tag} class='{class_attr}'>) "
+                            f"is {box['height']:.1f}px tall, need >= 44px"
+                        )
+
+    # Check 3: No console errors or CSP violations
+    console_errors = getattr(page, "_console_errors", [])
+    if console_errors:
+        # Report first error only, truncate if too long
+        first = console_errors[0]
+        msg = first[:200] + "..." if len(first) > 200 else first
+        raise AssertionError(f"{name}: console error or CSP violation: {msg}")
+
+    # Check 4 (gate mode): no script elements, no style attributes
+    if gate:
+        script_count = page.locator("script").count()
+        if script_count > 0:
+            raise AssertionError(f"{name}: gate mode forbids <script> ({script_count} found)")
+
+        styled = page.locator("[style]").first
+        if styled.count() > 0:
+            tag = styled.evaluate("el => el.tagName.toLowerCase()")
+            raise AssertionError(f"{name}: gate mode forbids style attributes (found on <{tag}>)")
+
+    # Screenshot
+    if shoot:
+        engine = page.context.browser.browser_type.name
+        w, h = viewport["width"], viewport["height"]
+        scheme = page.evaluate("window.matchMedia('(prefers-color-scheme: dark)').matches") and "dark" or "light"
+        filename = f"{name}-{engine}-{w}-{scheme}.png"
+        pages_dir = os.path.join(E2E_ARTIFACTS, "pages")
+        os.makedirs(pages_dir, exist_ok=True)
+        page.screenshot(path=os.path.join(pages_dir, filename), full_page=True)
+
+
+def _install_console_listener(page: Page) -> None:
+    """Install console and pageerror listeners on a page."""
+    errors: list[str] = []
+    setattr(page, "_console_errors", errors)
+
+    def on_console(msg):
+        # Record error-level messages and any message mentioning CSP
+        text = msg.text
+        if msg.type == "error" or "Content Security Policy" in text:
+            errors.append(text)
+
+    def on_pageerror(err):
+        errors.append(str(err))
+
+    page.on("console", on_console)
+    page.on("pageerror", on_pageerror)
