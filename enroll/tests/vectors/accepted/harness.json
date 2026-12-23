@@ -1,0 +1,4 @@
+{
+ "about": "The differential harness's accepted deny-side cases (tests/enroll_diff/run.py --accepted; README.md beside this file). They are hand-pinned and reviewed, not oracle-checked: run.py compares Go against Rust live, and a pin only names a recorded deny-side class (enroll/PORTING.md) where both refuse, no transcript differs, and Rust's status is named. Empty while no listed class is reachable at request level by any harness scenario (README.md says why for each).",
+ "pins": []
+}

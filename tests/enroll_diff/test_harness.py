@@ -35,6 +35,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # ENROLL_DIFF_RUN: another run.py to test (the TDD check against an older one).
 RUN = Path(os.environ.get("ENROLL_DIFF_RUN") or HERE / "run.py")
+sys.path.insert(0, str(HERE))
+ACCEPTED = HERE.parents[1] / "enroll" / "tests" / "vectors" / "accepted"
 
 # The fake enroll. MODE is substituted per test.
 FAKE = r'''#!@PYTHON@ -I
@@ -42,6 +44,10 @@ import http.client, json, os, secrets, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODE = "@MODE@"
+# The .p12 / id_token checks' answers (no secret: the vectors' test values).
+P12_ANSWER = @P12@
+ID_TOKEN = @IDTOKEN@
+JWKS = @JWKS@
 
 if len(sys.argv) > 1 and sys.argv[1] == "invite":
     # The CLI: one line on stdout, exit 0 (cli_diff: another text).
@@ -79,6 +85,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         port = self.server.server_address[1]
+        if port == 8445 and self.path == "/oidc/jwks":
+            return self.answer(200, "application/json", JWKS)
         if port == 8443 and self.path == "/healthz":
             return self.answer(200, "text/plain; charset=utf-8", "ok\n")
         text = "not found\n" if MODE == "deny_diff" else "nope\n"
@@ -88,6 +96,12 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(n)
         port = self.server.server_address[1]
+        if port == 8444 and self.path == "/internal/browser":
+            return self.answer(201, "application/json", json.dumps(P12_ANSWER, separators=(",", ":")) + "\n")
+        if port == 8445 and self.path == "/oidc/token":
+            return self.answer(200, "application/json", json.dumps(
+                {"access_token": secrets.token_hex(16), "id_token": ID_TOKEN, "token_type": "Bearer"},
+                separators=(",", ":")) + "\n")
         if port != 8444 or self.path != "/internal/sign":
             return self.answer(404, "text/plain; charset=utf-8", "nope\n")
         if self.headers.get("Authorization") != "Bearer " + API:
@@ -144,6 +158,80 @@ def scenarios(seed):
     ]
 '''
 
+CHECK_SCENARIOS = r'''
+def scenarios(seed):
+    return [
+        {"name": "p12", "clock": "2027-01-10T12:00:00Z", "vault": {"mode": "script", "answers": {}},
+         "steps": [{"name": "issue", "listener": "api",
+                    "request": {"method": "POST", "target": "/internal/browser", "body": "{}"}}]},
+        {"name": "token", "clock": "2027-01-10T12:00:00Z", "vault": {"mode": "script", "answers": {}},
+         "steps": [{"name": "token", "listener": "oidc",
+                    "request": {"method": "POST", "target": "/oidc/token", "body": "x=1"}}]},
+    ]
+'''
+
+VECTORS = HERE.parents[1] / "enroll" / "tests" / "vectors"
+
+
+def p12_case(name):
+    doc = json.loads((VECTORS / "pkcs12_tree.json").read_text())
+    return [c for c in doc["cases"] if c["name"] == name][0]
+
+
+def es256_sign(d, signing_input):
+    """ES256 (P-256, SHA-256), a deterministic nonce: test tokens only."""
+    import hashlib
+    sys.path.insert(0, str(HERE))
+    import fixtures as fx
+    z = int.from_bytes(hashlib.sha256(signing_input).digest(), "big")
+    k = int.from_bytes(hashlib.sha256(b"k" + d.to_bytes(32, "big") + signing_input).digest(), "big") % fx._N or 1
+    r = fx._mul(k, fx._G)[0] % fx._N
+    s_ = pow(k, -1, fx._N) * (z + r * d) % fx._N
+    return r.to_bytes(32, "big") + s_.to_bytes(32, "big")
+
+
+def b64u(b):
+    import base64
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def jwk(d, kid):
+    import fixtures as fx
+    q = fx._mul(d, fx._G)
+    return {"keys": [{"use": "sig", "kty": "EC", "kid": kid, "crv": "P-256", "alg": "ES256",
+                      "x": b64u(q[0].to_bytes(32, "big")), "y": b64u(q[1].to_bytes(32, "big"))}]}
+
+
+def id_token(d, kid, claims=None):
+    hdr = b64u(json.dumps({"alg": "ES256", "kid": kid, "typ": "JWT"}, separators=(",", ":")).encode())
+    cl = claims or {"aud": "keycloak", "exp": 1799582700, "iat": 1799582400, "sub": "alice"}
+    body = b64u(json.dumps(cl, separators=(",", ":"), sort_keys=True).encode())
+    si = (hdr + "." + body).encode()
+    return hdr + "." + body + "." + b64u(es256_sign(d, si))
+
+
+KEY_A, KEY_B = 0x1234567890ABCDEF, 0xFEDCBA0987654321
+
+
+def check_answers(mode):
+    """Per fake mode: the browser certificate's answer, the id_token, the JWKS."""
+    case = p12_case("browser")
+    der = bytes.fromhex(case["p12"])
+    if mode == "p12_diff":
+        # The same length, another structure: the MAC's iteration count
+        # (2048 -> 2049; OpenSSL's MAC check then fails too).
+        at = der.rindex(bytes.fromhex("02020800"))
+        der = der[:at] + bytes.fromhex("02020801") + der[at + 4:]
+    p12 = {"p12": __import__("base64").b64encode(der).decode(), "password": case["password"],
+           "serial": "1a:2b:3c:4d", "filename": "alice.p12"}
+    # Each side's own fresh key (another kid and key on each side, as in a
+    # real run); jwt_badsig signs with a key its JWKS doesn't publish.
+    kid = "kidRust0001" if mode != "go" else "kidGo000001"
+    signer = KEY_B if mode == "jwt_badsig" else KEY_A
+    claims = {"aud": "keycloak", "exp": 1799582700, "iat": 1799582400, "sub": "alice" if mode != "jwt_claims" else "carol"}
+    return p12, id_token(signer, kid, claims), json.dumps(jwk(KEY_A, kid), separators=(",", ":")) + "\n"
+
+
 PIN_404 = {"id": "selftest-404-text", "class": "selftest", "scenario": "^deny$", "step": "^missing$",
            "may_differ": ["headers", "body", "framing"],
            "go": {"status": 404, "body": "nope\n"}, "rust": {"status": 404, "body": "not found\n"},
@@ -165,9 +253,14 @@ class HarnessSelfTest(unittest.TestCase):
         cls.scen = d / "selftest_scenarios.py"
         cls.scen.write_text(SCENARIOS)
         cls.fakes = {}
-        for mode in ("go", "allow_diff", "deny_diff", "leak", "rust_denies", "cli_diff"):
+        cls.check_scen = d / "selftest_check_scenarios.py"
+        cls.check_scen.write_text(CHECK_SCENARIOS)
+        for mode in ("go", "allow_diff", "deny_diff", "leak", "rust_denies", "cli_diff", "p12_diff", "jwt_badsig",
+                     "jwt_claims"):
             p = d / ("fake-%s.py" % mode)
-            p.write_text(FAKE.replace("@PYTHON@", sys.executable).replace("@MODE@", mode))
+            p12, tok, jwks = check_answers(mode)
+            p.write_text(FAKE.replace("@PYTHON@", sys.executable).replace("@MODE@", mode)
+                         .replace("@P12@", repr(p12)).replace("@IDTOKEN@", repr(tok)).replace("@JWKS@", repr(jwks)))
             p.chmod(p.stat().st_mode | stat.S_IXUSR)
             cls.fakes[mode] = str(p)
 
@@ -181,11 +274,11 @@ class HarnessSelfTest(unittest.TestCase):
         (Path(d) / "harness.json").write_text(json.dumps({"about": "self-test pins", "pins": list(pins)}))
         return d
 
-    def harness(self, mode, *extra, accepted=None):
+    def harness(self, mode, *extra, accepted=None, scenarios=None):
         d = tempfile.mkdtemp(dir=self.tmp.name)
         report, export = os.path.join(d, "report.json"), os.path.join(d, "export.json")
         cmd = [sys.executable, "-I", str(RUN), "--go", self.fakes["go"], "--rust", self.fakes[mode],
-               "--scenarios", str(self.scen), "--seed", "7", "--report", report, "--export", export,
+               "--scenarios", str(scenarios or self.scen), "--seed", "7", "--report", report, "--export", export,
                "--accepted", accepted or self.pins()]
         p = subprocess.run(cmd + list(extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
         out = p.stdout.decode("utf-8", "replace")
@@ -292,6 +385,42 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertNotEqual(code, 0, out)
         self.assertIn("FAIL cli/invite", out)
         self.assertIn("allow-side", out)
+
+    def test_j_p12_and_id_token_checks_pass_go_against_go(self):
+        """Both checks run and agree: each side's own kid and key, the
+        same structure; the report carries them, never the password."""
+        code, out, report, _ = self.harness("go", scenarios=self.check_scen)
+        self.assertEqual(code, 0, out)
+        rep = json.loads(Path(report).read_text())
+        steps = {(sc["name"], st["step"]): st for sc in rep["scenarios"] for st in sc["steps"]}
+        p12 = steps[("p12", "issue")]["rust"]["checks"]["p12"]
+        self.assertEqual(p12["openssl"]["key"]["is_the_leafs"], True, p12)
+        self.assertEqual(len(p12["openssl"]["chain"]), 2, p12)
+        self.assertEqual(p12["openssl"]["local_key_ids"], ["<sha1(leaf)>", "<sha1(leaf)>"], p12)
+        self.assertIn("PKCS7 Encrypted data: PBES2, PBKDF2, AES-256-CBC, Iteration 2048, PRF hmacWithSHA256",
+                      p12["openssl"]["info"])
+        self.assertNotIn(p12_case("browser")["password"], Path(report).read_text())
+        tok = steps[("token", "token")]["rust"]["checks"]["id_token"]
+        self.assertEqual(tok["verifies"], True, tok)
+        self.assertEqual(tok["header"], '{"alg":"ES256","kid":"${KID}","typ":"JWT"}')
+        self.assertIn('"sub":"alice"', tok["claims"])
+
+    def test_k_p12_structure_diff_fails(self):
+        code, out, _, _ = self.harness("p12_diff", scenarios=self.check_scen)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("FAIL p12/issue", out)
+        self.assertIn("allow-side diff: p12", out)
+
+    def test_l_id_token_signature_not_from_its_jwks_fails(self):
+        code, out, _, _ = self.harness("jwt_badsig", scenarios=self.check_scen)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("FAIL token/token", out)
+        self.assertIn("allow-side diff: id_token", out)
+
+    def test_m_id_token_claims_diff_fails(self):
+        code, out, _, _ = self.harness("jwt_claims", scenarios=self.check_scen)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("allow-side diff: id_token", out)
 
     def test_h_no_scenario_selected_fails(self):
         code, out, _, _ = self.harness("go", "--only", "^no such scenario$")
@@ -471,6 +600,203 @@ class RunUnitTest(unittest.TestCase):
             self.assertEqual(k.users["alice"]["requiredActions"], [])
         finally:
             k.close()
+
+
+class ChecksUnitTest(unittest.TestCase):
+    """The .p12 and id_token checks against the Go oracle's own vectors."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rp = load_run()
+
+    def test_p12_masked_tree_is_the_oracles(self):
+        """run.py's port of p12Masked gives pkcs12_tree.json's tree and
+        paths for every case (the fixed-stream .p12 masks to the tree of
+        the crypto/rand one, as the oracle asserts)."""
+        doc = json.loads((VECTORS / "pkcs12_tree.json").read_text())
+        for c in doc["cases"]:
+            tree, paths = self.rp.p12_masked(bytes.fromhex(c["p12"]))
+            self.assertEqual(json.loads(json.dumps(tree)), c["tree"], c["name"])
+            self.assertEqual(paths, c["masked"], c["name"])
+
+    def test_p12_check_decodes_relates_and_keeps_no_secret(self):
+        c = p12_case("browser")
+        with tempfile.TemporaryDirectory() as d:
+            out = self.rp.p12_check(bytes.fromhex(c["p12"]), c["password"], 1799582400.0, d)
+            o = out["openssl"]
+            self.assertEqual(o["keys"], 1)
+            self.assertTrue(o["key"]["is_the_leafs"], o)
+            self.assertEqual(len(o["leaf"]), 1)
+            self.assertEqual(o["leaf"][0]["subject"], "2.5.4.3=12:alice")
+            self.assertEqual(len(o["chain"]), len(c["chain"]))
+            self.assertEqual(o["chain_links"], [True, True])
+            self.assertEqual(o["local_key_ids"], ["<sha1(leaf)>", "<sha1(leaf)>"])
+            text = json.dumps(out)
+            self.assertNotIn(c["password"], text)
+            self.assertNotIn(doc_key_d(), text)
+            self.assertIn("<sha1(leaf)>", text, "the key bag's localKeyId is related to the leaf")
+            self.assertIn("<AES blocks>", text)
+            self.assertEqual(os.listdir(d), [], "the .p12 file is removed")
+            # Another password, the same certificates and key: the same structure.
+            other = p12_case("changeit")
+            same = self.rp.p12_check(bytes.fromhex(other["p12"]), other["password"], 1799582400.0, d)
+            self.assertEqual(same, out)
+            # Another chain: a difference.
+            three = p12_case("three")
+            self.assertNotEqual(self.rp.p12_check(bytes.fromhex(three["p12"]), three["password"], 1799582400.0, d),
+                                out)
+            # A wrong password: OpenSSL refuses; neither the password nor openssl's text is kept.
+            bad = self.rp.p12_check(bytes.fromhex(c["p12"]), "wrong-password-x", 1799582400.0, d)
+            self.assertIn("error", bad["openssl"])
+            self.assertNotIn("wrong-password-x", json.dumps(bad))
+            # Not DER: the tree error, no decode.
+            self.assertIn("tree_error", self.rp.p12_check(b"\x30\x05\x02", "x", None, d))
+
+    def test_id_token_check_on_the_oracles_jwks(self):
+        """jose.json's JWKS shape verifies a token signed with its key and
+        refuses a flipped signature, another kid and a foreign key."""
+        tok = id_token(KEY_A, "kidA")
+        jwks = json.dumps(jwk(KEY_A, "kidA"))
+        b = RunUnitTest.binder(self)
+        got, pending = self.rp.id_token_check(tok, b)
+        self.assertEqual(got["header"], '{"alg":"ES256","kid":"${KID}","typ":"JWT"}')
+        self.assertEqual(got["claims"], '{"aud":"keycloak","exp":1799582700,"iat":1799582400,"sub":"alice"}')
+        self.assertEqual(got["sig_len"], 64)
+        self.assertIs(self.rp.jwks_verify(jwks, *pending), True)
+        kid, si, sig = pending
+        self.assertIs(self.rp.jwks_verify(jwks, kid, si, sig[:-1] + bytes([sig[-1] ^ 1])), False)
+        self.assertEqual(self.rp.jwks_verify(jwks, "other", si, sig), "0 keys with the token's kid")
+        self.assertIs(self.rp.jwks_verify(json.dumps(jwk(KEY_B, "kidA")), kid, si, sig), False)
+        # The oracle's own JWKS body parses and names its kid (oracleKid012).
+        doc = json.loads((VECTORS / "jose.json").read_text())
+        body = bytes.fromhex(doc["jwks"]["body"])
+        self.assertEqual(self.rp.jwks_verify(body, doc["kid"], si, sig), False)
+        self.assertEqual(self.rp.id_token_check("a.b", b)[0], {"error": "not a compact JWS (ValueError)"})
+        # Bound values replace, nothing new is bound.
+        n = len(b.map)
+        b.peek('{"code":"abcdefghijklmnop"}')
+        self.assertEqual(len(b.map), n)
+
+
+class GeneratorsUnitTest(unittest.TestCase):
+    """generators.py: deterministic per seed, another seed picks others,
+    capped, every request well formed and placeholder-safe."""
+
+    @classmethod
+    def setUpClass(cls):
+        import generators
+        cls.g = generators
+        cls.one, cls.c1 = generators.counts("1")
+        cls.again, cls.c1b = generators.counts("1")
+        cls.two, cls.c2 = generators.counts("2")
+
+    def test_deterministic_per_seed(self):
+        self.assertEqual(json.dumps(self.c1.out, sort_keys=True), json.dumps(self.c1b.out, sort_keys=True))
+        self.assertNotEqual(json.dumps(self.c1.out, sort_keys=True), json.dumps(self.c2.out, sort_keys=True))
+
+    def test_capped(self):
+        for fam, n in self.one.items():
+            cap = self.g.CAPS[fam]
+            # A live case costs its set-up steps too (create / redeem / authorize).
+            self.assertLessEqual(n, cap + 12, (fam, n))
+        self.assertLess(sum(self.one.values()), 2600)
+        for fam in self.g.CAPS:
+            cov = self.c1.cov["gen." + fam]
+            self.assertLessEqual(cov["run"], cov["total"], fam)
+            self.assertEqual(cov["run"] + sum(cov["skipped"].values()), cov["total"], fam)
+
+    def test_requests_well_formed(self):
+        import re
+        names = set()
+        for scen in self.c1.out:
+            self.assertTrue(scen["name"].startswith("gen:"), scen["name"])
+            self.assertNotIn(scen["name"], names)
+            names.add(scen["name"])
+            self.assertLessEqual(len(scen["steps"]), self.g.CHUNK)
+            steps = set()
+            for st in scen["steps"]:
+                self.assertNotIn(st["name"], steps, (scen["name"], st["name"]))
+                steps.add(st["name"])
+                raw = st["request"]["raw"]
+                self.assertIn("\r\n\r\n", raw)
+                self.assertRegex(raw, r"^[A-Za-z]+ [^\r\n]+ HTTP/1\.1\r\n")
+                rest = re.sub(r"\$\{(?:FIX:[A-Z_]+|CAP:[a-z0-9_]+)\}", "", raw)
+                self.assertNotIn("${", rest, st["name"])
+                self.assertNotIn("RDSECRET", raw, st["name"])
+                if st["listener"] == "public" and "/invite/" in raw.split("\r\n", 1)[0]:
+                    self.assertIn("X-Forwarded-For: 198.", raw, st["name"])
+
+    def test_wired_into_the_corpus(self):
+        import scenarios
+        names = [s["name"] for s in scenarios.scenarios("1")]
+        self.assertTrue(any(n.startswith("gen:cop:") for n in names))
+        self.assertEqual(len(names), len(set(names)))
+        self.assertIn("gen.bodies", scenarios.coverage("1"))
+
+
+def doc_key_d():
+    return json.loads((VECTORS / "pkcs12_tree.json").read_text())["key_d"]
+
+
+class PinsUnitTest(unittest.TestCase):
+    """enroll/tests/vectors/accepted/harness.json: well formed, narrow, and
+    never honoured on an allow-side step."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rp = load_run()
+        cls.pins = cls.rp.load_pins(str(ACCEPTED))
+        cls.doc = json.loads((ACCEPTED / "harness.json").read_text())
+
+    def comps(self, status, body="x", logs=()):
+        r = {"name": "s", "status": status, "logs": list(logs), "transcripts": {k: [] for k in self.rp.TRANSCRIPTS},
+             "answer": {"heads": [{"status_line": "HTTP/1.1 %s X" % status, "headers": [], "framing": "cl",
+                                   "body": body}], "end": "fin", "extra": ""}}
+        return r
+
+    def test_the_file_loads(self):
+        self.assertIn("pins", self.doc)
+        self.assertIn("about", self.doc)
+        self.assertIn("hand-pinned", self.doc["about"])
+
+    def test_every_pin_is_narrow(self):
+        for p in self.pins:
+            self.assertTrue(p["scenario"].startswith("^") and p["scenario"].endswith("$"), p["id"])
+            self.assertTrue(p["step"].startswith("^") and p["step"].endswith("$"), p["id"])
+            self.assertTrue(set(p["may_differ"]) <= self.rp.PINNABLE, p["id"])
+            self.assertTrue(p.get("rust", {}).get("status", 0) >= 400, "%s: Rust's status named, a refusal" % p["id"])
+            self.assertTrue(p.get("go", {}).get("status") is None or p["go"]["status"] >= 400 or
+                            p["go"]["status"] == 0, p["id"])
+
+    def test_no_pin_covers_an_allow_side_step(self):
+        """A step either side answers < 400 (or with a side effect) fails
+        whatever pin matches its name: built for each pin of the file and
+        for a catch-all pin."""
+        catch_all = {"id": "all", "class": "x", "scenario": ".*", "step": ".*", "may_differ": sorted(self.rp.PINNABLE),
+                     "why": "self-test"}
+        for p in self.pins + [catch_all]:
+            want = dict(p.get("rust") or {})
+            rust = self.comps(want.get("status", 403), body=want.get("body", "x"))
+            for go_status in (200, 201, 204, 302, 399):
+                go = self.comps(go_status, body="ok")
+                verdict, diffs, klass, pin = self.rp.compare_step("gen:x", go, rust, [p])
+                self.assertEqual((verdict, klass, pin), ("fail", "allow", None), p["id"])
+            # Rust allowing where Go refused: never a pin's.
+            go = self.comps(403, body="no")
+            verdict, _, klass, _ = self.rp.compare_step("gen:x", go, self.comps(201, body="ok"), [p])
+            self.assertEqual((verdict, klass), ("fail", "allow"), p["id"])
+            # A refusal with a side effect (an LDAP lookup) is allow-side too.
+            go, rust2 = self.comps(503, body="a"), self.comps(503, body="b")
+            rust2["transcripts"]["ldap"] = [{"op": "search"}]
+            self.assertEqual(self.rp.compare_step("gen:x", go, rust2, [p])[0], "fail", p["id"])
+
+    def test_a_pin_may_never_name_a_transcript(self):
+        for k in self.rp.TRANSCRIPTS:
+            bad = {"id": "t", "class": "x", "scenario": "^a$", "step": "^b$", "may_differ": [k], "why": "w"}
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "harness.json").write_text(json.dumps({"pins": [bad]}))
+                with self.assertRaises(self.rp.HarnessError):
+                    self.rp.load_pins(d)
 
 
 if __name__ == "__main__":

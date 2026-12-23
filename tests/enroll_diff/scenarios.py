@@ -33,7 +33,8 @@ raw Content-Length after the substitution). Cases that exist only in the
 oracle's process (an unwired operation, a stubbed operation or user
 lookup, a 300 ms in-process timeout, a remote address other than the
 harness's loopback socket, function-level vectors) are skipped and
-counted by coverage() with the reason.
+counted by coverage() with the reason. Then generators.py's seeded
+families (gen:*), capped per run; their coverage families are gen.<name>.
 """
 import binascii
 import hashlib
@@ -608,8 +609,11 @@ def fam_not_request_level(c):
             ("browser_filename", ["cases"], "function-level (no request); the real filename is in the "
                                             "browser-certificate flow"),
             ("browser_password", ["cases"], "function-level (no request)"),
-            ("pkcs12_tree", ["cases"], "function-level: the .p12 check is part 3b"),
-            ("jose", ["cases"], "function-level: the id_token check is part 3b"),
+            ("pkcs12_tree", ["cases"], "function-level (fixed keys and random streams); run.py's .p12 check "
+                                       "(p12_check, its tree port held to these vectors by test_harness.py) runs on "
+                                       "every browser-certificate answer"),
+            ("jose", ["cases"], "function-level (a fixed key); run.py's id_token check runs on every token "
+                                "answer"),
             ("validate_csr", ["cases"], "function-level; its request path is yubikey.json and "
                                         "action_user.csr_email"),
             ("clip_text", ["cases"], "function-level (no request)"),
@@ -732,6 +736,11 @@ def build(seed):
     fam_valid_landing(c)
     fam_cli_invite(c)
     fam_not_request_level(c)
+    # The seeded generators (generators.py): hostile bodies, the CSR
+    # corpus, folded names, /invite/* queries / cookies / forms, the
+    # CrossOriginProtection mixes, each family capped per run.
+    import generators
+    generators.add_all(c, seed)
     return c
 
 

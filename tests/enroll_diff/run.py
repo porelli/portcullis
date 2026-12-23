@@ -44,6 +44,20 @@ sizes), how the connection ended, the Vault / LDAP / Keycloak transcripts
 and the log lines (stamp normalised); the pseudo-steps `start` (the
 start-up's logs and transcripts) and `stop` (the rest, the exit status).
 
+Two checks of what binding hides (a step's "checks", in the report, never
+pinnable): a JSON answer with "p12" and "password" (the browser
+certificate) gets the .p12 structure check — the masked ASN.1 tree
+(oracle_browsercert_test.go's p12Masked, ported: p12_masked) related to the
+side's own leaf (the key bag's localKeyId = sha1(leaf); the encrypted
+certificates' length as whole AES blocks), and OpenSSL 3's decode
+(`openssl pkcs12`, the password in the child's env only) to a key, a leaf
+and a chain whose shapes, links and localKeyIDs must be equal, the key
+being the leaf's; one with an "id_token" gets the id_token check — the
+header and claims bytes after D3 binding (the kid as ${KID}) equal, and
+the signature verifying (fixtures.es256_verify) with that side's own JWKS,
+fetched once per scenario out of band (GET /oidc/jwks: no side effect, no
+log line).
+
 D4: a step is allow-side when either side answered < 400, either side
 made a Vault / LDAP / Keycloak call in it, or a CLI step exited 0. An allow-side difference always
 fails. A deny-side difference passes only when a pin of
@@ -332,6 +346,17 @@ class Binder:
                 s = s.replace('"%s"' % value, '"%s"' % ph)
         return s
 
+    def peek(self, s):
+        """s with the values bound so far replaced (text's replacement rule);
+        nothing new is bound."""
+        for value in sorted(self.map, key=len, reverse=True):
+            ph = self.map[value]
+            if len(value) >= 8:
+                s = s.replace(value, ph)
+            else:
+                s = s.replace('"%s"' % value, '"%s"' % ph)
+        return s
+
     def header(self, k, v):
         if k.lower() == "date":
             return "<date>"
@@ -368,6 +393,300 @@ class Binder:
     def take_shapes(self):
         out, self.new_shapes = self.new_shapes, {}
         return out
+
+
+# --- the .p12 and id_token checks -------------------------------------------
+
+def _p12_parse(b, at, path, keep):
+    """One DER element at b[at:] (oracle_browsercert_test.go's p12Parse:
+    one-byte tags, definite minimal lengths): (node, end)."""
+    if len(b) - at < 2:
+        raise ValueError("short element")
+    tag, n = b[at], b[at + 1]
+    if tag & 0x1F == 0x1F:
+        raise ValueError("multi-byte tag")
+    off = at + 2
+    if n >= 0x80:
+        k = n & 0x7F
+        if k == 0 or k > 4 or len(b) < off + k or b[off] == 0:
+            raise ValueError("bad length")
+        n = int.from_bytes(b[off:off + k], "big")
+        if n < 0x80:
+            raise ValueError("non-minimal length")
+        off += k
+    if len(b) - off < n:
+        raise ValueError("truncated")
+    end = off + n
+    node = {"t": "%02x" % tag}
+    if tag & 0x20:
+        kids, c = [], off
+        while c < end:
+            k, c = _p12_parse(b[:end], c, _p12_join(path, len(kids)), keep)
+            kids.append(k)
+        node["c"] = kids
+        return node, end
+    if tag == 0x04 and path not in keep and n > 0 and b[off] & 0x20:
+        try:
+            inner, r = _p12_parse(b[:end], off, _p12_join(path, 0), keep)
+            if r == end:
+                node["d"] = [inner]
+                return node, end
+        except ValueError:
+            pass
+    node["v"] = b[off:end].hex()
+    return node, end
+
+
+def _p12_join(path, i):
+    return str(i) if path == "" else "%s.%d" % (path, i)
+
+
+def p12_tree(b, keep=()):
+    node, end = _p12_parse(b, 0, "", set(keep))
+    if end != len(b):
+        raise ValueError("trailing %d bytes" % (len(b) - end))
+    return node
+
+
+def _p12_kids(n):
+    return (n or {}).get("c") or (n or {}).get("d") or []
+
+
+def _p12_kid(n, i):
+    k = _p12_kids(n)
+    return k[i] if i < len(k) else None
+
+
+P12_OID = {"pbkdf2": "2a864886f70d01050c", "pbes2": "2a864886f70d01050d", "aes256": "60864801650304012a",
+           "data": "2a864886f70d010701"}
+
+
+def _p12_is(n, oid):
+    return bool(n) and n.get("t") == "06" and n.get("v") == P12_OID[oid]
+
+
+def p12_mask_paths(root):
+    """p12MaskPaths: every PBKDF2 salt, AES-256-CBC IV, the encrypted
+    certificates, the shrouded key's ciphertext, the MAC digest and salt."""
+    out = []
+
+    def walk(n, path):
+        k = _p12_kids(n)
+        at = lambda *more: ".".join(str(i) for i in path + list(more))  # noqa: E731
+        if n.get("t") == "30":
+            if len(k) == 2 and _p12_is(_p12_kid(n, 0), "pbkdf2"):
+                out.append(at(1, 0))
+            elif len(k) == 2 and _p12_is(_p12_kid(n, 0), "aes256"):
+                out.append(at(1))
+            elif (len(k) == 3 and _p12_is(_p12_kid(n, 0), "data") and _p12_is(_p12_kid(_p12_kid(n, 1), 0), "pbes2")
+                  and _p12_kid(n, 2).get("t") == "80"):
+                out.append(at(2))
+            elif (len(k) == 2 and _p12_is(_p12_kid(_p12_kid(n, 0), 0), "pbes2")
+                  and _p12_kid(n, 1).get("t") == "04"):
+                out.append(at(1))
+        for i in range(len(k)):
+            walk(k[i], path + [i])
+    walk(root, [])
+    return out + ["2.0.1", "2.1"]
+
+
+def p12_masked(b):
+    """p12Masked: (the masked tree, the masked paths) of a .p12's DER."""
+    paths = p12_mask_paths(p12_tree(b))
+    tree = p12_tree(b, paths)
+    for p in paths:
+        n, parent, idx = tree, None, -1
+        for s in p.split("."):
+            parent, idx = n, int(s)
+            n = _p12_kid(n, idx)
+            if n is None:
+                raise ValueError("mask %s: no such node" % p)
+        if "v" not in n:
+            raise ValueError("mask %s: not a primitive" % p)
+        _p12_kids(parent)[idx] = {"t": n["t"], "masked": len(n["v"]) // 2}
+    return tree, paths
+
+
+def _p12_relate(tree, leaf_sha1):
+    """The harness form of a masked tree: each side's own leaf gives the key
+    bag's localKeyId (sha1 of the leaf), bound as <sha1(leaf)>; the
+    encrypted certificates' length follows the chain's certificates (its
+    own Vault's serials and names), so it is compared as whole AES blocks
+    (the certificates themselves are compared by shape after the decode)."""
+    if isinstance(tree, list):
+        return [_p12_relate(x, leaf_sha1) for x in tree]
+    if not isinstance(tree, dict):
+        return tree
+    out = {k: _p12_relate(v, leaf_sha1) for k, v in tree.items()}
+    if leaf_sha1 and out.get("v") == leaf_sha1:
+        out["v"] = "<sha1(leaf)>"
+    if out.get("t") == "80" and isinstance(out.get("masked"), int):
+        m = out["masked"]
+        out["masked"] = "<AES blocks>" if m > 0 and m % 16 == 0 else "<%d bytes: not whole AES blocks>" % m
+    return out
+
+
+OPENSSL = os.environ.get("ENROLL_DIFF_OPENSSL", "openssl")
+PEM_BLOCK_RE = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n([A-Za-z0-9+/=\r\n]+?)-----END \1-----")
+
+
+def _openssl_p12(path, password, args):
+    """`openssl pkcs12 -in <path> -passin env:ED_P12_PASS <args>`: the
+    password only in the child's environment, never on argv."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "ED_P12_PASS": password}
+    try:
+        p = subprocess.run([OPENSSL, "pkcs12", "-in", path, "-passin", "env:ED_P12_PASS"] + args, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, "openssl: %s" % type(e).__name__
+    if p.returncode != 0:
+        # Never openssl's text: it may quote the input.
+        return None, "openssl exit %d" % p.returncode
+    return p.stdout.decode("latin-1") + p.stderr.decode("latin-1"), None
+
+
+def _pem_ders(text):
+    out = []
+    for m in PEM_BLOCK_RE.finditer(text):
+        out.append((m.group(1), base64.b64decode(re.sub(r"\s", "", m.group(2)))))
+    return out
+
+
+def _ec_private_public(der):
+    """A PKCS #8 EC private key's (curve OID tree, the public point): the
+    point from its publicKey field, else d·G (P-256 only)."""
+    _, _, s, e = fx.der_read(der, 0)
+    kids = fx.der_children(der, s, e)
+    alg = fx.der_tree(der, kids[1][2], kids[1][3])
+    t, c, os_, oe = kids[2]
+    _, _, es, ee = fx.der_read(der, os_)
+    inner = fx.der_children(der, es, ee)
+    d = int.from_bytes(der[inner[1][2]:inner[1][3]], "big")
+    pub = None
+    for it, ic, is_, ie in inner[2:]:
+        if it == 0xA1:
+            _, _, bs, be = fx.der_read(der, is_)
+            pub = der[bs + 1:be]
+    if pub is None and alg == [[6, "2a8648ce3d0201"], [6, "2a8648ce3d030107"]]:
+        q = fx._mul(d, fx._G)
+        pub = b"\x04" + q[0].to_bytes(32, "big") + q[1].to_bytes(32, "big")
+    return alg, pub
+
+
+def _spki_point(cert_der):
+    spki = fx.leaf_spki(cert_der)
+    _, _, s, e = fx.der_read(spki, 0)
+    kids = fx.der_children(spki, s, e)
+    return spki[kids[1][2] + 1:kids[1][3]]
+
+
+def p12_check(p12, password, base, work):
+    """The .p12 structure check of one side's browser-certificate answer:
+    {tree (the masked ASN.1 tree, oracle_browsercert_test.go's p12Masked,
+    related to the side's own leaf), openssl: {info (the algorithms and
+    iterations OpenSSL 3 reports), key (its algorithm, whether it is the
+    leaf's), leaf and chain (certificate shapes, keys numbered by first
+    appearance in this .p12), the bags' localKeyIDs}} — no secret in it."""
+    out = {}
+    try:
+        tree, paths = p12_masked(p12)
+        out["masked_paths"] = paths
+    except (ValueError, IndexError) as e:
+        return {"tree_error": str(e)}
+    path = os.path.join(work, "check.p12")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, p12)
+    finally:
+        os.close(fd)
+    try:
+        info, err = _openssl_p12(path, password, ["-info", "-noout"])
+        keys, kerr = _openssl_p12(path, password, ["-nodes", "-nocerts"])
+        leafs, lerr = _openssl_p12(path, password, ["-clcerts", "-nokeys"])
+        cas, cerr = _openssl_p12(path, password, ["-cacerts", "-nokeys"])
+    finally:
+        os.unlink(path)
+    errs = [x for x in (err, kerr, lerr, cerr) if x]
+    if errs:
+        out["tree"] = _p12_relate(tree, None)
+        out["openssl"] = {"error": errs}
+        return out
+    leaf = [d for lbl, d in _pem_ders(leafs) if lbl == "CERTIFICATE"]
+    chain = [d for lbl, d in _pem_ders(cas) if lbl == "CERTIFICATE"]
+    key = [d for lbl, d in _pem_ders(keys) if "PRIVATE KEY" in lbl]
+    leaf_sha1 = hashlib.sha1(leaf[0]).hexdigest() if len(leaf) == 1 else None
+    out["tree"] = _p12_relate(tree, leaf_sha1)
+    knum = {}
+
+    def shape(der):
+        s = fx.cert_summary(der, base=base)
+        if "key_sha8" in s:
+            s["key_sha8"] = "K%d" % knum.setdefault(s["key_sha8"], len(knum) + 1)
+        return s
+    o = {"info": [ln.strip() for ln in info.splitlines() if ln.strip()],
+         "leaf": [shape(d) for d in leaf], "chain": [shape(d) for d in chain], "keys": len(key)}
+    # The chain's not_after is each Vault's own CA's: compared by its
+    # validity only (the hour rounding of two set-ups minutes apart).
+    for s in o["chain"]:
+        s.pop("not_after_h", None)
+    if len(key) == 1 and len(leaf) == 1:
+        try:
+            alg, pub = _ec_private_public(key[0])
+            o["key"] = {"alg": alg, "is_the_leafs": pub is not None and pub == _spki_point(leaf[0])}
+        except (ValueError, IndexError, TypeError):
+            o["key"] = {"unparsed": True}
+    ids = []
+    for text in (keys, leafs, cas):
+        for m in re.finditer(r"localKeyID:((?: [0-9A-F]{2})+)", text):
+            v = m.group(1).replace(" ", "").lower()
+            ids.append("<sha1(leaf)>" if v == leaf_sha1 else "<%d bytes>" % (len(v) // 2))
+    o["local_key_ids"] = ids
+    o["chain_links"] = [fx.cert_summary(a).get("issuer") == fx.cert_summary(b).get("subject")
+                        for a, b in zip(leaf + chain, chain)]
+    out["openssl"] = o
+    return out
+
+
+def jws_parts(token):
+    """(header bytes, claims bytes, signing input, signature) of a compact JWS."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise ValueError("%d segments" % len(parts))
+    return fx.b64url(parts[0]), fx.b64url(parts[1]), (parts[0] + "." + parts[1]).encode(), fx.b64url(parts[2])
+
+
+def jwks_verify(jwks_body, kid, signing_input, sig):
+    """Whether sig verifies with the JWKS key of that kid (ES256)."""
+    try:
+        doc = json.loads(jwks_body)
+    except ValueError:
+        return "jwks unreadable"
+    keys = [k for k in doc.get("keys") or [] if isinstance(k, dict) and k.get("kid") == kid]
+    if len(keys) != 1:
+        return "%d keys with the token's kid" % len(keys)
+    k = keys[0]
+    if (k.get("kty"), k.get("crv"), k.get("alg")) != ("EC", "P-256", "ES256"):
+        return "not an ES256 key"
+    try:
+        return fx.es256_verify(fx.b64url(k["x"]), fx.b64url(k["y"]), signing_input, sig)
+    except (KeyError, ValueError, TypeError):
+        return "key unreadable"
+
+
+def id_token_check(token, binder):
+    """The id_token check's first half: the header and claims bytes after D3
+    binding (the header's kid, a fresh key per start, as ${KID}: the
+    second half checks it names that side's JWKS key), no new binding."""
+    try:
+        hdr, claims, signing_input, sig = jws_parts(token)
+        kid = json.loads(hdr).get("kid")
+    except (ValueError, TypeError, AttributeError, binascii.Error) as e:
+        return {"error": "not a compact JWS (%s)" % type(e).__name__}, None
+    h = hdr.decode("latin-1")
+    if isinstance(kid, str) and kid:
+        h = h.replace(json.dumps(kid), '"${KID}"')
+    return {"header": binder.peek(h), "claims": binder.peek(claims.decode("latin-1")), "sig_len": len(sig)}, \
+        (kid, signing_input, sig)
 
 
 class ConnIds:
@@ -720,6 +1039,16 @@ def run_side(binary, side, scen, ctx):
         if side == "rust":
             env["ENROLL_DIFF_RNG_SEED"] = "enroll-diff:%s:%s" % (ctx["seed"], scen["name"])
         proc = Proc(binary, env, work)
+        jwks_cache = []
+
+        def jwks():
+            # This side's JWKS, fetched once out of band (GET /oidc/jwks has
+            # no side effect and logs nothing) to verify its id_tokens.
+            if not jwks_cache:
+                ans = fx.exchange(fx.LISTENERS["oidc"], fx.request("GET", "/oidc/jwks"), timeout=10.0)
+                parsed = fx._parse_answers(ans.raw)[0] if ans.raw else []
+                jwks_cache.append(parsed[-1][3] if parsed else b"")
+            return jwks_cache[0]
         state = proc.wait_ready(START_TIMEOUT)
         settle(world, proc)
         vraw = []
@@ -766,6 +1095,10 @@ def run_side(binary, side, scen, ctx):
                 r["answer"] = answer_summary(a, binder, head)
                 r["status"] = a.status
             r["logs"] = norm_logs(proc.new_err(), binder)
+            if "cli" not in step:
+                checks = body_checks(a, head, binder, work, base, jwks)
+                if checks:
+                    r["checks"] = checks
             r["shapes"], r["vtimes"] = binder.take_shapes(), binder.take_vtimes()
             got = binder.capture(since, step.get("capture"))
             if got:
@@ -800,6 +1133,33 @@ def run_side(binary, side, scen, ctx):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def body_checks(a, head_request, binder, work, base, jwks):
+    """The answer's .p12 (p12_check) and id_token (id_token_check, then its
+    signature against this side's own JWKS) when its JSON body has them."""
+    parsed = fx._parse_answers(a.raw, head_request)[0] if a.raw else []
+    if not parsed:
+        return {}
+    try:
+        doc = json.loads(parsed[-1][3])
+    except ValueError:
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    out = {}
+    if isinstance(doc.get("p12"), str) and isinstance(doc.get("password"), str):
+        try:
+            p12 = base64.b64decode(doc["p12"], validate=True)
+        except (binascii.Error, ValueError):
+            out["p12"] = {"error": "p12 is not base64"}
+        else:
+            out["p12"] = p12_check(p12, doc["password"], base, work)
+    if isinstance(doc.get("id_token"), str):
+        out["id_token"], pending = id_token_check(doc["id_token"], binder)
+        if pending:
+            out["id_token"]["verifies"] = jwks_verify(jwks(), *pending)
+    return out
+
+
 # --- comparison and D4 -----------------------------------------------------
 
 def components(r):
@@ -821,6 +1181,10 @@ def components(r):
         "exit": r.get("exit"),
         "vtimes": r.get("vtimes") or [],
         "cli": r.get("cli"),
+        # The .p12 structure and id_token checks (only in allow-side
+        # answers: never pinnable).
+        "p12": (r.get("checks") or {}).get("p12"),
+        "id_token": (r.get("checks") or {}).get("id_token"),
     }
     for k in TRANSCRIPTS:
         c[k] = (r.get("transcripts") or {}).get(k)
@@ -945,7 +1309,7 @@ def redact_obj(o, secrets):
 
 def report_side(r):
     out = {k: r.get(k) for k in ("status", "state", "exit", "logs", "shapes", "transcripts", "clock", "vtimes",
-                                 "cli", "captured")}
+                                 "cli", "captured", "checks")}
     out["answer"] = r.get("answer")
     return out
 
