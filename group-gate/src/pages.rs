@@ -207,27 +207,6 @@ pub const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 </svg>
 "##;
 
-/// ARCH_SVG (the login theme's portcullis-arch.svg).
-pub const ARCH_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 34" width="32" height="34">
-  <title>Portcullis: the stone arch (sign-in pages, behind the card)</title>
-  <!-- Mockup gate-styles-v2 option A: the logo's arch (concept-1-mark-dark.svg) run down to the page's foot. -->
-  <path fill="#e8edf5" opacity=".9" d="M2 34V16a14 14 0 0 1 28 0v18h-2V16a12 12 0 0 0-24 0v18z"/>
-</svg>
-"##;
-
-/// GATE_SVG (the login theme's portcullis-gate.svg).
-pub const GATE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 68" width="32" height="68">
-  <title>Portcullis: the gate (sign-in pages, behind the card)</title>
-  <!-- Mockup gate-styles-v2 option A (A-bars): the logo's brass bars, three rails and five spikes,
-       in the top 34 units, sized to the arch's opening (x 4-28): the rails run into the stone, the
-       five bars are evenly spaced about the centre, and down (-4) the spikes touch the ground; the bottom 34 are empty on purpose: every offset the drop and rise use
-       (down -4, up -38 units) then stays within one image height. Chromium paints a no-repeat SVG
-       background whose offset is past one image height as if it wrapped: with a 34-unit image the
-       "up" gate (-38) showed closed. -->
-  <path fill="#e3ac52" opacity=".6" d="M4 9h24v1.4H4z M4 17h24v1.4H4z M4 25h24v1.4H4z M5.7 0h1.4v32l-.7 2-.7-2z M10.5 0h1.4v32l-.7 2-.7-2z M15.3 0h1.4v32l-.7 2-.7-2z M20.1 0h1.4v32l-.7 2-.7-2z M24.9 0h1.4v32l-.7 2-.7-2z"/>
-</svg>
-"##;
-
 /// FAVICON_LINK.
 pub static FAVICON_LINK: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -261,14 +240,6 @@ static PAGE_STYLE_HASH: LazyLock<String> = LazyLock::new(|| sha256_b64(PAGE_CSS)
 /// `signed_out_csp`.
 pub fn page_style_hash() -> String {
     PAGE_STYLE_HASH.clone()
-}
-
-/// `_svg_url(svg)`: a CSS `url("data:image/svg+xml;base64,…")`.
-pub fn svg_url(svg: &str) -> String {
-    format!(
-        "url(\"data:image/svg+xml;base64,{}\")",
-        b64encode(svg.as_bytes())
-    )
 }
 
 /// `_form_action(domain)`.

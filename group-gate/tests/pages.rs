@@ -24,8 +24,8 @@ use group_gate::pages::{
     page_style_hash, portal_csp, render_banner, render_certificate_page, render_deny_page,
     render_ended_page, render_needs_page, render_portal, render_signed_out_page,
     render_signin_unavailable_page, render_signout_page, render_site_bar, render_stepup_page,
-    render_vpn_page, safe_url, signed_out_csp, signin_csp, signout_csp, signout_form, svg_url,
-    PageError, Tone, ARCH_SVG, FAVICON_LINK, FAVICON_SVG, GATE_SVG, MARK_HTML, MARK_SVG, PAGE_CSS,
+    render_vpn_page, safe_url, signed_out_csp, signin_csp, signout_csp, signout_form,
+    PageError, Tone, FAVICON_LINK, FAVICON_SVG, MARK_HTML, MARK_SVG, PAGE_CSS,
 };
 use group_gate::policy::load_portal_apps;
 use group_gate::pyipaddress::is_ipv6_address;
@@ -170,31 +170,6 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The login theme's images (keycloak/themes/portcullis), which the gate's
-/// pages inline: the same drawing on both sides of a sign-in.
-const THEME_IMG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../keycloak/themes/portcullis/login/resources/img"
-);
-
-/// Python's `test_arch_and_gate_are_the_theme_copies`: ARCH_SVG / GATE_SVG
-/// are the theme's files byte for byte, so an edit to either side fails
-/// here until the other is copied.
-#[test]
-fn arch_and_gate_are_the_theme_copies() {
-    for (name, svg) in [
-        ("portcullis-arch.svg", ARCH_SVG),
-        ("portcullis-gate.svg", GATE_SVG),
-    ] {
-        let file = std::fs::read(format!("{THEME_IMG}/{name}")).unwrap();
-        assert_eq!(
-            svg.as_bytes(),
-            file.as_slice(),
-            "{name}: group-gate's copy differs from the login theme's"
-        );
-    }
-}
-
 #[test]
 fn constants_and_csp_match_python() {
     for d in VECTORS["domains"].as_array().unwrap() {
@@ -220,26 +195,6 @@ fn constants_and_csp_match_python() {
         // `one_style_hash_for_every_page`); the CSPs are checked by
         // `csp_form_actions_unchanged`.
         assert_eq!(form_action(domain), s(&c["form_action"]));
-        assert_eq!(svg_url(ARCH_SVG), s(&c["arch_url"]));
-        assert_eq!(svg_url(GATE_SVG), s(&c["gate_url"]));
-    }
-    // The SVG sources are byte copies (their data: URLs pin them), but the
-    // mark: its fills became PAGE_CSS classes (Plan 10a Task 3, above).
-    let svgs: Vec<&Value> = VECTORS["svg_url"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rev()
-        .take(4)
-        .collect();
-    for (svg, case) in [Some(FAVICON_SVG), None, Some(GATE_SVG), Some(ARCH_SVG)]
-        .into_iter()
-        .zip(svgs)
-    {
-        match svg {
-            Some(svg) => assert_eq!(svg, s(&case[0])),
-            None => assert!(s(&case[0]).contains("fill=\"#e3ac52\""), "the old mark"),
-        }
     }
 }
 
@@ -880,9 +835,6 @@ fn csp_form_actions_unchanged() {
 fn pages_escape_hostile_input() {
     for case in VECTORS["escape"].as_array().unwrap() {
         assert_eq!(html_escape(s(&case[0])), s(&case[1]));
-    }
-    for case in VECTORS["svg_url"].as_array().unwrap() {
-        assert_eq!(svg_url(s(&case[0])), s(&case[1]));
     }
     // No hostile value ever leaves a raw `<`, `"` or `'` in a page.
     let hostile = "<script>\"'&\u{202e}";

@@ -36,8 +36,7 @@ Every mention of them below is history. What they proved stays pinned in Rust:
   or secret scan): it is `tests/diff_fixed.rs` as it was at commit 3b1ebc2, unchanged but for its header, file name,
   exact counts and its lint allow list (`clippy::as_conversions`, added with the hardening lints: `SECURITY.md`). Its requests were proven against the 3.15.2 oracle and can't be proven again, so it is kept
   beside the newer export, never replaced.
-- `tests/pages.rs` `arch_and_gate_are_the_theme_copies` holds `ARCH_SVG` / `GATE_SVG` byte-equal to the login
-  theme's `portcullis-arch.svg` / `portcullis-gate.svg` (Python's `test_arch_and_gate_are_the_theme_copies`).
+- Python's `ARCH_SVG` / `GATE_SVG` and test `test_arch_and_gate_are_the_theme_copies`: dropped in plan-10 restyle (the pages draw the art from the shared sheet).
 - The pages are restyled (plan 10a): one `pages::PAGE_CSS` (the Hub's shared sheets in `assets/`, pinned by `scripts/shared-css.sha256`) replaces `PORTAL_CSS` / `SIGNIN_CSS` / `SIGNED_OUT_CSS` below, every CSP hashes it, and the replays compare HTML answers by projection (`tests/common/html_view.rs`: what a page shows, the CSP by its recorded bytes with the style hash swapped).
 - The vendored parser's cryptography release has its own pin, `vendor/cryptography-x509.pin` (version + sdist
   sha256), read only by `tests/lockstep.rs`: the e2e venvs' cryptography (`tests/e2e/requirements-signin.txt`)
@@ -181,7 +180,7 @@ fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_
 | `stepup_url(host, method, extra, path)` (3512) | `session::stepup_url(domain, host, method, extra, path) -> Result<String, NotStepupMethod>` (`urlencode` = `quote_plus` of UTF-8 bytes; `Display` = the ValueError text) | same (2080 incl. 520 refused methods) |
 | `SIGNOUT_PATH` … `signout_refusal` (814–885), `signin_page_url` (3586) | `session::` same names (`signout_origins` → `BTreeSet<String>`, `header_values` = `get_all`) | `signout_vectors` (6 domains, 4480 refusal cases) |
 | `html.escape(s, quote=True)` (= `html.escape(s)`) | `pages::html_escape` | `pages_escape_hostile_input` (`pages.json` corpus: `<script>`, quotes, `&`, RTL / bidi, emoji, 4 KiB) |
-| `MARK_SVG`, `FAVICON_SVG`, `FAVICON_LINK`, `MARK_HTML`, `PORTAL_CSS` (723–787), `ARCH_SVG`, `GATE_SVG`, `_svg_url`, `SIGNED_OUT_CSS` (3786–3827), `SIGNIN_CSS` (3558) | `pages::` same names (`*_CSS` / `FAVICON_LINK` / `MARK_HTML` `LazyLock<String>` where Python computes them), `svg_url`, own `b64encode` | `constants_and_csp_match_python` (byte compare of each sheet and SVG) |
+| `MARK_SVG`, `FAVICON_SVG`, `FAVICON_LINK`, `MARK_HTML`, `PORTAL_CSS` (723–787), `SIGNED_OUT_CSS` (3786–3827), `SIGNIN_CSS` (3558); `ARCH_SVG`, `GATE_SVG`, `_svg_url` dropped in plan-10 restyle | `pages::` same names (`*_CSS` / `FAVICON_LINK` / `MARK_HTML` `LazyLock<String>` where Python computes them), own `b64encode` | `constants_and_csp_match_python` (byte compare of each sheet and SVG) |
 | `_form_action`, `PORTAL_CSP` (790–800), `SIGNIN_CSP`, `SIGNOUT_CSP` (3567–3572), `SIGNED_OUT_CSP` (3829) | `pages::form_action(domain)`, `portal_csp(domain)`, `signin_csp()`, `signout_csp(domain)`, `signed_out_csp()` (sha256 via `ring::digest` over the same bytes the pages inline) | same, 5 domains (3 invalid: `form-action 'none'`) |
 | `urllib.parse.urlsplit` (`.scheme`, `.netloc`, `.username`, `.hostname`, its ValueErrors) | `pyurl::urlsplit(&str) -> Result<SplitUrl, UrlValueError>`, `SplitUrl::{username, hostname}`, `NFKC_NETLOC` | `urlsplit_ipv6_and_nfkc_match_python` (701 URLs, 78 ValueErrors; the NFKC table vs `unicodedata` 17.0.0) |
 | `ipaddress.IPv6Address(text)` (validity only) | `pyipaddress::is_ipv6_address` | same (46 texts) |
@@ -1176,7 +1175,7 @@ and 2080 `stepup_url` calls, the URL helpers for 6 domains, 4480 `signout_refusa
 `""`, `bad_domain`, `<b>"x'&.com` — the constants and CSPs, `_safe_url` over 251 URLs × 3 `domains` lists and PR
 #166's 475 `SAFE_URL_HOSTILE` URLs × 2, the code points `_safe_url` refuses (`safe_url_refused_chars`), and every
 page (example.com in full, a seeded 24 of each list on the others) as UTF-8 bytes (base64) or the exception class;
-plus `html.escape` / `_svg_url` over the hostile corpus, 701 `urlsplit`s, 46 IPv6 texts, the NFKC netloc table and
+plus `html.escape` / `_svg_url` (dropped in plan-10 restyle) over the hostile corpus, 701 `urlsplit`s, 46 IPv6 texts, the NFKC netloc table and
 49 portal files × 12 hosts through `app_name`. 14.9 MB.
 `opened_log` (`oracle_opened_log.py`, seed 1212, clock 2026-11-18T10:00:00.123456Z): the constants, `_log_field` /
 `json.dumps` strings, 6 hand-made + 200 seeded entries' lines, LRU scenarios, failure texts (`{DIR}`), ~650
@@ -1424,7 +1423,7 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_refusal_unit` | SignOutTest | `tests/session.rs` `signout_vectors` (oracle `session`: `signout_refusal` over header lists, duplicates included) | ported |
 | `test_signed_out_page` | SignOutTest | `tests/replay.rs` (1 request) | ported |
 | `test_signin_unavailable_page` | SignOutTest | `tests/replay.rs` (1 request); its optional Keycloak-message check is not ported (local only; see the top of this file) | ported |
-| `test_arch_and_gate_are_the_theme_copies` | SignOutTest | `tests/pages.rs` `arch_and_gate_are_the_theme_copies` (the theme's files byte for byte) and `constants_and_csp_match_python` | ported |
+| `test_arch_and_gate_are_the_theme_copies` | SignOutTest | dropped in plan-10 restyle (the pages draw the art from the shared sheet) | ported |
 | `test_portal_site_bar` | SignOutTest | `tests/pages.rs` `pages_byte_identical` (oracle `pages`: `render_site_bar` / `render_portal`) | ported |
 | `test_claims_without_verification` | JwtClaimsTest | `tests/session.rs` `session_vectors` (oracle `session`) | ported |
 | `test_malformed_gives_no_claims` | JwtClaimsTest | `tests/session.rs` `session_vectors`, `unreadable_json_is_err_under_every_encoding` (Rust: Err, denied) | ported |
