@@ -20,11 +20,14 @@ Per context (engine x size x scheme; three tabs):
             try-another-way  select-authenticator.ftl
             login          login.ftl (Password chosen)
             wrong-password login.ftl after a wrong password
-            page-expired   login-page-expired.ftl: the passkey step's URL
-                           again after a completed step (what Back requests)
+            page-expired   login-page-expired.ftl: Back and a resubmit of the
+                           passkey page's form (a used session_code, an
+                           execution that isn't the current one)
   B         error          error.ftl: an authorize URL with a bad redirect_uri
-  C         (KCP's password sign-in on people.<d>/signin)
-            authenticator-code  login-otp.ftl (the step-up pc_method=totp)
+                           (served with 400: check_page(expect_status=400))
+  C         (KCP's password sign-in on people.<d>/signin, then a new tab)
+            authenticator-code  login-otp.ftl (the step-up pc_method=totp: the
+                           first page of its sign-in, the gate drops)
             needs-stronger portcullis-needs-stronger.ftl (oidc-strong)
             sign-out-confirm  logout-confirm.ftl
             totp-setup     login-config-totp.ftl (kc_action=CONFIGURE_TOTP,
@@ -88,8 +91,8 @@ PAGES = {
                            {"#kc-otp-login-form": ["otp", "selectedCredentialId"]}),
     "needs-stronger": ("portcullis-needs-stronger.ftl", ["#needs-stronger"], {}),
     "sign-out-confirm": ("logout-confirm.ftl", ["#kc-logout"], {"#kc-logout": ["session_code"]}),
-    "totp-setup": ("login-config-totp.ftl", ["#kc-totp-settings-form", "#saveTOTPBtn", "#cancelTOTPBtn",
-                                             "#kc-attempted-username"],
+    # (no #kc-attempted-username: an application-initiated action shows none, stock as here)
+    "totp-setup": ("login-config-totp.ftl", ["#kc-totp-settings-form", "#saveTOTPBtn", "#cancelTOTPBtn"],
                    {"#kc-totp-settings-form": ["totp", "totpSecret", "userLabel", "logout-sessions"]}),
 }
 
@@ -169,7 +172,8 @@ def new_page(ctx) -> Page:
     return page
 
 
-def page_check(page: Page, combo: str, name: str, gate: str, problems: list, *, shoot: bool = True) -> None:
+def page_check(page: Page, combo: str, name: str, gate: str, problems: list, *, shoot: bool = True,
+               expect_status: int | None = None) -> None:
     """check_page, then the DOM checks; every problem is appended (as text
     with names, ids and counts only) and printed; the page's console and
     request records start again for the next page."""
@@ -177,7 +181,7 @@ def page_check(page: Page, combo: str, name: str, gate: str, problems: list, *, 
     engine, w, scheme = combo.split()
     found: list = []
     try:
-        pagecheck.check_page(page, f"kc-{name}", shoot=shoot)
+        pagecheck.check_page(page, f"kc-{name}", shoot=shoot, expect_status=expect_status)
     except Exception as e:  # noqa: BLE001
         # check_page's messages hold names, classes and counts (scrubbed;
         # for shoot=False never a console message's text).
@@ -195,8 +199,9 @@ def page_check(page: Page, combo: str, name: str, gate: str, problems: list, *, 
         got = None
         found.append(f"DOM probe: {type(e).__name__}")
     if got is not None:
-        if got["pageId"] != f"login-{pid}":
-            found.append(f"data-page-id {got['pageId']!r}, want 'login-{pid}'")
+        want_id = "login-" + pid.removesuffix(".ftl")  # template.ftl's data-page-id: the file without .ftl
+        if got["pageId"] != want_id:
+            found.append(f"data-page-id {got['pageId']!r}, want {want_id!r}")
         if got["missingIds"]:
             found.append(f"missing ids {got['missingIds']}")
         if got["missingNames"]:
@@ -220,6 +225,7 @@ def page_check(page: Page, combo: str, name: str, gate: str, problems: list, *, 
     if pf_reqs:
         found.append(f"requests for patternfly: {sorted(set(pf_reqs))[:5]}")
     getattr(page, "_console_errors", []).clear()
+    getattr(page, "_console_sources", []).clear()
     pf_reqs.clear()
     if found:
         for f in found:
@@ -267,11 +273,15 @@ def tab_a(ctx, combo: str, problems: list) -> None:
         assert page.locator("#input-error, .pc-alert--danger, .kc-feedback-text").count(), \
             f"no error shown after a wrong password ({where(page)})"
         page_check(page, combo, "wrong-password", "none", problems)
-        # What Back asks for: the passkey step's GET after the flow moved on.
+        # Back and a resubmit of the passkey page's form: its action's
+        # session_code was used up by the try-another-way post and its
+        # execution isn't the current one, so Keycloak answers page expired
+        # (SessionCodeChecks). The URL stays in the page, never printed.
         assert action, "no #webauth action on the passkey page"
-        u = urllib.parse.urlsplit(urllib.parse.urljoin(page.url, action))
-        q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query) if k != "session_code"]
-        t.goto(page, urllib.parse.urlunsplit(u._replace(query=urllib.parse.urlencode(q))))
+        stale = urllib.parse.urljoin(page.url, action)
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            page.evaluate("""(a) => { const f = document.createElement('form'); f.method = 'post'; f.action = a;
+                document.body.appendChild(f); f.submit(); }""", stale)
         page.wait_for_selector("#loginRestartLink, #kc-page-title")
         page_check(page, combo, "page-expired", "none", problems)
     finally:
@@ -284,7 +294,9 @@ def tab_b(ctx, combo: str, problems: list) -> None:
     try:
         t.goto(page, s.authorize_url("portcullis-fresh-auth", "https://unknown.invalid/cb"))
         page.wait_for_selector("#kc-error-message, #kc-page-title")
-        page_check(page, combo, "error", "none", problems)
+        # Keycloak serves error.ftl with 400: the browser notes that status of
+        # the page's own document in the console (expected); nothing else is.
+        page_check(page, combo, "error", "none", problems, expect_status=400)
     finally:
         page.close()
 
@@ -293,6 +305,7 @@ def tab_c(ctx, combo: str, problems: list) -> None:
     """KCP's password session: the code step-up, needs-stronger, the
     sign-out confirmation, the authenticator-app setup (never saved)."""
     page = new_page(ctx)
+    code_done = False
     try:
         t.goto(page, PEOPLE + "/signin")
         s.kc_page(page)
@@ -301,23 +314,36 @@ def tab_c(ctx, combo: str, problems: list) -> None:
               lambda: not page.url.startswith(REALM + "/") or visible(page, "#otp"), 30, every=0.5)
         if visible(page, "#otp"):  # a code asked right after the password: that's the page
             print(f"  note {combo}: the code was asked with the password sign-in", flush=True)
-            page_check(page, combo, "authenticator-code", "none", problems)
+            page_check(page, combo, "authenticator-code", "none", problems)  # the sign-in's third page
             t.type_code(page, t.code_now(SECRET["totp"]))
-            leave_kc(page)
-        else:
+            code_done = True
+        leave_kc(page)
+    finally:
+        page.close()
+    # The rest in a new tab of the same browser (the session's cookies): no
+    # people.<d> page lives in it, so the console holds Keycloak's pages only;
+    # its first page is the first of its sign-in (the gate drops), the rest
+    # are later ones (portcullis-gate.js keeps it still).
+    page = new_page(ctx)
+    gates = iter(["pc-gate-drop"])
+
+    def gate() -> str:
+        return next(gates, "none")
+    try:
+        if not code_done:
             t.goto(page, f"{AUTH}/oauth2/start?" + urllib.parse.urlencode({"pc_method": "totp", "rd": PEOPLE + "/signin"}))
             s.kc_page(page)
             page.wait_for_selector("#otp", state="visible")
-            page_check(page, combo, "authenticator-code", "none", problems)
+            page_check(page, combo, "authenticator-code", gate(), problems)
         t.goto(page, s.authorize_url("oidc-strong", OIDC_STRONG + "/cb"))
         s.kc_page(page)
         page.wait_for_selector("#needs-stronger")
         ids = page.evaluate("() => [...document.querySelectorAll('[id^=portcullis-]')].map((e) => e.id).sort()")
         print(f"  needs-stronger {combo}: portcullis ids {ids}", flush=True)
-        page_check(page, combo, "needs-stronger", "none", problems)
+        page_check(page, combo, "needs-stronger", gate(), problems)
         t.goto(page, f"{REALM}/protocol/openid-connect/logout")
         page.wait_for_selector("#kc-logout")
-        page_check(page, combo, "sign-out-confirm", "none", problems)
+        page_check(page, combo, "sign-out-confirm", gate(), problems)
         # The setup page shows a secret: hidden by HIDE_SECRET, never shot,
         # never read here, never saved (the form is left as it is).
         t.goto(page, t.aia_url("CONFIGURE_TOTP"))
@@ -326,7 +352,14 @@ def tab_c(ctx, combo: str, problems: list) -> None:
         if visible(page, "#otp"):
             t.type_code(page, t.code_now(SECRET["totp"]))
             page.wait_for_selector("#kc-totp-settings-form", state="attached")
-        page_check(page, combo, "totp-setup", "none", problems, shoot=False)
+        # "Sign out other devices" as stock renders it (keycloak.v2 26.8.1's
+        # password-commons: field.checkbox value=false): there, not checked.
+        box = page.evaluate("""() => { const b = document.querySelector('#kc-totp-settings-form input[name="logout-sessions"]');
+            return b ? {type: b.type, checked: b.checked} : null; }""")
+        if box != {"type": "checkbox", "checked": False}:
+            problems.append(f"totp-setup: the sign-out box {box}, want an unchecked checkbox (stock)")
+            print(f"  FAIL totp-setup {combo}: the sign-out box {box}", flush=True)
+        page_check(page, combo, "totp-setup", gate(), problems, shoot=False)
     finally:
         page.close()
 
