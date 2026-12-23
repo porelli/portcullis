@@ -75,3 +75,28 @@ fn format_vectors() {
     }
     m.finish("time format");
 }
+
+/// wg's additions (G-W7), pinned by wg/gocompat_duration_oracle_test.go
+/// (vectors/duration_string.json): Duration.String and Duration.Round.
+#[test]
+fn duration_string_vectors() {
+    let obj = load_obj("duration_string.json");
+    let mut m = Mismatches::default();
+    for v in obj["strings"].as_array().unwrap() {
+        m.checked();
+        let d = v["d"].as_i64().unwrap();
+        let got = gotime::duration_string(d);
+        if got != v["s"].as_str().unwrap() {
+            m.add(format!("String({d}): got {got:?}, want {}", v["s"]));
+        }
+    }
+    for v in obj["rounds"].as_array().unwrap() {
+        m.checked();
+        let (d, mm) = (v["d"].as_i64().unwrap(), v["m"].as_i64().unwrap());
+        let got = gotime::round(d, mm);
+        if got != v["r"].as_i64().unwrap() {
+            m.add(format!("Round({d}, {mm}): got {got}, want {}", v["r"]));
+        }
+    }
+    m.finish("duration string");
+}
