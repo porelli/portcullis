@@ -2,9 +2,8 @@
 # ci.yml job e2e-podman, step "Install and prepare rootless Podman (one-time host preparation)".
 # Moved out of ci.yml byte for byte (its size cap, tests/lint_ci_size.sh);
 # the step runs it from the workspace root with GitHub's default shell
-# behaviour (bash -e -o pipefail).
+# behaviour: `bash -e {0}`, no pipefail (the step has no `shell:`).
 set -e
-set -o pipefail
 set -o pipefail
 sudo apt-get update -qq
 sudo apt-get install -y -qq podman passt uidmap acl >/dev/null

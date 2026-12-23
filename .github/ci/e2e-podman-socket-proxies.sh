@@ -2,9 +2,8 @@
 # ci.yml job e2e-podman, step "The socket proxies on the Podman API (libpod and /build denied)".
 # Moved out of ci.yml byte for byte (its size cap, tests/lint_ci_size.sh);
 # the step runs it from the workspace root with GitHub's default shell
-# behaviour (bash -e -o pipefail).
+# behaviour: `bash -e {0}`, no pipefail (the step has no `shell:`).
 set -e
-set -o pipefail
 tp() { docker compose exec -T traefik wget -q -O /dev/null -S "$@" 2>&1 | grep -o 'HTTP/[0-9.]* [0-9]*' | tail -n1 | cut -d' ' -f2; }
 [ "$(tp http://socket-proxy-traefik:2375/version)" = 200 ] || { echo "FAIL: traefik proxy /version"; exit 1; }
 [ "$(tp http://socket-proxy-traefik:2375/containers/json)" = 200 ] || { echo "FAIL: traefik proxy /containers/json"; exit 1; }

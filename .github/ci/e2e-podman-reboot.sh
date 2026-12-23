@@ -2,9 +2,8 @@
 # ci.yml job e2e-podman, step "Reboot simulation (user manager and /run/user/<uid> recreated, podman-restart.service)".
 # Moved out of ci.yml byte for byte (its size cap, tests/lint_ci_size.sh);
 # the step runs it from the workspace root with GitHub's default shell
-# behaviour (bash -e -o pipefail).
+# behaviour: `bash -e {0}`, no pipefail (the step has no `shell:`).
 set -e
-set -o pipefail
 # shellcheck source=/dev/null
 source "$RUNNER_TEMP/podlib.sh"
 uid="$(id -u)"
