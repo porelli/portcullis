@@ -365,14 +365,14 @@ pub fn compare_csp(recorded: &str, got: &str, new_style_hash: &str) -> Result<()
 }
 
 /// The live pages' style hash for a recorded answer, rule 2's
-/// `new_style_hash`. Until Plan 10a Task 2 the gate's pages are the
-/// recorded ones, so it is the recorded CSP's own hash (rule 2 is then byte
-/// equality); "" when the answer has no CSP (rule 2 doesn't apply).
-/// Task 2 makes it `page_style_hash()`.
+/// `new_style_hash`: since Plan 10a Task 2 every page inlines the one
+/// `PAGE_CSS`, so it is `'sha256-' + page_style_hash()` whatever the
+/// recorded hash was; "" when the answer has no CSP (rule 2 doesn't apply).
 pub fn live_style_hash(recorded_headers: &[(String, String)]) -> String {
-    match header_values(recorded_headers, "Content-Security-Policy").as_slice() {
-        [csp] => style_hash(csp).map(str::to_string).unwrap_or_default(),
-        _ => String::new(),
+    if header_values(recorded_headers, "Content-Security-Policy").is_empty() {
+        String::new()
+    } else {
+        format!("sha256-{}", group_gate::pages::page_style_hash())
     }
 }
 

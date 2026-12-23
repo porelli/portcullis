@@ -1,0 +1,279 @@
+/* Portcullis base CSS for the server-rendered pages (after portcullis-tokens.css).
+   Generated from ui/packages/tokens/base/*.css and art/*.svg; do not edit. */
+
+/* Page: body.pc-page, the column (pc-main), the foot, links, text helpers */
+.pc-page,
+.pc-page *,
+.pc-page *::before,
+.pc-page *::after {
+  box-sizing: border-box;
+}
+
+.pc-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  margin: 0;
+  background: var(--pc-bg);
+  color: var(--pc-text);
+  font: 14px/1.5 var(--pc-font-sans);
+}
+
+/* :where(): link classes below win by order */
+.pc-page :where(a) { color: var(--pc-accent); text-decoration: none; text-underline-offset: 3px; }
+.pc-page :where(a:hover) { text-decoration: underline; }
+.pc-page :where(p) { margin: 0 0 12px; }
+.pc-page :where(code), .pc-code { font: 12.5px var(--pc-font-mono); background: var(--pc-surface-2); border-radius: 4px; padding: 1px 5px; }
+.pc-mono { font-family: var(--pc-font-mono); font-size: 13px; }
+.pc-sub { color: var(--pc-text-muted); font-size: 13px; }
+
+.pc-page :focus-visible { outline: 2px solid var(--pc-focus); outline-offset: 2px; }
+
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
+.ic.sm { width: 14px; height: 14px; }
+.ic.lg { width: 20px; height: 20px; }
+
+.pc-main { position: relative; z-index: 2; width: 100%; max-width: 30rem; margin: 0 auto; padding: 80px 20px 40px; flex: 1; }
+.pc-main.pc-main--wide { max-width: 64rem; padding-top: 32px; }
+.pc-foot { position: relative; z-index: 2; text-align: center; font-size: 12px; color: var(--pc-text-muted); padding: 0 16px 20px; }
+
+@media (max-width: 640px) {
+  .pc-main { padding: 24px 16px 28px; }
+  .pc-main.pc-main--wide { padding-top: 16px; }
+}
+
+/* Site bar (gate pages): brand, the sites as tabs, who, Sign out */
+.pc-top { position: relative; z-index: 3; display: flex; align-items: center; gap: 4px 16px; flex-wrap: wrap; min-height: 52px; padding: 0 16px; background: var(--pc-surface); border-bottom: 1px solid var(--pc-border); }
+.pc-brand { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--pc-text); text-decoration: none; white-space: nowrap; }
+.pc-brand .mark { flex: none; width: 22px; height: 22px; }
+.pc-nav { display: flex; gap: 2px; flex: 1; min-width: 0; }
+.pc-nav a { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: var(--pc-radius); color: var(--pc-text-muted); text-decoration: none; font-weight: 500; font-size: 13.5px; white-space: nowrap; transition: color 150ms ease, background-color 150ms ease; }
+.pc-nav a:hover { color: var(--pc-text); }
+.pc-nav a[aria-current=page] { color: var(--pc-accent); background: color-mix(in srgb, var(--pc-accent) 10%, transparent); }
+.pc-who { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--pc-text-muted); white-space: nowrap; }
+.pc-who b { color: var(--pc-text); font: 500 13px var(--pc-font-mono); }
+.pc-who form { margin: 0; }
+
+@media (max-width: 640px) {
+  .pc-top { padding: 4px 8px 0 12px; }
+  /* A block, not flex: text-overflow applies only to a block's inline content */
+  .pc-brand { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .pc-brand .mark { vertical-align: top; margin-right: 8px; }
+  .pc-who .pc-who-l { display: none; }
+  .pc-nav { order: 3; flex: 1 0 100%; overflow-x: auto; margin: 0 -8px 0 -12px; padding: 0 8px 4px; }
+  .pc-nav a { min-height: var(--pc-touch); }
+}
+
+/* Impersonation banner (#pc-imp-banner): the people app's look */
+.pc-imp { position: relative; z-index: 3; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 16px; font-size: 13.5px; background: color-mix(in srgb, var(--pc-warn-text) 16%, var(--pc-surface)); border-bottom: 1px solid color-mix(in srgb, var(--pc-warn-text) 45%, var(--pc-border)); }
+.pc-imp > .ic { color: var(--pc-warn-text); }
+.pc-imp .sp { flex: 1; min-width: 160px; }
+
+@media (max-width: 640px) {
+  .pc-imp { padding: 8px 12px; }
+}
+
+/* Card, titles, the Keycloak brand line, the who line, the mark's bars */
+.pc-card { background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 8px; padding: 24px; }
+.pc-card + .pc-card { margin-top: 12px; }
+.pc-title { display: flex; gap: 12px; align-items: center; font-size: 20px; font-weight: 600; line-height: 1.3; margin: 0 0 12px; }
+.pc-title .mark { width: 30px; height: 30px; }
+.pc-h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+.pc-brandline { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 0 0 20px; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.pc-brandline .mark { width: 48px; height: 48px; }
+.pc-who-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--pc-text-muted); margin: -4px 0 16px; }
+.pc-who-line b { font: 500 13px var(--pc-font-mono); color: var(--pc-text); }
+/* The mark's bars (its arch is .pc-mark-arch, in portcullis-tokens.css) */
+.pc-mark-bars { fill: var(--pc-mark-bars); }
+/* "Let through" (Keycloak extension, enroll's last step) */
+.pc-let { display: flex; gap: 10px; align-items: center; font-size: 16px; color: var(--pc-success-text); margin: 0; }
+.pc-let .ic { width: 20px; height: 20px; }
+
+@media (max-width: 640px) {
+  .pc-card { padding: 20px 16px; }
+  .pc-title { font-size: 18px; }
+  .pc-brandline { margin-bottom: 14px; font-size: 19px; }
+  .pc-brandline .mark { width: 40px; height: 40px; }
+}
+
+/* Buttons (<a> or <button>, 44 px tall, never hover-only) and the actions row */
+.pc-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--pc-touch); padding: 0 16px; border-radius: var(--pc-radius); border: 1px solid var(--pc-border); background: var(--pc-surface-2); color: var(--pc-text); font: 500 14px var(--pc-font-sans); text-decoration: none; cursor: pointer; white-space: nowrap; transition: filter 150ms ease; }
+.pc-btn:hover { filter: brightness(1.1); }
+.pc-btn--primary { background: var(--pc-accent); border-color: var(--pc-accent); color: var(--pc-accent-fg); }
+.pc-btn--danger { background: var(--pc-danger); border-color: var(--pc-danger); color: var(--pc-danger-fg); }
+.pc-btn--ghost { background: transparent; border-color: transparent; color: var(--pc-accent); padding: 0 8px; }
+.pc-btn--sm { min-height: 36px; padding: 0 12px; font-size: 13px; }
+.pc-btn--block { width: 100%; }
+.pc-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 20px; }
+.pc-actions .pc-sub { margin-left: 4px; }
+/* A form around one button (gate pages allow no style= attribute) */
+.pc-inline-form { display: contents; margin: 0; }
+
+@media (max-width: 640px) {
+  .pc-btn { min-height: var(--pc-touch); }
+  .pc-actions { flex-direction: column; align-items: stretch; }
+  .pc-actions .pc-btn { width: 100%; }
+  .pc-actions .pc-sub { margin: 0; text-align: center; }
+}
+
+/* Alerts: tinted, a left rule, an icon and words (never colour alone) */
+.pc-alert { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--pc-radius); background: var(--pc-surface-2); border-left: 3px solid var(--pc-info); font-size: 13.5px; margin: 0 0 16px; }
+.pc-alert > .ic { margin-top: 2px; color: var(--pc-info-text); }
+.pc-alert p:last-child { margin: 0; }
+.pc-alert--info { border-left-color: var(--pc-info); }
+.pc-alert--info > .ic { color: var(--pc-info-text); }
+.pc-alert--warn { border-left-color: var(--pc-warn); }
+.pc-alert--warn > .ic { color: var(--pc-warn-text); }
+.pc-alert--danger { border-left-color: var(--pc-danger); }
+.pc-alert--danger > .ic { color: var(--pc-danger-text); }
+.pc-alert--success { border-left-color: var(--pc-success); }
+.pc-alert--success > .ic { color: var(--pc-success-text); }
+
+/* Form fields, password row, check box, radio choices */
+.pc-field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 16px; }
+.pc-field > label, .pc-label { font-size: 13px; font-weight: 500; }
+.pc-req { color: var(--pc-danger-text); margin-left: 2px; }
+.pc-input { width: 100%; min-height: var(--pc-touch); border: 1px solid var(--pc-border); background: var(--pc-bg); color: var(--pc-text); border-radius: var(--pc-radius); padding: 0 12px; font: 14px var(--pc-font-sans); }
+.pc-input.pc-input--mono { font-family: var(--pc-font-mono); letter-spacing: .08em; }
+.pc-input[aria-invalid=true] { border-color: var(--pc-danger); }
+.pc-pw { display: flex; }
+.pc-pw .pc-input { border-radius: var(--pc-radius) 0 0 var(--pc-radius); }
+.pc-pw .pc-btn { border-radius: 0 var(--pc-radius) var(--pc-radius) 0; border-left: 0; padding: 0 12px; background: var(--pc-bg); color: var(--pc-text-muted); }
+.pc-hint { font-size: 12px; color: var(--pc-text-muted); }
+.pc-ferr { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--pc-danger-text); }
+.pc-check { display: flex; gap: 10px; align-items: flex-start; min-height: var(--pc-touch); padding: 10px 0 0; font-size: 13.5px; }
+.pc-check input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--pc-accent); }
+.pc-choices { display: flex; flex-direction: column; gap: 6px; margin: 0 0 16px; border: 0; padding: 0; }
+.pc-choices legend { font-size: 13px; font-weight: 500; margin-bottom: 6px; padding: 0; }
+.pc-choice { display: flex; gap: 10px; align-items: center; min-height: var(--pc-touch); padding: 0 12px; border: 1px solid var(--pc-border); border-radius: var(--pc-radius); background: var(--pc-bg); font-size: 14px; }
+.pc-choice input { accent-color: var(--pc-accent); width: 16px; height: 16px; margin: 0; }
+/* The checked choice (the mockups' .on), following clicks without script */
+.pc-choice:has(input:checked) { border-color: var(--pc-accent); background: color-mix(in srgb, var(--pc-accent) 8%, var(--pc-bg)); }
+
+@media (max-width: 640px) {
+  .pc-input, .pc-choice { min-height: var(--pc-touch); }
+}
+
+/* Option rows ("Try another way", method picks: each row a submit button) */
+.pc-options { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.pc-option { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 14px; border: 1px solid var(--pc-border); border-radius: 8px; background: var(--pc-bg); color: var(--pc-text); text-align: left; font: inherit; cursor: pointer; transition: border-color 150ms ease; }
+.pc-option:hover { border-color: var(--pc-accent); }
+.pc-option > .ic:first-child { width: 20px; height: 20px; color: var(--pc-accent); }
+.pc-option .t { flex: 1; min-width: 0; }
+.pc-option .t b { display: block; font-weight: 600; font-size: 14px; }
+.pc-option .t span { display: block; font-size: 12.5px; color: var(--pc-text-muted); }
+.pc-option > .ic:last-child { color: var(--pc-text-muted); }
+
+/* Method lists ("accepts any one of"), plain link lists, key/value */
+.pc-list { list-style: none; margin: 0 0 16px; padding: 0; border: 1px solid var(--pc-border); border-radius: var(--pc-radius); }
+.pc-list li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-top: 1px solid var(--pc-border); font-size: 14px; }
+.pc-list li:first-child { border-top: 0; }
+.pc-list li > .ic { margin-top: 3px; color: var(--pc-text-muted); }
+.pc-list li .pc-sub { display: block; }
+.pc-links { list-style: none; margin: 0; padding: 0; }
+.pc-links li { border-top: 1px solid var(--pc-border); }
+.pc-links li:first-child { border-top: 0; }
+.pc-links a { display: flex; align-items: center; gap: 10px; min-height: var(--pc-touch); color: var(--pc-text); text-decoration: none; font-size: 14px; }
+.pc-links a .ic:last-child { margin-left: auto; color: var(--pc-text-muted); }
+.pc-links a .ic:first-child { color: var(--pc-text-muted); }
+.pc-kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 16px; font-size: 13.5px; }
+.pc-kv dt { color: var(--pc-text-muted); }
+.pc-kv dd { margin: 0; }
+
+/* Steps (enroll, the setup flow across enroll and Keycloak) */
+.pc-steps { list-style: none; margin: 0 0 20px; padding: 0; display: flex; flex-direction: column; gap: 0; }
+.pc-steps li { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; font-size: 14px; position: relative; }
+.pc-steps li .n { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--pc-border); display: inline-flex; align-items: center; justify-content: center; font: 600 12px var(--pc-font-mono); color: var(--pc-text-muted); background: var(--pc-bg); }
+.pc-steps li.cur .n { border-color: var(--pc-accent); color: var(--pc-accent); }
+.pc-steps li.done .n { background: var(--pc-success); border-color: var(--pc-success); color: var(--pc-success-fg); }
+.pc-steps li .pc-sub { display: block; }
+.pc-steps li li { padding: 0; display: block; }
+.pc-steps li.cur b { color: var(--pc-text); }
+.pc-steps.pc-steps--row { flex-direction: row; gap: 4px; margin-bottom: 16px; }
+.pc-steps--row li { flex: 1; flex-direction: column; gap: 6px; padding: 0; font-size: 12px; color: var(--pc-text-muted); }
+.pc-steps--row li::after { content: ""; position: absolute; top: 13px; left: 32px; right: 4px; height: 1px; background: var(--pc-border); }
+.pc-steps--row li:last-child::after { display: none; }
+.pc-steps--row li.cur { color: var(--pc-text); font-weight: 500; }
+
+@media (max-width: 640px) {
+  .pc-option { min-height: var(--pc-touch); }
+  .pc-kv { grid-template-columns: 1fr; gap: 0; }
+  .pc-kv dd { margin-bottom: 8px; }
+}
+
+/* Portal: heading, app tiles, panels, empty state */
+.pc-head { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 0 0 20px; }
+.pc-head h1 { font-size: 22px; font-weight: 600; margin: 0; flex: 1; }
+.pc-head .pc-sub { width: 100%; margin: 0; }
+.pc-tiles { list-style: none; margin: 0 0 24px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 12px; }
+.pc-tile { background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.pc-tile h3 { margin: 0; font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+.pc-tile h3 .em { width: 28px; height: 28px; border-radius: 6px; background: var(--pc-surface-2); display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
+.pc-tile p { margin: 0; color: var(--pc-text-muted); font-size: 13px; }
+.pc-tile .links { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 4px; font-size: 13.5px; }
+.pc-tile .links a { min-height: 32px; display: inline-flex; align-items: center; font-weight: 500; }
+.pc-tile .note { background: none; padding: 0; font-size: 12.5px; color: var(--pc-text-muted); }
+.pc-panels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pc-panels .pc-card { padding: 12px 16px; margin: 0; }
+.pc-empty { border: 1px dashed var(--pc-border); border-radius: 8px; padding: 28px 16px; text-align: center; color: var(--pc-text-muted); margin: 0 0 24px; }
+.pc-empty .ic { width: 24px; height: 24px; display: block; margin: 0 auto 8px; }
+
+@media (max-width: 640px) {
+  .pc-tiles { grid-template-columns: 1fr; gap: 8px; }
+  .pc-tile { padding: 10px 12px; gap: 0; }
+  .pc-tile .links { margin-top: 0; }
+  .pc-tile .links a { min-height: var(--pc-touch); }
+  .pc-panels { grid-template-columns: 1fr; }
+}
+
+/* Gate art: the arch and the bars in --pc-u units (the Keycloak theme's);
+   .pc-gate is the arch's opening, its bars down at -4, up (.up) at -38. */
+:root { --pc-u: min(calc(100vh / 35), calc(100vw / 33)); }
+
+.pc-arch,
+.pc-gate { position: fixed; bottom: 0; z-index: 0; pointer-events: none; }
+.pc-arch {
+  --pc-art-dark: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzNCI+PHBhdGggZmlsbD0iI2U4ZWRmNSIgb3BhY2l0eT0iLjkiIGQ9Ik0yIDM0VjE2YTE0IDE0IDAgMCAxIDI4IDB2MThoLTJWMTZhMTIgMTIgMCAwIDAtMjQgMHYxOHoiLz48L3N2Zz4=");
+  --pc-art-light: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzNCI+PHBhdGggZmlsbD0iIzFjMjczOCIgb3BhY2l0eT0iLjYiIGQ9Ik0yIDM0VjE2YTE0IDE0IDAgMCAxIDI4IDB2MThoLTJWMTZhMTIgMTIgMCAwIDAtMjQgMHYxOHoiLz48L3N2Zz4=");
+  left: calc(50% - 16 * var(--pc-u));
+  width: calc(32 * var(--pc-u));
+  height: calc(34 * var(--pc-u));
+  background: var(--pc-art-dark) 0 0 / 100% 100% no-repeat;
+}
+.pc-gate {
+  --pc-art-dark: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiA2OCI+PHBhdGggZmlsbD0iI2UzYWM1MiIgb3BhY2l0eT0iLjYiIGQ9Ik00IDloMjR2MS40SDR6IE00IDE3aDI0djEuNEg0eiBNNCAyNWgyNHYxLjRINHogTTUuNyAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMTAuNSAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMTUuMyAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMjAuMSAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMjQuOSAwaDEuNHYzMmwtLjcgMi0uNy0yeiIvPjwvc3ZnPg==");
+  --pc-art-light: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiA2OCI+PHBhdGggZmlsbD0iI2M0OGEyYyIgb3BhY2l0eT0iLjciIGQ9Ik00IDloMjR2MS40SDR6IE00IDE3aDI0djEuNEg0eiBNNCAyNWgyNHYxLjRINHogTTUuNyAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMTAuNSAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMTUuMyAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMjAuMSAwaDEuNHYzMmwtLjcgMi0uNy0yeiBNMjQuOSAwaDEuNHYzMmwtLjcgMi0uNy0yeiIvPjwvc3ZnPg==");
+  left: calc(50% - 12 * var(--pc-u));
+  width: calc(24 * var(--pc-u));
+  height: calc(30 * var(--pc-u));
+  border-radius: 50% 50% 0 0 / 40% 40% 0 0;
+  background: var(--pc-art-dark) no-repeat;
+  background-size: calc(32 * var(--pc-u)) calc(68 * var(--pc-u));
+  background-position-x: calc(-4 * var(--pc-u));
+  background-position-y: calc(-4 * var(--pc-u));
+}
+.pc-gate.up { background-position-y: calc(-38 * var(--pc-u)); }
+
+.pc-art-on .pc-card { box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .pc-arch,
+  :root:not([data-theme]) .pc-gate { background-image: var(--pc-art-light); }
+  :root:not([data-theme]) .pc-art-on .pc-card { box-shadow: 0 10px 30px rgba(0, 0, 0, .12); }
+}
+:root[data-theme=light] .pc-arch,
+:root[data-theme=light] .pc-gate { background-image: var(--pc-art-light); }
+:root[data-theme=light] .pc-art-on .pc-card { box-shadow: 0 10px 30px rgba(0, 0, 0, .12); }
+
+/* Accessibility: forced colours, reduced motion */
+@media (forced-colors: active) {
+  .pc-btn, .pc-input, .pc-imp { border: 1px solid CanvasText; }
+  .pc-alert { border: 1px solid CanvasText; border-left-width: 3px; }
+  .pc-nav a[aria-current=page] { border: 1px solid CanvasText; }
+  .pc-arch, .pc-gate { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-btn, .pc-nav a, .pc-option { transition: none; }
+}

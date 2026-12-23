@@ -38,6 +38,7 @@ Every mention of them below is history. What they proved stays pinned in Rust:
   beside the newer export, never replaced.
 - `tests/pages.rs` `arch_and_gate_are_the_theme_copies` holds `ARCH_SVG` / `GATE_SVG` byte-equal to the login
   theme's `portcullis-arch.svg` / `portcullis-gate.svg` (Python's `test_arch_and_gate_are_the_theme_copies`).
+- The pages are restyled (plan 10a): one `pages::PAGE_CSS` (the Hub's shared sheets in `assets/`, pinned by `scripts/shared-css.sha256`) replaces `PORTAL_CSS` / `SIGNIN_CSS` / `SIGNED_OUT_CSS` below, every CSP hashes it, and the replays compare HTML answers by projection (`tests/common/html_view.rs`: what a page shows, the CSP by its recorded bytes with the style hash swapped).
 - The vendored parser's cryptography release has its own pin, `vendor/cryptography-x509.pin` (version + sdist
   sha256), read only by `tests/lockstep.rs`: the e2e venvs' cryptography (`tests/e2e/requirements-signin.txt`)
   moves with Dependabot on its own and can't fail group-gate.

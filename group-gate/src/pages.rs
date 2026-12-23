@@ -11,9 +11,10 @@
 //! and favicon and every word are constants; banners are
 //! `render_banner`'s HTML (already escaped), like Python.
 //!
-//! The style sheets are the CSP's hashed bytes: `portal_csp`,
-//! `signin_csp`, `signout_csp`, `signed_out_csp` hash the same bytes the
-//! pages inline.
+//! Every page with a style sheet inlines the one `PAGE_CSS` (the Hub's
+//! shared tokens + base sheets, `assets/`): `portal_csp`, `signin_csp`,
+//! `signout_csp` and `signed_out_csp` all hash those bytes
+//! (`page_style_hash`), and differ only in `form-action`.
 //!
 //! Where Python raises (a `KeyError` for a method without words, a
 //! `TypeError` iterating a JSON number as a URL list; `_safe_url` catches
@@ -238,51 +239,24 @@ pub static MARK_HTML: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// PORTAL_CSS.
-pub const PORTAL_CSS: &str = concat!(
-    "*{box-sizing:border-box;margin:0;padding:0}",
-    "body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;background:#0f172a;color:#e2e8f0;line-height:1.6}",
-    ".container{max-width:60rem;margin:0 auto;padding:2rem}",
-    "header{display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between;align-items:center;margin-bottom:2rem;padding-bottom:1rem;border-bottom:1px solid #1e293b}",
-    "h1{font-size:1.5rem;color:#f1f5f9}h2{font-size:1.15rem;color:#f1f5f9;margin:0 0 .75rem}h3{font-size:1rem;color:#f1f5f9;margin-bottom:.25rem}",
-    "section{margin-bottom:2rem}.user-badge{background:#1e293b;padding:.5rem 1rem;border-radius:.5rem;font-size:.875rem}",
-    ".user-badge strong{color:#60a5fa}.muted{color:#94a3b8}",
-    ".grid{list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(16rem,1fr));gap:1rem}",
-    ".card{background:#1e293b;border-radius:.75rem;padding:1.25rem}.card p{color:#94a3b8;font-size:.875rem;margin:.25rem 0}",
-    ".card .links{margin-top:.5rem;font-size:.9rem}.panel{background:#1e293b;border-radius:.75rem;padding:1.25rem 1.5rem}",
-    ".plain{list-style:none}.plain li{padding:.3rem 0;border-bottom:1px solid #0f172a}.plain li:last-child{border-bottom:none}",
-    "a{color:#60a5fa;text-decoration:none}a:hover{text-decoration:underline}",
-    "a:focus-visible{outline:3px solid #f59e0b;outline-offset:2px;border-radius:.2rem}",
-    "#pc-imp-banner{background:#78350f;color:#fef3c7;padding:.6rem 1rem;text-align:center;font-size:.9rem}",
-    "#pc-imp-banner a{color:#fff;font-weight:600;margin-left:.75rem}",
-    ".pc-mark{display:inline-block;width:1.75rem;height:1.75rem;vertical-align:-.3rem;margin-right:.5rem}",
-    ".pc-mark svg{width:100%;height:100%}",
-    ".pn-bar{display:flex;flex-wrap:wrap;gap:.5rem 1rem;justify-content:space-between;align-items:center;margin:-1rem 0 1rem}",
-    ".pn-nav{display:flex;gap:.25rem;flex-wrap:wrap;font-size:.8125rem}",
-    ".pn-link{color:#94a3b8;padding:.25rem .75rem;border-radius:9999px;border:1px solid transparent}",
-    ".pn-link:hover{color:#e2e8f0;background:#1e293b;text-decoration:none}",
-    ".pn-link.pn-current{color:#f1f5f9;background:#3b82f622;border-color:#3b82f655;font-weight:600}",
-    ".pn-account{display:flex;align-items:center;gap:.75rem;font-size:.8125rem;color:#94a3b8}",
-    ".pn-account strong{color:#60a5fa}.pn-signout{display:inline;margin:0}",
-    ".pn-signout-btn{font:inherit;color:#e2e8f0;background:#1e293b;border:1px solid #334155;border-radius:9999px;",
-    "padding:.25rem .85rem;cursor:pointer;line-height:1.6}",
-    ".pn-signout-btn:hover{background:#334155;text-decoration:none}",
-    ".pn-signout-btn:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}",
+/// The one style sheet every page inlines: the Hub 10.0 shared tokens and
+/// base sheets (`assets/`, byte copies pinned in
+/// `scripts/shared-css.sha256`), in that order. Every page's CSP hashes
+/// these bytes; the gate adds no CSS of its own.
+pub const PAGE_CSS: &str = concat!(
+    include_str!("../assets/portcullis-tokens.css"),
+    include_str!("../assets/portcullis-base.css"),
 );
 
-/// SIGNIN_CSS.
-pub static SIGNIN_CSS: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "{PORTAL_CSS}{}",
-        concat!(
-            "h1{margin-bottom:1rem}p{margin:.75rem 0}ul{margin:.5rem 0 .75rem 1.5rem}",
-            ".btn{display:inline-block;background:#2563eb;color:#fff;padding:.5rem 1.1rem;border-radius:.4rem;",
-            "font-weight:600;margin-right:.5rem}.btn:hover{text-decoration:none;background:#1d4ed8}",
-            ".portcullis-sub{color:#94a3b8}",
-            "button.btn{border:0;font:inherit;font-weight:600;cursor:pointer}",
-        )
-    )
-});
+/// `sha256_b64(PAGE_CSS)`, computed once: the style hash of every CSP.
+static PAGE_STYLE_HASH: LazyLock<String> = LazyLock::new(|| sha256_b64(PAGE_CSS));
+
+/// The base64 SHA-256 of `PAGE_CSS` (without the `sha256-` prefix), the
+/// one `style-src` source of `portal_csp`, `signin_csp`, `signout_csp` and
+/// `signed_out_csp`.
+pub fn page_style_hash() -> String {
+    PAGE_STYLE_HASH.clone()
+}
 
 /// `_svg_url(svg)`: a CSS `url("data:image/svg+xml;base64,…")`.
 pub fn svg_url(svg: &str) -> String {
@@ -291,36 +265,6 @@ pub fn svg_url(svg: &str) -> String {
         b64encode(svg.as_bytes())
     )
 }
-
-/// SIGNED_OUT_CSS.
-pub static SIGNED_OUT_CSS: LazyLock<String> = LazyLock::new(|| {
-    let mut css = String::from(PORTAL_CSS);
-    css.push_str(":root{--pc-u:min(calc(100vh / 35),calc(100vw / 33))}");
-    css.push_str("body{min-height:100vh}");
-    css.push_str(".pc-arch,.pc-gate{position:fixed;bottom:0;z-index:0;pointer-events:none}");
-    css.push_str(".pc-arch{left:calc(50% - 16 * var(--pc-u));width:calc(32 * var(--pc-u));height:calc(34 * var(--pc-u));");
-    css.push_str(&format!(
-        "background:{} 0 0/100% 100% no-repeat}}",
-        svg_url(ARCH_SVG)
-    ));
-    css.push_str(".pc-gate{left:calc(50% - 12 * var(--pc-u));width:calc(24 * var(--pc-u));height:calc(30 * var(--pc-u));");
-    css.push_str(&format!(
-        "border-radius:50% 50% 0 0/40% 40% 0 0;background:{} no-repeat;",
-        svg_url(GATE_SVG)
-    ));
-    css.push_str(concat!(
-        "background-size:calc(32 * var(--pc-u)) calc(68 * var(--pc-u));",
-        "background-position:calc(-4 * var(--pc-u)) calc(-4 * var(--pc-u))}",
-        ".pc-card{position:relative;z-index:1;max-width:26rem;margin:16vh auto 0;background:#1e293bf2;",
-        "border:1px solid #334155;border-radius:.75rem;padding:1.75rem 2rem;text-align:center;",
-        "box-shadow:0 10px 30px #0008}",
-        ".pc-card h1{margin-bottom:.75rem}.pc-card p{margin:.6rem 0;color:#cbd5e1}",
-        ".pc-card .pc-small{font-size:.85rem;color:#94a3b8}",
-        ".btn{display:inline-block;background:#2563eb;color:#fff;padding:.5rem 1.1rem;border-radius:.4rem;",
-        "font-weight:600;margin-top:.5rem}.btn:hover{text-decoration:none;background:#1d4ed8}",
-    ));
-    css
-});
 
 /// `_form_action(domain)`.
 pub fn form_action(domain: &str) -> String {
@@ -335,7 +279,7 @@ pub fn form_action(domain: &str) -> String {
 pub fn portal_csp(domain: &str) -> String {
     format!(
         "default-src 'none'; style-src 'sha256-{}'; img-src data:; base-uri 'none'; form-action {}; frame-ancestors 'none'",
-        sha256_b64(PORTAL_CSS),
+        *PAGE_STYLE_HASH,
         form_action(domain)
     )
 }
@@ -344,7 +288,7 @@ pub fn portal_csp(domain: &str) -> String {
 pub fn signin_csp() -> String {
     format!(
         "default-src 'none'; style-src 'sha256-{}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        sha256_b64(&SIGNIN_CSS)
+        *PAGE_STYLE_HASH
     )
 }
 
@@ -361,7 +305,7 @@ pub fn signout_csp(domain: &str) -> String {
 pub fn signed_out_csp() -> String {
     format!(
         "default-src 'none'; style-src 'sha256-{}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        sha256_b64(&SIGNED_OUT_CSS)
+        *PAGE_STYLE_HASH
     )
 }
 
@@ -596,7 +540,7 @@ pub fn render_portal(
     let is_admin = groups.contains("lldap_admin");
     let e_domain = html_escape(domain);
     let mut page = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>{e_domain}</title>{}<style>{PORTAL_CSS}</style></head><body>{banner}<main class=\"container\">",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>{e_domain}</title>{}<style>{PAGE_CSS}</style></head><body>{banner}<main class=\"container\">",
         *FAVICON_LINK
     );
     page.push_str(&render_site_bar(
@@ -765,7 +709,7 @@ fn signin_page(title: &str, body: &str, banner: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>{t}</title>{}<style>{}</style></head><body>{banner}<main class=\"container\"><h1>{}{t}</h1>{body}</main></body></html>",
         *FAVICON_LINK,
-        *SIGNIN_CSS,
+        PAGE_CSS,
         *MARK_HTML
     )
 }
@@ -1008,7 +952,7 @@ pub fn render_signed_out_page(domain: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>Signed out · {e_domain}</title>{}<style>{}</style></head><body><div class=\"pc-arch\" aria-hidden=\"true\"></div><div class=\"pc-gate\" aria-hidden=\"true\"></div><main class=\"pc-card\" id=\"pc-signed-out\"><h1>{}Signed out</h1><p>You're signed out of {e_domain} in this browser.</p><p class=\"pc-small\">Apps that keep their own sign-in may stay signed in until their own session ends.</p><p><a class=\"btn\" id=\"pc-sign-in-again\" href=\"{}\">Sign in again</a></p></main></body></html>",
         *FAVICON_LINK,
-        *SIGNED_OUT_CSS,
+        PAGE_CSS,
         *MARK_HTML,
         html_escape(&format!("https://{domain}/"))
     )

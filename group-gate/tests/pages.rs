@@ -17,15 +17,15 @@
 mod common;
 
 use common::b64decode;
-use common::html_view::{compare_csp, project, projection_diff, style_hash};
+use common::html_view::{compare_csp, project, projection_diff};
 use group_gate::impersonation::ImpSession;
 use group_gate::pages::{
-    app_name, form_action, html_escape, methods_html, portal_csp, render_banner,
-    render_certificate_page, render_deny_page, render_ended_page, render_needs_page, render_portal,
-    render_signed_out_page, render_signin_unavailable_page, render_signout_page, render_site_bar,
-    render_stepup_page, render_vpn_page, safe_url, signed_out_csp, signin_csp, signout_csp,
-    signout_form, svg_url, PageError, ARCH_SVG, FAVICON_LINK, FAVICON_SVG, GATE_SVG, MARK_HTML,
-    MARK_SVG, PORTAL_CSS, SIGNED_OUT_CSS, SIGNIN_CSS,
+    app_name, b64encode, form_action, html_escape, methods_html, page_style_hash, portal_csp,
+    render_banner, render_certificate_page, render_deny_page, render_ended_page, render_needs_page,
+    render_portal, render_signed_out_page, render_signin_unavailable_page, render_signout_page,
+    render_site_bar, render_stepup_page, render_vpn_page, safe_url, signed_out_csp, signin_csp,
+    signout_csp, signout_form, svg_url, PageError, ARCH_SVG, FAVICON_LINK, FAVICON_SVG, GATE_SVG,
+    MARK_HTML, MARK_SVG, PAGE_CSS,
 };
 use group_gate::policy::load_portal_apps;
 use group_gate::pyipaddress::is_ipv6_address;
@@ -86,11 +86,13 @@ fn same_fragment(got: &str, want: &str, what: &str) {
     );
 }
 
-/// Rule 2 (ruling 4): the live CSP is the recorded one with its style hash
-/// replaced by the live pages' (until Task 2: the recorded hash itself).
+/// Rule 2 (ruling 4): the live CSP is the recorded one (whose one style
+/// hash is one of the three old sheets') with that hash replaced by the
+/// live pages' one hash, `PAGE_CSS`'s (Task 2). `compare_csp` refuses a
+/// recorded value without exactly one old style hash.
 fn same_csp(got: &str, want: &str, what: &str) {
-    let hash = style_hash(want).unwrap_or_else(|e| panic!("{what}: {e}"));
-    if let Err(e) = compare_csp(want, got, hash) {
+    let live = format!("sha256-{}", page_style_hash());
+    if let Err(e) = compare_csp(want, got, &live) {
         panic!("{what}: {e}");
     }
 }
@@ -199,40 +201,13 @@ fn constants_and_csp_match_python() {
         let c = &d["constants"];
         assert_eq!(*FAVICON_LINK, s(&c["favicon_link"]));
         assert_eq!(*MARK_HTML, s(&c["mark_html"]));
-        same_bytes(
-            PORTAL_CSS.as_bytes(),
-            s(&c["portal_css"]).as_bytes(),
-            "PORTAL_CSS",
-        );
-        same_bytes(
-            SIGNIN_CSS.as_bytes(),
-            s(&c["signin_css"]).as_bytes(),
-            "SIGNIN_CSS",
-        );
-        same_bytes(
-            SIGNED_OUT_CSS.as_bytes(),
-            s(&c["signed_out_css"]).as_bytes(),
-            "SIGNED_OUT_CSS",
-        );
-        same_csp(
-            &portal_csp(domain),
-            s(&c["portal_csp"]),
-            &format!("portal_csp({domain:?})"),
-        );
-        same_csp(&signin_csp(), s(&c["signin_csp"]), "signin_csp");
-        same_csp(
-            &signout_csp(domain),
-            s(&c["signout_csp"]),
-            &format!("signout_csp({domain:?})"),
-        );
-        same_csp(&signed_out_csp(), s(&c["signed_out_csp"]), "signed_out_csp");
+        // The recorded sheets (`portal_css`, `signin_css`, `signed_out_css`)
+        // are gone: every page inlines PAGE_CSS (Plan 10a Task 2,
+        // `one_style_hash_for_every_page`); the CSPs are checked by
+        // `csp_form_actions_unchanged`.
         assert_eq!(form_action(domain), s(&c["form_action"]));
         assert_eq!(svg_url(ARCH_SVG), s(&c["arch_url"]));
         assert_eq!(svg_url(GATE_SVG), s(&c["gate_url"]));
-        let hashes = &c["style_sha256"];
-        assert!(portal_csp(domain).contains(&format!("'sha256-{}'", s(&hashes["PORTAL_CSS"]))));
-        assert!(signin_csp().contains(&format!("'sha256-{}'", s(&hashes["SIGNIN_CSS"]))));
-        assert!(signed_out_csp().contains(&format!("'sha256-{}'", s(&hashes["SIGNED_OUT_CSS"]))));
     }
     // The four SVG sources are byte copies (their data: URLs pin them).
     let svgs: Vec<&Value> = VECTORS["svg_url"]
@@ -247,6 +222,177 @@ fn constants_and_csp_match_python() {
         .zip(svgs)
     {
         assert_eq!(svg, s(&case[0]));
+    }
+}
+
+/// Vector pages with no style sheet yet: the sign-in-unavailable page
+/// (a full document from Plan 10a Task 3), VPN only and the deny body
+/// (Task 5). Each task that gives one a sheet takes it off this list.
+const NO_SHEET_YET: &[&str] = &["signin_unavailable", "vpn", "deny"];
+
+/// Every page `pages_byte_identical` renders from the vectors, as (kind,
+/// domain, page); the cases where Python raised (Rust's `Err`) are left out.
+fn vector_pages() -> Vec<(&'static str, String, String)> {
+    let mut out = Vec::new();
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        let mut push = |kind: &'static str, page: Result<String, PageError>| {
+            if let Ok(page) = page {
+                out.push((kind, domain.to_string(), page));
+            }
+        };
+        for c in d["portal"].as_array().unwrap() {
+            let apps = apps_of(s(&c["apps"]));
+            let groups: BTreeSet<String> = strings(&c["groups"]).into_iter().collect();
+            push(
+                "portal",
+                render_portal(
+                    s(&c["user"]),
+                    &groups,
+                    apps.as_deref(),
+                    domain,
+                    &strings(&c["domains"]),
+                    s(&c["banner"]),
+                    c["impersonated"].as_bool().unwrap(),
+                ),
+            );
+        }
+        for c in d["needs"].as_array().unwrap() {
+            let node = py_json_loads(s(&c["node"])).unwrap();
+            let rule = validate_rule(&node, MethodSet::ALL).unwrap();
+            let set_up = (!c["set_up"].is_null()).then(|| methods(&c["set_up"]));
+            let imp = (!c["impersonated"].is_null()).then(|| session(&c["impersonated"]));
+            push(
+                "needs",
+                Ok(render_needs_page(
+                    s(&c["app"]),
+                    methods(&c["have"]),
+                    &rule,
+                    set_up,
+                    c["add_stronger"].as_bool().unwrap(),
+                    domain,
+                    imp.as_ref(),
+                    c["now"].as_f64().unwrap(),
+                )),
+            );
+        }
+        for c in d["stepup"].as_array().unwrap() {
+            push(
+                "stepup",
+                render_stepup_page(
+                    s(&c["app"]),
+                    s(&c["method"]),
+                    s(&c["url"]),
+                    s(&c["banner"]),
+                    c["after_setup"].as_bool().unwrap(),
+                ),
+            );
+        }
+        for c in d["certificate"].as_array().unwrap() {
+            push(
+                "certificate",
+                render_certificate_page(s(&c["app"]), s(&c["method"]), s(&c["banner"])),
+            );
+        }
+        for c in d["ended"].as_array().unwrap() {
+            push("ended", Ok(render_ended_page(s(&c["person"]), domain)));
+        }
+        for c in d["signout"].as_array().unwrap() {
+            let refused = c["refused"].as_bool().unwrap();
+            push("signout", Ok(render_signout_page(domain, refused)));
+        }
+        for _ in d["signin_unavailable"].as_array().unwrap() {
+            push("signin_unavailable", Ok(render_signin_unavailable_page(domain)));
+        }
+        for _ in d["signed_out"].as_array().unwrap() {
+            push("signed_out", Ok(render_signed_out_page(domain)));
+        }
+        for c in d["vpn"].as_array().unwrap() {
+            push("vpn", Ok(render_vpn_page(s(&c["text"]))));
+        }
+        for c in d["deny"].as_array().unwrap() {
+            push(
+                "deny",
+                Ok(render_deny_page(s(&c["title"]), s(&c["body"]), s(&c["banner"]))),
+            );
+        }
+    }
+    out
+}
+
+/// Plan 10a Task 2: every vector page with a style sheet has exactly one
+/// `<style>` element, its text is `PAGE_CSS`, and that text's hash is the
+/// one style source of all four CSPs on every vector domain.
+#[test]
+fn one_style_hash_for_every_page() {
+    let digest = ring::digest::digest(&ring::digest::SHA256, PAGE_CSS.as_bytes());
+    let hash = b64encode(digest.as_ref());
+    assert_eq!(page_style_hash(), hash);
+    let mut kinds: BTreeSet<&str> = BTreeSet::new();
+    let pages = vector_pages();
+    for (kind, domain, page) in &pages {
+        let what = format!("{kind} on {domain:?}");
+        let n = page.matches("<style").count();
+        if NO_SHEET_YET.contains(kind) {
+            assert_eq!(n, 0, "{what}: a sheet appeared; take {kind} off NO_SHEET_YET");
+            continue;
+        }
+        assert_eq!(n, 1, "{what}: {n} <style> elements");
+        let (_, rest) = page
+            .split_once("<style>")
+            .unwrap_or_else(|| panic!("{what}: a <style> with attributes"));
+        let (sheet, _) = rest
+            .split_once("</style>")
+            .unwrap_or_else(|| panic!("{what}: an unclosed <style>"));
+        same_bytes(sheet.as_bytes(), PAGE_CSS.as_bytes(), &what);
+        kinds.insert(*kind);
+    }
+    let want = BTreeSet::from([
+        "certificate",
+        "ended",
+        "needs",
+        "portal",
+        "signed_out",
+        "signout",
+        "stepup",
+    ]);
+    assert_eq!(kinds, want, "page kinds with a sheet");
+    let source = format!("style-src 'sha256-{hash}';");
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for (name, csp) in [
+            ("portal_csp", portal_csp(domain)),
+            ("signin_csp", signin_csp()),
+            ("signout_csp", signout_csp(domain)),
+            ("signed_out_csp", signed_out_csp()),
+        ] {
+            assert_eq!(csp.matches("'sha256-").count(), 1, "{name} on {domain:?}: {csp:?}");
+            assert!(csp.contains(&source), "{name} on {domain:?}: {csp:?} lacks {source:?}");
+            assert!(!csp.contains("unsafe-inline"), "{name}: {csp:?}");
+        }
+    }
+}
+
+/// Plan 10a Task 2: each CSP is the recorded constant with only its style
+/// hash swapped (rule 2): `form-action` and every other directive as
+/// recorded, on every vector domain (the invalid ones' `'none'` included).
+#[test]
+fn csp_form_actions_unchanged() {
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        let c = &d["constants"];
+        same_csp(
+            &portal_csp(domain),
+            s(&c["portal_csp"]),
+            &format!("portal_csp({domain:?})"),
+        );
+        same_csp(&signin_csp(), s(&c["signin_csp"]), "signin_csp");
+        same_csp(
+            &signout_csp(domain),
+            s(&c["signout_csp"]),
+            &format!("signout_csp({domain:?})"),
+        );
+        same_csp(&signed_out_csp(), s(&c["signed_out_csp"]), "signed_out_csp");
     }
 }
 
