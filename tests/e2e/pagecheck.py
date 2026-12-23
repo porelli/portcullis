@@ -61,43 +61,29 @@ def matrix(pw, engines=("chromium", "webkit"), **ctx_args):
     """
     ignore_https = os.environ.get("E2E_IGNORE_HTTPS_ERRORS") == "1"
 
-    try:
-        for engine_name in engines:
-            browser_type = getattr(pw, engine_name)
-            browser = browser_type.launch()
-
-            try:
-                for w, h in VIEWPORTS:
-                    for scheme in SCHEMES:
-                        # Merge defaults with ctx_args (ctx_args overrides)
-                        context_kwargs = {
-                            "viewport": {"width": w, "height": h},
-                            "color_scheme": scheme,
-                            "ignore_https_errors": ignore_https,
-                        }
-                        context_kwargs.update(ctx_args)
-
-                        context = browser.new_context(**context_kwargs)
-                        # Install listener on every page opened from this context
-                        context.on("page", _install_console_listener)
-
-                        try:
-                            yield engine_name, (w, h), scheme, context
-                        finally:
-                            # Close context immediately after use
-                            try:
-                                context.close()
-                            except Exception:
-                                pass
-            finally:
-                # Close browser after its engine loop
-                try:
-                    browser.close()
-                except Exception:
-                    pass
-    except Exception:
-        # Backstop: clean up anything that wasn't closed
-        pass
+    # A launch or context error propagates: a matrix that silently yields
+    # nothing would pass every check vacuously.
+    for engine_name in engines:
+        browser = getattr(pw, engine_name).launch()
+        try:
+            for w, h in VIEWPORTS:
+                for scheme in SCHEMES:
+                    # Defaults first; explicit ctx_args override them.
+                    context_kwargs = {
+                        "viewport": {"width": w, "height": h},
+                        "color_scheme": scheme,
+                        "ignore_https_errors": ignore_https,
+                    }
+                    context_kwargs.update(ctx_args)
+                    context = browser.new_context(**context_kwargs)
+                    # Every page opened from this context listens from creation.
+                    context.on("page", _install_console_listener)
+                    try:
+                        yield engine_name, (w, h), scheme, context
+                    finally:
+                        context.close()
+        finally:
+            browser.close()
 
 
 def check_page(page: Page, name: str, *, gate: bool = False, shoot: bool = True) -> None:
@@ -108,7 +94,8 @@ def check_page(page: Page, name: str, *, gate: bool = False, shoot: bool = True)
       - At width <= 640: every visible a.pc-btn, button, input:not([type=hidden]),
         .pc-nav a, .pc-option is >= 44 px tall (bounding box height)
       - No console error and no message containing 'Content Security Policy' since
-        the page was opened (listener installed on first check_page call for this page)
+        the page was opened (matrix's contexts attach the listener at page creation;
+        other pages get it on their first check_page call)
       - gate=True: no <script> element and no element with a style attribute
 
     shoot=True: full-page screenshot to E2E_ARTIFACTS/pages/<name>-<engine>-<w>-<scheme>.png
