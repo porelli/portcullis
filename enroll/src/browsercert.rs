@@ -442,7 +442,7 @@ static BROWSER_CERT_LOCK: tokio::sync::Semaphore = tokio::sync::Semaphore::const
 /// the process; here it is the error (D23: answered 503).
 pub fn new_browser_password() -> Result<Zeroizing<String>, RngError> {
     let mut raw = Zeroizing::new([0u8; 20]);
-    getrandom::getrandom(&mut raw[..]).map_err(|_| RngError)?;
+    crate::rng::fill(&mut raw[..]).map_err(|_| RngError)?;
     Ok(browser_password_from(&raw))
 }
 
@@ -501,7 +501,7 @@ const KEYGEN_TRIES: usize = 64;
 fn generate_key() -> Result<p256::SecretKey, RngError> {
     for _ in 0..KEYGEN_TRIES {
         let mut d = Zeroizing::new([0u8; 32]);
-        getrandom::getrandom(&mut d[..]).map_err(|_| RngError)?;
+        crate::rng::fill(&mut d[..]).map_err(|_| RngError)?;
         let fb: &p256::FieldBytes = (&*d).into();
         if let Ok(k) = p256::SecretKey::from_bytes(fb) {
             return Ok(k);

@@ -43,7 +43,16 @@ pub const TOKEN_CACHE_MAX_NS: i64 = 24 * 3600 * 1_000_000_000;
 /// The production clock: wall time at start plus the monotonic time since
 /// (Go's time.Now carries a monotonic reading that Before compares, so a
 /// wall-clock jump never expires or extends the cached token).
+///
+/// The `test-hooks` build reads the differential harness's file clock
+/// instead when one is named ([`test_hooks::set_clock_file`], else the
+/// environment variable `ENROLL_DIFF_CLOCK_FILE`; diffharness.go's hook):
+/// every clock made after that follows the file.
 pub fn system_clock() -> Clock {
+    #[cfg(feature = "test-hooks")]
+    if let Some(c) = test_hooks::diff_clock() {
+        return c;
+    }
     let base = SystemTime::now();
     let start = Instant::now();
     Arc::new(move || base.checked_add(start.elapsed()).unwrap_or(base))
@@ -244,6 +253,79 @@ impl VaultAuth {
                 l.push(b')');
                 l
             }
+        }
+    }
+}
+
+/// The differential harness's file clock (feature `test-hooks` only;
+/// diffharness.go, ruling E3 / E3a): one RFC 3339 nano time in a file,
+/// re-read on every call. Fail closed: an unreadable file or a malformed
+/// time is fatal (Go's `log.Fatalf` text, exit 1), never a fall-back to the
+/// real clock. Unlike Go's tag build, no file named at all means the real
+/// clock (the test-hooks build also runs the crate's own tests).
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use super::Clock;
+
+    fn slot() -> &'static Mutex<Option<PathBuf>> {
+        static S: Mutex<Option<PathBuf>> = Mutex::new(None);
+        &S
+    }
+
+    /// Names the clock file for every clock made from now on (None: the
+    /// environment variable again).
+    pub fn set_clock_file(p: Option<PathBuf>) {
+        *slot().lock().unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    fn named() -> Option<PathBuf> {
+        if let Some(p) = slot().lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Some(p);
+        }
+        std::env::var_os("ENROLL_DIFF_CLOCK_FILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+
+    pub(super) fn diff_clock() -> Option<Clock> {
+        let path = named()?;
+        Some(Arc::new(move || read_clock(&path)))
+    }
+
+    fn fatal(msg: &str) -> ! {
+        gocompat::log::printf(msg);
+        std::process::exit(1)
+    }
+
+    /// Go `diffClock`.
+    pub fn read_clock(path: &std::path::Path) -> SystemTime {
+        let shown = path.to_string_lossy();
+        let b = match crate::config::read_file(path) {
+            Ok(b) => b,
+            Err(e) => fatal(&format!(
+                "diffharness: clock file: {}",
+                crate::config::path_error_text(&shown, &e)
+            )),
+        };
+        let t = match gocompat::gotime::parse_rfc3339_nano(gocompat::strings::trim_space(&b)) {
+            Ok(t) => t,
+            Err(e) => fatal(&format!("diffharness: clock file {shown}: {e}")),
+        };
+        let nanos = Duration::from_nanos(u64::from(t.nsec));
+        if t.unix >= 0 {
+            UNIX_EPOCH
+                .checked_add(Duration::from_secs(t.unix.unsigned_abs()))
+                .and_then(|x| x.checked_add(nanos))
+                .unwrap_or(UNIX_EPOCH)
+        } else {
+            UNIX_EPOCH
+                .checked_sub(Duration::from_secs(t.unix.unsigned_abs()))
+                .and_then(|x| x.checked_add(nanos))
+                .unwrap_or(UNIX_EPOCH)
         }
     }
 }

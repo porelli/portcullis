@@ -200,7 +200,7 @@ fn cert_bag<'a>(der: &'a [u8], attrs: Vec<Der<'a>>) -> Der<'a> {
 pub type Fill<'f> = &'f mut dyn FnMut(&mut [u8]) -> Result<(), Pkcs12Error>;
 
 fn os_fill(buf: &mut [u8]) -> Result<(), Pkcs12Error> {
-    getrandom::getrandom(buf).map_err(|_| Pkcs12Error)
+    crate::rng::fill(buf).map_err(|_| Pkcs12Error)
 }
 
 /// go-pkcs12 `bmpStringZeroTerminated` (bmp-string.go:12): UCS-2

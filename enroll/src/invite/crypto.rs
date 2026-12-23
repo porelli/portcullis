@@ -69,7 +69,7 @@ pub struct RustCrypto {
 
 /// getrandom into `buf` (Go `rand.Read`); any failure is an [`RngError`].
 fn os_random(buf: &mut [u8]) -> Result<(), RngError> {
-    getrandom::getrandom(buf).map_err(|_| RngError)
+    crate::rng::fill(buf).map_err(|_| RngError)
 }
 
 impl RustCrypto {

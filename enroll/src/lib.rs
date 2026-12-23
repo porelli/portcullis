@@ -24,6 +24,7 @@ pub mod ldap;
 pub mod nodes;
 pub mod pages;
 pub mod pkcs12;
+pub mod rng;
 pub mod self_renew;
 pub mod server;
 pub mod ssh;
