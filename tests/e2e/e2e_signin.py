@@ -2601,6 +2601,8 @@ def main() -> int:
                 f"fresh-auth while impersonating: HTTP {resp and resp.status} {body(page)[:200]!r}"
             text = page.inner_text("#portcullis-impersonation-banner")
             assert IMP_BANNER in text and "min left" in text, text
+            assert page.locator("body > #portcullis-impersonation-banner").count() == 1, \
+                "banner must be a direct child of body"
             assert page.locator("#portcullis-impersonation-stop-banner, #portcullis-impersonation-stop").count() >= 1
             assert rd.code() is None, "fresh-auth issued a code while impersonating"
             print(f"    banners checked {imp_elapsed(imp['doc']['id'])}", flush=True)

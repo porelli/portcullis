@@ -231,7 +231,7 @@ def passkey_flow(page: Page, *, until: str, label: str, expect_stepups: int, ste
             page.click("#authenticateWebAuthnButton")
             page.wait_for_timeout(1500)
             continue
-        err = page.locator("#kc-error-message, .pf-m-danger, .alert-error, #input-error, .kc-feedback-text, .error")
+        err = page.locator("#kc-error-message, .pc-alert--danger, .alert-error, #input-error, .kc-feedback-text, .error")
         if err.count() and err.first.is_visible():
             raise AssertionError(f"error page at {page.url.split('?')[0]}: {err.first.inner_text()!r}")
         page.wait_for_timeout(500)
