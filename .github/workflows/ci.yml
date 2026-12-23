@@ -908,6 +908,31 @@ jobs:
           test "${PIPESTATUS[0]}" = 0
           grep -q -- '^live_cert_vault: PASS against a live Vault$' "$RUNNER_TEMP/cert-live-rust.log" \
             || { echo "::error::tests/live_vault.rs didn't run against the Vault"; exit 1; }
+      # TestLiveSSHVault for the Rust operations: a fresh Vault (the compose
+      # pin, dev mode, throwaway) with the real vault/policies/enroll.hcl —
+      # the role write / read-back / list / delete, every policy refusal of
+      # spikes S1 / S4, the four key types, the host sign's cert_type and
+      # lifetime, the CA view, and each mount's certificate signed by its
+      # own CA under the strict Ed25519 rules — every answer through
+      # check_signed_cert. The crate step runs it without the env (it skips).
+      - name: enroll SSH against a real Vault (Rust, tests/live_ssh_vault.rs)
+        working-directory: enroll
+        timeout-minutes: 10
+        run: |
+          img=$(grep -oE 'docker\.io/hashicorp/vault:[^ ]+@sha256:[0-9a-f]{64}' ../docker-compose.yml | head -1)
+          [ -n "$img" ] || { echo "::error::no pinned Vault image in docker-compose.yml"; exit 1; }
+          VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
+          echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
+          export VAULT_DEV_ROOT_TOKEN_ID
+          docker run -d --rm --name ssh-live-vault-rust -p 127.0.0.1:18203:8200 --cap-add IPC_LOCK \
+            -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
+          trap 'docker rm -f ssh-live-vault-rust >/dev/null 2>&1' EXIT
+          for _ in $(seq 60); do curl -fsS http://127.0.0.1:18203/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
+          PORTCULLIS_VAULT_LIVE_ADDR=http://127.0.0.1:18203 PORTCULLIS_VAULT_LIVE_TOKEN="$VAULT_DEV_ROOT_TOKEN_ID" \
+            cargo test --locked --test live_ssh_vault -- --exact live_ssh_vault --nocapture 2>&1 | tee "$RUNNER_TEMP/ssh-live-rust.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -q -- '^live_ssh_vault: PASS against a live Vault$' "$RUNNER_TEMP/ssh-live-rust.log" \
+            || { echo "::error::tests/live_ssh_vault.rs didn't run against the Vault"; exit 1; }
       - name: rust-toolchains-match.sh, gocompat-copies.sh, porting-go-tests.sh enroll
         run: bash .github/ci/rust-toolchains-match.sh && bash .github/ci/gocompat-copies.sh && bash .github/ci/porting-go-tests.sh enroll
       # enroll/ is also the Go image's context: Dockerfile.rust.dockerignore.

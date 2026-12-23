@@ -80,3 +80,46 @@ fn netip_addrport_vectors() {
     }
     m.finish("netip_addrport");
 }
+
+/// Go `netip.ParsePrefix`, `Masked`, `String`, `Bits` (enroll's oracle,
+/// netip_prefix.json). Inputs that aren't UTF-8 can't reach the Rust API
+/// (enroll's values come from a JSON string) and are skipped: one.
+#[test]
+fn netip_prefix_vectors() {
+    let obj = common::load_obj("netip_prefix.json");
+    let mut m = Mismatches::default();
+    let mut skipped = 0;
+    for r in obj["records"].as_array().expect("records") {
+        let raw = common::unhex(r["in"].as_str().expect("in"));
+        let Ok(input) = String::from_utf8(raw) else {
+            skipped += 1;
+            continue;
+        };
+        m.checked();
+        let got = gocompat::netip::parse_prefix(&input);
+        if !r["ok"].as_bool().expect("ok") {
+            let want = r["err"].as_str().expect("err");
+            match got {
+                Ok(p) => m.add(format!("{input:?}: want Err {want:?}, got Ok {p}")),
+                Err(e) if e != want => m.add(format!("{input:?}: want Err {want:?}, got {e:?}")),
+                Err(_) => {}
+            }
+            continue;
+        }
+        match got {
+            Err(e) => m.add(format!("{input:?}: want Ok, got Err {e:?}")),
+            Ok(p) => {
+                let s = p.to_string();
+                let masked = p.masked().to_string();
+                if s != r["string"].as_str().expect("string")
+                    || masked != r["masked"].as_str().expect("masked")
+                    || u64::from(p.bits) != r["bits"].as_u64().expect("bits")
+                {
+                    m.add(format!("{input:?}: got {s} / {masked} / {}", p.bits));
+                }
+            }
+        }
+    }
+    assert!(skipped <= 1, "{skipped} non-UTF-8 inputs");
+    m.finish("netip prefix");
+}

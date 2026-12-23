@@ -188,7 +188,7 @@ fn on_curve(curve: Curve, x: &BigUint, y: &BigUint) -> bool {
 
 /// `ecdsa.ParseUncompressedPublicKey` (crypto/ecdsa/ecdsa.go:107) on
 /// linux/amd64 (P-256 is the assembly implementation's texts).
-fn parse_ecdsa(curve: Curve, data: &[u8]) -> Result<PublicKey, String> {
+pub(crate) fn parse_ecdsa(curve: Curve, data: &[u8]) -> Result<PublicKey, String> {
     if data.first() != Some(&4) {
         return Err("ecdsa: invalid uncompressed public key".into());
     }

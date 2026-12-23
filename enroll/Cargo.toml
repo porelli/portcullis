@@ -10,7 +10,9 @@ path = "src/main.rs"
 [dependencies]
 # Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
 # gocompat-copies.sh keeps it byte-identical).
-gocompat = { path = "rust-vendor/gocompat", features = ["x509"] }
+# Its `ssh` feature: x/crypto/ssh's authorized_keys parsing, OpenSSH
+# certificates, fingerprints and strict Ed25519 (src/ssh.rs), a hand port.
+gocompat = { path = "rust-vendor/gocompat", features = ["x509", "ssh"] }
 # The listeners (src/server.rs): forwarder's pins.
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util"] }
 socket2 = { version = "0.6.7", features = ["all"] }
@@ -38,10 +40,6 @@ hmac = "0.12"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-# SSH keys, OpenSSH certificates and SHA-256 fingerprints (design § library
-# table). No `encryption` (private-key encryption) and no `rand_core`
-# (key generation): enroll only parses, checks and fingerprints.
-ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ecdsa", "ed25519", "rsa", "p256", "p384", "p521"] }
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).

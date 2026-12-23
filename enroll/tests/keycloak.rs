@@ -66,6 +66,8 @@ fn tmpdir(tag: &str) -> PathBuf {
 #[derive(Default)]
 struct FakeState {
     tokens: usize,
+    /// The token answer's expires_in (None: 300).
+    expires_in: Option<i64>,
     actions: Vec<String>,
     puts: Vec<serde_json::Map<String, Value>>,
     got_query: String,
@@ -191,10 +193,13 @@ async fn fake_conn(mut c: TcpStream, st: Arc<Mutex<FakeState>>) {
                     (401, br#"{"error":"unauthorized_client"}"#.to_vec())
                 } else {
                     f.tokens += 1;
+                    let exp = f.expires_in.unwrap_or(300);
                     (
                         200,
-                        br#"{"access_token":"tok","expires_in":300,"token_type":"Bearer"}"#
-                            .to_vec(),
+                        format!(
+                            r#"{{"access_token":"tok","expires_in":{exp},"token_type":"Bearer"}}"#
+                        )
+                        .into_bytes(),
                     )
                 }
             } else if auth != "Bearer tok" {
@@ -661,4 +666,46 @@ fn keycloak_transcript_vectors() {
         bad.truncate(60);
         panic!("{n} differences:\n{}", bad.join("\n"));
     }
+}
+
+/// An expires_in where Go's `time.Duration(ExpiresIn-15) * time.Second`
+/// overflows (the subtraction or the multiplication) caches the token for
+/// no time: the next use fetches a new one, nothing panics; every other
+/// value is Go's (PORTING "Task 17", cache timing).
+#[test]
+fn keycloak_overflowing_expires_in_refetches_next_use() {
+    rt().block_on(async {
+        // (expires_in, tokens after two calls)
+        for (exp, want) in [
+            (i64::MAX, 2),
+            (9_223_372_052, 2),  // the first that overflows (× 1e9)
+            (9_223_372_051, 1),  // the last that fits: cached
+            (15, 2),             // 0 s: already expired, as Go
+            (-9_223_372_021, 2), // the last negative that fits: expired
+            (-9_223_372_022, 2), // the first negative that overflows
+            (i64::MIN, 2),       // the subtraction overflows
+        ] {
+            let f = fake_keycloak(&[]).await;
+            f.st.lock().unwrap().expires_in = Some(exp);
+            let dir = tmpdir(&format!("exp{exp}"));
+            let secret = secret_file(&dir, format!("{TEST_KC_SECRET}\n").as_bytes());
+            let k = Keycloak::with_system_clock(
+                format!("{}/", f.url).as_bytes(),
+                b"portcullis",
+                b"portcullis-enroll",
+                secret,
+            );
+            for i in 0..2 {
+                k.require_passkey(b"bob")
+                    .await
+                    .unwrap_or_else(|e| panic!("expires_in {exp}, call {i}: {e:?}"));
+            }
+            assert_eq!(
+                f.st.lock().unwrap().tokens,
+                want,
+                "expires_in {exp}: tokens"
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
+    });
 }

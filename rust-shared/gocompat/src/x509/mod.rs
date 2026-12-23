@@ -22,7 +22,7 @@ pub(crate) mod cbs;
 mod cert;
 mod csr;
 mod ext;
-mod key;
+pub(crate) mod key;
 mod name;
 mod sig;
 

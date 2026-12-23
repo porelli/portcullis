@@ -635,7 +635,16 @@ impl Keycloak {
         if tok.access_token.is_empty() {
             return Err(text("token endpoint: no access_token"));
         }
-        let d = tok.expires_in.wrapping_sub(15).wrapping_mul(1_000_000_000);
+        // Go's `time.Duration(ExpiresIn-15) * time.Second` wraps when
+        // either step overflows int64; here such an answer caches the
+        // token for no time (fetched again on the next use), never for a
+        // wrapped span. Every other value is Go's (<= 0 after the 15 s:
+        // already expired).
+        let d = tok
+            .expires_in
+            .checked_sub(15)
+            .and_then(|s| s.checked_mul(1_000_000_000))
+            .unwrap_or(0);
         cache.token = Zeroizing::new(std::mem::take(&mut tok.access_token).into_bytes());
         cache.exp = self.now().add(d);
         Ok(cache.token.clone())

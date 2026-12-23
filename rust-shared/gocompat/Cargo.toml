@@ -31,6 +31,9 @@ signature = { version = "2", optional = true }
 
 [features]
 x509 = ["dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:ed25519-dalek", "dep:sha1", "dep:sha2", "dep:signature"]
+# x/crypto/ssh's key parsing (src/ssh.rs), enroll only: reuses x509's curve
+# check, SHA-256 and Ed25519.
+ssh = ["x509"]
 
 [dev-dependencies]
 hex = "0.4"

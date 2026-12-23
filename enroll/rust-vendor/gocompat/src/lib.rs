@@ -19,6 +19,8 @@ pub mod netip;
 pub mod pem;
 pub mod proxyproto;
 pub mod regexp;
+#[cfg(feature = "ssh")]
+pub mod ssh;
 pub mod strconv;
 pub mod strings;
 pub mod subtle;

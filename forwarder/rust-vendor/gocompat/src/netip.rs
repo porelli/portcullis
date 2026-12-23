@@ -523,3 +523,97 @@ impl fmt::Display for AddrPort {
         f.write_str(&out)
     }
 }
+
+/// Go `netip.Prefix` as [`parse_prefix`] returns it (always valid): the
+/// address (never with a zone) and the prefix length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prefix {
+    pub addr: IpAddr,
+    pub bits: u8,
+}
+
+/// Go `parsePrefixError.Error` (netip.go:1347).
+fn parse_prefix_error(input: &str, msg: &str) -> String {
+    format!("netip.ParsePrefix({}): {}", quote(input), msg)
+}
+
+/// Go `ParsePrefix` (netip.go:1358).
+pub fn parse_prefix(s: &str) -> Result<Prefix, String> {
+    let Some(i) = s.as_bytes().iter().rposition(|&c| c == b'/') else {
+        return Err(parse_prefix_error(s, "no '/'"));
+    };
+    let ip = parse_addr(s.get(..i).unwrap_or_default()).map_err(|e| parse_prefix_error(s, &e))?;
+    // IPv6 zones are not allowed: https://go.dev/issue/51899
+    if ip.is6() && ip.zone.is_some() {
+        return Err(parse_prefix_error(
+            s,
+            "IPv6 zones cannot be present in a prefix",
+        ));
+    }
+    let bits_str = s.get(i.saturating_add(1)..).unwrap_or_default();
+    let bad = || parse_prefix_error(s, &format!("bad bits after slash: {}", quote(bits_str)));
+    // strconv.Atoi accepts a leading sign and leading zeroes, but we don't want that.
+    let b = bits_str.as_bytes();
+    if b.len() > 1 && b.first().is_some_and(|&c| !(b'1'..=b'9').contains(&c)) {
+        return Err(bad());
+    }
+    let bits = crate::strconv::atoi(b).map_err(|_| bad())?;
+    let max_bits = if ip.is6() { 128 } else { 32 };
+    if !(0..=max_bits).contains(&bits) {
+        return Err(parse_prefix_error(s, "prefix length out of range"));
+    }
+    Ok(Prefix {
+        addr: ip.ip,
+        bits: u8::try_from(bits).unwrap_or(0),
+    })
+}
+
+impl Prefix {
+    /// Go `Prefix.Masked` (netip.go:1407) through `Addr.Prefix` (:679):
+    /// every bit after the first `bits` cleared (IPv4 bits count from
+    /// the IPv4 address, a 4in6 address's from its 16 bytes).
+    pub fn masked(&self) -> Prefix {
+        let keep = |octets: &mut [u8], bits: u8| {
+            let mut left = u32::from(bits);
+            for o in octets.iter_mut() {
+                if left >= 8 {
+                    left = left.saturating_sub(8);
+                } else {
+                    let mask = 0xffu8.checked_shl(8u32.saturating_sub(left)).unwrap_or(0);
+                    *o &= mask;
+                    left = 0;
+                }
+            }
+        };
+        let addr = match self.addr {
+            IpAddr::V4(v4) => {
+                let mut o = v4.octets();
+                keep(&mut o, self.bits);
+                IpAddr::V4(Ipv4Addr::from(o))
+            }
+            IpAddr::V6(v6) => {
+                let mut o = v6.octets();
+                keep(&mut o, self.bits);
+                IpAddr::V6(Ipv6Addr::from(o))
+            }
+        };
+        Prefix {
+            addr,
+            bits: self.bits,
+        }
+    }
+}
+
+/// Go `Prefix.String` (netip.go:1580) for a valid Prefix.
+impl fmt::Display for Prefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = String::new();
+        match &self.addr {
+            IpAddr::V4(v4) => append_to4(&mut out, v4),
+            IpAddr::V6(v6) => append_to6(&mut out, v6, None),
+        }
+        out.push('/');
+        out.push_str(&self.bits.to_string());
+        f.write_str(&out)
+    }
+}

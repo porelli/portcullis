@@ -9,8 +9,10 @@
 //! Go's shape kept: `client(force)` makes a new client (its own
 //! connection pool) on every call, before taking the lock; the lock is
 //! held during the login; a failed login clears the cached token; the
-//! lease is `time.Duration(lease_duration) * time.Second` (int64
-//! wrapping), and a lease <= 0 counts as one hour; the login uses no
+//! lease is `time.Duration(lease_duration) * time.Second`, and a lease
+//! <= 0 counts as one hour (a lease whose nanoseconds overflow int64,
+//! where Go wraps, caches the token for no time: fetched again on the
+//! next use; PORTING "Task 17", cache timing); the login uses no
 //! deadline (context.Background).
 
 use std::sync::Arc;
@@ -159,10 +161,16 @@ impl VaultAuth {
                 "vault approle login: response has no token",
             ));
         };
-        let mut ttl = i128::from(auth.lease_duration.wrapping_mul(1_000_000_000));
-        if ttl <= 0 {
-            ttl = 3_600_000_000_000;
-        }
+        // Go's `time.Duration(lease_duration) * time.Second` wraps for a
+        // lease past MaxInt64 ns (~292 years); here such a lease caches
+        // the token for no time (it is fetched again on the next use),
+        // never for a wrapped or absurd span. A lease <= 0 stays Go's
+        // one hour.
+        let ttl = match auth.lease_duration.checked_mul(1_000_000_000) {
+            None => 0,
+            Some(n) if n <= 0 => 3_600_000_000_000,
+            Some(n) => i128::from(n),
+        };
         st.token = Token::new(auth.client_token.as_bytes().to_vec());
         st.expires = self.now().saturating_add(ttl);
         Ok(())

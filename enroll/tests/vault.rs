@@ -781,3 +781,34 @@ fn vault_client_ignores_env_token_child() {
         assert!(!head.contains("myroot"), "{head}");
     });
 }
+
+/// A lease whose nanoseconds overflow int64 (Go's `time.Duration(lease) *
+/// time.Second` wraps there) caches the token for no time: the next use
+/// logs in again, nothing panics; the last lease that fits caches as Go
+/// does (PORTING "Task 17", cache timing).
+#[test]
+fn vault_auth_overflowing_lease_refetches_next_use() {
+    let _g = LOG.lock().unwrap_or_else(|p| p.into_inner());
+    rt().block_on(async {
+        // (lease_duration, logins after two signs)
+        for (lease, want) in [
+            (i64::MAX, 2),
+            (9_223_372_037, 2), // the first lease that overflows
+            (9_223_372_036, 1), // the last one that fits: cached
+            (0, 1),             // Go's one hour
+            (-1, 1),
+        ] {
+            let fake = GoFake::start(lease).await;
+            let dir = tmp(&format!("lease{lease}"));
+            let (a, _now) = setup(&fake, &dir);
+            for i in 0..2 {
+                raw_sign(&a)
+                    .await
+                    .unwrap_or_else(|e| panic!("lease {lease}, sign {i}: {e}"));
+            }
+            assert_eq!(*fake.logins.lock().unwrap(), want, "lease {lease}: logins");
+            fake.task.abort();
+            let _ = fs::remove_dir_all(&dir);
+        }
+    });
+}
