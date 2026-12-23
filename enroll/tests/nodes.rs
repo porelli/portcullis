@@ -859,48 +859,138 @@ struct Lie {
     text: &'static str,
 }
 
-/// TestNodeSignRefusesVaultLies: the generic lies (issuer, validity,
-/// serial) are refused on the node path with signOn's fixed text, a
-/// plain error (503), nothing logged as issued.
-#[test]
-fn node_sign_refuses_vault_lies() {
-    let s = service();
+/// TestNodeSignRefusesVaultLies' roles: the five roles enroll signs, a
+/// CN each may hold, whether nodeadm's bearer signs it, and whether
+/// scripts/lib/pki.sh gives it server auth beside client auth.
+const NODE_ROLES: [(&str, &str, bool, bool); 5] = [
+    ("node-worker", "w1.node.portcullis.internal", false, true),
+    ("node-control", "hub.control", false, false),
+    ("node-cluster", "c1.cluster.portcullis.internal", true, true),
+    ("node-frontdoor", "frontdoor.control", true, false),
+    ("node-nodeadm", "nodeadm.control", true, true),
+];
+
+fn sign_lie(f: impl Fn(&mut pki::SignTmpl) + Send + Sync + 'static) -> Option<pki::SignLie> {
+    Some(Arc::new(f))
+}
+
+/// vaultlies_test.go's `nodeShapeLies`: a CA, or other extended key
+/// usages than exactly the role's (`server`: server and client auth,
+/// else client auth only).
+fn node_shape_lies(server: bool) -> Vec<Lie> {
+    let ca = "vault returned a CA certificate";
+    let usage = "vault returned a certificate with the wrong key usage";
+    let client = || pki::EKU_CLIENT.to_vec();
+    let srv = || pki::EKU_SERVER.to_vec();
+    let own: Vec<Vec<u64>> = if server {
+        vec![srv(), client()]
+    } else {
+        vec![client()]
+    };
+    let other: Vec<Vec<u64>> = if server {
+        vec![client()]
+    } else {
+        vec![srv(), client()]
+    };
+    let with = move |extra: &[u64]| {
+        let mut v = own.clone();
+        v.push(extra.to_vec());
+        Some(v)
+    };
+    let eku = |e: Option<Vec<Vec<u64>>>| sign_lie(move |t| t.opts.eku = e.clone());
+    let lie = |name: &'static str, l: Option<pki::SignLie>, text: &'static str| Lie {
+        name,
+        lie: l,
+        serial: None,
+        text,
+    };
+    let bc_ca = pki::seq(&[&pki::tlv(0x01, &[0xff])]);
+    let bc_pl0 = pki::seq(&[&pki::tlv(0x01, &[0xff]), &pki::tlv(0x02, &[0x00])]);
+    vec![
+        lie("a CA certificate", sign_lie(|t| t.opts.leaf_ca = true), ca),
+        lie(
+            "a CA certificate with path length 0",
+            sign_lie(move |t| t.opts.basic_constraints = Some((true, bc_pl0.clone()))),
+            ca,
+        ),
+        lie(
+            "a non-critical CA:true",
+            sign_lie(move |t| t.opts.basic_constraints = Some((false, bc_ca.clone()))),
+            ca,
+        ),
+        // BIT STRING: digitalSignature (bit 0) | keyCertSign (bit 5).
+        lie(
+            "keyCertSign",
+            sign_lie(|t| t.opts.key_usage = Some(vec![0x02, 0x84])),
+            ca,
+        ),
+        lie(
+            "keyCertSign and CA:false",
+            sign_lie(|t| {
+                t.opts.key_usage = Some(vec![0x02, 0x84]);
+                t.opts.basic_constraints = Some((true, pki::seq(&[])));
+            }),
+            ca,
+        ),
+        lie("server auth only", eku(Some(vec![srv()])), usage),
+        lie("the other role shape", eku(Some(other)), usage),
+        lie(
+            "an extra extended key usage",
+            eku(with(&[1, 3, 6, 1, 5, 5, 7, 3, 3])),
+            usage,
+        ),
+        lie("any extended key usage", eku(with(pki::EKU_ANY)), usage),
+        lie(
+            "any extended key usage only",
+            eku(Some(vec![pki::EKU_ANY.to_vec()])),
+            usage,
+        ),
+        lie(
+            "an unknown extended key usage",
+            eku(with(&[1, 2, 3, 4])),
+            usage,
+        ),
+        lie("client auth twice", eku(with(pki::EKU_CLIENT)), usage),
+        lie("no extended key usage", eku(None), usage),
+        lie("an empty extended key usage", eku(Some(vec![])), usage),
+    ]
+}
+
+/// The generic lies (issuer, validity, serial).
+fn node_generic_lies(s: &Svc) -> Vec<Lie> {
     let elsewhere = FakeCa::new("Elsewhere CA", None);
     let impostor = FakeCa::new("example.org Node CA", None);
     assert_eq!(
         impostor.subject, s.fp.node.subject,
         "the impostor's DN differs"
     );
-    fn lie(f: impl Fn(&mut pki::SignTmpl) + Send + Sync + 'static) -> Option<pki::SignLie> {
-        Some(Arc::new(f))
-    }
     let (es, ek) = (elsewhere.subject.clone(), elsewhere.key.clone());
     let (is, ik) = (impostor.subject.clone(), impostor.key.clone());
     let issuer = "the certificate isn't issued by pki_node's CA";
     let validity = "the certificate's validity isn't the one asked for";
     let serial = "serial_number isn't the certificate's";
-    let lies = vec![
+    vec![
         Lie {
             name: "another CA",
-            lie: lie(move |t| t.signer = Some((es.clone(), ek.clone()))),
+            lie: sign_lie(move |t| t.signer = Some((es.clone(), ek.clone()))),
             serial: None,
             text: issuer,
         },
         Lie {
             name: "an impostor with the mount CA's name",
-            lie: lie(move |t| t.signer = Some((is.clone(), ik.clone()))),
+            lie: sign_lie(move |t| t.signer = Some((is.clone(), ik.clone()))),
             serial: None,
             text: issuer,
         },
         Lie {
             name: "not valid for 10 more minutes",
-            lie: lie(|t| t.not_before = now() + Duration::from_secs(600)),
+            lie: sign_lie(|t| t.not_before = now() + Duration::from_secs(600)),
             serial: None,
             text: validity,
         },
         Lie {
             name: "expired",
-            lie: lie(|t| {
+            lie: sign_lie(|t| {
                 t.not_before = hours(-2);
                 t.not_after = hours(-1);
             }),
@@ -909,7 +999,7 @@ fn node_sign_refuses_vault_lies() {
         },
         Lie {
             name: "10 minutes longer than asked",
-            lie: lie(|t| t.not_after += Duration::from_secs(600)),
+            lie: sign_lie(|t| t.not_after += Duration::from_secs(600)),
             serial: None,
             text: validity,
         },
@@ -925,33 +1015,104 @@ fn node_sign_refuses_vault_lies() {
             serial: Some("-"),
             text: serial,
         },
-    ];
+    ]
+}
+
+/// TestNodeSignRefusesVaultLies: on every role, the shape lies (a CA,
+/// other usages than the role's) and the generic ones (issuer, validity,
+/// serial) are refused with signOn's fixed text, a plain error (503),
+/// nothing logged as issued.
+#[test]
+fn node_sign_refuses_vault_lies() {
+    let s = service();
     let rt = runtime();
-    for l in &lies {
-        {
-            let mut st = s.fp.st.lock().unwrap();
-            st.sign_lie = l.lie.clone();
-            st.lie_serial = l.serial.map(str::to_string);
-        }
-        s.t.logs.0.lock().unwrap().clear();
-        let cn = "w1.node.portcullis.internal";
-        let csr = csr_cn(cn);
-        let r = rt.block_on(async {
-            sign_node_cert(&s.cfg, &op(), "node-worker", cn, &csr, &node_proof(false)).await
-        });
-        let want = format!("vault sign on pki_node: {}", l.text);
-        match r {
-            Err(OpError::Failed { text, ctx: None }) => {
-                assert_eq!(String::from_utf8_lossy(&text), want, "{}", l.name)
+    for (role, cn, nodeadm, server) in NODE_ROLES {
+        let mut lies = node_shape_lies(server);
+        lies.extend(node_generic_lies(&s));
+        for l in &lies {
+            {
+                let mut st = s.fp.st.lock().unwrap();
+                st.sign_lie = l.lie.clone();
+                st.lie_serial = l.serial.map(str::to_string);
             }
-            other => panic!("{}: {other:?}, want {want:?} (503)", l.name),
+            s.t.logs.0.lock().unwrap().clear();
+            let csr = csr_cn(cn);
+            let r = rt.block_on(async {
+                sign_node_cert(&s.cfg, &op(), role, cn, &csr, &node_proof(nodeadm)).await
+            });
+            let want = format!("vault sign on pki_node: {}", l.text);
+            match r {
+                Err(OpError::Failed { text, ctx: None }) => {
+                    assert_eq!(String::from_utf8_lossy(&text), want, "{role}, {}", l.name)
+                }
+                other => panic!("{role}, {}: {other:?}, want {want:?} (503)", l.name),
+            }
+            assert!(
+                !s.t.logs().contains("node certificate "),
+                "{role}, {}: logged as issued: {}",
+                l.name,
+                s.t.logs()
+            );
         }
-        assert!(
-            !s.t.logs().contains("node certificate "),
-            "{}: logged as issued: {}",
-            l.name,
-            s.t.logs()
-        );
+    }
+    let mut st = s.fp.st.lock().unwrap();
+    st.sign_lie = None;
+    st.lie_serial = None;
+}
+
+/// TestNodeSignShapes: what a node role takes — the role's usages in
+/// either order (a set), CA:false spelled out, key agreement beside
+/// digital signature — and FakePki's own leaf; nodeRoleEKU has no usages
+/// for any other role.
+#[test]
+fn node_sign_shapes() {
+    let s = service();
+    let rt = runtime();
+    for (role, cn, nodeadm, server) in NODE_ROLES {
+        let shapes: Vec<(&str, Option<pki::SignLie>)> = vec![
+            ("Vault's shape", None),
+            (
+                "client auth before server auth",
+                sign_lie(move |t| {
+                    if server {
+                        t.opts.eku = Some(vec![pki::EKU_CLIENT.to_vec(), pki::EKU_SERVER.to_vec()]);
+                    }
+                }),
+            ),
+            (
+                "CA:false",
+                sign_lie(|t| t.opts.basic_constraints = Some((true, pki::seq(&[])))),
+            ),
+            // digitalSignature (bit 0) | keyAgreement (bit 4).
+            (
+                "key agreement",
+                sign_lie(|t| t.opts.key_usage = Some(vec![0x03, 0x88])),
+            ),
+        ];
+        for (name, l) in shapes {
+            {
+                let mut st = s.fp.st.lock().unwrap();
+                st.sign_lie = l;
+                st.lie_serial = None;
+            }
+            let csr = csr_cn(cn);
+            let r = rt.block_on(async {
+                sign_node_cert(&s.cfg, &op(), role, cn, &csr, &node_proof(nodeadm)).await
+            });
+            let res = r.unwrap_or_else(|e| panic!("{role}, {name}: {e:?}"));
+            let leaf = leaf_of(&res.pem);
+            assert!(
+                !nodes::ca_leaf(&leaf)
+                    && nodes::exact_eku(&leaf, nodes::node_role_eku(role).unwrap()),
+                "{role}, {name}: {:?} {:?}",
+                leaf.ext_key_usage,
+                leaf.is_ca
+            );
+        }
+    }
+    s.fp.st.lock().unwrap().sign_lie = None;
+    for role in ["node-link", "client-cert", "browser-cert", ""] {
+        assert!(nodes::node_role_eku(role).is_none(), "{role}");
     }
 }
 

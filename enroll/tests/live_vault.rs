@@ -22,7 +22,9 @@
 //! (`issue_browser_cert`, its `.p12` decoded) and its revoke (then
 //! `lookup_issued` on pki_file says revoked), and the node signs for
 //! node-worker, node-control, node-cluster, node-frontdoor and
-//! node-nodeadm (`sign_node_cert`) and the node-worker one's revoke
+//! node-nodeadm (`sign_node_cert`; each leaf's CA flag, key usage and
+//! EKUs measured against pki.sh's flags; node-link refused before Vault)
+//! and the node-worker one's revoke
 //! (`revoke_node_cert`, then `lookup_issued` on pki_node says revoked) —
 //! every answer through
 //! `sign_on`'s and `lookup_issued`'s checks, so a check that refuses what
@@ -56,8 +58,13 @@ use enroll::certapi::{
 use enroll::gocompat::gotime::format_rfc3339;
 use enroll::gocompat::http::server::Ctx;
 use enroll::gocompat::json::{Number, Value};
+use enroll::gocompat::x509::{
+    EXT_KEY_USAGE_CLIENT_AUTH, EXT_KEY_USAGE_SERVER_AUTH, KEY_USAGE_CERT_SIGN,
+};
 use enroll::ldap::{BoxFut, LdapError, User, UserLookup};
-use enroll::nodes::{revoke_node_cert, sign_node_cert, MOUNT_NODE};
+use enroll::nodes::{
+    ca_leaf, exact_eku, node_role_eku, revoke_node_cert, sign_node_cert, MOUNT_NODE,
+};
 use enroll::self_renew::lookup_issued;
 use enroll::vault::{Secret, Token, Vault};
 use enroll::vault_auth::{system_clock, VaultAuth};
@@ -759,15 +766,26 @@ async fn live(addr: String, tok: Token) {
     );
     b.clear();
 
-    // Node certificates (sign_on's issuer / validity / serial checks; the
-    // node roles' own SAN and shape checks in sign_node_cert), and the
-    // revoke of the node-worker one (Go's loop).
-    for (role, cn, nodeadm) in [
-        ("node-worker", "w1.node.portcullis.internal", false),
-        ("node-control", "hub.control", false),
-        ("node-cluster", "c1.cluster.portcullis.internal", true),
-        ("node-frontdoor", "frontdoor.control", true),
-        ("node-nodeadm", "nodeadm.control", true),
+    // Node certificates (sign_on's issuer, not-a-CA, exact-EKU, validity
+    // and serial checks; the node roles' own SAN checks in
+    // sign_node_cert), every role enroll signs, and the revoke of the
+    // node-worker one (Go's loop). Each leaf is measured: CA:false or no
+    // basicConstraints, no keyCertSign, and the EKUs pki.sh's flags give
+    // (client_flag=true; server_flag for worker, cluster and nodeadm) in
+    // Vault's own order, server auth first.
+    const SRV_CLI: &[i32] = &[EXT_KEY_USAGE_SERVER_AUTH, EXT_KEY_USAGE_CLIENT_AUTH];
+    const CLI: &[i32] = &[EXT_KEY_USAGE_CLIENT_AUTH];
+    for (role, cn, nodeadm, eku) in [
+        ("node-worker", "w1.node.portcullis.internal", false, SRV_CLI),
+        ("node-control", "hub.control", false, CLI),
+        (
+            "node-cluster",
+            "c1.cluster.portcullis.internal",
+            true,
+            SRV_CLI,
+        ),
+        ("node-frontdoor", "frontdoor.control", true, CLI),
+        ("node-nodeadm", "nodeadm.control", true, SRV_CLI),
     ] {
         let csr = support::pki::node_csr_pem(&support::pki::CsrOpts::cn(cn), &k);
         let res = must(
@@ -785,6 +803,24 @@ async fn live(addr: String, tok: Token) {
         let leaf = parse_presented(res.pem.as_bytes())
             .unwrap_or_else(|e| panic!("node PEM for {role}: {e}"));
         assert_eq!(leaf.subject.common_name, cn, "node {role}'s CN");
+        assert!(
+            !leaf.is_ca
+                && leaf.key_usage & KEY_USAGE_CERT_SIGN == 0
+                && leaf.ext_key_usage == eku
+                && leaf.unknown_ext_key_usage.is_empty()
+                && !ca_leaf(&leaf)
+                && exact_eku(&leaf, node_role_eku(role).unwrap()),
+            "node {role}: basicConstraints {} CA {}, key usage {:#x}, EKU {:?}, unknown {}, want EKU {eku:?}",
+            leaf.basic_constraints_valid,
+            leaf.is_ca,
+            leaf.key_usage,
+            leaf.ext_key_usage,
+            leaf.unknown_ext_key_usage.len()
+        );
+        println!(
+            "node {role}: basicConstraints {} CA {}, key usage {:#x}, EKU {:?}",
+            leaf.basic_constraints_valid, leaf.is_ca, leaf.key_usage, leaf.ext_key_usage
+        );
         if role == "node-worker" {
             must(
                 revoke_node_cert(&cfg, &op(), &res.serial, &support::pki::node_proof(false)).await,
@@ -797,6 +833,23 @@ async fn live(addr: String, tok: Token) {
             );
         }
     }
+
+    // node-link is the CLI's (root token), never enroll's: refused
+    // before Vault.
+    let csr = support::pki::node_csr_pem(&support::pki::CsrOpts::cn("link.control"), &k);
+    let r = sign_node_cert(
+        &cfg,
+        &op(),
+        "node-link",
+        "link.control",
+        &csr,
+        &support::pki::node_proof(false),
+    )
+    .await;
+    assert!(
+        matches!(&r, Err(OpError::Refused { status: 403, .. })),
+        "node-link through sign_node_cert: {r:?}"
+    );
 
     assert_eq!(
         proxy.bad.load(Ordering::SeqCst),

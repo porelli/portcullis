@@ -17,8 +17,9 @@
 //! Vault call, then the operation under the 15 s deadline
 //! ([`with_deadline`]) and Go's answer for its error ([`action_failed`]).
 //! pki_node is its own self-signed root: [`sign_node_cert`] checks Vault's
-//! answer with `sign_on` (issuer = pki_node's CA, validity, serial) and
-//! the node roles' SANs here; CSRs and certificates never reach a log.
+//! answer with `sign_on` (issuer = pki_node's CA, not a CA, exactly the
+//! role's extended key usages, validity, serial) and the node roles'
+//! SANs here; CSRs and certificates never reach a log.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -27,7 +28,10 @@ use gocompat::gotime::Time;
 use gocompat::http::server::{Body, Reply, Request};
 use gocompat::http::{Answer, Body as AnswerBody, Header};
 use gocompat::json::{Encoder, GoEncode, GoStr};
-use gocompat::x509::{parse_certificate, parse_csr, Curve, PublicKey};
+use gocompat::x509::{
+    parse_certificate, parse_csr, Cert, Curve, PublicKey, EXT_KEY_USAGE_CLIENT_AUTH,
+    EXT_KEY_USAGE_SERVER_AUTH, KEY_USAGE_CERT_SIGN,
+};
 use zeroize::Zeroizing;
 
 use crate::browsercert::{sign_on, SignWant};
@@ -67,6 +71,39 @@ pub const ROLE_NODE_NODEADM: &str = "node-nodeadm";
 pub const FRONTDOOR_CN: &str = "frontdoor.control";
 pub const NODEADM_CN: &str = "nodeadm.control";
 pub const NODEADM_SAN: &str = "nodeadm.portcullis-nodeadm.svc";
+
+/// Go `nodeRoleEKU` (nodes.go): the extended key usages
+/// scripts/lib/pki.sh's `_pki_write_node_roles` gives each role enroll
+/// signs (client_flag=true always, server_flag for node-worker,
+/// node-cluster and node-nodeadm), in Vault 2.2.2's order (server auth,
+/// then client auth). `None` for any other role (node-link included: the
+/// CLI signs it, never enroll).
+pub fn node_role_eku(role: &str) -> Option<&'static [i32]> {
+    const SERVER_CLIENT: &[i32] = &[EXT_KEY_USAGE_SERVER_AUTH, EXT_KEY_USAGE_CLIENT_AUTH];
+    const CLIENT: &[i32] = &[EXT_KEY_USAGE_CLIENT_AUTH];
+    match role {
+        ROLE_NODE_WORKER | ROLE_NODE_CLUSTER | ROLE_NODE_NODEADM => Some(SERVER_CLIENT),
+        ROLE_NODE_CONTROL | ROLE_NODE_FRONTDOOR => Some(CLIENT),
+        _ => None,
+    }
+}
+
+/// Go `caLeaf` (nodes.go): `c` could act as a CA — basicConstraints
+/// CA:true, or keyCertSign in its key usage.
+pub fn ca_leaf(c: &Cert) -> bool {
+    c.is_ca || c.key_usage & KEY_USAGE_CERT_SIGN != 0
+}
+
+/// Go `exactEKU` (nodes.go): `c`'s extended key usages are exactly `want`
+/// as a set (`want` has no repeats): each once, nothing else, no OID Go
+/// doesn't know. Vault's order isn't relied on.
+pub fn exact_eku(c: &Cert, want: &[i32]) -> bool {
+    if !c.unknown_ext_key_usage.is_empty() || c.ext_key_usage.len() != want.len() {
+        return false;
+    }
+    want.iter()
+        .all(|u| c.ext_key_usage.iter().filter(|h| *h == u).count() == 1)
+}
 
 /// The routes' patterns (invite.go:894-895).
 pub const ROUTE_NODE_SIGN: &str = "POST /internal/nodes/sign";
@@ -270,7 +307,8 @@ fn pem_cert(der: &[u8]) -> String {
 /// pki_node's CA (`ca_cert`), then `pki_node/sign/<role>` for `cn` with
 /// `NODE_TTL` (node-nodeadm adds its one fixed `alt_names` and
 /// `exclude_cn_from_sans`), the answer checked by `sign_on` (issuer =
-/// pki_node's CA, validity, serial; no client shape) and here: no IP,
+/// pki_node's CA, not a CA and exactly the role's extended key usages
+/// (`node_role_eku`), validity, serial; no client shape) and here: no IP,
 /// URI or email SAN, the DNS SANs none or exactly `[cn]`
 /// (`[NODEADM_SAN]`, and required, for node-nodeadm).
 pub async fn sign_node_cert(
@@ -282,6 +320,14 @@ pub async fn sign_node_cert(
     auth: &Authorized<NodeBearer>,
 ) -> Result<NodeCertResult, OpError> {
     check_node_request(role, cn, csr_pem.as_bytes(), auth)?;
+    // Every role check_node_request admits has its usages; any other is
+    // refused as check_node_request refuses it.
+    let Some(eku) = node_role_eku(role) else {
+        return Err(OpError::refuse(
+            403,
+            "only the node-worker and node-control roles are signed here",
+        ));
+    };
     let ca = ca_cert(cfg, ctx, MOUNT_NODE).await?;
     let mut extra: Vec<(&str, &[u8])> = Vec::new();
     let want_dns: Vec<String> = if role == ROLE_NODE_NODEADM {
@@ -305,6 +351,8 @@ pub async fn sign_node_cert(
         SignWant {
             ca: Some(&ca),
             client: false,
+            node: true,
+            eku,
         },
         &extra,
     )

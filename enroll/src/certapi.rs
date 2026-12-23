@@ -1292,6 +1292,8 @@ pub async fn sign_yubikey(
         SignWant {
             ca: Some(ca),
             client: true,
+            node: false,
+            eku: &[],
         },
         &[],
     )

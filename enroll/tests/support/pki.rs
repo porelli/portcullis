@@ -177,6 +177,10 @@ pub struct LeafOpts {
     pub leaf_ca: bool,
     /// The SAN extension as (critical, raw value), replacing `dns`.
     pub san: Option<(bool, Vec<u8>)>,
+    /// The key usage BIT STRING's contents; `None` = digitalSignature.
+    pub key_usage: Option<Vec<u8>>,
+    /// A basicConstraints extension as (critical, raw value).
+    pub basic_constraints: Option<(bool, Vec<u8>)>,
 }
 
 pub const EKU_CLIENT: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 3, 2];
@@ -189,6 +193,8 @@ impl Default for LeafOpts {
             eku: Some(vec![EKU_CLIENT.to_vec()]),
             leaf_ca: false,
             san: None,
+            key_usage: None,
+            basic_constraints: None,
         }
     }
 }
@@ -210,9 +216,13 @@ pub fn cert_with(c: &CertSpec, signer: &SigningKey, o: &LeafOpts) -> Vec<u8> {
         exts.push(ext(&[2, 5, 29, 19], true, &seq(&[&tlv(0x01, &[0xff])])));
         exts.push(ext(&[2, 5, 29, 15], true, &tlv(0x03, &[0x01, 0x06])));
     } else {
-        exts.push(ext(&[2, 5, 29, 15], true, &tlv(0x03, &[0x07, 0x80])));
+        let ku = o.key_usage.clone().unwrap_or_else(|| vec![0x07, 0x80]);
+        exts.push(ext(&[2, 5, 29, 15], true, &tlv(0x03, &ku)));
         if o.leaf_ca {
             exts.push(ext(&[2, 5, 29, 19], true, &seq(&[&tlv(0x01, &[0xff])])));
+        }
+        if let Some((critical, value)) = &o.basic_constraints {
+            exts.push(ext(&[2, 5, 29, 19], *critical, value));
         }
         if let Some(ekus) = &o.eku {
             let oids: Vec<Vec<u8>> = ekus.iter().map(|e| oid(e)).collect();
@@ -648,7 +658,19 @@ impl FakePki {
                     }
                     d
                 },
-                opts: LeafOpts::default(),
+                // The roles' usages (scripts/lib/pki.sh): client auth only,
+                // but server auth then client auth (Vault 2.2.2's order) for
+                // the node roles with server_flag=true.
+                opts: match (mount, rest) {
+                    (
+                        MOUNT_NODE,
+                        "sign/node-worker" | "sign/node-cluster" | "sign/node-nodeadm",
+                    ) => LeafOpts {
+                        eku: Some(vec![EKU_SERVER.to_vec(), EKU_CLIENT.to_vec()]),
+                        ..LeafOpts::default()
+                    },
+                    _ => LeafOpts::default(),
+                },
                 signer: None,
             };
             if let Some(l) = lie {

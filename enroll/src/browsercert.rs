@@ -102,6 +102,7 @@ use gocompat::gotime::Time;
 
 use crate::certapi::{vault_write, OpCtx, OpError};
 use crate::csr::{client_leaf, issued_by, same_key};
+use crate::nodes::{ca_leaf, exact_eku};
 use crate::self_renew::cert_serial;
 use crate::vault_auth::{Clock, VaultAuth};
 
@@ -164,6 +165,10 @@ pub struct SignWant<'a> {
     /// The client-cert / browser-cert roles' shape: `client_leaf` and
     /// exactly the SANs those roles make (`vault_cn_san`).
     pub client: bool,
+    /// A node role's shape (nodes.rs): not a CA (`ca_leaf`) and exactly
+    /// that role's extended key usages, `eku` (`exact_eku`).
+    pub node: bool,
+    pub eku: &'a [i32],
 }
 
 /// Go `oidSubjectAltName` (browsercert.go:331).
@@ -252,7 +257,8 @@ impl GoEncode for SignParams<'_> {
 /// and `want.ca` be set. Vault's answer is checked, not trusted, in Go's
 /// order: one certificate whose CN is `user`, whose key is the CSR's,
 /// issued by `want.ca`, for `want.client` a client leaf with exactly the
-/// roles' SANs, valid from at most now + 5 min to at most now + ttl +
+/// roles' SANs, for `want.node` not a CA and exactly the role's
+/// extended key usages, valid from at most now + 5 min to at most now + ttl +
 /// 5 min and not ended, and `serial_number` its serial. `ca_chain` items
 /// that parse are kept.
 #[allow(clippy::too_many_arguments)]
@@ -336,6 +342,16 @@ pub async fn sign_on(
     if want.client && !vault_cn_san(&leaf, user) {
         return Err(OpError::failed(format!(
             "vault sign on {mount}: the certificate names other alternative names"
+        )));
+    }
+    if want.node && ca_leaf(&leaf) {
+        return Err(OpError::failed(format!(
+            "vault sign on {mount}: vault returned a CA certificate"
+        )));
+    }
+    if want.node && !exact_eku(&leaf, want.eku) {
+        return Err(OpError::failed(format!(
+            "vault sign on {mount}: vault returned a certificate with the wrong key usage"
         )));
     }
     let now = instant_ns(Time::from_system_time(clock()));
@@ -688,6 +704,8 @@ pub async fn issue_browser_cert(
         SignWant {
             ca: Some(&ca),
             client: true,
+            node: false,
+            eku: &[],
         },
         &[],
     )
