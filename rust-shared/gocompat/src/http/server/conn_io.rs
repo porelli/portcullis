@@ -5,18 +5,54 @@
 //! `checkConnErrorWriter` server.go:4278), and the connection and request
 //! contexts (`context.WithCancel`).
 //!
-//! The socket is a tokio `TcpStream` used through `&self` (`try_read` /
-//! `readable`, `try_write` / `writable`), so the server loop can run Go's
-//! background read on it while a handler holds the reader (mod.rs).
+//! The socket is any [`Io`] stream (a tokio `TcpStream`, or wg's tunnel
+//! stream through `serve_conn`), shared behind a mutex that is only held
+//! within one poll, so the server loop can run Go's background read on it
+//! while a handler holds the reader (mod.rs).
+//!
+//! The deadlines are the socket's (`SetReadDeadline` /
+//! `SetWriteDeadline`), with the optional per-connection end that every
+//! deadline is clamped to (wg's status port `slotConn.clamp`,
+//! statusport.go:101).
 
+use std::future::poll_fn;
 use std::io;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::task::Poll;
 
-use tokio::net::TcpStream;
+use tokio::io::ReadBuf;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
+
+use super::{ErrorLog, Io};
+
+/// The connection's stream, shared by the reader stack and the server
+/// loop's background read (never locked across an await).
+#[derive(Clone)]
+pub(crate) struct Shared(pub(crate) Arc<Mutex<Box<dyn Io>>>);
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Shared")
+    }
+}
+
+impl Shared {
+    pub(crate) fn new(s: Box<dyn Io>) -> Self {
+        Shared(Arc::new(Mutex::new(s)))
+    }
+}
+
+/// The stream, whatever a panic elsewhere left in the mutex.
+pub(crate) fn lock_stream(s: &Shared) -> MutexGuard<'_, Box<dyn Io>> {
+    match s.0.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    }
+}
 
 /// Go `bufio.defaultBufSize` (bufio.go:19): the reader's buffer.
 pub(crate) const BUF_SIZE: usize = 4096;
@@ -170,7 +206,7 @@ fn cancel_inner(inner: &Arc<CtxInner>) {
 /// with the request-head read limit and the byte a background read kept.
 #[derive(Debug)]
 pub(crate) struct ConnReader {
-    pub(crate) stream: Arc<TcpStream>,
+    pub(crate) stream: Shared,
     /// `rwc.LocalAddr().String()` / `RemoteAddr().String()`, for Go's
     /// `*net.OpError` texts.
     laddr: String,
@@ -229,22 +265,27 @@ impl ConnReader {
                     return (0, Some(self.net_err("i/o timeout", true)));
                 }
             }
-            match self.stream.try_read(p) {
-                Ok(0) => return (0, Some(Err::Eof)),
-                Ok(n) => return (n, None),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return (0, Some(self.io_err(&e))),
-            }
-            let ready = match self.deadline {
-                Some(d) => match tokio::time::timeout_at(d, self.stream.readable()).await {
+            let read = poll_fn(|cx| {
+                let mut g = lock_stream(&self.stream);
+                let mut rb = ReadBuf::new(&mut *p);
+                match Pin::new(&mut **g).poll_read(cx, &mut rb) {
+                    Poll::Ready(Ok(())) => Poll::Ready(Ok(rb.filled().len())),
+                    Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                    Poll::Pending => Poll::Pending,
+                }
+            });
+            let res = match self.deadline {
+                Some(d) => match tokio::time::timeout_at(d, read).await {
                     Ok(r) => r,
                     Err(_) => return (0, Some(self.net_err("i/o timeout", true))),
                 },
-                None => self.stream.readable().await,
+                None => read.await,
             };
-            if let Err(e) = ready {
-                return (0, Some(self.io_err(&e)));
+            match res {
+                Ok(0) => return (0, Some(Err::Eof)),
+                Ok(n) => return (n, None),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return (0, Some(self.io_err(&e))),
             }
         }
     }
@@ -299,10 +340,24 @@ pub(crate) struct ConnIo {
     out: Zeroizing<Vec<u8>>,
     /// `conn.werr != nil`: a write to the socket failed.
     pub(crate) werr: bool,
+    /// The socket's write deadline (`SetWriteDeadline`; None = zero time).
+    write_deadline: Option<Instant>,
+    /// The per-connection end every deadline is clamped to (None = no
+    /// clamp).
+    end: Option<Instant>,
+    /// The server's `ErrorLog`.
+    pub(crate) log: ErrorLog,
 }
 
 impl ConnIo {
-    pub(crate) fn new(stream: Arc<TcpStream>, laddr: String, raddr: String, ctx: Ctx) -> Self {
+    pub(crate) fn new(
+        stream: Shared,
+        laddr: String,
+        raddr: String,
+        ctx: Ctx,
+        end: Option<Instant>,
+        log: ErrorLog,
+    ) -> Self {
         ConnIo {
             cr: ConnReader {
                 stream,
@@ -310,7 +365,9 @@ impl ConnIo {
                 raddr,
                 remain: 0,
                 has_byte: None,
-                deadline: None,
+                // boundedListener.Accept's SetDeadline(time.Time{}),
+                // clamped (statusport.go:85).
+                deadline: end,
                 ctx,
             },
             buf: Zeroizing::new(vec![0u8; BUF_SIZE]),
@@ -320,7 +377,50 @@ impl ConnIo {
             last_byte: None,
             out: Zeroizing::new(Vec::with_capacity(BUF_SIZE)),
             werr: false,
+            write_deadline: end,
+            end,
+            log,
         }
+    }
+
+    /// `slotConn.clamp` (statusport.go:101): a zero time or one after the
+    /// end is the end.
+    fn clamp(&self, t: Option<Instant>) -> Option<Instant> {
+        match (t, self.end) {
+            (_, None) => t,
+            (None, Some(e)) => Some(e),
+            (Some(t), Some(e)) => Some(t.min(e)),
+        }
+    }
+
+    /// `rwc.SetReadDeadline(t)` (None = the zero time).
+    pub(crate) fn set_read_deadline(&mut self, t: Option<Instant>) {
+        self.cr.deadline = self.clamp(t);
+    }
+
+    /// `rwc.SetWriteDeadline(t)` (None = the zero time).
+    pub(crate) fn set_write_deadline(&mut self, t: Option<Instant>) {
+        self.write_deadline = self.clamp(t);
+    }
+
+    /// Whether the connection has the per-connection clamp: wg's status
+    /// port wraps its connections (`slotConn`, statusport.go:95), and the
+    /// wrapper has no `CloseWrite`, so `closeWriteAndWait` sends no FIN
+    /// there.
+    pub(crate) fn has_close_write(&self) -> bool {
+        self.end.is_none()
+    }
+
+    /// `c.server.logf(…)` (server.go:3811): the standard logger, or
+    /// nothing with a discarding `ErrorLog`.
+    pub(crate) fn logf(&self, msg: &str) {
+        self.log.printf(msg);
+    }
+
+    /// `Shutdown(Write)` on the socket (`closeWrite`), the error ignored.
+    pub(crate) async fn shutdown_write(&mut self) {
+        let s = self.cr.stream.clone();
+        let _ = poll_fn(|cx| Pin::new(&mut **lock_stream(&s)).poll_shutdown(cx)).await;
     }
 
     /// Go `Reader.Buffered` (bufio.go:336).
@@ -575,7 +675,7 @@ impl ConnIo {
     /// The buffer is zeroed after the write either way.
     pub(crate) async fn flush(&mut self) {
         if !self.werr && !self.out.is_empty() {
-            let res = write_all(&self.cr.stream, &self.out).await;
+            let res = write_all(&self.cr.stream, &self.out, self.write_deadline).await;
             if res.is_err() {
                 self.werr = true;
                 self.cr.ctx.cancel();
@@ -587,7 +687,7 @@ impl ConnIo {
 
     /// `fmt.Fprintf(c.rwc, …)`: straight to the socket, the error ignored.
     pub(crate) async fn write_direct(&mut self, p: &[u8]) {
-        let _ = write_all(&self.cr.stream, p).await;
+        let _ = write_all(&self.cr.stream, p, self.write_deadline).await;
     }
 }
 
@@ -608,16 +708,35 @@ pub(crate) fn zeroizing_extend(b: &mut Zeroizing<Vec<u8>>, p: &[u8]) {
 }
 
 /// Every byte of `p` to the socket (Go's `netFD.Write` loops on short
-/// writes); no write deadline (enroll's servers set no `WriteTimeout`).
-pub(crate) async fn write_all(stream: &TcpStream, mut p: &[u8]) -> io::Result<()> {
-    while !p.is_empty() {
-        match stream.try_write(p) {
-            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-            Ok(n) => p = p.get(n..).unwrap_or_default(),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => stream.writable().await?,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
+/// writes), then the stream flushed; past `deadline` (the socket's write
+/// deadline) it fails with a timeout.
+pub(crate) async fn write_all(
+    stream: &Shared,
+    p: &[u8],
+    deadline: Option<Instant>,
+) -> io::Result<()> {
+    let timeout = || io::Error::from(io::ErrorKind::TimedOut);
+    // Go's prepareWrite: a passed deadline fails before any byte.
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return Err(timeout());
     }
-    Ok(())
+    let all = async {
+        let mut p = p;
+        while !p.is_empty() {
+            let n = poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_write(cx, p)).await;
+            match n {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                Ok(n) => p = p.get(n..).unwrap_or_default(),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        poll_fn(|cx| Pin::new(&mut **lock_stream(stream)).poll_flush(cx)).await
+    };
+    match deadline {
+        Some(d) => tokio::time::timeout_at(d, all)
+            .await
+            .unwrap_or_else(|_| Err(timeout())),
+        None => all.await,
+    }
 }
