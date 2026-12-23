@@ -31,9 +31,11 @@ use std::time::{Duration, Instant};
 
 use common::{load_obj, unhex, Mismatches};
 use gocompat::http::server::{
-    self, Body, Config, Ctx, ErrorLog, Handler, HandlerFuture, Request, ServerOptions,
+    self, Body, Config, Ctx, ErrorLog, Handler, HandlerFuture, Hijacked, Reply, Request,
+    ServerOptions,
 };
 use gocompat::http::{Answer, Header};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
@@ -46,12 +48,50 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// wg/gocompat_http_oracle_test.go probeWG (its hijack cases are G-W2's).
+/// The hijack callback of the probe: Go's `conn.Write(200 line)` then
+/// `io.Copy(conn, brw.Reader)` (the buffered bytes, then the socket) and
+/// `conn.Close()`.
+fn echo_hijack(h: Hijacked) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let Hijacked {
+            mut stream,
+            buffered,
+        } = h;
+        if stream
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await
+            .is_err()
+        {
+            return;
+        }
+        if !buffered.is_empty() && stream.write_all(&buffered).await.is_err() {
+            return;
+        }
+        let mut buf = vec![0u8; 32 << 10];
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if stream.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = stream.shutdown().await;
+    })
+}
+
+/// wg/gocompat_http_oracle_test.go probeWG.
 struct Probe;
 
 impl Handler for Probe {
     fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
         Box::pin(async move {
+            if req.method == b"CONNECT" && req.host == b"hijack.test:1" {
+                body.hijack(Box::new(echo_hijack));
+                return Reply::default();
+            }
             if req.method == b"CONNECT" {
                 let mut h = Header::new();
                 h.set(b"Connection", b"close");
@@ -196,7 +236,9 @@ fn run_client(addr: &str, steps: Vec<Step>, wait: u64) -> (Vec<u8>, String, i64,
         if left.is_zero() {
             break "open";
         }
-        r.set_read_timeout(Some(left)).unwrap();
+        // macOS refuses SO_RCVTIMEO on a connection the peer already
+        // closed (EINVAL); the read then ends at once anyway.
+        let _ = r.set_read_timeout(Some(left));
         match r.read(&mut buf) {
             Ok(0) => break "eof",
             Ok(n) => out.extend_from_slice(&buf[..n]),
@@ -235,14 +277,7 @@ impl Write for Sink {
 #[test]
 fn http_server_wg_vectors() {
     let v = load_obj("http_server_wg.json");
-    // The hijack cases need G-W2.
-    let cases: Vec<_> = v["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|c| !c["name"].as_str().unwrap().contains("/connect_hijack"))
-        .cloned()
-        .collect();
+    let cases = v["cases"].as_array().unwrap().clone();
     let sink = Sink::default();
     gocompat::log::set_output(Some(Box::new(sink.clone())));
     let handles: Vec<_> = cases
@@ -295,6 +330,54 @@ fn http_server_wg_vectors() {
         }
     }
     m.finish("http_server_wg");
+}
+
+/// Hands the hijack's `buffered` bytes back on a channel.
+struct Grab(Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>);
+
+impl Handler for Grab {
+    fn serve<'a, 'c: 'a>(&'a self, _req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
+        let tx = self.0.lock().unwrap().take();
+        Box::pin(async move {
+            body.hijack(Box::new(move |h: Hijacked| {
+                Box::pin(async move {
+                    let Hijacked {
+                        mut stream,
+                        buffered,
+                    } = h;
+                    if let Some(tx) = tx {
+                        tx.send(buffered).unwrap();
+                    }
+                    // The rest of the client's bytes come from the stream.
+                    let mut rest = Vec::new();
+                    let _ = stream.read_to_end(&mut rest).await;
+                    let _ = stream.write_all(&rest).await;
+                    let _ = stream.shutdown().await;
+                })
+            }));
+            Reply::default()
+        })
+    }
+}
+
+/// A hijack carries the bytes the server read past the CONNECT (Go's
+/// `brw.Reader`), and the stream the later ones, in order; nothing of the
+/// handler's Reply is written.
+#[test]
+fn hijack_carries_buffered_bytes() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let addr = start("link", Arc::new(Grab(Mutex::new(Some(tx)))));
+    let mut c = TcpStream::connect(&addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c.write_all(b"CONNECT x.test:1 HTTP/1.1\r\nHost: x.test:1\r\n\r\nPIPELINED")
+        .unwrap();
+    let buffered = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(buffered, b"PIPELINED");
+    c.write_all(b"-AFTER").unwrap();
+    c.shutdown(Shutdown::Write).unwrap();
+    let mut out = Vec::new();
+    c.read_to_end(&mut out).unwrap();
+    assert_eq!(out, b"-AFTER");
 }
 
 /// Keep-alive off (the status port): two pipelined requests get one

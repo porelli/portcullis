@@ -417,6 +417,24 @@ impl ConnIo {
         self.log.printf(msg);
     }
 
+    /// Go `conn.hijackLocked` (server.go:318) once the background read
+    /// stopped: the stream and what the bufio reader holds (its buffered
+    /// bytes, then the background byte: `bufr.Peek(Buffered()+1)`). None
+    /// when the stream is still shared (never: the server loop holds the
+    /// only handle by then).
+    pub(crate) fn into_hijacked(mut self) -> Option<(Box<dyn Io>, Vec<u8>)> {
+        let mut buffered = self.window(self.buffered()).to_vec();
+        if let Some(b) = self.cr.has_byte.take() {
+            buffered.push(b);
+        }
+        let m = Arc::try_unwrap(self.cr.stream.0).ok()?;
+        let stream = match m.into_inner() {
+            Ok(s) => s,
+            Err(p) => p.into_inner(),
+        };
+        Some((stream, buffered))
+    }
+
     /// `Shutdown(Write)` on the socket (`closeWrite`), the error ignored.
     pub(crate) async fn shutdown_write(&mut self) {
         let s = self.cr.stream.clone();
