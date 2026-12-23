@@ -20,7 +20,7 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 | `main` (main.go): `os.Exit(cli(os.Args[1:], …))`, `os.Args` as bytes | `src/main.rs` `main` (`OsStringExt::into_vec`), `cli::run` | `tests/cli.rs::cli_usage_exit_2` |
 | `cli` (main.go): the `usage` text, help, the unknown-command refusal | `cli::run`, `cli::USAGE` (Task 1); the subcommands fail closed until Task 7 | `tests/cli.rs::cli_usage_exit_2` |
 | `loadConfig`, `edgeLimits`, `linkConfig` (main.go) | `config` — TODO (Task 7) | |
-| internal/vpndoc | `vpndoc`, `watch` — TODO (Task 5) | |
+| internal/vpndoc (`ParseAt` / `Parse`, `checkShape`, `validate`, `ParseKey`, `Load`, `Device`, `ProviderOf`, `ProviderByID`, `Fresh`, `Valid`, `BuiltinPeers`, `Watcher`; the package-global `reserved` + `Reserve` → the value `Reserved::new(core)`; `Parse`'s clock → the caller's `now`) | `vpndoc` (`parse_at`, `parse_key`, `load`, `Doc`, `Provider`, `Reserved`, `Watcher`), `watch` (`Stamp::of`, `run`: Go's `statStamp` + the poll loop, shared with linkdoc in Task 6) | `tests/vpndoc.rs`, `tests/watch.rs`; vectors `vpndoc_parse.json` (7342 cases), `vpndoc_lookup.json` (247 documents) from `internal/vpndoc/oracle_test.go` |
 | internal/linkdoc | `linkdoc` — TODO (Task 6) | |
 | internal/status | `status` — TODO (Task 7) | |
 | internal/tunnel | `tunnel` — TODO (keys Task 7, device loop Task 8) | |
@@ -96,16 +96,16 @@ Rust column `TODO` until its task ports it.
 | `TestSyncPeersDiff` | TODO |
 | `TestTunnelRoundTrip` | TODO |
 | `TestTwoStacksIsolated` | TODO |
-| `TestHubAlignedRules` | TODO |
+| `TestHubAlignedRules` | `tests/vpndoc.rs::test_hub_aligned_rules` |
 | `TestMain` | n/a: Go's `testing.M` entry (pins vpndoc's clock for its tests), no behaviour of its own; the Rust tests pass the clock (Task 5) |
-| `TestParseRefusals` | TODO |
-| `TestProviderFromIngress` | TODO |
-| `TestProviderOf` | TODO |
-| `TestReservedRanges` | TODO |
-| `TestSourceRules` | TODO |
-| `TestStaleAfterRules` | TODO |
-| `TestVectors` | TODO |
-| `TestWatcher` | TODO (Task 5 vpndoc, Task 6 linkdoc: two Go tests of that name) |
+| `TestParseRefusals` | `tests/vpndoc.rs::test_parse_refusals` |
+| `TestProviderFromIngress` | `tests/vpndoc.rs::test_provider_from_ingress` |
+| `TestProviderOf` | `tests/vpndoc.rs::test_provider_of` |
+| `TestReservedRanges` | `tests/vpndoc.rs::test_reserved_ranges` |
+| `TestSourceRules` | `tests/vpndoc.rs::test_source_rules` |
+| `TestStaleAfterRules` | `tests/vpndoc.rs::test_stale_after_rules` |
+| `TestVectors` | `tests/vpndoc.rs::test_vectors` (+ `vpndoc_parse_vectors`, `vpndoc_lookup_vectors`, `errors_name_paths_never_values`) |
+| `TestWatcher` | PARTIAL (Task 6 linkdoc: its TestWatcher) vpndoc's: `tests/watch.rs::test_watcher` (+ `stamp_missing_error_and_change`, `run_first_poll_and_changes_only`) |
 | `TestGenkeyTLSAndLinkCSR` | TODO |
 | `TestHealthcheckAndStatus` | TODO |
 | `TestLinkRoleStatus` | TODO |
@@ -128,7 +128,45 @@ evidence for the choice and the interop proof are recorded here in Task 8.
 
 The differences accepted as deny-side (spec "Allow and deny": Rust refuses
 where Go refuses, with identical side effects) are listed here as each task
-records them. None yet.
+records them. None yet (Task 5: vpndoc's accept set, derived maps and
+error texts equal Go's on every vector; no deny-side class).
+
+## Cross-reader differences
+
+Where wg's Go reader (internal/vpndoc) and the shared vector file's
+expectation disagree (`tests/vpn_json_vectors.json`, a byte copy of the
+Hub's; its `want` is the Hub reader's error text or `ok`). Pre-existing,
+not part of the port: the Rust reader follows Go. `tests/vpndoc.rs::
+test_vectors` pins both lists, so a new difference fails.
+
+- **Decisions (accept / refuse, allow / deny, peers): none.** All 63
+  vectors agree.
+- **Texts only** (both refuse; Go's error doesn't contain the Hub's
+  `want`):
+
+  | Vector | `want` (Hub) | Go's error |
+  |--------|--------------|------------|
+  | unknown top-level key | `unknown field` | `vpn.json: $: unknown key "extra"` |
+  | unknown device key | `unknown field` | `vpn.json: $.devices[0]: unknown key "owner"` |
+  | missing builtin with a builtin provider | `missing builtin` | `vpn.json: providers: builtin provider without a builtin section` |
+  | device of an unknown provider | `unknown provider` | `vpn.json: devices[2].provider: not a provider of the file` |
+  | not JSON | `unexpected EOF` | `vpn.json: $: malformed object` |
+  | hook provider without stale_after | `no stale_after` | `vpn.json: providers[1]: a hook provider needs refreshed_at and stale_after` |
+  | hook provider with a null stale_after | `no stale_after` | `vpn.json: providers[1]: a hook provider needs refreshed_at and stale_after` |
+  | stale_after not after refreshed_at | `not after` | `vpn.json: providers[1].stale_after: not within 30m0s after refreshed_at` |
+  | hook stale window over 30 min | `30 min` | `vpn.json: providers[1].stale_after: not within 30m0s after refreshed_at` |
+
+Go accepts these (allow side, so ported exactly and pinned in
+`vpndoc_parse.json`; raised to the controller, not changed):
+
+- two built-in peers whose `public_key` strings differ only by CR / LF
+  (Go's base64 decoder skips them) but decode to the same key: the
+  duplicate-key check compares the strings (`peer_key/same-bytes-newline`);
+- a document followed by `}` or `]` (`Decoder.More` is false there, so no
+  "trailing data"; `trailing/}`, `trailing/]`, `trailing/]]`);
+- a time with JSON escapes (`"2026-11-13T11\u003a00:00Z"`) or a comma
+  before the fraction (`…:00,5Z`): Go 1.27's jsonv2-backed decode unquotes
+  the string and uses `time.Parse(RFC3339)` (`time/valid_until/…`).
 
 ## Transport class
 
