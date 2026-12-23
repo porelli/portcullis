@@ -20,7 +20,7 @@ use common::b64decode;
 use common::html_view::{compare_csp, project, projection_diff};
 use group_gate::impersonation::ImpSession;
 use group_gate::pages::{
-    app_name, b64encode, form_action, html_escape, methods_html, page_style_hash, portal_csp,
+    app_name, b64encode, form_action, html_escape, impersonation_stop_url, methods_html, page_style_hash, portal_csp,
     render_banner, render_certificate_page, render_deny_page, render_ended_page, render_needs_page,
     render_portal, render_signed_out_page, render_signin_unavailable_page, render_signout_page,
     render_site_bar, render_stepup_page, render_vpn_page, safe_url, signed_out_csp, signin_csp,
@@ -249,11 +249,12 @@ fn constants_and_csp_match_python() {
 const NO_SHEET_YET: &[&str] = &["vpn", "deny"];
 
 /// The page kinds drawn in the shared style so far (Plan 10a Task 3: the
-/// sign-in pages; Tasks 4–5 add portal, vpn and deny).
+/// sign-in pages; Task 4 the portal; Task 5 adds vpn and deny).
 const RESTYLED: &[&str] = &[
     "certificate",
     "ended",
     "needs",
+    "portal",
     "signed_out",
     "signin_unavailable",
     "signout",
@@ -493,6 +494,9 @@ fn gate_pages_are_script_free() {
             let got = render_banner(&session(&c["rec"]), c["now"].as_f64().unwrap(), domain);
             assert_eq!(script_problem(&got), None, "render_banner({})", c["rec"]);
         }
+        for c in d["site_bar"].as_array().unwrap() {
+            assert_eq!(script_problem(&site_bar_of(c, domain)), None, "site bar {c}");
+        }
     }
     // The checker itself.
     for bad in [
@@ -577,8 +581,199 @@ fn uses_the_new_classes_only() {
             let old = old_classes(&got);
             assert!(old.is_empty(), "render_banner({}): {old:?}", c["rec"]);
         }
+        for c in d["site_bar"].as_array().unwrap() {
+            let got = site_bar_of(c, domain);
+            let old = old_classes(&got);
+            assert!(old.is_empty(), "site bar {c}: {old:?}");
+            assert!(!got.contains("class=\"btn\""), "site bar {c}");
+        }
     }
     assert_eq!(old_classes("<a class=\"pc-btn btn\">x</a>").len(), 1);
+}
+
+/// The site bar of a `site_bar` vector case on `domain`.
+fn site_bar_of(c: &Value, domain: &str) -> String {
+    render_site_bar(
+        s(&c["user"]),
+        domain,
+        c["admin"].as_bool().unwrap(),
+        c["impersonated"].as_bool().unwrap(),
+        s(&c["current"]),
+    )
+}
+
+/// A fragment parsed as a browser does (inside `<body>`).
+fn fragment(html: &str) -> Html {
+    Html::parse_document(&format!("<body>{html}</body>"))
+}
+
+/// Plan 10a Task 4: every `portal` and `site_bar` vector case shows what
+/// Python's showed (the projection: words, ids, links, forms, hooks).
+#[test]
+fn portal_and_site_bar_show_the_same() {
+    let (mut portals, mut bars) = (0usize, 0usize);
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["portal"].as_array().unwrap() {
+            let apps = apps_of(s(&c["apps"]));
+            let groups: BTreeSet<String> = strings(&c["groups"]).into_iter().collect();
+            let got = render_portal(
+                s(&c["user"]),
+                &groups,
+                apps.as_deref(),
+                domain,
+                &strings(&c["domains"]),
+                s(&c["banner"]),
+                c["impersonated"].as_bool().unwrap(),
+            );
+            check_page(
+                got,
+                &c["page"],
+                &format!("render_portal on {domain:?}: {}", s(&c["apps"])),
+            );
+            portals += 1;
+        }
+        for c in d["site_bar"].as_array().unwrap() {
+            let got = site_bar_of(c, domain);
+            same_fragment(&got, s(&c["html"]), &format!("render_site_bar {c}"));
+            bars += 1;
+        }
+    }
+    assert!(portals > 100, "{portals} portal cases");
+    assert!(bars > 100, "{bars} site bar cases");
+}
+
+/// Plan 10a Task 4: the bar's `#site-nav` marks exactly the current site
+/// (`aria-current="page"`, no class on the links); a current site the
+/// bar doesn't show (`other`, the Hub for a non-admin) marks none.
+#[test]
+fn site_bar_marks_the_current_site() {
+    let links = Selector::parse("header.pc-top nav.pc-nav#site-nav a").unwrap();
+    let current = Selector::parse("#site-nav a[aria-current=page]").unwrap();
+    let mut marked = 0usize;
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["site_bar"].as_array().unwrap() {
+            let doc = fragment(&site_bar_of(c, domain));
+            let shown: Vec<&str> = doc
+                .select(&links)
+                .map(|a| {
+                    assert_eq!(a.value().attr("class"), None, "{c}: a class on a site");
+                    a.value().attr("data-site").unwrap()
+                })
+                .collect();
+            let mut want = vec!["portal"];
+            if c["admin"].as_bool().unwrap() {
+                want.push("hub");
+            }
+            want.extend(["people", "signin"]);
+            assert_eq!(shown, want, "{c}");
+            let here: Vec<&str> = doc
+                .select(&current)
+                .map(|a| a.value().attr("data-site").unwrap())
+                .collect();
+            let cur = s(&c["current"]);
+            if want.contains(&cur) {
+                assert_eq!(here, [cur], "{c}");
+                marked += 1;
+            } else {
+                assert!(here.is_empty(), "{c}: {here:?}");
+            }
+        }
+    }
+    assert!(marked > 50, "{marked} bars with a current site");
+    for p in vector_pages() {
+        if p.kind != "portal" {
+            continue;
+        }
+        let doc = Html::parse_document(&own_markup(&p));
+        let here: Vec<&str> = doc
+            .select(&current)
+            .map(|a| a.value().attr("data-site").unwrap())
+            .collect();
+        assert_eq!(here, ["portal"], "portal on {:?}", p.domain);
+    }
+}
+
+/// Plan 10a Task 4: while impersonated, Sign out (`#pn-sign-out`) is the
+/// Stop link (`impersonation_stop_url`) and the bar has no form; else it
+/// is the POST form's button. Both `pc-btn pc-btn--sm` with the logout
+/// icon.
+#[test]
+fn impersonated_bar_has_no_form() {
+    let out = Selector::parse("header.pc-top div.pc-who #pn-sign-out").unwrap();
+    let form = Selector::parse("form").unwrap();
+    let icon = Selector::parse("#pn-sign-out > svg.ic").unwrap();
+    let (mut imp, mut own) = (0usize, 0usize);
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["site_bar"].as_array().unwrap() {
+            let doc = fragment(&site_bar_of(c, domain));
+            let els: Vec<_> = doc.select(&out).collect();
+            assert_eq!(els.len(), 1, "{c}");
+            let el = els[0].value();
+            assert_eq!(el.attr("class"), Some("pc-btn pc-btn--sm"), "{c}");
+            assert_eq!(doc.select(&icon).count(), 1, "{c}: the logout icon");
+            if c["impersonated"].as_bool().unwrap() {
+                assert_eq!(el.name(), "a", "{c}");
+                assert_eq!(
+                    el.attr("href"),
+                    Some(impersonation_stop_url(domain).as_str()),
+                    "{c}"
+                );
+                assert_eq!(doc.select(&form).count(), 0, "{c}: a form");
+                imp += 1;
+            } else {
+                assert_eq!(el.name(), "button", "{c}");
+                let forms: Vec<_> = doc.select(&form).collect();
+                assert_eq!(forms.len(), 1, "{c}");
+                assert_eq!(forms[0].value().attr("method"), Some("post"), "{c}");
+                own += 1;
+            }
+        }
+    }
+    assert!(imp > 10 && own > 10, "{imp} impersonated, {own} own");
+}
+
+/// Plan 10a Task 4: the Hub link (bar) and the Administration panel
+/// (portal) only for admins.
+#[test]
+fn hub_link_only_for_admins() {
+    let hub = Selector::parse("#site-nav a[data-site=hub]").unwrap();
+    let panels = Selector::parse("main .pc-panels section.pc-card h2.pc-h2").unwrap();
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["site_bar"].as_array().unwrap() {
+            let doc = fragment(&site_bar_of(c, domain));
+            let admin = c["admin"].as_bool().unwrap();
+            assert_eq!(doc.select(&hub).count(), usize::from(admin), "{c}");
+        }
+        for c in d["portal"].as_array().unwrap() {
+            let apps = apps_of(s(&c["apps"]));
+            let groups: BTreeSet<String> = strings(&c["groups"]).into_iter().collect();
+            let Ok(page) = render_portal(
+                s(&c["user"]),
+                &groups,
+                apps.as_deref(),
+                domain,
+                &strings(&c["domains"]),
+                "",
+                c["impersonated"].as_bool().unwrap(),
+            ) else {
+                continue;
+            };
+            let admin = groups.contains("lldap_admin");
+            let doc = Html::parse_document(&page);
+            assert_eq!(doc.select(&hub).count(), usize::from(admin), "{c}");
+            let titles: Vec<String> = doc.select(&panels).map(|h| h.text().collect()).collect();
+            let want: &[&str] = if admin {
+                &["Administration", "Your account"]
+            } else {
+                &["Your account"]
+            };
+            assert_eq!(titles, want, "{c}");
+        }
+    }
 }
 
 /// Plan 10a Task 2: every vector page with a style sheet has exactly one

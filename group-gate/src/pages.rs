@@ -404,7 +404,12 @@ pub fn signout_form(domain: &str, label: &str, el_id: &str, cls: &str) -> String
     )
 }
 
-/// `render_site_bar(user, domain, admin, impersonated, current)`.
+/// `render_site_bar(user, domain, admin, impersonated, current)`, drawn
+/// as gate.html's site bar (`b10.py`'s `site_bar()`): `header.pc-top` with
+/// the brand (the mark and the domain, a link to the portal), the sites
+/// (`nav.pc-nav#site-nav`; the current one `aria-current="page"`) and
+/// `div.pc-who`: who is signed in and Sign out (`#pn-sign-out`: the POST
+/// form, or the Stop link while impersonated).
 pub fn render_site_bar(
     user: &str,
     domain: &str,
@@ -423,22 +428,25 @@ pub fn render_site_bar(
     for (k, t, u) in &links {
         let here = *k == current;
         nav.push_str(&format!(
-            "<a class=\"pn-link{}\" data-site=\"{k}\" href=\"{}\"{}>{t}</a>",
-            if here { " pn-current" } else { "" },
+            "<a data-site=\"{k}\" href=\"{}\"{}>{t}</a>",
             html_escape(u),
             if here { " aria-current=\"page\"" } else { "" }
         ));
     }
     let out = if impersonated {
         format!(
-            "<a class=\"pn-signout-btn\" id=\"pn-sign-out\" href=\"{}\">Sign out</a>",
-            html_escape(&impersonation_stop_url(domain))
+            "<a class=\"pc-btn pc-btn--sm\" id=\"pn-sign-out\" href=\"{}\">{}Sign out</a>",
+            html_escape(&impersonation_stop_url(domain)),
+            small_icon(icons::LOGOUT)
         )
     } else {
-        signout_form(domain, "Sign out", "pn-sign-out", "pn-signout-btn")
+        signout_form(domain, "Sign out", "pn-sign-out", "pc-btn pc-btn--sm")
     };
     format!(
-        "<div class=\"pn-bar\"><nav class=\"pn-nav\" aria-label=\"Portcullis sites\">{nav}</nav><div class=\"pn-account\"><span class=\"pn-user\">Signed in as <strong>{}</strong></span>{out}</div></div>",
+        "<header class=\"pc-top\"><a class=\"pc-brand\" href=\"{}\">{}{}</a><nav class=\"pc-nav\" id=\"site-nav\" aria-label=\"Portcullis sites\">{nav}</nav><div class=\"pc-who\"><span class=\"pc-who-l\">Signed in as <b>{}</b></span>{out}</div></header>",
+        html_escape(&format!("https://{domain}/")),
+        *MARK_HTML,
+        html_escape(domain),
         html_escape(user)
     )
 }
@@ -500,19 +508,35 @@ fn portal_card(
         _ => str_or(a.get("id"), ""),
     };
     Ok(Some(format!(
-        "<li class=\"card\"><h3><span aria-hidden=\"true\">{}</span> {}</h3>{content}</li>",
+        "<li class=\"pc-tile\"><h3><span class=\"em\" aria-hidden=\"true\">{}</span> {}</h3>{content}</li>",
         html_escape(&icon),
         html_escape(&name)
     )))
 }
 
-fn plain_list(items: &[(&str, String)]) -> String {
-    let mut out = String::from("<ul class=\"plain\">");
-    for (t, u) in items {
-        out.push_str(&format!("<li><a href=\"{}\">{t}</a></li>", html_escape(u)));
+/// A portal panel's links (`ul.pc-links`): each `(icon, label, url)` an
+/// icon (a constant from `icons`), the escaped label and the `ext` icon.
+fn plain_list(items: &[(&str, &str, String)]) -> String {
+    let mut out = String::from("<ul class=\"pc-links\">");
+    for (icon, t, u) in items {
+        out.push_str(&format!(
+            "<li><a href=\"{}\">{icon}{}{}</a></li>",
+            html_escape(u),
+            html_escape(t),
+            small_icon(icons::EXT)
+        ));
     }
     out.push_str("</ul>");
     out
+}
+
+/// A portal panel: `section.pc-card` with an `h2.pc-h2` and its links.
+fn portal_panel(title: &str, items: &[(&str, &str, String)]) -> String {
+    format!(
+        "<section class=\"pc-card\"><h2 class=\"pc-h2\">{}</h2>{}</section>",
+        html_escape(title),
+        plain_list(items)
+    )
 }
 
 /// `render_portal(user, groups, apps, domain, domains, banner,
@@ -533,55 +557,50 @@ pub fn render_portal(
         }
     }
     let app_html = if apps.is_none() {
-        "<p class=\"muted\">The app list is not available yet.</p>".to_string()
+        format!(
+            "<div class=\"pc-empty\">{}The app list is not available yet.</div>",
+            icons::HOURGLASS
+        )
     } else if !cards.is_empty() {
-        format!("<ul class=\"grid\">{}</ul>", cards.concat())
+        format!("<ul class=\"pc-tiles\">{}</ul>", cards.concat())
     } else {
-        "<p class=\"muted\">No apps are available to you yet.</p>".to_string()
+        format!(
+            "<div class=\"pc-empty\">{}No apps are available to you yet.</div>",
+            icons::BOXES
+        )
     };
     let own = [
-        ("People", format!("https://people.{domain}/")),
-        ("Sign-in methods", format!("https://people.{domain}/signin")),
+        (icons::USERS, "People", format!("https://people.{domain}/")),
+        (
+            icons::FINGERPRINT,
+            "Sign-in methods",
+            format!("https://people.{domain}/signin"),
+        ),
     ];
     let is_admin = groups.contains("lldap_admin");
-    let e_domain = html_escape(domain);
-    let mut page = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>{e_domain}</title>{}<style>{PAGE_CSS}</style></head><body>{banner}<main class=\"container\">",
-        *FAVICON_LINK
+    let mut main = format!(
+        "<div class=\"pc-head\"><h1>Apps</h1></div>{app_html}<div class=\"pc-panels\">"
     );
-    page.push_str(&render_site_bar(
-        user,
-        domain,
-        is_admin,
-        impersonated,
-        "portal",
-    ));
-    page.push_str(&format!(
-        "<header><h1>{}{e_domain}</h1></header><section><h2>Apps</h2>{app_html}</section>",
-        *MARK_HTML
-    ));
     if is_admin {
         let admin = [
             (
-                "Hub (apps, users &amp; marketplace)",
+                icons::SHIELD,
+                "Hub (apps, users & marketplace)",
                 format!("https://hub.{domain}/"),
             ),
             (
+                icons::KEY,
                 "Keycloak (realm console)",
                 format!("https://auth.{domain}/admin/portcullis/console/"),
             ),
-            ("Traefik", format!("https://traefik.{domain}/")),
+            (icons::SERVER, "Traefik", format!("https://traefik.{domain}/")),
         ];
-        page.push_str(&format!(
-            "<section class=\"panel\"><h2>Administration</h2>{}</section>",
-            plain_list(&admin)
-        ));
+        main.push_str(&portal_panel("Administration", &admin));
     }
-    page.push_str(&format!(
-        "<section class=\"panel\"><h2>Your account</h2>{}</section></main></body></html>",
-        plain_list(&own)
-    ));
-    Ok(page)
+    main.push_str(&portal_panel("Your account", &own));
+    main.push_str("</div>");
+    let bar = render_site_bar(user, domain, is_admin, impersonated, "portal");
+    Ok(document(domain, banner, &bar, &main, true, false))
 }
 
 /// `app_name(host)` over `load_portal_apps()`'s apps: the name of the
