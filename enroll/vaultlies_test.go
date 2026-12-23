@@ -193,17 +193,125 @@ func TestSignOnRefusesVaultLies(t *testing.T) {
 	}
 }
 
+// nodeRoles: the five roles enroll signs, each with a CN it may hold,
+// whether nodeadm's bearer signs it, and its usages (scripts/lib/pki.sh:
+// client_flag=true, server_flag the 5th argument of _pki_write_node_role).
+var nodeRoles = []struct {
+	role, cn string
+	nodeadm  bool
+	server   bool
+}{
+	{roleNodeWorker, "w1.node.portcullis.internal", false, true},
+	{roleNodeControl, controlCN, false, false},
+	{roleNodeCluster, "c1.cluster.portcullis.internal", true, true},
+	{roleNodeFrontdoor, frontdoorCN, true, false},
+	{roleNodeNodeadm, nodeadmCN, true, true},
+}
+
+// nodeShapeLies: the leaves a node role must not take — a CA, or other
+// extended key usages than exactly the role's (server: client and
+// server auth, else client auth only).
+func nodeShapeLies(server bool) []vaultLie {
+	keep := func(f func(*x509.Certificate)) func(*fakePKI, string, *x509.Certificate) *fakeCA {
+		return func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA { f(tm); return nil }
+	}
+	const ca, usage = "vault returned a CA certificate", "vault returned a certificate with the wrong key usage"
+	eku := func(u ...x509.ExtKeyUsage) func(*x509.Certificate) {
+		return func(tm *x509.Certificate) { tm.ExtKeyUsage = u }
+	}
+	cs := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	if !server {
+		cs = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	other := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	if !server {
+		other = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	}
+	with := func(u ...x509.ExtKeyUsage) []x509.ExtKeyUsage {
+		return append(append([]x509.ExtKeyUsage{}, cs...), u...)
+	}
+	return []vaultLie{
+		{name: "a CA certificate", text: ca, mutate: keep(func(tm *x509.Certificate) { tm.IsCA, tm.BasicConstraintsValid = true, true })},
+		{name: "a CA certificate with path length 0", text: ca, mutate: keep(func(tm *x509.Certificate) {
+			tm.IsCA, tm.BasicConstraintsValid, tm.MaxPathLenZero = true, true, true
+		})},
+		{name: "keyCertSign", text: ca, mutate: keep(func(tm *x509.Certificate) { tm.KeyUsage |= x509.KeyUsageCertSign })},
+		{name: "keyCertSign and CA:false", text: ca, mutate: keep(func(tm *x509.Certificate) {
+			tm.KeyUsage |= x509.KeyUsageCertSign
+			tm.BasicConstraintsValid = true
+		})},
+		{name: "server auth only", text: usage, mutate: keep(eku(x509.ExtKeyUsageServerAuth))},
+		{name: "the other role shape", text: usage, mutate: keep(eku(other...))},
+		{name: "an extra extended key usage", text: usage, mutate: keep(eku(with(x509.ExtKeyUsageCodeSigning)...))},
+		{name: "any extended key usage", text: usage, mutate: keep(eku(with(x509.ExtKeyUsageAny)...))},
+		{name: "any extended key usage only", text: usage, mutate: keep(eku(x509.ExtKeyUsageAny))},
+		{name: "an unknown extended key usage", text: usage, mutate: keep(func(tm *x509.Certificate) {
+			tm.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 2, 3, 4}}
+		})},
+		{name: "client auth twice", text: usage, mutate: keep(eku(with(x509.ExtKeyUsageClientAuth)...))},
+		{name: "no extended key usage", text: usage, mutate: keep(eku())},
+	}
+}
+
 func TestNodeSignRefusesVaultLies(t *testing.T) {
 	ctx := context.Background()
-	for _, l := range vaultLies(t) {
-		if !l.generic {
-			continue
+	for _, r := range nodeRoles {
+		lies := nodeShapeLies(r.server)
+		for _, l := range vaultLies(t) {
+			if l.generic {
+				lies = append(lies, l)
+			}
 		}
-		fp, cfg := nodeFakePKI(t)
-		fp.setLie(mountNode, l)
-		_, err := cfg.signNodeCert(ctx, "node-worker", "w1.node.portcullis.internal",
-			makeNodeCSR(t, csrOpts{cn: "w1.node.portcullis.internal"}), false)
-		refusedLie(t, "node", l, mountNode, err)
+		for _, l := range lies {
+			fp, cfg := nodeFakePKI(t)
+			fp.setLie(mountNode, l)
+			_, err := cfg.signNodeCert(ctx, r.role, r.cn, makeNodeCSR(t, csrOpts{cn: r.cn}), r.nodeadm)
+			refusedLie(t, "node "+r.role, l, mountNode, err)
+		}
+	}
+}
+
+// TestNodeSignShapes: what a node role takes — the role's usages in
+// either order (compared as a set), CA:false spelled out, digital
+// signature with key agreement — and that it still takes the role's own.
+func TestNodeSignShapes(t *testing.T) {
+	ctx := context.Background()
+	for _, r := range nodeRoles {
+		for _, l := range []vaultLie{
+			{name: "Vault's shape"},
+			{name: "client auth before server auth", mutate: func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA {
+				if r.server {
+					tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+				}
+				return nil
+			}},
+			{name: "CA:false", mutate: func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA {
+				tm.BasicConstraintsValid = true
+				return nil
+			}},
+			{name: "key agreement", mutate: func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA {
+				tm.KeyUsage |= x509.KeyUsageKeyAgreement
+				return nil
+			}},
+		} {
+			fp, cfg := nodeFakePKI(t)
+			fp.setLie(mountNode, l)
+			res, err := cfg.signNodeCert(ctx, r.role, r.cn, makeNodeCSR(t, csrOpts{cn: r.cn}), r.nodeadm)
+			if err != nil {
+				t.Errorf("%s, %s: %v", r.role, l.name, err)
+				continue
+			}
+			leaf, err := parsePresented(res.PEM)
+			if err != nil || leaf.IsCA || !exactEKU(leaf, nodeRoleEKU(r.role)) {
+				t.Errorf("%s, %s: %v %+v", r.role, l.name, err, leaf)
+			}
+		}
+	}
+	// nodeRoleEKU is pki.sh's: no usages for any other role.
+	for _, role := range []string{"node-link", "client-cert", "browser-cert", ""} {
+		if nodeRoleEKU(role) != nil {
+			t.Errorf("nodeRoleEKU(%q) = %v", role, nodeRoleEKU(role))
+		}
 	}
 }
 

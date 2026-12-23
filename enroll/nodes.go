@@ -155,11 +155,61 @@ func checkNodeRequest(role, cn, csrPEM string, nodeadm bool) error {
 
 var oidSAN = asn1.ObjectIdentifier{2, 5, 29, 17}
 
+// nodeRoleEKU: the extended key usages scripts/lib/pki.sh's
+// _pki_write_node_roles gives each role enroll signs (client_flag=true
+// always, server_flag for node-worker, node-cluster and node-nodeadm),
+// in the order Vault 2.2.2 writes them (server auth, then client auth;
+// TestLiveCertVault). nil for any other role (node-link included: the
+// CLI signs it, never enroll).
+func nodeRoleEKU(role string) []x509.ExtKeyUsage {
+	switch role {
+	case roleNodeWorker, roleNodeCluster, roleNodeNodeadm:
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	case roleNodeControl, roleNodeFrontdoor:
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	return nil
+}
+
+// caLeaf: c could act as a CA — basicConstraints CA:true, or keyCertSign
+// in its key usage.
+func caLeaf(c *x509.Certificate) bool {
+	return c.IsCA || c.KeyUsage&x509.KeyUsageCertSign != 0
+}
+
+// exactEKU: c's extended key usages are exactly want as a set (want has
+// no repeats): each once, nothing else, no OID Go doesn't know. Vault's
+// order isn't relied on.
+func exactEKU(c *x509.Certificate, want []x509.ExtKeyUsage) bool {
+	if len(c.UnknownExtKeyUsage) != 0 || len(c.ExtKeyUsage) != len(want) {
+		return false
+	}
+	for _, u := range want {
+		n := 0
+		for _, h := range c.ExtKeyUsage {
+			if h == u {
+				n++
+			}
+		}
+		if n != 1 {
+			return false
+		}
+	}
+	return true
+}
+
 // signNodeCert signs csrPEM on pki_node/sign/<role> for cn. The answer is
-// checked: CN, the CSR's key, issued by pki_node's own CA.
+// checked: CN, the CSR's key, issued by pki_node's own CA, not a CA,
+// exactly the role's extended key usages (nodeRoleEKU).
 func (cfg *Config) signNodeCert(ctx context.Context, role, cn, csrPEM string, nodeadm bool) (*nodeCertResult, error) {
 	if err := checkNodeRequest(role, cn, csrPEM, nodeadm); err != nil {
 		return nil, err
+	}
+	// Every role checkNodeRequest admits has its usages; any other is
+	// refused as checkNodeRequest refuses it.
+	eku := nodeRoleEKU(role)
+	if eku == nil {
+		return nil, refuse(403, "only the node-worker and node-control roles are signed here")
 	}
 	ca, err := cfg.caCert(ctx, mountNode)
 	if err != nil {
@@ -173,9 +223,10 @@ func (cfg *Config) signNodeCert(ctx context.Context, role, cn, csrPEM string, no
 		extra = append(extra, map[string]interface{}{"alt_names": nodeadmSAN, "exclude_cn_from_sans": "true"})
 		wantDNS = []string{nodeadmSAN}
 	}
-	// signOn checks the issuer (pki_node's CA), the validity and the
-	// serial; the node roles' SANs and server / client shape are here.
-	signed, err := cfg.signOn(ctx, mountNode, role, cn, csrPEM, nodeTTL, signWant{ca: ca}, extra...)
+	// signOn checks the issuer (pki_node's CA), that the leaf isn't a CA
+	// and has exactly the role's extended key usages, the validity and
+	// the serial; the node roles' SANs are here.
+	signed, err := cfg.signOn(ctx, mountNode, role, cn, csrPEM, nodeTTL, signWant{ca: ca, node: true, eku: eku}, extra...)
 	if err != nil {
 		return nil, err
 	}

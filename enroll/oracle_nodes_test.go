@@ -248,6 +248,12 @@ func generateNodes(t *testing.T) {
 		san    []byte
 		noSAN  bool
 		extra  [][]byte
+		// ku: the key usage bits (nil = digitalSignature); ekuRaw: more
+		// EKU OIDs after ekus; bc / bcCrit: a basicConstraints value.
+		ku     []int
+		ekuRaw [][]byte
+		bc     []byte
+		bcCrit *bool
 	}
 	const ekuClient, ekuServer = 2, 1
 	leafDER := func(cn string, l nl) []byte {
@@ -267,15 +273,22 @@ func generateNodes(t *testing.T) {
 		if l.ekus == nil {
 			l.ekus = []int{ekuServer, ekuClient}
 		}
-		exts := [][]byte{xext(xoid(2, 5, 29, 15), &tru, xku(0))}
+		if l.ku == nil {
+			l.ku = []int{0}
+		}
+		exts := [][]byte{xext(xoid(2, 5, 29, 15), &tru, xku(l.ku...))}
 		if l.ca {
 			exts = append(exts, xext(xoid(2, 5, 29, 19), &tru, xseq(xbool(true))))
 		}
-		if l.ekus[0] >= 0 {
+		if l.bc != nil {
+			exts = append(exts, xext(xoid(2, 5, 29, 19), l.bcCrit, l.bc))
+		}
+		if len(l.ekus) == 0 || l.ekus[0] >= 0 {
 			var oids [][]byte
 			for _, e := range l.ekus {
 				oids = append(oids, xoid(1, 3, 6, 1, 5, 5, 7, 3, e))
 			}
+			oids = append(oids, l.ekuRaw...)
 			exts = append(exts, xext(xoid(2, 5, 29, 37), nil, xseq(oids...)))
 		}
 		if l.san == nil && !l.noSAN {
@@ -604,6 +617,73 @@ func generateNodes(t *testing.T) {
 	add("revoke_too_large", revokeT, hub, oracleNodeadmSecret, `{"serial":"`+strings.Repeat("a", 64<<10)+`"}`, nil)
 	add("revoke_unwired", revokeT, hub, oracleNodeadmSecret, `{"serial":"4e:01"}`, nil)
 	sc[len(sc)-1].Unwired = true
+
+	// ---- sign: a node leaf's shape on every role (appended last, so the
+	// stream above and its scenarios' bytes are unchanged). Not a CA (no
+	// CA:true, no keyCertSign) and exactly the role's EKUs as a set
+	// (pki.sh: client auth, plus server auth for worker, cluster and
+	// nodeadm); refused in signOn after the issuer, CA first.
+	const ekuCode = 3
+	ekuAny, ekuUnknown := xoid(2, 5, 29, 37, 0), xoid(1, 2, 3, 4)
+	fls := false
+	for _, r := range []struct {
+		short, role, cn, csr string
+		auth                 []string
+		serial               int64
+		server               bool
+	}{
+		{"worker", roleNodeWorker, w, csrW, hub, 0x4e01, true},
+		{"control", roleNodeControl, controlCN, csrC, hub, 0x4e03, false},
+		{"cluster", roleNodeCluster, "n4.cluster.portcullis.internal", csrCl, nadm, 0x4e02, true},
+		{"frontdoor", roleNodeFrontdoor, frontdoorCN, csrF, nadm, 0x4e04, false},
+		{"nodeadm", roleNodeNodeadm, nodeadmCN, csrNa, nadm, 0x4e05, true},
+	} {
+		own, other := []int{ekuClient}, []int{ekuServer, ekuClient}
+		if r.server {
+			own, other = other, own
+		}
+		with := func(e ...int) []int { return append(append([]int{}, own...), e...) }
+		shape := func(name string, l nl) {
+			l.serial = xint(r.serial)
+			if l.ekus == nil {
+				l.ekus = own
+			}
+			lie("shape_"+r.short+"_"+name, r.auth, r.role, r.cn, r.csr, leafDER(r.cn, l))
+		}
+		shape("ok", nl{})
+		shape("ca_leaf", nl{ca: true})
+		shape("ca_leaf_noncritical", nl{bc: xseq(xbool(true))})
+		shape("ca_leaf_pathlen0", nl{bc: xseq(xbool(true), xint(0)), bcCrit: &tru})
+		shape("ca_leaf_key_cert_sign", nl{ca: true, ku: []int{0, 5}})
+		shape("key_cert_sign", nl{ku: []int{0, 5}})
+		shape("key_cert_sign_only", nl{ku: []int{5}})
+		shape("key_cert_sign_ca_false", nl{ku: []int{0, 5}, bc: xseq(), bcCrit: &tru})
+		shape("crl_sign", nl{ku: []int{0, 6}})
+		shape("key_agreement_ok", nl{ku: []int{0, 4}})
+		shape("ca_false_ok", nl{bc: xseq(), bcCrit: &tru})
+		shape("ca_false_explicit_ok", nl{bc: xseq(xbool(false)), bcCrit: &fls})
+		shape("server_only", nl{ekus: []int{ekuServer}})
+		shape("other_role_shape", nl{ekus: other})
+		shape("extra_eku", nl{ekus: with(ekuCode)})
+		shape("any_eku", nl{ekus: with(), ekuRaw: [][]byte{ekuAny}})
+		shape("any_eku_only", nl{ekus: []int{}, ekuRaw: [][]byte{ekuAny}})
+		shape("unknown_eku", nl{ekus: with(), ekuRaw: [][]byte{ekuUnknown}})
+		shape("client_twice", nl{ekus: with(ekuClient)})
+		shape("no_eku", nl{ekus: []int{-1}})
+		shape("empty_eku", nl{ekus: []int{}})
+		shape("ca_leaf_wrong_eku", nl{ca: true, ekus: []int{ekuServer}})
+		if r.server {
+			shape("client_first_ok", nl{ekus: []int{ekuClient, ekuServer}})
+			shape("server_twice", nl{ekus: with(ekuServer)})
+		}
+		// The shape checks come after the issuer's.
+		shape("ca_leaf_foreign_issuer", nl{ca: true, issuer: dnElse, signer: kElse})
+	}
+	// lie_control_dns_twice's leaf has the worker's EKUs, so the shape
+	// check now refuses it first; the duplicate SAN again on a leaf with
+	// node-control's own usage.
+	lie("control_dns_twice_client_eku", hub, roleNodeControl, controlCN, csrC, leafDER(controlCN, nl{serial: xint(0x4e03), ekus: []int{ekuClient},
+		san: xsan(tlv(0x82, []byte(controlCN)), tlv(0x82, []byte(controlCN)))}))
 
 	// ---- run
 	s, _ := testInvites(t)

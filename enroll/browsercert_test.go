@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -349,9 +350,19 @@ func (fp *fakePKI) sign(w http.ResponseWriter, r *http.Request, mount string, ca
 	if alt, _ := body["alt_names"].(string); alt != "" {
 		dns = append(dns, alt)
 	}
+	// The roles' usages (scripts/lib/pki.sh): client auth only, but
+	// server auth then client auth (Vault 2.2.2's order) for the node
+	// roles with server_flag=true.
+	eku := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	switch path.Base(r.URL.Path) {
+	case "node-worker", "node-cluster", "node-nodeadm":
+		if mount == mountNode {
+			eku = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+		}
+	}
 	tmpl := &x509.Certificate{SerialNumber: nextSerial(), Subject: pkix.Name{CommonName: cn}, DNSNames: dns,
 		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(ttl),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: eku}
 	signer := ca
 	if lie != nil {
 		if other := lie(tmpl); other != nil {

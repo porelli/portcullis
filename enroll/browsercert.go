@@ -315,6 +315,10 @@ type signWant struct {
 	// (client auth only, not a CA) and exactly the SANs those roles make
 	// (vaultCNSAN). The node roles check their own SANs (nodes.go).
 	client bool
+	// node: a node role's shape (nodes.go) — not a CA (caLeaf) and
+	// exactly that role's extended key usages, eku (exactEKU).
+	node bool
+	eku  []x509.ExtKeyUsage
 }
 
 // signSkew is the clock skew a signed leaf's validity may show (Vault
@@ -355,7 +359,7 @@ func vaultCNSAN(leaf *x509.Certificate, cn string) bool {
 // whose CN is user, for the CSR's key, issued by want.ca, with a validity
 // inside [now − signSkew, now + ttl + signSkew] that hasn't ended, and
 // serial_number must be the certificate's; want.client adds the client
-// roles' shape. Each refusal is a fixed text (Vault's body is never
+// roles' shape, want.node a node role's (after the issuer, in that place). Each refusal is a fixed text (Vault's body is never
 // echoed) and an error (503), like the other sign failures. extra adds
 // request parameters: only the HA node-nodeadm role's fixed alt_names /
 // exclude_cn_from_sans (nodes.go), which enroll's policy pins to their
@@ -409,6 +413,12 @@ func (cfg *Config) signOn(ctx context.Context, mount, role, user, csrPEM, ttl st
 	}
 	if want.client && !vaultCNSAN(leaf, user) {
 		return nil, fmt.Errorf("vault sign on %s: the certificate names other alternative names", mount)
+	}
+	if want.node && caLeaf(leaf) {
+		return nil, fmt.Errorf("vault sign on %s: vault returned a CA certificate", mount)
+	}
+	if want.node && !exactEKU(leaf, want.eku) {
+		return nil, fmt.Errorf("vault sign on %s: vault returned a certificate with the wrong key usage", mount)
 	}
 	now := cfg.clock()
 	if leaf.NotBefore.After(now.Add(signSkew)) || !leaf.NotAfter.After(now) || leaf.NotAfter.After(now.Add(life+signSkew)) {

@@ -23,6 +23,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -275,22 +276,51 @@ func TestLiveCertVault(t *testing.T) {
 		t.Errorf("browser after revoke: %+v %v", ic, err)
 	}
 
-	// Node certificates (signOn's issuer / validity / serial checks; the
-	// node roles' own SAN and shape checks in signNodeCert).
+	// Node certificates (signOn's issuer, not-a-CA, exact-EKU, validity
+	// and serial checks; the node roles' own SAN checks in signNodeCert),
+	// every role enroll signs. Each leaf is measured: CA:false or no
+	// basicConstraints, no keyCertSign, and the EKUs pki.sh's flags give
+	// (client_flag=true; server_flag for worker, cluster and nodeadm) in
+	// Vault's own order, server auth first.
+	srvCli := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	cliOnly := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	for _, n := range []struct {
 		role, cn string
 		nodeadm  bool
+		eku      []x509.ExtKeyUsage
 	}{
-		{"node-worker", "w1.node.portcullis.internal", false},
-		{"node-control", "hub.control", false},
-		{"node-cluster", "c1.cluster.portcullis.internal", true},
-		{"node-frontdoor", "frontdoor.control", true},
-		{"node-nodeadm", "nodeadm.control", true},
+		{"node-worker", "w1.node.portcullis.internal", false, srvCli},
+		{"node-control", "hub.control", false, cliOnly},
+		{"node-cluster", "c1.cluster.portcullis.internal", true, srvCli},
+		{"node-frontdoor", "frontdoor.control", true, cliOnly},
+		{"node-nodeadm", "nodeadm.control", true, srvCli},
 	} {
 		res, err := cfg.signNodeCert(ctx, n.role, n.cn, makeNodeCSR(t, csrOpts{cn: n.cn}), n.nodeadm)
 		must(err, "node sign "+n.role)
+		leaf, err := parsePresented(res.PEM)
+		must(err, "node PEM for "+n.role)
+		if leaf.IsCA || leaf.KeyUsage&x509.KeyUsageCertSign != 0 || !slices.Equal(leaf.ExtKeyUsage, n.eku) ||
+			len(leaf.UnknownExtKeyUsage) != 0 || !exactEKU(leaf, nodeRoleEKU(n.role)) {
+			t.Errorf("node %s: CA %v (basicConstraints %v), key usage %#x, EKU %v unknown %v, want EKU %v",
+				n.role, leaf.IsCA, leaf.BasicConstraintsValid, int(leaf.KeyUsage), leaf.ExtKeyUsage, leaf.UnknownExtKeyUsage, n.eku)
+		}
+		t.Logf("node %s: basicConstraints %v CA %v, key usage %#x, EKU %v", n.role, leaf.BasicConstraintsValid, leaf.IsCA, int(leaf.KeyUsage), leaf.ExtKeyUsage)
 		if n.role == "node-worker" {
 			must(cfg.revokeNodeCert(ctx, res.Serial, false), "node revoke")
 		}
+	}
+	// node-link is the CLI's (root token), never enroll's: signNodeCert
+	// refuses it before Vault, and enroll's policy has no path for it.
+	if _, err := cfg.signNodeCert(ctx, "node-link", "link.control", makeNodeCSR(t, csrOpts{cn: "link.control"}), false); statusOf(err) != 403 {
+		t.Errorf("node-link through signNodeCert: %v", err)
+	}
+	err = cfg.vault.do(func(vc *vault.Client) error {
+		_, err := vc.Logical().WriteWithContext(ctx, "pki_node/sign/node-link",
+			map[string]interface{}{"csr": makeNodeCSR(t, csrOpts{cn: "link.control"}), "common_name": "link.control"})
+		return err
+	})
+	var re *vault.ResponseError
+	if !errors.As(err, &re) || re.StatusCode != 403 {
+		t.Errorf("enroll's token signing node-link: %v", err)
 	}
 }
