@@ -1321,7 +1321,8 @@ fn deny_is_a_full_document() {
     for p in vector_pages().into_iter().filter(|p| p.kind == "deny") {
         let what = format!("deny on {:?}", p.domain);
         assert!(
-            p.page.starts_with("<!doctype html><html lang=\"en\"><head>"),
+            p.page
+                .starts_with("<!doctype html><html lang=\"en\"><head>"),
             "{what}"
         );
         assert!(p.page.ends_with("</main></body></html>"), "{what}");
@@ -1333,7 +1334,8 @@ fn deny_is_a_full_document() {
         let body = p.foreign.first().cloned().unwrap_or_default();
         assert!(!body.is_empty(), "{what}: no body");
         assert!(
-            p.page.contains(&format!("</svg><div>{body}</div></div></section>")),
+            p.page
+                .contains(&format!("</svg><div>{body}</div></div></section>")),
             "{what}: the body isn't the alert's, byte for byte"
         );
         n += 1;
@@ -1378,7 +1380,11 @@ fn deny_tone_table() {
             seen += 1;
         }
     }
-    assert_eq!(seen, DENY_REASONS.len(), "every handler reason in the table");
+    assert_eq!(
+        seen,
+        DENY_REASONS.len(),
+        "every handler reason in the table"
+    );
     // The tone shows as the alert's class and role.
     let danger = render_deny_page("Access Denied", "<p>x</p>", "", "example.com", "group");
     assert!(danger.contains("<div class=\"pc-alert pc-alert--danger\" role=\"alert\">"));
