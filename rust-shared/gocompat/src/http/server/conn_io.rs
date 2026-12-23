@@ -63,9 +63,9 @@ const MAX_CONSECUTIVE_EMPTY_READS: usize = 100;
 /// An error from the connection or from the request parser, as the Go
 /// value it stands for (the serve loop tells them apart like Go does:
 /// `errTooLarge`, `isUnsupportedTEError`, `isCommonNetReadError`,
-/// `statusError`).
+/// `statusError`). Public as [`super::textproto::Error`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Err {
+pub enum Err {
     /// `io.EOF`.
     Eof,
     /// `io.ErrUnexpectedEOF`.
@@ -91,7 +91,7 @@ pub(crate) enum Err {
 
 impl Err {
     /// Go's `err.Error()`.
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
             Err::Eof => "EOF".to_string(),
             Err::UnexpectedEof => "unexpected EOF".to_string(),

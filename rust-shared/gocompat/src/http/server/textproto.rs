@@ -3,12 +3,104 @@
 //! (:136, obs-fold), `skipSpace` (:191), `readMIMEHeader` (:523) with
 //! `upcomingHeaderKeys`' buffer load (:630), `mustHaveFieldNameColon`
 //! (:619) and `validHeaderValueByte` (:733).
+//!
+//! The server reads request heads with it; [`Reader`] is the same reader
+//! on any stream (a client reading a response head: goport::http1's
+//! `read_response`, Go's `http.ReadResponse`).
 
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use super::conn_io::{zeroizing_extend, ConnIo, Err};
+use super::conn_io::{zeroizing_extend, ConnIo, Ctx, Shared};
+use super::{ErrorLog, Io};
 use crate::http::{canonical_mime_header_key_checked, Header};
 use crate::strconv::quote_bytes;
+
+/// A reader error, as the Go value it stands for (`io.EOF`,
+/// `bufio.ErrBufferFull`, a read's `*net.OpError`, textproto's
+/// `ProtocolError` and `errMessageTooLarge`, ...); `text()` is Go's
+/// `err.Error()`.
+pub use super::conn_io::Err as Error;
+use Error as Err;
+
+/// Go `textproto.NewReader(bufio.NewReader(stream))` (reader.go:26,
+/// bufio.go:19: a 4 KiB buffer): the reader the server reads request
+/// heads with, on any stream. A failed read of the stream is a
+/// [`Error::Net`] with the text "read tcp ->: <why>" (the stream has no
+/// addresses here).
+pub struct Reader {
+    io: ConnIo,
+}
+
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader")
+            .field("buffered", &self.io.buffered())
+            .finish()
+    }
+}
+
+impl Reader {
+    /// A reader over `stream`, without a read deadline.
+    pub fn new(stream: Box<dyn Io>) -> Reader {
+        let mut io = ConnIo::new(
+            Shared::new(stream),
+            String::new(),
+            String::new(),
+            Ctx::new(),
+            None,
+            ErrorLog::Discard,
+        );
+        io.cr.set_infinite_read_limit();
+        Reader { io }
+    }
+
+    /// The stream's read deadline (`SetReadDeadline`; None = none): a
+    /// read past it fails with the "i/o timeout" [`Error::Net`].
+    pub fn set_read_deadline(&mut self, t: Option<Instant>) {
+        self.io.set_read_deadline(t);
+    }
+
+    /// Go `Reader.ReadLine` (reader.go:43): one line without its "\r\n" /
+    /// "\n", however long (in zeroizing memory: a line can hold a secret).
+    pub async fn read_line(&mut self) -> Result<Zeroizing<Vec<u8>>, Error> {
+        self.io.read_line_slice(-1).await
+    }
+
+    /// Go `Reader.ReadMIMEHeader` (reader.go:507): `readMIMEHeader` with
+    /// no memory or count limit.
+    pub async fn read_mime_header(&mut self) -> Result<Header, Error> {
+        self.io.read_mime_header(i64::MAX, i64::MAX).await
+    }
+
+    /// Go `bufio.Reader.Read` (bufio.go:216): what is buffered, else one
+    /// read of the stream (the body after the head).
+    pub async fn read(&mut self, p: &mut [u8]) -> (usize, Option<Error>) {
+        self.io.read(p).await
+    }
+
+    /// Go `bufio.Reader.ReadByte` (bufio.go:267).
+    pub async fn read_byte(&mut self) -> Result<u8, Error> {
+        self.io.read_byte().await
+    }
+
+    /// Go `bufio.Reader.Buffered` (bufio.go:336).
+    pub fn buffered(&self) -> usize {
+        self.io.buffered()
+    }
+}
+
+/// Go `readMIMEHeader(r, maxMemory, maxHeaders)` (reader.go:523), the
+/// limits net/http's server passes: a key costs its length + 200 bytes
+/// of `max_memory` the first time, a value its length; more than
+/// `max_headers` lines or a negative `max_memory` is "message too large".
+pub async fn read_mime_header(
+    r: &mut Reader,
+    max_memory: i64,
+    max_headers: i64,
+) -> Result<Header, Error> {
+    r.io.read_mime_header(max_memory, max_headers).await
+}
 
 /// Go `isASCIILetter` (textproto.go:152).
 fn is_ascii_letter(b: u8) -> bool {
