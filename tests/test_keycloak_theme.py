@@ -195,11 +195,16 @@ class TestKeycloakTemplates(unittest.TestCase):
 
     def test_overrides_carry_the_sync_header(self):
         names = {p.name for p in ftl_files()}
-        for want in ('template.ftl', 'field.ftl', 'buttons.ftl'):
+        for want in ('template.ftl', 'field.ftl', 'buttons.ftl', 'login-page-expired.ftl', 'login-idp-link-confirm-override.ftl'):
             self.assertIn(want, names)
         for p in ftl_files():
             with self.subTest(file=p.name):
-                self.assertTrue(read(p).startswith(SYNC_HEADER + p.name), p.name)
+                content = read(p)
+                # Accept headers from either keycloak.v2 or base parent themes
+                v2_header = SYNC_HEADER + p.name
+                base_header = '<#-- Copy of Keycloak 26.8.1 themes/base/login/' + p.name
+                self.assertTrue(content.startswith(v2_header) or content.startswith(base_header),
+                               f'{p.name} header must be from keycloak.v2 or base')
 
     def test_template_keeps_its_contract(self):
         t = read(LOGIN / 'template.ftl')
@@ -289,6 +294,28 @@ class TestKeycloakTemplates(unittest.TestCase):
             with self.subTest(want=want):
                 self.assertIn(want, o)
 
+    def test_page_expired_as_drawn(self):
+        """Page expired templates: message keys are link text, not prose + "click here"."""
+        expired = read(LOGIN / 'login-page-expired.ftl')
+        for want in ('id="loginRestartLink"', 'id="loginContinueLink"', 'href="${url.loginRestartFlowUrl}"',
+                     'href="${url.loginAction}"', '${msg("pageExpiredMsg1")}', '${msg("pageExpiredMsg2")}',
+                     '${msg("portcullisPageExpiredLead")}', 'class="pc-actions"'):
+            with self.subTest(want=want):
+                self.assertIn(want, expired)
+        self.assertNotIn('doClickHere', expired)
+        self.assertNotIn('pf-', expired)
+        self.assertNotIn('style=', expired)
+        self.assertNotIn('<script', expired)
+
+        idp = read(LOGIN / 'login-idp-link-confirm-override.ftl')
+        for want in ('id="loginRestartLink"', 'href="${url.loginRestartFlowUrl}"', '${msg("pageExpiredMsg1")}'):
+            with self.subTest(want=want):
+                self.assertIn(want, idp)
+        self.assertNotIn('doClickHere', idp)
+        self.assertNotIn('pf-', idp)
+        self.assertNotIn('style=', idp)
+        self.assertNotIn('<script', idp)
+
 
 class TestKeycloakCss(unittest.TestCase):
     def setUp(self):
@@ -339,6 +366,7 @@ class TestKeycloakMessages(unittest.TestCase):
     def test_message_overrides(self):
         """Each key has exactly its value, and no value contains prohibited words."""
         expected = {
+            'portcullisPageExpiredLead': 'This sign-in page was open too long.',
             'doLogIn': 'Sign in',
             'loginChooseAuthenticator': 'Select a sign-in method',
             'doTryAnotherWay': 'Try another way',
