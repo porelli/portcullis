@@ -637,14 +637,15 @@ impl Keycloak {
         }
         // Go's `time.Duration(ExpiresIn-15) * time.Second` wraps when
         // either step overflows int64; here such an answer caches the
-        // token for no time (fetched again on the next use), never for a
-        // wrapped span. Every other value is Go's (<= 0 after the 15 s:
-        // already expired).
+        // token for no time (fetched again on the next use), and any
+        // other for at most TOKEN_CACHE_MAX (24 h): never a wrapped or
+        // absurd span. Below the cap the value is Go's (<= 0 after the
+        // 15 s: already expired).
         let d = tok
             .expires_in
             .checked_sub(15)
             .and_then(|s| s.checked_mul(1_000_000_000))
-            .unwrap_or(0);
+            .map_or(0, |d| d.min(crate::vault_auth::TOKEN_CACHE_MAX_NS));
         cache.token = Zeroizing::new(std::mem::take(&mut tok.access_token).into_bytes());
         cache.exp = self.now().add(d);
         Ok(cache.token.clone())

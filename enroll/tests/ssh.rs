@@ -2315,8 +2315,14 @@ fn lifetime_bound_overflow_refuses() {
 #[test]
 fn dalek_verify_strict_alone_matches_go() {
     use gssh::ed25519_dalek::{Signature as DSig, VerifyingKey};
+    let all = vectors()["ed25519"].as_array().unwrap();
+    // The user's acceptance of the strict-Ed25519 mutation survivors rests
+    // on this test seeing every vector, the accepted ones included.
+    assert_eq!(all.len(), 312, "ssh.json's ed25519 vectors");
+    let accepted = all.iter().filter(|v| v["strict"] == true).count();
+    assert!(accepted >= 1, "no vector the strict rules accept");
     let mut bad = Vec::new();
-    for v in vectors()["ed25519"].as_array().unwrap() {
+    for v in all {
         let (p, m, s) = (hx(&v["pub"]), hx(&v["msg"]), hx(&v["sig"]));
         let got = match (
             <[u8; 32]>::try_from(p.as_slice()),

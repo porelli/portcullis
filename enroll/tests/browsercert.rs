@@ -183,6 +183,29 @@ impl Drop for T {
 
 /// Go's `newFakePKI` + `browserService`: every certificate operation
 /// wired to the config (`timeout` = the API's operation timeout).
+fn ops_for(cfg: &Arc<CertConfig>) -> CertOps {
+    let mut ops = CertOps::default();
+    wire_yubikey(cfg, &mut ops);
+    wire_browser(cfg, &mut ops);
+    ops.list_certificates = Some(certapi::list_op(cfg.vault.clone()));
+    ops
+}
+
+/// A second certificate API on the same config with long deadlines, for
+/// the "the slot is free after" requests of the deadline tests: the lock
+/// is the process-wide semaphore, so what they prove is unchanged, and a
+/// loaded debug build no longer has to finish a whole issue inside the
+/// short deadline under test.
+fn long_api(t: &T) -> String {
+    listen_api(
+        CertApi::new(
+            Zeroizing::new(API_SECRET.as_bytes().to_vec()),
+            ops_for(&t.cfg),
+        )
+        .with_timeouts(Duration::from_secs(30), Duration::from_secs(30)),
+    )
+}
+
 fn world(timeout: Option<Duration>) -> T {
     let guard = serial();
     let logs = Sink(Arc::new(Mutex::new(Vec::new())));
@@ -190,11 +213,10 @@ fn world(timeout: Option<Duration>) -> T {
     let fp = FakePki::new();
     let vault = fp.serve(runtime());
     let cfg = cert_config(&vault, "720h");
-    let mut ops = CertOps::default();
-    wire_yubikey(&cfg, &mut ops);
-    wire_browser(&cfg, &mut ops);
-    ops.list_certificates = Some(certapi::list_op(cfg.vault.clone()));
-    let mut api = CertApi::new(Zeroizing::new(API_SECRET.as_bytes().to_vec()), ops);
+    let mut api = CertApi::new(
+        Zeroizing::new(API_SECRET.as_bytes().to_vec()),
+        ops_for(&cfg),
+    );
     if let Some(d) = timeout {
         api = api.with_timeouts(d, d);
     }
@@ -1115,9 +1137,10 @@ fn deadline_races_successful_issue() {
     );
     test_hooks::set_issue_delay(Duration::ZERO);
     let two = r#"{"user":"alice","days":5,"max_days":30,"max_active":2}"#;
-    let w = t.post(BROWSER, two);
+    let long = long_api(&t);
+    let w = post(&long, BROWSER, two);
     assert_eq!(w.code, 201, "the lock wasn't given back: {}", w.body_str());
-    let w = t.post(BROWSER, two);
+    let w = post(&long, BROWSER, two);
     assert!(
         w.code == 409
             && w.error()
@@ -1134,11 +1157,15 @@ fn deadline_races_successful_issue() {
 /// deadline, never reaches LDAP or Vault, and the slot is free after.
 #[test]
 fn lock_honours_the_deadline() {
-    let t = world(Some(Duration::from_millis(400)));
-    test_hooks::set_issue_delay(Duration::from_millis(1500));
+    // Wide margins for a loaded debug build (the review's stress runs
+    // failed 3 of 5 at 400 ms / 1.5 s / 1.1 s): alice gets 500 ms to take
+    // the slot, holds it 4 s, and bob's 1.5 s deadline must end his wait
+    // well before alice is done (< 3 s), so a 503 can only be the lock's.
+    let t = world(Some(Duration::from_millis(1500)));
+    test_hooks::set_issue_delay(Duration::from_secs(4));
     let api = t.api.clone();
     let first = std::thread::spawn(move || post(&api, BROWSER, ALICE_5));
-    std::thread::sleep(Duration::from_millis(150));
+    std::thread::sleep(Duration::from_millis(500));
     let start = Instant::now();
     let w = t.post(
         BROWSER,
@@ -1151,7 +1178,7 @@ fn lock_honours_the_deadline() {
         w.code,
         w.body_str()
     );
-    assert!(took < Duration::from_millis(1100), "waited {took:?}");
+    assert!(took < Duration::from_secs(3), "waited {took:?}");
     assert_eq!(first.join().unwrap().code, 503);
     assert!(
         t.logs()
@@ -1161,7 +1188,7 @@ fn lock_honours_the_deadline() {
     );
     // alice's late issue ends; bob's request never asked Vault to sign.
     let start = Instant::now();
-    while t.browser_issued() == 0 && start.elapsed() < Duration::from_secs(5) {
+    while t.browser_issued() == 0 && start.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_millis(1500));
@@ -1176,7 +1203,8 @@ fn lock_honours_the_deadline() {
         "bob was signed"
     );
     test_hooks::set_issue_delay(Duration::ZERO);
-    let w = t.post(
+    let w = post(
+        &long_api(&t),
         BROWSER,
         r#"{"user":"bob","days":5,"max_days":30,"max_active":3}"#,
     );

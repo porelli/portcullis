@@ -10,10 +10,11 @@
 //! connection pool) on every call, before taking the lock; the lock is
 //! held during the login; a failed login clears the cached token; the
 //! lease is `time.Duration(lease_duration) * time.Second`, and a lease
-//! <= 0 counts as one hour (a lease whose nanoseconds overflow int64,
-//! where Go wraps, caches the token for no time: fetched again on the
-//! next use; PORTING "Task 17", cache timing); the login uses no
-//! deadline (context.Background).
+//! <= 0 counts as one hour. Not Go (PORTING "Task 17", resource-side:
+//! cache timing only): a lease is cached for at most
+//! [`TOKEN_CACHE_MAX`] (24 h), and one whose nanoseconds overflow int64,
+//! where Go wraps, caches the token for no time (fetched again on the
+//! next use). The login uses no deadline (context.Background).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +29,16 @@ pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// Go `tokenRefreshMargin`.
 pub const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
+
+/// The longest a Vault or Keycloak token is cached (not Go: Go caches a
+/// token for whatever lease Vault or Keycloak gives, up to ~292 years). A
+/// longer lease or `expires_in` is fetched again after 24 h; below it the
+/// timing is Go's. Cache timing only: every use is still authorised by
+/// Vault / Keycloak themselves.
+pub const TOKEN_CACHE_MAX: Duration = Duration::from_secs(24 * 3600);
+
+/// [`TOKEN_CACHE_MAX`] in nanoseconds.
+pub const TOKEN_CACHE_MAX_NS: i64 = 24 * 3600 * 1_000_000_000;
 
 /// The production clock: wall time at start plus the monotonic time since
 /// (Go's time.Now carries a monotonic reading that Before compares, so a
@@ -164,12 +175,12 @@ impl VaultAuth {
         // Go's `time.Duration(lease_duration) * time.Second` wraps for a
         // lease past MaxInt64 ns (~292 years); here such a lease caches
         // the token for no time (it is fetched again on the next use),
-        // never for a wrapped or absurd span. A lease <= 0 stays Go's
-        // one hour.
+        // and any other lease for at most TOKEN_CACHE_MAX (24 h): never a
+        // wrapped or absurd span. A lease <= 0 stays Go's one hour.
         let ttl = match auth.lease_duration.checked_mul(1_000_000_000) {
             None => 0,
             Some(n) if n <= 0 => 3_600_000_000_000,
-            Some(n) => i128::from(n),
+            Some(n) => i128::from(n.min(TOKEN_CACHE_MAX_NS)),
         };
         st.token = Token::new(auth.client_token.as_bytes().to_vec());
         st.expires = self.now().saturating_add(ttl);

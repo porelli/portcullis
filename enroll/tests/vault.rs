@@ -782,31 +782,51 @@ fn vault_client_ignores_env_token_child() {
     });
 }
 
-/// A lease whose nanoseconds overflow int64 (Go's `time.Duration(lease) *
-/// time.Second` wraps there) caches the token for no time: the next use
-/// logs in again, nothing panics; the last lease that fits caches as Go
-/// does (PORTING "Task 17", cache timing).
+/// The token cache follows Go up to 24 h (lease ≤ 0 is Go's one hour) and
+/// holds a longer lease for 24 h; a lease whose nanoseconds overflow int64
+/// (Go's `time.Duration(lease) * time.Second` wraps there) caches the
+/// token for no time: the next use logs in again, nothing panics (PORTING
+/// "Task 17", cache timing).
 #[test]
 fn vault_auth_overflowing_lease_refetches_next_use() {
     let _g = LOG.lock().unwrap_or_else(|p| p.into_inner());
     rt().block_on(async {
-        // (lease_duration, logins after two signs)
-        for (lease, want) in [
-            (i64::MAX, 2),
-            (9_223_372_037, 2), // the first lease that overflows
-            (9_223_372_036, 1), // the last one that fits: cached
-            (0, 1),             // Go's one hour
-            (-1, 1),
+        // (lease_duration, seconds the clock moves after the first sign,
+        // logins after the second). A token is renewed 5 min before it
+        // ends; the cache holds at most 24 h (TOKEN_CACHE_MAX, not Go).
+        let day: i64 = 86_400;
+        let secs = |s: i64| Duration::from_secs(u64::try_from(s).unwrap());
+        for (lease, after, want) in [
+            (3600, 3299, 1), // Go below the cap
+            (3600, 3300, 2),
+            (0, 3299, 1), // Go's one hour
+            (0, 3300, 2),
+            (-1, 3300, 2),
+            (day, day - 301, 1), // exactly 24 h: Go's
+            (day, day - 300, 2),
+            (day + 1, day - 301, 1), // 24 h + 1 s: capped at 24 h
+            (day + 1, day - 300, 2),
+            (9_223_372_036, day - 301, 1), // the last lease that fits
+            (9_223_372_036, day - 300, 2), // (~292 years in Go): 24 h
+            (9_223_372_037, 0, 2),         // the first that overflows
+            (i64::MAX, 0, 2),
         ] {
             let fake = GoFake::start(lease).await;
-            let dir = tmp(&format!("lease{lease}"));
-            let (a, _now) = setup(&fake, &dir);
-            for i in 0..2 {
-                raw_sign(&a)
-                    .await
-                    .unwrap_or_else(|e| panic!("lease {lease}, sign {i}: {e}"));
-            }
-            assert_eq!(*fake.logins.lock().unwrap(), want, "lease {lease}: logins");
+            let dir = tmp(&format!("lease{lease}-{after}"));
+            let (a, now) = setup(&fake, &dir);
+            raw_sign(&a)
+                .await
+                .unwrap_or_else(|e| panic!("lease {lease}, first sign: {e}"));
+            let t = *now.lock().unwrap();
+            *now.lock().unwrap() = t + secs(after);
+            raw_sign(&a)
+                .await
+                .unwrap_or_else(|e| panic!("lease {lease}, second sign: {e}"));
+            assert_eq!(
+                *fake.logins.lock().unwrap(),
+                want,
+                "lease {lease}, +{after} s: logins"
+            );
             fake.task.abort();
             let _ = fs::remove_dir_all(&dir);
         }

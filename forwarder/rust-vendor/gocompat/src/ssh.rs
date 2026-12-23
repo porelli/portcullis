@@ -938,6 +938,10 @@ pub fn parse_authorized_key(mut input: &[u8]) -> R<AuthorizedKey<'_>> {
                 }
                 last_err = Some(mismatch(declared, &key));
             }
+            // x/crypto (keys.go:274) also has `if errors.Is(err,
+            // errors.ErrUnsupported) { continue }` here. It is left out: on
+            // go1.27 without FIPS mode no key parser returns ErrUnsupported,
+            // so it can't be reached. Revisit it on any x/crypto bump.
             Err(e) => last_err = Some(e),
         }
         // No key type recognised. Maybe there's an options field at the

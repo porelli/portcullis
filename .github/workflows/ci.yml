@@ -829,8 +829,13 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
+      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
+      # required tests prove they ran.
       - name: Format check, Clippy, Tests (gocompat)
-        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat
+        env:
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       - name: Format check, Clippy, Tests (forwarder)
         # The start-up vectors' EACCES cases fail instead of skipping.
         env:
@@ -878,8 +883,13 @@ jobs:
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('enroll/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
       # The vendored copy carries no tests/: the canonical tests run here.
+      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
+      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
+      # required tests prove they ran.
       - name: Format check, Clippy, Tests (gocompat)
-        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat
+        env:
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       - name: Format check, Clippy, Tests (enroll)
         run: bash .github/ci/rust-crate-check.sh enroll
       # TestLiveCertVault for the Rust operations: the compose Vault pin in

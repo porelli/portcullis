@@ -670,40 +670,61 @@ fn keycloak_transcript_vectors() {
 
 /// An expires_in where Go's `time.Duration(ExpiresIn-15) * time.Second`
 /// overflows (the subtraction or the multiplication) caches the token for
-/// no time: the next use fetches a new one, nothing panics; every other
-/// value is Go's (PORTING "Task 17", cache timing).
+/// no time: the next use fetches a new one, nothing panics; a token that
+/// would count for more than 24 h counts for 24 h; every other value is
+/// Go's (PORTING "Task 17", cache timing).
 #[test]
 fn keycloak_overflowing_expires_in_refetches_next_use() {
     rt().block_on(async {
-        // (expires_in, tokens after two calls)
-        for (exp, want) in [
-            (i64::MAX, 2),
-            (9_223_372_052, 2),  // the first that overflows (× 1e9)
-            (9_223_372_051, 1),  // the last that fits: cached
-            (15, 2),             // 0 s: already expired, as Go
-            (-9_223_372_021, 2), // the last negative that fits: expired
-            (-9_223_372_022, 2), // the first negative that overflows
-            (i64::MIN, 2),       // the subtraction overflows
+        // (expires_in, seconds the clock moves after the first call,
+        // tokens after the second). The token counts until expires_in −
+        // 15 s, at most 24 h (TOKEN_CACHE_MAX, not Go).
+        let day: i64 = 86_400;
+        let secs = |s: i64| Duration::from_secs(u64::try_from(s).unwrap());
+        for (exp, after, want) in [
+            (300, 284, 1), // Go below the cap
+            (300, 285, 2),
+            (day + 15, day - 1, 1), // exactly 24 h: Go's
+            (day + 15, day, 2),
+            (day + 16, day - 1, 1), // 24 h + 1 s: capped at 24 h
+            (day + 16, day, 2),
+            (9_223_372_036, day - 1, 1), // ~292 years in Go: 24 h
+            (9_223_372_036, day, 2),
+            (9_223_372_051, day - 1, 1), // the last that fits (× 1e9): 24 h
+            (9_223_372_051, day, 2),
+            (9_223_372_052, 0, 2), // the first that overflows
+            (i64::MAX, 0, 2),
+            (15, 0, 2),             // 0 s: already expired, as Go
+            (-9_223_372_021, 0, 2), // the last negative that fits: expired
+            (-9_223_372_022, 0, 2), // the first negative that overflows
+            (i64::MIN, 0, 2),       // the subtraction overflows
         ] {
             let f = fake_keycloak(&[]).await;
             f.st.lock().unwrap().expires_in = Some(exp);
-            let dir = tmpdir(&format!("exp{exp}"));
+            let dir = tmpdir(&format!("exp{exp}-{after}"));
             let secret = secret_file(&dir, format!("{TEST_KC_SECRET}\n").as_bytes());
-            let k = Keycloak::with_system_clock(
+            let now = Arc::new(Mutex::new(UNIX_EPOCH + Duration::from_secs(1_700_000_000)));
+            let n = now.clone();
+            let clock: Clock = Arc::new(move || *n.lock().unwrap());
+            let k = Keycloak::new(
                 format!("{}/", f.url).as_bytes(),
                 b"portcullis",
                 b"portcullis-enroll",
                 secret,
+                clock,
             );
-            for i in 0..2 {
-                k.require_passkey(b"bob")
-                    .await
-                    .unwrap_or_else(|e| panic!("expires_in {exp}, call {i}: {e:?}"));
-            }
+            k.require_passkey(b"bob")
+                .await
+                .unwrap_or_else(|e| panic!("expires_in {exp}, first call: {e:?}"));
+            let t = *now.lock().unwrap();
+            *now.lock().unwrap() = t + secs(after);
+            k.require_passkey(b"bob")
+                .await
+                .unwrap_or_else(|e| panic!("expires_in {exp}, second call: {e:?}"));
             assert_eq!(
                 f.st.lock().unwrap().tokens,
                 want,
-                "expires_in {exp}: tokens"
+                "expires_in {exp}, +{after} s: tokens"
             );
             let _ = fs::remove_dir_all(&dir);
         }
