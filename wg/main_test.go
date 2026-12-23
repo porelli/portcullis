@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -22,6 +23,12 @@ import (
 	"github.com/portcullis/wg/internal/tunnel"
 	"github.com/portcullis/wg/internal/vpndoc"
 )
+
+// testCommand returns an exec.Cmd for name with args.
+func testCommand(t *testing.T, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	return exec.Command(name, args...)
+}
 
 func runCLI(t *testing.T, stdin string, args ...string) (int, string, string) {
 	t.Helper()

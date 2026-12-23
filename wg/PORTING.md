@@ -40,6 +40,9 @@ Rust column `TODO` until its task ports it.
 
 | Go test | Rust test |
 |---------|-----------|
+| `TestDiffharnessClock` | n/a: diffharness hook test |
+| `TestDiffharnessClockFatal` | n/a: diffharness hook test |
+| `TestOracleInPackage` | n/a: oracle helper not linked into the binary |
 | `TestEdgeAcceptRules` | TODO |
 | `TestEdgeBuiltinHandle` | TODO |
 | `TestEdgeGatewayClaimsBuiltinAddress` | TODO |

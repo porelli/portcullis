@@ -51,6 +51,13 @@ import (
 	"github.com/portcullis/wg/internal/vpndoc"
 )
 
+// clockNow is the time source for all hooks in package main (the edge's now,
+// the people role's now, the status loop's now, the build closure's now, the
+// healthcheck's time.Since). It defaults to time.Now, so the production
+// behaviour is unchanged. diffharness.go (under the diffharness build tag)
+// points it at a file-backed clock.
+var clockNow = time.Now
+
 const usage = `usage: wg <command>
 
   run              run the service (environment WG_*)
@@ -163,7 +170,7 @@ func cli(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 			fmt.Fprintln(stdout, "unhealthy: no status file")
 			return 1
 		}
-		if age := time.Since(d.Written); age > status.MaxAge || age < -status.MaxAge {
+		if age := clockNow().Sub(d.Written); age > status.MaxAge || age < -status.MaxAge {
 			fmt.Fprintf(stdout, "unhealthy: status written %s ago\n", age.Round(time.Second))
 			return 1
 		}
@@ -233,7 +240,7 @@ func providers(path string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "wg providers: %v\n", err)
 		return 1
 	}
-	now := time.Now()
+	now := clockNow()
 	type row struct {
 		ID          string     `json:"id"`
 		Label       string     `json:"label"`
@@ -579,7 +586,7 @@ func serve(ctx context.Context, cfg *config) error {
 	// Connections to Traefik leave from the edge network's address: the
 	// only one vpnsecure trusts PROXY headers from (gateways can't reach
 	// that network at all).
-	e := edge.New(cfg.Traefik, cfg.EdgeAddr, doc.Load, time.Now)
+	e := edge.New(cfg.Traefik, cfg.EdgeAddr, doc.Load, clockNow)
 	e.MaxPerProvider, e.MaxPerUser, e.MaxPerClient = cfg.MaxPerProvider, cfg.MaxPerUser, cfg.MaxPerClient
 	e.PressurePercent, e.PressureIdle = cfg.PressurePercent, cfg.PressureIdle
 
@@ -616,7 +623,7 @@ func serve(ctx context.Context, cfg *config) error {
 			} else {
 				stack = s
 				defer s.Close()
-				role = people.NewRole(s, cfg.Subnet, time.Now)
+				role = people.NewRole(s, cfg.Subnet, clockNow)
 			}
 		}
 	}
@@ -677,7 +684,7 @@ func serve(ctx context.Context, cfg *config) error {
 
 	build := func() status.Doc {
 		d := doc.Load()
-		now := time.Now()
+		now := clockNow()
 		if d != nil && listeners.err() != "" {
 			listeners.sync(d) // retry a failed bind
 		}
@@ -728,7 +735,7 @@ func serve(ctx context.Context, cfg *config) error {
 	if err := status.CheckDir(filepath.Dir(cfg.StatusFile)); err != nil {
 		log.Printf("wg: %v", err)
 	}
-	status.Run(ctx, cfg.StatusFile, status.Interval, build, time.Now, func(err error) {
+	status.Run(ctx, cfg.StatusFile, status.Interval, build, clockNow, func(err error) {
 		log.Printf("wg: writing the status file failed: %v", err)
 	})
 	return nil

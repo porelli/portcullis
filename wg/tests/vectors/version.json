@@ -1,0 +1,5 @@
+{
+  "component": "wg",
+  "go": "go1.27",
+  "seed": 1
+}

@@ -148,6 +148,12 @@ func Parse(b []byte) (*Doc, error) { return ParseAt(b, clock()) }
 // clock is Parse's time source (a test pins it).
 var clock = time.Now
 
+// SetClock sets the clock (for the diffharness).
+func SetClock(fn func() time.Time) { clock = fn }
+
+// Clock returns the current clock (for the diffharness test).
+func Clock() time.Time { return clock() }
+
 // ParseAt is Parse with the clock bounds checked against now.
 func ParseAt(b []byte, now time.Time) (*Doc, error) {
 	if len(b) > MaxSize {

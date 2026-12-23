@@ -1,8 +1,8 @@
 # Which Go oracle writes each vector file here: "<file> <owner> [host=<goos>/<goarch>]".
 # forwarder = the forwarder's Go oracle (deleted: its files are fixed
-# expectations), enroll = enroll/oracle_test.go, which fails on a file it
-# writes that isn't listed as its own, and its CHECK on a file listed as its
-# own (for its host) that it didn't write;
+# expectations), enroll = enroll/oracle_test.go, wg = wg/oracle_test.go.
+# Each oracle fails on a file it writes that isn't listed as its own, and
+# its CHECK on a file listed as its own (for its host) that it didn't write;
 # .github/ci/gocompat-vector-owners.sh fails on a file without a line.
 log_format.json forwarder
 net_parseip.json forwarder

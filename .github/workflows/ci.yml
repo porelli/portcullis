@@ -634,6 +634,15 @@ jobs:
         run: |
           go mod verify
           go vet ./...
+          go vet -tags diffharness ./...
+          # The oracle's vectors regenerated and compared byte for byte
+          # (a generator's host-precondition skip fails here).
+          WG_ORACLE_CHECK=1 WG_ORACLE_REQUIRE=1 go test -run TestOracle ./...
+          # The diffharness clock reaches every now hook (Ruling W3).
+          clk="$(mktemp)"
+          trap 'rm -f "$clk"' EXIT
+          date -u +%Y-%m-%dT%H:%M:%SZ >"$clk"
+          WG_DIFF_CLOCK_FILE="$clk" go test -tags diffharness -run TestDiffharnessClock ./...
           test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
           # The image is CGO-free (netstack, no TUN): the binary must build so.
           CGO_ENABLED=0 go build -o /dev/null .

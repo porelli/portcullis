@@ -29,6 +29,12 @@ import (
 // NodeDomain: a worker's certificate names <server id>.node.portcullis.internal.
 const NodeDomain = "node.portcullis.internal"
 
+// Now is the time source for peerCollector.Collect (handshake age). It
+// defaults to time.Now, so the production behaviour is unchanged.
+// diffharness.go (under the diffharness build tag) points it at a
+// file-backed clock.
+var Now = time.Now
+
 var (
 	handshakeDesc = prometheus.NewDesc("wg_link_peer_handshake_age_seconds",
 		"Seconds since the server's last WireGuard handshake (+Inf: none yet).", []string{"server"}, nil)
@@ -58,7 +64,7 @@ func (c peerCollector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c peerCollector) Collect(ch chan<- prometheus.Metric) {
-	now := time.Now()
+	now := Now()
 	ch <- prometheus.MustNewConstMetric(openDesc, prometheus.GaugeValue, float64(c.l.OpenStreams()))
 	for _, p := range c.l.Peers() {
 		age := math.Inf(1)
