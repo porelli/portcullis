@@ -540,6 +540,127 @@ enum Std {
     Iso8601ColonTz,
 }
 
+/// Go `fmtFrac` (time.go:1034): the fraction of v/10**prec into the
+/// front of `out` (built backwards), trailing zeros and a bare "." left
+/// out; v/10**prec.
+fn fmt_frac(out: &mut Vec<u8>, mut v: u64, prec: u32) -> u64 {
+    let mut print = false;
+    for _ in 0..prec {
+        let digit = v % 10;
+        print = print || digit != 0;
+        if print {
+            out.push(b'0'.saturating_add(u8::try_from(digit).unwrap_or(0)));
+        }
+        v /= 10;
+    }
+    if print {
+        out.push(b'.');
+    }
+    v
+}
+
+/// Go `fmtInt` (time.go:1056), backwards.
+fn fmt_int(out: &mut Vec<u8>, mut v: u64) {
+    if v == 0 {
+        out.push(b'0');
+    }
+    while v > 0 {
+        out.push(b'0'.saturating_add(u8::try_from(v % 10).unwrap_or(0)));
+        v /= 10;
+    }
+}
+
+/// Go `time.Duration.String` (time.go:947, `format` :957) of `d`
+/// nanoseconds: "72h3m0.5s", "1.5ms", "2µs", "0s".
+pub fn duration_string(d: i64) -> String {
+    // Built backwards, then reversed ("µ" pushed as its bytes reversed).
+    let mut out: Vec<u8> = Vec::with_capacity(32);
+    let mut u = d.unsigned_abs();
+    if u == 0 {
+        return "0s".to_string();
+    }
+    if u < 1_000_000_000 {
+        // Special case: if duration is smaller than a second,
+        // use smaller units, like 1.2ms
+        out.push(b's');
+        let prec = if u < 1_000 {
+            // print nanoseconds
+            out.push(b'n');
+            0
+        } else if u < 1_000_000 {
+            // print microseconds: U+00B5 'µ' micro sign == 0xC2 0xB5
+            out.extend_from_slice(&[0xb5, 0xc2]);
+            3
+        } else {
+            // print milliseconds
+            out.push(b'm');
+            6
+        };
+        u = fmt_frac(&mut out, u, prec);
+        fmt_int(&mut out, u);
+    } else {
+        out.push(b's');
+        u = fmt_frac(&mut out, u, 9);
+        // u is now integer seconds
+        fmt_int(&mut out, u % 60);
+        u /= 60;
+        // u is now integer minutes
+        if u > 0 {
+            out.push(b'm');
+            fmt_int(&mut out, u % 60);
+            u /= 60;
+            // u is now integer hours
+            // Stop at hours because days can be different lengths.
+            if u > 0 {
+                out.push(b'h');
+                fmt_int(&mut out, u);
+            }
+        }
+    }
+    if d < 0 {
+        out.push(b'-');
+    }
+    out.reverse();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Go `lessThanHalf` (time.go:1121), on the uint64 values (wrapping).
+fn less_than_half(x: i64, y: i64) -> bool {
+    let (x, y) = (x.cast_unsigned(), y.cast_unsigned());
+    x.wrapping_add(x) < y
+}
+
+/// Go `time.Duration.Round` (time.go:1131): `d` rounded to the nearest
+/// multiple of `m` (halfway away from zero); `m` ≤ 0 gives `d`, an
+/// overflow the minimum / maximum duration.
+pub fn round(d: i64, m: i64) -> i64 {
+    if m <= 0 {
+        return d;
+    }
+    // m > 0, so the remainder never overflows (checked_rem is None only
+    // for m = 0 or MIN % -1).
+    let mut r = d.checked_rem(m).unwrap_or(0);
+    if d < 0 {
+        r = r.wrapping_neg();
+        if less_than_half(r, m) {
+            return d.wrapping_add(r);
+        }
+        let d1 = d.wrapping_sub(m).wrapping_add(r);
+        if d1 < d {
+            return d1;
+        }
+        return i64::MIN; // overflow
+    }
+    if less_than_half(r, m) {
+        return d.wrapping_sub(r);
+    }
+    let d1 = d.wrapping_add(m).wrapping_sub(r);
+    if d1 > d {
+        return d1;
+    }
+    i64::MAX // overflow
+}
+
 /// Go `time.ParseError` (format.go:841).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {

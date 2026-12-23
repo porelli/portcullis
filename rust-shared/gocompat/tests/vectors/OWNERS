@@ -37,3 +37,4 @@ netip_prefix.json enroll
 http_server_wg.json wg
 json_token.json wg
 netip_wg.json wg
+duration_string.json wg
