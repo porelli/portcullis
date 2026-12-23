@@ -123,3 +123,94 @@ fn netip_prefix_vectors() {
     assert!(skipped <= 1, "{skipped} non-UTF-8 inputs");
     m.finish("netip prefix");
 }
+
+/// wg's additions (G-W6), pinned by wg/gocompat_netip_oracle_test.go:
+/// Addr.Next / Unmap / IsLoopback / IsUnspecified / Is4 / As4,
+/// AddrFrom4, Prefix.Bits / Addr / Contains / Overlaps.
+#[test]
+fn netip_wg_vectors() {
+    use gocompat::netip::{parse_addr, parse_prefix, Addr};
+    let obj = common::load_obj("netip_wg.json");
+    let list = |k: &str| obj[k].as_array().expect(k).clone();
+    let s = |v: &serde_json::Value, k: &str| v[k].as_str().expect(k).to_string();
+    let b = |v: &serde_json::Value, k: &str| v[k].as_bool().expect(k);
+    let mut m = Mismatches::default();
+    for v in list("addrs") {
+        m.checked();
+        let a = parse_addr(&s(&v, "in")).expect("in");
+        let next = a
+            .next()
+            .map_or_else(|| "invalid IP".to_string(), |n| n.to_string());
+        let as4 = a.as4().map_or_else(|| "panic".to_string(), hex::encode);
+        let got = (
+            next,
+            a.unmap().to_string(),
+            a.is_loopback(),
+            a.is_unspecified(),
+            a.is4(),
+            as4,
+        );
+        let want = (
+            s(&v, "next"),
+            s(&v, "unmap"),
+            b(&v, "loopback"),
+            b(&v, "unspecified"),
+            b(&v, "is4"),
+            s(&v, "as4"),
+        );
+        if got != want {
+            m.add(format!("addr {}: got {got:?}, want {want:?}", s(&v, "in")));
+        }
+    }
+    for v in list("from4") {
+        m.checked();
+        let raw: [u8; 4] = hex::decode(s(&v, "in")).unwrap().try_into().unwrap();
+        let got = Addr::from4(raw).to_string();
+        if got != s(&v, "out") {
+            m.add(format!(
+                "from4 {}: got {got}, want {}",
+                s(&v, "in"),
+                s(&v, "out")
+            ));
+        }
+    }
+    for v in list("prefixes") {
+        m.checked();
+        let p = parse_prefix(&s(&v, "in")).expect("in");
+        let got = (i64::from(p.bits()), p.addr().to_string());
+        let want = (v["bits"].as_i64().expect("bits"), s(&v, "addr"));
+        if got != want {
+            m.add(format!(
+                "prefix {}: got {got:?}, want {want:?}",
+                s(&v, "in")
+            ));
+        }
+    }
+    for v in list("contains") {
+        m.checked();
+        let p = parse_prefix(&s(&v, "a")).expect("a");
+        let a = parse_addr(&s(&v, "b")).expect("b");
+        if p.contains(&a) != b(&v, "ok") {
+            m.add(format!(
+                "{} contains {}: want {}",
+                s(&v, "a"),
+                s(&v, "b"),
+                b(&v, "ok")
+            ));
+        }
+    }
+    for v in list("overlaps") {
+        m.checked();
+        let p = parse_prefix(&s(&v, "a")).expect("a");
+        let o = parse_prefix(&s(&v, "b")).expect("b");
+        if p.overlaps(&o) != b(&v, "ok") {
+            m.add(format!(
+                "{} overlaps {}: want {}",
+                s(&v, "a"),
+                s(&v, "b"),
+                b(&v, "ok")
+            ));
+        }
+    }
+    m.finish("netip wg");
+}
