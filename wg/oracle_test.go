@@ -56,8 +56,10 @@ var oracleNonVectors = []string{
 // ./...` runs it beside this one and its CHECK compares them), so this
 // frame's stale-file check leaves them to that run. Name → package.
 var oracleInPackage = map[string]string{
-	"vpndoc_parse":  "internal/vpndoc",
-	"vpndoc_lookup": "internal/vpndoc",
+	"vpndoc_parse":     "internal/vpndoc",
+	"vpndoc_lookup":    "internal/vpndoc",
+	"linkdoc_parse":    "internal/linkdoc",
+	"linkdoc_patterns": "internal/linkdoc",
 }
 
 // committedGocompat is the shared crate's vector directory, from wg/
