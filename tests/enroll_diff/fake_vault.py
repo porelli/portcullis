@@ -8,7 +8,10 @@ request as bytes, and answering it in one of three ways, per scenario:
   no Connection / Date header), so enroll's own keep-alive is what the
   client side sees;
 - script: "<METHOD> <request URI>" -> the answers in turn (the last one
-  repeats; a missing key answers 404 {"errors":[]}), as the Go oracle's
+  repeats; a missing key answers 404 {"errors":[]}; an answer {"hang":
+  true} never answers: the request is recorded at once and the
+  connection held until the client gives up, cert_list's "HANG"), as the
+  Go oracle's
   fake Vault (oracle_yubikey_test.go / oracle_nodes_test.go /
   oracle_ssh_test.go): this is how the hostile answers ("Vault lies":
   wrong CN, other key, missing revocation_time, odd ca_chain, extra SANs,
@@ -90,6 +93,8 @@ class FakeVault(HttpFake):
             if not lst:
                 return 404, "Not Found", [("Content-Type", "application/json")], b'{"errors":[]}'
             a = lst[min(n, len(lst) - 1)]
+            if a.get("hang"):
+                return {"raw": b"", "hang": True, "meta": {"fault": "hang"}}
             hdrs = a.get("headers") or [("Content-Type", "application/json")]
             return a["status"], a.get("reason", "X"), hdrs, _hex(a.get("body", ""))
         if self.mode == "proxy" and self.upstream:

@@ -22,6 +22,7 @@ Linux or macOS, loopback ports 8443-8446, 18200, 13890, 18080 free. The
 real binaries are not needed (run.py against them is the real run). stdlib
 only.
 """
+import importlib.util
 import json
 import os
 import stat
@@ -32,7 +33,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RUN = HERE / "run.py"
+# ENROLL_DIFF_RUN: another run.py to test (the TDD check against an older one).
+RUN = Path(os.environ.get("ENROLL_DIFF_RUN") or HERE / "run.py")
 
 # The fake enroll. MODE is substituted per test.
 FAKE = r'''#!@PYTHON@ -I
@@ -40,6 +42,12 @@ import http.client, json, os, secrets, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODE = "@MODE@"
+
+if len(sys.argv) > 1 and sys.argv[1] == "invite":
+    # The CLI: one line on stdout, exit 0 (cli_diff: another text).
+    user = sys.argv[2] if len(sys.argv) > 2 else ""
+    sys.stdout.write(("invite for %s\n" if MODE != "cli_diff" else "an invite for %s\n") % user)
+    sys.exit(0)
 
 
 def log(msg):
@@ -123,6 +131,8 @@ def scenarios(seed):
          "steps": [{"name": "get", "listener": "public", "request": {"method": "GET", "target": "/healthz"}}]},
         {"name": "deny", "clock": "2027-01-01T12:00:00Z", "vault": {"mode": "script", "answers": {}},
          "steps": [{"name": "missing", "listener": "public", "request": {"method": "GET", "target": "/missing"}}]},
+        {"name": "cli", "clock": "2027-01-01T12:00:00Z", "vault": {"mode": "script", "answers": {}},
+         "steps": [{"name": "invite", "cli": ["alice"]}]},
         {"name": "sign", "clock": "2027-01-01T12:00:00Z", "vault": {"mode": "script", "answers": SIGN},
          "steps": [
              {"name": "ok", "listener": "api",
@@ -154,7 +164,7 @@ class HarnessSelfTest(unittest.TestCase):
         cls.scen = d / "selftest_scenarios.py"
         cls.scen.write_text(SCENARIOS)
         cls.fakes = {}
-        for mode in ("go", "allow_diff", "deny_diff", "leak", "rust_denies"):
+        for mode in ("go", "allow_diff", "deny_diff", "leak", "rust_denies", "cli_diff"):
             p = d / ("fake-%s.py" % mode)
             p.write_text(FAKE.replace("@PYTHON@", sys.executable).replace("@MODE@", mode))
             p.chmod(p.stat().st_mode | stat.S_IXUSR)
@@ -190,7 +200,7 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertIn("PASS", out)
         self.assertNotIn("FAIL", out)
         rep = json.loads(Path(report).read_text())
-        self.assertEqual(rep["counts"]["scenarios"], 3, out)
+        self.assertEqual(rep["counts"]["scenarios"], 4, out)
         exp = json.loads(Path(export).read_text())
         self.assertEqual([s["step"] for s in exp["steps"] if s["scenario"] == "sign"],
                          ["start", "ok", "no_bearer", "stop"])
@@ -239,10 +249,185 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertIn("FAIL sign/ok", out)
         self.assertIn("allow-side", out)
 
+    def test_i_cli_step_compared_and_allow_side(self):
+        code, out, report, _ = self.harness("go", "--only", "^cli$")
+        self.assertEqual(code, 0, out)
+        rep = json.loads(Path(report).read_text())
+        st = [x for x in rep["scenarios"][0]["steps"] if x["step"] == "invite"][0]
+        self.assertEqual(st["go"]["cli"], {"exit": 0, "stdout": "invite for alice\n", "stderr": []})
+        self.assertEqual(st["class"], "allow")
+        code, out, _, _ = self.harness("cli_diff", "--only", "^cli$")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("FAIL cli/invite", out)
+        self.assertIn("allow-side", out)
+
     def test_h_no_scenario_selected_fails(self):
         code, out, _, _ = self.harness("go", "--only", "^no such scenario$")
         self.assertNotEqual(code, 0, out)
         self.assertIn("zero scenarios", out)
+
+
+def load_run():
+    spec = importlib.util.spec_from_file_location("enroll_diff_run_under_test", RUN)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(HERE))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class RunUnitTest(unittest.TestCase):
+    """run.py's pieces without a binary: the raw templates' Content-Length,
+    the nanosecond clock, Vault's own times, dash-form serials, captures,
+    and the fakes' new answers."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rp = load_run()
+
+    def binder(self, vault_times=False, clock=1767225600.0):
+        r = self.rp
+        return r.Binder(dict({"FIX:%s" % k: v for k, v in r.FIX.items()}, ROLE_ID="role", SECRET_ID="secret"), clock,
+                        vault_times=vault_times)
+
+    def test_raw_content_length_fixed_after_substitution(self):
+        tmpl_body = '{"serial":"${SERIAL1}","b":"${FIX:API_SECRET}"}'
+        nxt = "GET /next HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        raw = "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s%s" % (len(tmpl_body), tmpl_body, nxt)
+        b = self.binder()
+        b.bind("SERIAL", "1a:2b:3c:4d")
+        out = self.rp.build_request({"raw": raw}, b).decode("latin-1")
+        head, _, rest = out.partition("\r\n\r\n")
+        body = '{"serial":"1a:2b:3c:4d","b":"%s"}' % self.rp.FIX["API_SECRET"]
+        self.assertIn("Content-Length: %d" % len(body), head)
+        self.assertEqual(rest, body + nxt)
+
+    def test_raw_content_length_verbatim_when_marked(self):
+        raw = "POST /x HTTP/1.1\r\nContent-Length: 99\r\n\r\n${FIX:API_SECRET}"
+        out = self.rp.build_request({"raw": raw, "cl_verbatim": True}, self.binder()).decode("latin-1")
+        self.assertIn("Content-Length: 99\r\n", out)
+        self.assertTrue(out.endswith(self.rp.FIX["API_SECRET"]))
+
+    def test_raw_chunked_with_a_placeholder_in_the_body_is_refused(self):
+        raw = "POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n${FIX:API_SECRET}\r\n0\r\n\r\n"
+        with self.assertRaises(self.rp.HarnessError):
+            self.rp.build_request({"raw": raw}, self.binder())
+
+    def test_clock_in_nanoseconds(self):
+        r = self.rp
+        t = r.parse_ns("2026-12-22T10:00:00Z")
+        self.assertEqual(r.format_ns(r.advance_ns(t, "+1ns")), "2026-12-22T10:00:00.000000001Z")
+        self.assertEqual(r.format_ns(r.advance_ns(t, "+59.999")), "2026-12-22T10:00:59.999Z")
+        self.assertEqual(r.format_ns(r.advance_ns(t, "+7200")), "2026-12-22T12:00:00Z")
+        self.assertEqual(r.parse_ns("2026-12-22T10:00:00.5+01:00"), t - 3600 * 10**9 + 5 * 10**8)
+
+    def test_vault_times_by_shape_and_within_the_window(self):
+        r = self.rp
+        go = self.binder(vault_times=True)
+        out = go.text('{"expiration":1767229200,"revocation_time":0,"t":"2026-01-01T00:00:30Z"}')
+        self.assertEqual(out, '{"expiration":${VTIME1},"revocation_time":0,"t":"${VTIME2}"}')
+        g = go.take_vtimes()
+        self.assertEqual(g, [["${VTIME1}", 3600.0], ["${VTIME2}", 30.0]])
+        rust = self.binder(vault_times=True)
+        rust.text('{"expiration":1767229300,"revocation_time":0,"t":"2026-01-01T00:02:30Z"}')
+        self.assertTrue(r.same("vtimes", g, rust.take_vtimes()))
+        late = self.binder(vault_times=True)
+        late.text('{"expiration":1767229321,"revocation_time":0,"t":"2026-01-01T00:00:30Z"}')
+        self.assertFalse(r.same("vtimes", g, late.take_vtimes()))
+        fewer = self.binder(vault_times=True)
+        fewer.text('{"expiration":1767229200}')
+        self.assertFalse(r.same("vtimes", g, fewer.take_vtimes()))
+        # Not a proxy scenario: times stay exact values.
+        self.assertEqual(self.binder().text('{"t":"2026-01-01T00:00:30Z"}'), '{"t":"2026-01-01T00:00:30Z"}')
+
+    def test_proxy_scenarios_bind_each_vaults_own_values(self):
+        doc = ('{"issuer_id":"iss-a","key_id":"key-a","authority_key_id":"aa:bb",'
+               '"aki_like":"01:02:03:04:05:06:07:08","u":"0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",'
+               '"k":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc="}')
+        out = self.binder(vault_times=True).text(doc)
+        for ph in ("${VID1}", "${VID2}", "${KEYID1}", "${SERIAL1}", "${UUID1}", "${SSHKEY1}"):
+            self.assertIn(ph, out)
+        # Script mode: the fake's values are fixed, so they are compared as is.
+        plain = self.binder().text(doc)
+        for v in ("iss-a", "key-a", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "ssh-ed25519 AAAA"):
+            self.assertIn(v, plain)
+
+    def test_dash_form_serials_bound_with_their_serial(self):
+        b = self.binder()
+        self.assertEqual(b.text('{"serial_number":"1a:2b:3c:4d"}'), '{"serial_number":"${SERIAL1}"}')
+        self.assertEqual(b.text("GET /v1/pki_int/cert/1a-2b-3c-4d"), "GET /v1/pki_int/cert/${SERIAL1_DASH}")
+        self.assertEqual(b.sub("/cert/${SERIAL1_DASH} ${SERIAL1}"), "/cert/1a-2b-3c-4d 1a:2b:3c:4d")
+
+    def test_captures(self):
+        b = self.binder()
+        since = len(b.order)
+        b.text('{"url":"https://enroll.example.org/invite/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}')
+        spec = [{"as": "tok", "kind": "INVITE"}, {"as": "tok0", "kind": "INVITE", "once": True}]
+        self.assertEqual(b.capture(since, spec), {"tok": "${INVITE1}", "tok0": "${INVITE1}"})
+        since = len(b.order)
+        b.text('{"url":"https://enroll.example.org/invite/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}')
+        self.assertEqual(b.capture(since, spec), {"tok": "${INVITE2}"})
+        self.assertEqual(b.sub("${CAP:tok0} ${CAP:tok}"), "A" * 43 + " " + "B" * 43)
+        since = len(b.order)
+        self.assertEqual(b.capture(since, spec), {})
+        self.assertEqual(b.sub("${CAP:tok}"), "B" * 43)
+        with self.assertRaises(self.rp.HarnessError):
+            b.sub("${CAP:cookie}")
+
+    def test_fake_vault_hang_records_and_never_answers(self):
+        import socket
+        from fake_vault import FakeVault
+        v = FakeVault(port=0)
+        try:
+            port = v.sock.getsockname()[1]
+            v.configure("script", answers={"GET /v1/x": [{"hang": True}]})
+            c = socket.create_connection(("127.0.0.1", port), timeout=5)
+            c.sendall(b"GET /v1/x HTTP/1.1\r\nHost: v\r\n\r\n")
+            c.settimeout(0.5)
+            with self.assertRaises(socket.timeout):
+                c.recv(10)
+            log = v.take()
+            self.assertEqual([(e["req"].target, e["meta"].get("fault")) for e in log], [("/v1/x", "hang")])
+            c.close()
+        finally:
+            v.close()
+
+    def test_fake_ldap_group_search_error_for_a_listed_user(self):
+        import fake_ldap as fl
+        d = fl.directory_bytes({"people": {"dave": ["dave@example.org", "", ""]}, "groups": {"g": ["dave"]},
+                                "errors": ["dave"]})
+        self.assertEqual(d["people"], {b"dave": (b"dave@example.org", b"", b"")})
+        srv = fl.FakeLdap(port=0)
+        try:
+            srv.set_directory({"people": {"dave": ["d@x", "", ""], "erin": ["e@x", "", ""]},
+                               "groups": {"g": ["dave", "erin"]}, "errors": ["dave"]})
+
+            def search(uid):
+                flt = fl.tlv(0xA3, fl.octets(b"member") + fl.octets(b"uid=" + uid + b",ou=people," + srv.base))
+                op = fl.tlv(0x63, fl.octets(b"ou=groups," + srv.base) + fl.tlv(0x0A, b"\x02") + fl.tlv(0x0A, b"\x00")
+                            + fl.ber_int(0x02, 0) + fl.ber_int(0x02, 0) + fl.tlv(0x01, b"\x00") + flt
+                            + fl.tlv(0x30, fl.octets(b"cn")))
+                return srv.answer(fl._msg(2, op))
+            out, rec = search(b"dave")
+            self.assertEqual(rec.get("error"), 1)
+            self.assertEqual(out, fl._result(0x65, 2, 1, diag=b"operations error"))
+            out, rec = search(b"erin")
+            self.assertNotIn("error", rec)
+            self.assertEqual(rec["entries"], 1)
+        finally:
+            srv.close()
+
+    def test_fake_keycloak_step_reconfiguration_keeps_the_users(self):
+        from fake_keycloak import FakeKeycloak
+        k = FakeKeycloak(port=0)
+        try:
+            k.users["alice"]["requiredActions"] = ["webauthn-register-passwordless"]
+            k.configure("totp_500", keep_users=True)
+            self.assertEqual(k.users["alice"]["requiredActions"], ["webauthn-register-passwordless"])
+            self.assertEqual(k.mode, "totp_500")
+            k.configure("ok")
+            self.assertEqual(k.users["alice"]["requiredActions"], [])
+        finally:
+            k.close()
 
 
 if __name__ == "__main__":

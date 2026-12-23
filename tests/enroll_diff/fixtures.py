@@ -323,7 +323,7 @@ class RawRequest:
 class HttpFake:
     """A threaded HTTP/1.1 server on 127.0.0.1:port. handle(req) returns
     (status, reason, [(k, v)], body) or a dict {"raw": bytes, "close":
-    bool, "delay": s}. Every request is recorded in self.log."""
+    bool, "delay": s} or {"hang": True} (recorded, never answered). Every request is recorded in self.log."""
 
     def __init__(self, port):
         self.port = port
@@ -410,6 +410,15 @@ class HttpFake:
                 if isinstance(out, tuple):
                     status, reason, rh, rb = out
                     out = {"raw": self.render(status, reason, rh, rb)}
+                if out.get("hang"):
+                    # Recorded now; held until the client closes (or 60 s).
+                    with self.lock:
+                        self.log.append({"conn": n, "req": req, "resp": b"", "close": True, "delay": 0,
+                                         "meta": out.get("meta", {})})
+                    c.settimeout(60)
+                    while c.recv(65536):
+                        pass
+                    return
                 delay = out.get("delay", 0)
                 if delay:
                     time.sleep(delay)

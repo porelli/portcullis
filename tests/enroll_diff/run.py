@@ -18,6 +18,25 @@ appearance, in the answers, the three transcripts and the log lines; a
 later request template names it (${INVITE1}) and gets that side's value.
 PEM blocks are compared by shape (fixtures.cert_summary / csr_summary).
 ${FIX:NAME} in a template is a fixture secret (fixtures.FIXTURE_SECRETS).
+A step's "capture" binds a value of its own answer by name (${CAP:name}).
+A serial's dash form (Vault's cert/1a-2b-... URIs) is ${SERIAL<n>_DASH}.
+A {"raw"} template's Content-Length is the filled-in body's length, unless
+the step says "cl_verbatim" (a case about a wrong Content-Length).
+
+Proxy scenarios (each side's own real dev Vault) also bind what differs
+between two Vaults: key ids, issuer / key ids, colon-hex serials, UUIDs,
+SSH keys and certificates (by shape, the signer's hash bound), the CA key
+hash of a certificate shape, the framing digits and every Content-Length,
+and Vault's answer JSON is compared with its keys sorted (Go map order).
+Vault's own times (unix "expiration" fields, RFC 3339 times) become
+${VTIME<n>}: compared by shape (the same placeholders in the same places)
+AND each side's offset from the scenario clock within VTIME_TOL (120 s) of
+the other's. Script scenarios compare all of these as exact values.
+
+The clock file holds RFC 3339 with nanoseconds; a step's "advance" is
+"+<seconds>", "+<n>ns" or an absolute time. A {"cli": [...]} step runs
+`<binary> invite <args>` with the server's environment and compares the
+exit status, stdout and stderr.
 
 Compared per step: the status, every head's status line and headers (Date
 by presence only), the body, the framing (Content-Length or the chunk
@@ -25,8 +44,8 @@ sizes), how the connection ended, the Vault / LDAP / Keycloak transcripts
 and the log lines (stamp normalised); the pseudo-steps `start` (the
 start-up's logs and transcripts) and `stop` (the rest, the exit status).
 
-D4: a step is allow-side when either side answered < 400 or either side
-made a Vault / LDAP / Keycloak call in it. An allow-side difference always
+D4: a step is allow-side when either side answered < 400, either side
+made a Vault / LDAP / Keycloak call in it, or a CLI step exited 0. An allow-side difference always
 fails. A deny-side difference passes only when a pin of
 <accepted>/harness.json covers it (enroll/tests/vectors/accepted/ by
 default): the pin names the scenario and step (regexes), the components
@@ -85,7 +104,23 @@ LOOPBACK_PORT_RE = re.compile(r"127\.0\.0\.1:(\d+)")
 FIX = {
     "CLIENT_SECRET": fx.CLIENT_SECRET, "API_SECRET": fx.API_SECRET, "NODEADM_SECRET": fx.NODEADM_SECRET,
     "KC_SECRET": fx.KC_SECRET, "LDAP_PW": fx.LDAP_PW, "KC_TOKEN": fx.KC_TOKEN, "WRONG_BEARER": fx.WRONG_BEARER,
+    # A secret less its last byte (the vectors' "prefix" bearers).
+    "API_SECRET_CUT": fx.API_SECRET[:-1], "NODEADM_SECRET_CUT": fx.NODEADM_SECRET[:-1],
+    "CLIENT_SECRET_CUT": fx.CLIENT_SECRET[:-1],
 }
+# Vault's own times (proxy scenarios only: each side's real dev Vault keeps
+# its own clock, the enroll clock file doesn't reach it): an RFC 3339 time
+# anywhere, or a Unix time (9+ digits) in one of these JSON fields, is bound
+# per occurrence as ${VTIME<n>} and compared by shape (the same placeholders
+# in the same places) and by its offset from the scenario's clock within
+# VTIME_TOL seconds (the Rust side runs after the Go side, so its Vault's
+# clock is later by about the Go run's length).
+VTIME_TOL = 120.0
+RFC3339_RE = re.compile(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})")
+UNIX_TIME_RE = re.compile(r'("(?:expiration|revocation_time|issue_time|expire_time|creation_time|last_renewal_time|'
+                          r'not_after|not_before|valid_after|valid_before)"\s*:\s*)([0-9]{9,})\b')
+PLACEHOLDER_RE = re.compile(r"\$\{[A-Z_]+[0-9]*(?:_DASH)?\}")
+DEFAULT_SETTLE = 0.15
 # The components a deny-side pin may let differ. Transcripts never: a
 # difference there is a side effect, so the step is an allow.
 PINNABLE = {"status", "body", "headers", "framing", "end", "logs", "shapes", "exit", "extra"}
@@ -98,8 +133,22 @@ JSON_RANDOM = {
     "password": "PASSWORD", "access_token": "ATOKEN", "id_token": "IDTOKEN", "refresh_token": "RTOKEN",
     "p12": "P12", "pkcs12": "P12", "nonce": "NONCE", "state": "STATE", "private_key": "KEY",
     "serial_number": "SERIAL", "serial": "SERIAL", "url": None,
+    # The JWKS key (a fresh P-256 key per start): its id and coordinates.
+    "kid": "KID", "x": "JWKX", "y": "JWKY",
 }
-JSON_FIELD_RE = re.compile(r'"([A-Za-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+JSON_FIELD_RE = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# Proxy scenarios only (each side's own real Vault: its own CA keys, ids
+# and earlier certificates): these JSON fields, every colon-hex serial
+# (8+ bytes) and every UUID are bound too, and a certificate shape's key
+# hash is bound by order (a CA key is that Vault's own). Never in script
+# scenarios: there both sides get the same bytes, and binding them would
+# hide a difference.
+PROXY_RANDOM = {"authority_key_id": "KEYID", "subject_key_id": "KEYID", "issuer_id": "VID", "key_id": "VID",
+                "issuer_name": None, "public_key": "PUBKEY", "signed_key": "SSHCERT"}
+COLON_HEX_RE = re.compile(r"\b[0-9a-f]{2}(?::[0-9a-f]{2}){7,}\b")
+SSH_CERT_RE = re.compile(r"\b[a-z0-9-]+-cert-v01@openssh\.com AAAA[A-Za-z0-9+/]+=*")
+SSH_KEY_RE = re.compile(r"\b(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-[a-z0-9@.-]+) AAAA[A-Za-z0-9+/]+=*")
+UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 INVITE_RE = re.compile(r"/invite/(?!authorize\b)([A-Za-z0-9_-]{20,})")
 QUERY_RE = re.compile(r"[?&](code|state|token|session_state)=([^&\s\"'<>]+)")
 PEM_RE = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----((?:\\n|\\r|[\r\n]|[A-Za-z0-9+/=])+?)-----END \1-----")
@@ -134,13 +183,17 @@ def sha(b):
 class Binder:
     """One side's binding table: value -> ${KIND<n>}, in order of first appearance."""
 
-    def __init__(self, fixed, clock):
+    def __init__(self, fixed, clock, vault_times=False):
         self.map = {}  # value -> placeholder
         self.rev = {}  # placeholder -> value
         self.n = {}
         self.shapes = {}
         self.new_shapes = {}
         self.clock = clock
+        self.vault_times = vault_times
+        self.vtimes = []  # this step's [placeholder, offset from the clock (s)]
+        self.order = []  # placeholders in order of binding
+        self.caps = {}  # capture name -> placeholder
         for name, value in fixed.items():
             if value and len(value) >= 8:
                 self.map[value] = "${%s}" % name
@@ -155,7 +208,64 @@ class Binder:
             ph = "${%s%d}" % (kind, self.n[kind])
             self.map[value] = ph
             self.rev[ph] = value
+            self.order.append(ph)
+            if kind == "SERIAL" and ":" in value:
+                # Vault's URIs name a serial in its dash form (cert/1a-2b-...).
+                dash = value.replace(":", "-")
+                self.map.setdefault(dash, ph[:-1] + "_DASH}")
+                self.rev.setdefault(ph[:-1] + "_DASH}", dash)
         return ph
+
+    def _ssh_cert(self, m):
+        known = self.map.get(m.group(0))
+        if known:
+            return known
+        ph = self.bind("SSHCERT", m.group(0))
+        shape = fx.ssh_cert_summary(m.group(0), base=self.clock)[0]
+        if "signer_sha8" in shape:
+            shape["signer_sha8"] = self.bind("KEYH", shape["signer_sha8"])
+        self.shapes[ph] = self.new_shapes[ph] = shape
+        return ph
+
+    def _vtime(self, text, seconds):
+        self.n["VTIME"] = self.n.get("VTIME", 0) + 1
+        ph = "${VTIME%d}" % self.n["VTIME"]
+        off = None if seconds is None or self.clock is None else round(seconds - self.clock, 3)
+        self.vtimes.append([ph, off])
+        return ph
+
+    def _times(self, s):
+        if not self.vault_times:
+            return s
+        # One pass in text order: the placeholders number by position.
+        hits = [(m.start(0), m.end(0), m.group(0), fx.parse_rfc3339(m.group(0))) for m in RFC3339_RE.finditer(s)]
+        hits += [(m.start(2), m.end(2), m.group(2), float(m.group(2))) for m in UNIX_TIME_RE.finditer(s)]
+        out, at = [], 0
+        for a, b, text, sec in sorted(hits):
+            if a < at:
+                continue
+            out.append(s[at:a])
+            out.append(self._vtime(text, sec))
+            at = b
+        out.append(s[at:])
+        return "".join(out)
+
+    def take_vtimes(self):
+        out, self.vtimes = self.vtimes, []
+        return out
+
+    def capture(self, since, specs):
+        """specs [{as, kind, once}]: the first placeholder of kind bound
+        since order index `since` becomes ${CAP:<as>} (else unchanged)."""
+        got = {}
+        for c in specs or []:
+            if c.get("once") and c["as"] in self.caps:
+                continue
+            for ph in self.order[since:]:
+                if re.fullmatch(r"\$\{%s[0-9]+\}" % c["kind"], ph):
+                    self.caps[c["as"]] = got[c["as"]] = ph
+                    break
+        return got
 
     def _pem(self, m):
         label = m.group(1)
@@ -173,6 +283,8 @@ class Binder:
             der = b""
         if kind == "CERT":
             shape = fx.cert_summary(der, base=self.clock)
+            if self.vault_times and "key_sha8" in shape:
+                shape["key_sha8"] = self.bind("KEYH", shape["key_sha8"])
         elif kind == "CSR":
             shape = fx.csr_summary(der)
         else:
@@ -186,10 +298,23 @@ class Binder:
         if not s:
             return s
         s = PEM_RE.sub(self._pem, s)
+        if self.vault_times:
+            # Each Vault's own SSH CAs: certificates by shape, keys by order.
+            s = SSH_CERT_RE.sub(self._ssh_cert, s)
+            s = SSH_KEY_RE.sub(lambda m: self.bind("SSHKEY", m.group(0)), s)
+        s = self._times(s)
         for m in JSON_FIELD_RE.finditer(s):
             kind = JSON_RANDOM.get(m.group(1), False)
             if kind and m.group(2) and not m.group(2).startswith("${"):
                 self.bind(kind, m.group(2))
+        if self.vault_times:
+            for m in JSON_FIELD_RE.finditer(s):
+                kind = PROXY_RANDOM.get(m.group(1))
+                if kind and m.group(2) and not m.group(2).startswith("${"):
+                    self.bind(kind, m.group(2))
+            for rx, kind in ((COLON_HEX_RE, "SERIAL"), (UUID_RE, "UUID")):
+                for m in rx.finditer(s):
+                    self.bind(kind, m.group(0))
         for m in INVITE_RE.finditer(s):
             self.bind("INVITE", m.group(1))
         for m in QUERY_RE.finditer(s):
@@ -224,11 +349,17 @@ class Binder:
             return FIX[m.group(1)]
         out = re.sub(r"\$\{FIX:([A-Z_]+)\}", fix, template)
 
+        def cap(m):
+            if m.group(1) not in self.caps:
+                raise HarnessError("nothing captured as %s" % m.group(1))
+            return self.caps[m.group(1)]
+        out = re.sub(r"\$\{CAP:([a-z0-9_]+)\}", cap, out)
+
         def ph(m):
             if m.group(0) not in self.rev:
                 raise HarnessError("unbound placeholder %s" % m.group(0))
             return self.rev[m.group(0)]
-        return re.sub(r"\$\{[A-Z_]+[0-9]*\}", ph, out)
+        return PLACEHOLDER_RE.sub(ph, out)
 
     def take_shapes(self):
         out, self.new_shapes = self.new_shapes, {}
@@ -359,7 +490,10 @@ class World:
             self.ldap.set_directory(lc.get("directory"), down=bool(lc.get("down")))
         if "keycloak" in src or step is None:
             kc = src.get("keycloak") or {}
-            self.kc.configure(kc.get("mode", "ok"), users=kc.get("users"), expires_in=kc.get("expires_in", 300))
+            # A step's reconfiguration without "users" keeps the realm's
+            # users (their required actions so far).
+            self.kc.configure(kc.get("mode", "ok"), users=kc.get("users"), expires_in=kc.get("expires_in", 300),
+                              keep_users=step is not None and "users" not in kc)
 
     def sizes(self):
         with self.vault.lock, self.ldap.lock, self.kc.lock:
@@ -371,7 +505,7 @@ class World:
         self.kc.take()
 
 
-def settle(world, proc, min_s=0.15, max_s=3.0):
+def settle(world, proc, min_s=DEFAULT_SETTLE, max_s=3.0):
     """Waits until no fake records and no log line arrive for min_s."""
     end = time.monotonic() + max_s
     last = None
@@ -391,11 +525,20 @@ def transcripts(world, binder, conns):
         req = e["req"]
         heads, _ = fx._parse_answers(e["resp"]) if e["resp"] else ([], b"")
         st = int(heads[-1][0].split(" ")[1]) if heads else None
+        hdrs = [[k, binder.header(k, v)] for k, v in req.headers]
+        ans = heads[-1][3].decode("latin-1") if heads else ""
+        if binder.vault_times:
+            # Proxy scenarios: a request carrying bound values has that
+            # side's length; a real Vault's JSON has its own key order.
+            hdrs = [[k, "${LEN}" if k.lower() == "content-length" else v] for k, v in hdrs]
+            try:
+                ans = json.dumps(json.loads(ans), sort_keys=True, separators=(",", ":"))
+            except ValueError:
+                pass
         vault.append({
             "conn": conns["vault"](e["conn"]), "method": req.method, "target": binder.text(req.target),
-            "headers": [[k, binder.header(k, v)] for k, v in req.headers],
-            "body": binder.text(req.body.decode("latin-1")), "status": st,
-            "answer": binder.text(heads[-1][3].decode("latin-1")) if heads else "",
+            "headers": hdrs, "body": binder.text(req.body.decode("latin-1")), "status": st,
+            "answer": binder.text(ans),
             "close": e["close"], "fault": e["meta"].get("fault"),
         })
     ldap = []
@@ -417,17 +560,52 @@ def answer_summary(a, binder, head_request):
     heads = []
     parsed, rest = fx._parse_answers(a.raw, head_request) if a.raw else ([], b"")
     for status, hdrs, framing, body in parsed:
-        heads.append({"status_line": status, "headers": [[k, binder.header(k, v)] for k, v in hdrs],
-                      "framing": framing, "body": binder.text(body.decode("latin-1"))})
+        hs = [[k, binder.header(k, v)] for k, v in hdrs]
+        if binder.vault_times:
+            # Proxy scenarios: a bound value's length is that Vault's (an
+            # SSH serial's decimal digits): lengths compared by shape.
+            framing = re.sub(r"[0-9]+", "N", framing)
+            hs = [[k, "${LEN}" if k.lower() == "content-length" else v] for k, v in hs]
+        heads.append({"status_line": status, "headers": hs, "framing": framing,
+                      "body": binder.text(body.decode("latin-1"))})
     return {"status": a.status, "heads": heads, "end": a.end, "extra": binder.text(rest.decode("latin-1"))}
+
+
+CL_RE = re.compile(r"(?im)^content-length:[ \t]*([0-9]+)[ \t]*$")
+CHUNKED_RE = re.compile(r"(?im)^transfer-encoding:[^\r\n]*chunked")
+
+
+def build_raw(req, binder):
+    """A {"raw"} template filled in. Its Content-Length counts the body as
+    written in the template (placeholders as written), so after the
+    substitution it is set to the filled-in body's length: a filled-in
+    value of another length never shifts the request's end. Not touched:
+    a template marked "cl_verbatim" (a case about a wrong Content-Length:
+    sent byte for byte), one without exactly one Content-Length, and a
+    chunked one (refused when a placeholder sits in its body: its chunk
+    sizes would be wrong)."""
+    raw = req["raw"]
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw).decode("latin-1")
+    if req.get("cl_verbatim"):
+        return binder.sub(raw).encode("latin-1")
+    head, sep, rest = raw.partition("\r\n\r\n")
+    if sep and CHUNKED_RE.search(head):
+        if PLACEHOLDER_RE.search(rest) or "${FIX:" in rest or "${CAP:" in rest:
+            raise HarnessError("a chunked raw template with a placeholder in its body")
+        return binder.sub(raw).encode("latin-1")
+    cls = CL_RE.findall(head)
+    if not sep or len(cls) != 1:
+        return binder.sub(raw).encode("latin-1")
+    n = int(cls[0])
+    body = binder.sub(rest[:n])
+    head = CL_RE.sub("Content-Length: %d" % len(body.encode("latin-1")), binder.sub(head), count=1)
+    return (head + sep + body + binder.sub(rest[n:])).encode("latin-1")
 
 
 def build_request(req, binder):
     if "raw" in req:
-        raw = req["raw"]
-        if isinstance(raw, str):
-            raw = raw.encode("latin-1")
-        return binder.sub(raw.decode("latin-1")).encode("latin-1")
+        return build_raw(req, binder)
     body = req.get("body", "")
     if isinstance(body, (bytes, bytearray)):
         body = bytes(body).decode("latin-1")
@@ -437,11 +615,55 @@ def build_request(req, binder):
                       host=req.get("host", "enroll." + fx.DOMAIN), close=req.get("close", True), cl=req.get("cl"))
 
 
+def parse_ns(s):
+    """An RFC 3339 (nano) time as integer Unix nanoseconds."""
+    m = re.match(r"^(.*T[0-9:]{8})(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$", s or "")
+    if not m:
+        raise HarnessError("bad clock %r" % s)
+    sec = fx.parse_rfc3339(m.group(1) + m.group(3))
+    if sec is None:
+        raise HarnessError("bad clock %r" % s)
+    frac = (m.group(2) or ".")[1:]
+    return int(sec) * 10**9 + (int(frac.ljust(9, "0")) if frac else 0)
+
+
+def format_ns(ns):
+    """Go's RFC3339Nano (UTC) of integer Unix nanoseconds."""
+    sec, frac = divmod(ns, 10**9)
+    out = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(sec))
+    if frac:
+        out += ("." + "%09d" % frac).rstrip("0")
+    return out + "Z"
+
+
+def advance_ns(now, c):
+    """A step's clock: "+<seconds>" (a decimal), "+<n>ns" or RFC 3339."""
+    if c.startswith("+"):
+        if c.endswith("ns"):
+            return now + int(c[1:-2])
+        whole, _, frac = c[1:].partition(".")
+        return now + int(whole or "0") * 10**9 + (int(frac.ljust(9, "0")[:9]) if frac else 0)
+    return parse_ns(c)
+
+
 def write_clock(work, value):
     p = os.path.join(work, "clock")
     with open(p + ".tmp", "w") as f:
         f.write(value + "\n")
     os.replace(p + ".tmp", p)
+
+
+def run_cli(binary, args, env, cwd, timeout):
+    """`<binary> invite <args>` (the CLI, against this side's own running
+    server on 127.0.0.1:8446): (exit, stdout, stderr)."""
+    argv = [binary, "invite"] + [a.encode("latin-1") if isinstance(a, str) else bytes(a) for a in args]
+    envb = {k.encode(): v.encode() for k, v in env.items()}
+    try:
+        p = subprocess.run(argv, env=envb, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout, close_fds=True)
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired as e:
+        return "timeout", e.stdout or b"", e.stderr or b""
 
 
 def run_side(binary, side, scen, ctx):
@@ -454,13 +676,17 @@ def run_side(binary, side, scen, ctx):
     else:
         upstream, role_id, secret_id = None, scen.get("role_id", "role"), scen.get("secret_id", "secret")
     clock = scen["_clock"]
-    base = fx.parse_rfc3339(clock)
-    binder = Binder(dict({"FIX:%s" % k: v for k, v in FIX.items()}, ROLE_ID=role_id, SECRET_ID=secret_id), base)
+    now = parse_ns(clock)
+    base = now / 1e9
+    binder = Binder(dict({"FIX:%s" % k: v for k, v in FIX.items()}, ROLE_ID=role_id, SECRET_ID=secret_id), base,
+                    vault_times=vmode == "proxy")
     conns = {k: ConnIds() for k in TRANSCRIPTS}
     world = ctx["world"]
+    quiet = scen.get("settle", DEFAULT_SETTLE)
     work = tempfile.mkdtemp(prefix="ed-%s-" % side)
     results = []
     raw_answers = []
+    proc = None
     try:
         fx.write_fixture_files(work, role_id, secret_id, scen.get("files"))
         write_clock(work, clock)
@@ -473,41 +699,54 @@ def run_side(binary, side, scen, ctx):
         state = proc.wait_ready(START_TIMEOUT)
         settle(world, proc)
         start = {"name": "start", "kind": "start", "state": state, "status": 0,
-                 "transcripts": transcripts(world, binder, conns), "logs": norm_logs(proc.new_err(), binder),
-                 "shapes": binder.take_shapes()}
+                 "transcripts": transcripts(world, binder, conns), "logs": norm_logs(proc.new_err(), binder)}
+        start["shapes"], start["vtimes"] = binder.take_shapes(), binder.take_vtimes()
         results.append(start)
-        now = base
         for step in scen["steps"]:
-            r = {"name": step["name"], "kind": "step", "listener": step["listener"]}
+            r = {"name": step["name"], "kind": "step", "listener": step.get("listener", "cli" if "cli" in step else None)}
             if state != "ready":
                 r.update(status=0, answer={"not_run": state}, transcripts={k: [] for k in TRANSCRIPTS}, logs=[],
                          shapes={})
                 results.append(r)
                 continue
             if "clock" in step:
-                c = step["clock"]
-                now = now + float(c[1:]) if c.startswith("+") else fx.parse_rfc3339(c)
-                write_clock(work, fx.rfc3339(now))
-            r["clock"] = fx.rfc3339(now)
+                now = advance_ns(now, step["clock"])
+                write_clock(work, format_ns(now))
+            r["clock"] = format_ns(now)
             world.configure(scen, step=step, upstream=upstream)
-            req = build_request(step["request"], binder)
-            head = step["request"].get("method") == "HEAD"
-            a = fx.exchange(fx.LISTENERS[step["listener"]], req, timeout=step.get("timeout", 30.0), head_request=head)
-            raw_answers.append(a.raw)
-            settle(world, proc)
-            # Transcripts first (the order of first appearance follows the
-            # request's own flow: Vault / LDAP / Keycloak, then the answer).
-            r["transcripts"] = transcripts(world, binder, conns)
-            r["answer"] = answer_summary(a, binder, head)
-            r["status"] = a.status
+            since = len(binder.order)
+            if "cli" in step:
+                code, out, err = run_cli(binary, [binder.sub(x) for x in step["cli"]], env, work,
+                                         step.get("timeout", 30.0))
+                raw_answers.append(out + err)
+                settle(world, proc, min_s=quiet)
+                r["transcripts"] = transcripts(world, binder, conns)
+                r["cli"] = {"exit": code, "stdout": binder.text(out.decode("latin-1")),
+                            "stderr": norm_logs(err, binder)}
+                r["status"] = None
+            else:
+                req = build_request(step["request"], binder)
+                head = step["request"].get("method") == "HEAD"
+                a = fx.exchange(fx.LISTENERS[step["listener"]], req, timeout=step.get("timeout", 30.0),
+                                head_request=head)
+                raw_answers.append(a.raw)
+                settle(world, proc, min_s=quiet)
+                # Transcripts first (the order of first appearance follows the
+                # request's own flow: Vault / LDAP / Keycloak, then the answer).
+                r["transcripts"] = transcripts(world, binder, conns)
+                r["answer"] = answer_summary(a, binder, head)
+                r["status"] = a.status
             r["logs"] = norm_logs(proc.new_err(), binder)
-            r["shapes"] = binder.take_shapes()
+            r["shapes"], r["vtimes"] = binder.take_shapes(), binder.take_vtimes()
+            got = binder.capture(since, step.get("capture"))
+            if got:
+                r["captured"] = got
             results.append(r)
         code = proc.stop()
         tail = proc.err[proc.mark:]
         stop = {"name": "stop", "kind": "stop", "status": 0, "exit": code,
-                "transcripts": transcripts(world, binder, conns), "logs": norm_logs(bytes(tail), binder),
-                "shapes": binder.take_shapes()}
+                "transcripts": transcripts(world, binder, conns), "logs": norm_logs(bytes(tail), binder)}
+        stop["shapes"], stop["vtimes"] = binder.take_shapes(), binder.take_vtimes()
         results.append(stop)
         forms = set(_forms) | set(fx.marker_forms([secret_id] if len(secret_id) >= 8 else []))
         leaks = []
@@ -519,7 +758,14 @@ def run_side(binary, side, scen, ctx):
         if proc.out:
             stop["stdout_sha"] = sha(bytes(proc.out))
         return {"steps": results, "leaks": leaks, "binder": binder}
+    except HarnessError as e:
+        e.partial = (side, results)
+        raise
     finally:
+        # A step that could not run (HarnessError) leaves no child behind
+        # holding the listeners.
+        if proc is not None and proc.p.poll() is None:
+            proc.stop()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -542,6 +788,8 @@ def components(r):
         "state": r.get("state"),
         "not_run": a.get("not_run"),
         "exit": r.get("exit"),
+        "vtimes": r.get("vtimes") or [],
+        "cli": r.get("cli"),
     }
     for k in TRANSCRIPTS:
         c[k] = (r.get("transcripts") or {}).get(k)
@@ -553,6 +801,8 @@ def components(r):
 def is_allow(go, rust):
     for c in (go, rust):
         if c["status"] and c["status"] < 400:
+            return True
+        if c["cli"] and c["cli"]["exit"] == 0:
             return True
         if any(c[k] for k in TRANSCRIPTS):
             return True
@@ -581,10 +831,22 @@ def find_pin(pins, scen, step, diffs, go, rust):
     return None
 
 
+def same(k, a, b):
+    """A component equal on both sides; Vault's times by shape and within VTIME_TOL."""
+    if k != "vtimes":
+        return a == b
+    if [p for p, _ in a] != [p for p, _ in b]:
+        return False
+    for (_, x), (_, y) in zip(a, b):
+        if (x is None) != (y is None) or (x is not None and abs(x - y) > VTIME_TOL):
+            return False
+    return True
+
+
 def compare_step(scen, go_r, rust_r, pins):
     """(verdict, diffs, klass, pin id): verdict ok | accepted | fail."""
     go, rust = components(go_r), components(rust_r)
-    diffs = sorted(k for k in go if not k.startswith("_") and go[k] != rust[k])
+    diffs = sorted(k for k in go if not k.startswith("_") and not same(k, go[k], rust[k]))
     klass = "allow" if is_allow(go, rust) else "deny"
     if not diffs:
         return "ok", [], klass, None
@@ -651,7 +913,8 @@ def redact_obj(o, secrets):
 
 
 def report_side(r):
-    out = {k: r.get(k) for k in ("status", "state", "exit", "logs", "shapes", "transcripts", "clock")}
+    out = {k: r.get(k) for k in ("status", "state", "exit", "logs", "shapes", "transcripts", "clock", "vtimes",
+                                 "cli", "captured")}
     out["answer"] = r.get("answer")
     return out
 
@@ -662,13 +925,15 @@ def export_step(scen, step_def, r):
     final = heads[-1] if heads else {}
     req = None
     if step_def is not None:
-        req = json.loads(json.dumps(step_def["request"], default=lambda b: {"hex": bytes(b).hex()}))
+        req = json.loads(json.dumps(step_def["request"] if "request" in step_def else {"cli": step_def["cli"]},
+                                    default=lambda b: {"hex": bytes(b).hex()}))
     return {"scenario": scen["name"], "step": r["name"], "kind": r["kind"], "clock": r.get("clock", scen["_clock"]),
             "listener": r.get("listener"), "request": req,
             "rust": {"status": r.get("status"), "heads": [[h["status_line"], h["headers"]] for h in heads],
                      "headers": final.get("headers"), "body": final.get("body"), "framing": final.get("framing"),
                      "end": a.get("end"), "shapes": r.get("shapes"), "transcript": r.get("transcripts"),
-                     "logs": r.get("logs"), "exit": r.get("exit"), "state": r.get("state")}}
+                     "logs": r.get("logs"), "exit": r.get("exit"), "state": r.get("state"),
+                     "vtimes": r.get("vtimes"), "cli": r.get("cli"), "captured": r.get("captured")}}
 
 
 def write_scanned(path, obj, what, forms):
@@ -684,7 +949,8 @@ def load_scenarios(path, seed):
     spec = importlib.util.spec_from_file_location("enroll_diff_scenarios", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.scenarios(seed)
+    cov = mod.coverage(seed) if hasattr(mod, "coverage") else None
+    return mod.scenarios(seed), cov
 
 
 def vault_side(url, d):
@@ -742,7 +1008,7 @@ def main():
     except (HarnessError, OSError, ValueError) as e:
         say("FAIL precondition: %s" % e)
         return 1
-    scens = load_scenarios(a.scenarios, a.seed)
+    scens, coverage = load_scenarios(a.scenarios, a.seed)
     names = [s["name"] for s in scens]
     if len(set(names)) != len(names):
         say("FAIL precondition: duplicate scenario names")
@@ -763,7 +1029,8 @@ def main():
     ctx = {"world": world, "vaults": vaults, "seed": a.seed}
     t0 = time.monotonic()
     failed = []
-    report = {"run_id": run_id, "seed": a.seed, "go": bin_id(go_bin), "rust": bin_id(rust_bin), "scenarios": []}
+    report = {"run_id": run_id, "seed": a.seed, "go": bin_id(go_bin), "rust": bin_id(rust_bin),
+              "coverage": coverage, "scenarios": []}
     export = {"version": EXPORT_VERSION, "run_id": run_id, "seed": a.seed, "scenarios": [], "steps": []}
     counts = {"scenarios": 0, "steps": 0, "allow": 0, "deny": 0, "accepted": {}, "failed_steps": 0,
               "failed_scenarios": 0}
@@ -774,7 +1041,7 @@ def main():
             counts["scenarios"] += 1
             scen["_clock"] = scen.get("clock", "live")
             if scen["_clock"] == "live":
-                scen["_clock"] = fx.rfc3339(float(int(time.time())))
+                scen["_clock"] = format_ns(int(time.time()) * 10**9)
             rep = {"name": scen["name"], "ok": True, "problems": [], "steps": []}
             try:
                 go = run_side(go_bin, "go", scen, ctx)
@@ -783,6 +1050,9 @@ def main():
                 msg = "harness: %s: %s" % (type(e).__name__, e)
                 rep["ok"] = False
                 rep["problems"].append(msg)
+                if getattr(e, "partial", None):
+                    # The steps that ran on that side, for the diagnosis.
+                    rep["partial"] = {e.partial[0]: [report_side(x) for x in e.partial[1]]}
                 say("FAIL %s: %s" % (scen["name"], msg))
                 failed.append(scen["name"])
                 report["scenarios"].append(rep)

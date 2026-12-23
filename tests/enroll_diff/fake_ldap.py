@@ -109,6 +109,19 @@ def default_directory():
     }
 
 
+def _b(v):
+    return v.encode("utf-8", "surrogateescape") if isinstance(v, str) else bytes(v)
+
+
+def directory_bytes(d):
+    """A directory in default_directory()'s bytes form (from either form)."""
+    return {
+        "people": {_b(u): tuple(_b(x) for x in v) for u, v in (d.get("people") or {}).items()},
+        "groups": {_b(g): [_b(m) for m in v] for g, v in (d.get("groups") or {}).items()},
+        "errors": [_b(u) for u in (d.get("errors") or [])],
+    }
+
+
 class FakeLdap:
     def __init__(self, port=LDAP_PORT, bind_dn=BIND_DN.encode(), bind_pw=LDAP_PW.encode(), base=BASE_DN.encode()):
         self.bind_dn, self.bind_pw, self.base = bind_dn, bind_pw, base
@@ -126,6 +139,12 @@ class FakeLdap:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def set_directory(self, d=None, down=False):
+        """d: default_directory()'s form (bytes), or its JSON form (str:
+        {"people": {uid: [mail, givenName, sn]}, "groups": {cn: [uid]},
+        "errors": [uid]}): a group search for a uid in "errors" answers
+        resultCode 1 (operationsError), the oracle's failing userGroups."""
+        if d is not None:
+            d = directory_bytes(d)
         with self.lock:
             self.dir = d if d is not None else default_directory()
             self.down = down
@@ -155,9 +174,30 @@ class FakeLdap:
             if down:
                 with self.lock:
                     self.log.append({"conn": n, "op": "refused"})
-                c.close()
+                threading.Thread(target=self._refuse, args=(c,), daemon=True).start()
                 continue
             threading.Thread(target=self._serve, args=(c, n), daemon=True).start()
+
+    @staticmethod
+    def _refuse(c):
+        """Down: the client's first message is read whole, then the
+        connection is closed with nothing unread, so the client always
+        sees a clean EOF (a close with its bind still unread would be an
+        RST or an EOF depending on timing)."""
+        buf = b""
+        c.settimeout(2)
+        try:
+            while parse(buf) is None:
+                d = c.recv(65536)
+                if not d:
+                    break
+                buf += d
+        except OSError:
+            pass
+        try:
+            c.close()
+        except OSError:
+            pass
 
     def _serve(self, c, n):
         buf = b""
@@ -225,6 +265,7 @@ class FakeLdap:
         with self.lock:
             people = dict(self.dir["people"])
             groups = {k: list(v) for k, v in self.dir["groups"].items()}
+            errors = list(self.dir.get("errors") or [])
         out, count = b"", 0
         base = self.base
         if _fold(sbase, b"ou=people," + base) and _fold(fattr, b"uid"):
@@ -248,6 +289,9 @@ class FakeLdap:
             ok = len(fval) > len(suffix) + 4 and _fold(fval[:4], b"uid=") and _fold(fval[-len(suffix):], suffix)
             uid = fval[4:-len(suffix)] if ok else b""
             ok = ok and b"=" not in uid
+            if ok and any(_fold(x, uid) for x in errors):
+                rec["error"] = 1
+                return _result(0x65, mid, 1, diag=b"operations error"), rec
             for cn, m in sorted(groups.items()):
                 if ok and any(_fold(x, uid) for x in m):
                     out += _entry(mid, b"cn=" + cn + b",ou=groups," + base, [_attr(b"cn", [cn])])

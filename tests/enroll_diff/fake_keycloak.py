@@ -11,6 +11,8 @@ failure:
 - "ok": the realm as set;
 - "token_401" / "token_500": the token endpoint refuses;
 - "users_500" / "put_500": the search / the PUT fails;
+- "totp_500": a PUT adding CONFIGURE_TOTP fails (the passkey's works:
+  invite_flow's totp_down);
 - "null_user": the search answers [null] (Go's recovered panic class);
 - "down": every connection is closed at once.
 
@@ -52,10 +54,13 @@ class FakeKeycloak(HttpFake):
         self.mode = "ok"
         self.expires_in = 300
 
-    def configure(self, mode="ok", users=None, expires_in=300):
+    def configure(self, mode="ok", users=None, expires_in=300, keep_users=False):
+        """keep_users: a step's reconfiguration (the mode only): the users'
+        required actions so far stay."""
         with self.klock:
             self.mode = mode
-            self.users = users if users is not None else default_users()
+            if not keep_users:
+                self.users = json.loads(json.dumps(users)) if users is not None else default_users()
             self.expires_in = expires_in
 
     @staticmethod
@@ -105,6 +110,8 @@ class FakeKeycloak(HttpFake):
                     body = json.loads(req.body or b"{}")
                 except ValueError:
                     return self._json(400, {"error": "bad json"}, "Bad Request")
+                if mode == "totp_500" and "CONFIGURE_TOTP" in (body.get("requiredActions") or []):
+                    return self._json(500, {"error": "boom"}, "Internal Server Error")
                 with self.klock:
                     u["requiredActions"] = list(body.get("requiredActions") or [])
                 return 204, "No Content", [], b""
