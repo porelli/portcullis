@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -273,6 +274,10 @@ func TestSSHRoleBodyChecks(t *testing.T) {
 		"bad CIDR":              {"/internal/ssh-roles/web", roleBody([]string{"u:alice@web"}, "permit-pty", []string{"192.0.2.1/24"}, 3600)},
 		"43201 s":               {"/internal/ssh-roles/web", roleBody([]string{"u:alice@web"}, "permit-pty", nil, 43201)},
 		"0 s":                   {"/internal/ssh-roles/web", roleBody([]string{"u:alice@web"}, "permit-pty", nil, 0)},
+		"-1 s":                  {"/internal/ssh-roles/web", roleBody([]string{"u:alice@web"}, "permit-pty", nil, -1)},
+		"MinInt64 s":            {"/internal/ssh-roles/web", roleBody([]string{"u:alice@web"}, "permit-pty", nil, math.MinInt64)},
+		"first wrapping s":      {"/internal/ssh-roles/web", roleBody([]string{"u:alice@web"}, "permit-pty", nil, 9223372036854772209)},
+		"MaxInt64 s":            {"/internal/ssh-roles/web", roleBody([]string{"u:alice@web"}, "permit-pty", nil, math.MaxInt64)},
 		"unknown field":         {"/internal/ssh-roles/web", `{"principals":[],"extensions":"permit-pty","source_address":[],"max_ttl_s":3600,"ttl":"99h"}`},
 	}
 	for name, c := range bad {
@@ -765,6 +770,25 @@ func TestSSHSignLogsNoKey(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), b64) {
 		t.Error("the answer echoes the public key")
+	}
+}
+
+// TestSSHRoundRoleTTLWrap: a TTL outside 1..43200 is refused before it
+// is rounded, so no value near MaxInt64 wraps to a negative TTL that
+// passes the 12 h cap; 43200 itself is the last one taken.
+func TestSSHRoundRoleTTLWrap(t *testing.T) {
+	for _, c := range []struct {
+		in, out int
+		ok      bool
+	}{
+		{0, 0, false}, {-1, 0, false}, {math.MinInt64, 0, false},
+		{1, 3600, true}, {43199, 43200, true}, {43200, 43200, true}, {43201, 0, false},
+		{9223372036854772208, 0, false}, {9223372036854772209, 0, false}, {math.MaxInt64, 0, false},
+	} {
+		got, ok := sshRoundRoleTTL(c.in)
+		if ok != c.ok || (ok && got != c.out) {
+			t.Errorf("sshRoundRoleTTL(%d) = %d, %v; want %d, %v", c.in, got, ok, c.out, c.ok)
+		}
 	}
 }
 

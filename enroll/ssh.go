@@ -93,13 +93,16 @@ var sshUserKeyLengths = map[string][]int{
 	"sk-ecdsa-sha2-nistp256@openssh.com": {256},
 }
 
-// sshRoleTTLs are the role TTLs the policy allows: whole hours, ≤ 12 h.
+// sshRoundRoleTTL: the role TTLs the policy allows are whole hours, ≤ 12 h.
+// seconds outside 1..sshMaxValidSeconds is refused before it is rounded
+// (seconds + 3599 wraps near MaxInt64 to a negative TTL that "≤ 12 h"
+// would admit).
 func sshRoundRoleTTL(seconds int) (int, bool) {
-	if seconds <= 0 {
+	if seconds <= 0 || seconds > sshMaxValidSeconds {
 		return 0, false
 	}
 	h := (seconds + 3599) / 3600
-	return h * 3600, h*3600 <= sshMaxValidSeconds
+	return h * 3600, true
 }
 
 func validSSHHostGroup(hg string) bool {
