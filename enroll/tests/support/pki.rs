@@ -647,6 +647,23 @@ impl FakePki {
             let s = b["serial_number"].as_str().unwrap_or("").to_string();
             return match st.certs.get_mut(mount).unwrap().get_mut(&s) {
                 None => jbody(400, json!({"errors": ["no such serial"]})),
+                // Vault 2.2.2 refuses to revoke a certificate expired by its
+                // clock: no data, one warning, not revoked (TestLiveCertVault).
+                Some(ic)
+                    if enroll::gocompat::x509::parse_certificate(&ic.der)
+                        .map(|c| {
+                            c.not_after
+                                .before(enroll::gocompat::gotime::Time::from_system_time(now()))
+                        })
+                        .unwrap_or(false) =>
+                {
+                    jbody(
+                        200,
+                        json!({"data": null, "warnings": [format!(
+                            "certificate with serial {s} already expired; refusing to add to CRL"
+                        )]}),
+                    )
+                }
                 Some(ic) => {
                     ic.revoked = true;
                     // Vault 2.2.2's answer (TestLiveCertVault).

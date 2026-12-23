@@ -100,7 +100,7 @@ All 62 `func Test…` of `enroll/*_test.go`, Task 2's three oracle / diffharness
 | `TestRevokeNeedsVaultsConfirmation` | `tests/yubikey.rs::revoke_needs_vaults_confirmation`; PARTIAL (Task 16: the node revoke half) |
 | `TestRevokeExpiredIs409` | `tests/yubikey.rs::revoke_expired_is_409` (every clock edge on pki_int and pki_file, the race shapes, a valid certificate Vault calls expired); PARTIAL (Task 16: the node revoke half) |
 | `TestNodeSignRefusesVaultLies` | TODO (Task 16; `vaultlies_test.go`) |
-| `TestLiveCertVault` | PARTIAL: Go-only (CI unit-tests, opt-in). It measures the real Vault 2.2.2's answers (the client roles' CN SAN, validity, the revoke and rotate answers, the expired-revoke answer); the Rust operations meet exactly those shapes through yubikey.json and FakePki (the same answers), not a live Vault |
+| `TestLiveCertVault` | PARTIAL (Task 14 step 3: the Rust operations against a live Vault): Go-only so far (CI unit-tests, opt-in). It measures the real Vault 2.2.2's answers (the client roles' CN SAN, validity, the revoke and rotate answers, the expired-revoke answer); the Rust operations meet exactly those shapes through yubikey.json and FakePki (the same answers), not a live Vault |
 | `TestSSHVectors` | TODO (Task 17; `ssh_test.go`) |
 | `TestSSHRoutesNeedBearer` | TODO (Task 17; `ssh_test.go`) |
 | `TestSSHRoleBodyChecks` | TODO (Task 17; `ssh_test.go`) |

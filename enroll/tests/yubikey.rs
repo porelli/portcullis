@@ -914,7 +914,13 @@ fn csr_key_types_never_signed() {
     let k = key();
     let (cur, _) =
         s.fp.issue(MOUNT_YUBIKEY, "alice", Some(&spki(&k)), hours(24), false);
-    for name in ["p224", "mldsa44", "mldsa65", "mldsa87", "mldsa65_bad_signature"] {
+    for name in [
+        "p224",
+        "mldsa44",
+        "mldsa65",
+        "mldsa87",
+        "mldsa65_bad_signature",
+    ] {
         let csr = oracle_csr(&format!("issue_{name}"));
         let w = s.t.post(ISSUE, &issue_body("alice", &csr));
         assert!(
