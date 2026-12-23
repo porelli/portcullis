@@ -32,6 +32,7 @@ use group_gate::pyipaddress::is_ipv6_address;
 use group_gate::pyjson::{py_json_loads, PyMap, PyValue};
 use group_gate::pyurl::{urlsplit, NFKC_NETLOC};
 use group_gate::rules::{validate_rule, Method, MethodSet};
+use scraper::{Html, Selector};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -200,7 +201,17 @@ fn constants_and_csp_match_python() {
         let domain = s(&d["domain"]);
         let c = &d["constants"];
         assert_eq!(*FAVICON_LINK, s(&c["favicon_link"]));
-        assert_eq!(*MARK_HTML, s(&c["mark_html"]));
+        // The mark's wrapper is the recorded one; its drawing now takes its
+        // colours from PAGE_CSS (Plan 10a Task 3): the same paths, classes
+        // for fills (pages.rs `mark_and_icons_take_their_colours_from_the_sheet`).
+        let recorded = s(&c["mark_html"]);
+        let wrap = "<span class=\"pc-mark\" aria-hidden=\"true\">";
+        assert!(recorded.starts_with(&format!("{wrap}<svg ")));
+        assert_eq!(*MARK_HTML, format!("{wrap}{}</span>", MARK_SVG.trim()));
+        for path in recorded.split("d=\"").skip(1) {
+            let d = path.split('"').next().unwrap();
+            assert!(MARK_SVG.contains(&format!("d=\"{d}\"")), "the mark lost {d:?}");
+        }
         // The recorded sheets (`portal_css`, `signin_css`, `signed_out_css`)
         // are gone: every page inlines PAGE_CSS (Plan 10a Task 2,
         // `one_style_hash_for_every_page`); the CSPs are checked by
@@ -209,7 +220,8 @@ fn constants_and_csp_match_python() {
         assert_eq!(svg_url(ARCH_SVG), s(&c["arch_url"]));
         assert_eq!(svg_url(GATE_SVG), s(&c["gate_url"]));
     }
-    // The four SVG sources are byte copies (their data: URLs pin them).
+    // The SVG sources are byte copies (their data: URLs pin them), but the
+    // mark: its fills became PAGE_CSS classes (Plan 10a Task 3, above).
     let svgs: Vec<&Value> = VECTORS["svg_url"]
         .as_array()
         .unwrap()
@@ -217,28 +229,62 @@ fn constants_and_csp_match_python() {
         .rev()
         .take(4)
         .collect();
-    for (svg, case) in [FAVICON_SVG, MARK_SVG, GATE_SVG, ARCH_SVG]
+    for (svg, case) in [Some(FAVICON_SVG), None, Some(GATE_SVG), Some(ARCH_SVG)]
         .into_iter()
         .zip(svgs)
     {
-        assert_eq!(svg, s(&case[0]));
+        match svg {
+            Some(svg) => assert_eq!(svg, s(&case[0])),
+            None => assert!(s(&case[0]).contains("fill=\"#e3ac52\""), "the old mark"),
+        }
     }
 }
 
-/// Vector pages with no style sheet yet: the sign-in-unavailable page
-/// (a full document from Plan 10a Task 3), VPN only and the deny body
-/// (Task 5). Each task that gives one a sheet takes it off this list.
-const NO_SHEET_YET: &[&str] = &["signin_unavailable", "vpn", "deny"];
+/// Vector pages with no style sheet yet: VPN only and the deny body
+/// (Plan 10a Task 5). Each task that gives one a sheet takes it off this
+/// list.
+const NO_SHEET_YET: &[&str] = &["vpn", "deny"];
 
-/// Every page `pages_byte_identical` renders from the vectors, as (kind,
-/// domain, page); the cases where Python raised (Rust's `Err`) are left out.
-fn vector_pages() -> Vec<(&'static str, String, String)> {
+/// The page kinds drawn in the shared style so far (Plan 10a Task 3: the
+/// sign-in pages; Tasks 4–5 add portal, vpn and deny).
+const RESTYLED: &[&str] = &[
+    "certificate",
+    "ended",
+    "needs",
+    "signed_out",
+    "signin_unavailable",
+    "signout",
+    "stepup",
+];
+
+/// One page rendered from the vectors.
+struct VectorPage {
+    kind: &'static str,
+    domain: String,
+    page: String,
+    /// The HTML the caller handed in (a recorded banner, the deny body):
+    /// Python's markup, not the page function's.
+    foreign: Vec<String>,
+}
+
+/// Every page `pages_show_the_same` renders from the vectors; the cases
+/// where Python raised (Rust's `Err`) are left out.
+fn vector_pages() -> Vec<VectorPage> {
     let mut out = Vec::new();
     for d in VECTORS["domains"].as_array().unwrap() {
         let domain = s(&d["domain"]);
-        let mut push = |kind: &'static str, page: Result<String, PageError>| {
+        let mut push = |kind: &'static str, page: Result<String, PageError>, foreign: &[&str]| {
             if let Ok(page) = page {
-                out.push((kind, domain.to_string(), page));
+                out.push(VectorPage {
+                    kind,
+                    domain: domain.to_string(),
+                    page,
+                    foreign: foreign
+                        .iter()
+                        .filter(|f| !f.is_empty())
+                        .map(|f| f.to_string())
+                        .collect(),
+                });
             }
         };
         for c in d["portal"].as_array().unwrap() {
@@ -255,6 +301,7 @@ fn vector_pages() -> Vec<(&'static str, String, String)> {
                     s(&c["banner"]),
                     c["impersonated"].as_bool().unwrap(),
                 ),
+                &[s(&c["banner"])],
             );
         }
         for c in d["needs"].as_array().unwrap() {
@@ -274,6 +321,7 @@ fn vector_pages() -> Vec<(&'static str, String, String)> {
                     imp.as_ref(),
                     c["now"].as_f64().unwrap(),
                 )),
+                &[],
             );
         }
         for c in d["stepup"].as_array().unwrap() {
@@ -285,33 +333,37 @@ fn vector_pages() -> Vec<(&'static str, String, String)> {
                     s(&c["url"]),
                     s(&c["banner"]),
                     c["after_setup"].as_bool().unwrap(),
+                    domain,
                 ),
+                &[s(&c["banner"])],
             );
         }
         for c in d["certificate"].as_array().unwrap() {
             push(
                 "certificate",
-                render_certificate_page(s(&c["app"]), s(&c["method"]), s(&c["banner"])),
+                render_certificate_page(s(&c["app"]), s(&c["method"]), s(&c["banner"]), domain),
+                &[s(&c["banner"])],
             );
         }
         for c in d["ended"].as_array().unwrap() {
-            push("ended", Ok(render_ended_page(s(&c["person"]), domain)));
+            push("ended", Ok(render_ended_page(s(&c["person"]), domain)), &[]);
         }
         for c in d["signout"].as_array().unwrap() {
             let refused = c["refused"].as_bool().unwrap();
-            push("signout", Ok(render_signout_page(domain, refused)));
+            push("signout", Ok(render_signout_page(domain, refused)), &[]);
         }
         for _ in d["signin_unavailable"].as_array().unwrap() {
             push(
                 "signin_unavailable",
                 Ok(render_signin_unavailable_page(domain)),
+                &[],
             );
         }
         for _ in d["signed_out"].as_array().unwrap() {
-            push("signed_out", Ok(render_signed_out_page(domain)));
+            push("signed_out", Ok(render_signed_out_page(domain)), &[]);
         }
         for c in d["vpn"].as_array().unwrap() {
-            push("vpn", Ok(render_vpn_page(s(&c["text"]))));
+            push("vpn", Ok(render_vpn_page(s(&c["text"]))), &[]);
         }
         for c in d["deny"].as_array().unwrap() {
             push(
@@ -321,10 +373,175 @@ fn vector_pages() -> Vec<(&'static str, String, String)> {
                     s(&c["body"]),
                     s(&c["banner"]),
                 )),
+                &[s(&c["body"]), s(&c["banner"])],
             );
         }
     }
     out
+}
+
+/// The page's own markup: `page` without the HTML its caller handed in.
+fn own_markup(p: &VectorPage) -> String {
+    p.foreign
+        .iter()
+        .fold(p.page.clone(), |page, f| page.replace(f.as_str(), ""))
+}
+
+/// Plan 10a Task 3: every restyled page is a whole document in the shared
+/// style: doctype and `lang`, a viewport, both colour schemes, a title,
+/// one sheet and the brand bar.
+#[test]
+fn every_page_is_a_full_document() {
+    let viewport = Selector::parse("head meta[name=viewport]").unwrap();
+    let scheme = Selector::parse("head meta[name=color-scheme]").unwrap();
+    let title = Selector::parse("head title").unwrap();
+    let bar = Selector::parse("body header.pc-top").unwrap();
+    let mut kinds: BTreeSet<&str> = BTreeSet::new();
+    for p in vector_pages() {
+        if !RESTYLED.contains(&p.kind) {
+            continue;
+        }
+        let what = format!("{} on {:?}", p.kind, p.domain);
+        assert!(
+            p.page.starts_with("<!doctype html><html lang=\"en\">"),
+            "{what}: {}",
+            p.page.chars().take(80).collect::<String>()
+        );
+        let doc = Html::parse_document(&p.page);
+        assert_eq!(doc.select(&viewport).count(), 1, "{what}: viewport");
+        let schemes: Vec<_> = doc
+            .select(&scheme)
+            .map(|m| m.value().attr("content").unwrap_or(""))
+            .collect();
+        assert_eq!(schemes, ["dark light"], "{what}: color-scheme");
+        let titles: Vec<String> = doc.select(&title).map(|t| t.text().collect()).collect();
+        assert_eq!(titles.len(), 1, "{what}: {titles:?}");
+        assert!(!titles[0].trim().is_empty(), "{what}: an empty title");
+        assert_eq!(p.page.matches("<style").count(), 1, "{what}: <style>");
+        assert_eq!(doc.select(&bar).count(), 1, "{what}: header.pc-top");
+        kinds.insert(p.kind);
+    }
+    let want: BTreeSet<&str> = RESTYLED.iter().copied().collect();
+    assert_eq!(kinds, want, "restyled kinds rendered");
+}
+
+/// What makes `page` not script-free (None: nothing). The projection
+/// doesn't see these, so they are refused here (Plan 10a Task 1's review):
+/// `<script`, `<base`, `javascript:`, a `<meta http-equiv=refresh>`, an
+/// `on…`, `style`, `formaction` or `formmethod` attribute.
+fn script_problem(page: &str) -> Option<String> {
+    const BAD_ATTRS: &[&str] = &["style", "formaction", "formmethod"];
+    let low = page.to_ascii_lowercase();
+    for bad in ["<script", "<base", "javascript:"] {
+        if low.contains(bad) {
+            return Some(format!("contains {bad:?}"));
+        }
+    }
+    let doc = Html::parse_document(page);
+    let all = Selector::parse("*").unwrap();
+    for el in doc.select(&all) {
+        let v = el.value();
+        for (name, value) in v.attrs() {
+            let n = name.to_ascii_lowercase();
+            if n.starts_with("on") || BAD_ATTRS.contains(&n.as_str()) {
+                return Some(format!("<{}> has {name}={value:?}", v.name()));
+            }
+        }
+        let refresh = v
+            .attr("http-equiv")
+            .is_some_and(|h| h.trim().eq_ignore_ascii_case("refresh"));
+        if v.name() == "base" || (v.name() == "meta" && refresh) {
+            return Some(format!("a <{}> element", v.name()));
+        }
+    }
+    None
+}
+
+/// Plan 10a Task 3: no page the gate renders from the vectors carries a
+/// script, an event handler, a `javascript:` URL, an inline style or
+/// anything that redirects a page or a form behind the projection's back.
+#[test]
+fn gate_pages_are_script_free() {
+    let pages = vector_pages();
+    assert!(pages.len() > 1000, "{} pages", pages.len());
+    for p in &pages {
+        if let Some(problem) = script_problem(&p.page) {
+            panic!("{} on {:?}: {problem}", p.kind, p.domain);
+        }
+    }
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["banner"].as_array().unwrap() {
+            let got = render_banner(&session(&c["rec"]), c["now"].as_f64().unwrap(), domain);
+            assert_eq!(script_problem(&got), None, "render_banner({})", c["rec"]);
+        }
+    }
+    // The checker itself.
+    for bad in [
+        "<p onclick=\"x()\">",
+        "<p ONMOUSEOVER=x>",
+        "<p style=\"color:red\">",
+        "<SCRIPT>",
+        "<a href=\"JavaScript:x\">",
+        "<base href=\"https://evil.org/\">",
+        "<meta http-equiv=\"Refresh\" content=\"0;url=https://evil.org/\">",
+        "<form><button formaction=\"https://evil.org/\">x</button></form>",
+        "<form><button formmethod=\"get\">x</button></form>",
+    ] {
+        assert!(script_problem(bad).is_some(), "{bad}");
+    }
+    assert_eq!(script_problem("<p class=\"pc-sub\">on, style</p>"), None);
+}
+
+/// The markup the shared style replaced: today's portal classes and the
+/// old sign-in sheet's `.btn`, `.container`, `.muted`, `.portcullis-sub`.
+const OLD_CLASSES: &[&str] = &[
+    "pn-link",
+    "pn-current",
+    "pn-bar",
+    "portcullis-sub",
+    "btn",
+    "container",
+    "muted",
+];
+
+/// The old classes `html` uses (each element's class tokens).
+fn old_classes(html: &str) -> Vec<String> {
+    let doc = Html::parse_document(html);
+    let all = Selector::parse("[class]").unwrap();
+    let mut out = Vec::new();
+    for el in doc.select(&all) {
+        for token in el.value().attr("class").unwrap().split_ascii_whitespace() {
+            if OLD_CLASSES.contains(&token) {
+                out.push(format!("<{} class={token}>", el.value().name()));
+            }
+        }
+    }
+    out
+}
+
+/// Plan 10a Task 3: the restyled pages (their own markup: a recorded
+/// banner handed in is Python's) and the banner use the new classes only.
+#[test]
+fn uses_the_new_classes_only() {
+    for p in vector_pages() {
+        if !RESTYLED.contains(&p.kind) {
+            continue;
+        }
+        let own = own_markup(&p);
+        let old = old_classes(&own);
+        assert!(old.is_empty(), "{} on {:?}: {old:?}", p.kind, p.domain);
+        assert!(!own.contains("class=\"btn\""), "{} on {:?}", p.kind, p.domain);
+    }
+    for d in VECTORS["domains"].as_array().unwrap() {
+        let domain = s(&d["domain"]);
+        for c in d["banner"].as_array().unwrap() {
+            let got = render_banner(&session(&c["rec"]), c["now"].as_f64().unwrap(), domain);
+            let old = old_classes(&got);
+            assert!(old.is_empty(), "render_banner({}): {old:?}", c["rec"]);
+        }
+    }
+    assert_eq!(old_classes("<a class=\"pc-btn btn\">x</a>").len(), 1);
 }
 
 /// Plan 10a Task 2: every vector page with a style sheet has exactly one
@@ -337,10 +554,11 @@ fn one_style_hash_for_every_page() {
     assert_eq!(page_style_hash(), hash);
     let mut kinds: BTreeSet<&str> = BTreeSet::new();
     let pages = vector_pages();
-    for (kind, domain, page) in &pages {
+    for p in &pages {
+        let (kind, domain, page) = (p.kind, &p.domain, &p.page);
         let what = format!("{kind} on {domain:?}");
         let n = page.matches("<style").count();
-        if NO_SHEET_YET.contains(kind) {
+        if NO_SHEET_YET.contains(&kind) {
             assert_eq!(
                 n, 0,
                 "{what}: a sheet appeared; take {kind} off NO_SHEET_YET"
@@ -355,7 +573,7 @@ fn one_style_hash_for_every_page() {
             .split_once("</style>")
             .unwrap_or_else(|| panic!("{what}: an unclosed <style>"));
         same_bytes(sheet.as_bytes(), PAGE_CSS.as_bytes(), &what);
-        kinds.insert(*kind);
+        kinds.insert(kind);
     }
     let want = BTreeSet::from([
         "certificate",
@@ -363,6 +581,7 @@ fn one_style_hash_for_every_page() {
         "needs",
         "portal",
         "signed_out",
+        "signin_unavailable",
         "signout",
         "stepup",
     ]);
@@ -437,8 +656,17 @@ fn pages_escape_hostile_input() {
     assert!(page.contains("&lt;script&gt;&quot;&#x27;&amp;\u{202e}"));
     let page = render_ended_page(hostile, hostile);
     assert!(!page.contains("<script>") && !page.contains("\"'&"));
-    let page = render_stepup_page(hostile, "passkey", "\"><b>", "", false).unwrap();
+    let page = render_stepup_page(hostile, "passkey", "\"><b>", "", false, hostile).unwrap();
     assert!(!page.contains("<script>") && page.contains("href=\"&quot;&gt;&lt;b&gt;\""));
+    let page = render_certificate_page(hostile, "yubikey_cert", "", hostile).unwrap();
+    assert!(!page.contains("<script>") && !page.contains("\"'&"));
+    for page in [
+        render_signout_page(hostile, true),
+        render_signed_out_page(hostile),
+        render_signin_unavailable_page(hostile),
+    ] {
+        assert!(!page.contains("<script>") && !page.contains("\"'&"));
+    }
 }
 
 #[test]
@@ -648,8 +876,10 @@ fn safe_url_refused_chars_match_python() {
     assert_eq!(got, want);
 }
 
+/// Every vector case shows what Python's page showed (Plan 10a: the
+/// projection; this was `pages_byte_identical` before the restyle).
 #[test]
-fn pages_byte_identical() {
+fn pages_show_the_same() {
     let mut count = 0usize;
     for d in VECTORS["domains"].as_array().unwrap() {
         let domain = s(&d["domain"]);
@@ -702,6 +932,7 @@ fn pages_byte_identical() {
                 s(&c["url"]),
                 s(&c["banner"]),
                 c["after_setup"].as_bool().unwrap(),
+                domain,
             );
             check_page(
                 got,
@@ -711,7 +942,8 @@ fn pages_byte_identical() {
             count += 1;
         }
         for c in d["certificate"].as_array().unwrap() {
-            let got = render_certificate_page(s(&c["app"]), s(&c["method"]), s(&c["banner"]));
+            let got =
+                render_certificate_page(s(&c["app"]), s(&c["method"]), s(&c["banner"]), domain);
             check_page(
                 got,
                 &c["page"],

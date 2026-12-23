@@ -690,7 +690,7 @@ impl<'a> Handler<'a> {
             }
         }
         if let Some(ask) = ask {
-            let body = render_certificate_page(&app, ask.id(), "")?;
+            let body = render_certificate_page(&app, ask.id(), "", self.domain())?;
             let token_repr = token_user.map_or_else(|| "None".to_string(), py_repr_value);
             let crl_ready = self
                 .st
@@ -721,7 +721,7 @@ impl<'a> Handler<'a> {
             let url = stepup_url(self.domain(), host, &method, kind == HostKind::Extra, path)?;
             let after_setup =
                 inv && (method == "passkey" || PASSKEY_KINDS.iter().any(|k| k.id() == method));
-            let body = render_stepup_page(&app, &method, &url, "", after_setup)?;
+            let body = render_stepup_page(&app, &method, &url, "", after_setup, self.domain())?;
             let log = format!("STEPUP {what} pc_method={method}");
             return Ok(Some(self.signin_answer(body, "stepup", &log, &url)));
         }
