@@ -15,13 +15,15 @@ package main
 //
 // Every value is checked here before Vault is called; Vault's role and
 // enroll's policy (vault/policies/enroll.hcl) are the second fence. The
-// answer from Vault is checked too (type, key, principals, key id,
-// extensions, lifetime): a certificate that isn't exactly what was asked
-// is never handed out. enroll logs what it signs (user, host group,
+// answer from Vault is checked too (signed by enroll's CA for that kind,
+// type, key, principals, key id, extensions, lifetime): a certificate
+// that isn't exactly what was asked is never handed out. enroll logs what it signs (user, host group,
 // principals, serial, key fingerprint), never a key or certificate.
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -384,13 +386,17 @@ func checkHostSign(r *sshHostSign) (ssh.PublicKey, string, error) {
 }
 
 // checkSignedCert parses Vault's signed_key and refuses anything but
-// exactly the certificate asked for, in this order: a certificate, its
-// type, key, key id, principals, (user certificates) extensions and
-// critical options, then its lifetime: ValidBefore at most validSeconds
-// (the host role's max_ttl for a host certificate) + sshClockSlack past
-// now, ValidAfter at most signSkew ahead of now, ValidBefore after
-// ValidAfter.
-func checkSignedCert(signed string, want ssh.PublicKey, certType uint32, principals []string, keyID string, ext map[string]string, validSeconds int, now time.Time) (*ssh.Certificate, error) {
+// exactly the certificate asked for, signed by enroll's own CA for that
+// kind (ca, read from <mount>/config/ca), in this order: a certificate;
+// its signature key byte-equal to ca; the signature format exactly
+// ssh-ed25519 (and ca an ed25519 key); the signature over the
+// certificate's signed bytes verifying with ca (verifyEd25519Strict);
+// then its type, key, key id, principals, (user certificates) extensions
+// and critical options, then its lifetime: ValidBefore at most
+// validSeconds (the host role's max_ttl for a host certificate) +
+// sshClockSlack past now, ValidAfter at most signSkew ahead of now,
+// ValidBefore after ValidAfter.
+func checkSignedCert(signed string, ca, want ssh.PublicKey, certType uint32, principals []string, keyID string, ext map[string]string, validSeconds int, now time.Time) (*ssh.Certificate, error) {
 	pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(signed))
 	if err != nil {
 		return nil, fmt.Errorf("vault's certificate doesn't parse: %w", err)
@@ -398,6 +404,20 @@ func checkSignedCert(signed string, want ssh.PublicKey, certType uint32, princip
 	c, ok := pk.(*ssh.Certificate)
 	if !ok {
 		return nil, errors.New("vault's answer isn't a certificate")
+	}
+	if ca == nil || !bytes.Equal(c.SignatureKey.Marshal(), ca.Marshal()) {
+		return nil, errors.New("vault's certificate isn't signed by enroll's CA")
+	}
+	caKey, isEd := ca.(ssh.CryptoPublicKey)
+	var edKey ed25519.PublicKey
+	if isEd {
+		edKey, isEd = caKey.CryptoPublicKey().(ed25519.PublicKey)
+	}
+	if !isEd || ca.Type() != ssh.KeyAlgoED25519 || c.Signature == nil || c.Signature.Format != ssh.KeyAlgoED25519 {
+		return nil, errors.New("vault's certificate isn't signed with ed25519")
+	}
+	if !verifyEd25519Strict(edKey, sshBytesForSigning(c), c.Signature.Blob) {
+		return nil, errors.New("vault's certificate signature doesn't verify")
 	}
 	switch {
 	case c.CertType != certType:
@@ -444,6 +464,118 @@ func checkSignedCert(signed string, want ssh.PublicKey, certType uint32, princip
 		return nil, errors.New("vault's certificate is valid for no time")
 	}
 	return c, nil
+}
+
+// sshBytesForSigning is x/crypto/ssh's unexported bytesForSigning: the
+// certificate's wire form without its trailing signature field.
+func sshBytesForSigning(c *ssh.Certificate) []byte {
+	c2 := *c
+	c2.Signature = nil
+	out := c2.Marshal()
+	return out[:len(out)-4]
+}
+
+// ed25519L is the group order L = 2^252 + 27742317777372353535851937790883648493,
+// little-endian (a signature's S must be below it).
+var ed25519L = [32]byte{0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10}
+
+// ed25519SmallOrder are the canonical encodings of the eight points of
+// order 1, 2, 4 and 8 (the torsion subgroup): every small-order point
+// that ed25519Canonical admits.
+var ed25519SmallOrder = [8][32]byte{
+	{0x01}, // identity (order 1)
+	{0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}, // y = −1 (order 2)
+	{},         // y = 0, x = +√−1 (order 4)
+	{31: 0x80}, // y = 0, x = −√−1 (order 4)
+	{0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05}, // order 8
+	{0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x85}, // order 8
+	{0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a}, // order 8
+	{0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0xfa}, // order 8
+}
+
+// ed25519Canonical: b is the canonical encoding of a y coordinate and
+// sign: y (the low 255 bits) below p = 2^255 − 19, and no sign bit on
+// x = 0 (y = ±1).
+func ed25519Canonical(b []byte) bool {
+	if len(b) != 32 {
+		return false
+	}
+	y := [32]byte(b)
+	sign := y[31]&0x80 != 0
+	y[31] &= 0x7f
+	// y ≥ p: bytes 1–30 all 0xff, byte 31 0x7f, byte 0 ≥ 0xed.
+	high := y[31] == 0x7f && y[0] >= 0xed
+	for _, c := range y[1:31] {
+		if c != 0xff {
+			high = false
+		}
+	}
+	if high {
+		return false
+	}
+	if sign && (y == ed25519SmallOrder[0] || y == ed25519SmallOrder[1]) {
+		return false
+	}
+	return true
+}
+
+// verifyEd25519Strict is crypto/ed25519's Verify with the refusals of
+// ed25519-dalek's verify_strict made explicit (the Rust port uses it):
+// a canonical A and R, neither of small order, S below L, then Verify
+// (which also refuses S ≥ L and a non-canonical R itself).
+func verifyEd25519Strict(pub ed25519.PublicKey, msg, sig []byte) bool {
+	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	r, s := sig[:32], sig[32:]
+	if !ed25519Canonical(pub) || !ed25519Canonical(r) {
+		return false
+	}
+	for _, p := range ed25519SmallOrder {
+		if bytes.Equal(pub, p[:]) || bytes.Equal(r, p[:]) {
+			return false
+		}
+	}
+	// S < L, compared from the most significant byte down.
+	below := false
+	for i := 31; i >= 0; i-- {
+		if s[i] != ed25519L[i] {
+			below = s[i] < ed25519L[i]
+			break
+		}
+	}
+	if !below {
+		return false
+	}
+	return ed25519.Verify(pub, msg, sig)
+}
+
+// sshCAKey reads mount's CA public key as sshCA does (<mount>/config/ca's
+// public_key, trimmed, one authorized_keys key).
+func (cfg *Config) sshCAKey(ctx context.Context, mount string) (ssh.PublicKey, error) {
+	var s *vault.Secret
+	err := cfg.vault.do(func(vc *vault.Client) error {
+		var err error
+		s, err = vc.Logical().ReadWithContext(ctx, mount+"/config/ca")
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("vault %s/config/ca: %w", mount, err)
+	}
+	var pub string
+	if s != nil && s.Data != nil {
+		pub, _ = s.Data["public_key"].(string)
+	}
+	pub = strings.TrimSpace(pub)
+	if pub == "" {
+		return nil, fmt.Errorf("vault %s/config/ca: no CA", mount)
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pub))
+	if err != nil {
+		return nil, fmt.Errorf("vault %s/config/ca: the CA key doesn't parse", mount)
+	}
+	return k, nil
 }
 
 // sshBackend is what the endpoints need from Vault (*Config; a fake in tests).
@@ -555,6 +687,10 @@ func (cfg *Config) signSSHUser(ctx context.Context, r sshUserSign, key ssh.Publi
 		ext[e] = ""
 		extBody[e] = ""
 	}
+	ca, err := cfg.sshCAKey(ctx, sshUserMount)
+	if err != nil {
+		return nil, err
+	}
 	now := cfg.clock()
 	signed, err := cfg.sshSign(ctx, sshUserMount+"/sign/hg-"+r.HostGroup, map[string]any{
 		"public_key":       norm,
@@ -566,7 +702,7 @@ func (cfg *Config) signSSHUser(ctx context.Context, r sshUserSign, key ssh.Publi
 	if err != nil {
 		return nil, err
 	}
-	c, err := checkSignedCert(signed, key, ssh.UserCert, r.Principals, r.KeyID, ext, r.ValidSeconds, now)
+	c, err := checkSignedCert(signed, ca, key, ssh.UserCert, r.Principals, r.KeyID, ext, r.ValidSeconds, now)
 	if err != nil {
 		return nil, err
 	}
@@ -575,6 +711,10 @@ func (cfg *Config) signSSHUser(ctx context.Context, r sshUserSign, key ssh.Publi
 
 func (cfg *Config) signSSHHost(ctx context.Context, r sshHostSign, key ssh.PublicKey, norm string) (*sshSigned, error) {
 	keyID := "pc-host:" + r.HostID
+	ca, err := cfg.sshCAKey(ctx, sshHostMount)
+	if err != nil {
+		return nil, err
+	}
 	signed, err := cfg.sshSign(ctx, sshHostMount+"/sign/host", map[string]any{
 		"public_key":       norm,
 		"valid_principals": strings.Join(r.Principals, ","),
@@ -586,7 +726,7 @@ func (cfg *Config) signSSHHost(ctx context.Context, r sshHostSign, key ssh.Publi
 	if err != nil {
 		return nil, err
 	}
-	c, err := checkSignedCert(signed, key, ssh.HostCert, r.Principals, keyID, nil, sshHostRoleMaxTTL, cfg.clock())
+	c, err := checkSignedCert(signed, ca, key, ssh.HostCert, r.Principals, keyID, nil, sshHostRoleMaxTTL, cfg.clock())
 	if err != nil {
 		return nil, err
 	}

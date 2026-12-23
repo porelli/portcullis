@@ -5,17 +5,20 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -413,6 +416,10 @@ type fakeSSHVault struct {
 	ca     ssh.Signer
 	// mutate changes the signed certificate (a Vault answering wrong).
 	mutate func(*ssh.Certificate)
+	// signer signs instead of ca (a certificate from another CA);
+	// mutateSigned changes the certificate after it is signed.
+	signer       ssh.Signer
+	mutateSigned func(*ssh.Certificate)
 	// read answers for GET paths (nil = 404).
 	reads map[string]map[string]any
 }
@@ -421,7 +428,11 @@ func newFakeSSHVault(t *testing.T) (*fakeSSHVault, *Config) {
 	t.Helper()
 	_, caPriv, _ := ed25519.GenerateKey(rand.Reader)
 	ca, _ := ssh.NewSignerFromKey(caPriv)
-	fv := &fakeSSHVault{t: t, writes: map[string]map[string]any{}, ca: ca, reads: map[string]map[string]any{}}
+	caPub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ca.PublicKey())))
+	fv := &fakeSSHVault{t: t, writes: map[string]map[string]any{}, ca: ca, reads: map[string]map[string]any{
+		"ssh_user/config/ca": {"public_key": caPub + "\n"},
+		"ssh_host/config/ca": {"public_key": caPub + "\n"},
+	}}
 	srv := httptest.NewServer(http.HandlerFunc(fv.serve))
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
@@ -505,8 +516,15 @@ func (fv *fakeSSHVault) sign(w http.ResponseWriter, path string, body map[string
 	if fv.mutate != nil {
 		fv.mutate(c)
 	}
-	if err := c.SignCert(rand.Reader, fv.ca); err != nil {
+	signer := fv.ca
+	if fv.signer != nil {
+		signer = fv.signer
+	}
+	if err := c.SignCert(rand.Reader, signer); err != nil {
 		fv.t.Fatal(err)
+	}
+	if fv.mutateSigned != nil {
+		fv.mutateSigned(c)
 	}
 	json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"signed_key": string(ssh.MarshalAuthorizedKey(c)), "serial_number": "11f71fb0447"}})
 }
@@ -653,6 +671,217 @@ func TestSSHSignedCertLifetimeEdges(t *testing.T) {
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err %v, want ok=%v", c.name, err, c.ok)
 		}
+	}
+}
+
+// TestSSHSignedCertSigner: Vault's certificate must be signed by
+// enroll's own CA for its kind (<mount>/config/ca): the signature key
+// byte-equal to it, the format exactly ssh-ed25519, the signature
+// verifying over the certificate's signed bytes. Both kinds.
+func TestSSHSignedCertSigner(t *testing.T) {
+	fv, cfg := newFakeSSHVault(t)
+	k, line, _ := testKey(t)
+	r := sshUserSign{User: "alice", HostGroup: "web", PublicKey: line, Principals: []string{"u:alice@web"}, ValidSeconds: 3600, Extensions: []string{"permit-pty"}, KeyID: "pc:alice:web:0123456789abcdef"}
+	h := sshHostSign{PublicKey: line, Principals: []string{"web-1.example.com"}, HostGroup: "web", HostID: "web-1"}
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+	other, _ := ssh.NewSignerFromKey(otherPriv)
+	caPub := fv.reads["ssh_user/config/ca"]["public_key"]
+	for _, c := range []struct {
+		name   string
+		signer ssh.Signer
+		mut    func(*ssh.Certificate)
+		caRead map[string]any // the CA both mounts answer (nil = the signer's)
+		want   string
+		host   bool
+	}{
+		{name: "user as Vault signs"},
+		{name: "host as Vault signs", host: true},
+		{name: "user: another CA", signer: other, want: "isn't signed by enroll's CA"},
+		{name: "host: another CA", signer: other, host: true, want: "isn't signed by enroll's CA"},
+		{name: "user: the other mount's CA", caRead: map[string]any{"public_key": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(other.PublicKey())))}, want: "isn't signed by enroll's CA"},
+		{name: "signature key changed after signing", mut: func(c *ssh.Certificate) { c.SignatureKey = other.PublicKey() }, want: "isn't signed by enroll's CA"},
+		{name: "format rsa-sha2-256", mut: func(c *ssh.Certificate) { c.Signature.Format = ssh.KeyAlgoRSASHA256 }, want: "isn't signed with ed25519"},
+		{name: "format sk-ssh-ed25519", mut: func(c *ssh.Certificate) { c.Signature.Format = ssh.KeyAlgoSKED25519 }, want: "isn't signed with ed25519"},
+		{name: "bad signature", mut: func(c *ssh.Certificate) { c.Signature.Blob[5] ^= 1 }, want: "signature doesn't verify"},
+		{name: "host bad signature", host: true, mut: func(c *ssh.Certificate) { c.Signature.Blob[40] ^= 1 }, want: "signature doesn't verify"},
+		{name: "short signature", mut: func(c *ssh.Certificate) { c.Signature.Blob = c.Signature.Blob[:63] }, want: "signature doesn't verify"},
+		{name: "changed after signing", mut: func(c *ssh.Certificate) { c.Serial++ }, want: "signature doesn't verify"},
+		{name: "no CA", caRead: map[string]any{}, want: "no CA"},
+		{name: "CA doesn't parse", caRead: map[string]any{"public_key": "ssh-ed25519 AAAA"}, want: "the CA key doesn't parse"},
+	} {
+		fv.signer, fv.mutateSigned = c.signer, c.mut
+		fv.reads["ssh_user/config/ca"] = map[string]any{"public_key": caPub}
+		fv.reads["ssh_host/config/ca"] = map[string]any{"public_key": caPub}
+		if c.caRead != nil {
+			fv.reads["ssh_user/config/ca"], fv.reads["ssh_host/config/ca"] = c.caRead, c.caRead
+		}
+		var err error
+		if c.host {
+			_, err = cfg.signSSHHost(context.Background(), h, k, line)
+		} else {
+			_, err = cfg.signSSHUser(context.Background(), r, k, line)
+		}
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: err %v, want %q", c.name, err, c.want)
+		}
+	}
+	// No CA readable: nothing is signed.
+	delete(fv.reads, "ssh_user/config/ca")
+	delete(fv.writes, "ssh_user/sign/hg-web")
+	if _, err := cfg.signSSHUser(context.Background(), r, k, line); err == nil {
+		t.Error("signed without a CA")
+	}
+	if _, ok := fv.writes["ssh_user/sign/hg-web"]; ok {
+		t.Error("Vault asked to sign before its CA was read")
+	}
+}
+
+// TestVerifyEd25519Strict: the refusals made explicit (ed25519-dalek's
+// verify_strict ones): a non-canonical or small-order A or R, S ≥ L, a
+// bad signature; a good one verifies.
+func TestVerifyEd25519Strict(t *testing.T) {
+	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
+	pub := priv.Public().(ed25519.PublicKey)
+	msg := []byte("certificate bytes")
+	sig := ed25519.Sign(priv, msg)
+	if !verifyEd25519Strict(pub, msg, sig) {
+		t.Fatal("a good signature refused")
+	}
+	with := func(f func(s []byte)) []byte { s := bytes.Clone(sig); f(s); return s }
+	refused := map[string]struct {
+		pub, sig []byte
+	}{
+		"bad bit":       {pub, with(func(s []byte) { s[0] ^= 1 })},
+		"other message": {pub, ed25519.Sign(priv, []byte("x"))},
+		"short":         {pub, sig[:63]},
+		"long":          {pub, append(bytes.Clone(sig), 0)},
+		"short key":     {pub[:31], sig},
+		"S + L":         {pub, with(func(s []byte) { addL(s[32:]) })},
+		"S = L":         {pub, with(func(s []byte) { copy(s[32:], ed25519L[:]) })},
+		"S high bit":    {pub, with(func(s []byte) { s[63] |= 0x80 })},
+	}
+	for i, p := range ed25519SmallOrder {
+		refused[fmt.Sprintf("small-order A %d", i)] = struct{ pub, sig []byte }{p[:], sig}
+		refused[fmt.Sprintf("small-order R %d", i)] = struct{ pub, sig []byte }{pub, with(func(s []byte) { copy(s[:32], p[:]) })}
+	}
+	for k := 0; k <= 18; k++ {
+		for _, sign := range []byte{0, 0x80} {
+			nc := ed25519NonCanonical(k, sign)
+			refused[fmt.Sprintf("non-canonical A p+%d sign %x", k, sign)] = struct{ pub, sig []byte }{nc, sig}
+			refused[fmt.Sprintf("non-canonical R p+%d sign %x", k, sign)] = struct{ pub, sig []byte }{pub, with(func(s []byte) { copy(s[:32], nc) })}
+		}
+	}
+	for _, y := range [][32]byte{ed25519SmallOrder[0], ed25519SmallOrder[1]} {
+		neg := y
+		neg[31] |= 0x80
+		refused[fmt.Sprintf("negative zero A %x", y[0])] = struct{ pub, sig []byte }{neg[:], sig}
+		refused[fmt.Sprintf("negative zero R %x", y[0])] = struct{ pub, sig []byte }{pub, with(func(s []byte) { copy(s[:32], neg[:]) })}
+	}
+	for name, c := range refused {
+		if verifyEd25519Strict(c.pub, msg, c.sig) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Signatures crypto/ed25519 itself accepts, refused only by the
+	// explicit rules: a small-order A (each of the eight, and the
+	// non-canonical identity p+1), the identity as R.
+	for name, c := range ed25519GoValidEdges(bytes.Repeat([]byte{9}, 32)) {
+		if !ed25519.Verify(c.Pub, c.Msg, c.Sig) {
+			t.Errorf("%s: crypto/ed25519 refuses it (the edge isn't one)", name)
+		}
+		if verifyEd25519Strict(c.Pub, c.Msg, c.Sig) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// edgeSig is one (key, message, signature) of ed25519GoValidEdges.
+type edgeSig struct {
+	Pub, Msg, Sig []byte
+}
+
+var ed25519LBig = func() *big.Int {
+	l, _ := new(big.Int).SetString("7237005577332262213973186563042994240857116359379907606001950938285454250989", 10)
+	return l
+}()
+
+func leBig(b []byte) *big.Int {
+	r := bytes.Clone(b)
+	slices.Reverse(r)
+	return new(big.Int).SetBytes(r)
+}
+
+func bigLE32(n *big.Int) []byte {
+	b := n.FillBytes(make([]byte, 32))
+	slices.Reverse(b)
+	return b
+}
+
+// edSecretScalar is the key's secret scalar a mod L (RFC 8032 5.1.5).
+func edSecretScalar(seed []byte) *big.Int {
+	h := sha512.Sum512(seed)
+	s := bytes.Clone(h[:32])
+	s[0] &= 248
+	s[31] &= 127
+	s[31] |= 64
+	return new(big.Int).Mod(leBig(s), ed25519LBig)
+}
+
+// edChallenge is k = SHA-512(R ‖ A ‖ M) mod L.
+func edChallenge(r, a, m []byte) *big.Int {
+	h := sha512.New()
+	h.Write(r)
+	h.Write(a)
+	h.Write(m)
+	return new(big.Int).Mod(leBig(h.Sum(nil)), ed25519LBig)
+}
+
+// ed25519GoValidEdges: signatures that crypto/ed25519's cofactorless
+// Verify accepts although A or R is of small order. With R = [a]B and
+// S = a, [S]B − [k]A = R whenever [k]A is the identity: always for the
+// identity A, and for a point of order ≤ 8 when 8 divides k (the message
+// is ground until it does). With R the identity, S = k·a for the key
+// [a]B itself.
+func ed25519GoValidEdges(seed []byte) map[string]edgeSig {
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := []byte(priv.Public().(ed25519.PublicKey))
+	a := edSecretScalar(seed)
+	out := map[string]edgeSig{}
+	smallA := map[string][]byte{"non-canonical identity A (p+1)": ed25519NonCanonical(1, 0)}
+	for i, p := range ed25519SmallOrder {
+		smallA[fmt.Sprintf("small-order A %d", i)] = bytes.Clone(p[:])
+	}
+	for name, pa := range smallA {
+		for n := 0; ; n++ {
+			m := []byte(fmt.Sprintf("edge message %d", n))
+			if new(big.Int).Mod(edChallenge(pub, pa, m), big.NewInt(8)).Sign() == 0 {
+				out[name] = edgeSig{Pub: pa, Msg: m, Sig: append(bytes.Clone(pub), bigLE32(a)...)}
+				break
+			}
+		}
+	}
+	id := bytes.Clone(ed25519SmallOrder[0][:])
+	m := []byte("identity R")
+	k := edChallenge(id, pub, m)
+	sIdent := new(big.Int).Mod(new(big.Int).Mul(k, a), ed25519LBig)
+	out["identity R"] = edgeSig{Pub: pub, Msg: m, Sig: append(id, bigLE32(sIdent)...)}
+	return out
+}
+
+// ed25519NonCanonical is y = p + k (k ≤ 18) with the sign bit sign.
+func ed25519NonCanonical(k int, sign byte) []byte {
+	b := bytes.Repeat([]byte{0xff}, 32)
+	b[0] = byte(0xed + k)
+	b[31] = 0x7f | sign
+	return b
+}
+
+// addL adds L to the little-endian 32-byte scalar s (mod 2^256).
+func addL(s []byte) {
+	carry := 0
+	for i := range 32 {
+		v := int(s[i]) + int(ed25519L[i]) + carry
+		s[i], carry = byte(v), v>>8
 	}
 }
 

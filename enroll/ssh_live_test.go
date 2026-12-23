@@ -11,6 +11,7 @@ package main
 // It changes the Vault it is pointed at: use a throwaway one.
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -307,6 +308,23 @@ func TestLiveSSHVault(t *testing.T) {
 	must(err, "ssh CA")
 	if len(ca.Problems) != 0 || len(ca.UserCAs) != 1 || len(ca.HostCAs) != 1 || !strings.HasPrefix(ca.UserCAs[0], "ssh-ed25519 ") {
 		t.Errorf("CA view %+v", ca)
+	}
+	// The CA-signature follow-up: Vault's real user and host certificates
+	// are signed by the mount's own CA (config/ca), ssh-ed25519, and
+	// verify under the strict rules (signSSHUser / signSSHHost above
+	// passed them; checked again here against each mount's CA key).
+	for _, m := range []struct{ mount, cert string }{{sshUserMount, got.Certificate}, {sshHostMount, hs.Certificate}} {
+		caKey, err := cfg.sshCAKey(ctx, m.mount)
+		must(err, m.mount+" CA key")
+		pk, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(m.cert))
+		c := pk.(*ssh.Certificate)
+		ed := caKey.(ssh.CryptoPublicKey).CryptoPublicKey().(ed25519.PublicKey)
+		if !bytes.Equal(c.SignatureKey.Marshal(), caKey.Marshal()) || c.Signature.Format != ssh.KeyAlgoED25519 || !verifyEd25519Strict(ed, sshBytesForSigning(c), c.Signature.Blob) {
+			t.Errorf("%s: the certificate isn't signed by its CA under the strict rules", m.mount)
+		}
+	}
+	if ca.UserCAs[0] == ca.HostCAs[0] {
+		t.Error("the user and host CAs are the same key")
 	}
 	must(cfg.deleteSSHRole(ctx, "live"), "delete live role")
 }
