@@ -2349,7 +2349,7 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 30 # 30: the gate page matrix (two engines)
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -2491,7 +2491,7 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/ms-playwright
-          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}
+          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}-webkit
 
       - name: Install Playwright (pinned) and trust the CA
         timeout-minutes: 10
@@ -2631,6 +2631,16 @@ jobs:
         with:
           name: e2e-artifacts
           path: e2e-artifacts/
+          retention-days: 7
+
+      # A green run: the gate page matrix's screenshots only (never traces or logs).
+      - name: Upload the gate page screenshots
+        timeout-minutes: 10
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-gate-pages
+          path: e2e-artifacts/pages/
           retention-days: 7
 
       - name: Cleanup
