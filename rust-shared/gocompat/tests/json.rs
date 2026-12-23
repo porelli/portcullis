@@ -826,3 +826,37 @@ fn unmarshal_sized_numbers_and_any() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// `Decoder::short_read`: set once a fetch asks for more than the input
+/// has left (the moment Go's `http.MaxBytesReader` over a longer body
+/// trips), never while every fetch is filled.
+#[test]
+fn decoder_short_read() {
+    let opts = DecodeOpts::default();
+    // A 64-byte object fills the first 64-byte fetch exactly.
+    let obj = format!("{{\"a\":\"{}\"}}", "x".repeat(56));
+    assert_eq!(obj.len(), 64);
+    let mut d = Decoder::new(obj.as_bytes(), opts);
+    let _: Value = d.decode_into().unwrap();
+    assert!(!d.short_read(), "a filled fetch is not short");
+    // Looking for the next value asks for more: short.
+    assert_eq!(d.decode_raw(), Err(DecodeError::Eof));
+    assert!(d.short_read());
+    // A small body is short at its first fetch.
+    let mut d = Decoder::new(b"{}", opts);
+    let _: Value = d.decode_into().unwrap();
+    assert!(d.short_read());
+    // Cut at a limit: the read error comes with the short fetch.
+    let long = format!("{{\"a\":\"{}\"}}", "x".repeat(200));
+    let mut d = Decoder::with_read_error(
+        &long.as_bytes()[..100],
+        opts,
+        "http: request body too large",
+    );
+    let r: Result<Value, _> = d.decode_into();
+    assert_eq!(
+        r.err(),
+        Some(DecodeError::Io("http: request body too large".into()))
+    );
+    assert!(d.short_read());
+}

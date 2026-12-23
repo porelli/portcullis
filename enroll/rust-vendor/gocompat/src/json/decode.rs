@@ -152,6 +152,9 @@ struct Stream<'a> {
     base: usize,
     prev_start: usize,
     prev_end: usize,
+    /// A fetch asked for more bytes than `data` had left (Go's reader was
+    /// asked past the input's end).
+    short: bool,
 }
 
 impl Stream<'_> {
@@ -184,6 +187,9 @@ impl Stream<'_> {
         let used = self.fetched.saturating_sub(self.base);
         let room = self.cap.saturating_sub(used);
         let n = room.min(self.data.len().saturating_sub(self.fetched));
+        if n < room {
+            self.short = true;
+        }
         if n > 0 {
             self.fetched = add(self.fetched, n);
             return Ok(());
@@ -518,6 +524,7 @@ impl<'a> Decoder<'a> {
                 base: 0,
                 prev_start: 0,
                 prev_end: 0,
+                short: false,
             },
             opts,
             err: None,
@@ -567,6 +574,15 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Whether a read asked for more than the input had left: for a
+    /// reader cut at a limit (`http.MaxBytesReader` over a longer body,
+    /// [`Decoder::with_read_error`]), whether Go's reader was asked past
+    /// the limit, which is when `MaxBytesReader` trips (reads fill, as
+    /// everywhere in this model).
+    pub fn short_read(&self) -> bool {
+        self.s.short
+    }
+
     /// `More()` (v2_stream.go:270): another value follows (anything but the
     /// end of the input, `]` or `}`).
     pub fn more(&mut self) -> bool {
@@ -602,6 +618,7 @@ pub fn unmarshal_bytes<T: GoDecode>(data: &[u8], v: &mut T) -> Result<(), Decode
         base: 0,
         prev_start: 0,
         prev_end: 0,
+        short: false,
     };
     let (start, end) = match s.read_value() {
         Ok(span) => span,
