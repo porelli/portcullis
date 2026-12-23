@@ -603,7 +603,14 @@ pub fn render_portal(
     main.push_str(&portal_panel("Your account", &own));
     main.push_str("</div>");
     let bar = render_site_bar(user, domain, is_admin, impersonated, "portal");
-    Ok(document(domain, banner, &bar, &main, true, false))
+    // The title is never empty: "Apps", then the domain when there is one
+    // (`document` escapes it).
+    let title = if domain.is_empty() {
+        "Apps".to_string()
+    } else {
+        format!("Apps · {domain}")
+    };
+    Ok(document(&title, banner, &bar, &main, true, false))
 }
 
 /// `app_name(host)` over `load_portal_apps()`'s apps: the name of the
