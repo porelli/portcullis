@@ -585,7 +585,7 @@ def sign_in(browser, who: str):
     auth = base.Authenticator(page)
     base.setup_link_signin(page, link, who=who, mint=lambda: base.mint_setup_link(who, "portal"),
                            until=PORTAL, label=f"set-{who}", expect_stepups=1)
-    assert f"Signed in as <strong>{who}</strong>" in page.content(), page.content()[:300]
+    assert f"Signed in as <b>{who}</b>" in page.content(), page.content()[:300]
     return ctx, page, auth
 
 

@@ -668,7 +668,7 @@ fn portal_filters_and_escapes() {
     assert!(!body.contains("[::1]")); // dropped, and the page still renders
     assert!(!body.contains("Secret"));
     assert!(!body.contains("hub.example.com"));
-    assert!(body.contains("Signed in as <strong>bob</strong>"));
+    assert!(body.contains("Signed in as <b>bob</b>"));
     let admin = g.portal("lldap_admin, users_secret", Some(&doc)).body;
     assert!(admin.contains("https://hub.example.com/"));
     assert!(admin.contains("Secret"));

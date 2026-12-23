@@ -1074,7 +1074,7 @@ def main() -> int:
             try:
                 base.setup_link_signin(page, invite("admin", "portal"), who="admin", mint=lambda: invite("admin", "portal"),
                                        until=PORTAL, label="admin", expect_stepups=1)
-                assert "Signed in as <strong>admin</strong>" in page.content()
+                assert "Signed in as <b>admin</b>" in page.content()
                 state["admin_creds"] = key.credentials()
             finally:
                 ctx.close()
@@ -1553,7 +1553,7 @@ def main() -> int:
             try:
                 goto(page, PORTAL)
                 base.passkey_flow(page, until=PORTAL, label="admin-after", expect_stepups=0)
-                assert "Signed in as <strong>admin</strong>" in page.content()
+                assert "Signed in as <b>admin</b>" in page.content()
                 assert key.asserted >= 1
             finally:
                 ctx.close()
@@ -2796,7 +2796,7 @@ def main() -> int:
                     c = token_claims(page)
                     assert c.get("preferred_username") == "root" and "act" not in c and "pc_imp" not in c, \
                         f"after Stop: {c.get('preferred_username')} act {c.get('act')} pc_imp {c.get('pc_imp')}"
-                    assert "Signed in as <strong>root</strong>" in page.content(), text[:200]
+                    assert "Signed in as <b>root</b>" in page.content(), text[:200]
                 until("alice's impersonated Keycloak session gone", lambda: no_imp_session("alice", imp["sids"]), 20, every=2)
                 code, _ = raw_request(f"echo-std.{DOMAIN}", "/", f"_oauth2_proxy={old}")
                 print(f"    the old _oauth2_proxy cookie on echo-std after Stop: HTTP {code}", flush=True)
@@ -2900,9 +2900,9 @@ def main() -> int:
                         return False
                     return page.url == PORTAL and "Signed in as" in body(page)
                 until("the portal as alice", at_portal, 60, every=1)
-                bar = page.locator(".pn-bar")
+                bar = page.locator("header.pc-top .pc-who")
                 assert "Signed in as alice" in bar.inner_text(), bar.inner_text()
-                assert page.locator("form.pn-signout[method=post][enctype='text/plain'] #pn-sign-out").count() == 1
+                assert page.locator("header.pc-top form[method=post][enctype='text/plain'] #pn-sign-out").count() == 1
                 base.shot(page, "sign-out-bar-portal")
                 mine = session_ids("alice") - before
                 assert mine, "no new Keycloak session for alice"
