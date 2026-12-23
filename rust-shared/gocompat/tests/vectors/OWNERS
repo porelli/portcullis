@@ -32,3 +32,5 @@ http_header_limit.json enroll
 http_server.json enroll
 x509_csr.json enroll
 x509_cert.json enroll
+ssh_authorized_key.json enroll
+netip_prefix.json enroll

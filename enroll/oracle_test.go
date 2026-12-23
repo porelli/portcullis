@@ -134,6 +134,9 @@ var oracleGenerators = []oracleGen{
 	{"yubikey", generateYubiKey},
 	{"browsercert", generateBrowserCert},
 	{"nodes", generateNodes},
+	{"ssh_authorized_key", generateSSHAuthorizedKey},
+	{"netip_prefix", generateNetipPrefix},
+	{"ssh", generateSSH},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to
