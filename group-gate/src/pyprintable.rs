@@ -755,7 +755,7 @@ static NON_PRINTABLE_RANGES: &[(u32, u32)] = &[
 
 /// Returns true if a Unicode code point is considered non-printable by Python's isprintable().
 pub fn is_non_printable(c: char) -> bool {
-    let cp = c as u32;
+    let cp = u32::from(c);
     NON_PRINTABLE_RANGES
         .binary_search_by(|&(start, end)| {
             if cp < start {

@@ -2068,10 +2068,11 @@ expect_eq "no router in docker-compose.yml routes enroll.<domain> except enroll-
 expect_eq "no enroll or enroll-self router labels left" \
   "$(grep -cE 'traefik\.http\.routers\.enroll(-self)?\.' "$DC" || true)" 0
 # (the Rust gate's port of the Python suite's no_authenticated_endpoint and
-# the requests that suite recorded may name it: they check it is no gate path)
+# the requests that suite recorded may name it: they check it is no gate path;
+# so may the fuzz seeds made from those requests, group-gate/fuzz/make_seeds.py)
 expect_eq "no portcullis-self middleware and no \"/authenticated\" anywhere" \
   "$(git -C "$ROOT_DIR" grep -lE 'portcullis-self|/authenticated' -- ':!CHANGELOG.md' ':!tests/test_cli.sh' \
-       ':!group-gate/tests/handler.rs' ':!group-gate/tests/vectors/requests.json' || true)" ""
+       ':!group-gate/tests/handler.rs' ':!group-gate/tests/vectors/requests.json' ':!group-gate/fuzz/seeds/' || true)" ""
 expect_eq "the Rust gate's tests name \"/authenticated\" only in no_authenticated_endpoint" \
   "$(git -C "$ROOT_DIR" grep -n '/authenticated' -- group-gate/tests/handler.rs | cut -d: -f2 | tr '\n' ' ')" \
   "$(awk '/^fn no_authenticated_endpoint\(\)/ { f = 1 } f && /\/authenticated/ { printf "%d ", NR } f && /^}/ { exit }' "$ROOT_DIR/group-gate/tests/handler.rs")"

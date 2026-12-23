@@ -264,7 +264,7 @@ pub fn normalize_path_candidates(raw: &str) -> Result<Vec<String>, PathError> {
     if once.contains('#') {
         return Err(PathError::EncodedFragment);
     }
-    if once.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+    if once.chars().any(|c| u32::from(c) < 0x20 || c == '\u{7f}') {
         return Err(PathError::Control);
     }
     let mut full = once.clone();
@@ -275,7 +275,7 @@ pub fn normalize_path_candidates(raw: &str) -> Result<Vec<String>, PathError> {
         // errors='replace' never fails; fail closed if it somehow did.
         full = py_unquote(&full, DecodeErrors::Replace).map_err(|_| PathError::NotUtf8)?;
     }
-    if full.chars().any(|c| (c as u32) < 0x20) {
+    if full.chars().any(|c| u32::from(c) < 0x20) {
         return Err(PathError::ControlRepeated);
     }
     if has_pct_escape(&full) {

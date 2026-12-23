@@ -1,0 +1,1 @@
+{"version": 2, "fields": {"_a": "X!", "a_1": "", "city": "Cost-Center", "a1": "City\n"}, "users": {"alice": {"city": "str"}, "BOB": {"a": ["100%", ""], "city": [], "_a": ["Doe, Jane"]}, "a\tb": null}}

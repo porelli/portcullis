@@ -30,7 +30,7 @@ fn c_isspace(c: char) -> bool {
 fn to_ascii(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if (c as u32) < 127 {
+        if u32::from(c) < 127 {
             out.push(c);
         } else if py_isspace(c) {
             out.push(' ');

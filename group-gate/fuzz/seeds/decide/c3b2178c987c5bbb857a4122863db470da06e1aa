@@ -1,0 +1,5 @@
+GET /public-guard
+Host: 127.0.0.1:40295
+X-Forwarded-Host: cloud.example.com
+X-Forwarded-Uri: /s/AbC123
+Cookie: oc123=sess; nc_sameSiteCookielax=true
