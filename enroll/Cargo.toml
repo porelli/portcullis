@@ -34,6 +34,10 @@ hmac = "0.12"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# SSH keys, OpenSSH certificates and SHA-256 fingerprints (design § library
+# table). No `encryption` (private-key encryption) and no `rand_core`
+# (key generation): enroll only parses, checks and fingerprints.
+ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ecdsa", "ed25519", "rsa", "p256", "p384", "p521"] }
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
