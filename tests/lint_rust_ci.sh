@@ -36,20 +36,34 @@ need gate-rust "cargo test --locked"
 need gate-rust "gate-image-data.sh portcullis-group-gate:test"
 need gate-rust "rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data"
 need wg-rust "rust-toolchain.sh wg"
-need wg-rust "rust-crate-check.sh rust-shared/gocompat --all-features"
-need wg-rust "rust-hardening.sh clippy wg"
-need wg-rust "rust-hardening.sh lints wg"
-need wg-rust "rust-hardening.sh install-deny"
-need wg-rust "rust-hardening.sh deny wg"
-need wg-rust "rust-crate-check.sh wg"
-need wg-rust "porting-go-tests.sh wg"
-need wg-rust "rust-toolchains-match.sh"
-need wg-rust "gocompat-copies.sh"
-need wg-rust "docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg"
-need wg-rust "wg-image.sh portcullis-wg:test"
-need wg-rust "rust-image-check.sh portcullis-wg:test 10006:10006 /wg /data=2750"
-need wg-rust "buildah bud"
-need wg-rust "wg-image.sh portcullis-wg:buildah"
+# wg-rust's steps live in .github/ci/wg-rust.sh (ci.yml's size cap): the job
+# calls every stage, and each stage still runs its checks.
+wgs="$root/.github/ci/wg-rust.sh"
+stage() { # stage <name>: the uncommented body of that case arm in wg-rust.sh
+  awk -v s="  $1)" '$0 == s {f=1; next} f && /^    ;;$/ {exit} f' "$wgs" | grep -v '^ *#'
+}
+wg_need() { # wg_need <stage> <fixed string>
+  if grep -qF -- "$2" <<<"$(stage "$1")"; then
+    echo "ok: wg-rust.sh $1 runs $2"
+  else
+    echo "FAIL: wg-rust.sh $1 no longer runs: $2"; fails=1
+  fi
+}
+for s in gocompat hardening crate scripts image buildah; do need wg-rust "wg-rust.sh $s"; done
+wg_need gocompat 'rust-crate-check.sh" rust-shared/gocompat --all-features'
+wg_need hardening 'rust-hardening.sh" clippy wg'
+wg_need hardening 'rust-hardening.sh" lints wg'
+wg_need hardening 'rust-hardening.sh" install-deny'
+wg_need hardening 'rust-hardening.sh" deny wg'
+wg_need crate 'rust-crate-check.sh" wg'
+wg_need scripts 'porting-go-tests.sh" wg'
+wg_need scripts 'rust-toolchains-match.sh"'
+wg_need scripts 'gocompat-copies.sh"'
+wg_need image "docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg"
+wg_need image 'wg-image.sh" portcullis-wg:test'
+wg_need image 'rust-image-check.sh" portcullis-wg:test 10006:10006 /wg /data=2750'
+wg_need buildah "buildah bud"
+wg_need buildah 'wg-image.sh" portcullis-wg:buildah'
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"

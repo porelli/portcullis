@@ -938,8 +938,7 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # The Rust wg beside the Go one until the cut-over (plan 2026-12-23-rust-wg):
-  # forwarder-rust's shape plus gate-rust's hardening steps for wg.
+  # The Rust wg until the cut-over: .github/ci/wg-rust.sh.
   wg-rust:
     needs: jobs-input
     if: >-
@@ -949,7 +948,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The runner's own rustup at wg/rust-toolchain.toml's channel (no rustup on the builder: refused).
       - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
         run: bash .github/ci/rust-toolchain.sh wg
       - name: Restore Cargo cache
@@ -962,47 +960,18 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('wg/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
-      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
-      # required tests prove they ran.
-      - name: Format check, Clippy, Tests (gocompat)
-        env:
-          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
-        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
-      # group-gate/SECURITY.md's hardening for wg: clippy -D warnings,
-      # [lints] = rust-lints.toml, cargo deny (pinned, sha256; ring the only
-      # TLS crypto provider, no aws-lc-rs).
-      - name: Rust hardening (clippy, lints, cargo deny)
-        run: |
-          bash .github/ci/rust-hardening.sh clippy wg
-          bash .github/ci/rust-hardening.sh lints wg
-          bash .github/ci/rust-hardening.sh install-deny
-          bash .github/ci/rust-hardening.sh deny wg
-      - name: Format check, Clippy, Tests (wg)
-        run: bash .github/ci/rust-crate-check.sh wg
-      - name: rust-toolchains-match.sh, gocompat-copies.sh, porting-go-tests.sh wg
-        run: bash .github/ci/rust-toolchains-match.sh && bash .github/ci/gocompat-copies.sh && bash .github/ci/porting-go-tests.sh wg
-      # wg/ is also the Go image's context: Dockerfile.rust.dockerignore.
-      - name: Build Docker image (Dockerfile.rust, BuildKit)
-        run: docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg
-      - name: The image has User 10006:10006, Entrypoint ["/wg"], Cmd ["run"], only /wg and /data (drwxr-s--- 10006/10001)
-        run: bash .github/ci/wg-image.sh portcullis-wg:test
-      # group-gate/SECURITY.md "Container"; /data=2750: the one setgid entry allowed.
-      - name: The image is the static binary alone, non-root
-        env:
-          RUST_IMAGE_ARGS: '["run"]'
-        run: bash .github/ci/rust-image-check.sh portcullis-wg:test 10006:10006 /wg /data=2750
-      # The setgid bit of /data must survive buildah too (Podman builds wg
-      # with it): the same Dockerfile through buildah bud, loaded into
-      # Docker and checked by wg-image.sh.
-      - name: Build with buildah bud; the setgid /data survives
-        run: |
-          command -v buildah >/dev/null || { echo "::error::buildah is not installed on this runner"; exit 1; }
-          sudo buildah bud --layers=false -f wg/Dockerfile.rust -t localhost/portcullis-wg:buildah wg
-          sudo buildah push localhost/portcullis-wg:buildah "docker-archive:$RUNNER_TEMP/wg-buildah.tar:portcullis-wg:buildah"
-          sudo chmod 0644 "$RUNNER_TEMP/wg-buildah.tar"
-          docker load -i "$RUNNER_TEMP/wg-buildah.tar"
-          bash .github/ci/wg-image.sh portcullis-wg:buildah
+      - name: gocompat
+        run: bash .github/ci/wg-rust.sh gocompat
+      - name: Hardening
+        run: bash .github/ci/wg-rust.sh hardening
+      - name: wg
+        run: bash .github/ci/wg-rust.sh crate
+      - name: Scripts
+        run: bash .github/ci/wg-rust.sh scripts
+      - name: Image (BuildKit)
+        run: bash .github/ci/wg-rust.sh image
+      - name: Image (buildah)
+        run: bash .github/ci/wg-rust.sh buildah
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
