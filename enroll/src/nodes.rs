@@ -321,7 +321,7 @@ fn pem_cert(der: &[u8]) -> String {
 /// `NODE_TTL` (node-nodeadm adds its one fixed `alt_names` and
 /// `exclude_cn_from_sans`), the answer checked by `sign_on` (issuer =
 /// pki_node's CA, not a CA and exactly the role's extended key usages
-/// (`node_role_eku`), validity, serial; no client shape) and here: no IP,
+/// (`node_role_eku`), validity, serial; no client shape) and here:
 /// exactly the role's SANs (`vault_cn_san` of the CN, node-nodeadm
 /// `vault_dns_san` of `NODEADM_SAN`).
 pub async fn sign_node_cert(

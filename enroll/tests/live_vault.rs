@@ -910,6 +910,20 @@ async fn live(addr: String, tok: Token) {
         matches!(&r, Err(OpError::Refused { status: 403, .. })),
         "node-link through sign_node_cert: {r:?}"
     );
+    // ... and enroll's policy has no path for it: its AppRole token
+    // writing pki_node/sign/node-link directly gets Vault's 403 (Go's
+    // direct write in TestLiveCertVault).
+    let link_body = params(&[
+        ("csr", Value::String(csr.clone())),
+        ("common_name", Value::String("link.control".into())),
+    ]);
+    let w =
+        enroll::certapi::vault_write(&auth, &op(), b"pki_node/sign/node-link", &link_body).await;
+    assert!(
+        matches!(&w, Err(e) if e.status() == 403),
+        "enroll's token signing node-link: {:?}",
+        w.as_ref().err().map(|e| e.text())
+    );
 
     assert_eq!(
         proxy.bad.load(Ordering::SeqCst),

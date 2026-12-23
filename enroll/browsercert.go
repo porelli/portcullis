@@ -371,8 +371,9 @@ func vaultDNSSAN(leaf *x509.Certificate, dns string) bool {
 // whose CN is user, for the CSR's key, issued by want.ca, with a validity
 // inside [now − signSkew, now + ttl + signSkew] that hasn't ended, and
 // serial_number must be the certificate's; want.client adds the client
-// roles' shape, want.node a node role's (after the issuer, in that place). Each refusal is a fixed text (Vault's body is never
-// echoed) and an error (503), like the other sign failures. extra adds
+// roles' shape, want.node a node role's (after the issuer, in that
+// place). Each refusal is a fixed text (Vault's body is never echoed)
+// and an error (503), like the other sign failures. extra adds
 // request parameters: only the HA node-nodeadm role's fixed alt_names /
 // exclude_cn_from_sans (nodes.go), which enroll's policy pins to their
 // one value.
