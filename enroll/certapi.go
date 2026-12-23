@@ -194,15 +194,32 @@ func revokeConfirmed(s *vault.Secret) bool {
 	return err == nil && n > 0
 }
 
-// errCertExpired: a certificate past its NotAfter is not revoked (Vault
-// 2.2.2 refuses to put an expired certificate on the CRL, so asking would
-// never be confirmed): 409, never retried.
+// errCertExpired: Vault 2.2.2 refuses to put an expired certificate on
+// the CRL, so its revoke would never be confirmed: 409, never retried.
 func errCertExpired() error {
-	return refuse(409, "the certificate has expired; it can't be used, and Vault doesn't revoke expired certificates")
+	return refuse(409, "the certificate has expired, and Vault doesn't revoke expired certificates")
+}
+
+// expiredBeyondSkew: now is past c's NotAfter by more than signSkew, so
+// no verifier whose clock is within signSkew of enroll's still accepts c
+// and enroll answers errCertExpired without asking Vault. Within the
+// margin Vault is always asked (a real revocation wins; Vault's own
+// expired answer, revokeRefusedExpired, is the 409 then).
+func expiredBeyondSkew(now time.Time, c *x509.Certificate) bool {
+	return now.After(c.NotAfter.Add(signSkew))
+}
+
+// nearExpiry: by enroll's clock c is at or within signSkew of its end, so
+// Vault's "already expired" answer (revokeRefusedExpired) is believable
+// and is the 409. For a certificate further from its end that answer is
+// a lie or a clock far ahead: unconfirmed (503), never "expired".
+func nearExpiry(now time.Time, c *x509.Certificate) bool {
+	return !now.Before(c.NotAfter.Add(-signSkew))
 }
 
 // revokeRefusedExpired: Vault's answer to a revoke of a certificate that
-// expired meanwhile (NotAfter passed between enroll's check and Vault's):
+// has expired by Vault's clock (within enroll's skew margin, or expired
+// between enroll's check and Vault's):
 // exactly 200 with no data and the one warning "certificate with serial
 // <serial> already expired; refusing to add to CRL" (Vault 2.2.2,
 // TestLiveCertVault). Any other shape stays unconfirmed.
@@ -238,8 +255,11 @@ func (cfg *Config) rotateCRL(ctx context.Context, mount string) error {
 
 // revokeCert revokes user's certificate serial on whichever mount holds it
 // (pki_int, then pki_file). Not found, or another CN: 404. Already
-// revoked: nil, no second revoke. Expired: 409 (errCertExpired), no
-// revoke asked; Vault's answer that it expired meanwhile is the same 409.
+// revoked: nil, no second revoke. Expired more than signSkew ago: 409
+// (errCertExpired), no revoke asked; otherwise Vault is asked, and its
+// answer that the certificate expired (revokeRefusedExpired) is the same
+// 409 when enroll's clock puts it within signSkew of its end (nearExpiry),
+// else the 503.
 // Vault's revoke answer must confirm it (revokeConfirmed, else 503). Then that mount's CRL is rotated; a failed
 // or unconfirmed rotate is only logged (the delta CRL catches up within
 // 2 min).
@@ -275,7 +295,7 @@ func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
 		log.Printf("%s certificate %s of %s: already revoked", certKind(mount), s, user)
 		return nil
 	}
-	if !cfg.clock().Before(c.NotAfter) {
+	if expiredBeyondSkew(cfg.clock(), c) {
 		return errCertExpired()
 	}
 	var answer *vault.Secret
@@ -287,7 +307,7 @@ func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
 	if err != nil {
 		return fmt.Errorf("revoke %s on %s: %w", s, mount, err)
 	}
-	if revokeRefusedExpired(answer, s) {
+	if revokeRefusedExpired(answer, s) && nearExpiry(cfg.clock(), c) {
 		return errCertExpired()
 	}
 	if !revokeConfirmed(answer) {

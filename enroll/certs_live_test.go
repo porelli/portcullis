@@ -24,11 +24,16 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,9 +165,22 @@ func TestLiveCertVault(t *testing.T) {
 	must(os.WriteFile(filepath.Join(dir, "role-id"), []byte(rid.Data["role_id"].(string)), 0o600), "role-id")
 	must(os.WriteFile(filepath.Join(dir, "secret-id"), []byte(sid.Data["secret_id"].(string)), 0o600), "secret-id")
 	users := []string{"alice", "a_b", "a.b", "bob-1", "x-"}
+	// enroll talks to Vault through a proxy that counts its revoke writes
+	// on pki_int.
+	target, err := url.Parse(addr)
+	must(err, "vault address")
+	var revokes atomic.Int64
+	fwd := httputil.NewSingleHostReverseProxy(target)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pki_int/revoke" && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
+			revokes.Add(1)
+		}
+		fwd.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
 	cfg := &Config{
-		VaultAddr: addr,
-		vault:     newVaultAuth(addr, "approle", filepath.Join(dir, "role-id"), filepath.Join(dir, "secret-id")),
+		VaultAddr: proxy.URL,
+		vault:     newVaultAuth(proxy.URL, "approle", filepath.Join(dir, "role-id"), filepath.Join(dir, "secret-id")),
 		CertTTL:   "720h",
 		PKIRole:   "client-cert",
 		lookupUser: func(u string) (*User, error) {
@@ -220,17 +238,22 @@ func TestLiveCertVault(t *testing.T) {
 	if !revokeConfirmed(first) || !revokeConfirmed(second) || first.Data["revocation_time"] != second.Data["revocation_time"] {
 		t.Errorf("revoke answers: %v then %v", first.Data, second.Data)
 	}
-	// An expired certificate: 409 before any revoke (Vault refuses to put
-	// it on the CRL); Vault's own answer to such a revoke is the shape
-	// revokeRefusedExpired matches (the near-expiry race).
+	// An expired certificate within the clock-skew margin: Vault is
+	// still asked, and its answer (it refuses to put an expired
+	// certificate on the CRL) is the shape revokeRefusedExpired matches,
+	// so the revoke is 409, not 503; the certificate stays unrevoked.
 	cfg.CertTTL = "2s"
 	short, err := cfg.issueYubiKeyCert(ctx, "alice", csrPEMFor(t, "alice", k))
 	cfg.CertTTL = "720h"
 	must(err, "issue for 2 s")
 	time.Sleep(3 * time.Second)
 	var oe *opError
+	before := revokes.Load()
 	if err := cfg.revokeCert(ctx, "alice", short.Serial); !errors.As(err, &oe) || oe.status != 409 {
 		t.Errorf("revoking an expired certificate: %v", err)
+	}
+	if revokes.Load() != before+1 {
+		t.Errorf("revoking an expired certificate within the margin didn't ask Vault")
 	}
 	if ic, err := cfg.lookupIssued(ctx, mountYubiKey, short.Serial); err != nil || ic == nil || ic.Revoked {
 		t.Errorf("the expired certificate after the 409: %+v %v", ic, err)

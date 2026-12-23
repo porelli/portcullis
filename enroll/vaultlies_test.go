@@ -379,14 +379,19 @@ func TestRevokeNeedsVaultsConfirmation(t *testing.T) {
 	}
 }
 
-// TestRevokeExpiredIs409: an expired certificate (now ≥ NotAfter) is
-// refused 409 before any revoke is asked — Vault 2.2.2 refuses to put it
-// on the CRL, so a revoke would never be confirmed — and Vault's own
-// "already expired" answer (the near-expiry race) is the same 409; any
-// other shape of it stays the 503. Already revoked still wins (204).
+// TestRevokeExpiredIs409: a certificate that expired more than signSkew
+// ago (by enroll's clock) is refused 409 before any revoke is asked —
+// Vault 2.2.2 refuses to put it on the CRL, so a revoke would never be
+// confirmed. Within the margin (a verifier's clock may be behind
+// enroll's) Vault is always asked: a confirmed revoke is nil (rotated,
+// logged), and only Vault's own exact "already expired" answer is the
+// 409, and only when enroll's clock puts the certificate within signSkew
+// of its end (a valid certificate is never answered "expired": 503); any
+// other shape of it stays the 503. Already revoked still wins (204). The
+// same for the node revoke.
 func TestRevokeExpiredIs409(t *testing.T) {
 	ctx := context.Background()
-	const text = "the certificate has expired; it can't be used, and Vault doesn't revoke expired certificates"
+	const text = "the certificate has expired, and Vault doesn't revoke expired certificates"
 	is409 := func(err error) bool {
 		var oe *opError
 		return errors.As(err, &oe) && oe.status == 409 && oe.msg == text
@@ -395,38 +400,86 @@ func TestRevokeExpiredIs409(t *testing.T) {
 		var oe *opError
 		return errors.As(err, &oe) && oe.status == 503 && oe.msg == "revocation not confirmed by Vault; try again"
 	}
-
-	logs := captureLog(t)
-	fp, cfg := newFakePKI(t)
-	_, expired := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(-time.Minute), false)
-	if err := cfg.revokeCert(ctx, "alice", expired); !is409(err) {
-		t.Errorf("expired: %v", err)
-	}
-	// NotAfter == now is expired too.
-	c, edge := fp.issue(mountBrowser, "alice", nil, time.Now().Add(time.Hour).Truncate(time.Second), false)
-	cfg.now = func() time.Time { return c.NotAfter }
-	if err := cfg.revokeCert(ctx, "alice", edge); !is409(err) {
-		t.Errorf("NotAfter == now: %v", err)
-	}
-	cfg.now = nil
-	_, gone := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(-time.Minute), true)
-	if err := cfg.revokeCert(ctx, "alice", gone); err != nil {
-		t.Errorf("expired and already revoked: %v", err)
-	}
-	if fp.count("PUT ") != 0 || fp.count("GET pki_int/crl/rotate")+fp.count("GET pki_file/crl/rotate") != 0 || strings.Contains(logs.String(), "revoked ") {
-		t.Errorf("a revoke was asked or logged: %v\n%s", fp.callList(), logs.String())
-	}
-
-	// The race: Vault says it expired meanwhile.
 	warn := func(serial string) string {
 		return "certificate with serial " + serial + " already expired; refusing to add to CRL"
 	}
+	expiredAnswer := func(s string) string { return `{"data":null,"warnings":["` + warn(s) + `"]}` }
+
+	// The clock edges, YubiKey (pki_int), browser (pki_file) and node
+	// (pki_node): now − NotAfter, Vault's answer (raw body, "" = the
+	// confirmed default), whether Vault is asked, the outcome.
+	notAfter := time.Now().Add(time.Hour).Truncate(time.Second)
+	edges := []struct {
+		name   string
+		offset time.Duration
+		vault  bool
+		body   func(string) string
+		want   func(error) bool
+		label  string
+	}{
+		{"NotAfter − 6 min, Vault says expired", -6 * time.Minute, true, expiredAnswer, is503, "503"},
+		{"NotAfter − 5 min − 1 ns, Vault says expired", -signSkew - time.Nanosecond, true, expiredAnswer, is503, "503"},
+		{"NotAfter − 5 min, Vault says expired", -signSkew, true, expiredAnswer, is409, "409"},
+		{"NotAfter − 1 min", -time.Minute, true, nil, func(e error) bool { return e == nil }, "nil"},
+		{"NotAfter − 1 min, Vault says expired", -time.Minute, true, expiredAnswer, is409, "409"},
+		{"NotAfter", 0, true, nil, func(e error) bool { return e == nil }, "nil"},
+		{"NotAfter + 1 min, confirmed", time.Minute, true, nil, func(e error) bool { return e == nil }, "nil"},
+		{"NotAfter + 1 min, Vault says expired", time.Minute, true, expiredAnswer, is409, "409"},
+		{"NotAfter + 5 min, Vault says expired", signSkew, true, expiredAnswer, is409, "409"},
+		{"NotAfter + 5 min + 1 ns", signSkew + time.Nanosecond, false, nil, is409, "409"},
+		{"NotAfter + 6 min", 6 * time.Minute, false, nil, is409, "409"},
+	}
+	for _, mount := range []string{mountYubiKey, mountBrowser, mountNode} {
+		for _, e := range edges {
+			logs := captureLog(t)
+			fp, cfg := nodeFakePKI(t)
+			cn := "alice"
+			if mount == mountNode {
+				cn = "w1.node.portcullis.internal"
+			}
+			_, s := fp.issue(mount, cn, nil, notAfter, false)
+			cfg.now = func() time.Time { return notAfter.Add(e.offset) }
+			if e.body != nil {
+				fp.lieRevoke = e.body(s)
+			}
+			var err error
+			if mount == mountNode {
+				err = cfg.revokeNodeCert(ctx, s, false)
+			} else {
+				err = cfg.revokeCert(ctx, "alice", s)
+			}
+			if !e.want(err) {
+				t.Errorf("%s %s: %v, want %s", mount, e.name, err, e.label)
+			}
+			asked := fp.count("PUT "+mount+"/revoke") == 1
+			if asked != e.vault || fp.count("PUT ") > 1 {
+				t.Errorf("%s %s: revoke asked %v, want %v (%v)", mount, e.name, asked, e.vault, fp.callList())
+			}
+			ok := err == nil
+			if rotated := fp.count("GET "+mount+"/crl/rotate") == 1; rotated != ok {
+				t.Errorf("%s %s: rotated %v (%v)", mount, e.name, rotated, fp.callList())
+			}
+			if logged := strings.Contains(logs.String(), "revoked "); logged != ok {
+				t.Errorf("%s %s: \"revoked\" logged %v\n%s", mount, e.name, logged, logs.String())
+			}
+		}
+	}
+
+	// Expired long ago and already revoked: nil, nothing asked.
+	fp, cfg := newFakePKI(t)
+	_, gone := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(-time.Hour), true)
+	if err := cfg.revokeCert(ctx, "alice", gone); err != nil || fp.count("PUT ") != 0 {
+		t.Errorf("expired and already revoked: %v (%v)", err, fp.callList())
+	}
+
+	// The race: Vault says it expired meanwhile.
 	for _, c := range []struct {
 		name  string
 		body  func(s string) string
 		want  func(error) bool
 		label string
 	}{
+		{"a valid certificate", func(s string) string { return `{"data":null,"warnings":["` + warn(s) + `"]}` }, is503, "503"},
 		{"data null and the warning", func(s string) string { return `{"data":null,"warnings":["` + warn(s) + `"]}` }, is409, "409"},
 		{"no data and the warning", func(s string) string { return `{"warnings":["` + warn(s) + `"]}` }, is409, "409"},
 		{"another serial in the warning", func(string) string { return `{"data":null,"warnings":["` + warn("de:ad") + `"]}` }, is503, "503"},
@@ -437,7 +490,13 @@ func TestRevokeExpiredIs409(t *testing.T) {
 		}, is503, "503"},
 	} {
 		fp, cfg := newFakePKI(t)
-		_, s := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(time.Hour), false)
+		// One minute from its end (nearExpiry), but a valid certificate
+		// a month from it.
+		end := time.Now().Add(time.Minute)
+		if c.name == "a valid certificate" {
+			end = time.Now().Add(30 * 24 * time.Hour)
+		}
+		_, s := fp.issue(mountYubiKey, "alice", nil, end, false)
 		fp.lieRevoke = c.body(s)
 		if err := cfg.revokeCert(ctx, "alice", s); !c.want(err) {
 			t.Errorf("%s: %v, want %s", c.name, err, c.label)
@@ -447,15 +506,16 @@ func TestRevokeExpiredIs409(t *testing.T) {
 		}
 	}
 
-	// The node revoke: the same 409, before and from Vault.
+	// The node revoke's race shapes (the edges above cover the rest).
 	nfp, ncfg := nodeFakePKI(t)
-	_, ns := nfp.issue(mountNode, "w1.node.portcullis.internal", nil, time.Now().Add(-time.Minute), false)
-	if err := ncfg.revokeNodeCert(ctx, ns, false); !is409(err) || nfp.count("PUT ") != 0 {
-		t.Errorf("node expired: %v, calls %v", err, nfp.callList())
+	_, nr := nfp.issue(mountNode, "w2.node.portcullis.internal", nil, time.Now().Add(time.Minute), false)
+	nfp.lieRevoke = `{"data":null,"warnings":["` + warn(nr) + `","x"]}`
+	if err := ncfg.revokeNodeCert(ctx, nr, false); !is503(err) {
+		t.Errorf("node, two warnings: %v", err)
 	}
-	_, nr := nfp.issue(mountNode, "w2.node.portcullis.internal", nil, time.Now().Add(time.Hour), false)
-	nfp.lieRevoke = `{"data":null,"warnings":["` + warn(nr) + `"]}`
-	if err := ncfg.revokeNodeCert(ctx, nr, false); !is409(err) {
-		t.Errorf("node race: %v", err)
+	_, nv := nfp.issue(mountNode, "w3.node.portcullis.internal", nil, time.Now().Add(30*24*time.Hour), false)
+	nfp.lieRevoke = expiredAnswer(nv)
+	if err := ncfg.revokeNodeCert(ctx, nv, false); !is503(err) {
+		t.Errorf("node, a valid certificate Vault calls expired: %v", err)
 	}
 }
