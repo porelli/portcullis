@@ -76,6 +76,8 @@ def matrix(pw, engines=("chromium", "webkit"), **ctx_args):
                         ignore_https_errors=_IGNORE_HTTPS,
                         **ctx_args,
                     )
+                    # Install listener on every page opened from this context
+                    context.on("page", _install_console_listener)
                     contexts.append(context)
                     yield engine_name, (w, h), scheme, context
     finally:

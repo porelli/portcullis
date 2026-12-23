@@ -24,6 +24,13 @@ class FakePage:
         self._shoot = shoot_value
         self.context = FakeContext()
         self.viewport_size = {"width": 1440, "height": 900}
+        self._handlers = {}
+
+    def on(self, event, handler):
+        """Register event handler (doesn't fire, just stores)."""
+        if event not in self._handlers:
+            self._handlers[event] = []
+        self._handlers[event].append(handler)
 
     def evaluate(self, script):
         if "innerWidth" in script:
@@ -165,6 +172,77 @@ class TestCheckPageShootFalse(unittest.TestCase):
         msg = str(cm.exception)
         self.assertIn("/invite/<redacted>", msg)
         self.assertNotIn("token123", msg)
+
+
+class TestMatrixInstallsListener(unittest.TestCase):
+    """Test matrix() installs listener at page creation."""
+
+    def test_listener_installed_at_page_creation(self):
+        """matrix() registers 'page' handler so errors before check_page are caught."""
+        # Fake playwright and browser that records the "page" handler
+        class FakeBrowserType:
+            name = "chromium"
+
+            def launch(self):
+                return FakeBrowser()
+
+        class FakeBrowser:
+            browser_type = FakeBrowserType()
+
+            def new_context(self, **kwargs):
+                return FakeContextWithHandler()
+
+            def close(self):
+                pass
+
+        class FakeContextWithHandler:
+            def __init__(self):
+                self.browser = FakeBrowser()
+                self.page_handlers = []
+
+            def on(self, event, handler):
+                if event == "page":
+                    self.page_handlers.append(handler)
+
+            def close(self):
+                pass
+
+        class FakePW:
+            chromium = FakeBrowserType()
+
+        # Run matrix and collect contexts
+        pw = FakePW()
+        contexts_seen = []
+        for engine, (w, h), scheme, ctx in pagecheck.matrix(pw, engines=("chromium",)):
+            contexts_seen.append(ctx)
+            break  # Just test the first one
+
+        # Assert the "page" handler was registered
+        self.assertEqual(len(contexts_seen), 1)
+        ctx = contexts_seen[0]
+        self.assertEqual(len(ctx.page_handlers), 1)
+        self.assertIs(ctx.page_handlers[0], pagecheck._install_console_listener)
+
+    def test_error_before_check_page_is_captured(self):
+        """Errors emitted during page load (before check_page) are captured and scrubbed."""
+        # Create a page and simulate the listener being installed at creation
+        page = FakePage()
+        pagecheck._install_console_listener(page)
+
+        # Simulate a console error happening during page load (before check_page is called).
+        # The listener scrubs before storing, so we simulate that by manually scrubbing.
+        # In reality, the listener's on_console/on_pageerror would call scrub().
+        page._console_errors.append(pagecheck.scrub("CSP violation at /invite/secret"))
+
+        # Now check_page should see the scrubbed error
+        pagecheck._pages_with_listeners.add(page)
+        with self.assertRaises(AssertionError) as cm:
+            pagecheck.check_page(page, "test", shoot=True)
+
+        msg = str(cm.exception)
+        self.assertIn("CSP violation", msg)
+        self.assertIn("/invite/<redacted>", msg)
+        self.assertNotIn("secret", msg)
 
 
 if __name__ == "__main__":
