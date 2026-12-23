@@ -316,5 +316,59 @@ class TestKeycloakCss(unittest.TestCase):
         self.assertNotIn('#keycloak-bg::after', self.css)
 
 
+class TestKeycloakMessages(unittest.TestCase):
+    """Message overrides (plan 10b Task 4)."""
+
+    def setUp(self):
+        """Find the messages_en.properties file."""
+        repo_root = Path(__file__).parent.parent
+        self.messages_file = repo_root / 'keycloak' / 'themes' / 'portcullis' / 'login' / 'messages' / 'messages_en.properties'
+        self.assertTrue(self.messages_file.exists(), f'messages_en.properties not found at {self.messages_file}')
+
+        # Parse messages_en.properties
+        self.messages = {}
+        with open(self.messages_file, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                if '=' in line:
+                    key, value = line.split('=', 1)
+                    self.messages[key] = value
+
+    def test_message_overrides(self):
+        """Each key has exactly its value, and no value contains prohibited words."""
+        expected = {
+            'doLogIn': 'Sign in',
+            'loginChooseAuthenticator': 'Select a sign-in method',
+            'doTryAnotherWay': 'Try another way',
+            'restartLoginTooltip': 'Restart sign-in',
+            'webauthn-login-title': 'Sign in with a passkey',
+            'webauthn-doAuthenticate': 'Sign in with a passkey',
+            'loginTotpTitle': 'Set up an authenticator app',
+            'loginTotpStep2': 'Scan this barcode with the app',
+            'loginTotpStep3': 'Enter the code the app shows',
+            'errorTitle': 'Something went wrong',
+            'pageExpiredTitle': 'This page has expired',
+            'pageExpiredMsg1': 'Restart sign-in',
+            'pageExpiredMsg2': 'Continue',
+            'logoutConfirmTitle': 'Sign out',
+            'doLogout': 'Sign out',
+            'backToApplication': 'Back to the app',
+            'webauthn-registration-title': 'Register a passkey',
+        }
+
+        # Check each expected key has its exact value
+        for key, expected_value in expected.items():
+            self.assertIn(key, self.messages, f'{key} not found in messages_en.properties')
+            self.assertEqual(self.messages[key], expected_value, f'{key} value mismatch')
+
+        # Check no value contains prohibited words (keys may contain them)
+        prohibited = ['log in', 'Log in', 'login', 'Login']
+        for key, value in self.messages.items():
+            for word in prohibited:
+                self.assertNotIn(word, value, f'{key} value contains prohibited word "{word}": {value}')
+
+
 if __name__ == '__main__':
     unittest.main()
