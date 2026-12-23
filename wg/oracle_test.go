@@ -77,6 +77,7 @@ type oracleGen struct {
 // PCG stream, so the order never changes a corpus).
 var oracleGenerators = []oracleGen{
 	{"version", generateVersion},
+	{"gocompat_http_server_wg", generateHTTPServerWG},
 }
 
 // oracleRoute decides where a run writes: root (wg's own vectors go to
