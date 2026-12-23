@@ -308,6 +308,76 @@ class TestMatrixInstallsListener(unittest.TestCase):
         self.assertEqual(page._console_errors[0], first_error)
 
 
+class LocatedMsg:
+    """A console message with a location (as Playwright gives one)."""
+    def __init__(self, text, url, msg_type="error"):
+        self.text = text
+        self.type = msg_type
+        self.location = {"url": url, "lineNumber": 0, "columnNumber": 0}
+
+
+class TestExpectStatus(unittest.TestCase):
+    """check_page(expect_status=N) ignores only the page's own document's status note."""
+
+    OWN = "https://auth.example.test/realms/r/protocol/openid-connect/auth?client_id=c&state=s3cr3t"
+    NOTE400 = "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+
+    def page_with(self, *msgs):
+        page = FakePage()
+        page.url = self.OWN
+        pagecheck._install_console_listener(page)
+        for m in msgs:
+            for handler in page._handlers["console"]:
+                handler(m)
+        return page
+
+    def test_own_status_ignored(self):
+        page = self.page_with(LocatedMsg(self.NOTE400, self.OWN))
+        pagecheck.check_page(page, "test", shoot=False, expect_status=400)
+
+    def test_own_status_ignored_whatever_the_query(self):
+        page = self.page_with(LocatedMsg(self.NOTE400, self.OWN.split("?")[0] + "?other=1#f"))
+        pagecheck.check_page(page, "test", shoot=False, expect_status=400)
+
+    def test_without_expect_status_it_fails(self):
+        page = self.page_with(LocatedMsg(self.NOTE400, self.OWN))
+        with self.assertRaises(AssertionError):
+            pagecheck.check_page(page, "test", shoot=False)
+
+    def test_another_url_still_fails(self):
+        page = self.page_with(LocatedMsg(self.NOTE400, "https://auth.example.test/realms/r/other?x=s3cr3t"))
+        with self.assertRaises(AssertionError) as cm:
+            pagecheck.check_page(page, "test", shoot=True, expect_status=400)
+        self.assertIn("status of 400", str(cm.exception))
+        self.assertNotIn("s3cr3t", str(cm.exception))
+
+    def test_another_status_still_fails(self):
+        note403 = "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+        page = self.page_with(LocatedMsg(note403, self.OWN))
+        with self.assertRaises(AssertionError) as cm:
+            pagecheck.check_page(page, "test", shoot=False, expect_status=400)
+        self.assertIn("1 message", str(cm.exception))
+        self.assertNotIn("403", str(cm.exception))  # shoot=False: category and count only
+
+    def test_status_prefix_is_not_a_match(self):
+        page = self.page_with(LocatedMsg(self.NOTE400.replace("400", "4001"), self.OWN))
+        with self.assertRaises(AssertionError):
+            pagecheck.check_page(page, "test", shoot=False, expect_status=400)
+
+    def test_message_without_url_kept(self):
+        page = self.page_with(FakeMsg(self.NOTE400))
+        with self.assertRaises(AssertionError):
+            pagecheck.check_page(page, "test", shoot=False, expect_status=400)
+
+    def test_other_errors_kept_next_to_the_own_status(self):
+        page = self.page_with(LocatedMsg(self.NOTE400, self.OWN),
+                              LocatedMsg("Uncaught TypeError at /invite/tok3n", self.OWN))
+        with self.assertRaises(AssertionError) as cm:
+            pagecheck.check_page(page, "test", shoot=True, expect_status=400)
+        self.assertIn("TypeError", str(cm.exception))
+        self.assertNotIn("tok3n", str(cm.exception))
+
+
 class TestMatrixClosesContexts(unittest.TestCase):
     """Test matrix() closes contexts and browsers as it goes."""
 
