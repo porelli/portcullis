@@ -57,6 +57,7 @@ fn answer(status: u16, reason: &str, body: &str) -> Out {
         close: false,
         delay: 0.0,
         fault: None,
+        hang: false,
     }
 }
 
@@ -68,6 +69,7 @@ fn handle(realm: &Mutex<Realm>, req: &RawReq, kc_token: &str) -> Out {
             close: true,
             delay: 0.0,
             fault: None,
+            hang: false,
         };
     }
     let (path, q) = req.target.split_once('?').unwrap_or((&req.target, ""));
@@ -176,7 +178,7 @@ fn handle(realm: &Mutex<Realm>, req: &RawReq, kc_token: &str) -> Out {
                     &py_json_compact(&json!({"error": "bad json"})),
                 );
             };
-            let acts = v
+            let acts: Vec<String> = v
                 .get("requiredActions")
                 .and_then(Value::as_array)
                 .map(|a| {
@@ -185,12 +187,20 @@ fn handle(realm: &Mutex<Realm>, req: &RawReq, kc_token: &str) -> Out {
                         .collect()
                 })
                 .unwrap_or_default();
+            if mode == "totp_500" && acts.iter().any(|a| a == "CONFIGURE_TOTP") {
+                return answer(
+                    500,
+                    "Internal Server Error",
+                    &py_json_compact(&json!({"error": "boom"})),
+                );
+            }
             r.users[i].1.required = acts;
             return Out {
                 raw: render(204, "No Content", &[], b""),
                 close: false,
                 delay: 0.0,
                 fault: None,
+                hang: false,
             };
         }
     }
@@ -217,8 +227,10 @@ impl ReplayKeycloak {
     }
 
     /// `FakeKeycloak.configure(kc.get("mode", "ok"), users=kc.get("users"),
-    /// expires_in=kc.get("expires_in", 300))` of a set-up's `keycloak`.
-    pub fn configure(&self, kc: &Value) {
+    /// expires_in=kc.get("expires_in", 300), keep_users=…)` of a set-up's
+    /// `keycloak`; `keep_users` (a step's reconfiguration without "users"):
+    /// the users' required actions so far stay.
+    pub fn configure(&self, kc: &Value, keep_users: bool) {
         let mode = kc.get("mode").and_then(Value::as_str).unwrap_or("ok");
         let users = match kc.get("users") {
             Some(Value::Object(m)) => m
@@ -245,7 +257,9 @@ impl ReplayKeycloak {
         };
         let mut r = self.realm.lock().unwrap();
         r.mode = mode.to_string();
-        r.users = users;
+        if !keep_users {
+            r.users = users;
+        }
         r.expires_in = kc.get("expires_in").cloned().unwrap_or(json!(300));
     }
 }

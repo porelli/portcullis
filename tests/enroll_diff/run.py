@@ -968,15 +968,17 @@ def export_step(scen, step_def, r):
     a = r.get("answer") or {}
     heads = a.get("heads") or []
     final = heads[-1] if heads else {}
-    req, setup, timeout = None, None, None
+    req, setup, timeout, capture = None, None, None, None
     if step_def is not None:
         req = jsonable(step_def["request"] if "request" in step_def else {"cli": step_def["cli"]})
         # The step's own fake reconfiguration (run_side's world.configure).
         setup = jsonable({k: step_def[k] for k in ("vault", "ldap", "keycloak") if k in step_def})
         timeout = step_def.get("timeout", 30.0)
+        # What the step captures (Binder.capture): diff_fixed.rs captures again.
+        capture = jsonable(step_def.get("capture"))
     return {"scenario": scen["name"], "step": r["name"], "kind": r["kind"], "clock": r.get("clock", scen["_clock"]),
             "listener": r.get("listener"), "request": req, "setup": setup, "timeout": timeout,
-            "vault_raw": r.get("vault_raw"),
+            "capture": capture, "vault_raw": r.get("vault_raw"),
             "rust": {"status": r.get("status"), "heads": [[h["status_line"], h["headers"]] for h in heads],
                      "headers": final.get("headers"), "body": final.get("body"), "framing": final.get("framing"),
                      "end": a.get("end"), "extra": a.get("extra"), "shapes": r.get("shapes"),
@@ -1144,6 +1146,7 @@ def main():
                 setup["approle_lens"] = [len(vaults["rust"][1]), len(vaults["rust"][2])]
             shas, lens = export_bindings(rust["binder"])
             export["scenarios"].append({"name": scen["name"], "clock": scen["_clock"], "setup": jsonable(setup),
+                                        "settle": scen.get("settle", DEFAULT_SETTLE),
                                         "rust_seed": "enroll-diff:%s:%s" % (a.seed, scen["name"]),
                                         "bindings": shas, "lens": lens})
     finally:

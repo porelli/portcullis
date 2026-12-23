@@ -405,6 +405,17 @@ class RunUnitTest(unittest.TestCase):
         with self.assertRaises(self.rp.HarnessError):
             b.sub("${CAP:cookie}")
 
+    def test_export_step_carries_the_capture_spec(self):
+        """diff_fixed.rs captures again from the spec (not the result)."""
+        spec = [{"as": "tok", "kind": "INVITE", "once": True}]
+        step_def = {"name": "s", "request": {"method": "GET", "target": "/"}, "capture": spec}
+        r = {"name": "s", "kind": "step", "status": 200, "answer": {"heads": []}, "captured": {"tok": "${INVITE1}"}}
+        out = self.rp.export_step({"name": "x", "_clock": "2026-01-01T00:00:00Z"}, step_def, r)
+        self.assertEqual(out["capture"], spec)
+        self.assertEqual(out["rust"]["captured"], {"tok": "${INVITE1}"})
+        out = self.rp.export_step({"name": "x", "_clock": "2026-01-01T00:00:00Z"}, None, dict(r, kind="start"))
+        self.assertIsNone(out["capture"])
+
     def test_fake_vault_hang_records_and_never_answers(self):
         import socket
         from fake_vault import FakeVault

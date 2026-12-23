@@ -36,6 +36,9 @@ pub struct Out {
     pub close: bool,
     pub delay: f64,
     pub fault: Option<String>,
+    /// `{"hang": True}`: recorded at once, never answered, the connection
+    /// held until the client closes it (or 60 s).
+    pub hang: bool,
 }
 
 /// One recorded exchange (`HttpFake.log`'s entry).
@@ -174,6 +177,19 @@ fn serve(mut c: TcpStream, n: usize, h: Handler, log: Arc<Mutex<Vec<Entry>>>) {
             body,
         };
         let out = h(&req);
+        if out.hang {
+            log.lock().unwrap().push(Entry {
+                conn: n,
+                req,
+                resp: Vec::new(),
+                close: true,
+                fault: out.fault,
+            });
+            let _ = c.set_read_timeout(Some(Duration::from_secs(60)));
+            let mut b = [0u8; 65536];
+            while matches!(c.read(&mut b), Ok(k) if k > 0) {}
+            return;
+        }
         if out.delay > 0.0 {
             thread::sleep(Duration::from_secs_f64(out.delay));
         }

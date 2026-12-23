@@ -22,11 +22,13 @@ pub type Rec = BTreeMap<String, Value>;
 /// (mail, givenName, sn).
 pub type Person = (Vec<u8>, Vec<u8>, Vec<u8>);
 
-/// people: uid -> (mail, givenName, sn); groups: cn -> members.
+/// people: uid -> (mail, givenName, sn); groups: cn -> members; errors:
+/// the uids whose group search answers resultCode 1 (operationsError).
 #[derive(Debug, Clone)]
 pub struct Directory {
     pub people: BTreeMap<Vec<u8>, Person>,
     pub groups: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
+    pub errors: Vec<Vec<u8>>,
 }
 
 /// `default_directory()`.
@@ -56,35 +58,51 @@ pub fn default_directory() -> Directory {
                 vec![b"alice".to_vec(), b"bob".to_vec()],
             ),
         ]),
+        errors: Vec::new(),
     }
 }
 
+/// fake_ldap.py `_b`: a str as utf-8 (the export holds no lone
+/// surrogate: JSON can't carry one), bytes ({"hex"}) as they are.
 fn bytes_of(v: &Value) -> Vec<u8> {
     match v {
-        Value::String(s) => s.chars().map(|c| c as u32 as u8).collect(),
-        Value::Object(m) => hex::decode(m["hex"].as_str().unwrap_or_default()).expect("hex"),
-        _ => Vec::new(),
+        Value::String(s) => s.as_bytes().to_vec(),
+        Value::Object(m) => hex::decode(m["hex"].as_str().expect("hex")).expect("hex"),
+        o => panic!("a directory value that is neither str nor bytes: {o}"),
     }
 }
 
-/// A set-up's `ldap.directory` (str keys as latin-1 bytes, values str or
-/// {"hex"}); None / null = the default.
+/// A set-up's `ldap.directory` in its JSON form (fake_ldap.py
+/// `directory_bytes`: {"people": {uid: [mail, givenName, sn]}, "groups":
+/// {cn: [uid]}, "errors": [uid]}, each missing part empty); None / null =
+/// the default.
 pub fn directory_of(v: Option<&Value>) -> Directory {
-    let Some(Value::Object(d)) = v else {
+    let Some(v) = v.filter(|v| !v.is_null()) else {
         return default_directory();
     };
+    let d = v.as_object().expect("a directory is an object");
     let mut out = Directory {
         people: BTreeMap::new(),
         groups: BTreeMap::new(),
+        errors: Vec::new(),
     };
-    for (uid, t) in d["people"].as_object().expect("people") {
+    let part = |k: &str| d.get(k).filter(|x| !x.is_null());
+    for (uid, t) in part("people")
+        .map(|p| p.as_object().expect("people"))
+        .into_iter()
+        .flatten()
+    {
         let t = t.as_array().expect("person");
         out.people.insert(
             bytes_of(&Value::String(uid.clone())),
             (bytes_of(&t[0]), bytes_of(&t[1]), bytes_of(&t[2])),
         );
     }
-    for (cn, m) in d["groups"].as_object().expect("groups") {
+    for (cn, m) in part("groups")
+        .map(|g| g.as_object().expect("groups"))
+        .into_iter()
+        .flatten()
+    {
         out.groups.insert(
             bytes_of(&Value::String(cn.clone())),
             m.as_array()
@@ -94,6 +112,12 @@ pub fn directory_of(v: Option<&Value>) -> Directory {
                 .collect(),
         );
     }
+    out.errors = part("errors")
+        .map(|e| e.as_array().expect("errors"))
+        .into_iter()
+        .flatten()
+        .map(bytes_of)
+        .collect();
     out
 }
 
@@ -370,6 +394,10 @@ fn answer(
             Vec::new()
         };
         ok = ok && !uid.contains(&b'=');
+        if ok && dir.errors.iter().any(|x| fold(x, &uid)) {
+            r.insert("error".into(), json!(1));
+            return (result(0x65, mid, 1, b"operations error"), r);
+        }
         for (cn, m) in &dir.groups {
             if ok && m.iter().any(|x| fold(x, &uid)) {
                 out.extend(entry(
@@ -446,6 +474,21 @@ fn serve(mut c: TcpStream, n: usize, sh: Arc<Mutex<Shared>>, creds: (Vec<u8>, Ve
     }
 }
 
+/// fake_ldap.py `_refuse` (down): the client's first message is read
+/// whole, then the connection is closed with nothing unread (a clean EOF).
+fn refuse(mut c: TcpStream) {
+    let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut b = [0u8; 65536];
+    while parse(&buf, 0).is_none() {
+        match c.read(&mut b) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => buf.extend_from_slice(&b[..k]),
+        }
+    }
+    drop(c);
+}
+
 impl ReplayLdap {
     pub fn start(port: u16, bind_dn: &[u8], bind_pw: &[u8], base: &[u8]) -> ReplayLdap {
         let l = TcpListener::bind(("127.0.0.1", port)).expect("bind the replay LDAP port");
@@ -471,7 +514,7 @@ impl ReplayLdap {
                 };
                 if down {
                     push(&sh, n, rec(vec![("op", json!("refused"))]));
-                    drop(c);
+                    thread::spawn(move || refuse(c));
                     continue;
                 }
                 let (sh, creds) = (sh.clone(), creds.clone());

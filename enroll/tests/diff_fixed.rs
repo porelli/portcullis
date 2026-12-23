@@ -66,11 +66,12 @@ use sha2::{Digest, Sha256};
 use enroll::config;
 use enroll::server::{self, Listener, Listeners};
 
+use replay::binder::{placeholder_name, Binder};
 use replay::http::py_space;
 use replay::keycloak::{self as kc, ReplayKeycloak};
 use replay::ldap::{directory_of, ReplayLdap};
 use replay::vault::{fill, stand_in, Planned, ReplayVault};
-use replay::{latin1, latin1_bytes, py_json_sorted};
+use replay::{latin1, latin1_bytes, py_json_compact, py_json_sorted};
 
 /// The committed export.
 const EXPORT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/diff_fixed.json");
@@ -83,7 +84,9 @@ const EXPORT_VERSION: u64 = 1;
 
 // fixtures.py: the secrets (every one embeds RDSECRET<n>), names, ports.
 const MARK: &str = "RDSECRET";
-const FIX: [(&str, &str); 7] = [
+/// run.py's FIX table, in its order (a secret less its last byte: the
+/// vectors' "prefix" bearers).
+const FIX: [(&str, &str); 10] = [
     (
         "CLIENT_SECRET",
         "0123456789abcdef0123456789abcdef-client-RDSECRET1",
@@ -102,6 +105,18 @@ const FIX: [(&str, &str); 7] = [
     (
         "WRONG_BEARER",
         "0123456789abcdef0123456789abcdef-wrong-RDSECRET7",
+    ),
+    (
+        "API_SECRET_CUT",
+        "0123456789abcdef0123456789abcdef-api-RDSECRET",
+    ),
+    (
+        "NODEADM_SECRET_CUT",
+        "fedcba9876543210fedcba9876543210-nodeadm-RDSECRET",
+    ),
+    (
+        "CLIENT_SECRET_CUT",
+        "0123456789abcdef0123456789abcdef-client-RDSECRET",
     ),
 ];
 const KC_TOKEN: &str = "kc-access-RDSECRET6";
@@ -132,401 +147,6 @@ fn sha_hex(s: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn clen(s: &str) -> usize {
-    s.chars().count()
-}
-
-// ── run.py Binder ─────────────────────────────────────────────────────
-
-/// run.py `JSON_RANDOM` (Some(None) = known, never bound).
-fn json_random(name: &str) -> Option<Option<&'static str>> {
-    Some(Some(match name {
-        "client_token" => "VTOKEN",
-        "accessor" | "secret_id_accessor" => "ACCESSOR",
-        "entity_id" => "ENTITY",
-        "request_id" => "REQID",
-        "lease_id" => "LEASE",
-        "token" => "TOKEN",
-        "code" => "CODE",
-        "password" => "PASSWORD",
-        "access_token" => "ATOKEN",
-        "id_token" => "IDTOKEN",
-        "refresh_token" => "RTOKEN",
-        "p12" | "pkcs12" => "P12",
-        "nonce" => "NONCE",
-        "state" => "STATE",
-        "private_key" => "KEY",
-        "serial_number" | "serial" => "SERIAL",
-        "url" => return Some(None),
-        _ => return None,
-    }))
-}
-
-#[derive(Default)]
-struct Binder {
-    /// value -> placeholder, in insertion order.
-    order: Vec<(String, String)>,
-    map: HashMap<String, String>,
-    rev: HashMap<String, String>,
-    n: HashMap<String, usize>,
-    /// The PEM placeholders made since the last `take_shapes`.
-    new_shapes: BTreeSet<String>,
-    /// The opaque placeholders' stand-ins (fed by the replay Vault).
-    opaque: BTreeMap<String, String>,
-}
-
-impl Binder {
-    fn new(fixed: &[(String, String)]) -> Binder {
-        let mut b = Binder::default();
-        for (name, value) in fixed {
-            if clen(value) >= 8 {
-                b.insert(value.clone(), format!("${{{name}}}"));
-            }
-        }
-        b
-    }
-
-    fn insert(&mut self, value: String, ph: String) {
-        self.order.push((value.clone(), ph.clone()));
-        self.map.insert(value.clone(), ph.clone());
-        self.rev.insert(ph, value);
-    }
-
-    fn bind(&mut self, kind: &str, value: &str) -> String {
-        if value.is_empty() {
-            return value.to_string();
-        }
-        if let Some(ph) = self.map.get(value) {
-            return ph.clone();
-        }
-        let n = self.n.entry(kind.to_string()).or_insert(0);
-        *n += 1;
-        let ph = format!("${{{kind}{n}}}");
-        self.insert(value.to_string(), ph.clone());
-        ph
-    }
-
-    /// PEM_RE's matches: (start, end, label) in s (chars).
-    fn pem_matches(s: &[char]) -> Vec<(usize, usize, String)> {
-        let begin: Vec<char> = "-----BEGIN ".chars().collect();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i + begin.len() <= s.len() {
-            if s[i..i + begin.len()] != begin[..] {
-                i += 1;
-                continue;
-            }
-            let mut j = i + begin.len();
-            let ls = j;
-            while j < s.len() && (s[j].is_ascii_uppercase() || s[j].is_ascii_digit() || s[j] == ' ')
-            {
-                j += 1;
-            }
-            let label: String = s[ls..j].iter().collect();
-            let dashes = |at: usize| at + 5 <= s.len() && s[at..at + 5].iter().all(|c| *c == '-');
-            if label.is_empty() || !dashes(j) {
-                i += 1;
-                continue;
-            }
-            j += 5;
-            let mut tokens = 0;
-            loop {
-                if j + 1 < s.len() && s[j] == '\\' && (s[j + 1] == 'n' || s[j + 1] == 'r') {
-                    j += 2;
-                } else if j < s.len()
-                    && (s[j] == '\r'
-                        || s[j] == '\n'
-                        || s[j].is_ascii_alphanumeric()
-                        || s[j] == '+'
-                        || s[j] == '/'
-                        || s[j] == '=')
-                {
-                    j += 1;
-                } else {
-                    break;
-                }
-                tokens += 1;
-            }
-            let end: Vec<char> = format!("-----END {label}-----").chars().collect();
-            if tokens > 0 && j + end.len() <= s.len() && s[j..j + end.len()] == end[..] {
-                out.push((i, j + end.len(), label));
-                i = j + end.len();
-            } else {
-                i += 1;
-            }
-        }
-        out
-    }
-
-    fn pem_sub(&mut self, s: &str) -> String {
-        let cs: Vec<char> = s.chars().collect();
-        let mut out = String::new();
-        let mut at = 0;
-        for (a, b, label) in Self::pem_matches(&cs) {
-            out.extend(&cs[at..a]);
-            let whole: String = cs[a..b].iter().collect();
-            let norm = whole.replace("\\n", "\n").replace("\\r", "\r");
-            if let Some(known) = self.map.get(&norm) {
-                out.push_str(&known.clone());
-            } else {
-                let kind = match label.as_str() {
-                    "CERTIFICATE" => "CERT",
-                    "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST" => "CSR",
-                    l if l.contains("PRIVATE KEY") => "KEY",
-                    _ => "PEM",
-                };
-                let ph = self.bind(kind, &norm);
-                self.new_shapes.insert(ph.clone());
-                out.push_str(&ph);
-            }
-            at = b;
-        }
-        out.extend(&cs[at..]);
-        out
-    }
-
-    /// JSON_FIELD_RE's finditer: (name, value) pairs.
-    fn json_fields(s: &[char]) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        'outer: while i < s.len() {
-            if s[i] != '"' {
-                i += 1;
-                continue;
-            }
-            let mut j = i + 1;
-            while j < s.len() && (s[j].is_ascii_alphabetic() || s[j] == '_') {
-                j += 1;
-            }
-            if j == i + 1 || j >= s.len() || s[j] != '"' {
-                i += 1;
-                continue;
-            }
-            let name: String = s[i + 1..j].iter().collect();
-            j += 1;
-            while j < s.len() && py_space(s[j]) {
-                j += 1;
-            }
-            if j >= s.len() || s[j] != ':' {
-                i += 1;
-                continue;
-            }
-            j += 1;
-            while j < s.len() && py_space(s[j]) {
-                j += 1;
-            }
-            if j >= s.len() || s[j] != '"' {
-                i += 1;
-                continue;
-            }
-            j += 1;
-            let vs = j;
-            loop {
-                if j >= s.len() {
-                    i += 1;
-                    continue 'outer;
-                }
-                match s[j] {
-                    '"' => break,
-                    '\\' => {
-                        if j + 1 < s.len() && s[j + 1] != '\n' {
-                            j += 2;
-                        } else {
-                            i += 1;
-                            continue 'outer;
-                        }
-                    }
-                    _ => j += 1,
-                }
-            }
-            out.push((name, s[vs..j].iter().collect()));
-            i = j + 1;
-        }
-        out
-    }
-
-    /// INVITE_RE's finditer: the tokens.
-    fn invites(s: &[char]) -> Vec<String> {
-        let pre: Vec<char> = "/invite/".chars().collect();
-        let auth: Vec<char> = "authorize".chars().collect();
-        let word = |c: char| c.is_alphanumeric() || c == '_';
-        let tok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i + pre.len() <= s.len() {
-            if s[i..i + pre.len()] != pre[..] {
-                i += 1;
-                continue;
-            }
-            let k = i + pre.len();
-            let is_auth = k + auth.len() <= s.len()
-                && s[k..k + auth.len()] == auth[..]
-                && s.get(k + auth.len()).is_none_or(|c| !word(*c));
-            let mut j = k;
-            while j < s.len() && tok(s[j]) {
-                j += 1;
-            }
-            if !is_auth && j - k >= 20 {
-                out.push(s[k..j].iter().collect());
-                i = j;
-            } else {
-                i += 1;
-            }
-        }
-        out
-    }
-
-    /// QUERY_RE's finditer: (name, value).
-    fn queries(s: &[char]) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < s.len() {
-            if s[i] != '?' && s[i] != '&' {
-                i += 1;
-                continue;
-            }
-            let mut hit = None;
-            for name in ["code", "state", "token", "session_state"] {
-                let n: Vec<char> = format!("{name}=").chars().collect();
-                if i + 1 + n.len() <= s.len() && s[i + 1..i + 1 + n.len()] == n[..] {
-                    let vs = i + 1 + n.len();
-                    let mut j = vs;
-                    while j < s.len()
-                        && !matches!(s[j], '&' | '"' | '\'' | '<' | '>')
-                        && !py_space(s[j])
-                    {
-                        j += 1;
-                    }
-                    if j > vs {
-                        hit = Some((name.to_string(), s[vs..j].iter().collect::<String>(), j));
-                    }
-                    break;
-                }
-            }
-            match hit {
-                Some((n, v, j)) => {
-                    out.push((n, v));
-                    i = j;
-                }
-                None => i += 1,
-            }
-        }
-        out
-    }
-
-    /// `Binder.text`.
-    fn text(&mut self, s: &str) -> String {
-        if s.is_empty() {
-            return String::new();
-        }
-        let mut s = self.pem_sub(s);
-        let cs: Vec<char> = s.chars().collect();
-        for (name, value) in Self::json_fields(&cs) {
-            if let Some(Some(kind)) = json_random(&name) {
-                if !value.is_empty() && !value.starts_with("${") {
-                    self.bind(kind, &value);
-                }
-            }
-        }
-        for t in Self::invites(&cs) {
-            self.bind("INVITE", &t);
-        }
-        for (n, v) in Self::queries(&cs) {
-            if !v.starts_with("${") {
-                self.bind(&n.to_uppercase(), &v);
-            }
-        }
-        let mut vals: Vec<(String, String)> = self.order.clone();
-        vals.sort_by_key(|(v, _)| std::cmp::Reverse(clen(v)));
-        for (value, ph) in vals {
-            if clen(&value) >= 8 {
-                s = s.replace(&value, &ph);
-            } else {
-                s = s.replace(&format!("\"{value}\""), &format!("\"{ph}\""));
-            }
-        }
-        s
-    }
-
-    /// `Binder.header`.
-    fn header(&mut self, k: &str, v: &str) -> String {
-        if k.to_lowercase() == "date" {
-            return "<date>".into();
-        }
-        if let Some(ph) = self.map.get(v) {
-            return ph.clone();
-        }
-        if k.to_lowercase() == "set-cookie" {
-            let (name, rest) = v.split_once('=').unwrap_or((v, ""));
-            let (val, sep, attrs) = match rest.split_once(';') {
-                Some((a, b)) => (a.to_string(), ";", b),
-                None => (rest.to_string(), "", ""),
-            };
-            let val = if !val.is_empty() && !val.starts_with("${") {
-                self.bind("COOKIE", &val)
-            } else {
-                val
-            };
-            return self.text(&format!("{name}={val}{sep}{attrs}"));
-        }
-        self.text(v)
-    }
-
-    /// `Binder.sub`: ${FIX:NAME}, then this side's placeholders.
-    fn sub(&self, template: &str) -> String {
-        let fixed = replace_ph(template, |ph| {
-            ph.strip_prefix("FIX:").map(|n| {
-                FIX.iter()
-                    .find(|(k, _)| *k == n)
-                    .map(|(_, v)| v.to_string())
-                    .unwrap_or_else(|| panic!("unknown fixture {n}"))
-            })
-        });
-        replace_ph(&fixed, |ph| {
-            let name = ph.trim_end_matches(|c: char| c.is_ascii_digit());
-            let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c == '_');
-            ok.then(|| {
-                self.rev
-                    .get(&format!("${{{ph}}}"))
-                    .cloned()
-                    .unwrap_or_else(|| panic!("unbound placeholder ${{{ph}}}"))
-            })
-        })
-    }
-
-    fn take_shapes(&mut self) -> BTreeSet<String> {
-        std::mem::take(&mut self.new_shapes)
-    }
-}
-
-/// `${...}` occurrences replaced where `f` gives a value.
-fn replace_ph(s: &str, f: impl Fn(&str) -> Option<String>) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(a) = rest.find("${") {
-        out.push_str(&rest[..a]);
-        let after = &rest[a + 2..];
-        match after.find('}') {
-            Some(b) => match f(&after[..b]) {
-                Some(v) => {
-                    out.push_str(&v);
-                    rest = &after[b + 1..];
-                }
-                None => {
-                    out.push_str("${");
-                    rest = after;
-                }
-            },
-            None => {
-                out.push_str(&rest[a..]);
-                rest = "";
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 // ── fixtures.py's HTTP client ──────────────────────────────────────────
@@ -718,9 +338,118 @@ fn text_of(v: &Value) -> String {
 }
 
 /// run.py `build_request` + fixtures.py `request`.
+/// The lines of `head` (Python's MULTILINE `^` .. `$`: split at `\n`).
+fn lines_at(head: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (i, c) in head.char_indices() {
+        if c == '\n' {
+            out.push((at, i));
+            at = i + 1;
+        }
+    }
+    out.push((at, head.len()));
+    out
+}
+
+/// CL_RE (`(?im)^content-length:[ \t]*([0-9]+)[ \t]*$`): the matched
+/// lines' spans and digits. `$` is before a `\n` or at the end, so a line
+/// ending in `\r` never matches (run.py's own rule, kept).
+fn cl_matches(head: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    for (a, b) in lines_at(head) {
+        let line = &head[a..b];
+        let pre = "content-length:";
+        if line.len() < pre.len()
+            || !line.is_char_boundary(pre.len())
+            || !line[..pre.len()].eq_ignore_ascii_case(pre)
+        {
+            continue;
+        }
+        let rest = line[pre.len()..].trim_start_matches([' ', '\t']);
+        let d = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        if d > 0 && rest[d..].trim_start_matches([' ', '\t']).is_empty() {
+            out.push((a, b, rest[..d].to_string()));
+        }
+    }
+    out
+}
+
+/// CHUNKED_RE (`(?im)^transfer-encoding:[^\r\n]*chunked`).
+fn chunked_head(head: &str) -> bool {
+    head.split('\n').any(|line| {
+        let low = line.to_ascii_lowercase();
+        low.strip_prefix("transfer-encoding:")
+            .is_some_and(|r| r.split('\r').next().unwrap_or("").contains("chunked"))
+    })
+}
+
+/// Python truthiness of a JSON value.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+    }
+}
+
+/// run.py `build_raw`: the Content-Length set to the filled-in body's
+/// length (unless "cl_verbatim", a chunked head, or not exactly one
+/// Content-Length line).
+fn build_raw(req: &Value, binder: &Binder) -> Vec<u8> {
+    let raw = text_of(&req["raw"]);
+    if req.get("cl_verbatim").is_some_and(truthy) {
+        return latin1_bytes(&binder.sub(&raw));
+    }
+    let Some(cut) = raw.find("\r\n\r\n") else {
+        return latin1_bytes(&binder.sub(&raw));
+    };
+    let (head, rest) = (&raw[..cut], &raw[cut + 4..]);
+    if chunked_head(head) {
+        // PLACEHOLDER_RE.search: any "${" starting a valid placeholder.
+        let ph = rest.match_indices("${").any(|(i, _)| {
+            rest[i + 2..]
+                .find('}')
+                .is_some_and(|b| placeholder_name(&rest[i + 2..i + 2 + b]))
+        });
+        assert!(
+            !(ph || rest.contains("${FIX:") || rest.contains("${CAP:")),
+            "a chunked raw template with a placeholder in its body (run.py refuses it)"
+        );
+        return latin1_bytes(&binder.sub(&raw));
+    }
+    let cls = cl_matches(head);
+    if cls.len() != 1 {
+        return latin1_bytes(&binder.sub(&raw));
+    }
+    let n: usize = cls[0].2.parse().unwrap();
+    let split = rest.char_indices().nth(n).map_or(rest.len(), |(i, _)| i);
+    let body = binder.sub(&rest[..split]);
+    let head = binder.sub(head);
+    let hm = cl_matches(&head);
+    let (a, b, _) = hm
+        .first()
+        .expect("the filled-in head keeps its Content-Length");
+    let head = format!(
+        "{}Content-Length: {}{}",
+        &head[..*a],
+        latin1_bytes(&body).len(),
+        &head[*b..]
+    );
+    latin1_bytes(&format!(
+        "{head}\r\n\r\n{body}{}",
+        binder.sub(&rest[split..])
+    ))
+}
+
 fn build_request(req: &Value, binder: &Binder) -> Vec<u8> {
-    if let Some(raw) = req.get("raw") {
-        return latin1_bytes(&binder.sub(&text_of(raw)));
+    if req.get("raw").is_some() {
+        return build_raw(req, binder);
     }
     let body = latin1_bytes(&binder.sub(&text_of(req.get("body").unwrap_or(&Value::Null))));
     let method = req["method"].as_str().unwrap();
@@ -866,7 +595,7 @@ fn b64(b: &[u8]) -> Vec<u8> {
 /// fixtures.py `marker_forms`.
 fn marker_forms() -> Vec<Vec<u8>> {
     let mut forms = BTreeSet::new();
-    for s in std::iter::once(MARK).chain(FIX.iter().map(|(_, v)| *v)) {
+    for s in std::iter::once(MARK).chain(FIX[..7].iter().map(|(_, v)| *v)) {
         let b = s.as_bytes();
         forms.insert(b.to_vec());
         forms.insert(hex::encode(b).into_bytes());
@@ -913,16 +642,19 @@ fn configure(f: &Fakes, src: &Value, step: bool) {
     let has = |k: &str| src.get(k).is_some();
     if has("ldap") || !step {
         let lc = src.get("ldap").cloned().unwrap_or(Value::Null);
-        let down = lc.get("down").and_then(Value::as_bool).unwrap_or(false);
+        let down = lc.get("down").is_some_and(truthy);
         f.ldap
             .set_directory(directory_of(lc.get("directory")), down);
     }
     if has("keycloak") || !step {
-        f.kc.configure(
-            src.get("keycloak")
-                .filter(|v| !v.is_null())
-                .unwrap_or(&json!({})),
-        );
+        let kc = src
+            .get("keycloak")
+            .filter(|v| truthy(v))
+            .cloned()
+            .unwrap_or(json!({}));
+        // A step's reconfiguration without "users" keeps the realm's users.
+        let keep = step && kc.get("users").is_none();
+        f.kc.configure(&kc, keep);
     }
     // The Vault answers are the recorded ones (vault_raw): a set-up's
     // script, proxy, fault or down mode is in them.
@@ -1071,8 +803,9 @@ impl Run<'_> {
     }
 
     /// Waits for the step's recorded counts (Vault exchanges, LDAP records
-    /// and connections, Keycloak exchanges, log lines), then QUIET more.
-    fn settle(&self, rec: &Value) {
+    /// and connections, Keycloak exchanges, log lines), then `quiet` more
+    /// (run.py `settle`'s min_s: the scenario's own for a step).
+    fn settle(&self, rec: &Value, quiet: Duration) {
         let n = |k: &str| rec["transcript"][k].as_array().map_or(0, Vec::len);
         let ldap_conns = rec["transcript"]["ldap"]
             .as_array()
@@ -1093,7 +826,7 @@ impl Run<'_> {
                 }
                 true
             };
-        std::thread::sleep(QUIET);
+        std::thread::sleep(quiet);
     }
 
     fn lines(&self) -> usize {
@@ -1129,17 +862,34 @@ impl Run<'_> {
                 .last()
                 .map(|h| json!(h.status.split(' ').nth(1).unwrap().parse::<i64>().unwrap()));
             let conn = self.conns[0].id(e.conn);
-            let target = self.binder.text(&e.req.target);
+            let proxy = self.binder.vault_times;
             let headers: Vec<Value> = e
                 .req
                 .headers
                 .iter()
-                .map(|(k, v)| json!([k, self.binder.header(k, v)]))
+                .map(|(k, v)| {
+                    let b = self.binder.header(k, v);
+                    // Proxy scenarios: a request carrying bound values has
+                    // that side's length.
+                    if proxy && k.eq_ignore_ascii_case("content-length") {
+                        json!([k, "${LEN}"])
+                    } else {
+                        json!([k, b])
+                    }
+                })
                 .collect();
+            // run.py binds the headers before the target: placeholder
+            // numbering follows that order.
+            let target = self.binder.text(&e.req.target);
             let body = self.binder.text(&latin1(&e.req.body));
-            let answer = heads
-                .last()
-                .map_or(String::new(), |h| self.binder.text(&latin1(&h.body)));
+            let mut ans = heads.last().map_or(String::new(), |h| latin1(&h.body));
+            if proxy {
+                // A real Vault's JSON has its own key order: sorted.
+                if let Ok(v) = serde_json::from_str::<Value>(&ans) {
+                    ans = py_json_compact(&v);
+                }
+            }
+            let answer = self.binder.text(&ans);
             vault.push(json!({
                 "conn": conn, "method": e.req.method, "target": target, "headers": headers, "body": body,
                 "status": st, "answer": answer, "close": e.close, "fault": e.fault,
@@ -1198,6 +948,20 @@ impl Run<'_> {
         self.fakes.vault.push(out);
     }
 
+    /// Recorded Vault answers nobody asked for: a difference.
+    fn vault_left(&mut self, step: &str, rec: &Value) {
+        let left = self.fakes.vault.left();
+        if left != 0 {
+            let w = json!(rec["vault_raw"].as_array().map_or(0, Vec::len));
+            self.fail(
+                step,
+                "the number of Vault requests",
+                &w,
+                &json!(format!("{left} answers left")),
+            );
+        }
+    }
+
     /// One recorded step's comparison.
     fn compare(&mut self, step: &str, want: &Value, got: &Value) {
         for k in [
@@ -1212,14 +976,26 @@ impl Run<'_> {
             "logs",
             "exit",
             "state",
+            "cli",
+            "captured",
+            "vtimes",
         ] {
             let (w, g) = (
                 want.get(k).unwrap_or(&Value::Null),
                 got.get(k).unwrap_or(&Value::Null),
             );
-            if k == "transcript" {
+            if k == "vtimes" {
+                if !vtimes_eq(w, g) {
+                    self.fail(step, "Vault's own times (vtimes)", w, g);
+                }
+            } else if k == "transcript" {
                 for t in TRANSCRIPTS {
-                    if w[t] != g[t] {
+                    let differs = if t == "ldap" {
+                        ldap_by_conn(&w[t]) != ldap_by_conn(&g[t])
+                    } else {
+                        w[t] != g[t]
+                    };
+                    if differs {
                         self.fail(step, &format!("the {t} transcript"), &w[t], &g[t]);
                     }
                 }
@@ -1245,6 +1021,44 @@ impl Run<'_> {
     }
 }
 
+/// run.py's `ldap_by_conn`: an LDAP transcript as [[conn, [its records]]]
+/// in the order the connections first appear. Each connection's records
+/// are compared exactly, with the connection count and opening order, but
+/// not how records of different connections interleave (one connection's
+/// eof races the next one's bind). The report keeps the observed order.
+fn ldap_by_conn(recs: &Value) -> Value {
+    let Some(recs) = recs.as_array() else {
+        return recs.clone();
+    };
+    let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+    for rec in recs {
+        let k = rec.get("conn").cloned().unwrap_or(Value::Null);
+        match groups.iter_mut().find(|(c, _)| *c == k) {
+            Some((_, g)) => g.push(rec.clone()),
+            None => groups.push((k, vec![rec.clone()])),
+        }
+    }
+    groups.into_iter().map(|(c, g)| json!([c, g])).collect()
+}
+
+/// Two steps' `vtimes` ([placeholder, offset from the scenario clock]):
+/// the same placeholders and the same offsets. An offset is run.py's
+/// `round(x, 3)`, so it is compared as those three decimals (an f64 the
+/// export's JSON parser read may be an ulp off; never a millisecond).
+fn vtimes_eq(w: &Value, g: &Value) -> bool {
+    let (Some(w), Some(g)) = (w.as_array(), g.as_array()) else {
+        return w == g;
+    };
+    w.len() == g.len()
+        && w.iter().zip(g).all(|(a, b)| {
+            a[0] == b[0]
+                && match (a[1].as_f64(), b[1].as_f64()) {
+                    (Some(x), Some(y)) => format!("{x:.3}") == format!("{y:.3}"),
+                    _ => a[1] == b[1],
+                }
+        })
+}
+
 /// The `${...}` placeholders in a text, in order.
 fn placeholders(s: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1258,6 +1072,24 @@ fn placeholders(s: &str) -> Vec<String> {
     out
 }
 
+/// `re.sub(r"[0-9]+", "N", framing)`.
+fn digits_as_n(f: &str) -> String {
+    let mut out = String::new();
+    let mut in_digits = false;
+    for c in f.chars() {
+        if c.is_ascii_digit() {
+            if !in_digits {
+                out.push('N');
+            }
+            in_digits = true;
+        } else {
+            out.push(c);
+            in_digits = false;
+        }
+    }
+    out
+}
+
 fn answer_summary(raw: &[u8], end: &str, binder: &mut Binder, head: bool) -> Value {
     let (parsed, rest) = if raw.is_empty() {
         (Vec::new(), Vec::new())
@@ -1266,13 +1098,27 @@ fn answer_summary(raw: &[u8], end: &str, binder: &mut Binder, head: bool) -> Val
     };
     let mut heads = Vec::new();
     for h in &parsed {
+        let proxy = binder.vault_times;
         let hdrs: Vec<Value> = h
             .headers
             .iter()
-            .map(|(k, v)| json!([k, binder.header(k, v)]))
+            .map(|(k, v)| {
+                let b = binder.header(k, v);
+                // Proxy scenarios: a bound value's length is that Vault's.
+                if proxy && k.eq_ignore_ascii_case("content-length") {
+                    json!([k, "${LEN}"])
+                } else {
+                    json!([k, b])
+                }
+            })
             .collect();
+        let framing = if proxy {
+            digits_as_n(&h.framing)
+        } else {
+            h.framing.clone()
+        };
         let body = binder.text(&latin1(&h.body));
-        heads.push((h.status.clone(), hdrs, h.framing.clone(), body));
+        heads.push((h.status.clone(), hdrs, framing, body));
     }
     let extra = binder.text(&latin1(&rest));
     // Answer.status: the last non-1xx head's code (0 without one).
@@ -1300,6 +1146,54 @@ fn answer_summary(raw: &[u8], end: &str, binder: &mut Binder, head: bool) -> Val
     })
 }
 
+/// run.py `parse_ns`: an RFC 3339 (nano) time as Unix nanoseconds.
+fn parse_ns(s: &str) -> i128 {
+    let c: Vec<char> = s.chars().collect();
+    let n = |a: usize, b: usize| -> i64 { c[a..b].iter().collect::<String>().parse().unwrap() };
+    assert!(c.len() >= 20 && c[10] == 'T', "bad clock {s:?}");
+    let sec = replay::binder::timegm(n(0, 4), n(5, 7), n(8, 10), n(11, 13), n(14, 16), n(17, 19));
+    let mut j = 19;
+    let mut frac = 0i128;
+    if c[j] == '.' {
+        let mut k = j + 1;
+        while c[k].is_ascii_digit() {
+            k += 1;
+        }
+        let f: String = c[j + 1..k].iter().collect();
+        assert!(f.len() <= 9, "bad clock {s:?}");
+        frac = format!("{f:0<9}").parse().unwrap();
+        j = k;
+    }
+    let off = match c[j] {
+        'Z' => 0,
+        '+' | '-' => {
+            let o = n(j + 1, j + 3) * 3600 + n(j + 4, j + 6) * 60;
+            if c[j] == '+' {
+                o
+            } else {
+                -o
+            }
+        }
+        _ => panic!("bad clock {s:?}"),
+    };
+    i128::from(sec - off) * 1_000_000_000 + frac
+}
+
+/// run.py `run_cli` in process: (exit, stdout, stderr); exit "timeout"
+/// past the step's timeout.
+fn run_cli(args: Vec<Vec<u8>>, timeout: f64) -> (Value, Vec<u8>, Vec<u8>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = enroll::cli::run_invite_io(&args, &enroll::cli::post_local, &mut out, &mut err);
+        let _ = tx.send((code, out, err));
+    });
+    match rx.recv_timeout(Duration::from_secs_f64(timeout)) {
+        Ok((code, out, err)) => (json!(code), out, err),
+        Err(_) => (json!("timeout"), Vec::new(), Vec::new()),
+    }
+}
+
 /// Replays one scenario; its problems (empty = every recorded item back).
 fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<String> {
     let name = scen["name"].as_str().unwrap().to_string();
@@ -1320,6 +1214,11 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         ),
     };
     let clock = scen["clock"].as_str().unwrap();
+    // run.py: `base = parse_ns(clock) / 1e9` (Python's int / float).
+    let base = parse_ns(clock) as f64 / 1e9;
+    let vault_times = setup["vault"]["mode"].as_str() == Some("proxy");
+    // run.py `settle`'s min_s for a step: the scenario's own.
+    let quiet = Duration::from_secs_f64(scen["settle"].as_f64().expect("the scenario's settle"));
     write_files(&work, &role_id, &secret_id, &setup["files"]);
     write_clock(&work, clock);
     let mut fixed: Vec<(String, String)> = FIX
@@ -1346,7 +1245,7 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
     let mut run = Run {
         name: name.clone(),
         fakes: &fakes,
-        binder: Binder::new(&fixed),
+        binder: Binder::new(&fixed, base, vault_times, &FIX),
         conns: [
             ConnIds(HashMap::new()),
             ConnIds(HashMap::new()),
@@ -1411,12 +1310,13 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
             let _ = TcpStream::connect(("127.0.0.1", p));
         }
     }
-    run.settle(&start["rust"]);
+    run.settle(&start["rust"], QUIET);
     let t = run.transcripts();
     let raw = run.new_logs();
     let l = norm_logs(&raw, &mut run.binder);
     let got = json!({"status": 0, "heads": [], "headers": null, "body": null, "framing": null, "end": null,
-        "extra": null, "transcript": t, "logs": l, "exit": null, "state": state, "shapes": run.binder.take_shapes()});
+        "extra": null, "transcript": t, "logs": l, "exit": null, "state": state, "shapes": run.binder.take_shapes(),
+        "vtimes": run.binder.take_vtimes(), "cli": null, "captured": null});
     run.compare("start", &start["rust"], &got);
 
     for rec in &steps[1..steps.len() - 1] {
@@ -1426,7 +1326,8 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
             // run.py: not run ({"not_run": state}: no answer, nothing recorded).
             let got = json!({"status": 0, "heads": [], "headers": null, "body": null, "framing": null,
                 "end": null, "extra": null, "transcript": {"vault": [], "ldap": [], "keycloak": []},
-                "logs": [], "exit": null, "state": null, "shapes": []});
+                "logs": [], "exit": null, "state": null, "shapes": [], "vtimes": null, "cli": null,
+                "captured": null});
             run.compare(sname, &rec["rust"], &got);
             continue;
         }
@@ -1434,7 +1335,37 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         if let Some(s) = rec.get("setup").filter(|s| !s.is_null()) {
             configure(&fakes, s, true);
         }
+        let since = run.binder.since();
         run.plan(rec, &lens);
+        if let Some(args) = rec["request"].get("cli") {
+            // run.py `run_cli`: `enroll invite <args>` against this
+            // server's loopback listener, here in process (cli.rs
+            // `run_invite_io`, what main's Invite arm runs).
+            let args: Vec<Vec<u8>> = args
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| latin1_bytes(&run.binder.sub(&text_of(a))))
+                .collect();
+            let (code, out, err) = run_cli(args, rec["timeout"].as_f64().unwrap_or(30.0));
+            run.raw_answers.push([out.clone(), err.clone()].concat());
+            run.settle(&rec["rust"], quiet);
+            let t = run.transcripts();
+            let stdout = run.binder.text(&latin1(&out));
+            let stderr = norm_logs(&err, &mut run.binder);
+            let lraw = run.new_logs();
+            let logs = norm_logs(&lraw, &mut run.binder);
+            let shapes = run.binder.take_shapes();
+            let vtimes = run.binder.take_vtimes();
+            let captured = run.binder.capture(since, &rec["capture"]);
+            let got = json!({"status": null, "heads": [], "headers": null, "body": null, "framing": null,
+                "end": null, "extra": null, "transcript": t, "logs": logs, "exit": null, "state": null,
+                "shapes": shapes, "vtimes": vtimes, "captured": captured,
+                "cli": {"exit": code, "stdout": stdout, "stderr": stderr}});
+            run.compare(sname, &rec["rust"], &got);
+            run.vault_left(sname, rec);
+            continue;
+        }
         let req = build_request(&rec["request"], &run.binder);
         let head = rec["request"]["method"] == "HEAD";
         let port = match rec["listener"].as_str().unwrap() {
@@ -1446,7 +1377,7 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         };
         let (raw, end) = exchange(port, &req, rec["timeout"].as_f64().unwrap_or(30.0), head);
         run.raw_answers.push(raw.clone());
-        run.settle(&rec["rust"]);
+        run.settle(&rec["rust"], quiet);
         let t = run.transcripts();
         let mut got = answer_summary(&raw, end, &mut run.binder, head);
         let lraw = run.new_logs();
@@ -1455,16 +1386,11 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         got["exit"] = Value::Null;
         got["state"] = Value::Null;
         got["shapes"] = json!(run.binder.take_shapes());
+        got["vtimes"] = json!(run.binder.take_vtimes());
+        got["cli"] = Value::Null;
+        got["captured"] = json!(run.binder.capture(since, &rec["capture"]));
         run.compare(sname, &rec["rust"], &got);
-        if fakes.vault.left() != 0 {
-            let w = json!(rec["vault_raw"].as_array().map_or(0, Vec::len));
-            run.fail(
-                sname,
-                "the number of Vault requests",
-                &w,
-                &json!(format!("{} answers left", fakes.vault.left())),
-            );
-        }
+        run.vault_left(sname, rec);
     }
 
     // The stop: the server's tasks and sockets go with the runtime.
@@ -1483,7 +1409,8 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
     // recorded one must be the one this start implies.
     let exit = if state == "ready" { -15 } else { 1 };
     let got = json!({"status": 0, "heads": [], "headers": null, "body": null, "framing": null, "end": null,
-        "extra": null, "transcript": t, "logs": l, "exit": exit, "state": null, "shapes": run.binder.take_shapes()});
+        "extra": null, "transcript": t, "logs": l, "exit": exit, "state": null, "shapes": run.binder.take_shapes(),
+        "vtimes": run.binder.take_vtimes(), "cli": null, "captured": null});
     run.compare("stop", &stop["rust"], &got);
 
     // Every bound value: sha256 equal; the opaque ones are this replay's
@@ -1616,6 +1543,55 @@ fn replay(path: &Path) -> (usize, usize) {
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static M: Mutex<()> = Mutex::new(());
     M.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[test]
+fn ldap_transcripts_compare_per_connection() {
+    let r = |c: u64, op: &str| json!({"conn": c, "op": op});
+    let go = json!([
+        r(1, "bind"),
+        r(1, "search"),
+        r(1, "eof"),
+        r(2, "bind"),
+        r(2, "eof")
+    ]);
+    // One connection's eof racing the next one's bind: the same.
+    let raced = json!([
+        r(1, "bind"),
+        r(1, "search"),
+        r(2, "bind"),
+        r(1, "eof"),
+        r(2, "eof")
+    ]);
+    assert_eq!(ldap_by_conn(&go), ldap_by_conn(&raced));
+    // A changed or reordered record inside one connection: a difference.
+    let changed = json!([
+        r(1, "bind"),
+        r(1, "search2"),
+        r(1, "eof"),
+        r(2, "bind"),
+        r(2, "eof")
+    ]);
+    assert_ne!(ldap_by_conn(&go), ldap_by_conn(&changed));
+    let moved = json!([
+        r(1, "bind"),
+        r(1, "eof"),
+        r(1, "search"),
+        r(2, "bind"),
+        r(2, "eof")
+    ]);
+    assert_ne!(ldap_by_conn(&go), ldap_by_conn(&moved));
+    // Fewer connections, or the second one opened first: a difference.
+    let fewer = json!([r(1, "bind"), r(1, "search"), r(1, "eof")]);
+    assert_ne!(ldap_by_conn(&go), ldap_by_conn(&fewer));
+    let swapped = json!([
+        r(2, "bind"),
+        r(1, "bind"),
+        r(1, "search"),
+        r(1, "eof"),
+        r(2, "eof")
+    ]);
+    assert_ne!(ldap_by_conn(&go), ldap_by_conn(&swapped));
 }
 
 #[test]

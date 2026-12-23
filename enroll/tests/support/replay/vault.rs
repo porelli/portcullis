@@ -47,6 +47,7 @@ impl ReplayVault {
         let p = plan.clone();
         let h: Handler = Arc::new(move |_req| match p.lock().unwrap().pop_front() {
             Some(a) => Out {
+                hang: a.fault.as_deref() == Some("hang"),
                 raw: a.raw,
                 close: a.close,
                 delay: a.delay,
@@ -59,6 +60,7 @@ impl ReplayVault {
                 close: true,
                 delay: 0.0,
                 fault: Some("replay: no recorded answer left".into()),
+                hang: false,
             },
         });
         ReplayVault {

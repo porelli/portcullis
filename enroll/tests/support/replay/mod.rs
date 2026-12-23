@@ -2,6 +2,7 @@
 //! few Python behaviours they share with tests/enroll_diff/ (latin-1
 //! text, `json.dumps`, `urllib.parse.parse_qsl`).
 
+pub mod binder;
 pub mod http;
 pub mod keycloak;
 pub mod ldap;
@@ -33,7 +34,8 @@ pub fn py_json_str(s: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 || (c as u32) > 0x7f => {
+            // ESCAPE_ASCII: everything outside ' '..='~'.
+            c if (c as u32) < 0x20 || (c as u32) >= 0x7f => {
                 let mut b = [0u16; 2];
                 for u in c.encode_utf16(&mut b) {
                     out.push_str(&format!("\\u{u:04x}"));
@@ -46,11 +48,48 @@ pub fn py_json_str(s: &str) -> String {
     out
 }
 
+/// Python `repr(float)` (shortest round-trip digits; fixed notation for
+/// decimal exponents -4..16, else `d.ddde+XX`).
+pub fn py_float_repr(f: f64) -> String {
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0.0" } else { "0.0" }.into();
+    }
+    // Rust's `{:e}`: the shortest round-trip digits, "d.ddde<exp>".
+    let e = format!("{f:e}");
+    let (mant, exp) = e.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    let neg = mant.starts_with('-');
+    let digits: String = mant.chars().filter(char::is_ascii_digit).collect();
+    let sign = if neg { "-" } else { "" };
+    if (-4..16).contains(&exp) {
+        let n = digits.len() as i32;
+        let body = if exp < 0 {
+            format!("0.{}{digits}", "0".repeat((-exp - 1) as usize))
+        } else if exp + 1 >= n {
+            format!("{digits}{}.0", "0".repeat((exp + 1 - n) as usize))
+        } else {
+            let (a, b) = digits.split_at((exp + 1) as usize);
+            format!("{a}.{b}")
+        };
+        return format!("{sign}{body}");
+    }
+    let m = if digits.len() == 1 {
+        digits
+    } else {
+        format!("{}.{}", &digits[..1], &digits[1..])
+    };
+    let es = if exp < 0 { "-" } else { "+" };
+    format!("{sign}{m}e{es}{:02}", exp.abs())
+}
+
 fn py_json(v: &Value, item: &str, kv: &str) -> String {
     match v {
         Value::Null => "null".into(),
         Value::Bool(b) => if *b { "true" } else { "false" }.into(),
-        Value::Number(n) => n.to_string(),
+        Value::Number(n) => match n.as_f64().filter(|_| n.is_f64()) {
+            Some(f) => py_float_repr(f),
+            None => n.to_string(),
+        },
         Value::String(s) => py_json_str(s),
         Value::Array(a) => format!(
             "[{}]",
