@@ -11,9 +11,11 @@
 //! the protected names, 400 outside the LLDAP grammar), then the
 //! operation under the 15 s deadline ([`with_deadline`]; a late result is
 //! discarded and its secrets cleared) and Go's answer for its error
-//! ([`action_failed`]). The operations themselves (YubiKey issue / renew /
-//! revoke, browser certificates) are injected like Go's function fields
-//! (Tasks 14 and 15).
+//! ([`action_failed`]). The operations are injected like Go's function
+//! fields: the YubiKey issue / renew and the revocation
+//! ([`issue_yubikey_cert`], [`renew_yubikey_cert`], [`revoke_cert`],
+//! wired by [`wire_yubikey`]; certapi.go:66-226) and the browser
+//! certificates (Task 15).
 
 use std::future::Future;
 use std::marker::PhantomData;
@@ -28,12 +30,19 @@ use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
+use gocompat::gotime::Time;
+use gocompat::x509::{parse_certificate, Cert};
+
 use crate::answer::{json_error, write_created, SecretBytes};
-use crate::browsercert::{cert_kind, protected_cert_name, BrowserCertResult, CERT_MOUNTS};
-use crate::csr::{client_leaf, revocation_state};
+use crate::browsercert::{
+    cert_kind, protected_cert_name, sign_on, BrowserCertResult, CERT_MOUNTS, MOUNT_YUBIKEY,
+};
+use crate::csr::{client_leaf, issued_by, revocation_state, validate_csr};
+use crate::ldap::{existing_user, ExistingError, User, UserLookup, ERR_NO_USER};
+use crate::self_renew::{cert_serial, check_renewal, lookup_issued, IssuedCert};
 use crate::server::{caught, recovered_panic};
-use crate::vault::{CtxErr, Token, Vault, VaultError};
-use crate::vault_auth::VaultAuth;
+use crate::vault::{CtxErr, Secret, Token, Vault, VaultError};
+use crate::vault_auth::{Clock, VaultAuth};
 
 /// Go `serialRe` (certapi.go:61). Proven on Go's answers by tests/regexp.rs.
 pub const SERIAL_RE: &str = r"^[0-9a-f]{2}(:[0-9a-f]{2}){0,63}$";
@@ -1154,4 +1163,339 @@ pub fn list_op(auth: Arc<VaultAuth>) -> ListOp {
         let auth = auth.clone();
         Box::pin(async move { issued_certs(&auth, &ctx).await.map_err(OpError::from) })
     })
+}
+
+// ---------------------------------------------------------------- Vault calls
+
+/// `cfg.vault.do(func(vc) { vc.Logical().ReadWithContext(ctx, path) })`:
+/// [`VaultAuth::do_op`]'s steps written out (see [`issued_certs`]: the
+/// callback form's future isn't `Send`).
+pub async fn vault_read(
+    auth: &VaultAuth,
+    ctx: &OpCtx,
+    path: &[u8],
+) -> Result<Option<Secret>, VaultError> {
+    let (v, t) = auth.client(false).await?;
+    match ctx.vault(|d| v.read(&t, path, d)).await {
+        Err(e) if e.is_forbidden() => {
+            gocompat::log::printf("vault: 403 with cached token, logging in again");
+            let (v, t) = auth.client(true).await?;
+            ctx.vault(|d| v.read(&t, path, d)).await
+        }
+        r => r,
+    }
+}
+
+/// `cfg.vault.do(func(vc) { vc.Logical().WriteWithContext(ctx, path,
+/// data) })`, written out like [`vault_read`].
+pub async fn vault_write<T: GoEncode + Sync + ?Sized>(
+    auth: &VaultAuth,
+    ctx: &OpCtx,
+    path: &[u8],
+    data: &T,
+) -> Result<Option<Secret>, VaultError> {
+    let (v, t) = auth.client(false).await?;
+    match ctx.vault(|d| v.write(&t, path, data, d)).await {
+        Err(e) if e.is_forbidden() => {
+            gocompat::log::printf("vault: 403 with cached token, logging in again");
+            let (v, t) = auth.client(true).await?;
+            ctx.vault(|d| v.write(&t, path, data, d)).await
+        }
+        r => r,
+    }
+}
+
+// ---------------------------------------------------------------- YubiKey certificates
+
+/// Go `Config`'s part the certificate operations read: Vault
+/// (`cfg.vault`), the LLDAP lookup (`findUser`), `CERT_TTL`, `PKI_ROLE`
+/// and the clock (`cfg.clock()`).
+pub struct CertConfig {
+    pub vault: Arc<VaultAuth>,
+    pub users: Arc<dyn UserLookup>,
+    pub cert_ttl: String,
+    pub pki_role: String,
+    pub clock: Clock,
+}
+
+/// Go `existingUser` (browsercert.go:163) as an operation's error: 404
+/// "no such LLDAP user" (an `*opError`), else "ldap lookup: …".
+async fn existing(cfg: &CertConfig, user: &str) -> Result<User, OpError> {
+    existing_user(&*cfg.users, user.as_bytes())
+        .await
+        .map_err(|e| match e {
+            ExistingError::NotFound => OpError::refuse(404, ERR_NO_USER),
+            e => OpError::failed(e.text()),
+        })
+}
+
+/// Go `(*Config).signYubiKey` (certapi.go:126): `csr_pem` signed on
+/// `pki_int/sign/<PKIRole>` for `user`, `CERT_TTL`.
+pub async fn sign_yubikey(
+    cfg: &CertConfig,
+    ctx: &OpCtx,
+    user: &str,
+    csr_pem: &[u8],
+) -> Result<YubiKeyCertResult, OpError> {
+    let signed = sign_on(
+        &cfg.vault,
+        ctx,
+        MOUNT_YUBIKEY,
+        &cfg.pki_role,
+        user,
+        csr_pem,
+        &cfg.cert_ttl,
+        &[],
+    )
+    .await?;
+    let block = gocompat::pem::Block {
+        type_: b"CERTIFICATE".to_vec(),
+        headers: Default::default(),
+        bytes: signed.leaf.raw.clone(),
+    };
+    let pem = gocompat::pem::encode_to_memory(&block).unwrap_or_default();
+    Ok(YubiKeyCertResult {
+        pem: String::from_utf8_lossy(&pem).into_owned(),
+        serial: signed.serial,
+        not_after: signed.leaf.not_after,
+    })
+}
+
+/// Go `(*Config).issueYubiKeyCert` (certapi.go:66): an admin-submitted
+/// CSR signed on pki_int for `user`. The user must exist (404 / 503) and
+/// the CSR pass `validateCSR` against the LLDAP record (400 with its
+/// text) before Vault is asked to sign.
+pub async fn issue_yubikey_cert(
+    cfg: &CertConfig,
+    ctx: &OpCtx,
+    user: &str,
+    csr_pem: &str,
+) -> Result<YubiKeyCertResult, OpError> {
+    let u = existing(cfg, user).await?;
+    if let Err(e) = validate_csr(csr_pem.as_bytes(), user, &u.email) {
+        return Err(OpError::refuse(400, e));
+    }
+    let res = sign_yubikey(cfg, ctx, user, csr_pem.as_bytes()).await?;
+    log(&[
+        b"yubikey certificate ",
+        res.serial.as_bytes(),
+        b" for ",
+        user.as_bytes(),
+    ]);
+    Ok(res)
+}
+
+const NOT_PRESENTED: &str = "presented must be one PEM CERTIFICATE block";
+
+/// Go `parsePresented` (certapi.go:139): the one certificate of a PEM
+/// CERTIFICATE block with nothing but white space after it.
+pub fn parse_presented(s: &[u8]) -> Result<Cert, &'static str> {
+    let Some((b, rest)) = gocompat::pem::decode(s) else {
+        return Err(NOT_PRESENTED);
+    };
+    if b.type_ != b"CERTIFICATE" || !gocompat::strings::trim_space(rest).is_empty() {
+        return Err(NOT_PRESENTED);
+    }
+    parse_certificate(&b.bytes).map_err(|_| NOT_PRESENTED)
+}
+
+/// Go `(*Config).caCert` (certapi.go:152): `mount`'s CA certificate
+/// (`<mount>/cert/ca`). A certificate that doesn't parse is the parse
+/// error alone (Go returns it unwrapped).
+pub async fn ca_cert(cfg: &CertConfig, ctx: &OpCtx, mount: &str) -> Result<Cert, OpError> {
+    let path = format!("{mount}/cert/ca");
+    let secret = vault_read(&cfg.vault, ctx, path.as_bytes())
+        .await
+        .map_err(|e| OpError::from(e).wrap(&format!("read {mount}/cert/ca: ")))?;
+    let Some(data) = secret.as_ref().and_then(|s| s.data.0.as_ref()) else {
+        return Err(OpError::failed(format!("read {mount}/cert/ca: no data")));
+    };
+    let cert_pem: &[u8] = match data.get("certificate") {
+        Some(Value::String(s)) => s.as_bytes(),
+        _ => b"",
+    };
+    let der = match gocompat::pem::decode(cert_pem) {
+        Some((b, _)) if b.type_ == b"CERTIFICATE" => b.bytes,
+        _ => {
+            return Err(OpError::failed(format!(
+                "read {mount}/cert/ca: no certificate"
+            )))
+        }
+    };
+    parse_certificate(&der).map_err(OpError::failed)
+}
+
+/// Go `(*Config).renewYubiKeyCert` (certapi.go:89): renews `user`'s
+/// YubiKey certificate. `presented_pem` must be one PEM CERTIFICATE
+/// block (400) issued by pki_int — its issuer DN pki_int's CA subject
+/// and its signature verified with that CA's key (403) —, the user must
+/// exist (404 / 503), then `checkRenewal` (403 with its text; a failed
+/// lookup on pki_int is "renewal lookup: …", 503) before Vault signs.
+pub async fn renew_yubikey_cert(
+    cfg: &CertConfig,
+    ctx: &OpCtx,
+    user: &str,
+    presented_pem: &str,
+    csr_pem: &str,
+) -> Result<YubiKeyCertResult, OpError> {
+    let presented =
+        parse_presented(presented_pem.as_bytes()).map_err(|e| OpError::refuse(400, e))?;
+    let ca = ca_cert(cfg, ctx, MOUNT_YUBIKEY).await?;
+    if !issued_by(&presented, &ca) {
+        return Err(OpError::refuse(
+            403,
+            "the presented certificate is not a YubiKey certificate of this Portcullis",
+        ));
+    }
+    let u = existing(cfg, user).await?;
+    let mut lookup_err: Option<OpError> = None;
+    let slot = &mut lookup_err;
+    let now = Time::from_system_time((cfg.clock)());
+    let checked = check_renewal(
+        user,
+        Some(&presented),
+        csr_pem.as_bytes(),
+        &u.email,
+        now,
+        |serial: String| async move {
+            let r = lookup_issued(&cfg.vault, ctx, MOUNT_YUBIKEY, &serial).await;
+            if let Err(e) = &r {
+                *slot = Some(e.clone());
+            }
+            r
+        },
+    )
+    .await;
+    if let Err(text) = checked {
+        if let Some(e) = lookup_err {
+            return Err(e.wrap("renewal lookup: "));
+        }
+        return Err(OpError::refuse(403, text));
+    }
+    let res = sign_yubikey(cfg, ctx, user, csr_pem.as_bytes()).await?;
+    log(&[
+        b"yubikey certificate ",
+        res.serial.as_bytes(),
+        b" for ",
+        user.as_bytes(),
+        b" (renewing ",
+        cert_serial(&presented).as_bytes(),
+        b")",
+    ]);
+    Ok(res)
+}
+
+/// Go `serialRe.MatchString` (fail closed if it doesn't compile).
+fn serial_ok(s: &[u8]) -> bool {
+    static RE: OnceLock<Option<gocompat::regexp::Pattern>> = OnceLock::new();
+    RE.get_or_init(|| gocompat::regexp::Pattern::new(SERIAL_RE).ok())
+        .as_ref()
+        .is_some_and(|p| p.is_match(s))
+}
+
+/// `revoke`'s body: `map[string]interface{}{"serial_number": s}`.
+struct RevokeBody<'a>(&'a [u8]);
+
+impl GoEncode for RevokeBody<'_> {
+    fn encode_go(&self, e: &mut Encoder) {
+        e.begin_object();
+        let mut first = true;
+        e.field(&mut first, "serial_number", &GoStr(self.0));
+        e.end_object();
+    }
+}
+
+/// Go `(*Config).revokeCert` (certapi.go:174): revokes `user`'s
+/// certificate `serial` on whichever mount holds it (pki_int, then
+/// pki_file). Not Vault's serial form, not found on either, not a client
+/// leaf or another CN (compared exactly): 404 "no such certificate".
+/// Already revoked: logged, no second revoke. Then that mount's CRL is
+/// rotated; a failed rotate is only logged.
+pub async fn revoke_cert(
+    cfg: &CertConfig,
+    ctx: &OpCtx,
+    user: &str,
+    serial: &str,
+) -> Result<(), OpError> {
+    let s = gocompat::strings::to_lower(gocompat::strings::trim_space(serial.as_bytes()));
+    let not_found = || OpError::refuse(404, "no such certificate");
+    if !serial_ok(&s) {
+        return Err(not_found());
+    }
+    // serialRe admits ASCII only.
+    let s = String::from_utf8_lossy(&s).into_owned();
+    let mut found: Option<(&str, IssuedCert)> = None;
+    for m in CERT_MOUNTS {
+        if let Some(ic) = lookup_issued(&cfg.vault, ctx, m, &s).await? {
+            found = Some((m, ic));
+            break;
+        }
+    }
+    let Some((mount, ic)) = found else {
+        return Err(not_found());
+    };
+    let c = parse_certificate(&ic.der)
+        .map_err(|e| OpError::failed(format!("{mount}/cert/{s}: {e}")))?;
+    if !client_leaf(&c) || c.subject.common_name != user {
+        return Err(not_found());
+    }
+    let kind = cert_kind(mount).as_bytes();
+    if ic.revoked {
+        log(&[
+            kind,
+            b" certificate ",
+            s.as_bytes(),
+            b" of ",
+            user.as_bytes(),
+            b": already revoked",
+        ]);
+        return Ok(());
+    }
+    let path = format!("{mount}/revoke");
+    vault_write(&cfg.vault, ctx, path.as_bytes(), &RevokeBody(s.as_bytes()))
+        .await
+        .map_err(|e| OpError::from(e).wrap(&format!("revoke {s} on {mount}: ")))?;
+    log(&[
+        b"revoked ",
+        kind,
+        b" certificate ",
+        s.as_bytes(),
+        b" of ",
+        user.as_bytes(),
+    ]);
+    let path = format!("{mount}/crl/rotate");
+    if let Err(e) = vault_read(&cfg.vault, ctx, path.as_bytes()).await {
+        log(&[
+            b"WARNING: ",
+            mount.as_bytes(),
+            b"/crl/rotate after revoking ",
+            s.as_bytes(),
+            b" failed (the delta CRL catches up within 2 min): ",
+            e.text_bytes(),
+        ]);
+    }
+    Ok(())
+}
+
+/// main.go:683-685 `inv.issueYubiKey = cfg.issueYubiKeyCert`,
+/// `inv.renewYubiKey = cfg.renewYubiKeyCert`, `inv.revoke =
+/// cfg.revokeCert`.
+pub fn wire_yubikey(cfg: &Arc<CertConfig>, ops: &mut CertOps) {
+    let c = cfg.clone();
+    ops.issue_yubikey = Some(Arc::new(move |ctx: OpCtx, user: String, csr: String| {
+        let c = c.clone();
+        Box::pin(async move { issue_yubikey_cert(&c, &ctx, &user, &csr).await })
+    }));
+    let c = cfg.clone();
+    ops.renew_yubikey = Some(Arc::new(
+        move |ctx: OpCtx, user: String, presented: String, csr: String| {
+            let c = c.clone();
+            Box::pin(async move { renew_yubikey_cert(&c, &ctx, &user, &presented, &csr).await })
+        },
+    ));
+    let c = cfg.clone();
+    ops.revoke = Some(Arc::new(move |ctx: OpCtx, user: String, serial: String| {
+        let c = c.clone();
+        Box::pin(async move { revoke_cert(&c, &ctx, &user, &serial).await })
+    }));
 }

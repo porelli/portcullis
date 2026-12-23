@@ -83,3 +83,121 @@ impl Zeroize for BrowserCertResult {
         self.clear();
     }
 }
+
+// ---------------------------------------------------------------- signing
+
+use std::collections::BTreeMap;
+
+use gocompat::json::{Encoder, GoEncode, GoStr, Value};
+use gocompat::x509::{parse_certificate, Cert};
+
+use crate::certapi::{vault_write, OpCtx, OpError};
+use crate::csr::same_key;
+use crate::self_renew::cert_serial;
+use crate::vault_auth::VaultAuth;
+
+/// Go `signedCert` (browsercert.go:297): what `<mount>/sign/<role>`
+/// answered.
+#[derive(Debug, Clone)]
+pub struct SignedCert {
+    pub leaf: Cert,
+    /// Vault's form (lowercase colon hex) of the leaf's serial.
+    pub serial: String,
+    pub chain: Vec<Cert>,
+}
+
+/// The sign request's parameters: Go's `map[string]interface{}` of
+/// strings, which json.Marshal writes by sorted key.
+struct SignParams<'a>(BTreeMap<&'a str, &'a [u8]>);
+
+impl GoEncode for SignParams<'_> {
+    fn encode_go(&self, e: &mut Encoder) {
+        e.begin_object();
+        let mut first = true;
+        for (k, v) in &self.0 {
+            e.field(&mut first, k, &GoStr(v));
+        }
+        e.end_object();
+    }
+}
+
+/// Go `(*Config).signOn` (browsercert.go:310): `mount` signs `csr_pem`
+/// with `role` for exactly `common_name = user` and `ttl` (`extra` adds
+/// string parameters: only nodes.go's fixed ones). No SANs are ever
+/// passed. The answer must be one certificate whose CN is `user` and
+/// whose key is the CSR's; `ca_chain` items that parse are kept.
+#[allow(clippy::too_many_arguments)]
+pub async fn sign_on(
+    auth: &VaultAuth,
+    ctx: &OpCtx,
+    mount: &str,
+    role: &str,
+    user: &str,
+    csr_pem: &[u8],
+    ttl: &str,
+    extra: &[(&str, &[u8])],
+) -> Result<SignedCert, OpError> {
+    let mut params: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    params.insert("csr", csr_pem);
+    params.insert("common_name", user.as_bytes());
+    params.insert("ttl", ttl.as_bytes());
+    for (k, v) in extra {
+        params.insert(k, v);
+    }
+    let path = format!("{mount}/sign/{role}");
+    let prefix = format!("vault sign on {mount}: ");
+    let secret = vault_write(auth, ctx, path.as_bytes(), &SignParams(params))
+        .await
+        .map_err(|e| OpError::from(e).wrap(&prefix))?;
+    let Some(data) = secret.as_ref().and_then(|s| s.data.0.as_ref()) else {
+        return Err(OpError::failed(format!(
+            "vault sign on {mount}: empty response"
+        )));
+    };
+    let cert_pem: &[u8] = match data.get("certificate") {
+        Some(Value::String(s)) => s.as_bytes(),
+        _ => b"",
+    };
+    let der = match gocompat::pem::decode(cert_pem) {
+        Some((b, _)) if b.type_ == b"CERTIFICATE" => b.bytes,
+        _ => {
+            return Err(OpError::failed(format!(
+                "vault sign on {mount}: response missing certificate"
+            )))
+        }
+    };
+    let leaf = parse_certificate(&der)
+        .map_err(|e| OpError::failed(format!("vault sign on {mount}: {e}")))?;
+    if leaf.subject.common_name != user {
+        return Err(OpError::failed(format!(
+            "vault sign on {mount}: the certificate names {}",
+            gocompat::strconv::quote(&leaf.subject.common_name)
+        )));
+    }
+    if !same_key(csr_pem, &leaf) {
+        return Err(OpError::failed(format!(
+            "vault sign on {mount}: the certificate is for another key than the CSR"
+        )));
+    }
+    let mut chain = Vec::new();
+    if let Some(Value::Array(list)) = data.get("ca_chain") {
+        for item in list {
+            let mut rest: &[u8] = match item {
+                Value::String(s) => s.as_bytes(),
+                _ => b"",
+            };
+            while let Some((blk, r)) = gocompat::pem::decode(rest) {
+                rest = r;
+                if let Ok(c) = parse_certificate(&blk.bytes) {
+                    chain.push(c);
+                }
+            }
+        }
+    }
+    let serial = cert_serial(&leaf);
+    Ok(SignedCert {
+        leaf,
+        serial,
+        chain,
+    })
+}

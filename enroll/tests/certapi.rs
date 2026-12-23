@@ -574,8 +574,9 @@ fn cert_api_deadline() {
 }
 
 /// TestCertAPIProtectedNames (the frame half: the operations stand in for
-/// fakePKI, so "Vault called" is "an operation ran"; the Vault half lands
-/// with the real operations, Tasks 14 and 15).
+/// fakePKI, so "Vault called" is "an operation ran"; the Vault half of
+/// the YubiKey operations is tests/yubikey.rs's
+/// `cert_api_protected_names_no_vault_call`, the browser one Task 15's).
 #[test]
 fn cert_api_protected_names() {
     let (ops, calls) = counting_ops();
@@ -606,7 +607,8 @@ fn cert_api_protected_names() {
 }
 
 /// TestCertAPIUserGrammar (the frame half: no operation runs for a
-/// refused name; the CN-exact revoke half needs the real revoke, Task 14).
+/// refused name; the CN-exact revoke half is tests/yubikey.rs's
+/// `cert_api_user_grammar_operations`).
 #[test]
 fn cert_api_user_grammar() {
     let (ops, calls) = counting_ops();
@@ -960,7 +962,7 @@ fn internal_certificates_deadline() {
     }
 }
 
-/// TestCertificatesBothMountsKinds (Go's fakePKI is Task 14's; the same
+/// TestCertificatesBothMountsKinds (Go's fakePKI is tests/support/pki.rs; the same
 /// listing against the fake Vault: a YubiKey certificate with CN Alice,
 /// a browser one for alice, a revoked one for bob, the CA not listed).
 #[test]

@@ -67,7 +67,13 @@ const OID_EMAIL_ADDRESS: &[u32] = &[1, 2, 840, 113549, 1, 9, 1];
 /// [`supported_csr_key`] admits) and checks its identity is the enrolling
 /// user's: Subject exactly CN=<username>, optionally emailAddress=<the
 /// directory email>; SANs only that same email. The error is client-safe.
-pub fn validate_csr(csr_pem: &[u8], username: &str, email: &str) -> Result<(), String> {
+/// `email` is a Go string (any bytes: LLDAP's value as read).
+pub fn validate_csr<E: AsRef<[u8]> + ?Sized>(
+    csr_pem: &[u8],
+    username: &str,
+    email: &E,
+) -> Result<(), String> {
+    let email = email.as_ref();
     let block = match gocompat::pem::decode(csr_pem) {
         Some((b, _))
             if b.type_ == b"CERTIFICATE REQUEST" || b.type_ == b"NEW CERTIFICATE REQUEST" =>
@@ -98,7 +104,7 @@ pub fn validate_csr(csr_pem: &[u8], username: &str, email: &str) -> Result<(), S
                 AttrValue::Str(s) => s.as_str(),
                 _ => "",
             };
-            if email.is_empty() || !gocompat::strings::equal_fold(v.as_bytes(), email.as_bytes()) {
+            if email.is_empty() || !gocompat::strings::equal_fold(v.as_bytes(), email) {
                 return Err("csr emailAddress does not match the user's email".into());
             }
         } else {
@@ -109,7 +115,7 @@ pub fn validate_csr(csr_pem: &[u8], username: &str, email: &str) -> Result<(), S
         return Err("csr must not contain DNS/IP/URI subject alternative names".into());
     }
     for e in &csr.email_addresses {
-        if email.is_empty() || !gocompat::strings::equal_fold(e.as_bytes(), email.as_bytes()) {
+        if email.is_empty() || !gocompat::strings::equal_fold(e.as_bytes(), email) {
             return Err("csr email SAN does not match the user's email".into());
         }
     }
