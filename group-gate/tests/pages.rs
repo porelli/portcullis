@@ -25,7 +25,7 @@ use group_gate::pages::{
     render_ended_page, render_needs_page, render_portal, render_signed_out_page,
     render_signin_unavailable_page, render_signout_page, render_site_bar, render_stepup_page,
     render_vpn_page, safe_url, signed_out_csp, signin_csp, signout_csp, signout_form, PageError,
-    Tone, FAVICON_LINK, FAVICON_SVG, MARK_HTML, MARK_SVG, PAGE_CSS,
+    Tone, FAVICON_LINK, MARK_HTML, MARK_SVG, PAGE_CSS,
 };
 use group_gate::policy::load_portal_apps;
 use group_gate::pyipaddress::is_ipv6_address;
