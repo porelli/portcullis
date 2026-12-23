@@ -12,9 +12,10 @@
 //!   so `asn1:"set,optional"` writes it).
 //! - Encryption (both safes): PBES2 with PBKDF2-HMAC-SHA-256, 2048
 //!   iterations, a 16-byte salt, AES-256-CBC with a 16-byte IV and
-//!   PKCS#7 padding (`pkcs5`'s PBES2, its parameters written as Go writes
-//!   them: no keyLength, the PRF with NULL parameters); the password as
-//!   UTF-8 (go-pkcs12 turns its BMPString back into UTF-8 for PBES2).
+//!   PKCS#7 padding (`pbkdf2` into a `Zeroizing` key, then `cbc` over
+//!   `aes`; the parameters written as Go writes them: no keyLength, the
+//!   PRF with NULL parameters); the password as UTF-8 (go-pkcs12 turns
+//!   its BMPString back into UTF-8 for PBES2).
 //! - The MAC: HMAC-SHA-256 under RFC 7292 appendix B.2's key derivation
 //!   (SHA-256, ID 3, 2048 iterations, the BMPString password with its two
 //!   zero bytes) over the authenticated safe, a 16-byte salt, the
@@ -28,7 +29,12 @@
 //! ciphertexts and the MAC masked.
 //!
 //! Every buffer that holds the key or the `.p12` is `Zeroizing` and is
-//! allocated at its final size (no reallocation leaves a copy behind).
+//! allocated at its final size (no reallocation leaves a copy behind), and
+//! so are the PBKDF2 key and the MAC key. Not wiped (as in Go, which
+//! wipes none of these): the AES-256 key schedule inside `aes` and the
+//! CBC state inside `cbc` (their `zeroize` features are off: turning them
+//! on would add a dependency edge to Cargo.lock), and the HMAC state
+//! built from the MAC key (`hmac` has no zeroizing state).
 
 use hmac::{Hmac, Mac};
 use p256::pkcs8::EncodePrivateKey;
@@ -263,23 +269,27 @@ fn pbes2_params<'a>(salt: &'a [u8], iv: &'a [u8], iterations: &'a [u8]) -> Der<'
     ])
 }
 
-/// `pbEncrypt` (crypto.go:250) with PBES2: AES-256-CBC under PBKDF2's
-/// key, PKCS#7 padding, in a `Zeroizing` buffer of the final size.
+/// `pbEncrypt` (crypto.go:250) with PBES2: PBKDF2-HMAC-SHA-256 (2048
+/// iterations) into a `Zeroizing` 32-byte key, then AES-256-CBC with
+/// PKCS#7 padding in a `Zeroizing` buffer of the final size (the bytes
+/// `pkcs5`'s PBES2 makes, without its unwiped key copy).
 fn pbes2_encrypt(
     salt: &[u8; SALT_LEN],
     iv: &[u8; IV_LEN],
     password: &[u8],
     plaintext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, Pkcs12Error> {
-    let params = pkcs5::pbes2::Parameters::pbkdf2_sha256_aes256cbc(ITERATIONS, salt, iv)
-        .map_err(|_| Pkcs12Error)?;
+    use cbc::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+    let mut key = Zeroizing::new([0u8; 32]);
+    pbkdf2::pbkdf2_hmac::<Sha256>(password, salt, ITERATIONS, &mut key[..]);
     let pad = 16usize.saturating_sub(plaintext.len() % 16);
     let total = plaintext.len().saturating_add(pad);
     let mut buf = Zeroizing::new(Vec::with_capacity(total));
     buf.extend_from_slice(plaintext);
     buf.resize(total, 0);
-    let n = params
-        .encrypt_in_place(password, &mut buf, plaintext.len())
+    let enc = cbc::Encryptor::<aes::Aes256>::new(key.as_ref().into(), iv.into());
+    let n = enc
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
         .map_err(|_| Pkcs12Error)?
         .len();
     if n != total {

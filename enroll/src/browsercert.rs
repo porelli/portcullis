@@ -758,6 +758,7 @@ pub mod test_hooks {
 
     static DELAY_MS: AtomicU64 = AtomicU64::new(0);
     static DISCARDS: AtomicUsize = AtomicUsize::new(0);
+    static CLEARED: AtomicUsize = AtomicUsize::new(0);
 
     pub fn set_issue_delay(d: Duration) {
         DELAY_MS.store(
@@ -770,11 +771,21 @@ pub mod test_hooks {
         Duration::from_millis(DELAY_MS.load(Ordering::SeqCst))
     }
 
-    pub fn note_discard() {
+    /// A late result with a `.p12` was discarded; `cleared` = its `.p12`
+    /// and password were gone afterwards.
+    pub fn note_discard(cleared: bool) {
         DISCARDS.fetch_add(1, Ordering::SeqCst);
+        if cleared {
+            CLEARED.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     pub fn discards() -> usize {
         DISCARDS.load(Ordering::SeqCst)
+    }
+
+    /// The discards that left no secret behind.
+    pub fn cleared_discards() -> usize {
+        CLEARED.load(Ordering::SeqCst)
     }
 }

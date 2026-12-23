@@ -485,10 +485,14 @@ pub trait Discard: Send + 'static {
 impl Discard for BrowserCertResult {
     fn discard(&mut self) {
         #[cfg(feature = "test-hooks")]
-        if self.p12.is_some() {
-            crate::browsercert::test_hooks::note_discard();
-        }
+        let had_p12 = self.p12.is_some();
         self.clear();
+        #[cfg(feature = "test-hooks")]
+        if had_p12 {
+            crate::browsercert::test_hooks::note_discard(
+                self.p12.is_none() && self.password.is_empty(),
+            );
+        }
     }
 }
 

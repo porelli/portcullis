@@ -146,6 +146,8 @@ pub struct Decoded {
     pub certs: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     pub key_id: Option<Vec<u8>>,
     pub mac_iterations: u32,
+    /// Where the key bag's ciphertext sits in the `.p12` (start, end).
+    pub key_ct: (usize, usize),
 }
 
 fn bmp(password: &str) -> Vec<u8> {
@@ -256,6 +258,7 @@ pub fn decode(p12: &[u8], password: &str) -> Result<Decoded, String> {
     let safes = items(safes);
     let mut certs = Vec::new();
     let mut key = None;
+    let mut key_ct = (0, 0);
     for (_, ci) in safes {
         let f = items(ci);
         let content = items(f[1].1)[0].1;
@@ -277,6 +280,12 @@ pub fn decode(p12: &[u8], password: &str) -> Result<Decoded, String> {
                 let epki = inner;
                 let alg = [&[0x30][..], &der_len(epki[0].1.len()), epki[0].1].concat();
                 let pkcs8 = pbes2_decrypt(&alg, epki[1].1, password)?;
+                let ct = epki[1].1;
+                let start = p12
+                    .windows(ct.len())
+                    .position(|w| w == ct)
+                    .ok_or("the key ciphertext isn't in the .p12")?;
+                key_ct = (start, start + ct.len());
                 key = Some((pkcs8, key_id));
             } else {
                 return Err(format!("unknown bag {}", hex::encode(&oid)));
@@ -291,5 +300,6 @@ pub fn decode(p12: &[u8], password: &str) -> Result<Decoded, String> {
         certs,
         key_id,
         mac_iterations: iterations,
+        key_ct,
     })
 }

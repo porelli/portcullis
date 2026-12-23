@@ -607,6 +607,12 @@ fn browser_cert_secrets_never_logged() {
     let password = o["password"].as_str().unwrap();
     let serial = o["serial"].as_str().unwrap();
     let d = p12::decode(&p12_der, password).unwrap();
+    // 32 bytes from the middle of the key bag's ciphertext (not the
+    // PFX header).
+    let (ks, ke) = d.key_ct;
+    assert!(ke - ks >= 64, "key bag ciphertext {ks}..{ke}");
+    let m = ks + (ke - ks) / 2 - 16;
+    let mid = &p12_der[m..m + 32];
     let pkcs8 = d.key.to_pkcs8_der().unwrap();
     let sec1 = d.key.to_sec1_der().unwrap();
     let b64 = |b: &[u8]| enroll::gocompat::base64::std_encode(b);
@@ -623,6 +629,9 @@ fn browser_cert_secrets_never_logged() {
         ("p12 (base64)", p12b64.as_bytes()[..40].to_vec()),
         ("p12 (raw)", p12_der[..32].to_vec()),
         ("p12 (hex)", hex::encode(&p12_der[..32]).into_bytes()),
+        ("key bag ciphertext (raw)", mid.to_vec()),
+        ("key bag ciphertext (base64)", b64(mid).into_bytes()),
+        ("key bag ciphertext (hex)", hex::encode(mid).into_bytes()),
         (
             "key (pkcs8)",
             b64(pkcs8.as_bytes()).as_bytes()[..40].to_vec(),
@@ -1063,6 +1072,7 @@ fn deadline_races_successful_issue() {
     let t = world(Some(Duration::from_millis(300)));
     test_hooks::set_issue_delay(Duration::from_millis(800));
     let discards = test_hooks::discards();
+    let cleared = test_hooks::cleared_discards();
     let w = t.post(BROWSER, ALICE_5);
     assert!(
         w.code == 503 && w.error() == "the certificate authority did not answer in time",
@@ -1081,6 +1091,11 @@ fn deadline_races_successful_issue() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(test_hooks::discards(), discards + 1, "the late result");
+    assert_eq!(
+        test_hooks::cleared_discards(),
+        cleared + 1,
+        "the late result's .p12 and password weren't cleared"
+    );
     assert_eq!(t.browser_issued(), 1);
     assert!(
         t.logs()
