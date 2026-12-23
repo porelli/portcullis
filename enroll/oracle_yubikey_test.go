@@ -489,6 +489,38 @@ func generateYubiKey(t *testing.T) {
 	for _, name := range sortedKeys(revAns) {
 		revoke("revoke_answer_"+name, "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(raw(200, revAns[name])), rotI: one(rotOK)})
 	}
+	// Expired (ykNow ≥ NotAfter): 409 before any revoke; Vault's own
+	// "already expired" answer (the near-expiry race) is the same 409, any
+	// other shape of it the 503.
+	expY := leaf("alice", lf{serial: xint(0x0b01), val: xvalidity("261101000000Z", "261201000000Z")})
+	edgeY := leaf("alice", lf{serial: xint(0x0b02), val: xvalidity("261201000000Z", "270101120000Z")})
+	expF := leaf("alice", lf{issuer: dnFile, signer: kFile, serial: xint(0x0b03), val: xvalidity("261101000000Z", "261201000000Z")})
+	revoke("expired", "alice", "0b:01", map[string][]clAnswer{ri("0b:01"): one(issued(expY, 0)), revI: one(revOK), rotI: one(rotOK)})
+	revoke("expired_not_after_now", "alice", "0b:02", map[string][]clAnswer{ri("0b:02"): one(issued(edgeY, 0)), revI: one(revOK), rotI: one(rotOK)})
+	revoke("expired_browser", "alice", "0b:03", map[string][]clAnswer{rf("0b:03"): one(issued(expF, 0)), revF: one(revOK), rotF: one(rotOK)})
+	revoke("expired_already_revoked", "alice", "0b:01", map[string][]clAnswer{ri("0b:01"): one(issued(expY, 1767225600))})
+	revoke("expired_other_user", "bob", "0b:01", map[string][]clAnswer{ri("0b:01"): one(issued(expY, 0))})
+	expWarn := func(serial string) string {
+		return "certificate with serial " + serial + " already expired; refusing to add to CRL"
+	}
+	race := map[string]string{
+		"data_null":     `{"data":null,"warnings":["` + expWarn("03:04") + `"]}`,
+		"no_data":       `{"warnings":["` + expWarn("03:04") + `"]}`,
+		"data_empty":    `{"data":{},"warnings":["` + expWarn("03:04") + `"]}`,
+		"other_serial":  `{"data":null,"warnings":["` + expWarn("03:05") + `"]}`,
+		"two_warnings":  `{"data":null,"warnings":["` + expWarn("03:04") + `","x"]}`,
+		"other_warning": `{"data":null,"warnings":["` + expWarn("03:04") + `."]}`,
+		"with_data":     `{"data":{"state":"active"},"warnings":["` + expWarn("03:04") + `"]}`,
+		"no_warning":    `{"data":null,"warnings":[]}`,
+		"upper_serial":  `{"data":null,"warnings":["` + expWarn("03:04") + `"]}`,
+	}
+	for _, name := range sortedKeys(race) {
+		serial := "03:04"
+		if name == "upper_serial" {
+			serial = "03:04 "
+		}
+		revoke("race_expired_"+name, "alice", serial, map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(raw(200, race[name])), rotI: one(rotOK)})
+	}
 	revoke("rotate_success_false", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(200, `{"data":{"success":false}}`))})
 	revoke("rotate_success_string", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(200, `{"data":{"success":"true"}}`))})
 	revoke("rotate_empty_data", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(revOK), rotI: one(raw(200, `{"data":{}}`))})

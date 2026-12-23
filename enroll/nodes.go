@@ -194,7 +194,7 @@ func (cfg *Config) signNodeCert(ctx context.Context, role, cn, csrPEM string, no
 }
 
 // revokeNodeCert revokes serial on pki_node (unknown: 404; already
-// revoked: nil), then rotates pki_node's CRL (a failure is only logged).
+// revoked: nil; expired: 409, errCertExpired), then rotates pki_node's CRL (a failure is only logged).
 // Accepts any certificate whose chain verifies to the pki_node root (any
 // node role: node-worker, node-control, node-link). A cert that doesn't
 // chain to pki_node gets 403; with nodeadm's bearer, one nodeadm didn't
@@ -232,6 +232,9 @@ func (cfg *Config) revokeNodeCert(ctx context.Context, serial string, nodeadm bo
 	if nodeadm && !nodeadmMayHold(cert.Subject.CommonName) {
 		return refuse(403, "nodeadm's bearer revokes only node-cluster, node-frontdoor and node-nodeadm certificates")
 	}
+	if !cfg.clock().Before(cert.NotAfter) {
+		return errCertExpired()
+	}
 	var answer *vault.Secret
 	err = cfg.vault.do(func(vc *vault.Client) error {
 		var err error
@@ -240,6 +243,9 @@ func (cfg *Config) revokeNodeCert(ctx context.Context, serial string, nodeadm bo
 	})
 	if err != nil {
 		return fmt.Errorf("revoke %s on %s: %w", s, mountNode, err)
+	}
+	if revokeRefusedExpired(answer, s) {
+		return errCertExpired()
 	}
 	if !revokeConfirmed(answer) {
 		return errRevokeUnconfirmed()

@@ -194,6 +194,23 @@ func revokeConfirmed(s *vault.Secret) bool {
 	return err == nil && n > 0
 }
 
+// errCertExpired: a certificate past its NotAfter is not revoked (Vault
+// 2.2.2 refuses to put an expired certificate on the CRL, so asking would
+// never be confirmed): 409, never retried.
+func errCertExpired() error {
+	return refuse(409, "the certificate has expired; it can't be used, and Vault doesn't revoke expired certificates")
+}
+
+// revokeRefusedExpired: Vault's answer to a revoke of a certificate that
+// expired meanwhile (NotAfter passed between enroll's check and Vault's):
+// exactly 200 with no data and the one warning "certificate with serial
+// <serial> already expired; refusing to add to CRL" (Vault 2.2.2,
+// TestLiveCertVault). Any other shape stays unconfirmed.
+func revokeRefusedExpired(a *vault.Secret, serial string) bool {
+	return a != nil && len(a.Data) == 0 && a.Auth == nil && a.WrapInfo == nil && len(a.Warnings) == 1 &&
+		a.Warnings[0] == "certificate with serial "+serial+" already expired; refusing to add to CRL"
+}
+
 // errRevokeUnconfirmed is the answer when Vault's revoke answer doesn't
 // confirm it: 503, never a 204 or a "revoked" log line.
 func errRevokeUnconfirmed() error {
@@ -221,8 +238,9 @@ func (cfg *Config) rotateCRL(ctx context.Context, mount string) error {
 
 // revokeCert revokes user's certificate serial on whichever mount holds it
 // (pki_int, then pki_file). Not found, or another CN: 404. Already
-// revoked: nil, no second revoke. Vault's revoke answer must confirm it
-// (revokeConfirmed, else 503). Then that mount's CRL is rotated; a failed
+// revoked: nil, no second revoke. Expired: 409 (errCertExpired), no
+// revoke asked; Vault's answer that it expired meanwhile is the same 409.
+// Vault's revoke answer must confirm it (revokeConfirmed, else 503). Then that mount's CRL is rotated; a failed
 // or unconfirmed rotate is only logged (the delta CRL catches up within
 // 2 min).
 func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
@@ -257,6 +275,9 @@ func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
 		log.Printf("%s certificate %s of %s: already revoked", certKind(mount), s, user)
 		return nil
 	}
+	if !cfg.clock().Before(c.NotAfter) {
+		return errCertExpired()
+	}
 	var answer *vault.Secret
 	err = cfg.vault.do(func(vc *vault.Client) error {
 		var err error
@@ -265,6 +286,9 @@ func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("revoke %s on %s: %w", s, mount, err)
+	}
+	if revokeRefusedExpired(answer, s) {
+		return errCertExpired()
 	}
 	if !revokeConfirmed(answer) {
 		return errRevokeUnconfirmed()

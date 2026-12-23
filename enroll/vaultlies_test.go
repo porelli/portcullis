@@ -378,3 +378,84 @@ func TestRevokeNeedsVaultsConfirmation(t *testing.T) {
 		}
 	}
 }
+
+// TestRevokeExpiredIs409: an expired certificate (now ≥ NotAfter) is
+// refused 409 before any revoke is asked — Vault 2.2.2 refuses to put it
+// on the CRL, so a revoke would never be confirmed — and Vault's own
+// "already expired" answer (the near-expiry race) is the same 409; any
+// other shape of it stays the 503. Already revoked still wins (204).
+func TestRevokeExpiredIs409(t *testing.T) {
+	ctx := context.Background()
+	const text = "the certificate has expired; it can't be used, and Vault doesn't revoke expired certificates"
+	is409 := func(err error) bool {
+		var oe *opError
+		return errors.As(err, &oe) && oe.status == 409 && oe.msg == text
+	}
+	is503 := func(err error) bool {
+		var oe *opError
+		return errors.As(err, &oe) && oe.status == 503 && oe.msg == "revocation not confirmed by Vault; try again"
+	}
+
+	logs := captureLog(t)
+	fp, cfg := newFakePKI(t)
+	_, expired := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(-time.Minute), false)
+	if err := cfg.revokeCert(ctx, "alice", expired); !is409(err) {
+		t.Errorf("expired: %v", err)
+	}
+	// NotAfter == now is expired too.
+	c, edge := fp.issue(mountBrowser, "alice", nil, time.Now().Add(time.Hour).Truncate(time.Second), false)
+	cfg.now = func() time.Time { return c.NotAfter }
+	if err := cfg.revokeCert(ctx, "alice", edge); !is409(err) {
+		t.Errorf("NotAfter == now: %v", err)
+	}
+	cfg.now = nil
+	_, gone := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(-time.Minute), true)
+	if err := cfg.revokeCert(ctx, "alice", gone); err != nil {
+		t.Errorf("expired and already revoked: %v", err)
+	}
+	if fp.count("PUT ") != 0 || fp.count("GET pki_int/crl/rotate")+fp.count("GET pki_file/crl/rotate") != 0 || strings.Contains(logs.String(), "revoked ") {
+		t.Errorf("a revoke was asked or logged: %v\n%s", fp.callList(), logs.String())
+	}
+
+	// The race: Vault says it expired meanwhile.
+	warn := func(serial string) string {
+		return "certificate with serial " + serial + " already expired; refusing to add to CRL"
+	}
+	for _, c := range []struct {
+		name  string
+		body  func(s string) string
+		want  func(error) bool
+		label string
+	}{
+		{"data null and the warning", func(s string) string { return `{"data":null,"warnings":["` + warn(s) + `"]}` }, is409, "409"},
+		{"no data and the warning", func(s string) string { return `{"warnings":["` + warn(s) + `"]}` }, is409, "409"},
+		{"another serial in the warning", func(string) string { return `{"data":null,"warnings":["` + warn("de:ad") + `"]}` }, is503, "503"},
+		{"two warnings", func(s string) string { return `{"data":null,"warnings":["` + warn(s) + `","x"]}` }, is503, "503"},
+		{"another warning", func(s string) string { return `{"data":null,"warnings":["` + warn(s) + `."]}` }, is503, "503"},
+		{"data beside the warning", func(s string) string {
+			return `{"data":{"state":"active"},"warnings":["` + warn(s) + `"]}`
+		}, is503, "503"},
+	} {
+		fp, cfg := newFakePKI(t)
+		_, s := fp.issue(mountYubiKey, "alice", nil, time.Now().Add(time.Hour), false)
+		fp.lieRevoke = c.body(s)
+		if err := cfg.revokeCert(ctx, "alice", s); !c.want(err) {
+			t.Errorf("%s: %v, want %s", c.name, err, c.label)
+		}
+		if fp.count("GET pki_int/crl/rotate") != 0 {
+			t.Errorf("%s: rotated", c.name)
+		}
+	}
+
+	// The node revoke: the same 409, before and from Vault.
+	nfp, ncfg := nodeFakePKI(t)
+	_, ns := nfp.issue(mountNode, "w1.node.portcullis.internal", nil, time.Now().Add(-time.Minute), false)
+	if err := ncfg.revokeNodeCert(ctx, ns, false); !is409(err) || nfp.count("PUT ") != 0 {
+		t.Errorf("node expired: %v, calls %v", err, nfp.callList())
+	}
+	_, nr := nfp.issue(mountNode, "w2.node.portcullis.internal", nil, time.Now().Add(time.Hour), false)
+	nfp.lieRevoke = `{"data":null,"warnings":["` + warn(nr) + `"]}`
+	if err := ncfg.revokeNodeCert(ctx, nr, false); !is409(err) {
+		t.Errorf("node race: %v", err)
+	}
+}

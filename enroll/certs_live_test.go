@@ -23,6 +23,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,6 +220,26 @@ func TestLiveCertVault(t *testing.T) {
 	if !revokeConfirmed(first) || !revokeConfirmed(second) || first.Data["revocation_time"] != second.Data["revocation_time"] {
 		t.Errorf("revoke answers: %v then %v", first.Data, second.Data)
 	}
+	// An expired certificate: 409 before any revoke (Vault refuses to put
+	// it on the CRL); Vault's own answer to such a revoke is the shape
+	// revokeRefusedExpired matches (the near-expiry race).
+	cfg.CertTTL = "2s"
+	short, err := cfg.issueYubiKeyCert(ctx, "alice", csrPEMFor(t, "alice", k))
+	cfg.CertTTL = "720h"
+	must(err, "issue for 2 s")
+	time.Sleep(3 * time.Second)
+	var oe *opError
+	if err := cfg.revokeCert(ctx, "alice", short.Serial); !errors.As(err, &oe) || oe.status != 409 {
+		t.Errorf("revoking an expired certificate: %v", err)
+	}
+	if ic, err := cfg.lookupIssued(ctx, mountYubiKey, short.Serial); err != nil || ic == nil || ic.Revoked {
+		t.Errorf("the expired certificate after the 409: %+v %v", ic, err)
+	}
+	late := write("pki_int/revoke", map[string]any{"serial_number": short.Serial})
+	if !revokeRefusedExpired(late, short.Serial) || revokeConfirmed(late) {
+		t.Errorf("Vault's answer to revoking an expired certificate: data %v warnings %q", late.Data, late.Warnings)
+	}
+
 	// enroll's own rotate is confirmed (success true) on both mounts.
 	must(cfg.rotateCRL(ctx, mountYubiKey), "rotate pki_int")
 	must(cfg.rotateCRL(ctx, mountBrowser), "rotate pki_file")
