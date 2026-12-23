@@ -46,7 +46,7 @@ pub mod body;
 mod conn_io;
 mod request;
 mod response;
-mod textproto;
+pub mod textproto;
 
 use std::future::{poll_fn, Future};
 use std::io;
