@@ -6,9 +6,7 @@
      6 digits, 30 s). Plan 10b: the shared markup instead of PatternFly's
      literal classes — the steps an ol.pc-steps (numbered span.n), the apps
      pc-code chips, the manual key span.pc-code, the fields div.pc-field with
-     label.pc-label (for = the input), input.pc-input and span.pc-ferr, and
-     password-commons.ftl's "sign out other devices" box written here as the
-     shared label.pc-check (the same id, name and value). Everything
+     label.pc-label (for = the input), input.pc-input and span.pc-ferr. Everything
      else is verbatim: the QR code (#kc-totp-secret-qr-code) and manual key
      (#kc-totp-secret-key) ids, the hidden totpSecret input and the mode
      handling (the required action's processAction reads totpSecret, totp,
@@ -17,6 +15,7 @@
 <#import "template.ftl" as layout>
 <#import "field.ftl" as field>
 <#import "buttons.ftl" as buttons>
+<#import "password-commons.ftl" as passwordCommons>
 <#import "qr-code.ftl" as qr>
 <@layout.registrationLayout displayRequiredFields=false displayMessage=!messagesPerField.existsError('totp','userLabel'); section>
 <!-- template: login-config-totp.ftl -->
@@ -110,11 +109,8 @@
                 </#if>
             </div>
 
-            <div class="${properties.kcFormGroupClass!}" id="kc-form-options">
-                <label for="logout-sessions" class="${properties.kcCheckboxClass!}">
-                    <input type="checkbox" id="logout-sessions" name="logout-sessions" value="on">
-                    <span>${msg("logoutOtherSessions")}</span>
-                </label>
+            <div class="${properties.kcFormGroupClass!}">
+                <@passwordCommons.logoutOtherSessions/>
             </div>
 
             <#if isAppInitiatedAction??>

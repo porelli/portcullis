@@ -294,6 +294,34 @@ class TestKeycloakTemplates(unittest.TestCase):
             with self.subTest(want=want):
                 self.assertIn(want, o)
 
+    def test_input_defaults_kept(self):
+        """The overrides keep the stock input defaults (keycloak.v2 26.8.1): the
+        setup page's "sign out other devices" box is password-commons' own
+        macro (field.checkbox value=false: unchecked, as stock), field.ftl's
+        macros keep checked / readonly / autofocus / autocomplete /
+        aria-invalid / inputmode, the code inputs required + one-time-code."""
+        totp = read(LOGIN / 'login-config-totp.ftl')
+        for want in ('<#import "password-commons.ftl" as passwordCommons>', '<@passwordCommons.logoutOtherSessions/>',
+                     'type="text" required id="totp" name="totp" autocomplete="one-time-code"', 'inputmode="numeric"',
+                     'id="userLabel" name="userLabel" autocomplete="off"',
+                     '<input type="hidden" id="totpSecret" name="totpSecret" value="${totp.totpSecret}" />',
+                     '<#if mode??><input type="hidden" id="mode" name="mode" value="${mode}"/></#if>'):
+            with self.subTest(want=want):
+                self.assertIn(want, totp)
+        self.assertNotIn('name="logout-sessions"', totp)  # never inlined: the macro decides its default
+        field = read(LOGIN / 'field.ftl')
+        for want in ('<#macro checkbox name label value=false required=false>', '<#if value>checked</#if>',
+                     '<#if readonly>readonly</#if>', 'autocomplete="${autocomplete}" <#if autofocus>autofocus</#if>',
+                     '<#if autocomplete == "one-time-code">inputmode="numeric"</#if>',
+                     'aria-invalid="<#if error?has_content>true</#if>"',
+                     'autocomplete="off" fieldName=name error=messagesPerField.get(fieldName) autofocus=false>'):
+            with self.subTest(want=want):
+                self.assertIn(want, field)
+        otp = read(LOGIN / 'login-otp.ftl')
+        self.assertIn('@field.input name="otp" label=msg("loginOtpOneTime") autocomplete="one-time-code" '
+                      'fieldName="totp" autofocus=true', otp)
+        self.assertIn('<@buttons.button id="kc-login" name="login" label="doLogIn" />', read(LOGIN / 'buttons.ftl'))
+
     def test_page_expired_as_drawn(self):
         """Page expired templates: message keys are link text, not prose + "click here"."""
         expired = read(LOGIN / 'login-page-expired.ftl')
