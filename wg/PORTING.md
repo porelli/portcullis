@@ -102,7 +102,7 @@ Rust column `TODO` until its task ports it.
 | `TestSourceRules` | TODO |
 | `TestStaleAfterRules` | TODO |
 | `TestVectors` | TODO |
-| `TestWatcher` | TODO |
+| `TestWatcher` | TODO (Task 5 vpndoc, Task 6 linkdoc: two Go tests of that name) |
 | `TestGenkeyTLSAndLinkCSR` | TODO |
 | `TestHealthcheckAndStatus` | TODO |
 | `TestLinkRoleStatus` | TODO |
@@ -144,3 +144,7 @@ listed here in Task 8. None yet.
   recorded as deny-side. (Task 7.)
 - **D24** One new metric, `wg_panics_total{task}`, from the supervisors and
   the handlers' `catch_unwind`; absent from Go's vectors. (Tasks 14, 18.)
+
+## Known gaps
+
+- The arm64 image (`aarch64-unknown-linux-musl`) is a static non-PIE executable (no code ASLR: rustc's target lacks static-pie, which `x86_64-unknown-linux-musl` has). The same holds for group-gate and the forwarder; it is scheduled as a shared hardening item after the port (an arm64 image check in CI, then a static-pie fix). wg's arm64 build stays as group-gate's.
