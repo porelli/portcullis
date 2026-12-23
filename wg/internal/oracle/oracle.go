@@ -26,6 +26,56 @@ type Context struct {
 	Gocompat string // gocompat/<x> names go here
 	Seed     uint64
 	Written  map[string]bool // every name writeVectors wrote this run
+	// WG is wg/ relative to the working directory ("" = wg/ itself, the
+	// frame in package main; "../.." for an in-package oracle under
+	// internal/<pkg>, InPackage): the committed tests/vectors live there.
+	WG string
+}
+
+// InPackage is the Context of an in-package oracle: a TestOracle in one
+// of wg's internal packages (go test's working directory is the package's
+// own, wg/ is wgDir from it). It follows wg/oracle_test.go's frame:
+// neither WG_ORACLE_OUT nor WG_ORACLE_CHECK set skips the test, both set
+// fails; CHECK writes into a temp dir with seed 1 and compares with
+// <wgDir>/tests/vectors; OUT = wg/ itself writes the committed files
+// (seed 1 only), any other OUT gets <OUT>/tests/vectors with WG_DIFF_SEED.
+// An in-package oracle writes wg's own vectors only (no "gocompat/<x>").
+// Its names are listed in wg/oracle_test.go's oracleInPackage so the
+// frame's stale-file check leaves them to this run.
+func InPackage(t *testing.T, wgDir string) *Context {
+	t.Helper()
+	outDir := os.Getenv("WG_ORACLE_OUT")
+	check := os.Getenv("WG_ORACLE_CHECK") != ""
+	if outDir == "" && !check {
+		t.Skip("oracle: set WG_ORACLE_OUT or WG_ORACLE_CHECK")
+	}
+	if outDir != "" && check {
+		t.Fatal("oracle: set WG_ORACLE_OUT or WG_ORACLE_CHECK, not both")
+	}
+	c := &Context{Check: check, Seed: 1, Written: map[string]bool{}, WG: wgDir}
+	if check {
+		c.Root = t.TempDir()
+		return c
+	}
+	if s := os.Getenv("WG_DIFF_SEED"); s != "" {
+		var seed uint64
+		if _, err := fmt.Sscan(s, &seed); err != nil || fmt.Sprint(seed) != s {
+			t.Fatalf("WG_DIFF_SEED must be a uint64: %q", s)
+		}
+		c.Seed = seed
+	}
+	a, errA := filepath.EvalSymlinks(outDir)
+	b, errB := filepath.EvalSymlinks(wgDir)
+	if errA == nil && errB == nil && filepath.Clean(a) == filepath.Clean(b) {
+		if c.Seed != 1 {
+			t.Fatalf("oracle: WG_DIFF_SEED=%d with WG_ORACLE_OUT = the committed directory %s is refused; use another directory", c.Seed, outDir)
+		}
+		c.Root = wgDir
+	} else {
+		c.Root = outDir
+	}
+	t.Logf("oracle: WG_DIFF_SEED=%d", c.Seed)
+	return c
 }
 
 // WriteVectors writes v as stable JSON to the vector file for name; in
@@ -88,7 +138,7 @@ func (c *Context) committedPath(name string) string {
 		committedGocompat := filepath.Join("..", "rust-shared", "gocompat", "tests", "vectors")
 		return filepath.Join(committedGocompat, rest+".json")
 	}
-	return filepath.Join("tests", "vectors", name+".json")
+	return filepath.Join(c.WG, "tests", "vectors", name+".json")
 }
 
 // stableJSON: sorted keys at every level (struct fields included),

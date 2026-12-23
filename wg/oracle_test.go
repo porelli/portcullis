@@ -51,6 +51,15 @@ var oracleNonVectors = []string{
 	"accepted/", // deny-side cases pinned by hand / the harness (Task 20)
 }
 
+// oracleInPackage: the vectors an in-package oracle writes (a TestOracle
+// in that internal package, oracle.InPackage; `go test -run TestOracle
+// ./...` runs it beside this one and its CHECK compares them), so this
+// frame's stale-file check leaves them to that run. Name → package.
+var oracleInPackage = map[string]string{
+	"vpndoc_parse":  "internal/vpndoc",
+	"vpndoc_lookup": "internal/vpndoc",
+}
+
 // committedGocompat is the shared crate's vector directory, from wg/
 // (go test's working directory).
 var committedGocompat = filepath.Join("..", "rust-shared", "gocompat", "tests", "vectors")
@@ -252,6 +261,9 @@ func checkNoStaleVectors(t *testing.T, ctx *oracle.Context) {
 			return nil
 		}
 		name := strings.TrimSuffix(rel, ".json")
+		if _, ok := oracleInPackage[name]; ok {
+			return nil // its package's TestOracle checks it
+		}
 		if !ctx.Written[name] {
 			t.Errorf("check mode: tests/vectors/%s exists but no generator wrote %s (stale)", rel, name)
 		}
