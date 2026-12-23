@@ -31,7 +31,8 @@ use enroll::gocompat::http::Header;
 use enroll::server::{self, Listener};
 use serde_json::Value;
 use support::world::{
-    date_mask, log_mask, parse, raw, request, scratch, send, serial, test_env, World, API_SECRET,
+    date_mask, exchange, log_mask, parse, parse_head, raw, request, scratch, send, serial,
+    test_env, World, API_SECRET,
 };
 
 const BEARER: &str = "Bearer 0123456789abcdef0123456789abcdef-api";
@@ -286,7 +287,12 @@ fn routes_match_go() {
         req.extend_from_slice(b" HTTP/1.1\r\nHost: ");
         req.extend_from_slice(host);
         req.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
-        let r = parse(&raw(addr, &req));
+        let out = exchange(addr, &req);
+        let r = if method == b"HEAD" {
+            parse_head(&out)
+        } else {
+            parse(&out)
+        };
         let code: u16 = a[0].parse().unwrap();
         let nh: usize = a[1].parse().unwrap();
         let mut want_h = Vec::new();
@@ -325,7 +331,7 @@ fn routes_match_go() {
     }
     assert!(n > 1000, "only {n} wire answers");
     for l in Listener::ALL {
-        let r = parse(&raw(
+        let r = parse(&exchange(
             w.addr(l),
             b"OPTIONS * HTTP/1.1\r\nHost: e\r\nConnection: close\r\n\r\n",
         ));
@@ -544,7 +550,7 @@ fn replay(
     bad: &mut Vec<String>,
 ) {
     let before = w.logs.0.lock().unwrap().len();
-    let got = date_mask(&raw(addr, req));
+    let got = date_mask(&exchange(addr, req));
     let logs = log_mask(&w.logs.0.lock().unwrap()[before..]);
     if got != want {
         bad.push(format!(
@@ -967,4 +973,82 @@ fn binary_serves_the_four_listeners() {
     }
     drop(ldap.close());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- the test client
+
+/// A one-shot fake server: reads the request head, writes `answer`, then
+/// keeps the connection open for `hold` before closing it.
+fn fake_server(answer: &'static [u8], hold: Duration) -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+            match c.read(&mut b) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => got.extend_from_slice(&b[..n]),
+            }
+        }
+        let _ = c.write_all(answer);
+        std::thread::sleep(hold);
+    });
+    addr
+}
+
+/// The helpers the replays rely on fail on a server that keeps the
+/// connection open after a `Connection: close` request, on a body shorter
+/// than its Content-Length; they skip interim 100 Continue heads and
+/// follow chunk framing.
+#[test]
+fn test_client_refuses_open_and_short_answers() {
+    let req = request("GET", "/", "", &[]);
+    let quiet =
+        |f: Box<dyn FnOnce() + std::panic::UnwindSafe>| std::panic::catch_unwind(f).is_err();
+    // Kept open after a whole answer: raw says so, exchange fails.
+    let a = fake_server(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        Duration::from_secs(3),
+    );
+    let (out, closed) = raw(&a, &req);
+    assert!(!closed && out.ends_with(b"ok"));
+    let a = fake_server(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        Duration::from_secs(3),
+    );
+    let r = req.clone();
+    assert!(quiet(Box::new(move || {
+        exchange(&a, &r);
+    })));
+    // A short body, then close: parse fails.
+    let a = fake_server(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nok",
+        Duration::ZERO,
+    );
+    let (out, closed) = raw(&a, &req);
+    assert!(closed);
+    assert!(quiet(Box::new(move || {
+        parse(&out);
+    })));
+    // Interim 100 Continue, then a chunked answer whose body holds
+    // "0\r\n\r\n": whole only at the real last chunk.
+    let a = fake_server(
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n0\r\n\r\n\r\n0\r\n\r\n",
+        Duration::from_secs(3),
+    );
+    let t = Instant::now();
+    let (out, closed) = raw(&a, &req);
+    assert!(!closed && out.ends_with(b"\r\n0\r\n\r\n"));
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    // An incomplete chunked answer held open: raw never calls it whole
+    // (it waits for the close, then hands back what came).
+    let a = fake_server(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n0\r\n\r\n\r\n",
+        Duration::from_secs(1),
+    );
+    let t = Instant::now();
+    let (_, closed) = raw(&a, &req);
+    assert!(closed && t.elapsed() >= Duration::from_millis(900));
 }

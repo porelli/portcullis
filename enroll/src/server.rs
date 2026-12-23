@@ -676,7 +676,11 @@ struct Inner {
     nodes: NodeApi,
     ssh: SshApi,
     vault: Arc<VaultAuth>,
+    /// Kept only for `clock_readings` (the wired invite service and
+    /// operations hold their own clones).
+    #[cfg(feature = "test-hooks")]
     keycloak: Arc<Keycloak>,
+    #[cfg(feature = "test-hooks")]
     cert_cfg: Arc<CertConfig>,
     listen_addr: String,
     oidc_addr: String,
@@ -759,7 +763,9 @@ pub fn start_state_tuned(cfg: EnrollConfig, tuning: Tuning) -> Result<State, Sta
         nodes: node_api,
         ssh: ssh_api,
         vault,
+        #[cfg(feature = "test-hooks")]
         keycloak,
+        #[cfg(feature = "test-hooks")]
         cert_cfg,
         listen_addr: cfg.listen_addr.clone(),
         oidc_addr: cfg.invite_oidc_addr.clone(),

@@ -190,10 +190,14 @@ impl World {
     }
 }
 
-/// One raw exchange: the bytes sent, everything read until the server
-/// closes — or, on a connection the server keeps open, until one whole
-/// answer is in and nothing more arrives for 300 ms.
-pub fn raw(addr: &str, req: &[u8]) -> Vec<u8> {
+/// One raw exchange: the bytes sent, then everything read until the
+/// server closes (`closed`), or, on a connection the server keeps open,
+/// until whole answers are in and nothing more arrives for 300 ms
+/// (`closed` false). A read error, or a timeout before a whole answer, is
+/// a test failure (an interrupted read is retried). The write's error is
+/// ignored: a server that answers before reading the whole body may
+/// refuse the rest (Go's client in the oracle ignores it too).
+pub fn raw(addr: &str, req: &[u8]) -> (Vec<u8>, bool) {
     let mut c = TcpStream::connect(addr).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let _ = c.write_all(req);
@@ -201,15 +205,22 @@ pub fn raw(addr: &str, req: &[u8]) -> Vec<u8> {
     let mut buf = [0u8; 16384];
     loop {
         match c.read(&mut buf) {
-            Ok(0) => return out,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => {
-                if out.is_empty() {
-                    eprintln!("raw {addr}: {e}");
-                }
-                return out;
-            }
+            Ok(0) => return (out, true),
             Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) && complete(&out) =>
+            {
+                return (out, false);
+            }
+            Err(e) => panic!(
+                "raw {addr}: {e} after {} bytes: {:?}",
+                out.len(),
+                String::from_utf8_lossy(&out[..out.len().min(300)])
+            ),
         }
         if complete(&out) {
             c.set_read_timeout(Some(Duration::from_millis(300)))
@@ -218,25 +229,79 @@ pub fn raw(addr: &str, req: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Whether `b` holds one whole answer framed by Content-Length or
-/// chunked encoding (a close-delimited body is never complete).
-fn complete(b: &[u8]) -> bool {
-    let Some(end) = b.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return false;
-    };
+/// [`raw`] for a request that ends with `Connection: close` (every
+/// exchange the tests replay): the server must close after answering.
+pub fn exchange(addr: &str, req: &[u8]) -> Vec<u8> {
+    let (out, closed) = raw(addr, req);
+    assert!(
+        closed,
+        "{addr}: the server kept the connection open after {:?}",
+        String::from_utf8_lossy(&out[..out.len().min(300)])
+    );
+    out
+}
+
+/// The length of the answer at the start of `b` (its head and its body,
+/// framed by chunked encoding or Content-Length; a 1xx, 204 or 304 has no
+/// body), or None while it isn't all there or isn't framed (a
+/// close-delimited body).
+fn answer_len(b: &[u8]) -> Option<usize> {
+    let end = b.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
     let head = String::from_utf8_lossy(&b[..end]).to_ascii_lowercase();
-    let rest = &b[end + 4..];
-    if head.contains("\r\ntransfer-encoding: chunked") {
-        return rest.windows(5).any(|w| w == b"0\r\n\r\n");
+    let status = head.get(9..12)?;
+    if status.starts_with('1') || status == "204" || status == "304" {
+        return Some(end);
     }
-    for l in head.split("\r\n") {
-        if let Some(v) = l.strip_prefix("content-length:") {
-            return v.trim().parse::<usize>().is_ok_and(|n| rest.len() >= n);
+    let lines: Vec<&str> = head.split("\r\n").collect();
+    if lines.iter().any(|l| {
+        l.strip_prefix("transfer-encoding:")
+            .is_some_and(|v| v.trim() == "chunked")
+    }) {
+        let mut at = end;
+        loop {
+            let e = b[at..].windows(2).position(|w| w == b"\r\n")?;
+            let line = std::str::from_utf8(&b[at..at + e]).ok()?;
+            let size = line.split(';').next()?.trim();
+            let n = usize::from_str_radix(size, 16).ok()?;
+            at += e + 2;
+            if n == 0 {
+                // Trailers, then the empty line.
+                loop {
+                    let e = b[at..].windows(2).position(|w| w == b"\r\n")?;
+                    at += e + 2;
+                    if e == 0 {
+                        return Some(at);
+                    }
+                }
+            }
+            if b.len() < at + n + 2 || &b[at + n..at + n + 2] != b"\r\n" {
+                return None;
+            }
+            at += n + 2;
         }
     }
-    head.starts_with("http/1.1 1")
-        || head.starts_with("http/1.1 204")
-        || head.starts_with("http/1.1 304")
+    for l in &lines {
+        if let Some(v) = l.strip_prefix("content-length:") {
+            let n: usize = v.trim().parse().ok()?;
+            return (b.len() >= end + n).then_some(end + n);
+        }
+    }
+    None
+}
+
+/// Whether `b` is whole answers only, the last of them a final (non-1xx)
+/// one: interim 100 Continue heads are skipped.
+fn complete(b: &[u8]) -> bool {
+    let mut at = 0;
+    let mut last_final = false;
+    while at < b.len() {
+        let Some(n) = answer_len(&b[at..]) else {
+            return false;
+        };
+        last_final = b.get(at + 9) != Some(&b'1');
+        at += n;
+    }
+    last_final
 }
 
 #[derive(Debug, Clone)]
@@ -261,6 +326,16 @@ impl Resp {
 
 /// Parses one HTTP/1.1 answer (Content-Length or chunked or to the end).
 pub fn parse(b: &[u8]) -> Resp {
+    parse_answer(b, false)
+}
+
+/// [`parse`] for the answer to a HEAD request (no body, whatever its
+/// Content-Length says).
+pub fn parse_head(b: &[u8]) -> Resp {
+    parse_answer(b, true)
+}
+
+fn parse_answer(b: &[u8], head_request: bool) -> Resp {
     let end = b
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -283,7 +358,9 @@ pub fn parse(b: &[u8]) -> Resp {
         headers,
         body: Vec::new(),
     };
-    if r.header("Transfer-Encoding") == Some(b"chunked") {
+    if head_request {
+        assert!(rest.is_empty(), "a body after a HEAD answer");
+    } else if r.header("Transfer-Encoding") == Some(b"chunked") {
         let mut body = Vec::new();
         loop {
             let e = rest.windows(2).position(|w| w == b"\r\n").unwrap();
@@ -298,7 +375,12 @@ pub fn parse(b: &[u8]) -> Resp {
         r.body = body;
     } else if let Some(n) = r.header("Content-Length") {
         let n: usize = std::str::from_utf8(n).unwrap().parse().unwrap();
-        r.body = rest[..n.min(rest.len())].to_vec();
+        assert!(
+            rest.len() >= n,
+            "short body: Content-Length {n}, {} bytes",
+            rest.len()
+        );
+        r.body = rest[..n].to_vec();
     } else {
         r.body = rest.to_vec();
     }
@@ -322,7 +404,7 @@ pub fn request(method: &str, path: &str, body: &str, hdr: &[(&str, &str)]) -> Ve
 }
 
 pub fn send(addr: &str, method: &str, path: &str, body: &str, hdr: &[(&str, &str)]) -> Resp {
-    parse(&raw(addr, &request(method, path, body, hdr)))
+    parse(&exchange(addr, &request(method, path, body, hdr)))
 }
 
 /// Go's log lines with the timestamp and loopback ports masked

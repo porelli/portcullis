@@ -892,6 +892,11 @@ jobs:
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       - name: Format check, Clippy, Tests (enroll)
         run: bash .github/ci/rust-crate-check.sh enroll
+      # The image's build: no test-hooks. The step above lints with them on
+      # (--all-targets unifies the dev-dependency's feature into the lib).
+      - name: Clippy without test-hooks (enroll, the release build)
+        working-directory: enroll
+        run: cargo clippy --locked --release --lib --bins -- -D warnings
       # TestLiveCertVault for the Rust operations: the compose Vault pin in
       # dev mode, throwaway, with the real vault/policies/enroll.hcl and
       # scripts/lib/pki.sh's own roles — YubiKey issue, renewal, revoke (a
