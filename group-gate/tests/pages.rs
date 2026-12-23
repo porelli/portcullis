@@ -515,8 +515,14 @@ fn gate_pages_are_script_free() {
     assert_eq!(script_problem("<p class=\"pc-sub\">on, style</p>"), None);
     // The vectors' hostile names (e.g. the ended page's person
     // `javascript:alert(1)`) are escaped text: words, not a URL.
-    assert_eq!(script_problem("<p>Your session as javascript:alert(1) has ended.</p>"), None);
-    assert_eq!(script_problem("<a href=\"https://x/?q=javascript:1\">x</a>"), None);
+    assert_eq!(
+        script_problem("<p>Your session as javascript:alert(1) has ended.</p>"),
+        None
+    );
+    assert_eq!(
+        script_problem("<a href=\"https://x/?q=javascript:1\">x</a>"),
+        None
+    );
 }
 
 /// The markup the shared style replaced: today's portal classes and the
