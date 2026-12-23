@@ -377,14 +377,65 @@ pub fn metrics_never(cfg: &Config) -> Vec<Addr> {
     ]
 }
 
-/// W13: an address is the container's own when a UDP socket binds to it
-/// (port 0, closed at once): what Go's `net.InterfaceAddrs` scan decides,
-/// without walking the interfaces.
+/// Go `localAddrs()` + `metricsAddr`'s membership test: is `ip` one of
+/// this container's interface addresses? Go's list comes from
+/// `net.InterfaceAddrs`, which never holds the unspecified, a multicast
+/// or a broadcast address; a bind probe alone accepts all three (and, with
+/// `ip_nonlocal_bind`, any address), so three checks must all pass:
+///
+/// 1. a unicast address: not 0.0.0.0, not multicast, not 255.255.255.255;
+/// 2. a `/32 host LOCAL` entry of the kernel's local table
+///    (`/proc/net/fib_trie`, this network namespace's): the routes the
+///    kernel adds for each interface address, never a subnet's broadcast
+///    (`/32 link BROADCAST`); unreadable (no /proc, not Linux) = none;
+/// 3. W13's bind probe: a UDP socket binds to it (port 0, closed at once).
+///
+/// Every refusal is Go's "isn't an address of this container" (Go checks
+/// membership last, after loopback and `never`; so does `metrics_addr`).
 pub fn is_local_addr(ip: &Addr) -> bool {
-    match v4(&ip.ip) {
-        Some(a) => std::net::UdpSocket::bind(SocketAddrV4::new(a, 0)).is_ok(),
-        None => false,
+    let Some(a) = v4(&ip.ip) else {
+        return false;
+    };
+    if !is_unicast(a) {
+        return false;
     }
+    let Ok(trie) = std::fs::read_to_string("/proc/net/fib_trie") else {
+        return false;
+    };
+    if !fib_trie_local(&trie).contains(&a) {
+        return false;
+    }
+    std::net::UdpSocket::bind(SocketAddrV4::new(a, 0)).is_ok()
+}
+
+/// Not an address any interface can hold (Go's `InterfaceAddrs` never
+/// lists it): the unspecified, multicast and limited-broadcast addresses.
+pub fn is_unicast(a: Ipv4Addr) -> bool {
+    !(a.is_unspecified() || a.is_multicast() || a.is_broadcast())
+}
+
+/// The addresses of `/proc/net/fib_trie`'s `/32 host LOCAL` entries: each
+/// `|-- <addr>` leaf line names the address its following type lines
+/// describe.
+pub fn fib_trie_local(trie: &str) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    let mut leaf: Option<Ipv4Addr> = None;
+    for line in trie.lines() {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        match t.as_slice() {
+            ["|--", a] => leaf = a.parse().ok(),
+            ["+--", ..] => leaf = None,
+            ["/32", "host", "LOCAL"] => {
+                if let Some(a) = leaf {
+                    if !out.contains(&a) {
+                        out.push(a);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Go `lookupIPs(h)`: the host's IPv4 addresses within 5 s. The error

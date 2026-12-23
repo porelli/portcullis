@@ -306,13 +306,77 @@ fn metrics_addr_rules() {
     }
 }
 
-/// W13's bind probe: loopback is this host's, a documentation address
-/// isn't.
+/// The production membership test (`is_local_addr`): only an interface
+/// address of this network namespace, as Go's `net.InterfaceAddrs`. The
+/// unspecified, multicast and broadcast addresses bind on Linux but are
+/// never interface addresses: Go refuses them ("isn't an address of this
+/// container"), and so does Rust, on every platform.
 #[test]
 fn metrics_bind_probe() {
+    #[cfg(target_os = "linux")]
     assert!(config::is_local_addr(&addr("127.0.0.1")));
-    assert!(!config::is_local_addr(&addr("192.0.2.123")));
-    assert!(!config::is_local_addr(&addr("::1")));
+    for a in [
+        "192.0.2.123",
+        "::1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "239.255.255.250",
+        "255.255.255.255",
+    ] {
+        assert!(!config::is_local_addr(&addr(a)), "{a}: local");
+    }
+    let never: Vec<Addr> = Vec::new();
+    for a in ["0.0.0.0", "224.0.0.1", "255.255.255.255"] {
+        let look = |_: &str| -> Result<Vec<Addr>, String> { Ok(vec![addr(a)]) };
+        assert_eq!(
+            config::metrics_addr("h:9100", &look, &config::is_local_addr, &never),
+            Err("h isn't an address of this container".to_string()),
+            "{a}"
+        );
+    }
+    let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+    for a in ["0.0.0.0", "224.0.0.1", "255.255.255.255"] {
+        assert!(!config::is_unicast(ip(a)), "{a}");
+    }
+    assert!(config::is_unicast(ip("172.17.0.2")));
+}
+
+/// `/proc/net/fib_trie`'s `/32 host LOCAL` leaves are the interface
+/// addresses; a subnet broadcast (`/32 link BROADCAST`), a `/8 host
+/// LOCAL` route and the unicast prefix routes aren't.
+#[test]
+fn fib_trie_local_addresses() {
+    let trie = "Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 0.0.0.0
+        /0 universe UNICAST
+     +-- 127.0.0.0/8 2 0 2
+        +-- 127.0.0.0/31 1 0 0
+           |-- 127.0.0.0
+              /8 host LOCAL
+           |-- 127.0.0.1
+              /32 host LOCAL
+        |-- 127.255.255.255
+           /32 link BROADCAST
+     +-- 172.31.254.0/26 2 0 2
+        +-- 172.31.254.0/30 2 0 2
+           |-- 172.31.254.0
+              /26 link UNICAST
+           |-- 172.31.254.3
+              /32 host LOCAL
+        |-- 172.31.254.63
+           /32 link BROADCAST
+Local:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 172.31.254.3
+        /32 host LOCAL
+";
+    let got: Vec<String> = config::fib_trie_local(trie)
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    assert_eq!(got, ["127.0.0.1", "172.31.254.3"]);
+    assert!(config::fib_trie_local("").is_empty());
 }
 
 /// Go `TestLoadConfigLink`.
