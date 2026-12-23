@@ -17,13 +17,16 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 
 | Go | Rust | Tests |
 |----|------|-------|
-| `main` (main.go): `os.Exit(cli(os.Args[1:], …))`, `os.Args` as bytes | `src/main.rs` `main` (`OsStringExt::into_vec`), `cli::run` | `tests/cli.rs::cli_usage_exit_2` |
-| `cli` (main.go): the `usage` text, help, the unknown-command refusal | `cli::run`, `cli::USAGE` (Task 1); the subcommands fail closed until Task 7 | `tests/cli.rs::cli_usage_exit_2` |
-| `loadConfig`, `edgeLimits`, `linkConfig` (main.go) | `config` — TODO (Task 7) | |
+| `main` (main.go): `os.Exit(cli(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))`, `os.Args` as bytes | `src/main.rs` `main` (`OsStringExt::into_vec`; a non-UTF-8 WG_* value refused for the env-reading commands, class `env-non-utf8`), `cli::run` | `tests/cli.rs::cli_usage_exit_2`, `cli_unknown_command_quotes_invalid_utf8`, `env_non_utf8_refused`, `binary_qr_and_keypair` |
+| `cli` (main.go): usage, help, `genkey`, `genkey-tls`, `link-csr`, `keypair`, `qr`, `healthcheck`, `status`, `providers`, `run`'s config refusals; `envOr`, `genkey`, `providers` | `cli::run(args, stdin, stdout, stderr, getenv)`, `cli::USAGE`, `cli::MAX_QR`; `run` with a valid config refuses ("wg: run: not ported yet", exit 1) until Task 18 | `tests/cli.rs` (`cli_vectors`, `main_usage`, `healthcheck_and_status`, `genkey_writes_in_place_same_inode`, `keypair_never_logs`); vectors `cli.json` (210 cases) from `cli_oracle_test.go`; deny-side `accepted/cli_qr_too_long.json` (2 cases) |
+| `genkeyTLS`, `linkCSR`, `LinkCN` (link_role.go); `x509.MarshalPKCS8PrivateKey` (P-256), `x509.ParsePKCS8PrivateKey` + `parseECPrivateKey` (their acceptance), the `encoding/asn1` subset they use, `CreateCertificateRequest` (CN only) | `cli` (`genkey_tls`, `link_csr`), `goport::pkcs8` (`marshal_p256`, `pem_private_key`, `parse` → `Parsed`), `goport::asn1`, `goport::csr` (`tbs`, `link_csr`, `LINK_CN`, `SIG_ALG`) | `tests/cli.rs` (`linkcsr_key_vectors`: 508 key files, `pkcs8_bytes_match_go`: 10 scalars, `link_csr_structure_matches_go`, `genkey_tls_and_link_csr`); deny-side `accepted/linkcsr_rsa_text.json` (3 cases) |
+| qrterminal `GenerateHalfBlock` + rsc.io/qr `Encode` (one segment, smallest version, level L, mask 0) | `goport::qr` (`half_block`, `modules`) on the `qrcode` crate's codewords / canvas | `tests/cli.rs` (`cli_vectors`: byte-identical to Go's output, `qr_decodes_to_input`: rqrr decodes every output) |
+| `clockNow` (main.go), diffharness.go's file clock | `clock` (`now`, test-hooks `set`, diffharness `WG_DIFF_CLOCK_FILE`; `to_system_time`, `sub_ns` = Go `Time.Sub`) | `tests/cli.rs::cli_vectors` (the pinned clock) |
+| `loadConfig`, `edgeLimits`, `linkConfig`, `metricsAddr`, `metricsNever`, `localAddrs`, `lookupIPs` (main.go); `resolver.Upstreams`; edge's `Default*` | `config` (`load`, `Config`, `metrics_addr`, `metrics_never`, `is_local_addr` = W13's bind probe, `lookup_ipv4`), `resolver::upstreams`, `edge::DEFAULT_*` | `tests/config.rs` (`config_vectors`, `metrics_addr_vectors`, `load_config`, `load_config_pod_mode`, `load_config_link`, `metrics_addr_rules`, `metrics_bind_probe`); vectors `config.json` (3000 environments), `metrics_addr.json` (800 cases) |
 | internal/vpndoc (`ParseAt` / `Parse`, `checkShape`, `validate`, `ParseKey`, `Load`, `Device`, `ProviderOf`, `ProviderByID`, `Fresh`, `Valid`, `BuiltinPeers`, `Watcher`; the package-global `reserved` + `Reserve` → the value `Reserved::new(core)`; `Parse`'s clock → the caller's `now`) | `vpndoc` (`parse_at`, `parse_key`, `load`, `Doc`, `Provider`, `Reserved`, `Watcher`), `watch` (`Stamp::of`, `run`: Go's `statStamp` + the poll loop, shared with linkdoc in Task 6) | `tests/vpndoc.rs`, `tests/watch.rs`; vectors `vpndoc_parse.json` (7354 cases), `vpndoc_lookup.json` (256 documents) from `internal/vpndoc/oracle_test.go`; deny-side `accepted/vpndoc_trailing_close.json` (21 cases), `accepted/vpndoc_duplicate_key_bytes.json` (18 cases) |
 | internal/linkdoc (`Parse`, `checkShape`, `validate`, `parseKey`, `Load`, `PeerByID`, `PeerByAddr`, `RelayByToken`, `Peer.Key` / `Addr`, `PeerAddr`, `ValidInstance`, `IDRe`, `InstanceRe`, `tokenRe`, `TokenSHA256`, `Watcher`, the constants; `Subnet` / `LinkAddr` → `subnet()` / `link_addr()`) | `linkdoc` (`parse`, `load`, `Doc`, `Peer`, `Relay`, `peer_addr`, `valid_id`, `valid_instance`, `valid_token_hash`, `token_sha256`, `Watcher`, `VERSION`, `SUBNET`, `LINK_ADDR`, `MAX_PEERS`, `MAX_RELAYS`, `MAX_SIZE`, …), `watch` | `tests/linkdoc.rs`; vectors `linkdoc_parse.json` (7070 cases), `linkdoc_patterns.json` (1823 strings, 270 addresses) from `internal/linkdoc/oracle_test.go`; deny-side `accepted/linkdoc_trailing_close.json` (20 cases) |
-| internal/status | `status` — TODO (Task 7) | |
-| internal/tunnel | `tunnel` — TODO (keys Task 7, device loop Task 8) | |
+| internal/status (`Write`, `Read`, `CheckDir`, `Run`, `Version`, `Interval`, `MaxAge`, `SharedGID`, the document types; `Time.MarshalJSON`'s strict RFC 3339) | `status` (`write`, `document`, `read`, `parse`, `check_dir`, `run`, `marshal_time`, `Doc`, `Role`, `People`, `Peer`, `Link`, `LinkPeer`, `VERSION`, `INTERVAL`, `MAX_AGE_NS`, `SHARED_GID`) | `tests/status.rs` (`status_json_vectors`, `status_document`, `check_dir`, `people_peers_sorted_by_public_key`, `write_error_texts`); vectors `status_json.json` (400 writes, 648 reads) |
+| internal/tunnel: `GenerateKey`, `PublicKeyOf`, `KeyString` (the rest: Task 8) | `tunnel::{generate_key, clamp, public_key_of, key_string, RngError, KeyError}` (`PublicKeyOf`'s panic → `KeyError`, D23) | `tests/cli.rs::tunnel_keys`, `keypair_never_logs`, `cli_vectors` (keypair / genkey shapes) |
 | (wireguard-go's netstack) | `netstack` — TODO (Task 9) | |
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
@@ -90,9 +93,9 @@ Rust column `TODO` until its task ports it.
 | `TestRewriteCNAMEChain` | TODO |
 | `TestRewriteNilUpstream` | TODO |
 | `TestRewriteTable` | TODO |
-| `TestCheckDir` | TODO |
-| `TestStatusDocument` | TODO |
-| `TestKeys` | TODO |
+| `TestCheckDir` | `tests/status.rs::check_dir` |
+| `TestStatusDocument` | `tests/status.rs::status_document` (+ `status_json_vectors`, `people_peers_sorted_by_public_key`) |
+| `TestKeys` | PARTIAL (Task 7: the keys) `tests/cli.rs::tunnel_keys`; `New`'s IPv6 refusal is Task 8 |
 | `TestSyncPeersDiff` | TODO |
 | `TestTunnelRoundTrip` | TODO |
 | `TestTwoStacksIsolated` | TODO |
@@ -106,14 +109,14 @@ Rust column `TODO` until its task ports it.
 | `TestStaleAfterRules` | `tests/vpndoc.rs::test_stale_after_rules` |
 | `TestVectors` | `tests/vpndoc.rs::test_vectors` (+ `vpndoc_parse_vectors`, `vpndoc_lookup_vectors`, `deny_side_classes_pinned`, `errors_name_paths_never_values`) |
 | `TestWatcher` | vpndoc's: `tests/watch.rs::test_watcher` (+ `stamp_missing_error_and_change`, `run_first_poll_and_changes_only`); linkdoc's: `tests/linkdoc.rs::test_watcher` |
-| `TestGenkeyTLSAndLinkCSR` | TODO |
-| `TestHealthcheckAndStatus` | TODO |
+| `TestGenkeyTLSAndLinkCSR` | `tests/cli.rs::genkey_tls_and_link_csr` (+ `linkcsr_key_vectors`, `pkcs8_bytes_match_go`, `link_csr_structure_matches_go`) |
+| `TestHealthcheckAndStatus` | `tests/cli.rs::healthcheck_and_status` (+ `cli_vectors`' status-file cases on the pinned clock) |
 | `TestLinkRoleStatus` | TODO |
-| `TestLoadConfig` | TODO |
-| `TestLoadConfigLink` | TODO |
-| `TestLoadConfigPodMode` | TODO |
-| `TestMainUsage` | PARTIAL (Task 7: the subcommands' argv checks, keypair, genkey) `tests/cli.rs::cli_usage_exit_2` |
-| `TestMetricsAddr` | TODO |
+| `TestLoadConfig` | `tests/config.rs::load_config` (+ `config_vectors`) |
+| `TestLoadConfigLink` | `tests/config.rs::load_config_link` |
+| `TestLoadConfigPodMode` | `tests/config.rs::load_config_pod_mode` |
+| `TestMainUsage` | `tests/cli.rs::main_usage` (+ `cli_usage_exit_2`, `cli_vectors`, `qr_decodes_to_input`, `genkey_writes_in_place_same_inode`, `keypair_never_logs`) |
+| `TestMetricsAddr` | `tests/config.rs::metrics_addr_rules` (+ `metrics_addr_vectors`, `metrics_bind_probe`) |
 | `TestServeEndToEnd` | TODO |
 | `TestStatusEndpoint` | TODO |
 | `TestStatusPortBounds` | TODO |
@@ -196,6 +199,45 @@ accepts, controller ruling) are listed here as each task records them.
     pinned answers; `deny_side_trailing_close_pinned` replays them; no Hub
     vector (`tests/link_json_vectors.json`) is touched
     (`test_link_doc_vectors`: every one gets exactly Go's answer).
+
+- **`qr-too-long`** (Task 7, D23).
+  - *Input:* `wg qr` with 1–4096 bytes that no version-40 QR code holds at
+    level L in rsc.io/qr's one-segment encoding (e.g. 2954 or 4096 bytes
+    of `x`).
+  - *Go:* `qr.Encode` fails and qrterminal dereferences the nil code: a
+    runtime panic (exit 2, a goroutine trace on stderr, nothing on stdout).
+  - *Rust:* `wg qr: the text is too long for a QR code`, exit 2, nothing
+    on stdout.
+  - *Why:* no panics (spec "Panics and hangs"); same exit code, no output.
+  - *Pinned:* `tests/vectors/accepted/cli_qr_too_long.json` (2 cases);
+    `tests/cli.rs::cli_vectors` requires Go's panics to be exactly these.
+- **`linkcsr-rsa-text`** (Task 7).
+  - *Input:* `wg link-csr` with a PRIVATE KEY block whose PKCS#8 envelope
+    parses and names rsaEncryption but whose PKCS#1 key Go's
+    `ParsePKCS1PrivateKey` refuses.
+  - *Go:* "the TLS key file holds no PKCS#8 key (run wg genkey-tls)".
+  - *Rust:* "the TLS key isn't a P-256 key" (Go's RSA parser and key
+    validation aren't ported: any RSA envelope is "another key type").
+    Both exit 1 with nothing on stdout: refused either way, only the text
+    differs. Every other key type (ECDSA P-224/256/384/521, Ed25519,
+    X25519, ML-DSA-44/65/87) follows Go's checks exactly, and only a P-256
+    key Go accepts gets a CSR.
+  - *Pinned:* `tests/vectors/accepted/linkcsr_rsa_text.json` (3 cases);
+    `tests/cli.rs::linkcsr_key_vectors` requires every differing case to
+    be pinned.
+- **`env-non-utf8`** (Task 7).
+  - *Input:* a WG_* environment variable whose value isn't UTF-8, with
+    `link-csr`, `healthcheck`, `status`, `providers` or `run`.
+  - *Go:* uses the bytes (a path, or a value the config then refuses).
+  - *Rust:* `wg: <name> must be valid UTF-8`, exit 2, before the command
+    runs (the config and paths are `String`s); the other commands don't
+    read the environment and run as Go's.
+  - *Pinned:* `tests/cli.rs::env_non_utf8_refused` (not reachable through
+    the oracle: Go's `getenv` hook takes strings).
+- **`keypair-public-key`** (Task 7, D23): Go's `PublicKeyOf` panics on a
+  low-order X25519 result; Rust returns `KeyError` ("wg keypair: deriving
+  the public key failed", exit 1). Unreachable with a clamped key (the
+  base point has prime order); no vector.
 
 Not tightened (controller ruling 2026-12-23, Go already refuses or the
 ruling says keep): two link.json peers whose keys decode to the same 32
@@ -301,7 +343,40 @@ listed here in Task 8. None yet.
   2000`; every listener has `ReadHeaderTimeout` 10 s. Go has none. (Tasks 9,
   10, 15.)
 - **D23** Go's panic sites (RNG failure, `PublicKeyOf`) become errors,
-  recorded as deny-side. (Task 7.)
+  recorded as deny-side. (Task 7: `tunnel::KeyError`, classes
+  `keypair-public-key` and `qr-too-long` above.)
+- **D18** `status.json`'s people peers are written sorted by public key
+  (bytes; Go writes the role's map order, of which this is one).
+  `status::document`; `tests/status.rs::people_peers_sorted_by_public_key`.
+  The oracle sorts its peers the same way, so `status_json.json` compares
+  byte for byte. Link peers keep the caller's order (Task 15 gives it).
+- **D17** `wg qr` must decode to its input with qrterminal's rendering:
+  the port is in fact byte-identical to Go's output on every vector input
+  (`cli_vectors`), and `qr_decodes_to_input` decodes every output with
+  rqrr.
+- **Task 7, status.json:** a failed `close(2)` of the temp file isn't
+  observed (Rust drops the `File`; Go's `f.Close()` error would skip the
+  rename). The rename still happens only after a complete write and
+  fchmod. Write's error texts are Go's (`createtemp <dir>/.status-*.json:
+  …`, `write …`, `chmod …`, `rename <tmp> <path>: …`) with Linux errno
+  texts; only `on_err` sees them.
+- **Task 7, link-csr's signature:** RFC 6979 (deterministic) ECDSA where
+  Go's is randomised; both verify against the same TBS, which is Go's byte
+  for byte (`link_csr_structure_matches_go`).
+- **Task 7, `WG_METRICS` lookups** (W13, D13): `config::lookup_ipv4` is
+  `tokio::net::lookup_host` (5 s); its errors are "lookup <h>: no such
+  host" / "lookup <h>: i/o timeout", not Go's resolver texts, and a
+  name's addresses come from the system resolver as Go's cgo-less
+  resolver would read /etc/hosts and the DNS. Every error refuses the
+  start alike. `config::is_local_addr` is a bind probe (UDP, port 0)
+  instead of walking the interface addresses: it accepts exactly the
+  addresses the container can bind.
+- **Task 7, `run`:** a valid configuration is refused ("wg: run: not
+  ported yet", exit 1) until `serve` is ported (Task 18). The refusal
+  texts and exit 2 of an invalid configuration are Go's (`cli_vectors`).
+- **Task 7, the diffharness clock** is read only when a command asks for
+  the time (`clock::now`), but its absence is fatal at start as in Go's
+  `init` (`main.rs`).
 - **D24** One new metric, `wg_panics_total{task}`, from the supervisors and
   the handlers' `catch_unwind`; absent from Go's vectors. (Tasks 14, 18.)
 

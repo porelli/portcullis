@@ -18,6 +18,7 @@ pub use gocompat;
 // The modules mirror the Go packages (design "wg → Modules"); each stub
 // names the task that ports it.
 pub mod cli;
+pub mod clock;
 pub mod config;
 pub mod edge;
 pub mod edge_listeners;

@@ -1,0 +1,9 @@
+{
+  "class": "linkcsr-rsa-text",
+  "rule": "wg link-csr with a PRIVATE KEY block whose PKCS#8 envelope parses, names rsaEncryption, and holds a PKCS#1 key Go's ParsePKCS1PrivateKey refuses: Go says the file holds no PKCS#8 key; Rust doesn't port Go's RSA parser and says the key isn't a P-256 key. Both exit 1 and print nothing on stdout: a refusal either way, only the text differs. The inputs are the cli.json linkcsr_keys cases of these names (Go's answer recorded there); tests/cli.rs requires every differing case to be pinned here.",
+  "cases": [
+    {"name": "rsa broken", "go_stderr": "wg link-csr: the TLS key file holds no PKCS#8 key (run wg genkey-tls)\n", "rust_stderr": "wg link-csr: the TLS key isn't a P-256 key\n"},
+    {"name": "rsa garbage", "go_stderr": "wg link-csr: the TLS key file holds no PKCS#8 key (run wg genkey-tls)\n", "rust_stderr": "wg link-csr: the TLS key isn't a P-256 key\n"},
+    {"name": "rsa not der", "go_stderr": "wg link-csr: the TLS key file holds no PKCS#8 key (run wg genkey-tls)\n", "rust_stderr": "wg link-csr: the TLS key isn't a P-256 key\n"}
+  ]
+}

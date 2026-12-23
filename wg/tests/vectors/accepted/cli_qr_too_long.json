@@ -1,0 +1,8 @@
+{
+  "class": "qr-too-long",
+  "rule": "wg qr with 1-4096 bytes that no version-40 QR code holds at level L in rsc.io/qr's single-segment encoding (numeric, alphanumeric or bytes): rsc.io/qr's Encode fails and qrterminal dereferences the nil code, so Go panics (exit 2 from the runtime, a goroutine trace on stderr, nothing on stdout). Rust refuses with its own text and exit 2, nothing on stdout. The inputs are the cli.json cases named here (\"<case name> <stdin length>\", Go's panic recorded there); tests/cli.rs requires Go's panics to be exactly these.",
+  "cases": [
+    {"name": "qr 2954", "go": "panic", "rust_exit": 2, "rust_stderr": "wg qr: the text is too long for a QR code\n"},
+    {"name": "qr 4096", "go": "panic", "rust_exit": 2, "rust_stderr": "wg qr: the text is too long for a QR code\n"}
+  ]
+}
