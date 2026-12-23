@@ -889,6 +889,14 @@ fn sign_lies(fp: &FakePki) -> Vec<SignLieCase> {
         ),
         c("no extended key usage", lie(|t| t.opts.eku = None), CLIENT),
         c("a CA certificate", lie(|t| t.opts.leaf_ca = true), CLIENT),
+    ]
+    .into_iter()
+    .chain(
+        pki::client_shape_lies()
+            .into_iter()
+            .map(|(name, l)| c(name, Some(l), CLIENT)),
+    )
+    .chain(vec![
         c(
             "an extra DNS name",
             lie(|t| t.dns.push("evil.example.org".into())),
@@ -963,7 +971,8 @@ fn sign_lies(fp: &FakePki) -> Vec<SignLieCase> {
             serial: Some("-"),
             text: SERIAL,
         },
-    ]
+    ])
+    .collect()
 }
 
 /// TestSignOnRefusesVaultLies, the browser half: every client-role lie on
@@ -974,7 +983,7 @@ fn sign_lies(fp: &FakePki) -> Vec<SignLieCase> {
 fn browser_cert_vault_lies() {
     let t = world(None);
     let lies = sign_lies(&t.fp);
-    assert_eq!(lies.len(), 21);
+    assert_eq!(lies.len(), 29);
     for c in &lies {
         {
             let mut st = t.fp.st.lock().unwrap();

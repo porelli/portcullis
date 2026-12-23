@@ -101,8 +101,8 @@ use std::sync::OnceLock;
 use gocompat::gotime::Time;
 
 use crate::certapi::{vault_write, OpCtx, OpError};
-use crate::csr::{client_leaf, issued_by, same_key};
-use crate::nodes::{ca_leaf, exact_eku};
+use crate::csr::{issued_by, same_key};
+use crate::nodes::{ca_leaf, client_role_leaf, exact_eku};
 use crate::self_renew::cert_serial;
 use crate::vault_auth::{Clock, VaultAuth};
 
@@ -162,7 +162,7 @@ pub struct SignWant<'a> {
     /// The mount's own CA (`caCert`): the leaf must be `issued_by` it.
     /// `None` = Go's nil (refused before the sign).
     pub ca: Option<&'a Cert>,
-    /// The client-cert / browser-cert roles' shape: `client_leaf` and
+    /// The client-cert / browser-cert roles' shape: `client_role_leaf` and
     /// exactly the SANs those roles make (`vault_cn_san`).
     pub client: bool,
     /// A node role's shape (nodes.rs): not a CA (`ca_leaf`) and exactly
@@ -213,15 +213,25 @@ pub fn vault_cn_san(leaf: &Cert, cn: &str) -> bool {
     else {
         return false;
     };
+    if !re.is_match(cn.as_bytes()) {
+        return !leaf
+            .extensions
+            .iter()
+            .any(|e| e.id.is(&OID_SUBJECT_ALT_NAME));
+    }
+    vault_dns_san(leaf, cn)
+}
+
+/// Go `vaultDNSSAN` (browsercert.go): `leaf` has exactly one SAN
+/// extension, not critical, holding only `DNS:<dns>` (the raw extension
+/// compared).
+pub fn vault_dns_san(leaf: &Cert, dns: &str) -> bool {
     let san: Vec<&gocompat::x509::Extension> = leaf
         .extensions
         .iter()
         .filter(|e| e.id.is(&OID_SUBJECT_ALT_NAME))
         .collect();
-    if !re.is_match(cn.as_bytes()) {
-        return san.is_empty();
-    }
-    let want = dns_general_names(cn.as_bytes());
+    let want = dns_general_names(dns.as_bytes());
     matches!(san.as_slice(), [e] if !e.critical && e.value == want)
 }
 
@@ -334,7 +344,7 @@ pub async fn sign_on(
             "vault sign on {mount}: the certificate isn't issued by {mount}'s CA"
         )));
     }
-    if want.client && !client_leaf(&leaf) {
+    if want.client && !client_role_leaf(&leaf) {
         return Err(OpError::failed(format!(
             "vault sign on {mount}: the certificate isn't a client certificate"
         )));

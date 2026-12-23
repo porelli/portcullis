@@ -177,7 +177,7 @@ pub struct LeafOpts {
     pub leaf_ca: bool,
     /// The SAN extension as (critical, raw value), replacing `dns`.
     pub san: Option<(bool, Vec<u8>)>,
-    /// The key usage BIT STRING's contents; `None` = digitalSignature.
+    /// The key usage BIT STRING's contents; `None` = Vault's 0x15.
     pub key_usage: Option<Vec<u8>>,
     /// A basicConstraints extension as (critical, raw value).
     pub basic_constraints: Option<(bool, Vec<u8>)>,
@@ -216,7 +216,9 @@ pub fn cert_with(c: &CertSpec, signer: &SigningKey, o: &LeafOpts) -> Vec<u8> {
         exts.push(ext(&[2, 5, 29, 19], true, &seq(&[&tlv(0x01, &[0xff])])));
         exts.push(ext(&[2, 5, 29, 15], true, &tlv(0x03, &[0x01, 0x06])));
     } else {
-        let ku = o.key_usage.clone().unwrap_or_else(|| vec![0x07, 0x80]);
+        // Vault 2.2.2's 0x15: digitalSignature, keyEncipherment,
+        // keyAgreement (the live tests measure it).
+        let ku = o.key_usage.clone().unwrap_or_else(|| vec![0x03, 0xa8]);
         exts.push(ext(&[2, 5, 29, 15], true, &tlv(0x03, &ku)));
         if o.leaf_ca {
             exts.push(ext(&[2, 5, 29, 19], true, &seq(&[&tlv(0x01, &[0xff])])));
@@ -423,6 +425,54 @@ pub struct SignTmpl {
 }
 
 pub type SignLie = Arc<dyn Fn(&mut SignTmpl) + Send + Sync>;
+
+/// vaultlies_test.go's client-shape lies beyond the first five (server
+/// only, client and server, Any beside, no EKU, CA:true): what the
+/// client roles must not take since a client leaf must be a non-CA leaf
+/// with exactly client auth. Each is "the certificate isn't a client
+/// certificate".
+pub fn client_shape_lies() -> Vec<(&'static str, SignLie)> {
+    fn l(f: impl Fn(&mut SignTmpl) + Send + Sync + 'static) -> SignLie {
+        Arc::new(f)
+    }
+    let eku = |e: &[&[u64]]| Some(e.iter().map(|o| o.to_vec()).collect::<Vec<_>>());
+    let (code, email, unknown, twice, any) = (
+        eku(&[EKU_CLIENT, &[1, 3, 6, 1, 5, 5, 7, 3, 3]]),
+        eku(&[EKU_CLIENT, &[1, 3, 6, 1, 5, 5, 7, 3, 4]]),
+        eku(&[EKU_CLIENT, &[1, 2, 3, 4]]),
+        eku(&[EKU_CLIENT, EKU_CLIENT]),
+        eku(&[EKU_ANY]),
+    );
+    vec![
+        // BIT STRING: digitalSignature | keyCertSign, | cRLSign.
+        (
+            "keyCertSign",
+            l(|t| t.opts.key_usage = Some(vec![0x02, 0x84])),
+        ),
+        ("cRLSign", l(|t| t.opts.key_usage = Some(vec![0x01, 0x82]))),
+        (
+            "code signing beside client auth",
+            l(move |t| t.opts.eku = code.clone()),
+        ),
+        (
+            "email protection beside client auth",
+            l(move |t| t.opts.eku = email.clone()),
+        ),
+        (
+            "an unknown extended key usage",
+            l(move |t| t.opts.eku = unknown.clone()),
+        ),
+        ("client auth twice", l(move |t| t.opts.eku = twice.clone())),
+        (
+            "any extended key usage only",
+            l(move |t| t.opts.eku = any.clone()),
+        ),
+        (
+            "an empty extended key usage",
+            l(|t| t.opts.eku = Some(vec![])),
+        ),
+    ]
+}
 
 pub struct Issued {
     pub der: Vec<u8>,

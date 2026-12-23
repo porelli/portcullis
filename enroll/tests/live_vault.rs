@@ -49,7 +49,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use enroll::browsercert::{
-    issue_browser_cert, vault_cn_san, MOUNT_BROWSER, MOUNT_YUBIKEY, VAULT_HOSTNAME_RE,
+    issue_browser_cert, vault_cn_san, vault_dns_san, MOUNT_BROWSER, MOUNT_YUBIKEY,
+    VAULT_HOSTNAME_RE,
 };
 use enroll::certapi::{
     issue_yubikey_cert, parse_presented, renew_yubikey_cert, revoke_cert, revoke_confirmed,
@@ -59,11 +60,12 @@ use enroll::gocompat::gotime::format_rfc3339;
 use enroll::gocompat::http::server::Ctx;
 use enroll::gocompat::json::{Number, Value};
 use enroll::gocompat::x509::{
-    EXT_KEY_USAGE_CLIENT_AUTH, EXT_KEY_USAGE_SERVER_AUTH, KEY_USAGE_CERT_SIGN,
+    parse_certificate, EXT_KEY_USAGE_CLIENT_AUTH, EXT_KEY_USAGE_SERVER_AUTH, KEY_USAGE_CERT_SIGN,
 };
 use enroll::ldap::{BoxFut, LdapError, User, UserLookup};
 use enroll::nodes::{
-    ca_leaf, exact_eku, node_role_eku, revoke_node_cert, sign_node_cert, MOUNT_NODE,
+    ca_leaf, client_role_leaf, exact_eku, node_role_eku, revoke_node_cert, sign_node_cert,
+    MOUNT_NODE,
 };
 use enroll::self_renew::lookup_issued;
 use enroll::vault::{Secret, Token, Vault};
@@ -621,12 +623,23 @@ async fn live(addr: String, tok: Token) {
             vault_cn_san(&leaf, u),
             "{u}: vault_cn_san refuses Vault's SANs"
         );
+        assert!(
+            client_role_leaf(&leaf) && !leaf.basic_constraints_valid,
+            "{u}: basicConstraints {} CA {}, key usage {:#x}, EKU {:?}",
+            leaf.basic_constraints_valid,
+            leaf.is_ca,
+            leaf.key_usage,
+            leaf.ext_key_usage
+        );
         println!(
-            "issued {} for {u}: DNS SANs {:?}, {} – {}",
+            "issued {} for {u}: DNS SANs {:?}, {} – {}; basicConstraints {}, key usage {:#x}, EKU {:?}",
             res.serial,
             leaf.dns_names,
             format_rfc3339(leaf.not_before),
-            format_rfc3339(leaf.not_after)
+            format_rfc3339(leaf.not_after),
+            leaf.basic_constraints_valid,
+            leaf.key_usage,
+            leaf.ext_key_usage
         );
     }
     let cur = must(
@@ -636,6 +649,13 @@ async fn live(addr: String, tok: Token) {
     let renewed = must(
         renew_yubikey_cert(&cfg, &op(), "alice", &cur.pem, &csr_pem("alice", &k)).await,
         "renew",
+    );
+    let rl = parse_presented(renewed.pem.as_bytes()).unwrap_or_else(|e| panic!("renewed PEM: {e}"));
+    assert!(
+        client_role_leaf(&rl) && vault_cn_san(&rl, "alice"),
+        "renewed leaf: {:?} {:?}",
+        rl.ext_key_usage,
+        rl.dns_names
     );
     let ic = must(
         lookup_issued(&auth, &op(), MOUNT_YUBIKEY, &cur.serial).await,
@@ -755,6 +775,24 @@ async fn live(addr: String, tok: Token) {
     let d = support::p12::decode(b.p12.as_ref().unwrap(), &b.password)
         .unwrap_or_else(|e| panic!("the browser .p12 doesn't decode: {e}"));
     assert_eq!(d.certs.len(), 3, "the .p12's certificates");
+    let bic = must(
+        lookup_issued(&auth, &op(), MOUNT_BROWSER, &b.serial).await,
+        "browser lookup",
+    )
+    .expect("the browser certificate is stored");
+    let bl = parse_certificate(&bic.der).expect("the browser leaf parses");
+    assert!(
+        client_role_leaf(&bl) && vault_cn_san(&bl, "alice") && !bl.basic_constraints_valid,
+        "browser leaf: basicConstraints {} key usage {:#x} EKU {:?} DNS {:?}",
+        bl.basic_constraints_valid,
+        bl.key_usage,
+        bl.ext_key_usage,
+        bl.dns_names
+    );
+    println!(
+        "browser leaf: DNS SANs {:?}, basicConstraints {}, key usage {:#x}, EKU {:?}",
+        bl.dns_names, bl.basic_constraints_valid, bl.key_usage, bl.ext_key_usage
+    );
     must(
         revoke_cert(&cfg, &op(), "alice", &b.serial).await,
         "browser revoke",
@@ -817,9 +855,31 @@ async fn live(addr: String, tok: Token) {
             leaf.ext_key_usage,
             leaf.unknown_ext_key_usage.len()
         );
+        let want_san = if role == "node-nodeadm" {
+            "nodeadm.portcullis-nodeadm.svc"
+        } else {
+            cn
+        };
+        assert!(
+            vault_dns_san(&leaf, want_san)
+                && leaf.dns_names == [want_san]
+                && leaf.ip_addresses.is_empty()
+                && leaf.uris.is_empty()
+                && leaf.email_addresses.is_empty()
+                && !leaf.basic_constraints_valid,
+            "node {role}: SANs dns {:?} ip {:?} uri {:?} email {:?}, want only DNS:{want_san}",
+            leaf.dns_names,
+            leaf.ip_addresses,
+            leaf.uris,
+            leaf.email_addresses
+        );
         println!(
-            "node {role}: basicConstraints {} CA {}, key usage {:#x}, EKU {:?}",
-            leaf.basic_constraints_valid, leaf.is_ca, leaf.key_usage, leaf.ext_key_usage
+            "node {role}: DNS SANs {:?}, basicConstraints {} CA {}, key usage {:#x}, EKU {:?}",
+            leaf.dns_names,
+            leaf.basic_constraints_valid,
+            leaf.is_ca,
+            leaf.key_usage,
+            leaf.ext_key_usage
         );
         if role == "node-worker" {
             must(

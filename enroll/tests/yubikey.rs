@@ -1120,6 +1120,19 @@ fn sign_lies(fp: &FakePki) -> Vec<SignLieCase> {
             serial: None,
             text: "the certificate isn't a client certificate",
         },
+    ]
+    .into_iter()
+    .chain(
+        pki::client_shape_lies()
+            .into_iter()
+            .map(|(name, l)| SignLieCase {
+                name,
+                lie: Some(l),
+                serial: None,
+                text: "the certificate isn't a client certificate",
+            }),
+    )
+    .chain(vec![
         SignLieCase {
             name: "an extra DNS name",
             lie: lie(|t| t.dns.push("evil.example.org".into())),
@@ -1207,7 +1220,8 @@ fn sign_lies(fp: &FakePki) -> Vec<SignLieCase> {
             serial: Some("-"),
             text: "serial_number isn't the certificate's",
         },
-    ]
+    ])
+    .collect()
 }
 
 fn set_sign_lie(fp: &FakePki, c: &SignLieCase) {
@@ -1228,7 +1242,7 @@ fn sign_on_refuses_vault_lies() {
     let (cur, _) =
         s.fp.issue(MOUNT_YUBIKEY, "alice", Some(&spki(&k)), hours(24), false);
     let lies = sign_lies(&s.fp);
-    assert_eq!(lies.len(), 21);
+    assert_eq!(lies.len(), 29);
     for c in &lies {
         set_sign_lie(&s.fp, c);
         s.t.logs.0.lock().unwrap().clear();

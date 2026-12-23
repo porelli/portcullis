@@ -34,7 +34,7 @@ use gocompat::x509::{
 };
 use zeroize::Zeroizing;
 
-use crate::browsercert::{sign_on, SignWant};
+use crate::browsercert::{sign_on, vault_cn_san, vault_dns_san, SignWant};
 pub use crate::certapi::node_authorized;
 use crate::certapi::{
     action_failed, ca_cert, decode_action, err_cert_expired, err_revoke_unconfirmed,
@@ -88,10 +88,23 @@ pub fn node_role_eku(role: &str) -> Option<&'static [i32]> {
     }
 }
 
+/// Go `x509.KeyUsageCRLSign` (gocompat names only keyCertSign).
+const KEY_USAGE_CRL_SIGN: i32 = 64;
+
 /// Go `caLeaf` (nodes.go): `c` could act as a CA — basicConstraints
-/// CA:true, or keyCertSign in its key usage.
+/// CA:true, or keyCertSign or cRLSign in its key usage.
 pub fn ca_leaf(c: &Cert) -> bool {
-    c.is_ca || c.key_usage & KEY_USAGE_CERT_SIGN != 0
+    c.is_ca || c.key_usage & (KEY_USAGE_CERT_SIGN | KEY_USAGE_CRL_SIGN) != 0
+}
+
+/// Go `clientRoleLeaf` (nodes.go): what the client-cert and browser-cert
+/// roles issue, as `sign_on` checks Vault's answer — a CN, not a CA
+/// (`ca_leaf`) and exactly client auth (`exact_eku`). Stricter than
+/// `client_leaf`, which the listing and the revoke keep, so a stored
+/// leaf Vault signed but `sign_on` refused stays visible to its user and
+/// revocable.
+pub fn client_role_leaf(c: &Cert) -> bool {
+    !c.subject.common_name.is_empty() && !ca_leaf(c) && exact_eku(c, &[EXT_KEY_USAGE_CLIENT_AUTH])
 }
 
 /// Go `exactEKU` (nodes.go): `c`'s extended key usages are exactly `want`
@@ -309,8 +322,8 @@ fn pem_cert(der: &[u8]) -> String {
 /// `exclude_cn_from_sans`), the answer checked by `sign_on` (issuer =
 /// pki_node's CA, not a CA and exactly the role's extended key usages
 /// (`node_role_eku`), validity, serial; no client shape) and here: no IP,
-/// URI or email SAN, the DNS SANs none or exactly `[cn]`
-/// (`[NODEADM_SAN]`, and required, for node-nodeadm).
+/// exactly the role's SANs (`vault_cn_san` of the CN, node-nodeadm
+/// `vault_dns_san` of `NODEADM_SAN`).
 pub async fn sign_node_cert(
     cfg: &CertConfig,
     ctx: &OpCtx,
@@ -330,15 +343,12 @@ pub async fn sign_node_cert(
     };
     let ca = ca_cert(cfg, ctx, MOUNT_NODE).await?;
     let mut extra: Vec<(&str, &[u8])> = Vec::new();
-    let want_dns: Vec<String> = if role == ROLE_NODE_NODEADM {
+    if role == ROLE_NODE_NODEADM {
         // Its serving name is its one SAN (the Hub and the front door
         // verify it); enroll's policy admits exactly these two values.
         extra.push(("alt_names", NODEADM_SAN.as_bytes()));
         extra.push(("exclude_cn_from_sans", &b"true"[..]));
-        vec![NODEADM_SAN.to_string()]
-    } else {
-        vec![cn.to_string()]
-    };
+    }
     let signed = sign_on(
         &cfg.vault,
         &cfg.clock,
@@ -358,12 +368,15 @@ pub async fn sign_node_cert(
     )
     .await?;
     let leaf = &signed.leaf;
-    if !leaf.ip_addresses.is_empty()
-        || !leaf.uris.is_empty()
-        || !leaf.email_addresses.is_empty()
-        || (!leaf.dns_names.is_empty() && leaf.dns_names != want_dns)
-        || (role == ROLE_NODE_NODEADM && leaf.dns_names != want_dns)
-    {
+    // Exactly the role's SANs: one non-critical SAN extension holding
+    // only DNS:<cn> (Vault adds the CN, a hostname for every node role),
+    // or for node-nodeadm only DNS:nodeadm.portcullis-nodeadm.svc.
+    let san_ok = if role == ROLE_NODE_NODEADM {
+        vault_dns_san(leaf, NODEADM_SAN)
+    } else {
+        vault_cn_san(leaf, cn)
+    };
+    if !san_ok {
         return Err(OpError::failed(format!(
             "vault sign on {MOUNT_NODE}: the certificate names other alternative names"
         )));

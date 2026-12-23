@@ -932,6 +932,12 @@ fn node_shape_lies(server: bool) -> Vec<Lie> {
             }),
             ca,
         ),
+        // BIT STRING: digitalSignature | cRLSign.
+        lie(
+            "cRLSign",
+            sign_lie(|t| t.opts.key_usage = Some(vec![0x01, 0x82])),
+            ca,
+        ),
         lie("server auth only", eku(Some(vec![srv()])), usage),
         lie("the other role shape", eku(Some(other)), usage),
         lie(
@@ -953,6 +959,70 @@ fn node_shape_lies(server: bool) -> Vec<Lie> {
         lie("client auth twice", eku(with(pki::EKU_CLIENT)), usage),
         lie("no extended key usage", eku(None), usage),
         lie("an empty extended key usage", eku(Some(vec![])), usage),
+    ]
+}
+
+/// vaultlies_test.go's `nodeSANLies`: anything but one non-critical SAN
+/// extension holding only DNS:<san> (the CN, or node-nodeadm's alt name).
+fn node_san_lies(cn: &'static str, san: &'static str) -> Vec<Lie> {
+    let text = "the certificate names other alternative names";
+    let dns = |n: &str| pki::tlv(0x82, n.as_bytes());
+    let names = |parts: &[Vec<u8>]| {
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        pki::seq(&refs)
+    };
+    let other = pki::tlv(
+        0xa0,
+        &[
+            pki::oid(&[1, 2, 3, 4]),
+            pki::tlv(0xa0, &pki::tlv(0x0c, b"x")),
+        ]
+        .concat(),
+    );
+    let raw =
+        |critical: bool, v: Vec<u8>| sign_lie(move |t| t.opts.san = Some((critical, v.clone())));
+    let lie = |name: &'static str, l: Option<pki::SignLie>| Lie {
+        name,
+        lie: l,
+        serial: None,
+        text,
+    };
+    vec![
+        lie("no SAN", sign_lie(|t| t.dns.clear())),
+        lie(
+            "an extra DNS name",
+            sign_lie(|t| t.dns.push("evil.example.org".into())),
+        ),
+        lie(
+            "another DNS name only",
+            sign_lie(|t| t.dns = vec!["evil.example.org".into()]),
+        ),
+        lie(
+            "the CN beside",
+            sign_lie(move |t| t.dns = vec![san.into(), cn.into()]),
+        ),
+        lie(
+            "the name in upper case",
+            sign_lie(move |t| t.dns = vec![san.to_uppercase()]),
+        ),
+        lie(
+            "an IP name beside",
+            raw(false, names(&[dns(san), pki::tlv(0x87, &[10, 0, 0, 1])])),
+        ),
+        lie(
+            "a URI name beside",
+            raw(false, names(&[dns(san), pki::tlv(0x86, b"spiffe://x")])),
+        ),
+        lie(
+            "an email name beside",
+            raw(false, names(&[dns(san), pki::tlv(0x81, b"a@example.org")])),
+        ),
+        lie(
+            "an otherName only",
+            raw(false, names(std::slice::from_ref(&other))),
+        ),
+        lie("an otherName beside", raw(false, names(&[dns(san), other]))),
+        lie("a critical SAN extension", raw(true, names(&[dns(san)]))),
     ]
 }
 
@@ -1027,7 +1097,13 @@ fn node_sign_refuses_vault_lies() {
     let s = service();
     let rt = runtime();
     for (role, cn, nodeadm, server) in NODE_ROLES {
+        let san = if role == "node-nodeadm" {
+            "nodeadm.portcullis-nodeadm.svc"
+        } else {
+            cn
+        };
         let mut lies = node_shape_lies(server);
+        lies.extend(node_san_lies(cn, san));
         lies.extend(node_generic_lies(&s));
         for l in &lies {
             {
