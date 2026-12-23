@@ -93,6 +93,10 @@ var oracleGenerators = []oracleGen{
 	{"gocompat_netip_wg", generateNetipWG},
 	{"gocompat_duration_string", generateDurationString},
 	{"gocompat_proxyproto_read", generateProxyprotoRead},
+	{"config", generateConfig},
+	{"metrics_addr", generateMetricsAddr},
+	{"cli", generateCLI},
+	{"status_json", generateStatusJSON},
 }
 
 // oracleRoute decides where a run writes: root (wg's own vectors go to
