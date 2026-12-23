@@ -169,6 +169,8 @@ _pki_write_node_roles
         .arg("-c")
         .arg(script)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
+        // The root token never reaches the shell.
+        .env_remove("PORTCULLIS_VAULT_LIVE_TOKEN")
         .env("REC", &rec)
         .env("CLIENT_CERT_TTL", "720h")
         .output()
