@@ -207,12 +207,19 @@ func TestLiveCertVault(t *testing.T) {
 		if !slices.Equal(leaf.DNSNames, wantDNS) || len(leaf.EmailAddresses)+len(leaf.IPAddresses)+len(leaf.URIs) != 0 {
 			t.Errorf("%s: SANs dns %q email %q ip %v uri %v, want dns %q", u, leaf.DNSNames, leaf.EmailAddresses, leaf.IPAddresses, leaf.URIs, wantDNS)
 		}
-		t.Logf("issued %s for %s: DNS SANs %q, %s – %s", res.Serial, u, leaf.DNSNames, leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339))
+		if !clientRoleLeaf(leaf) || leaf.BasicConstraintsValid {
+			t.Errorf("%s: basicConstraints %v CA %v, key usage %#x, EKU %v unknown %v", u, leaf.BasicConstraintsValid, leaf.IsCA, int(leaf.KeyUsage), leaf.ExtKeyUsage, leaf.UnknownExtKeyUsage)
+		}
+		t.Logf("issued %s for %s: DNS SANs %q, %s – %s; basicConstraints %v, key usage %#x, EKU %v", res.Serial, u, leaf.DNSNames,
+			leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339), leaf.BasicConstraintsValid, int(leaf.KeyUsage), leaf.ExtKeyUsage)
 	}
 	cur, err := cfg.issueYubiKeyCert(ctx, "alice", csrPEMFor(t, "alice", k))
 	must(err, "issue")
 	renewed, err := cfg.renewYubiKeyCert(ctx, "alice", cur.PEM, csrPEMFor(t, "alice", k))
 	must(err, "renew")
+	if rl, err := parsePresented(renewed.PEM); err != nil || !clientRoleLeaf(rl) || !vaultCNSAN(rl, "alice") {
+		t.Errorf("renewed leaf: %v %+v", err, rl)
+	}
 	ic, err := cfg.lookupIssued(ctx, mountYubiKey, cur.Serial)
 	must(err, "lookup")
 	if ic == nil || ic.Revoked {
@@ -271,6 +278,13 @@ func TestLiveCertVault(t *testing.T) {
 	// A browser certificate and its revoke.
 	b, err := cfg.issueBrowserCert(ctx, "alice", 5, 30, 0)
 	must(err, "browser certificate")
+	if bic, err := cfg.lookupIssued(ctx, mountBrowser, b.Serial); err != nil || bic == nil {
+		t.Errorf("browser lookup: %+v %v", bic, err)
+	} else if bl, err := x509.ParseCertificate(bic.DER); err != nil || !clientRoleLeaf(bl) || !vaultCNSAN(bl, "alice") || bl.BasicConstraintsValid {
+		t.Errorf("browser leaf: %v %+v", err, bl)
+	} else {
+		t.Logf("browser leaf: DNS SANs %q, basicConstraints %v, key usage %#x, EKU %v", bl.DNSNames, bl.BasicConstraintsValid, int(bl.KeyUsage), bl.ExtKeyUsage)
+	}
 	must(cfg.revokeCert(ctx, "alice", b.Serial), "browser revoke")
 	if ic, err := cfg.lookupIssued(ctx, mountBrowser, b.Serial); err != nil || ic == nil || !ic.Revoked {
 		t.Errorf("browser after revoke: %+v %v", ic, err)
@@ -304,7 +318,15 @@ func TestLiveCertVault(t *testing.T) {
 			t.Errorf("node %s: CA %v (basicConstraints %v), key usage %#x, EKU %v unknown %v, want EKU %v",
 				n.role, leaf.IsCA, leaf.BasicConstraintsValid, int(leaf.KeyUsage), leaf.ExtKeyUsage, leaf.UnknownExtKeyUsage, n.eku)
 		}
-		t.Logf("node %s: basicConstraints %v CA %v, key usage %#x, EKU %v", n.role, leaf.BasicConstraintsValid, leaf.IsCA, int(leaf.KeyUsage), leaf.ExtKeyUsage)
+		wantSAN := n.cn
+		if n.role == "node-nodeadm" {
+			wantSAN = nodeadmSAN
+		}
+		if !vaultDNSSAN(leaf, wantSAN) || !slices.Equal(leaf.DNSNames, []string{wantSAN}) ||
+			len(leaf.IPAddresses)+len(leaf.URIs)+len(leaf.EmailAddresses) != 0 || leaf.BasicConstraintsValid {
+			t.Errorf("node %s: SANs dns %q ip %v uri %v email %q, want only DNS:%s", n.role, leaf.DNSNames, leaf.IPAddresses, leaf.URIs, leaf.EmailAddresses, wantSAN)
+		}
+		t.Logf("node %s: DNS SANs %q, basicConstraints %v CA %v, key usage %#x, EKU %v", n.role, leaf.DNSNames, leaf.BasicConstraintsValid, leaf.IsCA, int(leaf.KeyUsage), leaf.ExtKeyUsage)
 		if n.role == "node-worker" {
 			must(cfg.revokeNodeCert(ctx, res.Serial, false), "node revoke")
 		}

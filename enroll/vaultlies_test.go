@@ -111,6 +111,31 @@ func vaultLies(t *testing.T) []vaultLie {
 			mutate: keep(func(tm *x509.Certificate) { tm.ExtKeyUsage = nil })},
 		{name: "a CA certificate", text: "the certificate isn't a client certificate",
 			mutate: keep(func(tm *x509.Certificate) { tm.IsCA, tm.BasicConstraintsValid = true, true })},
+		{name: "keyCertSign", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) { tm.KeyUsage |= x509.KeyUsageCertSign })},
+		{name: "cRLSign", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) { tm.KeyUsage |= x509.KeyUsageCRLSign })},
+		{name: "code signing beside client auth", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageCodeSigning}
+			})},
+		{name: "email protection beside client auth", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageEmailProtection}
+			})},
+		{name: "an unknown extended key usage", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) { tm.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 2, 3, 4}} })},
+		{name: "client auth twice", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageClientAuth}
+			})},
+		{name: "any extended key usage only", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) { tm.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageAny} })},
+		{name: "an empty extended key usage", text: "the certificate isn't a client certificate",
+			mutate: keep(func(tm *x509.Certificate) {
+				tm.ExtKeyUsage = nil
+				tm.ExtraExtensions = append(tm.ExtraExtensions, pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 37}, Value: []byte{0x30, 0x00}})
+			})},
 		{name: "an extra DNS name", text: "the certificate names other alternative names",
 			mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = append(tm.DNSNames, "evil.example.org") })},
 		{name: "another DNS name only", text: "the certificate names other alternative names",
@@ -236,6 +261,7 @@ func nodeShapeLies(server bool) []vaultLie {
 			tm.IsCA, tm.BasicConstraintsValid, tm.MaxPathLenZero = true, true, true
 		})},
 		{name: "keyCertSign", text: ca, mutate: keep(func(tm *x509.Certificate) { tm.KeyUsage |= x509.KeyUsageCertSign })},
+		{name: "cRLSign", text: ca, mutate: keep(func(tm *x509.Certificate) { tm.KeyUsage |= x509.KeyUsageCRLSign })},
 		{name: "keyCertSign and CA:false", text: ca, mutate: keep(func(tm *x509.Certificate) {
 			tm.KeyUsage |= x509.KeyUsageCertSign
 			tm.BasicConstraintsValid = true
@@ -253,10 +279,43 @@ func nodeShapeLies(server bool) []vaultLie {
 	}
 }
 
+// nodeSANLies: the SANs a node role must not take — anything but one
+// non-critical SAN extension holding only DNS:<san> (the CN, or
+// node-nodeadm's alt name).
+func nodeSANLies(t *testing.T, cn, san string) []vaultLie {
+	keep := func(f func(*x509.Certificate)) func(*fakePKI, string, *x509.Certificate) *fakeCA {
+		return func(_ *fakePKI, _ string, tm *x509.Certificate) *fakeCA { f(tm); return nil }
+	}
+	const text = "the certificate names other alternative names"
+	raw := func(critical bool, names ...asn1.RawValue) func(*x509.Certificate) {
+		return func(tm *x509.Certificate) {
+			tm.DNSNames = nil
+			tm.ExtraExtensions = []pkix.Extension{sanExt(t, critical, names...)}
+		}
+	}
+	return []vaultLie{
+		{name: "no SAN", text: text, mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = nil })},
+		{name: "an extra DNS name", text: text, mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = append(tm.DNSNames, "evil.example.org") })},
+		{name: "another DNS name only", text: text, mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = []string{"evil.example.org"} })},
+		{name: "the CN beside", text: text, mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = []string{san, cn} })},
+		{name: "the name in upper case", text: text, mutate: keep(func(tm *x509.Certificate) { tm.DNSNames = []string{strings.ToUpper(san)} })},
+		{name: "an IP name beside", text: text, mutate: keep(func(tm *x509.Certificate) { tm.IPAddresses = []net.IP{net.IPv4(10, 0, 0, 1)} })},
+		{name: "a URI name beside", text: text, mutate: keep(func(tm *x509.Certificate) { tm.URIs = []*url.URL{{Scheme: "spiffe", Host: "x"}} })},
+		{name: "an email name beside", text: text, mutate: keep(func(tm *x509.Certificate) { tm.EmailAddresses = []string{"a@example.org"} })},
+		{name: "an otherName only", text: text, mutate: keep(raw(false, otherName(t)))},
+		{name: "an otherName beside", text: text, mutate: keep(raw(false, dnsName(san), otherName(t)))},
+		{name: "a critical SAN extension", text: text, mutate: keep(raw(true, dnsName(san)))},
+	}
+}
+
 func TestNodeSignRefusesVaultLies(t *testing.T) {
 	ctx := context.Background()
 	for _, r := range nodeRoles {
-		lies := nodeShapeLies(r.server)
+		san := r.cn
+		if r.role == roleNodeNodeadm {
+			san = nodeadmSAN
+		}
+		lies := append(nodeShapeLies(r.server), nodeSANLies(t, r.cn, san)...)
 		for _, l := range vaultLies(t) {
 			if l.generic {
 				lies = append(lies, l)

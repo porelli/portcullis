@@ -311,9 +311,10 @@ type signedCert struct {
 type signWant struct {
 	// ca is the mount's own CA (caCert): the leaf must be issuedBy it.
 	ca *x509.Certificate
-	// client: the client-cert / browser-cert roles' shape — clientLeaf
-	// (client auth only, not a CA) and exactly the SANs those roles make
-	// (vaultCNSAN). The node roles check their own SANs (nodes.go).
+	// client: the client-cert / browser-cert roles' shape — clientRoleLeaf
+	// (a CN, not a CA, exactly client auth) and exactly the SANs those
+	// roles make (vaultCNSAN). The node roles check their own SANs
+	// (nodes.go).
 	client bool
 	// node: a node role's shape (nodes.go) — not a CA (caLeaf) and
 	// exactly that role's extended key usages, eku (exactEKU).
@@ -340,16 +341,27 @@ var oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
 // The raw extension is compared, so no other name type (email, IP, URI,
 // otherName, directoryName, ...) can hide in it.
 func vaultCNSAN(leaf *x509.Certificate, cn string) bool {
+	if !vaultHostnameRe.MatchString(cn) {
+		for _, e := range leaf.Extensions {
+			if e.Id.Equal(oidSubjectAltName) {
+				return false
+			}
+		}
+		return true
+	}
+	return vaultDNSSAN(leaf, cn)
+}
+
+// vaultDNSSAN reports whether leaf has exactly one SAN extension, not
+// critical, holding only DNS:<dns> (the raw extension compared).
+func vaultDNSSAN(leaf *x509.Certificate, dns string) bool {
 	var san []pkix.Extension
 	for _, e := range leaf.Extensions {
 		if e.Id.Equal(oidSubjectAltName) {
 			san = append(san, e)
 		}
 	}
-	if !vaultHostnameRe.MatchString(cn) {
-		return len(san) == 0
-	}
-	want, err := asn1.Marshal([]asn1.RawValue{{Tag: 2, Class: asn1.ClassContextSpecific, Bytes: []byte(cn)}})
+	want, err := asn1.Marshal([]asn1.RawValue{{Tag: 2, Class: asn1.ClassContextSpecific, Bytes: []byte(dns)}})
 	return err == nil && len(san) == 1 && !san[0].Critical && string(san[0].Value) == string(want)
 }
 
@@ -408,7 +420,7 @@ func (cfg *Config) signOn(ctx context.Context, mount, role, user, csrPEM, ttl st
 	if !issuedBy(leaf, want.ca) {
 		return nil, fmt.Errorf("vault sign on %s: the certificate isn't issued by %s's CA", mount, mount)
 	}
-	if want.client && !clientLeaf(leaf) {
+	if want.client && !clientRoleLeaf(leaf) {
 		return nil, fmt.Errorf("vault sign on %s: the certificate isn't a client certificate", mount)
 	}
 	if want.client && !vaultCNSAN(leaf, user) {

@@ -69,6 +69,11 @@ func newFakeCA(t *testing.T, cn string, parent *fakeCA) *fakeCA {
 	return &fakeCA{key: key, cert: c}
 }
 
+// vaultLeafKU is the key usage Vault 2.2.2 gives every leaf of these
+// roles (0x15: digitalSignature, keyEncipherment, keyAgreement;
+// TestLiveCertVault).
+const vaultLeafKU = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement
+
 // leaf issues a client certificate for cn with pub's key.
 func (ca *fakeCA) leaf(t *testing.T, cn string, pub *ecdsa.PublicKey, notBefore, notAfter time.Time) *x509.Certificate {
 	t.Helper()
@@ -79,7 +84,7 @@ func (ca *fakeCA) leafDNS(t *testing.T, cn string, dns []string, pub *ecdsa.Publ
 	t.Helper()
 	tmpl := &x509.Certificate{SerialNumber: nextSerial(), Subject: pkix.Name{CommonName: cn}, DNSNames: dns,
 		NotBefore: notBefore, NotAfter: notAfter,
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+		KeyUsage: vaultLeafKU, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, pub, ca.key)
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +367,7 @@ func (fp *fakePKI) sign(w http.ResponseWriter, r *http.Request, mount string, ca
 	}
 	tmpl := &x509.Certificate{SerialNumber: nextSerial(), Subject: pkix.Name{CommonName: cn}, DNSNames: dns,
 		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(ttl),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: eku}
+		KeyUsage: vaultLeafKU, ExtKeyUsage: eku}
 	signer := ca
 	if lie != nil {
 		if other := lie(tmpl); other != nil {

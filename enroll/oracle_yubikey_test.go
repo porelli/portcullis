@@ -128,6 +128,12 @@ func generateYubiKey(t *testing.T) {
 		extra   [][]byte
 		san     []byte // the SAN extension's value (leaf: Vault's DNS:<cn> by default)
 		noSAN   bool
+		// ku: the key usage bits (nil = digitalSignature); ekuRaw: more
+		// EKU OIDs after ekus; bc / bcCrit: a basicConstraints value.
+		ku     []int
+		ekuRaw [][]byte
+		bc     []byte
+		bcCrit *bool
 	}
 	leafDER := func(l lf) []byte {
 		if l.issuer == nil {
@@ -146,15 +152,22 @@ func generateYubiKey(t *testing.T) {
 		if l.ekus == nil {
 			l.ekus = []int{ekuClient}
 		}
-		exts := [][]byte{xext(xoid(2, 5, 29, 15), &tru, xku(0))}
+		if l.ku == nil {
+			l.ku = []int{0}
+		}
+		exts := [][]byte{xext(xoid(2, 5, 29, 15), &tru, xku(l.ku...))}
 		if l.ca {
 			exts = append(exts, xext(xoid(2, 5, 29, 19), &tru, xseq(xbool(true))))
 		}
-		if l.ekus[0] >= 0 { // -1: no EKU extension
+		if l.bc != nil {
+			exts = append(exts, xext(xoid(2, 5, 29, 19), l.bcCrit, l.bc))
+		}
+		if len(l.ekus) == 0 || l.ekus[0] >= 0 { // -1: no EKU extension
 			var oids [][]byte
 			for _, e := range l.ekus {
 				oids = append(oids, xoid(1, 3, 6, 1, 5, 5, 7, 3, e))
 			}
+			oids = append(oids, l.ekuRaw...)
 			exts = append(exts, xext(xoid(2, 5, 29, 37), nil, xseq(oids...)))
 		}
 		if l.san != nil && !l.noSAN {
@@ -590,6 +603,34 @@ func generateYubiKey(t *testing.T) {
 	// error (lookupIssued), never a revoke of the requested serial.
 	revoke("lookup_other_serial", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(leaf("alice", lf{serial: xint(0x0999)}), 0)), revI: one(revOK), rotI: one(rotOK)})
 	revoke("login_fails", "alice", "03:04", map[string][]clAnswer{ykLogin: one(raw(500, `{"errors":["sealed"]}`))})
+
+	// ---- the client roles' leaf shape (appended last, so the stream above
+	// and its scenarios' bytes are unchanged): a CN, not a CA (no CA:true,
+	// keyCertSign or cRLSign) and exactly client auth, as a set; refused
+	// in signOn after the issuer with "isn't a client certificate".
+	ekuAny := xoid(2, 5, 29, 37, 0)
+	for _, v := range []struct {
+		name string
+		l    lf
+	}{
+		{"vault_key_usage_ok", lf{ku: []int{0, 2, 4}}},
+		{"ca_false_ok", lf{bc: xseq(), bcCrit: &tru}},
+		{"key_cert_sign", lf{ku: []int{0, 5}}},
+		{"crl_sign", lf{ku: []int{0, 6}}},
+		{"crl_sign_only", lf{ku: []int{6}}},
+		{"ca_noncritical", lf{bc: xseq(xbool(true))}},
+		{"code_signing", lf{ekus: []int{ekuClient, 3}}},
+		{"email_protection", lf{ekus: []int{ekuClient, 4}}},
+		{"any_eku", lf{ekus: []int{ekuClient}, ekuRaw: [][]byte{ekuAny}}},
+		{"any_eku_only", lf{ekus: []int{}, ekuRaw: [][]byte{ekuAny}}},
+		{"unknown_eku", lf{ekus: []int{ekuClient}, ekuRaw: [][]byte{xoid(1, 2, 3, 4)}}},
+		{"client_twice", lf{ekus: []int{ekuClient, ekuClient}}},
+		{"empty_eku", lf{ekus: []int{}}},
+		{"server_then_client", lf{ekus: []int{ekuServer, ekuClient}}},
+	} {
+		issue("shape_"+v.name, "alice", csrA, map[string][]clAnswer{ykSign: one(signed(leaf("alice", v.l)))})
+		renew("shape_"+v.name, "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("alice", v.l)))}))
+	}
 
 	// ---- run
 	s, _ := testInvites(t)

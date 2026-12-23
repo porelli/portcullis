@@ -684,6 +684,45 @@ func generateNodes(t *testing.T) {
 	// node-control's own usage.
 	lie("control_dns_twice_client_eku", hub, roleNodeControl, controlCN, csrC, leafDER(controlCN, nl{serial: xint(0x4e03), ekus: []int{ekuClient},
 		san: xsan(tlv(0x82, []byte(controlCN)), tlv(0x82, []byte(controlCN)))}))
+	// ---- sign: a node leaf's SANs on every role (appended last): exactly
+	// one non-critical SAN extension holding only DNS:<cn>, or for
+	// node-nodeadm only DNS:nodeadm.portcullis-nodeadm.svc.
+	for _, r := range []struct {
+		short, role, cn, csr, san string
+		auth                      []string
+		serial                    int64
+		server                    bool
+	}{
+		{"worker", roleNodeWorker, w, csrW, w, hub, 0x4e01, true},
+		{"control", roleNodeControl, controlCN, csrC, controlCN, hub, 0x4e03, false},
+		{"cluster", roleNodeCluster, "n4.cluster.portcullis.internal", csrCl, "n4.cluster.portcullis.internal", nadm, 0x4e02, true},
+		{"frontdoor", roleNodeFrontdoor, frontdoorCN, csrF, frontdoorCN, nadm, 0x4e04, false},
+		{"nodeadm", roleNodeNodeadm, nodeadmCN, csrNa, nodeadmSAN, nadm, 0x4e05, true},
+	} {
+		own := []int{ekuClient}
+		if r.server {
+			own = []int{ekuServer, ekuClient}
+		}
+		dn := tlv(0x82, []byte(r.san))
+		sanCase := func(name string, l nl) {
+			l.serial, l.ekus = xint(r.serial), own
+			lie("san_"+r.short+"_"+name, r.auth, r.role, r.cn, r.csr, leafDER(r.cn, l))
+		}
+		sanCase("ok", nl{san: xsan(dn)})
+		sanCase("none", nl{noSAN: true})
+		sanCase("extra_dns", nl{san: xsan(dn, tlv(0x82, []byte("evil.example.org")))})
+		sanCase("other_dns", nl{san: xsan(tlv(0x82, []byte("evil.example.org")))})
+		sanCase("twice", nl{san: xsan(dn, dn)})
+		sanCase("cn_beside", nl{san: xsan(dn, tlv(0x82, []byte(r.cn)))})
+		sanCase("upper", nl{san: xsan(tlv(0x82, []byte(strings.ToUpper(r.san))))})
+		sanCase("ip", nl{san: xsan(dn, tlv(0x87, []byte{10, 0, 0, 1}))})
+		sanCase("uri", nl{san: xsan(dn, tlv(0x86, []byte("spiffe://x")))})
+		sanCase("email", nl{san: xsan(dn, tlv(0x81, []byte("a@example.org")))})
+		sanCase("other_name_only", nl{san: xsan(otherName)})
+		sanCase("other_name_beside", nl{san: xsan(dn, otherName)})
+		sanCase("critical", nl{noSAN: true, extra: [][]byte{xext(xoid(2, 5, 29, 17), &tru, xsan(dn))}})
+		sanCase("explicit_noncritical_ok", nl{noSAN: true, extra: [][]byte{xext(xoid(2, 5, 29, 17), &fls, xsan(dn))}})
+	}
 
 	// ---- run
 	s, _ := testInvites(t)

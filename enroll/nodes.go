@@ -35,7 +35,6 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -172,9 +171,18 @@ func nodeRoleEKU(role string) []x509.ExtKeyUsage {
 }
 
 // caLeaf: c could act as a CA — basicConstraints CA:true, or keyCertSign
-// in its key usage.
+// or cRLSign in its key usage.
 func caLeaf(c *x509.Certificate) bool {
-	return c.IsCA || c.KeyUsage&x509.KeyUsageCertSign != 0
+	return c.IsCA || c.KeyUsage&(x509.KeyUsageCertSign|x509.KeyUsageCRLSign) != 0
+}
+
+// clientRoleLeaf: what the client-cert and browser-cert roles issue, as
+// signOn checks Vault's answer — a CN, not a CA (caLeaf) and exactly
+// client auth (exactEKU). Stricter than clientLeaf, which the listing
+// and the revoke keep, so a stored leaf Vault signed but signOn refused
+// stays visible to its user and revocable.
+func clientRoleLeaf(c *x509.Certificate) bool {
+	return c.Subject.CommonName != "" && !caLeaf(c) && exactEKU(c, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
 }
 
 // exactEKU: c's extended key usages are exactly want as a set (want has
@@ -216,23 +224,27 @@ func (cfg *Config) signNodeCert(ctx context.Context, role, cn, csrPEM string, no
 		return nil, err
 	}
 	var extra []map[string]interface{}
-	wantDNS := []string{cn}
 	if role == roleNodeNodeadm {
 		// Its serving name is its one SAN (the Hub and the front door
 		// verify it); enroll's policy admits exactly these two values.
 		extra = append(extra, map[string]interface{}{"alt_names": nodeadmSAN, "exclude_cn_from_sans": "true"})
-		wantDNS = []string{nodeadmSAN}
 	}
 	// signOn checks the issuer (pki_node's CA), that the leaf isn't a CA
 	// and has exactly the role's extended key usages, the validity and
-	// the serial; the node roles' SANs are here.
+	// the serial; the node roles' SANs are here: exactly what the role
+	// makes, one non-critical SAN extension holding only DNS:<cn> (Vault
+	// adds the CN, a hostname for every node role) or, for node-nodeadm
+	// (exclude_cn_from_sans, alt_names), only DNS:nodeadm.portcullis-nodeadm.svc;
+	// measured against Vault 2.2.2 by TestLiveCertVault.
 	signed, err := cfg.signOn(ctx, mountNode, role, cn, csrPEM, nodeTTL, signWant{ca: ca, node: true, eku: eku}, extra...)
 	if err != nil {
 		return nil, err
 	}
-	if len(signed.Leaf.IPAddresses)+len(signed.Leaf.URIs)+len(signed.Leaf.EmailAddresses) != 0 ||
-		(len(signed.Leaf.DNSNames) != 0 && !slices.Equal(signed.Leaf.DNSNames, wantDNS)) ||
-		(role == roleNodeNodeadm && !slices.Equal(signed.Leaf.DNSNames, wantDNS)) {
+	sanOK := vaultCNSAN(signed.Leaf, cn)
+	if role == roleNodeNodeadm {
+		sanOK = vaultDNSSAN(signed.Leaf, nodeadmSAN)
+	}
+	if !sanOK {
 		return nil, fmt.Errorf("vault sign on %s: the certificate names other alternative names", mountNode)
 	}
 	log.Printf("node certificate %s for %s (%s)", signed.Serial, cn, role)
