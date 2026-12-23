@@ -34,3 +34,4 @@ x509_csr.json enroll
 x509_cert.json enroll
 ssh_authorized_key.json enroll
 netip_prefix.json enroll
+http_server_wg.json wg
