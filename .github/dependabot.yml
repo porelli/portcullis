@@ -115,6 +115,12 @@ updates:
       python:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+    # Held at 1.66.0 (Chromium 160): 1.66.1's Chromium 161 makes e2e-mail's
+    # admin_view_end_to_end time out opening mail.<d> (PR #182, both attempts;
+    # main passes on 1.66.0). Lift once a newer Playwright passes e2e-mail.
+    ignore:
+      - dependency-name: "playwright"
+        versions: [">= 1.66.1"]
 
   # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
   # group-gate, forwarder (later: wg, enroll). Not rust-shared/gocompat:
