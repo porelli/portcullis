@@ -578,9 +578,8 @@ pub fn render_portal(
         ),
     ];
     let is_admin = groups.contains("lldap_admin");
-    let mut main = format!(
-        "<div class=\"pc-head\"><h1>Apps</h1></div>{app_html}<div class=\"pc-panels\">"
-    );
+    let mut main =
+        format!("<div class=\"pc-head\"><h1>Apps</h1></div>{app_html}<div class=\"pc-panels\">");
     if is_admin {
         let admin = [
             (
@@ -593,7 +592,11 @@ pub fn render_portal(
                 "Keycloak (realm console)",
                 format!("https://auth.{domain}/admin/portcullis/console/"),
             ),
-            (icons::SERVER, "Traefik", format!("https://traefik.{domain}/")),
+            (
+                icons::SERVER,
+                "Traefik",
+                format!("https://traefik.{domain}/"),
+            ),
         ];
         main.push_str(&portal_panel("Administration", &admin));
     }

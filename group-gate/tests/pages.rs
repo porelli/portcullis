@@ -20,12 +20,12 @@ use common::b64decode;
 use common::html_view::{compare_csp, project, projection_diff};
 use group_gate::impersonation::ImpSession;
 use group_gate::pages::{
-    app_name, b64encode, form_action, html_escape, impersonation_stop_url, methods_html, page_style_hash, portal_csp,
-    render_banner, render_certificate_page, render_deny_page, render_ended_page, render_needs_page,
-    render_portal, render_signed_out_page, render_signin_unavailable_page, render_signout_page,
-    render_site_bar, render_stepup_page, render_vpn_page, safe_url, signed_out_csp, signin_csp,
-    signout_csp, signout_form, svg_url, PageError, ARCH_SVG, FAVICON_LINK, FAVICON_SVG, GATE_SVG,
-    MARK_HTML, MARK_SVG, PAGE_CSS,
+    app_name, b64encode, form_action, html_escape, impersonation_stop_url, methods_html,
+    page_style_hash, portal_csp, render_banner, render_certificate_page, render_deny_page,
+    render_ended_page, render_needs_page, render_portal, render_signed_out_page,
+    render_signin_unavailable_page, render_signout_page, render_site_bar, render_stepup_page,
+    render_vpn_page, safe_url, signed_out_csp, signin_csp, signout_csp, signout_form, svg_url,
+    PageError, ARCH_SVG, FAVICON_LINK, FAVICON_SVG, GATE_SVG, MARK_HTML, MARK_SVG, PAGE_CSS,
 };
 use group_gate::policy::load_portal_apps;
 use group_gate::pyipaddress::is_ipv6_address;
@@ -495,7 +495,11 @@ fn gate_pages_are_script_free() {
             assert_eq!(script_problem(&got), None, "render_banner({})", c["rec"]);
         }
         for c in d["site_bar"].as_array().unwrap() {
-            assert_eq!(script_problem(&site_bar_of(c, domain)), None, "site bar {c}");
+            assert_eq!(
+                script_problem(&site_bar_of(c, domain)),
+                None,
+                "site bar {c}"
+            );
         }
     }
     // The checker itself.
