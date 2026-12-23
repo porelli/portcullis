@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""The branding copies in the Keycloak login theme (polish batch 1): the
-favicon and the Raised-gate mark (dark variant) are byte copies of the
-branding sources (sha256 pinned), and the theme's stylesheet puts the mark
-above the login card. The gate (mockup gate-styles-v2 option A): the arch and
-the portcullis art reuse the logo's shapes, the stylesheet draws them behind
-the card with the drop / rise / still rules, and the theme's script is listed.
+"""The branding in the Keycloak login theme: the favicon is a byte copy of
+the branding source (sha256 pinned) and template.ftl draws the Raised-gate
+mark inline (the branding source's paths, its colours from the shared
+tokens). The gate (mockup gate-styles-v2 option A): the arch and the
+portcullis art reuse the logo's shapes (img/ keeps the theme's copies, which
+group-gate's pages test reads; the theme itself draws portcullis-base.css's
+data: copies on div.pc-arch / div.pc-gate), the stylesheet holds the drop /
+rise / still rules, and the theme's script is listed.
 Stdlib only: `python3 tests/test_branding.py`."""
 
 import hashlib
@@ -17,9 +19,11 @@ LOGIN = os.path.join(HERE, "..", "keycloak", "themes", "portcullis", "login")
 PINNED = {
     os.path.join("resources", "img", "favicon.ico"):
         "d709cb96a8d612fc471fa02914d674f03972146a1680db98f97f93e46bcea7a1",  # favicon.ico
-    os.path.join("resources", "img", "portcullis-mark.svg"):
-        "a63ddab1ce0eac394cdbc7547f9fcbc9bf6947060601dd5202527222cef97bfa",  # concept-1-mark-dark.svg
 }
+
+# concept-1-mark-dark.svg's two paths (the bars, the arch)
+MARK_BARS = "M5 11h22v2H5z M5 17h22v2H5z M9 7h2v14l-1 2.5-1-2.5z M15 4h2v17l-1 2.5-1-2.5z M21 7h2v14l-1 2.5-1-2.5z"
+MARK_ARCH = "M2 30V16a14 14 0 0 1 28 0v14h-3V16a11 11 0 0 0-22 0v14z"
 
 
 def read(rel, mode="r"):
@@ -35,12 +39,13 @@ class ThemeBrandingTest(unittest.TestCase):
 
     def test_theme_properties_styles(self):
         lines = read("theme.properties").splitlines()
-        self.assertIn("styles=css/styles.css css/portcullis.css", lines)
+        self.assertIn("styles=css/portcullis-tokens.css css/portcullis-base.css fonts/portcullis-fonts.css css/portcullis.css", lines)
 
-    def test_stylesheet_places_mark(self):
-        css = read(os.path.join("resources", "css", "portcullis.css"))
-        self.assertIn("../img/portcullis-mark.svg", css)
-        self.assertIn("#kc-header-wrapper::before", css)
+    def test_template_draws_the_mark(self):
+        t = read("template.ftl")
+        self.assertIn(f'<path class="pc-mark-bars" d="{MARK_BARS}"/>', t)
+        self.assertIn(f'<path class="pc-mark-arch" d="{MARK_ARCH}"/>', t)
+        self.assertFalse(os.path.exists(os.path.join(LOGIN, "resources", "img", "portcullis-mark.svg")))
 
 
 class GateTest(unittest.TestCase):
@@ -55,12 +60,9 @@ class GateTest(unittest.TestCase):
         self.assertIn("if (!reload && now - last >= 0 && now - last < WINDOW_MS)", js)
 
     def test_art_reuses_the_logo(self):
-        mark = read(os.path.join("resources", "img", "portcullis-mark.svg"))
         arch = read(os.path.join("resources", "img", "portcullis-arch.svg"))
         gate = read(os.path.join("resources", "img", "portcullis-gate.svg"))
         # The logo's colours: stone #e8edf5, brass #e3ac52 (the gate at 60%).
-        self.assertIn('fill="#e8edf5"', mark)
-        self.assertIn('fill="#e3ac52"', mark)
         self.assertIn('fill="#e8edf5"', arch)
         self.assertIn('fill="#e3ac52" opacity=".6"', gate)
         self.assertIn('viewBox="0 0 32 34"', arch)
@@ -74,22 +76,25 @@ class GateTest(unittest.TestCase):
         self.assertIn("a14 14 0 0 1 28 0", arch)
         self.assertIn("a12 12 0 0 0-24 0", arch)
 
-    def test_stylesheet_draws_the_gate(self):
+    def test_template_renders_the_art(self):
+        t = read("template.ftl")
+        self.assertIn('<div class="pc-arch" aria-hidden="true"></div>', t)
+        self.assertIn('<div class="pc-gate<#if pageId?remove_ending(".ftl") == "portcullis-let-through"> up</#if>" aria-hidden="true"></div>', t)
+
+    def test_stylesheet_moves_the_gate(self):
         css = read(os.path.join("resources", "css", "portcullis.css"))
-        for want in ('url("../img/portcullis-arch.svg")', 'url("../img/portcullis-gate.svg")',
-                     "@keyframes pc-gate-drop", "@keyframes pc-gate-rise", "animation:pc-gate-drop 460ms",
+        for want in ("@keyframes pc-gate-drop", "@keyframes pc-gate-rise", ".pc-gate{animation:pc-gate-drop 460ms .15s both}",
                      'data-page-id="login-portcullis-let-through"', "animation:pc-gate-rise 560ms cubic-bezier(.2,.7,.3,1)",
-                     ".pf-v5-c-alert.pf-m-danger",
-                     "@media (prefers-reduced-motion:reduce)", "#keycloak-bg>.pf-v5-c-login{position:relative;z-index:1}"):
+                     ":has(.pc-alert--danger, #input-error, .kc-feedback-text) .pc-gate", ":has(#kc-error-message) .pc-gate",
+                     "@media (prefers-reduced-motion:reduce)"):
             with self.subTest(rule=want):
                 self.assertIn(want, css)
-        self.assertIn("background-size:calc(32 * var(--pc-u)) calc(68 * var(--pc-u))", css)
         # The Let through page rests UP (not only the animation's fill) and
         # the still / error rules never apply to it; reduced motion: down.
-        self.assertIn('#keycloak-bg[data-page-id="login-portcullis-let-through"]::before{background-position-y:calc(-38 * var(--pc-u));animation:pc-gate-rise', css)
-        self.assertIn('.pc-gate-still #keycloak-bg:not([data-page-id="login-portcullis-let-through"])::before', css)
+        self.assertIn('#keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{background-position-y:calc(-38 * var(--pc-u));animation:pc-gate-rise', css)
+        self.assertIn('.pc-gate-still #keycloak-bg:not([data-page-id="login-portcullis-let-through"]) .pc-gate', css)
         self.assertIn('#keycloak-bg:not([data-page-id="login-portcullis-let-through"]):has(', css)
-        self.assertIn('#keycloak-bg[data-page-id="login-portcullis-let-through"]::before{animation:none;background-position-y:calc(-4 * var(--pc-u))}', css)
+        self.assertIn('#keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{animation:none;background-position-y:calc(-4 * var(--pc-u))}', css)
         # The drop's overshoot: 0.8 units past down (-4) at 82% of its progress.
         self.assertIn("96.09%{background-position-y:calc(-3.2 * var(--pc-u))", css)
 

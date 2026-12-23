@@ -29,7 +29,8 @@ mtls binding, a cert-only session (no authenticator) opens a
 default-template app (enroll's /self is gone: the renewal is the Sign-in
 page's, e2e_signin.py), revocation / foreign CA; the login theme's brand on
 the first sign-in page (login_theme_brand: css/portcullis.css linked, the
-mark as #kc-header-wrapper::before, the favicon = the branding favicon.ico).
+inline mark in #kc-header, the gate art on div.pc-arch / div.pc-gate, the
+favicon = the branding favicon.ico).
 
 Browser: Playwright Chromium with a CDP virtual WebAuthn authenticator
 (CTAP2, USB, resident keys, user verification). The CA must be trusted by
@@ -309,12 +310,11 @@ def main() -> int:
 
         def login_theme_brand():
             # The portcullis login theme's branding (keycloak/themes/portcullis):
-            # its stylesheet loaded after keycloak.v2's, the mark above the
-            # card, and the favicon a byte copy of the branding source's.
+            # its stylesheet linked, the inline mark beside the realm name
+            # above the card, and the favicon a byte copy of the branding source's.
             assert page.locator('link[href$="/css/portcullis.css"]').count() == 1, "portcullis.css is not linked"
-            bg = page.evaluate("getComputedStyle(document.querySelector('#kc-header-wrapper'), '::before')"
-                               ".backgroundImage")
-            assert "portcullis-mark.svg" in bg, f"#kc-header-wrapper::before background-image: {bg!r}"
+            assert page.locator("#kc-header svg.mark path.pc-mark-bars").count() == 1, "no mark above the card"
+            assert page.locator("#kc-header-wrapper").count() == 1, "no #kc-header-wrapper"
             href = page.eval_on_selector("link[rel=icon]", "e => e.href")
             got = page.evaluate("""async (u) => {
                 const r = await fetch(u, {credentials: "omit"});
@@ -323,14 +323,15 @@ def main() -> int:
             assert got["status"] == 200, f"favicon {href}: HTTP {got['status']}"
             digest = hashlib.sha256(bytes(got["bytes"])).hexdigest()
             assert digest == FAVICON_ICO_SHA256, f"favicon {href}: sha256 {digest}"
-            # The gate (css/portcullis.css): the arch and the dropping portcullis behind the card.
+            # The gate (template.ftl's div.pc-arch / div.pc-gate, portcullis-base.css's
+            # data: art, css/portcullis.css's motion): the arch and the dropping portcullis behind the card.
             gate = page.evaluate("""() => {
-                const b = document.querySelector('#keycloak-bg');
-                const g = getComputedStyle(b, '::before'), a = getComputedStyle(b, '::after');
-                return {gate: g.backgroundImage, arch: a.backgroundImage, anim: g.animationName,
+                const g = getComputedStyle(document.querySelector('#keycloak-bg > .pc-gate'));
+                const a = getComputedStyle(document.querySelector('#keycloak-bg > .pc-arch'));
+                return {gate: g.backgroundImage.slice(0, 30), arch: a.backgroundImage.slice(0, 30), anim: g.animationName,
                         script: !!document.querySelector('script[src$="/js/portcullis-gate.js"]')};
             }""")
-            assert "portcullis-gate.svg" in gate["gate"] and "portcullis-arch.svg" in gate["arch"] and gate["script"], gate
+            assert "data:image/svg+xml" in gate["gate"] and "data:image/svg+xml" in gate["arch"] and gate["script"], gate
             assert gate["anim"] in ("pc-gate-drop", "none"), gate
         check("login_theme_brand", login_theme_brand)
 

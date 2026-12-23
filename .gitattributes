@@ -2,3 +2,4 @@ scripts/check-shared-css.sh -text
 scripts/copy-shared-css.sh -text
 keycloak/themes/portcullis/login/resources/css/portcullis-*.css -text
 keycloak/themes/portcullis/login/resources/fonts/* -text
+tests/fixtures/keycloak-v2-26.8.1/* -text

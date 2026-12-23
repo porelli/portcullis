@@ -153,6 +153,168 @@ class TestKeycloakTheme(unittest.TestCase):
         for key in PARENT_PF_KEYS:
             self.assertIn(key, self.props, f'{key} from parent theme not covered')
 
+    def test_parent_non_class_pf_keys_covered(self):
+        """keycloak.v2 26.8.1's other keys with a pf-/Font Awesome value that a page renders are remapped."""
+        for key in PARENT_PF_OTHER_KEYS:
+            self.assertIn(key, self.props, f'{key} from parent theme not covered')
+            self.assertNotRegex(self.props[key], r'(^|\s)(pf-|fa-|fas?(\s|$)|login-pf)', key)
+
+
+LOGIN = Path(__file__).parent.parent / 'keycloak' / 'themes' / 'portcullis' / 'login'
+FIXTURE = Path(__file__).parent / 'fixtures' / 'keycloak-v2-26.8.1' / 'template.ftl'
+SYNC_HEADER = '<#-- Copy of Keycloak 26.8.1 themes/keycloak.v2/login/'
+
+# keycloak.v2 26.8.1 theme.properties keys not named kc*Class whose values are PF / Font Awesome
+# classes, rendered by the stock templates the realm reaches (password-commons, qr-code,
+# webauthn-authenticate, the password toggle) or by stock macros
+PARENT_PF_OTHER_KEYS = [
+    'kcHtmlClass', 'kcLogin', 'kcLoginContainer', 'kcLoginMain', 'kcLoginMainHeader',
+    'kcLoginMainFooter', 'kcLoginMainFooterBand', 'kcLoginMainFooterBandItem',
+    'kcLoginMainFooterHelperText', 'kcLoginMainTitle', 'kcLoginMainHeaderUtilities',
+    'kcLoginMainBody', 'kcLoginFooterBand', 'kcLoginFooterBandItem', 'kcInputGroup', 'kcFill',
+    'kcError', 'kcFormControlToggleIcon', 'kcFormPasswordVisibilityIconShow',
+    'kcFormPasswordVisibilityIconHide', 'kcInputErrorIconClass', 'kcFeedbackErrorIcon',
+    'kcFeedbackWarningIcon', 'kcFeedbackSuccessIcon', 'kcFeedbackInfoIcon', 'kcResetFlowIcon',
+    'kcCommonLogoIdP', 'kcFormSocialAccountGridItem', 'kcRecoveryCodesWarning', 'kcLoginQrCode',
+    'kcLoginQrCodeTitle', 'kcWebAuthnDefaultIcon', 'kcSelectAuthListItemArrowIconClass',
+    'kcLoginOTPListItemIconClass', 'kcCopyIconClass', 'kcCheckIconClass', 'kcAngleRightIconClass',
+    'kcAngleDownIconClass',
+]
+
+
+def ftl_files():
+    return sorted(LOGIN.glob('*.ftl'))
+
+
+def read(path):
+    return Path(path).read_text(encoding='utf-8')
+
+
+class TestKeycloakTemplates(unittest.TestCase):
+    """The layout and macro overrides (plan 10b Task 3)."""
+
+    def test_overrides_carry_the_sync_header(self):
+        names = {p.name for p in ftl_files()}
+        for want in ('template.ftl', 'field.ftl', 'buttons.ftl'):
+            self.assertIn(want, names)
+        for p in ftl_files():
+            with self.subTest(file=p.name):
+                self.assertTrue(read(p).startswith(SYNC_HEADER + p.name), p.name)
+
+    def test_template_keeps_its_contract(self):
+        t = read(LOGIN / 'template.ftl')
+        self.assertIn('<#macro registrationLayout bodyClass="" displayInfo=false displayMessage=true displayRequiredFields=false>', t)
+        nested = [m for m in t.split('<#nested "')[1:]]
+        self.assertEqual(sorted(n.split('"')[0] for n in nested),
+                         ['form', 'header', 'info', 'show-username', 'show-username', 'socialProviders'])
+        for want in ('properties.scripts', 'id="kc-attempted-username"', 'id="reset-login"',
+                     'id="kc-select-try-another-way-form"', 'name="tryAnotherWay"', 'id="try-another-way"',
+                     'id="kc-page-title"', 'id="kc-content-wrapper"', 'id="kc-header-wrapper"', '<@pcb.banner/>',
+                     'data-page-id="login-${pageId}"', 'auth.showUsername()', 'auth.showTryAnotherWayLink()',
+                     'realm.internationalizationEnabled', 'displayRequiredFields', 'authChecker.js',
+                     'passwordVisibility.js', 'checkAuthSession', 'startSessionPolling'):
+            with self.subTest(want=want):
+                self.assertIn(want, t)
+
+    def test_banner_first_and_flag_before_nested(self):
+        t = read(LOGIN / 'template.ftl')
+        self.assertIn('<#import "portcullis-banner.ftl" as pcb>', t)
+        body = t.index('<body ')
+        banner = t.index('<@pcb.banner/>')
+        flag = t.index('<#global portcullisBannerShown = impersonation??>')
+        self.assertLess(body, banner)
+        self.assertLess(banner, flag)
+        self.assertLess(flag, t.index('<#nested'))
+        # Nothing but the two art divs between <body> and the banner
+        between = t[t.index('>', body) + 1:banner]
+        self.assertEqual(between.count('<div'), 2, between)
+        self.assertIn('class="pc-arch"', between)
+        self.assertIn('pc-gate', between)
+        self.assertLess(banner, t.index('id="kc-container"'))
+
+    def test_inline_mark(self):
+        t = read(LOGIN / 'template.ftl')
+        self.assertIn('class="pc-mark-arch"', t)
+        self.assertIn('class="pc-mark-bars"', t)
+        self.assertIn('M2 30V16a14 14 0 0 1 28 0v14h-3V16a11 11 0 0 0-22 0v14z', t)
+
+    def test_no_patternfly_in_overrides(self):
+        for p in ftl_files():
+            with self.subTest(file=p.name):
+                self.assertNotIn('pf-', read(p))
+
+    def test_no_inline_style_or_script(self):
+        for p in ftl_files():
+            with self.subTest(file=p.name):
+                s = read(p)
+                self.assertNotIn('style=', s)
+                self.assertNotIn('<style', s)
+        self.assertEqual(read(LOGIN / 'template.ftl').count('<script'), read(FIXTURE).count('<script'))
+        for name in ('field.ftl', 'buttons.ftl', 'select-authenticator.ftl', 'login-otp.ftl', 'login-config-totp.ftl'):
+            with self.subTest(file=name):
+                self.assertNotIn('<script', read(LOGIN / name))
+                self.assertNotIn('onclick=', read(LOGIN / name))
+
+    def test_macros_keep_their_signatures(self):
+        f = read(LOGIN / 'field.ftl')
+        for want in ('<#macro group name label error="" required=false>',
+                     '<#macro errorIcon error="">',
+                     '<#macro input name label value="" required=false autocomplete="off" fieldName=name error=messagesPerField.get(fieldName) autofocus=false>',
+                     '<#macro password name label value="" required=false forgotPassword=false fieldName=name error=messagesPerField.get(fieldName) autocomplete="off" autofocus=false>',
+                     '<#macro clipboard name label ariaLabel=label value="" readonly=true>',
+                     '<#macro checkbox name label value=false required=false>',
+                     'data-password-toggle', 'aria-controls="${name}"', 'id="input-error-${name}"',
+                     'aria-invalid="<#if error?has_content>true</#if>"', 'autocomplete="${autocomplete}"',
+                     '<#if autofocus>autofocus</#if>', 'class="pc-pw"'):
+            with self.subTest(want=want):
+                self.assertIn(want, f)
+        b = read(LOGIN / 'buttons.ftl')
+        for want in ('<#macro actionGroup horizontal=false>',
+                     '<#macro button label id="" name="" type="primary" fullWidth=true class=[] extra...>',
+                     '<#macro buttonLink href label id="" class=["kcButtonSecondaryClass", "kcButtonBlockClass"]>',
+                     '<#macro loginButton>', 'id="kc-login" name="login" label="doLogIn"'):
+            with self.subTest(want=want):
+                self.assertIn(want, b)
+
+    def test_select_authenticator_and_otp_as_drawn(self):
+        s = read(LOGIN / 'select-authenticator.ftl')
+        for want in ('id="kc-select-credential-form"', 'action="${url.loginAction}"', 'class="pc-options"',
+                     'class="pc-option"', 'name="authenticationExecution"', 'value="${authenticationSelection.authExecId}"'):
+            with self.subTest(want=want):
+                self.assertIn(want, s)
+        o = read(LOGIN / 'login-otp.ftl')
+        for want in ('id="kc-otp-login-form"', 'class="pc-choices"', 'class="pc-choice"', 'type="radio"',
+                     'name="selectedCredentialId"', 'id="kc-otp-credential-${otpCredential?index}"',
+                     'id="selectedCredentialId"', '@field.input name="otp"', '@buttons.loginButton'):
+            with self.subTest(want=want):
+                self.assertIn(want, o)
+
+
+class TestKeycloakCss(unittest.TestCase):
+    def setUp(self):
+        self.css = read(LOGIN / 'resources' / 'css' / 'portcullis.css')
+
+    def test_css_has_no_external_urls(self):
+        import re
+        for m in re.finditer(r'url\(\s*["\']?([^"\')]*)', self.css):
+            self.assertTrue(m.group(1).startswith('data:'), m.group(0))
+        self.assertNotIn('@import', self.css)
+        self.assertNotIn('@font-face', self.css)
+
+    def test_gate_on_the_divs(self):
+        for want in ('@keyframes pc-gate-drop', '@keyframes pc-gate-rise',
+                     '.pc-gate{animation:pc-gate-drop 460ms .15s both}',
+                     '.pc-gate-still #keycloak-bg:not([data-page-id="login-portcullis-let-through"]) .pc-gate',
+                     '#keycloak-bg:not([data-page-id="login-portcullis-let-through"]):has(.pc-alert--danger, #input-error, .kc-feedback-text) .pc-gate',
+                     '#keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{background-position-y:calc(-38 * var(--pc-u));animation:pc-gate-rise 560ms cubic-bezier(.2,.7,.3,1) .08s both}',
+                     '@media (prefers-reduced-motion:reduce)',
+                     '#keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{animation:none;background-position-y:calc(-4 * var(--pc-u))}',
+                     '96.09%{background-position-y:calc(-3.2 * var(--pc-u))'):
+            with self.subTest(want=want):
+                self.assertIn(want, self.css)
+        self.assertNotIn('#keycloak-bg::before', self.css)
+        self.assertNotIn('#keycloak-bg::after', self.css)
+
 
 if __name__ == '__main__':
     unittest.main()
