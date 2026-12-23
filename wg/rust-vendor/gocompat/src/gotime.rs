@@ -82,7 +82,13 @@ impl Time {
 
 /// The absolute seconds of t in UTC (`locabs`, time.go:789).
 fn abs_utc(t: Time) -> u64 {
-    t.unix.wrapping_add(UNIX_TO_ABSOLUTE) as u64
+    t.unix.wrapping_add(UNIX_TO_ABSOLUTE).cast_unsigned()
+}
+
+/// Go's uint32(x) of a uint64: the low 32 bits.
+fn low32(x: u64) -> u32 {
+    let [a, b, c, d, ..] = x.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
 }
 
 /// Go `absDays.split` (time.go:643): (century, cyear, ayday).
@@ -92,7 +98,7 @@ fn split_days(days: u64) -> (u64, u32, u32) {
     let cd = u32::try_from(d % 146_097).unwrap_or(0) | 3;
     let prod = 2_939_745u64.wrapping_mul(u64::from(cd));
     let hi = u32::try_from(prod >> 32).unwrap_or(0);
-    let lo = (prod & 0xFFFF_FFFF) as u32;
+    let lo = low32(prod);
     (century, hi, lo / 2_939_745 / 4)
 }
 
@@ -104,9 +110,12 @@ fn date(days: u64) -> (i64, i64, i64) {
     let amonth = i64::from(d >> 16);
     let mday = 1i64.wrapping_add(i64::from((d & 0xFFFF) / 2141));
     let jan_feb = i64::from(ayday >= MARCH_THRU_DECEMBER);
-    let year = (century.wrapping_mul(100).wrapping_sub(ABSOLUTE_YEARS) as i64)
-        .wrapping_add(i64::from(cyear))
-        .wrapping_add(jan_feb);
+    let year = (century
+        .wrapping_mul(100)
+        .wrapping_sub(ABSOLUTE_YEARS)
+        .cast_signed())
+    .wrapping_add(i64::from(cyear))
+    .wrapping_add(jan_feb);
     let month = amonth.wrapping_sub(jan_feb.wrapping_mul(12));
     (year, month, mday)
 }
@@ -133,28 +142,30 @@ pub(crate) fn days_in(m: i64, year: i64) -> i64 {
 
 /// Go `dateToAbsDays` (time.go:599).
 fn date_to_abs_days(year: i64, month: i64, day: i64) -> u64 {
-    let mut amonth = month as u32;
+    let mut amonth = low32(month.cast_unsigned());
     let jan_feb: u32 = u32::from(amonth < 3);
     amonth = amonth.wrapping_add(jan_feb.wrapping_mul(12));
-    let y = (year as u64)
+    let y = year
+        .cast_unsigned()
         .wrapping_sub(u64::from(jan_feb))
         .wrapping_add(ABSOLUTE_YEARS);
     let ayday = 979u32.wrapping_mul(amonth).wrapping_sub(2919) >> 5;
     let century = y / 100;
-    let cyear = (y % 100) as u32;
+    let cyear = low32(y % 100);
     let cday = 1461u32.wrapping_mul(cyear) / 4;
     let centurydays = 146_097u64.wrapping_mul(century) / 4;
     centurydays.wrapping_add(
         (i64::from(cday.wrapping_add(ayday)))
             .wrapping_add(day)
-            .wrapping_sub(1) as u64,
+            .wrapping_sub(1)
+            .cast_unsigned(),
     )
 }
 
 /// Go `Date(year, month, day, hour, min, sec, nsec, UTC)` (time.go:1734)
 /// for in-range fields (all the parser produces): the Unix seconds.
 pub(crate) fn date_unix(year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64) -> i64 {
-    (date_to_abs_days(year, month, day) as i64)
+    (date_to_abs_days(year, month, day).cast_signed())
         .wrapping_mul(86_400)
         .wrapping_add(
             hour.wrapping_mul(3600)
@@ -456,7 +467,15 @@ pub fn parse_duration(orig: &[u8]) -> Result<i64, DurationError> {
         if f > 0 {
             // float64 is needed to be nanosecond accurate for fractions of hours.
             // v >= 0 && (f*unit/scale) <= 3.6e+12 (ns/h, h is the largest unit)
-            v = v.wrapping_add((f as f64 * (unit as f64 / scale)) as u64);
+            // Go's float64(f) / float64(unit) (round to nearest) and uint64(…)
+            // (truncation toward zero; in range per the bound above): `as`
+            // is exactly those conversions, and std has no other u64 <-> f64.
+            #[allow(
+                clippy::as_conversions,
+                reason = "Go's float64(uint64) and uint64(float64): std has no From for them"
+            )]
+            let frac = (f as f64 * (unit as f64 / scale)) as u64;
+            v = v.wrapping_add(frac);
             if v > BIT63 {
                 // overflow
                 return Err(err("invalid duration"));
@@ -469,12 +488,12 @@ pub fn parse_duration(orig: &[u8]) -> Result<i64, DurationError> {
         }
     }
     if neg {
-        return Ok((d as i64).wrapping_neg());
+        return Ok(d.cast_signed().wrapping_neg());
     }
     if d > BIT63 - 1 {
         return Err(err("invalid duration"));
     }
-    Ok(d as i64)
+    Ok(d.cast_signed())
 }
 
 // ------------------------------------------------------------ parse

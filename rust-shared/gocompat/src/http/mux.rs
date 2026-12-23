@@ -132,7 +132,7 @@ fn parse_pattern_at(s: &str, off: &mut usize) -> Result<Pattern, String> {
                 true,
             )
         }
-        None => (&[] as &[u8], b, false),
+        None => (<&[u8]>::default(), b, false),
     };
     if !method.is_empty() && !valid_method(method) {
         return Err(format!(

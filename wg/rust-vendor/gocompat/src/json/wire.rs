@@ -272,7 +272,7 @@ pub(crate) fn consume_string_resumable(b: &[u8], resume: usize) -> (usize, Resul
                 return (n, Err(WireError::UnexpectedEof));
             }
             n = add(n, 1);
-        } else if (r as u32) < 0x20 {
+        } else if u32::from(r) < 0x20 {
             return (
                 n,
                 Err(invalid_character(

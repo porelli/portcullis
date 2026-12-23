@@ -184,7 +184,9 @@ impl Mpint {
         match self.mag.first() {
             None => 0,
             Some(&top) => {
-                let top_bits = 8usize.saturating_sub(top.leading_zeros() as usize);
+                // top is a u8: leading_zeros <= 8.
+                let top_bits =
+                    usize::try_from(8u32.saturating_sub(top.leading_zeros())).unwrap_or(0);
                 self.mag
                     .len()
                     .saturating_sub(1)
@@ -200,7 +202,7 @@ impl Mpint {
         for &b in self.mag.iter().rev().take(8).rev() {
             v = (v << 8) | u64::from(b);
         }
-        let v = v as i64;
+        let v = v.cast_signed();
         if self.neg {
             v.wrapping_neg()
         } else {

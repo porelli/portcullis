@@ -301,7 +301,14 @@ impl SignatureAlgorithm {
     pub fn name(self) -> String {
         match self.details() {
             Some(x) => x.name.to_owned(),
-            None => (self as i32).to_string(),
+            None => {
+                #[allow(
+                    clippy::as_conversions,
+                    reason = "a fieldless enum's discriminant (Go's int value); std has no From"
+                )]
+                let n = self as i32;
+                n.to_string()
+            }
         }
     }
 }

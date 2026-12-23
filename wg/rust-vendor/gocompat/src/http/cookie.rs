@@ -110,7 +110,7 @@ pub fn read_cookies(h: &Header, filter: &[u8]) -> Vec<Cookie> {
                     line.get(..i).unwrap_or_default(),
                     line.get(i.saturating_add(1)..).unwrap_or_default(),
                 ),
-                None => (line, &[] as &[u8]),
+                None => (line, <&[u8]>::default()),
             };
             line = rest;
             let part = trim_string(part);
@@ -122,7 +122,7 @@ pub fn read_cookies(h: &Header, filter: &[u8]) -> Vec<Cookie> {
                     part.get(..i).unwrap_or_default(),
                     part.get(i.saturating_add(1)..).unwrap_or_default(),
                 ),
-                None => (part, &[] as &[u8]),
+                None => (part, <&[u8]>::default()),
             };
             let name = trim_string(name);
             if !is_token(name) {
