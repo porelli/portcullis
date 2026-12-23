@@ -1,0 +1,1 @@
+{"version": 1, "allowed": true, "written": "2025-11-13T12:00:00Z", "clients": ["portcullis-forward-auth"], "pending": [], "sessions": [{"id": "0f3caaaaaaaaaaaaaaaaaaaaaaaaaaaa", "admin": "root", "target": "alice", "reason": "checking quota", "started": "2025-11-13T11:59:00Z", "until": "2025-11-13T12:25:00Z", "ended": null}], "notices": {}}

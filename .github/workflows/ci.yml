@@ -279,6 +279,8 @@ jobs:
         run: bash .github/automerge/test.sh
       - name: CI flake re-run tests (fake gh / curl; tests/test_flake_rerun.sh)
         run: bash tests/test_flake_rerun.sh
+      - name: Rust hardening checks and their CI wiring
+        run: bash tests/test_rust_container_check.sh && python3 tests/test_rust_image_files.py && bash tests/lint_rust_ci.sh
       - name: realm export fits Keycloak's columns
         run: |
           # Most Keycloak columns are varchar(255) (an import with a longer
@@ -813,9 +815,17 @@ jobs:
       - name: Format check
         working-directory: group-gate
         run: cargo fmt --check
-      - name: Clippy
-        working-directory: group-gate
-        run: cargo clippy --locked --all-targets -- -D warnings
+      # group-gate/SECURITY.md: clippy -D warnings, [lints] = rust-lints.toml, cargo
+      # deny (pinned, sha256), fuzz/Cargo.lock has every shipping version,
+      # the seeds are make_seeds.py's output.
+      - name: Rust hardening (clippy, lints, cargo deny, fuzz lock, seeds)
+        run: |
+          bash .github/ci/rust-hardening.sh clippy group-gate
+          bash .github/ci/rust-hardening.sh lints group-gate
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny group-gate
+          bash .github/ci/rust-hardening.sh locks group-gate
+          bash .github/ci/rust-hardening.sh seeds group-gate
       # Includes tests/diff_fixed.rs: every answer of the last green
       # differential harness run (Python gate against this one, pass bar B;
       # tests/vectors/diff_fixed.json, CI run 50896926517) replayed through
@@ -829,6 +839,9 @@ jobs:
         run: docker build -t portcullis-group-gate:test .
       - name: The image's /data is 10003:10001 0750
         run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
+      # group-gate/SECURITY.md "Container".
+      - name: The image is the static binary alone, non-root
+        run: bash .github/ci/rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data
       - name: Save Cargo cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -838,6 +851,30 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+  # group-gate/SECURITY.md "Fuzzing": each cargo-fuzz target 60 s from its
+  # seeds; a crash input goes to fuzz/regressions/<target>/ with its fix.
+  gate-fuzz:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-fuzz ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-fuzz ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the fuzz nightly and cargo-fuzz (pinned, sha256-checked)
+        run: bash .github/ci/rust-hardening.sh install-fuzz
+      - name: Fuzz every target 60 s
+        env:
+          FUZZ_ARTIFACTS: ${{ runner.temp }}/fuzz-artifacts
+        run: bash .github/ci/rust-hardening.sh fuzz group-gate 60
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-fuzz-crashes
+          path: ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
 
   forwarder-rust:
     needs: jobs-input
@@ -1635,7 +1672,9 @@ jobs:
               sleep 3
             done
           done
-          echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy (non-root, read-only)"
+          echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy"
+          # group-gate as it runs (group-gate/SECURITY.md "Container").
+          bash .github/ci/rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate
 
           TRAEFIK_CID=$(docker compose ps -q traefik)
           GOT_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis-proxy").IPAddress}}' "$TRAEFIK_CID")

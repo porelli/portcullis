@@ -142,6 +142,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "num-bigint",
+ "num-traits",
  "pem",
  "regex",
  "ring",

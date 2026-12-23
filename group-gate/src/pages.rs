@@ -31,6 +31,7 @@ use crate::pyunicode::{py_isspace, py_lower, py_strip};
 use crate::pyurl::urlsplit;
 use crate::rules::{alternatives, Method, MethodSet, Rule, PASSKEY_KINDS};
 use crate::session::{sign_out_url, signin_page_url};
+use num_traits::ToPrimitive;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::LazyLock;
@@ -78,7 +79,15 @@ pub fn html_escape(s: &str) -> String {
 /// `base64.b64encode(raw).decode()`.
 pub fn b64encode(raw: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let sym = |n: u32| char::from(A.get((n & 63) as usize).copied().unwrap_or(b'='));
+    let sym = |n: u32| {
+        char::from(
+            usize::try_from(n & 63)
+                .ok()
+                .and_then(|i| A.get(i))
+                .copied()
+                .unwrap_or(b'='),
+        )
+    };
     let mut out = String::with_capacity(raw.len().div_ceil(3).saturating_mul(4));
     for chunk in raw.chunks(3) {
         let b0 = u32::from(chunk.first().copied().unwrap_or(0));
@@ -144,9 +153,10 @@ fn iter_items(v: Option<&PyValue>) -> Option<&[PyValue]> {
 /// Python's int prints it (exact, any size).
 fn py_int_text(f: f64) -> String {
     if f.abs() < 9.0e15 {
-        #[allow(clippy::cast_possible_truncation)]
-        let n = f as i64;
-        return n.to_string();
+        // In range: to_i64 is exact for an integral float.
+        if let Some(n) = f.to_i64() {
+            return n.to_string();
+        }
     }
     let bits = f.to_bits();
     let exp = i32::try_from((bits >> 52) & 0x7ff).unwrap_or(0);

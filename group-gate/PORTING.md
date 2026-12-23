@@ -33,8 +33,8 @@ Every mention of them below is history. What they proved stays pinned in Rust:
   gate's recorded ones, which the harness had proved equal to Python's or accepted.
 - `tests/diff_fixed_answers.rs` replays the first export too (`tests/vectors/diff_fixed_answers_50886212472.json`,
   CI run 50886212472: 7153 answers in 14761 requests, 37 gate starts), answers only (it records no log, opened log
-  or secret scan): it is `tests/diff_fixed.rs` as it was at commit 3b1ebc2, unchanged but for its header, file name
-  and exact counts. Its requests were proven against the 3.15.2 oracle and can't be proven again, so it is kept
+  or secret scan): it is `tests/diff_fixed.rs` as it was at commit 3b1ebc2, unchanged but for its header, file name,
+  exact counts and its lint allow list (`clippy::as_conversions`, added with the hardening lints: `SECURITY.md`). Its requests were proven against the 3.15.2 oracle and can't be proven again, so it is kept
   beside the newer export, never replaced.
 - `tests/pages.rs` `arch_and_gate_are_the_theme_copies` holds `ARCH_SVG` / `GATE_SVG` byte-equal to the login
   theme's `portcullis-arch.svg` / `portcullis-gate.svg` (Python's `test_arch_and_gate_are_the_theme_copies`).
@@ -46,6 +46,12 @@ Every mention of them below is history. What they proved stays pinned in Rust:
   only when that sibling checkout existed — on a developer's machine, never in CI. Nothing compares the two now;
   this side's page (and so its text) is pinned byte for byte by `tests/pages.rs` (`pages.json`
   `signin_unavailable`), and a change to the extension's message must be copied here by hand.
+
+**Hardening (the stage after the port).** Supply chain (cargo-deny, the repo's `deny.toml`), the security lints
+(`[lints]` = `.github/ci/rust-lints.toml`: no panics, unchecked indexing / str slicing, overflow or `as` casts,
+`unsafe_code` forbidden), cargo-fuzz targets for every attacker-facing parser (`fuzz/`, CI job `gate-fuzz`, seeds and
+crash regressions replayed by `tests/fuzz_regressions.rs`) and the container checks are in `SECURITY.md`. The lint
+fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_fixed_answers.rs` pass unchanged.
 
 | Python | Rust | Tests |
 |--------|------|-------|

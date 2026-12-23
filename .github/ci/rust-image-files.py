@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>...]
+
+The file half of rust-image-check.sh, on `docker save` output (the image's
+own layers, so none of the files Docker adds to a container): the image
+holds exactly <binary>, its parent directories and the extra paths; no
+whiteout, device, link or setuid / setgid entry; <binary> is a regular
+file owned by root that the runtime <uid:gid> can't write; it is a static
+64-bit ELF (no interpreter) with a non-executable stack and full RELRO
+(a PT_GNU_RELRO segment and BIND_NOW, so the GOT is read-only before
+main). Stdlib only; tests/test_rust_image_files.py proves every rule fails
+on a bad archive.
+"""
+
+import io
+import json
+import struct
+import sys
+import tarfile
+
+
+def fail(msg):
+    sys.exit(f"FAIL: {msg}")
+
+
+def layers(save_path):
+    """The image's layer tars, bottom first (docker save's manifest.json)."""
+    with tarfile.open(save_path) as save:
+        manifest = json.load(save.extractfile("manifest.json"))
+        if len(manifest) != 1:
+            fail(f"{save_path}: {len(manifest)} images in the archive, want 1")
+        for name in manifest[0]["Layers"]:
+            yield save.extractfile(name).read()
+
+
+def merged(save_path):
+    """path -> TarInfo of the image's filesystem (upper layers win)."""
+    files = {}
+    for blob in layers(save_path):
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as layer:
+            for m in layer.getmembers():
+                name = m.name.removeprefix("./").rstrip("/")
+                base = name.rsplit("/", 1)[-1]
+                if base.startswith(".wh."):
+                    fail(f"whiteout {name} in a layer (a file was deleted, not left out)")
+                if not name:
+                    continue
+                if not (m.isfile() or m.isdir()):
+                    fail(f"{name} is not a plain file or directory (type {m.type!r})")
+                if m.mode & 0o6000:
+                    fail(f"{name} has setuid / setgid bits ({m.mode:o})")
+                data = layer.extractfile(m).read() if m.isfile() else b""
+                files[name] = (m, data)
+    return files
+
+
+def check_elf(binary, elf):
+    if len(elf) < 64 or elf[:4] != b"\x7fELF" or elf[4] != 2 or elf[5] != 1:
+        fail(f"{binary} is not a 64-bit little-endian ELF")
+    (e_phoff,) = struct.unpack_from("<Q", elf, 0x20)
+    e_phentsize, e_phnum = struct.unpack_from("<HH", elf, 0x36)
+    PT_DYNAMIC, PT_INTERP, PT_GNU_STACK, PT_GNU_RELRO, PF_X = 2, 3, 0x6474E551, 0x6474E552, 1
+    segs = []
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        if off + 56 > len(elf):
+            fail(f"{binary}: program header {i} past the end of the file")
+        p_type, p_flags, p_offset = struct.unpack_from("<IIQ", elf, off)
+        (p_filesz,) = struct.unpack_from("<Q", elf, off + 32)
+        segs.append((p_type, p_flags, p_offset, p_filesz))
+    types = {s[0] for s in segs}
+    if PT_INTERP in types:
+        fail(f"{binary} has an interpreter (dynamically linked)")
+    stacks = [s for s in segs if s[0] == PT_GNU_STACK]
+    if not stacks or any(s[1] & PF_X for s in stacks):
+        fail(f"{binary} has an executable (or unmarked) stack")
+    if PT_GNU_RELRO not in types:
+        fail(f"{binary} has no RELRO segment")
+    # Full RELRO: the dynamic section asks for every relocation at start
+    # (DT_BIND_NOW, DT_FLAGS & DF_BIND_NOW or DT_FLAGS_1 & DF_1_NOW). A
+    # static-pie binary still has one (its self-relocation).
+    dyn = [s for s in segs if s[0] == PT_DYNAMIC]
+    if not dyn:
+        fail(f"{binary} has no dynamic section: can't tell full RELRO (static-pie expected)")
+    _, _, off, size = dyn[0]
+    if off + size > len(elf):
+        fail(f"{binary}: dynamic section past the end of the file")
+    DT_NULL, DT_BIND_NOW, DT_FLAGS, DT_FLAGS_1 = 0, 24, 30, 0x6FFFFFFB
+    DF_BIND_NOW, DF_1_NOW = 0x8, 0x1
+    now = False
+    for i in range(size // 16):
+        tag, val = struct.unpack_from("<qQ", elf, off + i * 16)
+        if tag == DT_NULL:
+            break
+        if tag == DT_BIND_NOW or (tag == DT_FLAGS and val & DF_BIND_NOW) or (tag == DT_FLAGS_1 and val & DF_1_NOW):
+            now = True
+    if not now:
+        fail(f"{binary} has partial RELRO only (no BIND_NOW)")
+
+
+def main(argv):
+    if len(argv) < 4:
+        sys.exit("usage: rust-image-files.py <save.tar> <binary> <uid:gid> [<extra path>...]")
+    save, binary, runtime = argv[1], argv[2].lstrip("/"), argv[3]
+    uid, gid = (int(x) for x in runtime.split(":"))
+    extra = [p.lstrip("/") for p in argv[4:]]
+    allowed = set()
+    for p in [binary] + extra:
+        parts = p.split("/")
+        for i in range(1, len(parts) + 1):
+            allowed.add("/".join(parts[:i]))
+    files = merged(save)
+    unexpected = sorted(set(files) - allowed)
+    if unexpected:
+        fail(f"unexpected files in the image: {unexpected[:20]}")
+    missing = sorted(p for p in [binary] + extra if p not in files)
+    if missing:
+        fail(f"missing from the image: {missing}")
+    m, elf = files[binary]
+    if not m.isfile():
+        fail(f"{binary} is not a regular file")
+    if m.uid != 0 or m.gid != 0:
+        fail(f"{binary} is owned by {m.uid}:{m.gid}, want 0:0")
+    writable = (m.mode & 0o200 and m.uid == uid) or (m.mode & 0o020 and m.gid == gid) or m.mode & 0o002
+    if writable or m.mode & 0o022:
+        fail(f"{binary} mode {m.mode:o}: writable by group / others or the runtime {runtime}")
+    if not m.mode & 0o001:
+        fail(f"{binary} mode {m.mode:o}: not executable by the runtime {runtime}")
+    check_elf(binary, elf)
+    print(
+        f"{binary}: root-owned {m.mode:o}, static ELF, non-executable stack, full RELRO; "
+        f"image files: {sorted(files)}"
+    )
+
+
+if __name__ == "__main__":
+    main(sys.argv)

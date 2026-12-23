@@ -467,7 +467,7 @@ pub fn py_body(raw: &[u8], complete: bool, head: &PyHead, amt: Option<usize>) ->
         complete,
     };
     let read = if head.chunked {
-        read_chunked(&mut r, amt.map(|a| a as u64))
+        read_chunked(&mut r, amt.map(|a| u64::try_from(a).unwrap_or(u64::MAX)))
     } else {
         match (amt, head.length) {
             (Some(a), length) => {
@@ -489,11 +489,12 @@ pub fn py_body(raw: &[u8], complete: bool, head: &PyHead, amt: Option<usize>) ->
 fn safe_read<'a>(r: &mut Reader<'a>, amt: u64) -> Result<&'a [u8], Stop> {
     let n = usize::try_from(amt).unwrap_or(usize::MAX);
     let data = r.read(n)?;
-    if (data.len() as u64) < amt {
+    let got = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    if got < amt {
         return Err(Stop::Fails(format!(
             "IncompleteRead: IncompleteRead({} bytes read, {} more expected)",
             data.len(),
-            amt.saturating_sub(data.len() as u64)
+            amt.saturating_sub(got)
         )));
     }
     Ok(data)

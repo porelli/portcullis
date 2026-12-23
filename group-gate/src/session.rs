@@ -102,11 +102,14 @@ fn b64url_encode(raw: &[u8]) -> Vec<u8> {
     for chunk in raw.chunks(3) {
         let mut n: u32 = 0;
         for (i, &b) in chunk.iter().enumerate() {
-            n |= u32::from(b) << (16u32.saturating_sub(8u32.saturating_mul(i as u32)));
+            n |= u32::from(b)
+                << (16u32
+                    .saturating_sub(8u32.saturating_mul(u32::try_from(i).unwrap_or(u32::MAX))));
         }
         let count = chunk.len().saturating_add(1);
         for i in 0..count {
-            let shift = 18u32.saturating_sub(6u32.saturating_mul(i as u32));
+            let shift =
+                18u32.saturating_sub(6u32.saturating_mul(u32::try_from(i).unwrap_or(u32::MAX)));
             if let Some(c) = sym(n >> shift) {
                 out.push(c);
             }
