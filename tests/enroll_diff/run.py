@@ -41,9 +41,14 @@ exit status, stdout and stderr.
 Compared per step: the status, every head's status line and headers (Date
 by presence only), the body, the framing (Content-Length or the chunk
 sizes), how the connection ended, the Vault / LDAP / Keycloak transcripts
-(LDAP's per connection: ldap_by_conn) and the log lines (stamp
+(LDAP's per connection: ldap_by_conn), the certificate shapes (a CA's —
+basicConstraints cA, or the .p12's chain: certificates enroll never
+issues, each side's own Vault set-up made them — without its validity:
+ca_validity_loose; a leaf's validity exactly) and the log lines (stamp
 normalised); the pseudo-steps `start` (the start-up's logs and
-transcripts) and `stop` (the rest, the exit status).
+transcripts) and `stop` (the rest, the exit status). An id_token is bound
+per occurrence (Binder._id_tokens), so a token's identity across steps
+is never compared.
 
 Two checks of what binding hides (a step's "checks", in the report, never
 pinnable): a JSON answer with "p12" and "password" (the browser
@@ -273,6 +278,30 @@ class Binder:
         out, self.vtimes = self.vtimes, []
         return out
 
+    def _id_tokens(self, s):
+        """Every "id_token" JSON field's value bound per occurrence, never by
+        value: a new ${IDTOKEN<n>} each time, kept out of the value map. Rust
+        signs ES256 with RFC 6979's nonce, so identical claims in the same
+        second give an identical id_token, where Go's hedged nonce doesn't;
+        a token's identity across steps is never compared (the id_token
+        check compares its header, claims and verification)."""
+        out, at = [], 0
+        for m in JSON_FIELD_RE.finditer(s):
+            v = m.group(2)
+            if m.group(1) != "id_token" or not v or v.startswith("${"):
+                continue
+            self.n["IDTOKEN"] = self.n.get("IDTOKEN", 0) + 1
+            ph = "${IDTOKEN%d}" % self.n["IDTOKEN"]
+            self.rev[ph] = v
+            self.order.append(ph)
+            out.append(s[at:m.start(2)])
+            out.append(ph)
+            at = m.end(2)
+        if not out:
+            return s
+        out.append(s[at:])
+        return "".join(out)
+
     def capture(self, since, specs):
         """specs [{as, kind, once}]: the first placeholder of kind bound
         since order index `since` becomes ${CAP:<as>} (else unchanged)."""
@@ -316,6 +345,7 @@ class Binder:
         """s with every random value bound (discovery first, then replacement)."""
         if not s:
             return s
+        s = self._id_tokens(s)
         s = PEM_RE.sub(self._pem, s)
         if self.vault_times:
             # Each Vault's own SSH CAs: certificates by shape, keys by order.
@@ -1183,6 +1213,43 @@ def ldap_by_conn(recs):
     return groups
 
 
+# A certificate shape's validity fields.
+VALIDITY_KEYS = ("validity_s", "not_before", "not_after", "not_after_h")
+
+
+def is_ca_shape(s):
+    """A certificate shape with basicConstraints cA TRUE (2.5.29.19's
+    value a SEQUENCE starting with BOOLEAN TRUE): a CA certificate, which
+    enroll never issues (each side's own Vault set-up made it)."""
+    for ext in (s or {}).get("extensions") or []:
+        if len(ext) == 3 and ext[0] == "2.5.29.19" and isinstance(ext[2], str):
+            try:
+                v = bytes.fromhex(ext[2])
+            except ValueError:
+                continue
+            if len(v) >= 5 and v[0] == 0x30 and v[2:5] == b"\x01\x01\xff":
+                return True
+    return False
+
+
+def without_validity(s):
+    return {k: v for k, v in s.items() if k not in VALIDITY_KEYS} if isinstance(s, dict) else s
+
+
+def ca_validity_loose(shapes, p12):
+    """(shapes, p12) for the comparison: the certificates enroll did NOT
+    issue — CA shapes and the .p12's chain — without their validity, as
+    each side's CA comes from its own Vault set-up (a second apart); every
+    other field of theirs, and the leaf's validity, are compared exactly."""
+    if isinstance(shapes, dict):
+        shapes = {ph: without_validity(s) if is_ca_shape(s) else s for ph, s in shapes.items()}
+    if isinstance(p12, dict) and isinstance(p12.get("openssl"), dict) \
+            and isinstance(p12["openssl"].get("chain"), list):
+        o = dict(p12["openssl"], chain=[without_validity(s) for s in p12["openssl"]["chain"]])
+        p12 = dict(p12, openssl=o)
+    return shapes, p12
+
+
 def components(r):
     """A step result as its compared components."""
     a = r.get("answer") or {}
@@ -1210,6 +1277,7 @@ def components(r):
     for k in TRANSCRIPTS:
         c[k] = (r.get("transcripts") or {}).get(k)
     c["ldap"] = ldap_by_conn(c["ldap"])
+    c["shapes"], c["p12"] = ca_validity_loose(c["shapes"], c["p12"])
     c["_final_body"] = final.get("body")
     c["_final_framing"] = final.get("framing")
     return c

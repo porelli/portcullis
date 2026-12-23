@@ -109,10 +109,50 @@ def api_step(name, method, target, body, listener="api", auth=True, chunked=Fals
     return sc.step(name, listener, safe(sc.capi_bytes(method, target, hdr, lat(body), chunked=chunked)), **kw)
 
 
+CAP_USE_RE = re.compile(r"\$\{CAP:([a-z0-9_]+)\}")
+
+
+def cap_uses(step):
+    """The capture names a step's request (everything but its own capture
+    specs) fills in."""
+    return set(CAP_USE_RE.findall(json.dumps({k: v for k, v in step.items() if k != "capture"})))
+
+
+def cap_defs(step):
+    return {c["as"] for c in step.get("capture") or []}
+
+
+def chain_safe(part):
+    """True when every ${CAP:...} a step of part uses was captured by an
+    earlier step of part (captures never cross a scenario)."""
+    have = set()
+    for st in part:
+        if not cap_uses(st) <= have:
+            return False
+        have |= cap_defs(st)
+    return True
+
+
+def chunks(steps, size=CHUNK):
+    """steps cut into scenarios of at most size steps, only at chain
+    boundaries: each chunk chain_safe and the next one starting with a
+    step that uses no capture (a create → redeem → authorize → token chain
+    is never split)."""
+    out, s = [], 0
+    while s < len(steps):
+        for e in range(min(len(steps), s + size), s, -1):
+            if (e == len(steps) or not cap_uses(steps[e])) and chain_safe(steps[s:e]):
+                break
+        else:
+            raise ValueError("no chain-safe cut after step %d (%s)" % (s, steps[s].get("name")))
+        out.append(steps[s:e])
+        s = e
+    return out
+
+
 def chunked_scenarios(c, family, base, steps, world, settle=GEN_SETTLE):
-    for i in range(0, len(steps), CHUNK):
-        part = steps[i:i + CHUNK]
-        c.add(dict(world, name="gen:%s:%s#%d" % (family, base, i // CHUNK + 1), settle=settle, steps=part))
+    for i, part in enumerate(chunks(steps)):
+        c.add(dict(world, name="gen:%s:%s#%d" % (family, base, i + 1), settle=settle, steps=part))
 
 
 def world_flow():

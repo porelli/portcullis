@@ -688,6 +688,154 @@ class LdapOrderUnitTest(unittest.TestCase):
         self.assertEqual(self.rp.compare_step("x", self.step(go), self.step(swapped), [])[0], "fail")
 
 
+CA_EXTS = [["2.5.29.15", True, "03020106"], ["2.5.29.19", True, "30030101ff"]]
+LEAF_EXTS = [["2.5.29.15", True, "030203a8"], ["2.5.29.37", False, "300a06082b06010505070302"]]
+
+
+def cert_shape(subject, exts, validity_s, not_after_h=None):
+    s = {"subject": subject, "issuer": "2.5.4.3=19:example.org Root CA", "extensions": exts,
+         "validity_s": validity_s, "key_sha8": "${KEYH1}"}
+    if not_after_h is not None:
+        s["not_after_h"] = not_after_h
+    return s
+
+
+class CaValidityUnitTest(unittest.TestCase):
+    """Certificates enroll did not issue (CA shapes, the .p12's chain) are
+    compared without their validity; every other field, and a leaf's
+    validity, exactly."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rp = load_run()
+
+    def step(self, shapes=None, p12=None):
+        r = {"name": "s", "status": 201, "logs": [], "shapes": shapes or {},
+             "transcripts": {"vault": [], "ldap": [], "keycloak": []},
+             "answer": {"heads": [], "end": "fin", "extra": ""}}
+        if p12 is not None:
+            r["checks"] = {"p12": p12}
+        return r
+
+    def shapes(self, ca_validity=315360029, ca_subject="2.5.4.3=19:example.org Root CA", leaf_validity=2592030):
+        return {"${CERT1}": cert_shape(ca_subject, CA_EXTS, ca_validity, 87600),
+                "${CERT2}": cert_shape("2.5.4.3=19:alice", LEAF_EXTS, leaf_validity, 720)}
+
+    def p12(self, chain_validity=315360029, chain_subject="2.5.4.3=19:example.org Root CA", leaf_validity=432030):
+        return {"openssl": {"leaf": [cert_shape("2.5.4.3=19:alice", LEAF_EXTS, leaf_validity, 120)],
+                            "chain": [cert_shape(chain_subject, CA_EXTS, chain_validity)], "keys": 1}}
+
+    def verdict(self, go, rust):
+        v, diffs, _, _ = self.rp.compare_step("x", go, rust, [])
+        return v, diffs
+
+    def test_a_ca_validity_difference_passes(self):
+        self.assertEqual(self.verdict(self.step(self.shapes()), self.step(self.shapes(ca_validity=315360030))),
+                         ("ok", []))
+        other = self.shapes(ca_validity=315360030)
+        other["${CERT1}"]["not_after_h"] = 87601
+        self.assertEqual(self.verdict(self.step(self.shapes()), self.step(other)), ("ok", []))
+        self.assertEqual(self.verdict(self.step(p12=self.p12()), self.step(p12=self.p12(chain_validity=315360030))),
+                         ("ok", []))
+
+    def test_a_leaf_validity_difference_fails(self):
+        self.assertEqual(self.verdict(self.step(self.shapes()), self.step(self.shapes(leaf_validity=2592031))),
+                         ("fail", ["shapes"]))
+        self.assertEqual(self.verdict(self.step(p12=self.p12()), self.step(p12=self.p12(leaf_validity=432031))),
+                         ("fail", ["p12"]))
+
+    def test_a_ca_difference_other_than_validity_fails(self):
+        self.assertEqual(self.verdict(self.step(self.shapes()), self.step(self.shapes(ca_subject="2.5.4.3=19:evil"))),
+                         ("fail", ["shapes"]))
+        self.assertEqual(self.verdict(self.step(p12=self.p12()), self.step(p12=self.p12(chain_subject="2.5.4.3=19:x"))),
+                         ("fail", ["p12"]))
+        # A CA marker dropped (cA FALSE): no longer a CA, its validity counts again.
+        not_ca = self.shapes(ca_validity=315360030)
+        not_ca["${CERT1}"]["extensions"] = [["2.5.29.15", True, "03020106"], ["2.5.29.19", True, "3000"]]
+        mine = self.shapes()
+        mine["${CERT1}"]["extensions"] = not_ca["${CERT1}"]["extensions"]
+        self.assertEqual(self.verdict(self.step(mine), self.step(not_ca)), ("fail", ["shapes"]))
+
+
+class IdTokenOccurrenceUnitTest(unittest.TestCase):
+    """An id_token is bound per occurrence: two identical tokens on one
+    side and two different ones on the other bind alike."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rp = load_run()
+
+    def body(self, i, tok):
+        return '{"access_token":"access-token-%d","expires_in":60,"id_token":"%s","token_type":"Bearer"}\n' % (i, tok)
+
+    def test_identical_and_different_tokens_bind_alike(self):
+        same = id_token(KEY_A, "kidA")
+        other = id_token(KEY_A, "kidA", {"aud": "keycloak", "exp": 1799582701, "iat": 1799582401, "sub": "alice"})
+        a, b = RunUnitTest.binder(self), RunUnitTest.binder(self)
+        got_a = [a.text(self.body(1, same)), a.text(self.body(2, same))]
+        got_b = [b.text(self.body(1, same)), b.text(self.body(2, other))]
+        self.assertEqual(got_a, got_b)
+        self.assertIn('"id_token":"${IDTOKEN1}"', got_a[0])
+        self.assertIn('"id_token":"${IDTOKEN2}"', got_a[1])
+        for x in got_a + got_b:
+            self.assertNotIn(same, x)
+            self.assertNotIn(other, x)
+        # Kept out of the value map (never in the export's bindings).
+        self.assertNotIn(same, a.map)
+        self.assertEqual(a.rev["${IDTOKEN1}"], same)
+        # Through compare_step: the bound bodies are equal.
+        go = {"name": "s", "status": 200, "logs": [], "transcripts": {"vault": [], "ldap": [], "keycloak": []},
+              "answer": {"heads": [{"status_line": "HTTP/1.1 200 OK", "headers": [], "body": got_a[1],
+                                    "framing": "CL"}], "end": "fin", "extra": ""}}
+        rust = json.loads(json.dumps(go))
+        rust["answer"]["heads"][0]["body"] = got_b[1]
+        self.assertEqual(self.rp.compare_step("x", go, rust, [])[0], "ok")
+
+
+class ChunkUnitTest(unittest.TestCase):
+    """generators.chunks: cut only at chain boundaries."""
+
+    @classmethod
+    def setUpClass(cls):
+        import generators
+        cls.g = generators
+
+    def chain(self, i):
+        return [{"name": "c%d_create" % i, "capture": [{"as": "tok", "kind": "INVITE"}]},
+                {"name": "c%d_redeem" % i, "request": {"raw": "POST /invite/${CAP:tok}"},
+                 "capture": [{"as": "cookie", "kind": "COOKIE"}]},
+                {"name": "c%d_authorize" % i, "request": {"raw": "Cookie: ${CAP:cookie}"},
+                 "capture": [{"as": "code", "kind": "CODE"}]},
+                {"name": "c%d_token" % i, "request": {"raw": "code=${CAP:code}"}}]
+
+    def assert_chain_safe(self, parts):
+        for p in parts:
+            self.assertTrue(self.g.chain_safe(p), [s["name"] for s in p])
+            self.assertFalse(self.g.cap_uses(p[0]), p[0]["name"])
+
+    def test_no_chunk_starts_with_a_capture_from_an_earlier_chunk(self):
+        steps = []
+        for i in range(7):
+            steps.append({"name": "plain%d" % i, "request": {"raw": "GET /"}})
+            steps += self.chain(i)
+        parts = self.g.chunks(steps, size=7)
+        self.assertEqual(sum(parts, []), steps)
+        self.assertTrue(all(len(p) <= 7 for p in parts))
+        self.assert_chain_safe(parts)
+        # The plain cut would split a chain: the test bites.
+        plain = [steps[i:i + 7] for i in range(0, len(steps), 7)]
+        self.assertFalse(all(self.g.chain_safe(p) for p in plain))
+
+    def test_a_chain_longer_than_a_chunk_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.g.chunks(self.chain(0), size=3)
+
+    def test_the_generated_corpus_is_chain_safe(self):
+        for seed in ("1", "31", "32"):
+            _, c = self.g.counts(seed)
+            self.assert_chain_safe([s["steps"] for s in c.out])
+
+
 class ChecksUnitTest(unittest.TestCase):
     """The .p12 and id_token checks against the Go oracle's own vectors."""
 

@@ -569,6 +569,15 @@ fn uuid_matches(s: &[char]) -> Vec<String> {
 
 /// JSON_FIELD_RE's finditer: (name, value) pairs.
 fn json_fields(s: &[char]) -> Vec<(String, String)> {
+    json_field_spans(s)
+        .into_iter()
+        .map(|(n, v, _, _)| (n, v))
+        .collect()
+}
+
+/// JSON_FIELD_RE's finditer: (name, value, value start, value end), the
+/// value's span in chars (group 2's start / end).
+fn json_field_spans(s: &[char]) -> Vec<(String, String, usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     'outer: while i < s.len() {
@@ -624,7 +633,7 @@ fn json_fields(s: &[char]) -> Vec<(String, String)> {
                 _ => j += 1,
             }
         }
-        out.push((name, s[vs..j].iter().collect()));
+        out.push((name, s[vs..j].iter().collect(), vs, j));
         i = j + 1;
     }
     out
@@ -948,12 +957,42 @@ impl Binder {
         out
     }
 
+    /// `Binder._id_tokens`: every "id_token" JSON field's value bound per
+    /// occurrence, never by value (a new `${IDTOKEN<n>}` each time, kept
+    /// out of the value map): Rust's RFC 6979 ES256 gives an identical
+    /// id_token for identical claims in the same second, Go's hedged nonce
+    /// doesn't, so a token's identity across steps is never compared.
+    fn id_tokens(&mut self, s: &str) -> String {
+        let cs: Vec<char> = s.chars().collect();
+        let mut out = String::new();
+        let mut at = 0;
+        for (name, value, a, b) in json_field_spans(&cs) {
+            if name != "id_token" || value.is_empty() || value.starts_with("${") {
+                continue;
+            }
+            let n = self.n.entry("IDTOKEN".into()).or_insert(0);
+            *n += 1;
+            let ph = format!("${{IDTOKEN{n}}}");
+            self.rev.insert(ph.clone(), value);
+            self.bound.push(ph.clone());
+            out.extend(&cs[at..a]);
+            out.push_str(&ph);
+            at = b;
+        }
+        if at == 0 {
+            return s.to_string();
+        }
+        out.extend(&cs[at..]);
+        out
+    }
+
     /// `Binder.text`.
     pub fn text(&mut self, s: &str) -> String {
         if s.is_empty() {
             return String::new();
         }
-        let mut s = self.pem_sub(s);
+        let s = self.id_tokens(s);
+        let mut s = self.pem_sub(&s);
         if self.vault_times {
             s = self.ssh_sub(&s);
             s = self.times(&s);

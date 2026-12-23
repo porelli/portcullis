@@ -1595,6 +1595,43 @@ fn ldap_transcripts_compare_per_connection() {
 }
 
 #[test]
+fn id_tokens_bind_per_occurrence() {
+    // run.py's Binder._id_tokens: two identical tokens on one side and two
+    // different ones on the other bind alike, and never enter the map.
+    let body = |i: u32, t: &str| {
+        format!("{{\"access_token\":\"access-token-{i}\",\"expires_in\":60,\"id_token\":\"{t}\",\"token_type\":\"Bearer\"}}\n")
+    };
+    let (same, other) = (
+        "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJhIn0.c2ln",
+        "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJiIn0.c2ln",
+    );
+    let mut a = Binder::new(&[], 0.0, false, &FIX);
+    let mut b = Binder::new(&[], 0.0, false, &FIX);
+    let got_a = [a.text(&body(1, same)), a.text(&body(2, same))];
+    let got_b = [b.text(&body(1, same)), b.text(&body(2, other))];
+    assert_eq!(got_a, got_b);
+    assert!(
+        got_a[0].contains("\"id_token\":\"${IDTOKEN1}\""),
+        "{}",
+        got_a[0]
+    );
+    assert!(
+        got_a[1].contains("\"id_token\":\"${IDTOKEN2}\""),
+        "{}",
+        got_a[1]
+    );
+    assert!(!got_a
+        .iter()
+        .chain(&got_b)
+        .any(|t| t.contains(same) || t.contains(other)));
+    assert_eq!(a.rev.get("${IDTOKEN1}").map(String::as_str), Some(same));
+    assert!(
+        !a.order.iter().any(|(v, _)| v == same),
+        "kept out of the value map"
+    );
+}
+
+#[test]
 fn replay_diff_fixed() {
     let _g = serial();
     if let Some(p) = std::env::var_os("ENROLL_DIFF_FIXED").filter(|p| !p.is_empty()) {
