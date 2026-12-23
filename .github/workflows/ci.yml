@@ -2499,8 +2499,8 @@ jobs:
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           # OS packages always (apt); the browser download is skipped when cached.
-          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
-          /tmp/e2e-venv/bin/playwright install chromium
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium webkit
+          /tmp/e2e-venv/bin/playwright install chromium webkit
           sudo apt-get install -y -qq libnss3-tools >/dev/null
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
@@ -2550,6 +2550,10 @@ jobs:
           # ... and a lost key replaced (the old one stops working).
           /tmp/e2e-venv/bin/python tests/e2e/e2e_invite.py "$(./portcullis invite e2e-lost --json | jq -r .url)" https://portcullis.local/ \
             --reinvite-cmd "./portcullis invite e2e-lost --replace-keys --json" --replaced --expect-amr hwk
+
+      - name: Gate page matrix (Chromium + WebKit)
+        if: success() || failure()
+        run: bash .github/ci/e2e-gate-pages.sh
 
       - name: Monitoring (targets up, probes, rules, alerts, Grafana behind forward-auth)
         run: |

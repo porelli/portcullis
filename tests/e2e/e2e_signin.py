@@ -201,6 +201,7 @@ from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_login as base  # noqa: E402  (passkey_flow, shot, on_login_pages)
+import pagecheck  # noqa: E402  (check_page: group-gate's needs-stronger page)
 import scenarios  # noqa: E402  (E2E_SCENARIOS: single-scenario reruns)
 
 DOMAIN = os.environ["E2E_DOMAIN"]
@@ -1114,11 +1115,13 @@ def main() -> int:
                 assert key.asserted == 1, f"{key.asserted} assertions for sam's sign-in"
                 amr = token_claims(page).get("amr") or []
                 assert "spk" in amr and "inv" not in amr and "hwk" not in amr, amr
+                pagecheck._install_console_listener(page)  # before the load: its console is all recorded
                 resp = page.reload(wait_until="domcontentloaded")
                 base.shot(page, "sam-hub-needs-stronger")
                 assert resp and resp.status == 403, f"hub.<d>: HTTP {resp and resp.status}"
                 assert page.locator("#needs-stronger").count() == 1, body(page)[:300]
                 assert page.locator("#stepup-continue").count() == 0, "a step-up the synced key can't complete"
+                pagecheck.check_page(page, "gate-needs-stronger-passkey", gate=True, expect_status=403)
             except Exception:
                 ctx.close()
                 raise
@@ -1511,10 +1514,12 @@ def main() -> int:
                 amr = token_claims(page).get("amr") or []
                 assert "pwd" in amr, amr
                 wait_people("pat", ["password"])
+                pagecheck._install_console_listener(page)  # before the load: its console is all recorded
                 resp = goto(page, PEOPLE + "/")
                 base.shot(page, "pat-people-needs-stronger")
                 assert resp and resp.status == 403, f"people.<d>: HTTP {resp and resp.status}"
                 assert page.locator("#needs-stronger").count() == 1, body(page)[:300]
+                pagecheck.check_page(page, "gate-needs-stronger-password", gate=True, expect_status=403)
             finally:
                 ctx.close()
         check("password_on_basic_app: password on — a password sign-in opens a Basic app; people.<d> (Strong) "
