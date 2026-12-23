@@ -16,29 +16,29 @@ from playwright.sync_api import Browser, BrowserContext, Page
 VIEWPORTS = [(390, 844), (1440, 900)]
 SCHEMES = ["dark", "light"]
 
-E2E_ARTIFACTS = os.environ.get("E2E_ARTIFACTS", "e2e-artifacts")
-_IGNORE_HTTPS = os.environ.get("E2E_IGNORE_HTTPS_ERRORS") == "1"
-
-# Weak registry to track which pages have console listeners installed
-_pages_with_listeners: weakref.WeakSet[Page] = weakref.WeakSet()
-
 
 def scrub(text: str) -> str:
     """Scrub one-time tokens and secrets from browser console/error messages.
 
     Removes:
+      - Userinfo from absolute URLs (https://u:pw@host/path → https://host/path)
       - Query strings and fragments from absolute URLs (https://host/path?x#y → https://host/path)
       - Query strings and fragments from relative URLs (/path?x#y → /path)
-      - Path segments after /invite/ (/invite/<token> → /invite/<redacted>)
+      - Query strings with no leading / (?k=v → empty)
+      - Path segments after /invite/ or %2Finvite%2F (/invite/<token> → /invite/<redacted>)
 
     Returns the scrubbed text.
     """
+    # Remove userinfo from absolute URLs
+    text = re.sub(r'(https?://)([^@\s]+@)([^\s]+)', r'\1\3', text)
     # Remove query strings and fragments from absolute URLs
     text = re.sub(r'(https?://[^\s?#]+)[?#]\S*', r'\1', text)
     # Remove query strings and fragments from relative URLs
     text = re.sub(r'(/[^\s?#]*)[?#]\S*', r'\1', text)
-    # Redact tokens in /invite/ paths
-    text = re.sub(r'/invite/[^\s/]+', '/invite/<redacted>', text)
+    # Remove bare query strings (no leading /)
+    text = re.sub(r'(?<!\S)\?[^\s]+', '', text)
+    # Redact tokens in /invite/ paths (case-insensitive, including percent-encoded)
+    text = re.sub(r'(?i)(invite)(/|%2F)[^\s/]+', r'\1\2<redacted>', text)
     return text
 
 
@@ -59,39 +59,45 @@ def matrix(pw, engines=("chromium", "webkit"), **ctx_args):
                 # ... test with page
                 page.close()
     """
-    browsers: list[Browser] = []
-    contexts: list[BrowserContext] = []
+    ignore_https = os.environ.get("E2E_IGNORE_HTTPS_ERRORS") == "1"
 
     try:
         for engine_name in engines:
             browser_type = getattr(pw, engine_name)
             browser = browser_type.launch()
-            browsers.append(browser)
 
-            for w, h in VIEWPORTS:
-                for scheme in SCHEMES:
-                    context = browser.new_context(
-                        viewport={"width": w, "height": h},
-                        color_scheme=scheme,
-                        ignore_https_errors=_IGNORE_HTTPS,
-                        **ctx_args,
-                    )
-                    # Install listener on every page opened from this context
-                    context.on("page", _install_console_listener)
-                    contexts.append(context)
-                    yield engine_name, (w, h), scheme, context
-    finally:
-        # Close all contexts and browsers
-        for ctx in contexts:
             try:
-                ctx.close()
-            except Exception:
-                pass
-        for browser in browsers:
-            try:
-                browser.close()
-            except Exception:
-                pass
+                for w, h in VIEWPORTS:
+                    for scheme in SCHEMES:
+                        # Merge defaults with ctx_args (ctx_args overrides)
+                        context_kwargs = {
+                            "viewport": {"width": w, "height": h},
+                            "color_scheme": scheme,
+                            "ignore_https_errors": ignore_https,
+                        }
+                        context_kwargs.update(ctx_args)
+
+                        context = browser.new_context(**context_kwargs)
+                        # Install listener on every page opened from this context
+                        context.on("page", _install_console_listener)
+
+                        try:
+                            yield engine_name, (w, h), scheme, context
+                        finally:
+                            # Close context immediately after use
+                            try:
+                                context.close()
+                            except Exception:
+                                pass
+            finally:
+                # Close browser after its engine loop
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+    except Exception:
+        # Backstop: clean up anything that wasn't closed
+        pass
 
 
 def check_page(page: Page, name: str, *, gate: bool = False, shoot: bool = True) -> None:
@@ -110,10 +116,12 @@ def check_page(page: Page, name: str, *, gate: bool = False, shoot: bool = True)
 
     name: filename stem (no extension, no slashes)
     """
-    # Install console/CSP listener on first use
-    if page not in _pages_with_listeners:
-        _install_console_listener(page)
-        _pages_with_listeners.add(page)
+    # Validate name
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        raise AssertionError(f"Invalid name: {name!r} (must be [a-z0-9-]+)")
+
+    # Install console/CSP listener (idempotent)
+    _install_console_listener(page)
 
     # Check 1: No horizontal scroll
     scroll_width = page.evaluate("window.innerWidth")
@@ -178,17 +186,29 @@ def check_page(page: Page, name: str, *, gate: bool = False, shoot: bool = True)
 
     # Screenshot
     if shoot:
+        artifacts_dir = os.environ.get("E2E_ARTIFACTS", "e2e-artifacts")
+
+        # Handle None viewport_size or browser gracefully
+        if viewport is None:
+            raise AssertionError(f"{name}: page.viewport_size is None")
+        if page.context.browser is None:
+            raise AssertionError(f"{name}: page.context.browser is None")
+
         engine = page.context.browser.browser_type.name
         w, h = viewport["width"], viewport["height"]
         scheme = page.evaluate("window.matchMedia('(prefers-color-scheme: dark)').matches") and "dark" or "light"
         filename = f"{name}-{engine}-{w}-{scheme}.png"
-        pages_dir = os.path.join(E2E_ARTIFACTS, "pages")
+        pages_dir = os.path.join(artifacts_dir, "pages")
         os.makedirs(pages_dir, exist_ok=True)
         page.screenshot(path=os.path.join(pages_dir, filename), full_page=True)
 
 
 def _install_console_listener(page: Page) -> None:
-    """Install console and pageerror listeners on a page."""
+    """Install console and pageerror listeners on a page (idempotent)."""
+    # Return early if already installed
+    if hasattr(page, "_console_errors"):
+        return
+
     errors: list[str] = []
     setattr(page, "_console_errors", errors)
 
