@@ -28,7 +28,7 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 | internal/status (`Write`, `Read`, `CheckDir`, `Run`, `Version`, `Interval`, `MaxAge`, `SharedGID`, the document types; `Time.MarshalJSON`'s strict RFC 3339) | `status` (`write`, `document`, `read`, `parse`, `check_dir`, `run`, `marshal_time`, `Doc`, `Role`, `People`, `Peer`, `Link`, `LinkPeer`, `VERSION`, `INTERVAL`, `MAX_AGE_NS`, `SHARED_GID`) | `tests/status.rs` (`status_json_vectors`, `status_document`, `check_dir`, `people_peers_sorted_by_public_key`, `write_error_texts`); vectors `status_json.json` (400 writes, 648 reads) |
 | internal/tunnel: `GenerateKey`, `PublicKeyOf`, `KeyString` | `tunnel::{generate_key, clamp, public_key_of, key_string, RngError, KeyError}` (`PublicKeyOf`'s panic → `KeyError`, D23) | `tests/cli.rs::tunnel_keys`, `keypair_never_logs`, `cli_vectors` (keypair / genkey shapes); `tests/tunnel.rs::test_keys` |
 | internal/tunnel: `Config`, `PeerConfig`, `Stack`, `New`, `SyncPeers` (+ `resyncLocked`: our sync can't fail half-way, so there is nothing to resync), `Handshakes`, `PeerStat`, `PeerStats`, `PublicKey`, `Close`; wireguard-go's `device` + `conn.NewDefaultBind` under them (W5, table "Device loop" below) | `tunnel::{Stack, StackConfig, PeerConfig, PeerInfo, PeerStat, Packets}` (`Stack::{new, sync_peers, handshakes, peer_stats, peers, public_key, address, listen_port, packets, close}`), `tunnel::{route_inbound, route_outbound, truncate_to_second, bind_pair_with, open_udp, message_type, Bound, Family, OpenError}`, `tunnel::{HandshakeLoad, Ratelimiter, UNDER_LOAD_MESSAGES}` (wireguard-go's `IsUnderLoad` and ratelimiter package); files `src/tunnel/{device,peers,ratelimit,routing,stats}.rs`. Go's IPv4 and port-range refusals in `New` / `SyncPeers` are the types (`Ipv4Addr`, `u16`). `ListenTCP` / `ListenUDP` / `DialTCP` / `Net`: Task 9 on `packets()` | `tests/tunnel.rs` (25 tests); the client `tests/support/client.rs` (the same noise crate: a cross-check, not an independent client) |
-| (wireguard-go's netstack) | `netstack` — TODO (Task 9) | |
+| internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, the D12 cap), 16 KiB buffers. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 126 named probes) |
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
 | internal/resolver (miekg/dns) | `resolver`, `goport` — TODO (Tasks 12, 13) | |
@@ -98,8 +98,8 @@ Rust column `TODO` until its task ports it.
 | `TestStatusDocument` | `tests/status.rs::status_document` (+ `status_json_vectors`, `people_peers_sorted_by_public_key`) |
 | `TestKeys` | `tests/tunnel.rs::test_keys` (+ `tests/cli.rs::tunnel_keys`); `New`'s IPv6 refusal can't be built in Rust (`StackConfig::address` is an `Ipv4Addr`) |
 | `TestSyncPeersDiff` | `tests/tunnel.rs::test_sync_peers_diff` (stack level, raw IP packets on `packets()`; + `removed_peer_session_gone`, `unchanged_peer_keeps_session`, `address_change_keeps_session`, `own_key_refused_before_change`) |
-| `TestTunnelRoundTrip` | TODO |
-| `TestTwoStacksIsolated` | TODO |
+| `TestTunnelRoundTrip` | `tests/netstack.rs::test_tunnel_round_trip` |
+| `TestTwoStacksIsolated` | `tests/netstack.rs::test_two_stacks_isolated` |
 | `TestHubAlignedRules` | `tests/vpndoc.rs::test_hub_aligned_rules` |
 | `TestMain` | n/a: Go's `testing.M` entry (pins vpndoc's clock for its tests), no behaviour of its own; the Rust tests pass the clock (Task 5) |
 | `TestParseRefusals` | `tests/vpndoc.rs::test_parse_refusals` |
@@ -491,13 +491,67 @@ listed here. Each delivers or answers no more than Go.
   `BindUpdate` (a `listen_port=` line or a down/up; `SyncPeers` writes
   peer lines only and nothing downs a stack), and tunnel.go's three
   `IpcGet` readers (:181, :247, :266) read peer lines only.
+- **Reachability surface** (Task 9, W6). `reachability_surface.json`
+  holds Go's answer to every probe; `tests/netstack.rs::surface_matches_go_*`
+  replays them against the Rust stack. Every TCP and UDP port 1–65535,
+  every IP protocol and every ICMP type answer exactly as Go (SYN-ACK
+  with MSS = MTU − 40 on the people ports 53 / 80 / 443, RST+ACK on every
+  other port, ICMP 3/3 on every closed UDP port, 3/2 on every protocol
+  but IGMP and 58, an echo reply to type 8 only). Rust answers fewer in
+  the named probes below (each in the test's `FEWER` list, which fails
+  when an entry goes stale); none opens anything:
+  - **`reachability-own-address-only`**: an echo request to
+    255.255.255.255 or 224.0.0.1. *Go:* answers from its address (gVisor
+    accepts the limited broadcast and all-systems group, ipv4/icmp.go:374-394).
+    *Rust:* only packets to the stack's own address reach the interface
+    (`iface::admit`). `echo_broadcast`, `echo_all_systems`.
+  - **`reachability-port-zero`**: a SYN or datagram to port 0, a SYN from
+    port 0. *Go:* RST+ACK / ICMP 3/3 / (people 443) a SYN-ACK. *Rust:*
+    smoltcp drops them as unaddressable. `syn_port0`, `udp_port0`,
+    `syn_from_port0_443`.
+  - **`reachability-syn-fin`**: SYN+FIN. *Go:* treated as a SYN (SYN-ACK
+    on an open port, RST+ACK on a closed one). *Rust:* smoltcp rejects
+    the flag combination. `tcp_synfin_443`, `tcp_synfin_9`.
+  - **`reachability-no-ack-segment`**: a segment with none of SYN, ACK,
+    RST (FIN alone, no flag, FIN+PSH+URG). *Go:* RST+ACK on a closed port
+    (RFC 793), silent on a listening one. *Rust:* dropped before the
+    interface, because smoltcp's reset to it lacks the ACK flag (a
+    different answer, not allowed). `tcp_fin_9`, `tcp_null_9`,
+    `tcp_xmas_9`, and on link (no listener) the same to 443.
+  - **`reachability-reassembly`**: *Go:* reassembles a 3000-byte echo and
+    one with a duplicated fragment. *Rust:* smoltcp's reassembly buffer is
+    1500 bytes (`REASSEMBLY_BUFFER_SIZE` default) and a duplicated
+    fragment drops the datagram. `echo_fragments_3000`,
+    `echo_fragment_duplicated`. Outbound, smoltcp fragments up to
+    `FRAGMENTATION_BUFFER_SIZE` = 1500 bytes (Known gaps: UDP answers
+    larger than that).
+- **`netstack-listen-pool`** (Task 9). gVisor queues up to 4096
+  handshakes per listener (gonet.go:73) with SYN cookies; smoltcp has no
+  backlog, so each open port keeps 8 listening sockets, topped up after
+  every inbound packet, all within the D12 cap; a SYN finding none free at
+  the cap is dropped (never reset), and a SYN whose 4-tuple already has a
+  socket is dropped (smoltcp would otherwise open a second one).
+  `listen_pool_absorbs_syn_burst_64`, `socket_cap_d12`.
+- **`netstack-timers`** (Task 9). smoltcp's TCP timers differ from
+  gVisor's: a connection whose retransmissions go unanswered is reset
+  after 120 s (gVisor: 15 retries, snd.go:51; 6 SYN retries,
+  protocol.go:69); a closed socket the peer never finishes is forgotten
+  after 60 s (gVisor's linger, protocol.go:57); TIME-WAIT is smoltcp's
+  10 s. A stream's `close` is a FIN even with unread data (gVisor resets
+  then). Fewer delivered only.
+- **`netstack-rst-on-listener-close`** (Task 9). Closing a listener
+  resets its queued, unaccepted connections (as gVisor) and forgets its
+  half-open ones silently (their next segment gets smoltcp's RST).
 
 ## Recorded differences
 
 - **D12** Stricter connection limits: people TCP sockets capped at
   `MaxPerProvider` + 64, link dials at `MaxControlStreams + MaxDataStreams +
   2000`; every listener has `ReadHeaderTimeout` 10 s. Go has none. (Tasks 9,
-  10, 15.)
+  10, 15.) Task 9: `NetConfig::people` / `NetConfig::link` count every TCP
+  socket of the stack (pools, accepted, dialled, closing); at the cap a
+  SYN to an open port is dropped and a dial is `DialError::Refused`
+  (`socket_cap_d12`).
 - **D23** Go's panic sites (RNG failure, `PublicKeyOf`) become errors,
   recorded as deny-side. (Task 7: `tunnel::KeyError`, classes
   `keypair-public-key` and `qr-too-long` above.)
@@ -580,5 +634,14 @@ listed here. Each delivers or answers no more than Go.
   close(2), where Go returns `f.Close()`'s error (exit 1). The write and
   fchmod are checked; only a deferred write-back error at close would go
   unreported (as the status.json close note under Recorded differences).
+- (Task 9, for Task 13) smoltcp's default `FRAGMENTATION_BUFFER_SIZE` /
+  `REASSEMBLY_BUFFER_SIZE` are 1500 bytes and the enabled features don't
+  raise them. An outbound IP packet over 1500 bytes can't be fragmented
+  and is dropped, so a UDP answer over ~1472 bytes (a DNS answer with
+  EDNS 4096 on the people role) would not be delivered where gVisor
+  fragments it; inbound, a datagram over 1500 bytes isn't reassembled.
+  Raising them needs a smoltcp feature (`fragmentation-buffer-size-*`,
+  `reassembly-buffer-size-*`), a controller decision; until then the
+  resolver port must check its UDP answer sizes against this.
 
 - The arm64 image (`aarch64-unknown-linux-musl`) is a static non-PIE executable (no code ASLR: rustc's target lacks static-pie, which `x86_64-unknown-linux-musl` has). The same holds for group-gate and the forwarder; it is scheduled as a shared hardening item after the port (an arm64 image check in CI, then a static-pie fix). wg's arm64 build stays as group-gate's.

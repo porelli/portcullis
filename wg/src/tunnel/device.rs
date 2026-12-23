@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gotatun::noise::handshake::parse_handshake_anon;
@@ -656,6 +656,8 @@ pub struct Stack {
     port: u16,
     packets: Mutex<Option<Packets>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// The role's netstack once attached (netstack::Stack::attach_netstack).
+    net: OnceLock<crate::netstack::Net>,
 }
 
 impl fmt::Debug for Stack {
@@ -724,7 +726,23 @@ impl Stack {
                 tx: out_tx,
             })),
             tasks: Mutex::new(tasks),
+            net: OnceLock::new(),
         })
+    }
+
+    /// The netstack MTU (Go `Config.MTU`, 0 = 1280).
+    pub fn mtu(&self) -> u16 {
+        self.shared.mtu
+    }
+
+    /// The attached netstack.
+    pub(crate) fn net(&self) -> Option<&crate::netstack::Net> {
+        self.net.get()
+    }
+
+    /// Stores the netstack (once; Err when one is attached already).
+    pub(crate) fn set_net(&self, net: crate::netstack::Net) -> Result<(), crate::netstack::Net> {
+        self.net.set(net)
     }
 
     /// The packet channel pair, once (None afterwards).
@@ -823,6 +841,9 @@ impl Stack {
     /// Stops the loops and takes the sockets out; returns the tasks to
     /// wait for (each holds a socket until it has stopped).
     fn stop(&self) -> Vec<JoinHandle<()>> {
+        if let Some(n) = self.net.get() {
+            n.close();
+        }
         let tasks = std::mem::take(&mut *lock(&self.tasks));
         for t in &tasks {
             t.abort();
