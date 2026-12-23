@@ -30,3 +30,5 @@ http_form.json enroll
 http_answer.json enroll
 http_header_limit.json enroll
 http_server.json enroll
+x509_csr.json enroll
+x509_cert.json enroll

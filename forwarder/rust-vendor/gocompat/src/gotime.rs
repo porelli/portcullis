@@ -124,7 +124,7 @@ fn is_leap(year: i64) -> bool {
 }
 
 /// Go `daysIn` (time.go:1289).
-fn days_in(m: i64, year: i64) -> i64 {
+pub(crate) fn days_in(m: i64, year: i64) -> i64 {
     if m == 2 {
         return if is_leap(year) { 29 } else { 28 };
     }
@@ -153,7 +153,7 @@ fn date_to_abs_days(year: i64, month: i64, day: i64) -> u64 {
 
 /// Go `Date(year, month, day, hour, min, sec, nsec, UTC)` (time.go:1734)
 /// for in-range fields (all the parser produces): the Unix seconds.
-fn date_unix(year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64) -> i64 {
+pub(crate) fn date_unix(year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64) -> i64 {
     (date_to_abs_days(year, month, day) as i64)
         .wrapping_mul(86_400)
         .wrapping_add(

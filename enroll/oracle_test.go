@@ -125,6 +125,7 @@ var oracleGenerators = []oracleGen{
 	{"rate_limit", generateRateLimit},
 	{"invite_flow", generateInviteFlow},
 	{"pages", generatePages},
+	{"x509", generateX509},
 }
 
 // oracleRoute decides where a run writes: root (enroll's own vectors go to

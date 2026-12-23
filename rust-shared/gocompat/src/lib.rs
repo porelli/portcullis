@@ -27,3 +27,5 @@ pub mod unicode;
 pub mod unicode_tables;
 pub mod url;
 pub mod utf8;
+#[cfg(feature = "x509")]
+pub mod x509;
