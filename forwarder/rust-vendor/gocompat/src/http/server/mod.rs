@@ -179,6 +179,28 @@ impl From<Answer> for Reply {
 /// A handler's future.
 pub type HandlerFuture<'a> = Pin<Box<dyn Future<Output = Reply> + Send + 'a>>;
 
+/// A hijacked connection (G-W2; Go's `Hijacker.Hijack()` results): the
+/// stream (`net.Conn`, deadlines cleared) and the bytes the server had
+/// already read past the request (`brw.Reader`'s buffered bytes,
+/// including the byte a background read took), which come before
+/// anything read from `stream`.
+pub struct Hijacked {
+    pub stream: Box<dyn Io>,
+    pub buffered: Vec<u8>,
+}
+
+impl std::fmt::Debug for Hijacked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hijacked")
+            .field("buffered", &self.buffered.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What runs on a hijacked connection: the rest of a Go handler after its
+/// `Hijack()` call. See [`Body::hijack`].
+pub type HijackFn = Box<dyn FnOnce(Hijacked) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
 /// Go's `http.Handler`.
 pub trait Handler: Send + Sync + 'static {
     fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a>;
@@ -686,6 +708,7 @@ async fn serve_io(
             request_body_limit_hit: false,
             bg_start: Arc::new(AtomicBool::new(false)),
             resp: RespState::new(&req, rr.h2_upgrade),
+            hijack: None,
         };
         ex.resp.keep_alives = !cfg.disable_keep_alives;
 
@@ -722,11 +745,39 @@ async fn serve_io(
         }
 
         let (reply, bg) = run_handler(handler.as_ref(), &req, &mut io, &mut ex, &conn_ctx).await;
-        // w.cancelCtx()
-        req.ctx.cancel();
         if let Some(Bg::Byte(b)) = bg {
             io.cr.has_byte = Some(b);
         }
+        if let Some(body::Hijack(f)) = ex.hijack.take() {
+            // The handler hijacked (G-W2): the background read is stopped
+            // (it is polled only with the handler), nothing of the Reply
+            // is written, the rest of the handler runs on the connection.
+            drop(reply);
+            drop(ex);
+            let log = io.log;
+            let Some((stream, buffered)) = io.into_hijacked() else {
+                req.ctx.cancel();
+                return;
+            };
+            let mut fut = f(Hijacked { stream, buffered });
+            let ran = poll_fn(|cx| {
+                match std::panic::catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
+                    Ok(Poll::Ready(())) => Poll::Ready(true),
+                    Ok(Poll::Pending) => Poll::Pending,
+                    Err(_) => Poll::Ready(false),
+                }
+            })
+            .await;
+            drop(fut);
+            if !ran {
+                log.printf(&format!("http: panic serving {raddr}"));
+            }
+            // w.cancelCtx() once the hijacking handler returned.
+            req.ctx.cancel();
+            return;
+        }
+        // w.cancelCtx()
+        req.ctx.cancel();
         let Some(reply) = reply else {
             io.logf(&format!("http: panic serving {raddr}"));
             return;
