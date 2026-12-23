@@ -827,56 +827,171 @@ fn unmarshal_sized_numbers_and_any() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// `Decoder::with_reads`: each fetch takes the next recorded read (short
-/// ones included, an error with bytes kept for the next read), a fetch
-/// past them stops the decode with the room of Go's next read.
-#[test]
-fn decoder_with_reads() {
+/// A reader that returns scripted reads (count, error), then `0, EOF`,
+/// and records every read's room.
+struct Script {
+    data: Vec<u8>,
+    pos: usize,
+    reads: std::collections::VecDeque<(usize, Option<gocompat::http::io::ReadError>)>,
+    /// Every read past the script gives this many bytes (0 = EOF).
+    then: usize,
+    rooms: Vec<usize>,
+}
+
+impl Script {
+    fn new(data: &[u8], reads: Vec<(usize, Option<gocompat::http::io::ReadError>)>) -> Script {
+        Script {
+            data: data.to_vec(),
+            pos: 0,
+            reads: reads.into(),
+            then: 0,
+            rooms: Vec::new(),
+        }
+    }
+}
+
+impl gocompat::http::server::AsyncGoReader for Script {
+    fn read<'a>(
+        &'a mut self,
+        p: &'a mut [u8],
+    ) -> impl std::future::Future<Output = (usize, Option<gocompat::http::io::ReadError>)> + Send + 'a
+    {
+        use gocompat::http::io::ReadError;
+        self.rooms.push(p.len());
+        let left = self.data.len() - self.pos;
+        let (k, e) = self
+            .reads
+            .pop_front()
+            .unwrap_or(if self.then > 0 && left > 0 {
+                (self.then, None)
+            } else {
+                (0, Some(ReadError::Eof))
+            });
+        let n = k.min(p.len()).min(left);
+        p[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        std::future::ready((n, e))
+    }
+}
+
+/// `ReaderDecoder`: one `Read` per fetch with exactly the fetch's room
+/// (Go's first buffer is 64 bytes, then what is left of it), short reads
+/// kept, an error that comes with bytes dropped (the reader gives it
+/// again), a read error with no bytes the decode's error.
+#[tokio::test]
+async fn reader_decoder_reads_as_go() {
     use gocompat::http::io::ReadError;
-    use gocompat::json::GoRead;
+    use gocompat::json::ReaderDecoder;
     let opts = DecodeOpts::default();
     let obj = br#"{"a":"xyz"}"#;
-    // No read yet: the first fetch wants Go's initial 64-byte buffer.
-    let reads: Vec<GoRead> = Vec::new();
-    let mut d = Decoder::with_reads(b"", &reads, opts);
-    let _ = d.decode_into::<Value>();
-    assert_eq!(d.wants_read(), Some(64));
     // A short read of 4 bytes, then the rest with EOF: the value decodes;
-    // Go's fetch drops an error that comes with bytes, so looking for the
+    // Go's fetch drops the error that came with bytes, so looking for the
     // next value reads once more, and that read's EOF ends the stream.
-    let reads: Vec<GoRead> = vec![(4, None), (7, Some(ReadError::Eof))];
-    let mut d = Decoder::with_reads(obj, &reads, opts);
-    let _: Value = d.decode_into().unwrap();
-    assert_eq!(d.wants_read(), None);
-    let _ = d.decode_raw();
-    assert!(d.wants_read().is_some(), "Go reads again for the EOF");
-    let reads: Vec<GoRead> = vec![
-        (4, None),
-        (7, Some(ReadError::Eof)),
-        (0, Some(ReadError::Eof)),
-    ];
-    let mut d = Decoder::with_reads(obj, &reads, opts);
-    let _: Value = d.decode_into().unwrap();
-    assert_eq!(d.decode_raw(), Err(DecodeError::Eof));
-    assert_eq!(d.wants_read(), None);
-    // The second read's room is what is left of the 64-byte buffer.
-    let reads: Vec<GoRead> = vec![(4, None)];
-    let mut d = Decoder::with_reads(&obj[..4], &reads, opts);
-    let _ = d.decode_into::<Value>();
-    assert_eq!(d.wants_read(), Some(60));
+    let mut r = Script::new(obj, vec![(4, None), (7, Some(ReadError::Eof))]);
+    let mut d = ReaderDecoder::new(&mut r, opts);
+    let _: Value = d.decode_into().await.unwrap();
+    assert_eq!(d.decode_raw().await, Err(DecodeError::Eof));
+    // The third read's room: the buffer shifted past the value (Go's
+    // copy to the front), all 64 bytes.
+    assert_eq!(r.rooms, vec![64, 60, 64]);
     // A read error with no bytes is the decode's error.
-    let reads: Vec<GoRead> = vec![
-        (4, None),
-        (
-            0,
-            Some(ReadError::Other("http: request body too large".into())),
-        ),
-    ];
-    let mut d = Decoder::with_reads(&obj[..4], &reads, opts);
-    let r: Result<Value, _> = d.decode_into();
+    let mut r = Script::new(
+        &obj[..4],
+        vec![
+            (4, None),
+            (
+                0,
+                Some(ReadError::Other("http: request body too large".into())),
+            ),
+        ],
+    );
+    let mut d = ReaderDecoder::new(&mut r, opts);
+    let got: Result<Value, _> = d.decode_into().await;
     assert_eq!(
-        r.err(),
+        got.err(),
         Some(DecodeError::Io("http: request body too large".into()))
     );
-    assert_eq!(d.wants_read(), None);
+    assert_eq!(r.rooms, vec![64, 60]);
+    // `0, nil` is read again (Go's loop).
+    let mut r = Script::new(obj, vec![(0, None), (0, None)]);
+    r.then = 11;
+    let mut d = ReaderDecoder::new(&mut r, opts);
+    let _: Value = d.decode_into().await.unwrap();
+    assert_eq!(r.rooms, vec![64, 64, 64]);
+}
+
+/// The decode resumes at each fetch: a body at enroll's 64 KiB limit in
+/// 1-byte reads costs a few steps per byte (the decoder rebuilt after
+/// every read cost about n²/2 = 2^31 here) and one read per byte.
+#[tokio::test]
+async fn reader_decoder_is_linear_in_one_byte_reads() {
+    use gocompat::http::server::Limit;
+    use gocompat::json::ReaderDecoder;
+    let opts = DecodeOpts {
+        disallow_unknown_fields: true,
+    };
+    let n = 64 * 1024;
+    let long = |head: &str, tail: &str| {
+        let mut b = head.as_bytes().to_vec();
+        b.extend(std::iter::repeat_n(b'a', n - head.len() - tail.len()));
+        b.extend(tail.as_bytes());
+        b
+    };
+    let mut nested = "[".repeat(5000).into_bytes();
+    nested.extend(std::iter::repeat_n(b' ', n - 10000 - 3));
+    nested.extend(b"\"x\"");
+    nested.extend("]".repeat(5000).into_bytes());
+    let mut numbers = b"[".to_vec();
+    while numbers.len() < n - 2 {
+        numbers.extend(b"1,");
+    }
+    numbers.truncate(n - 2);
+    numbers.extend(b"1]");
+    let bodies: Vec<Vec<u8>> = vec![
+        long(r#"{"user":""#, r#""}"#),
+        long(r#"{"user":""#, ""), // ends inside the string
+        long("", ""),             // an invalid character at once
+        long(r#"{"user":"x", "pad":""#, r#""} {}"#), // a trailing value
+        long(r#"    "#, "").iter().map(|_| b' ').collect(), // whitespace only
+        nested,
+        numbers,
+    ];
+    for body in bodies {
+        assert_eq!(body.len(), n);
+        let mut r = Script::new(&body, Vec::new());
+        r.then = 1;
+        let mut lr = Limit::new(&mut r, n as u64);
+        let mut d = ReaderDecoder::new(&mut lr, opts);
+        let _: Result<Value, _> = d.decode_into().await;
+        let _ = d.decode_raw().await;
+        let _ = d.more().await;
+        let work = d.work();
+        let (reads, pos) = (r.rooms.len(), r.pos);
+        let head = String::from_utf8_lossy(&body[..16]).into_owned();
+        assert!(
+            work <= 8 * n as u64 + 4096,
+            "{head}: {work} steps for {n} bytes"
+        );
+        assert!(reads <= pos + 16, "{head}: {reads} reads for {pos} bytes");
+    }
+    // Never past Go's position: with an error at offset 40000 (the 'x'
+    // after a string that ends at 39999) of a 64 KiB body in 1-byte
+    // reads, the decoder has read exactly 40001 bytes, one read each, in
+    // as many steps as above.
+    let depth = 40000;
+    let mut body = long(r#"{"user":""#, "");
+    body[depth - 1] = b'"';
+    body[depth] = b'x';
+    let mut r = Script::new(&body, Vec::new());
+    r.then = 1;
+    let mut lr = Limit::new(&mut r, n as u64);
+    let mut d = ReaderDecoder::new(&mut lr, opts);
+    let got: Result<Value, _> = d.decode_into().await;
+    assert!(
+        matches!(got, Err(DecodeError::Syntax { offset, .. }) if offset == depth as u64 + 1),
+        "{got:?}"
+    );
+    let work = d.work();
+    assert!(work <= 8 * depth as u64 + 4096, "{work} steps");
+    assert_eq!((r.pos, r.rooms.len()), (depth + 1, depth + 1));
 }

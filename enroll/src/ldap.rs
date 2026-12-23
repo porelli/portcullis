@@ -1020,6 +1020,11 @@ struct Conn {
     local: String,
     peer: String,
     buf: Vec<u8>,
+    /// The socket reads' buffer (one, not one per read: a read costs what
+    /// it received).
+    chunk: Vec<u8>,
+    /// Where the unread bytes of `buf` start.
+    start: usize,
     end: End,
     /// The packet being read, resumed as bytes arrive (linear in its size).
     reader: ber::PacketReader,
@@ -1257,6 +1262,8 @@ impl Conn {
             local,
             peer,
             buf: Vec::new(),
+            chunk: vec![0u8; READ_SIZE],
+            start: 0,
             end: End::Open,
             reader: ber::PacketReader::new(),
             closed: None,
@@ -1296,16 +1303,15 @@ impl Conn {
 
     /// One more read from the socket into the buffer.
     async fn fill(&mut self) {
-        let mut chunk = vec![0u8; READ_SIZE];
         let res = match &mut self.s {
-            Stream::Tcp(s) => s.read(&mut chunk).await,
-            Stream::Unix(s) => s.read(&mut chunk).await,
+            Stream::Tcp(s) => s.read(&mut self.chunk).await,
+            Stream::Unix(s) => s.read(&mut self.chunk).await,
         };
         match res {
             Ok(0) => self.end = End::Eof,
             Ok(n) => self
                 .buf
-                .extend_from_slice(chunk.get(..n).unwrap_or_default()),
+                .extend_from_slice(self.chunk.get(..n).unwrap_or_default()),
             Err(e) => self.end = End::Err(self.op_text("read", &e)),
         }
     }
@@ -1317,13 +1323,22 @@ impl Conn {
             if let Some(e) = &self.closed {
                 return Err(e.clone());
             }
-            let mut p = match self.reader.read(&self.buf, &self.end) {
+            let unread = self.buf.get(self.start..).unwrap_or_default();
+            let mut p = match self.reader.read(unread, &self.end) {
                 Ok((p, n)) => {
-                    self.buf.drain(..n.min(self.buf.len()));
+                    // Between packets (the reader starts afresh): the
+                    // bytes read are dropped once they are half the
+                    // buffer, so dropping costs what was read.
+                    self.start = self.start.saturating_add(n).min(self.buf.len());
+                    if self.start.saturating_mul(2) >= self.buf.len() {
+                        self.buf.drain(..self.start);
+                        self.start = 0;
+                    }
                     p
                 }
                 Err(ber::BerErr::More(want)) => {
-                    while self.buf.len() < want && self.end == End::Open {
+                    while self.buf.len().saturating_sub(self.start) < want && self.end == End::Open
+                    {
                         self.fill().await;
                     }
                     continue;

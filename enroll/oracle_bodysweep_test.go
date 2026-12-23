@@ -41,7 +41,16 @@ type sweepRecord struct {
 	BN       int    `json:"bn"`
 	Kept     bool   `json:"kept"`     // capiNext was answered
 	Response string `json:"response"` // hex, Date masked
+	// Unstable: the decoder's room reaches a direct socket read (32 KiB
+	// and up, depth >= directReadDepth), whose count is what TCP has
+	// delivered so far: a rare send reads less there (Go and Rust alike).
+	// Only these records may be matched by one of several sends.
+	Unstable bool `json:"unstable,omitempty"`
 }
+
+// directReadDepth: from this error depth on the decoder's room reaches
+// 32 KiB, which bufio reads straight from the socket.
+const directReadDepth = 32768
 
 func (r sweepRecord) bytes(secret string) []byte {
 	body := r.Head + strings.Repeat("a", r.AN) + r.Mid + strings.Repeat("b", r.BN)
@@ -92,19 +101,24 @@ func bodySweep(t *testing.T, addr, path, head, secret string, cfgs []sweepConfig
 	// probe: three answers in a row that agree. A direct socket read of a
 	// large room (the decoder's 32 KiB and up, from about 64 KiB into the
 	// body) returns what TCP has delivered so far, so a rare run reads
-	// less there; such an answer is retried, never recorded.
+	// less there; such an answer is retried, never recorded. Any other
+	// record must answer the same three times at once (it is matched
+	// with a single send).
 	probe := func(r sweepRecord) sweepRecord {
 		for try := 0; try < 10; try++ {
 			a, b, c := once(r), once(r), once(r)
 			if a == b && b == c {
 				return a
 			}
+			if !r.Unstable {
+				t.Fatalf("sweep %s pad=%d chunked=%v expect=%v an=%d bn=%d: a stable record answered differently", r.Path, r.Pad, r.Chunked, r.Expect, r.AN, r.BN)
+			}
 		}
 		t.Fatalf("sweep %s pad=%d chunked=%v expect=%v an=%d bn=%d: no three agreeing answers in 10 tries", r.Path, r.Pad, r.Chunked, r.Expect, r.AN, r.BN)
 		return r
 	}
 	for _, c := range cfgs {
-		base := sweepRecord{Path: path, Pad: c.pad, Chunked: c.chunked, Expect: c.expect}
+		base := sweepRecord{Path: path, Pad: c.pad, Chunked: c.chunked, Expect: c.expect, Unstable: c.depth >= directReadDepth}
 		at := func(l int) sweepRecord {
 			r := base
 			sweepShape(&r, head, c.depth, l)

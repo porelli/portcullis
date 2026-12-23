@@ -1706,14 +1706,32 @@ fn cert_api_sweep_vectors() {
     );
     let sweep = v["sweep"].as_array().unwrap();
     assert!(sweep.len() > 1000, "{}", sweep.len());
+    // Only the direct-read configs (depth 40000: 4 routes, 2 framings,
+    // L-2 .. L+2) may be matched by one of several sends.
+    let unstable: Vec<&str> = sweep
+        .iter()
+        .filter(|st| st["unstable"].as_bool() == Some(true))
+        .map(|st| st["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(unstable.len(), 40, "{unstable:?}");
+    assert!(
+        unstable.iter().all(|n| n.contains(" depth=40000 ")),
+        "{unstable:?}"
+    );
     let mut bad = Vec::new();
     for st in sweep {
-        // Up to three sends, as the oracle retried: a direct socket read
-        // of a large room (from about 64 KiB into the body) returns what
-        // TCP has delivered so far, so a rare send reads less there.
+        // One send; up to three for a record the oracle marked unstable
+        // (a direct socket read of a large room, from about 64 KiB into
+        // the body, returns what TCP has delivered so far, so a rare send
+        // reads less there).
         let want = hx(&st["response"]);
+        let sends = if st["unstable"].as_bool() == Some(true) {
+            3
+        } else {
+            1
+        };
         let mut got = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..sends {
             got = sweep_send(&t.api, st, API_SECRET);
             if date_mask(&got) == want {
                 break;

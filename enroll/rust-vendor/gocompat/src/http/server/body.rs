@@ -783,40 +783,6 @@ pub async fn read_all<R: AsyncGoReader + ?Sized>(
     }
 }
 
-/// Go `json.NewDecoder(r)` over a reader read lazily, as Go's decoder
-/// reads it: `f` runs the decode (`Decode`, `More`, ...) on a
-/// [`crate::json::Decoder::with_reads`] decoder over every `Read` so far;
-/// when it fetches past them, the reader is read once more with exactly
-/// that fetch's room (Go's `d.rd.Read(d.buf[len(d.buf):cap(d.buf)])`) and
-/// `f` runs again from the start. The reader is never read further than
-/// Go's decoder reads it: the bytes left in the body, their count and
-/// where it stands are Go's (its `bufio.Reader`'s short reads, chunked
-/// framing and `MaxBytesReader` / `LimitReader` caps included, since
-/// they are the real readers'). Every buffer is zeroed when dropped.
-pub async fn decode_lazily<R, X, F>(r: &mut R, opts: crate::json::DecodeOpts, mut f: F) -> X
-where
-    R: AsyncGoReader + ?Sized,
-    F: FnMut(&mut crate::json::Decoder<'_>) -> X,
-{
-    let mut data: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
-    let mut reads: Vec<crate::json::GoRead> = Vec::new();
-    loop {
-        let room = {
-            let mut dec = crate::json::Decoder::with_reads(&data, &reads, opts);
-            let out = f(&mut dec);
-            match dec.wants_read() {
-                None => return out,
-                Some(room) => room,
-            }
-        };
-        let mut buf = Zeroizing::new(vec![0u8; room]);
-        let (n, err) = r.read(&mut buf).await;
-        let n = n.min(room);
-        zeroizing_extend(&mut data, buf.get(..n).unwrap_or_default());
-        reads.push((n, err));
-    }
-}
-
 /// Go's malloc size classes (internal/runtime/gc/sizeclasses.go
 /// `SizeClassToSize`, Go 1.27.4).
 const GO_SIZE_CLASSES: [usize; 67] = [

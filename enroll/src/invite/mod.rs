@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 use gocompat::http::cookie::{self, Cookie, SameSite};
 use gocompat::http::server::{self as gserver, Body, Reply, Request};
 use gocompat::http::{Answer, Body as AnswerBody, Header};
-use gocompat::json::{marshal, DecodeOpts, GoStr};
+use gocompat::json::{marshal, DecodeOpts, GoStr, ReaderDecoder};
 use gocompat::url::{values_get, Values};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -855,12 +855,10 @@ impl InviteService {
         // json.NewDecoder(io.LimitReader(r.Body, 4096)), read as Go's
         // decoder reads it (what it leaves in the body is Go's).
         let mut lr = gserver::Limit::new(&mut *body, 4096);
-        let (parsed, ok) = gserver::decode_lazily(&mut lr, opts, |dec| {
-            let parsed: Result<InviteRequest, _> = dec.decode_into();
-            let ok = parsed.is_ok() && !dec.more();
-            (parsed, ok)
-        })
-        .await;
+        let mut dec = ReaderDecoder::new(&mut lr, opts);
+        let parsed: Result<InviteRequest, _> = dec.decode_into().await;
+        let ok = parsed.is_ok() && !dec.more().await;
+        drop(dec);
         let mut r = match parsed {
             Ok(r) if ok => r,
             _ => return json_error(400, BAD_BODY),

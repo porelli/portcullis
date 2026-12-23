@@ -25,7 +25,9 @@ use std::time::Duration;
 
 use gocompat::http::server::{self as gserver, Body, Ctx, Reply, Request};
 use gocompat::http::{Answer, Body as AnswerBody, Header};
-use gocompat::json::{DecodeError, DecodeOpts, Decoder, Encoder, GoDecode, GoEncode, GoStr, Value};
+use gocompat::json::{
+    DecodeError, DecodeOpts, Encoder, GoDecode, GoEncode, GoStr, ReaderDecoder, Value,
+};
 use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
@@ -134,14 +136,18 @@ pub fn api_authorized(req: &Request, secret: &[u8]) -> Result<Authorized<HubBear
 /// `Decode(&extra)` must be `io.EOF`; the status of a refusal is 413 when
 /// the error is the `MaxBytesReader`'s (`errors.As(err,
 /// &*http.MaxBytesError)`), else 400.
-pub fn decode_action_with<T: GoDecode + Default>(dec: &mut Decoder<'_>) -> Result<T, u16> {
+pub async fn decode_action_with<T, R>(dec: &mut ReaderDecoder<'_, R>) -> Result<T, u16>
+where
+    T: GoDecode + Default,
+    R: gserver::AsyncGoReader + ?Sized,
+{
     let status = |e: &DecodeError| match e {
         DecodeError::Io(t) if t == gocompat::http::io::MAX_BYTES_ERROR => 413,
         _ => 400,
     };
-    match dec.decode_into::<T>() {
+    match dec.decode_into::<T>().await {
         Err(e) => Err(status(&e)),
-        Ok(v) => match dec.decode_raw() {
+        Ok(v) => match dec.decode_raw().await {
             Err(DecodeError::Eof) => Ok(v),
             // "trailing data"
             Ok(_) => Err(400),
@@ -157,7 +163,8 @@ pub fn decode_action_with<T: GoDecode + Default>(dec: &mut Decoder<'_>) -> Resul
 /// too large".
 ///
 /// The body is read as Go's decoder reads it, read by read
-/// ([`gserver::decode_lazily`] through [`gserver::MaxBytes`]): the
+/// ([`ReaderDecoder`] over [`gserver::MaxBytes`], one decode resumed
+/// at each read, as Go's): the
 /// decision, the limit's trip (`requestTooLarge`: `Connection: close`)
 /// and what is left in the body for the server after the handler (its
 /// unread size, its EOF, the drain) are Go's. Every request-body JSON
@@ -170,7 +177,8 @@ pub async fn decode_action<T: GoDecode + Default>(
         disallow_unknown_fields: true,
     };
     let mut mb = gserver::MaxBytes::new(&mut *body, max);
-    let out = gserver::decode_lazily(&mut mb, opts, |dec| decode_action_with::<T>(dec)).await;
+    let mut dec = ReaderDecoder::new(&mut mb, opts);
+    let out = decode_action_with::<T, _>(&mut dec).await;
     match out {
         Ok(v) => Ok(v),
         Err(413) => Err(json_error(413, b"request too large")),

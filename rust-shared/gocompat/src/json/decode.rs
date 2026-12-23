@@ -10,16 +10,21 @@
 //! 10000 (`maxNestingDepth`, jsontext/state.go:53) without using the
 //! stack. The read buffer follows Go's growth (`fetch`, jsontext/decode.go:175)
 //! for a reader that fills every read (a `bytes.Reader`, [`Decoder::new`])
-//! or for the reads a real reader returned ([`Decoder::with_reads`],
-//! driven by `http::server::decode_lazily`), so the error texts that
-//! quote the buffered input are Go's for that reader. Under another
+//! or for a real reader read as Go reads it, one `Read` per fetch with
+//! the fetch's room ([`ReaderDecoder`]), so the error texts that quote
+//! the buffered input are Go's for that reader. One stream lives for the
+//! whole decode and resumes at each fetch, as Go's does: a body costs its
+//! length however it is chunked. Under another
 //! reader's chunking Go's texts AND offsets can differ: see
 //! [`DecodeError::text`].
 
 use super::value::{GoMap, GoTime, Number, Slice, Value};
 use super::wire::{self, add, NumState, WireError};
+use crate::http::io::ReadError;
+use crate::http::server::AsyncGoReader;
 use crate::strings;
 use std::collections::BTreeMap;
+use zeroize::Zeroizing;
 
 /// Go `maxNestingDepth` (jsontext/state.go:53).
 const MAX_NESTING_DEPTH: usize = 10000;
@@ -142,11 +147,96 @@ impl From<WireError> for ReadErr {
     }
 }
 
-/// The stream: the input the reader will give and Go's buffer bookkeeping
-/// (absolute positions).
-struct Stream<'a> {
+/// Where the stream's bytes come from: Go's `d.rd.Read(d.buf[len:cap])`.
+trait Src: Send {
+    /// Every byte read so far.
+    fn data(&self) -> &[u8];
+    /// One `Read` of up to `room` bytes after the first `fetched`: the
+    /// count and the error that came with it.
+    fn read(
+        &mut self,
+        fetched: usize,
+        room: usize,
+    ) -> impl std::future::Future<Output = (usize, Option<ReadError>)> + Send;
+}
+
+/// A `bytes.Reader`-like source over `data`: every read fills, then
+/// `io.EOF` or the error `err`.
+struct Mem<'a> {
     data: &'a [u8],
-    /// The reader's error after `data` (`None` = `io.EOF`).
+    err: Option<String>,
+}
+
+impl Src for Mem<'_> {
+    fn data(&self) -> &[u8] {
+        self.data
+    }
+
+    fn read(
+        &mut self,
+        fetched: usize,
+        room: usize,
+    ) -> impl std::future::Future<Output = (usize, Option<ReadError>)> + Send {
+        let n = room.min(self.data.len().saturating_sub(fetched));
+        let e = if n > 0 {
+            None
+        } else {
+            Some(match &self.err {
+                Some(t) => ReadError::Other(t.clone()),
+                None => ReadError::Eof,
+            })
+        };
+        std::future::ready((n, e))
+    }
+}
+
+/// A real reader, read as Go's decoder reads it: each fetch is one `Read`
+/// with exactly the fetch's room, into a buffer that keeps every byte
+/// read (zeroed when dropped; it grows by doubling, so filling it costs
+/// its length).
+struct Reader<'r, R: ?Sized> {
+    r: &'r mut R,
+    buf: Zeroizing<Vec<u8>>,
+    filled: usize,
+}
+
+impl<R: AsyncGoReader + ?Sized> Src for Reader<'_, R> {
+    fn data(&self) -> &[u8] {
+        self.buf.get(..self.filled).unwrap_or_default()
+    }
+
+    async fn read(&mut self, fetched: usize, room: usize) -> (usize, Option<ReadError>) {
+        {
+            let need = add(fetched, room);
+            if self.buf.len() < need {
+                // The old buffer is zeroed as it drops.
+                let mut grown =
+                    Zeroizing::new(vec![0u8; need.max(self.buf.len().saturating_mul(2))]);
+                if let (Some(dst), Some(src)) =
+                    (grown.get_mut(..self.filled), self.buf.get(..self.filled))
+                {
+                    dst.copy_from_slice(src);
+                }
+                self.buf = grown;
+            }
+            let Some(dst) = self.buf.get_mut(fetched..need) else {
+                return (0, Some(ReadError::Other(String::new())));
+            };
+            let (n, e) = self.r.read(dst).await;
+            let n = n.min(room);
+            self.filled = add(fetched, n);
+            (n, e)
+        }
+    }
+}
+
+/// The stream: the input source and Go's buffer bookkeeping (absolute
+/// positions). One stream lives for the whole decode and resumes at each
+/// fetch, as Go's `jsontext.Decoder` does, so a body costs its length
+/// however it is chunked (`work` counts it).
+struct Stream<S> {
+    src: S,
+    /// The reader's error after its bytes (`None` = `io.EOF`).
     read_err: Option<String>,
     /// End of the buffered input (`baseOffset + len(buf)`).
     fetched: usize,
@@ -154,36 +244,60 @@ struct Stream<'a> {
     base: usize,
     prev_start: usize,
     prev_end: usize,
-    /// The reader's reads as they came ([`Decoder::with_reads`]): each
-    /// fetch takes the next one, in place of a read that fills.
-    reads: Option<&'a [GoRead]>,
-    next_read: usize,
-    /// A fetch found no read left: the room Go's next `Read` gets (the
-    /// decode is void; read once more and decode again).
-    want: Option<usize>,
+    /// Scan steps: every fetch and every scanner call counts 1 plus the
+    /// bytes it read or consumed. A fast path that fails stops before the
+    /// first byte the resumable scanner then consumes, so this bounds the
+    /// bytes examined within a factor of two.
+    work: u64,
 }
 
-/// One `Read` of Go's reader as it returned: the count and the error that
-/// came with it (Go's `fetch` keeps the bytes and drops the error, which
-/// the reader returns again on its next read).
-pub type GoRead = (usize, Option<crate::http::io::ReadError>);
+/// Poll a future that never waits (the in-memory source's) to its end;
+/// None if it waited.
+fn now<F: std::future::Future>(f: F) -> Option<F::Output> {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(v) => Some(v),
+        std::task::Poll::Pending => None,
+    }
+}
 
-impl Stream<'_> {
+impl<S: Src> Stream<S> {
+    fn new(src: S, read_err: Option<String>) -> Stream<S> {
+        Stream {
+            src,
+            read_err,
+            fetched: 0,
+            cap: 0,
+            base: 0,
+            prev_start: 0,
+            prev_end: 0,
+            work: 0,
+        }
+    }
+
     fn buf(&self, pos: usize) -> &[u8] {
-        self.data.get(pos..self.fetched).unwrap_or_default()
+        self.src.data().get(pos..self.fetched).unwrap_or_default()
     }
 
     fn byte(&self, pos: usize) -> Option<u8> {
         if pos < self.fetched {
-            self.data.get(pos).copied()
+            self.src.data().get(pos).copied()
         } else {
             None
         }
     }
 
-    /// Go `decoderState.fetch` (jsontext/decode.go:175) for a reader that fills
-    /// every read.
-    fn fetch(&mut self) -> Result<(), ReadErr> {
+    fn tick(&mut self, n: usize) {
+        self.work = self
+            .work
+            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX))
+            .saturating_add(1);
+    }
+
+    /// Go `decoderState.fetch` (jsontext/decode.go:175): grow or keep the
+    /// buffer, then read into its room until a read gives bytes.
+    async fn fetch(&mut self) -> Result<(), ReadErr> {
         if self.cap == 0 {
             self.cap = 64;
         }
@@ -197,68 +311,49 @@ impl Stream<'_> {
         self.base = self.prev_start;
         let used = self.fetched.saturating_sub(self.base);
         let room = self.cap.saturating_sub(used);
-        if let Some(reads) = self.reads {
-            // Read more data into the internal buffer: Go's loop, one
-            // recorded read at a time.
-            loop {
-                if self.want.is_some() {
+        // Read more data into the internal buffer.
+        loop {
+            let (k, e) = self.src.read(self.fetched, room).await;
+            let n = k.min(room);
+            self.tick(n);
+            if n > 0 {
+                // ignore errors if any bytes are read
+                self.fetched = add(self.fetched, n);
+                return Ok(());
+            }
+            match e {
+                None => {}
+                Some(ReadError::Eof) => return Err(ReadErr::Wire(WireError::UnexpectedEof)),
+                Some(ReadError::Other(t)) => {
+                    self.read_err = Some(t);
                     return Err(ReadErr::Io);
-                }
-                let Some((k, e)) = reads.get(self.next_read) else {
-                    self.want = Some(room);
-                    return Err(ReadErr::Io);
-                };
-                self.next_read = add(self.next_read, 1);
-                let n = (*k)
-                    .min(room)
-                    .min(self.data.len().saturating_sub(self.fetched));
-                if n > 0 {
-                    // ignore errors if any bytes are read
-                    self.fetched = add(self.fetched, n);
-                    return Ok(());
-                }
-                match e {
-                    None => {}
-                    Some(crate::http::io::ReadError::Eof) => {
-                        return Err(ReadErr::Wire(WireError::UnexpectedEof))
-                    }
-                    Some(crate::http::io::ReadError::Other(t)) => {
-                        self.read_err = Some(t.clone());
-                        return Err(ReadErr::Io);
-                    }
                 }
             }
-        }
-        let n = room.min(self.data.len().saturating_sub(self.fetched));
-        if n > 0 {
-            self.fetched = add(self.fetched, n);
-            return Ok(());
-        }
-        match self.read_err {
-            Some(_) => Err(ReadErr::Io),
-            None => Err(ReadErr::Wire(WireError::UnexpectedEof)),
         }
     }
 
     /// Whitespace, fetching while the buffer ends (`consumeWhitespace`,
     /// jsontext/decode.go:839, after the inline `ConsumeWhitespace`).
-    fn skip_ws(&mut self, mut pos: usize) -> Result<usize, (usize, ReadErr)> {
+    async fn skip_ws(&mut self, mut pos: usize) -> Result<usize, (usize, ReadErr)> {
         loop {
-            pos = add(pos, wire::consume_whitespace(self.buf(pos)));
+            let n = wire::consume_whitespace(self.buf(pos));
+            self.tick(n);
+            pos = add(pos, n);
             if pos == self.fetched {
-                self.fetch().map_err(|e| (pos, e))?;
+                self.fetch().await.map_err(|e| (pos, e))?;
                 continue;
             }
             return Ok(pos);
         }
     }
 
-    fn consume_literal(&mut self, pos: usize, lit: &[u8]) -> Result<usize, (usize, ReadErr)> {
+    async fn consume_literal(&mut self, pos: usize, lit: &[u8]) -> Result<usize, (usize, ReadErr)> {
         loop {
             let (n, r) = wire::consume_literal(self.buf(pos), lit);
+            self.tick(n);
             match r {
                 Err(WireError::UnexpectedEof) => {
-                    self.fetch().map_err(|e| (add(pos, n), e))?;
+                    self.fetch().await.map_err(|e| (add(pos, n), e))?;
                 }
                 Err(e) => return Err((add(pos, n), e.into())),
                 Ok(()) => return Ok(add(pos, n)),
@@ -266,14 +361,15 @@ impl Stream<'_> {
         }
     }
 
-    fn consume_string(&mut self, pos: usize) -> Result<usize, (usize, ReadErr)> {
+    async fn consume_string(&mut self, pos: usize) -> Result<usize, (usize, ReadErr)> {
         let mut n = 0usize;
         loop {
             let (m, r) = wire::consume_string_resumable(self.buf(pos), n);
+            self.tick(m.saturating_sub(n));
             n = m;
             match r {
                 Err(WireError::UnexpectedEof) => {
-                    self.fetch().map_err(|e| (add(pos, n), e))?;
+                    self.fetch().await.map_err(|e| (add(pos, n), e))?;
                 }
                 Err(e) => return Err((add(pos, n), e.into())),
                 Ok(()) => return Ok(add(pos, n)),
@@ -281,17 +377,18 @@ impl Stream<'_> {
         }
     }
 
-    fn consume_number(&mut self, pos: usize) -> Result<usize, (usize, ReadErr)> {
+    async fn consume_number(&mut self, pos: usize) -> Result<usize, (usize, ReadErr)> {
         let mut n = 0usize;
         let mut state = NumState::Init;
         loop {
             let (m, s, r) = wire::consume_number_resumable(self.buf(pos), n, state);
+            self.tick(m.saturating_sub(n));
             n = m;
             state = s;
             let eof = r == Err(WireError::UnexpectedEof);
             if eof || add(pos, n) == self.fetched {
                 let may_terminate = r.is_ok();
-                if let Err(e) = self.fetch() {
+                if let Err(e) = self.fetch().await {
                     if may_terminate && e == ReadErr::Wire(WireError::UnexpectedEof) {
                         return Ok(add(pos, n));
                     }
@@ -308,7 +405,7 @@ impl Stream<'_> {
 
     /// One scalar starting at `pos` (buffered) or the opening of a
     /// container (`consumeValue`, jsontext/decode.go:857, without the recursion).
-    fn consume_scalar(&mut self, pos: usize, k: u8) -> Result<usize, (usize, ReadErr)> {
+    async fn consume_scalar(&mut self, pos: usize, k: u8) -> Result<usize, (usize, ReadErr)> {
         match k {
             b'n' | b'f' | b't' => {
                 let lit: &[u8] = match k {
@@ -317,22 +414,25 @@ impl Stream<'_> {
                     _ => b"true",
                 };
                 let n = wire::consume_exact(self.buf(pos), lit);
+                self.tick(n);
                 if n > 0 {
                     return Ok(add(pos, n));
                 }
-                self.consume_literal(pos, lit)
+                self.consume_literal(pos, lit).await
             }
             b'"' => {
                 let n = wire::consume_simple_string(self.buf(pos));
+                self.tick(n);
                 if n > 0 {
                     return Ok(add(pos, n));
                 }
-                self.consume_string(pos)
+                self.consume_string(pos).await
             }
             _ => {
                 let n = wire::consume_simple_number(self.buf(pos));
+                self.tick(n);
                 if n == 0 || add(pos, n) == self.fetched {
-                    return self.consume_number(pos);
+                    return self.consume_number(pos).await;
                 }
                 Ok(add(pos, n))
             }
@@ -341,7 +441,7 @@ impl Stream<'_> {
 
     /// Go `consumeValue` / `consumeObject` / `consumeArray` (jsontext/decode.go:857, 972, 1075,
     /// :767, :862) at depth 1, iterative: the end of the value at `pos`.
-    fn consume_value(&mut self, mut pos: usize) -> Result<usize, (usize, ReadErr)> {
+    async fn consume_value(&mut self, mut pos: usize) -> Result<usize, (usize, ReadErr)> {
         // true = object, false = array.
         let mut stack: Vec<bool> = Vec::new();
         enum St {
@@ -351,19 +451,20 @@ impl Stream<'_> {
         }
         let mut st = St::Value;
         loop {
+            self.tick(0);
             match st {
                 St::Value => {
                     let c = self.byte(pos).unwrap_or(0);
                     match wire::kind(c) {
                         k @ (b'n' | b'f' | b't' | b'"' | b'0') => {
-                            pos = self.consume_scalar(pos, k)?;
+                            pos = self.consume_scalar(pos, k).await?;
                             st = St::After;
                         }
                         open @ (b'{' | b'[') => {
                             if add(stack.len(), 1) == add(MAX_NESTING_DEPTH, 1) {
                                 return Err((pos, WireError::MaxDepth.into()));
                             }
-                            pos = self.skip_ws(add(pos, 1))?;
+                            pos = self.skip_ws(add(pos, 1)).await?;
                             let close = if open == b'{' { b'}' } else { b']' };
                             if self.byte(pos) == Some(close) {
                                 pos = add(pos, 1);
@@ -382,14 +483,15 @@ impl Stream<'_> {
                     }
                 }
                 St::Name => {
-                    pos = self.skip_ws(pos)?;
+                    pos = self.skip_ws(pos).await?;
                     let n = wire::consume_simple_string(self.buf(pos));
+                    self.tick(n);
                     pos = if n > 0 {
                         add(pos, n)
                     } else {
-                        self.consume_string(pos)?
+                        self.consume_string(pos).await?
                     };
-                    pos = self.skip_ws(pos)?;
+                    pos = self.skip_ws(pos).await?;
                     if self.byte(pos) != Some(b':') {
                         return Err((
                             pos,
@@ -400,14 +502,14 @@ impl Stream<'_> {
                             .into(),
                         ));
                     }
-                    pos = self.skip_ws(add(pos, 1))?;
+                    pos = self.skip_ws(add(pos, 1)).await?;
                     st = St::Value;
                 }
                 St::After => {
                     let Some(&is_obj) = stack.last() else {
                         return Ok(pos);
                     };
-                    pos = self.skip_ws(pos)?;
+                    pos = self.skip_ws(pos).await?;
                     let close = if is_obj { b'}' } else { b']' };
                     match self.byte(pos) {
                         Some(b',') => {
@@ -415,7 +517,7 @@ impl Stream<'_> {
                             if is_obj {
                                 st = St::Name;
                             } else {
-                                pos = self.skip_ws(pos)?;
+                                pos = self.skip_ws(pos).await?;
                                 st = St::Value;
                             }
                         }
@@ -441,10 +543,10 @@ impl Stream<'_> {
     }
 
     /// Go `ReadValue` (jsontext/decode.go:681) at the top level: the value's span.
-    fn read_value(&mut self) -> Result<(usize, usize), StreamErr> {
+    async fn read_value(&mut self) -> Result<(usize, usize), StreamErr> {
         // invalidatePreviousRead
         self.prev_start = self.prev_end;
-        let pos = match self.skip_ws(self.prev_end) {
+        let pos = match self.skip_ws(self.prev_end).await {
             Ok(p) => p,
             Err((p, e)) => {
                 // io.ErrUnexpectedEOF at depth 1 = io.EOF.
@@ -463,7 +565,7 @@ impl Stream<'_> {
                 pos,
             ));
         }
-        match self.consume_value(pos) {
+        match self.consume_value(pos).await {
             Ok(end) => {
                 self.prev_start = pos;
                 self.prev_end = end;
@@ -490,8 +592,8 @@ impl Stream<'_> {
     }
 
     /// Go `PeekKind` (jsontext/decode.go:317) at the top level, for `More`.
-    fn peek_kind(&mut self) -> Result<u8, StreamErr> {
-        let pos = match self.skip_ws(self.prev_end) {
+    async fn peek_kind(&mut self) -> Result<u8, StreamErr> {
+        let pos = match self.skip_ws(self.prev_end).await {
             Ok(p) => p,
             Err((p, e)) => {
                 if e == ReadErr::Wire(WireError::UnexpectedEof) {
@@ -544,32 +646,74 @@ fn transform(e: StreamErr) -> DecodeError {
     }
 }
 
-/// Go's `json.Decoder` (v2_stream.go) over a body: the bytes its reader
-/// gives, then `io.EOF` or a read error.
-pub struct Decoder<'a> {
-    s: Stream<'a>,
+/// Go's `json.Decoder` (v2_stream.go) over a source: the stream and the
+/// sticky error.
+struct Core<S> {
+    s: Stream<S>,
     opts: DecodeOpts,
     err: Option<DecodeError>,
+}
+
+impl<S: Src> Core<S> {
+    async fn read(&mut self) -> Result<(usize, usize), DecodeError> {
+        if let Some(e) = &self.err {
+            return Err(e.clone());
+        }
+        match self.s.read_value().await {
+            Ok(span) => Ok(span),
+            Err(e) => {
+                let e = transform(e);
+                self.err = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    async fn decode<T: GoDecode>(&mut self, v: &mut T) -> Result<(), DecodeError> {
+        let (s, e) = self.read().await?;
+        let b = self.s.src.data().get(s..e).unwrap_or_default();
+        unmarshal(b, v, self.opts)
+    }
+
+    async fn decode_raw(&mut self) -> Result<Vec<u8>, DecodeError> {
+        let (s, e) = self.read().await?;
+        Ok(self.s.src.data().get(s..e).unwrap_or_default().to_vec())
+    }
+
+    async fn more(&mut self) -> bool {
+        match self.s.peek_kind().await {
+            Ok(k) => k != b']' && k != b'}',
+            Err(e) => {
+                if self.err.is_none() {
+                    self.err = Some(transform(e));
+                }
+                self.err != Some(DecodeError::Eof)
+            }
+        }
+    }
+}
+
+/// The error of a decode over memory that waited (it never does).
+fn waited() -> DecodeError {
+    DecodeError::Io("json: in-memory decode waited".to_string())
+}
+
+/// Go's `json.Decoder` (v2_stream.go) over a body in memory: the bytes
+/// its reader gives, then `io.EOF` or a read error. Its reads fill, like
+/// a `bytes.Reader`'s.
+pub struct Decoder<'a> {
+    c: Core<Mem<'a>>,
 }
 
 impl<'a> Decoder<'a> {
     /// A decoder whose reader gives `data`, then `io.EOF`.
     pub fn new(data: &'a [u8], opts: DecodeOpts) -> Decoder<'a> {
         Decoder {
-            s: Stream {
-                data,
-                read_err: None,
-                fetched: 0,
-                cap: 0,
-                base: 0,
-                prev_start: 0,
-                prev_end: 0,
-                reads: None,
-                next_read: 0,
-                want: None,
+            c: Core {
+                s: Stream::new(Mem { data, err: None }, None),
+                opts,
+                err: None,
             },
-            opts,
-            err: None,
         }
     }
 
@@ -578,7 +722,7 @@ impl<'a> Decoder<'a> {
     /// large"; give it the first `limit` bytes).
     pub fn with_read_error(data: &'a [u8], opts: DecodeOpts, err_text: &str) -> Decoder<'a> {
         let mut d = Decoder::new(data, opts);
-        d.s.read_err = Some(err_text.to_string());
+        d.c.s.src.err = Some(err_text.to_string());
         d
     }
 
@@ -591,62 +735,80 @@ impl<'a> Decoder<'a> {
 
     /// `Decode(v)`: Go merges into `v` (MergeWithLegacySemantics).
     pub fn decode<T: GoDecode>(&mut self, v: &mut T) -> Result<(), DecodeError> {
-        let (s, e) = self.read()?;
-        let b = self.s.data.get(s..e).unwrap_or_default();
-        unmarshal(b, v, self.opts)
+        now(self.c.decode(v)).unwrap_or_else(|| Err(waited()))
     }
 
     /// `Decode(&json.RawMessage)`: the next value's bytes.
     pub fn decode_raw(&mut self) -> Result<Vec<u8>, DecodeError> {
-        let (s, e) = self.read()?;
-        Ok(self.s.data.get(s..e).unwrap_or_default().to_vec())
-    }
-
-    fn read(&mut self) -> Result<(usize, usize), DecodeError> {
-        if let Some(e) = &self.err {
-            return Err(e.clone());
-        }
-        match self.s.read_value() {
-            Ok(span) => Ok(span),
-            Err(e) => {
-                let e = transform(e);
-                self.err = Some(e.clone());
-                Err(e)
-            }
-        }
-    }
-
-    /// A decoder whose reader returns `reads` in turn (Go's `Read`
-    /// results: counts and errors; `data` = their bytes, concatenated).
-    /// A fetch past the last read stops the decode: [`Decoder::wants_read`]
-    /// then gives the room of Go's next `Read`, and the decode is redone
-    /// with that read added. Every fetch is then the one Go made, short
-    /// reads included, so where the decoder stops, the errors it returns
-    /// and how much of the reader it read are Go's by construction.
-    pub fn with_reads(data: &'a [u8], reads: &'a [GoRead], opts: DecodeOpts) -> Decoder<'a> {
-        let mut d = Decoder::new(data, opts);
-        d.s.reads = Some(reads);
-        d
-    }
-
-    /// The room of the read a fetch found no recorded read for (see
-    /// [`Decoder::with_reads`]); None = the decode is complete.
-    pub fn wants_read(&self) -> Option<usize> {
-        self.s.want
+        now(self.c.decode_raw()).unwrap_or_else(|| Err(waited()))
     }
 
     /// `More()` (v2_stream.go:270): another value follows (anything but the
     /// end of the input, `]` or `}`).
     pub fn more(&mut self) -> bool {
-        match self.s.peek_kind() {
-            Ok(k) => k != b']' && k != b'}',
-            Err(e) => {
-                if self.err.is_none() {
-                    self.err = Some(transform(e));
-                }
-                self.err != Some(DecodeError::Eof)
-            }
+        now(self.c.more()).unwrap_or(true)
+    }
+}
+
+/// Go's `json.NewDecoder(r)` over a real reader, read as Go's decoder
+/// reads it: each fetch is one `Read` with exactly that fetch's room
+/// (Go's `d.rd.Read(d.buf[len(d.buf):cap(d.buf)])`, short reads, the
+/// error that comes with bytes dropped and the loop on `0, nil`), and the
+/// decode resumes where it stopped, as Go's does. So the reader is never
+/// read further than Go's decoder reads it (what is left in the body, its
+/// count and where it stands are Go's: its `bufio.Reader`'s short reads,
+/// chunked framing and `MaxBytesReader` / `LimitReader` caps included,
+/// since they are the real readers'), and a body costs its length however
+/// it is chunked ([`ReaderDecoder::work`]). Every buffer is zeroed when
+/// dropped.
+pub struct ReaderDecoder<'r, R: ?Sized> {
+    c: Core<Reader<'r, R>>,
+}
+
+impl<'r, R: AsyncGoReader + ?Sized> ReaderDecoder<'r, R> {
+    pub fn new(r: &'r mut R, opts: DecodeOpts) -> ReaderDecoder<'r, R> {
+        ReaderDecoder {
+            c: Core {
+                s: Stream::new(
+                    Reader {
+                        r,
+                        buf: Zeroizing::new(Vec::new()),
+                        filled: 0,
+                    },
+                    None,
+                ),
+                opts,
+                err: None,
+            },
         }
+    }
+
+    /// `Decode(&v)` into a zero `T`.
+    pub async fn decode_into<T: GoDecode + Default>(&mut self) -> Result<T, DecodeError> {
+        let mut v = T::default();
+        self.c.decode(&mut v).await?;
+        Ok(v)
+    }
+
+    /// `Decode(v)`: Go merges into `v` (MergeWithLegacySemantics).
+    pub async fn decode<T: GoDecode>(&mut self, v: &mut T) -> Result<(), DecodeError> {
+        self.c.decode(v).await
+    }
+
+    /// `Decode(&json.RawMessage)`: the next value's bytes.
+    pub async fn decode_raw(&mut self) -> Result<Vec<u8>, DecodeError> {
+        self.c.decode_raw().await
+    }
+
+    /// `More()` (v2_stream.go:270).
+    pub async fn more(&mut self) -> bool {
+        self.c.more().await
+    }
+
+    /// The scan steps so far: every fetch and scanner call counts 1 plus
+    /// the bytes it read or consumed (the linearity tests' measure).
+    pub fn work(&self) -> u64 {
+        self.c.s.work
     }
 }
 
@@ -662,26 +824,16 @@ pub fn unmarshal_bytes<T: GoDecode>(data: &[u8], v: &mut T) -> Result<(), Decode
         msg: "unexpected end of JSON input".to_string(),
         offset: u64::try_from(data.len()).unwrap_or(u64::MAX),
     };
-    let mut s = Stream {
-        data,
-        read_err: None,
-        fetched: 0,
-        cap: 0,
-        base: 0,
-        prev_start: 0,
-        prev_end: 0,
-        reads: None,
-        next_read: 0,
-        want: None,
-    };
-    let (start, end) = match s.read_value() {
+    let mut s = Stream::new(Mem { data, err: None }, None);
+    let (start, end) = match now(s.read_value()).unwrap_or(Err(StreamErr::Eof)) {
         Ok(span) => span,
         Err(StreamErr::Eof) | Err(StreamErr::Syntax(WireError::UnexpectedEof, _)) => {
             return Err(end_of_input())
         }
         Err(e) => return Err(transform(e)),
     };
-    match s.skip_ws(end) {
+    let after = now(s.skip_ws(end)).unwrap_or(Err((end, ReadErr::Io)));
+    match after {
         Ok(p) => {
             let w = wire::invalid_character(s.buf(p), "after top-level value");
             return Err(transform(s.wrap(ReadErr::Wire(w), p)));
