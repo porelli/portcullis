@@ -302,7 +302,10 @@ fn vector_pages() -> Vec<(&'static str, String, String)> {
             push("signout", Ok(render_signout_page(domain, refused)));
         }
         for _ in d["signin_unavailable"].as_array().unwrap() {
-            push("signin_unavailable", Ok(render_signin_unavailable_page(domain)));
+            push(
+                "signin_unavailable",
+                Ok(render_signin_unavailable_page(domain)),
+            );
         }
         for _ in d["signed_out"].as_array().unwrap() {
             push("signed_out", Ok(render_signed_out_page(domain)));
@@ -313,7 +316,11 @@ fn vector_pages() -> Vec<(&'static str, String, String)> {
         for c in d["deny"].as_array().unwrap() {
             push(
                 "deny",
-                Ok(render_deny_page(s(&c["title"]), s(&c["body"]), s(&c["banner"]))),
+                Ok(render_deny_page(
+                    s(&c["title"]),
+                    s(&c["body"]),
+                    s(&c["banner"]),
+                )),
             );
         }
     }
@@ -334,7 +341,10 @@ fn one_style_hash_for_every_page() {
         let what = format!("{kind} on {domain:?}");
         let n = page.matches("<style").count();
         if NO_SHEET_YET.contains(kind) {
-            assert_eq!(n, 0, "{what}: a sheet appeared; take {kind} off NO_SHEET_YET");
+            assert_eq!(
+                n, 0,
+                "{what}: a sheet appeared; take {kind} off NO_SHEET_YET"
+            );
             continue;
         }
         assert_eq!(n, 1, "{what}: {n} <style> elements");
@@ -366,8 +376,15 @@ fn one_style_hash_for_every_page() {
             ("signout_csp", signout_csp(domain)),
             ("signed_out_csp", signed_out_csp()),
         ] {
-            assert_eq!(csp.matches("'sha256-").count(), 1, "{name} on {domain:?}: {csp:?}");
-            assert!(csp.contains(&source), "{name} on {domain:?}: {csp:?} lacks {source:?}");
+            assert_eq!(
+                csp.matches("'sha256-").count(),
+                1,
+                "{name} on {domain:?}: {csp:?}"
+            );
+            assert!(
+                csp.contains(&source),
+                "{name} on {domain:?}: {csp:?} lacks {source:?}"
+            );
             assert!(!csp.contains("unsafe-inline"), "{name}: {csp:?}");
         }
     }
