@@ -651,6 +651,43 @@ class ExchangeUnitTest(unittest.TestCase):
         self.assertGreaterEqual(time_mod.monotonic() - t0, 0.75)
 
 
+class LdapOrderUnitTest(unittest.TestCase):
+    """LDAP transcripts: each connection's records exactly, the connection
+    count and opening order, not the interleaving across connections."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rp = load_run()
+
+    def step(self, ldap, status=201):
+        return {"name": "s", "status": status, "logs": [], "transcripts": {"vault": [], "ldap": ldap, "keycloak": []},
+                "answer": {"heads": [], "end": "fin", "extra": ""}}
+
+    def rec(self, conn, op):
+        return {"conn": conn, "op": op}
+
+    def test_a_cross_connection_reorder_passes(self):
+        go = [self.rec(1, "bind"), self.rec(1, "search"), self.rec(1, "eof"), self.rec(2, "bind"), self.rec(2, "eof")]
+        rust = [self.rec(1, "bind"), self.rec(1, "search"), self.rec(2, "bind"), self.rec(1, "eof"), self.rec(2, "eof")]
+        self.assertEqual(self.rp.compare_step("x", self.step(go), self.step(rust), [])[0], "ok")
+
+    def test_an_in_connection_difference_fails(self):
+        go = [self.rec(1, "bind"), self.rec(1, "search"), self.rec(1, "eof")]
+        rust = [self.rec(1, "bind"), self.rec(1, "eof"), self.rec(1, "search")]
+        verdict, diffs, _, _ = self.rp.compare_step("x", self.step(go), self.step(rust), [])
+        self.assertEqual((verdict, diffs), ("fail", ["ldap"]))
+        other = [self.rec(1, "bind"), self.rec(1, "search2"), self.rec(1, "eof")]
+        self.assertEqual(self.rp.compare_step("x", self.step(go), self.step(other), [])[0], "fail")
+
+    def test_the_connection_count_and_opening_order_count(self):
+        go = [self.rec(1, "bind"), self.rec(1, "eof"), self.rec(2, "bind"), self.rec(2, "eof")]
+        fewer = [self.rec(1, "bind"), self.rec(1, "eof")]
+        self.assertEqual(self.rp.compare_step("x", self.step(go), self.step(fewer), [])[0], "fail")
+        # The second connection opened first (conn numbers follow first appearance).
+        swapped = [self.rec(2, "bind"), self.rec(1, "bind"), self.rec(1, "eof"), self.rec(2, "eof")]
+        self.assertEqual(self.rp.compare_step("x", self.step(go), self.step(swapped), [])[0], "fail")
+
+
 class ChecksUnitTest(unittest.TestCase):
     """The .p12 and id_token checks against the Go oracle's own vectors."""
 

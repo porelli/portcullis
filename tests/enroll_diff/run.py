@@ -41,8 +41,9 @@ exit status, stdout and stderr.
 Compared per step: the status, every head's status line and headers (Date
 by presence only), the body, the framing (Content-Length or the chunk
 sizes), how the connection ended, the Vault / LDAP / Keycloak transcripts
-and the log lines (stamp normalised); the pseudo-steps `start` (the
-start-up's logs and transcripts) and `stop` (the rest, the exit status).
+(LDAP's per connection: ldap_by_conn) and the log lines (stamp
+normalised); the pseudo-steps `start` (the start-up's logs and
+transcripts) and `stop` (the rest, the exit status).
 
 Two checks of what binding hides (a step's "checks", in the report, never
 pinnable): a JSON answer with "p12" and "password" (the browser
@@ -1164,6 +1165,24 @@ def body_checks(a, head_request, binder, work, base, jwks):
 
 # --- comparison and D4 -----------------------------------------------------
 
+def ldap_by_conn(recs):
+    """An LDAP transcript as [[conn, [its records]]] in the order the
+    connections first appear: each connection's records compared exactly,
+    with the connection count and opening order, but not how records of
+    different connections interleave (one connection's eof races the next
+    one's bind). The report and the export keep the observed order."""
+    if recs is None:
+        return None
+    groups, at = [], {}
+    for rec in recs:
+        k = rec.get("conn") if isinstance(rec, dict) else None
+        if k not in at:
+            at[k] = len(groups)
+            groups.append([k, []])
+        groups[at[k]][1].append(rec)
+    return groups
+
+
 def components(r):
     """A step result as its compared components."""
     a = r.get("answer") or {}
@@ -1190,6 +1209,7 @@ def components(r):
     }
     for k in TRANSCRIPTS:
         c[k] = (r.get("transcripts") or {}).get(k)
+    c["ldap"] = ldap_by_conn(c["ldap"])
     c["_final_body"] = final.get("body")
     c["_final_framing"] = final.get("framing")
     return c
