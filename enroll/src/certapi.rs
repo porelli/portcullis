@@ -94,11 +94,11 @@ fn log(parts: &[&[u8]]) {
 
 /// The Hub's bearer (`apiSecret`).
 pub struct HubBearer;
-/// nodeadm's bearer (`nodeadmSecret`, Task 16's `node_authorized`).
+/// The node routes' bearers ([`node_authorized`]: nodeadm's or the Hub's).
 pub struct NodeBearer;
 
-/// Proof that a request carried bearer `B`: only [`api_authorized`] (and
-/// Task 16's `node_authorized`) make one.
+/// Proof that a request carried bearer `B`: only [`api_authorized`] and
+/// [`node_authorized`] make one.
 pub struct Authorized<B> {
     _bearer: PhantomData<B>,
 }
@@ -127,6 +127,43 @@ pub fn api_authorized(req: &Request, secret: &[u8]) -> Result<Authorized<HubBear
     }
     Ok(Authorized {
         _bearer: PhantomData,
+    })
+}
+
+/// Go `nodeAuthorized` (nodes.go:263): the node routes' bearers. nodeadm's
+/// own (`Ok((_, true))`) when the header is `Bearer <secret>` by Go's
+/// prefix cut, not empty, nodeadm's secret is set and differs from the
+/// invites' one, and the two compare equal in constant time; otherwise
+/// the invites' bearer by [`api_authorized`] (`Ok((_, false))`, or its
+/// 401 with Go's text and log line). Go compares the two configured
+/// secrets with `!=`; here that compare is constant time too (the same
+/// answer either way).
+pub fn node_authorized(
+    req: &Request,
+    api_secret: &[u8],
+    nodeadm_secret: &[u8],
+) -> Result<(Authorized<NodeBearer>, bool), Reply> {
+    let (got, ok) = gocompat::strings::cut_prefix(req.header.get(b"Authorization"), b"Bearer ");
+    if ok
+        && !got.is_empty()
+        && !nodeadm_secret.is_empty()
+        && !gocompat::subtle::constant_time_compare(nodeadm_secret, api_secret)
+        && gocompat::subtle::constant_time_compare(got, nodeadm_secret)
+    {
+        return Ok((
+            Authorized {
+                _bearer: PhantomData,
+            },
+            true,
+        ));
+    }
+    api_authorized(req, api_secret).map(|_| {
+        (
+            Authorized {
+                _bearer: PhantomData,
+            },
+            false,
+        )
     })
 }
 

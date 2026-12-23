@@ -245,6 +245,59 @@ pub fn csr_der(cn: &str, k: &SigningKey) -> Vec<u8> {
     signed(info, k)
 }
 
+/// Go's `csrOpts` (nodes_test.go): what a node CSR names besides its CN.
+#[derive(Default, Clone)]
+pub struct CsrOpts {
+    pub cn: String,
+    pub dns: Vec<String>,
+    /// IPv4 addresses (4 bytes each).
+    pub ips: Vec<[u8; 4]>,
+    pub email: Vec<String>,
+    pub uris: Vec<String>,
+    /// An O=x attribute after the CN.
+    pub org: bool,
+}
+
+impl CsrOpts {
+    pub fn cn(cn: &str) -> CsrOpts {
+        CsrOpts {
+            cn: cn.into(),
+            ..CsrOpts::default()
+        }
+    }
+}
+
+/// Go's `makeNodeCSR` (P-256 only: an RSA CSR comes from nodes.json).
+pub fn node_csr_pem(o: &CsrOpts, k: &SigningKey) -> String {
+    let mut rdns = vec![tlv(
+        0x31,
+        &seq(&[&oid(&[2, 5, 4, 3]), &tlv(0x0c, o.cn.as_bytes())]),
+    )];
+    if o.org {
+        rdns.push(tlv(0x31, &seq(&[&oid(&[2, 5, 4, 10]), &tlv(0x0c, b"x")])));
+    }
+    let refs: Vec<&[u8]> = rdns.iter().map(Vec::as_slice).collect();
+    let subject = seq(&refs);
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    names.extend(o.dns.iter().map(|d| tlv(0x82, d.as_bytes())));
+    names.extend(o.email.iter().map(|e| tlv(0x81, e.as_bytes())));
+    names.extend(o.ips.iter().map(|ip| tlv(0x87, ip)));
+    names.extend(o.uris.iter().map(|u| tlv(0x86, u.as_bytes())));
+    let attrs = if names.is_empty() {
+        tlv(0xa0, &[])
+    } else {
+        let refs: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
+        let san = seq(&[&oid(&[2, 5, 29, 17]), &tlv(0x04, &seq(&refs))]);
+        let req = seq(&[
+            &oid(&[1, 2, 840, 113549, 1, 9, 14]),
+            &tlv(0x31, &seq(&[&san])),
+        ]);
+        tlv(0xa0, &req)
+    };
+    let info = seq(&[&uint(&[0]), &subject, &spki(k), &attrs]);
+    pem("CERTIFICATE REQUEST", &signed(info, k))
+}
+
 pub fn pem(typ: &str, der: &[u8]) -> String {
     let b = enroll::gocompat::pem::Block {
         type_: typ.as_bytes().to_vec(),
@@ -393,11 +446,14 @@ pub struct FakePki {
     pub root: FakeCa,
     pub int: FakeCa,
     pub file: FakeCa,
+    /// pki_node: its own self-signed root, never under `root` (ruling P1).
+    pub node: FakeCa,
     pub st: Mutex<PkiState>,
 }
 
 pub const MOUNT_YUBIKEY: &str = "pki_int";
 pub const MOUNT_BROWSER: &str = "pki_file";
+pub const MOUNT_NODE: &str = "pki_node";
 
 fn jbody(status: u16, v: Value) -> (u16, Vec<u8>) {
     let mut b = serde_json::to_vec(&v).unwrap();
@@ -410,22 +466,25 @@ impl FakePki {
         let root = FakeCa::new("example.org Root CA", None);
         let int = FakeCa::new("example.org Intermediate CA", Some(&root));
         let file = FakeCa::new("example.org Browser Certificate CA", Some(&root));
+        let node = FakeCa::new("example.org Node CA", None);
         let mut st = PkiState::default();
         st.certs.insert(MOUNT_YUBIKEY.into(), HashMap::new());
         st.certs.insert(MOUNT_BROWSER.into(), HashMap::new());
+        st.certs.insert(MOUNT_NODE.into(), HashMap::new());
         Arc::new(FakePki {
             root,
             int,
             file,
+            node,
             st: Mutex::new(st),
         })
     }
 
     pub fn ca(&self, mount: &str) -> &FakeCa {
-        if mount == MOUNT_YUBIKEY {
-            &self.int
-        } else {
-            &self.file
+        match mount {
+            MOUNT_YUBIKEY => &self.int,
+            MOUNT_NODE => &self.node,
+            _ => &self.file,
         }
     }
 
@@ -528,7 +587,7 @@ impl FakePki {
         if let Some(a) = st.lies.get(&format!("{method} {path}")) {
             return a.clone();
         }
-        if mount != MOUNT_YUBIKEY && mount != MOUNT_BROWSER {
+        if mount != MOUNT_YUBIKEY && mount != MOUNT_BROWSER && mount != MOUNT_NODE {
             return jbody(404, json!({"errors": []}));
         }
         let ca = self.ca(mount);
@@ -537,8 +596,16 @@ impl FakePki {
                 return jbody(400, json!({"errors": ["bad body"]}));
             };
             st.signs.push(b.clone());
-            for k in b.as_object().unwrap().keys() {
-                if k != "csr" && k != "common_name" && k != "ttl" {
+            // enroll.hcl: node-nodeadm alone takes its one alt_names value
+            // and exclude_cn_from_sans "true".
+            let nodeadm_role = rest == "sign/node-nodeadm";
+            for (k, v) in b.as_object().unwrap() {
+                let ok = k == "csr"
+                    || k == "common_name"
+                    || k == "ttl"
+                    || (nodeadm_role && k == "alt_names" && v == "nodeadm.portcullis-nodeadm.svc")
+                    || (nodeadm_role && k == "exclude_cn_from_sans" && v == "true");
+                if !ok {
                     return jbody(403, json!({"errors": [format!("permission denied: {k}")]}));
                 }
             }
@@ -569,10 +636,17 @@ impl FakePki {
             let mut tmpl = SignTmpl {
                 not_before: now() - Duration::from_secs(30),
                 not_after: now() + Duration::from_secs(h * 3600),
-                dns: if hostname.is_match(cn.as_bytes()) {
-                    vec![cn.to_string()]
-                } else {
-                    vec![]
+                // Vault's own SANs: the CN when it is a hostname (unless the
+                // request excludes it), then alt_names.
+                dns: {
+                    let mut d = Vec::new();
+                    if b["exclude_cn_from_sans"] != "true" && hostname.is_match(cn.as_bytes()) {
+                        d.push(cn.to_string());
+                    }
+                    if let Some(alt) = b["alt_names"].as_str().filter(|a| !a.is_empty()) {
+                        d.push(alt.to_string());
+                    }
+                    d
                 },
                 opts: LeafOpts::default(),
                 signer: None,

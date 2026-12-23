@@ -882,13 +882,13 @@ jobs:
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat
       - name: Format check, Clippy, Tests (enroll)
         run: bash .github/ci/rust-crate-check.sh enroll
-      # TestLiveCertVault's YubiKey half for the Rust operations (the browser
-      # half joins at Task 15, the node half at Task 16): the compose Vault
-      # pin in dev mode, throwaway, with the real vault/policies/enroll.hcl
-      # and scripts/lib/pki.sh's own roles — issue, renewal, revoke (a
+      # TestLiveCertVault for the Rust operations: the compose Vault pin in
+      # dev mode, throwaway, with the real vault/policies/enroll.hcl and
+      # scripts/lib/pki.sh's own roles — YubiKey issue, renewal, revoke (a
       # counting relay for the revoke writes), Vault's revoke answers, the
-      # expired-within-the-margin 409, the CRL rotate — every answer through
-      # sign_on's and lookup_issued's checks. The step above runs the same
+      # expired-within-the-margin 409, the CRL rotate, a browser certificate
+      # and its revoke, the five node signs and a node revoke — every answer
+      # through sign_on's and lookup_issued's checks. The step above runs the same
       # test without the env (it skips); this one must have run it.
       - name: enroll certificates against a real Vault (Rust, tests/live_vault.rs)
         working-directory: enroll
@@ -904,9 +904,9 @@ jobs:
           trap 'docker rm -f cert-live-vault-rust >/dev/null 2>&1' EXIT
           for _ in $(seq 60); do curl -fsS http://127.0.0.1:18202/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
           PORTCULLIS_VAULT_LIVE_ADDR=http://127.0.0.1:18202 PORTCULLIS_VAULT_LIVE_TOKEN="$VAULT_DEV_ROOT_TOKEN_ID" \
-            cargo test --locked --test live_vault -- --exact live_cert_vault_yubikey --nocapture 2>&1 | tee "$RUNNER_TEMP/cert-live-rust.log"
+            cargo test --locked --test live_vault -- --exact live_cert_vault --nocapture 2>&1 | tee "$RUNNER_TEMP/cert-live-rust.log"
           test "${PIPESTATUS[0]}" = 0
-          grep -q -- '^live_cert_vault_yubikey: PASS against a live Vault$' "$RUNNER_TEMP/cert-live-rust.log" \
+          grep -q -- '^live_cert_vault: PASS against a live Vault$' "$RUNNER_TEMP/cert-live-rust.log" \
             || { echo "::error::tests/live_vault.rs didn't run against the Vault"; exit 1; }
       - name: rust-toolchains-match.sh, gocompat-copies.sh, porting-go-tests.sh enroll
         run: bash .github/ci/rust-toolchains-match.sh && bash .github/ci/gocompat-copies.sh && bash .github/ci/porting-go-tests.sh enroll

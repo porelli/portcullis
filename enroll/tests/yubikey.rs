@@ -1025,7 +1025,7 @@ fn yubikey_ops_honour_the_deadline() {
 // ---------------------------------------------------------------- Vault's answers checked
 
 /// One hostile sign answer (vaultlies_test.go's `vaultLie`, the client
-/// roles' half: the node half is Task 16's).
+/// roles' half: the node half is tests/nodes.rs's).
 struct SignLieCase {
     name: &'static str,
     lie: Option<pki::SignLie>,
@@ -1364,7 +1364,7 @@ fn vault_cn_san_like_go() {
 }
 
 /// TestLookupIssuedRefusesOtherSerial, the YubiKey half (the node revoke:
-/// Task 16): a cert/<s> answer holding another serial's certificate, or
+/// tests/nodes.rs): a cert/<s> answer holding another serial's certificate, or
 /// one that doesn't parse, is "<mount>/cert/<s>: vault returned another
 /// certificate" (503) on revoke and renewal; nothing revoked or signed.
 #[test]
@@ -1431,7 +1431,7 @@ fn lookup_issued_refuses_other_serial() {
 }
 
 /// TestRevokeNeedsVaultsConfirmation, the YubiKey half (the node revoke:
-/// Task 16): a revoke counts only when Vault's answer confirms it; else
+/// tests/nodes.rs): a revoke counts only when Vault's answer confirms it; else
 /// 503 "revocation not confirmed by Vault; try again", no rotate and no
 /// "revoked" line. A rotate answer without success true is only the
 /// WARNING, after the "revoked" line.
@@ -1498,7 +1498,7 @@ fn movable_clock() -> (Clock, Arc<Mutex<SystemTime>>) {
 }
 
 /// TestRevokeExpiredIs409, the YubiKey and browser halves (the node
-/// revoke: Task 16): a certificate that expired more than 5 min ago (by
+/// revoke: tests/nodes.rs): a certificate that expired more than 5 min ago (by
 /// enroll's clock) is 409 before any revoke is asked; within the margin
 /// Vault is always asked, a confirmed revoke is 204 (rotated, logged),
 /// and only Vault's exact "already expired" answer is the 409, and only

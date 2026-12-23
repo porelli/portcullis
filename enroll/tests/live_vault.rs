@@ -1,5 +1,5 @@
-//! Go's `TestLiveCertVault` (certs_live_test.go), its YubiKey and browser
-//! halves: the Rust certificate operations (src/certapi, src/browsercert,
+//! Go's `TestLiveCertVault` (certs_live_test.go): the Rust certificate
+//! operations (src/certapi, src/browsercert, src/nodes,
 //! src/self_renew `lookup_issued`) against a real Vault (the compose pin,
 //! dev mode is fine) with the real vault/policies/enroll.hcl and the real
 //! roles of scripts/lib/pki.sh, opt-in like Go's:
@@ -20,14 +20,15 @@
 //! within the clock-skew margin through a proxy that counts the revoke
 //! writes), the CRL rotate on both mounts, and a browser certificate
 //! (`issue_browser_cert`, its `.p12` decoded) and its revoke (then
-//! `lookup_issued` on pki_file says revoked) — every answer through
+//! `lookup_issued` on pki_file says revoked), and the node signs for
+//! node-worker, node-control, node-cluster, node-frontdoor and
+//! node-nodeadm (`sign_node_cert`) and the node-worker one's revoke
+//! (`revoke_node_cert`, then `lookup_issued` on pki_node says revoked) —
+//! every answer through
 //! `sign_on`'s and `lookup_issued`'s checks, so a check that refuses what
 //! the real roles make fails here. It changes the Vault it is pointed at:
 //! use a throwaway one. The root token is only ever in a [`Token`] (never
 //! printed, never on argv, never in an assert message).
-//!
-//! TODO (Task 16): the node half — the node signs and a node revoke
-//! (`signNodeCert`, `revokeNodeCert`).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -56,6 +57,7 @@ use enroll::gocompat::gotime::format_rfc3339;
 use enroll::gocompat::http::server::Ctx;
 use enroll::gocompat::json::{Number, Value};
 use enroll::ldap::{BoxFut, LdapError, User, UserLookup};
+use enroll::nodes::{revoke_node_cert, sign_node_cert, MOUNT_NODE};
 use enroll::self_renew::lookup_issued;
 use enroll::vault::{Secret, Token, Vault};
 use enroll::vault_auth::{system_clock, VaultAuth};
@@ -71,7 +73,7 @@ const LIVE_INT_TTL: &str = "43800h";
 const USERS: [&str; 5] = ["alice", "a_b", "a.b", "bob-1", "x-"];
 
 /// The marker CI looks for: printed only after every check ran.
-const RAN: &str = "live_cert_vault_yubikey: PASS against a live Vault";
+const RAN: &str = "live_cert_vault: PASS against a live Vault";
 
 type Params = BTreeMap<String, Value>;
 
@@ -398,13 +400,13 @@ fn revocation_time(sec: &Option<Secret>) -> Option<Number> {
 }
 
 #[test]
-fn live_cert_vault_yubikey() {
+fn live_cert_vault() {
     let (Some(addr), Some(tok)) = (
         std::env::var_os("PORTCULLIS_VAULT_LIVE_ADDR").filter(|v| !v.is_empty()),
         std::env::var_os("PORTCULLIS_VAULT_LIVE_TOKEN").filter(|v| !v.is_empty()),
     ) else {
         println!(
-            "live_cert_vault_yubikey: SKIPPED (PORTCULLIS_VAULT_LIVE_ADDR / PORTCULLIS_VAULT_LIVE_TOKEN not set)"
+            "live_cert_vault: SKIPPED (PORTCULLIS_VAULT_LIVE_ADDR / PORTCULLIS_VAULT_LIVE_TOKEN not set)"
         );
         return;
     };
@@ -757,9 +759,36 @@ async fn live(addr: String, tok: Token) {
     );
     b.clear();
 
-    // TODO (Task 16): the node certificates — `signNodeCert` for
-    // node-worker, node-control, node-cluster, node-frontdoor and
-    // node-nodeadm, and `revokeNodeCert` of the node-worker one.
+    // Node certificates (sign_on's issuer / validity / serial checks; the
+    // node roles' own SAN and shape checks in sign_node_cert), and the
+    // revoke of the node-worker one (Go's loop).
+    for (role, cn, nodeadm) in [
+        ("node-worker", "w1.node.portcullis.internal", false),
+        ("node-control", "hub.control", false),
+        ("node-cluster", "c1.cluster.portcullis.internal", true),
+        ("node-frontdoor", "frontdoor.control", true),
+        ("node-nodeadm", "nodeadm.control", true),
+    ] {
+        let csr = support::pki::node_csr_pem(&support::pki::CsrOpts::cn(cn), &k);
+        let res = must(
+            sign_node_cert(&cfg, &op(), role, cn, &csr, nodeadm).await,
+            &format!("node sign {role}"),
+        );
+        let leaf = parse_presented(res.pem.as_bytes())
+            .unwrap_or_else(|e| panic!("node PEM for {role}: {e}"));
+        assert_eq!(leaf.subject.common_name, cn, "node {role}'s CN");
+        if role == "node-worker" {
+            must(
+                revoke_node_cert(&cfg, &op(), &res.serial, false).await,
+                "node revoke",
+            );
+            let after = lookup_issued(&auth, &op(), MOUNT_NODE, &res.serial).await;
+            assert!(
+                matches!(&after, Ok(Some(ic)) if ic.revoked),
+                "node-worker after revoke: {after:?}"
+            );
+        }
+    }
 
     assert_eq!(
         proxy.bad.load(Ordering::SeqCst),
