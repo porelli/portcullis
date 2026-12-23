@@ -55,6 +55,8 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
+    # OSI-approved and more permissive than MIT; needed by smoltcp 0.14.0 and managed 0.8.0.
+    "0BSD",
 ]
 confidence-threshold = 0.93
 # Shared by several crates: a license one crate doesn't use is fine.
