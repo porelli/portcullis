@@ -58,9 +58,11 @@ pub struct IssuedCert {
     pub revoked: bool,
 }
 
-/// Go `(*Config).lookupIssued` (self.go:52): reads `<mount>/cert/<serial>`
+/// Go `(*Config).lookupIssued` (self.go:53): reads `<mount>/cert/<serial>`
 /// (`vaultAuth.do`). `None` = the mount never issued that serial (no
-/// secret, or no data). The revocation state fails closed: a missing or
+/// secret, or no data). A certificate that doesn't parse or has another
+/// serial is "<mount>/cert/<serial>: vault returned another certificate".
+/// The revocation state fails closed: a missing or
 /// unreadable `revocation_time` is an error, never "not revoked". A Vault
 /// error is returned as it is (no prefix, as Go's).
 pub async fn lookup_issued(
@@ -84,6 +86,11 @@ pub async fn lookup_issued(
         Some((b, _)) if b.type_ == b"CERTIFICATE" => b.bytes,
         _ => return Err(OpError::failed("vault returned no certificate")),
     };
+    if !gocompat::x509::parse_certificate(&der).is_ok_and(|c| cert_serial(&c) == serial) {
+        return Err(OpError::failed(format!(
+            "{mount}/cert/{serial}: vault returned another certificate"
+        )));
+    }
     let revoked = crate::csr::revocation_state(data.get("revocation_time"))
         .map_err(|e| OpError::failed(format!("{mount}/cert/{serial}: {e}")))?;
     Ok(Some(IssuedCert { der, revoked }))

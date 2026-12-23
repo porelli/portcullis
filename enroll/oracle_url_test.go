@@ -610,6 +610,7 @@ var enrollPatterns = []struct {
 	{"sshKeyIDRE", sshKeyIDRE},           // ssh.go:69, FindStringSubmatch
 	{"sshHostIDRE", sshHostIDRE},         // ssh.go:70
 	{"sshDNSLabelRE", sshDNSLabelRE},     // ssh.go:71
+	{"vaultHostnameRe", vaultHostnameRe}, // browsercert.go:329 (last: the others' records keep their bytes)
 }
 
 // genMatch appends a random string the syntax tree matches; repeats pick

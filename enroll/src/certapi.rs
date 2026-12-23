@@ -35,7 +35,8 @@ use gocompat::x509::{parse_certificate, Cert};
 
 use crate::answer::{json_error, write_created, SecretBytes};
 use crate::browsercert::{
-    cert_kind, protected_cert_name, sign_on, BrowserCertResult, CERT_MOUNTS, MOUNT_YUBIKEY,
+    cert_kind, instant_ns, protected_cert_name, sign_on, BrowserCertResult, SignWant, CERT_MOUNTS,
+    MOUNT_YUBIKEY, SIGN_SKEW,
 };
 use crate::csr::{client_leaf, issued_by, revocation_state, validate_csr};
 use crate::ldap::{existing_user, ExistingError, User, UserLookup, ERR_NO_USER};
@@ -1229,22 +1230,29 @@ async fn existing(cfg: &CertConfig, user: &str) -> Result<User, OpError> {
         })
 }
 
-/// Go `(*Config).signYubiKey` (certapi.go:126): `csr_pem` signed on
-/// `pki_int/sign/<PKIRole>` for `user`, `CERT_TTL`.
+/// Go `(*Config).signYubiKey` (certapi.go:131): `csr_pem` signed on
+/// `pki_int/sign/<PKIRole>` for `user`, `CERT_TTL`; the leaf must be a
+/// client leaf of `ca`, pki_int's CA (`sign_on`).
 pub async fn sign_yubikey(
     cfg: &CertConfig,
     ctx: &OpCtx,
     user: &str,
     csr_pem: &[u8],
+    ca: &Cert,
 ) -> Result<YubiKeyCertResult, OpError> {
     let signed = sign_on(
         &cfg.vault,
+        &cfg.clock,
         ctx,
         MOUNT_YUBIKEY,
         &cfg.pki_role,
         user,
         csr_pem,
         &cfg.cert_ttl,
+        SignWant {
+            ca: Some(ca),
+            client: true,
+        },
         &[],
     )
     .await?;
@@ -1264,7 +1272,8 @@ pub async fn sign_yubikey(
 /// Go `(*Config).issueYubiKeyCert` (certapi.go:66): an admin-submitted
 /// CSR signed on pki_int for `user`. The user must exist (404 / 503) and
 /// the CSR pass `validateCSR` against the LLDAP record (400 with its
-/// text) before Vault is asked to sign.
+/// text), then pki_int's CA is read (`ca_cert`) before Vault is asked to
+/// sign.
 pub async fn issue_yubikey_cert(
     cfg: &CertConfig,
     ctx: &OpCtx,
@@ -1275,7 +1284,8 @@ pub async fn issue_yubikey_cert(
     if let Err(e) = validate_csr(csr_pem.as_bytes(), user, &u.email) {
         return Err(OpError::refuse(400, e));
     }
-    let res = sign_yubikey(cfg, ctx, user, csr_pem.as_bytes()).await?;
+    let ca = ca_cert(cfg, ctx, MOUNT_YUBIKEY).await?;
+    let res = sign_yubikey(cfg, ctx, user, csr_pem.as_bytes(), &ca).await?;
     log(&[
         b"yubikey certificate ",
         res.serial.as_bytes(),
@@ -1325,7 +1335,7 @@ pub async fn ca_cert(cfg: &CertConfig, ctx: &OpCtx, mount: &str) -> Result<Cert,
     parse_certificate(&der).map_err(OpError::failed)
 }
 
-/// Go `(*Config).renewYubiKeyCert` (certapi.go:89): renews `user`'s
+/// Go `(*Config).renewYubiKeyCert` (certapi.go:91): renews `user`'s
 /// YubiKey certificate. `presented_pem` must be one PEM CERTIFICATE
 /// block (400) issued by pki_int — its issuer DN pki_int's CA subject
 /// and its signature verified with that CA's key (403) —, the user must
@@ -1372,7 +1382,7 @@ pub async fn renew_yubikey_cert(
         }
         return Err(OpError::refuse(403, text));
     }
-    let res = sign_yubikey(cfg, ctx, user, csr_pem.as_bytes()).await?;
+    let res = sign_yubikey(cfg, ctx, user, csr_pem.as_bytes(), &ca).await?;
     log(&[
         b"yubikey certificate ",
         res.serial.as_bytes(),
@@ -1405,12 +1415,94 @@ impl GoEncode for RevokeBody<'_> {
     }
 }
 
-/// Go `(*Config).revokeCert` (certapi.go:174): revokes `user`'s
+/// Go `revokeConfirmed` (certapi.go:184): Vault's revoke answer confirms it
+/// — `state` "revoked" and a `revocation_time` json.Number whose Int64
+/// is positive (Vault 2.2.2's answer, the original time again for a
+/// serial already revoked).
+pub fn revoke_confirmed(s: Option<&Secret>) -> bool {
+    let Some(data) = s.and_then(|s| s.data.0.as_ref()) else {
+        return false;
+    };
+    let state_ok = matches!(data.get("state"), Some(Value::String(st)) if st == "revoked");
+    match data.get("revocation_time") {
+        Some(Value::Number(n)) if state_ok => n.int64().is_ok_and(|n| n > 0),
+        _ => false,
+    }
+}
+
+/// Go `errCertExpired` (certapi.go:199): Vault 2.2.2 refuses to put an
+/// expired certificate on the CRL, so its revoke would never be
+/// confirmed: 409, never retried.
+pub fn err_cert_expired() -> OpError {
+    OpError::refuse(
+        409,
+        "the certificate has expired, and Vault doesn't revoke expired certificates",
+    )
+}
+
+/// Go `expiredBeyondSkew` (certapi.go:208): now is past `c`'s NotAfter by
+/// more than `SIGN_SKEW`, so enroll answers `err_cert_expired` without
+/// asking Vault; within the margin Vault is always asked.
+pub fn expired_beyond_skew(now: Time, c: &Cert) -> bool {
+    instant_ns(now) > instant_ns(c.not_after).saturating_add(i128::from(SIGN_SKEW))
+}
+
+/// Go `nearExpiry` (certapi.go:216): by enroll's clock `c` is at or within
+/// `SIGN_SKEW` of its end, so Vault's "already expired" answer is
+/// believable (409); further from its end that answer is unconfirmed.
+pub fn near_expiry(now: Time, c: &Cert) -> bool {
+    instant_ns(now) >= instant_ns(c.not_after).saturating_sub(i128::from(SIGN_SKEW))
+}
+
+/// Go `revokeRefusedExpired` (certapi.go:226): Vault's answer to a revoke of
+/// a certificate that has expired by Vault's clock — exactly no data,
+/// no auth or wrap info and the one warning "certificate with serial
+/// <serial> already expired; refusing to add to CRL" (Vault 2.2.2).
+pub fn revoke_refused_expired(a: Option<&Secret>, serial: &str) -> bool {
+    let Some(a) = a else {
+        return false;
+    };
+    let want = format!("certificate with serial {serial} already expired; refusing to add to CRL");
+    a.data.0.as_ref().is_none_or(|m| m.is_empty())
+        && a.auth.is_none()
+        && a.wrap_info.is_none()
+        && matches!(a.warnings.as_slice(), [w] if *w == want)
+}
+
+/// Go `errRevokeUnconfirmed` (certapi.go:233): Vault's revoke answer doesn't
+/// confirm it: 503, never a 204 or a "revoked" log line.
+pub fn err_revoke_unconfirmed() -> OpError {
+    OpError::refuse(503, "revocation not confirmed by Vault; try again")
+}
+
+/// Go `(*Config).rotateCRL` (certapi.go:240): rotates `mount`'s full CRL. A
+/// failed call (its text), or an answer without `success` true ("vault
+/// did not confirm the rotation"), is the error; callers only log it.
+pub async fn rotate_crl(auth: &VaultAuth, ctx: &OpCtx, mount: &str) -> Result<(), Vec<u8>> {
+    let path = format!("{mount}/crl/rotate");
+    let secret = vault_read(auth, ctx, path.as_bytes())
+        .await
+        .map_err(|e| e.text_bytes().to_vec())?;
+    match secret
+        .as_ref()
+        .and_then(|s| s.data.0.as_ref())
+        .and_then(|d| d.get("success"))
+    {
+        Some(Value::Bool(true)) => Ok(()),
+        _ => Err(b"vault did not confirm the rotation".to_vec()),
+    }
+}
+
+/// Go `(*Config).revokeCert` (certapi.go:266): revokes `user`'s
 /// certificate `serial` on whichever mount holds it (pki_int, then
 /// pki_file). Not Vault's serial form, not found on either, not a client
 /// leaf or another CN (compared exactly): 404 "no such certificate".
-/// Already revoked: logged, no second revoke. Then that mount's CRL is
-/// rotated; a failed rotate is only logged.
+/// Already revoked: logged, no second revoke. Expired more than
+/// `SIGN_SKEW` ago: 409, no revoke asked; otherwise Vault is asked, and
+/// its own expired answer is the same 409 when `near_expiry`, else 503.
+/// Vault's answer must confirm
+/// the revoke (else 503). Then that mount's CRL is rotated; a failed or
+/// unconfirmed rotate is only logged.
 pub async fn revoke_cert(
     cfg: &CertConfig,
     ctx: &OpCtx,
@@ -1451,10 +1543,21 @@ pub async fn revoke_cert(
         ]);
         return Ok(());
     }
+    if expired_beyond_skew(Time::from_system_time((cfg.clock)()), &c) {
+        return Err(err_cert_expired());
+    }
     let path = format!("{mount}/revoke");
-    vault_write(&cfg.vault, ctx, path.as_bytes(), &RevokeBody(s.as_bytes()))
+    let answer = vault_write(&cfg.vault, ctx, path.as_bytes(), &RevokeBody(s.as_bytes()))
         .await
         .map_err(|e| OpError::from(e).wrap(&format!("revoke {s} on {mount}: ")))?;
+    if revoke_refused_expired(answer.as_ref(), &s)
+        && near_expiry(Time::from_system_time((cfg.clock)()), &c)
+    {
+        return Err(err_cert_expired());
+    }
+    if !revoke_confirmed(answer.as_ref()) {
+        return Err(err_revoke_unconfirmed());
+    }
     log(&[
         b"revoked ",
         kind,
@@ -1463,15 +1566,14 @@ pub async fn revoke_cert(
         b" of ",
         user.as_bytes(),
     ]);
-    let path = format!("{mount}/crl/rotate");
-    if let Err(e) = vault_read(&cfg.vault, ctx, path.as_bytes()).await {
+    if let Err(e) = rotate_crl(&cfg.vault, ctx, mount).await {
         log(&[
             b"WARNING: ",
             mount.as_bytes(),
             b"/crl/rotate after revoking ",
             s.as_bytes(),
             b" failed (the delta CRL catches up within 2 min): ",
-            e.text_bytes(),
+            &e,
         ]);
     }
     Ok(())

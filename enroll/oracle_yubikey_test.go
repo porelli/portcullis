@@ -183,6 +183,21 @@ func generateYubiKey(t *testing.T) {
 	csrAEd := csrPEM(cn("alice"), kEd, xalg("ed25519"))
 	csrA224 := csrPEM(cn("alice"), k224, alg)
 	csrAML := csrPEM(cn("alice"), kML, xalg("mldsa44"))
+	// ML-DSA-65 / -87 CSRs (and one with a broken signature) from their
+	// own stream, so the other fixtures' bytes don't move.
+	rngML := oracleRand("yubikey/mldsa")
+	mlCSR := func(p mldsa.Parameters, oidLast int, a string, mutate func([]byte) []byte) string {
+		k := xmldsaKey(t, p, oidLast, xrandBytes(rngML, 32))
+		return pemOf("CERTIFICATE REQUEST", xcsr{subject: cn("alice"), spki: k.spki, alg: xalg(a), key: k, mutateSig: mutate}.build(rngML))
+	}
+	csrAML65 := mlCSR(mldsa.MLDSA65(), 18, "mldsa65", nil)
+	csrAML87 := mlCSR(mldsa.MLDSA87(), 19, "mldsa87", nil)
+	csrAML65Bad := mlCSR(mldsa.MLDSA65(), 18, "mldsa65", flipLast)
+	// csrA under the PEM type "NEW CERTIFICATE REQUEST" (older tools').
+	csrANew := func() string {
+		b, _ := pem.Decode([]byte(csrA))
+		return pemOf("NEW CERTIFICATE REQUEST", b.Bytes)
+	}()
 	csrAMail := csrPEM(xname(xcn(xutf8("alice")), emailRDN("Alice@Example.org")), kA, alg)
 	csrAMailBad := csrPEM(xname(xcn(xutf8("alice")), emailRDN("mallory@example.org")), kA, alg)
 
@@ -253,6 +268,13 @@ func generateYubiKey(t *testing.T) {
 	issue("empty_csr", "alice", "", nil)
 	issue("p224", "alice", csrA224, nil)
 	issue("mldsa44", "alice", csrAML, nil)
+	issue("mldsa65", "alice", csrAML65, nil)
+	issue("mldsa87", "alice", csrAML87, nil)
+	issue("mldsa65_bad_signature", "alice", csrAML65Bad, nil)
+	issue("csr_new_certificate_request", "alice", csrANew, map[string][]clAnswer{ykSign: one(signed(good))})
+	// A 403 on the sign, then the fresh login fails: the login's error.
+	issue("sign_403_then_login_fails", "alice", csrA, map[string][]clAnswer{ykSign: one(e403),
+		ykLogin: {js(map[string]any{"auth": map[string]any{"client_token": "tok", "lease_duration": 3600}}), raw(500, `{"errors":["sealed"]}`)}})
 	issue("unknown_user", "carol", csrPEM(cn("carol"), kA, alg), nil)
 	issue("ldap_down", "ldapdown", csrPEM(cn("ldapdown"), kA, alg), nil)
 	issue("login_fails", "alice", csrA, map[string][]clAnswer{ykLogin: one(raw(500, `{"errors":["sealed"]}`))})
@@ -408,6 +430,11 @@ func generateYubiKey(t *testing.T) {
 	renew("csr_garbage", "alice", cert(cur), "garbage", std(nil))
 	renew("csr_p224", "alice", cert(cur), csrA224, std(nil))
 	renew("csr_mldsa44", "alice", cert(cur), csrAML, std(nil))
+	renew("csr_mldsa65", "alice", cert(cur), csrAML65, std(nil))
+	renew("csr_mldsa87", "alice", cert(cur), csrAML87, std(nil))
+	renew("csr_mldsa65_bad_signature", "alice", cert(cur), csrAML65Bad, std(nil))
+	renew("csr_new_certificate_request", "alice", cert(cur), csrANew, std(nil))
+	renew("lookup_data_empty", "alice", cert(cur), csrA, std(map[string][]clAnswer{"GET /v1/pki_int/cert/" + curS: one(raw(200, `{"data":{}}`))}))
 	renew("csr_email_mismatch", "alice", cert(cur), csrAMailBad, std(nil))
 	renew("sign_other_key", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("alice", lf{spki: kO.spki})))}))
 	renew("sign_wrong_cn", "alice", cert(cur), csrA, std(map[string][]clAnswer{ykSign: one(signed(leaf("bob", lf{})))}))
@@ -467,6 +494,7 @@ func generateYubiKey(t *testing.T) {
 	revoke("lookup_rt_bool", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, true))})
 	revoke("lookup_no_cert", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(data(map[string]any{"revocation_time": 0}))})
 	revoke("lookup_bad_der", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(data(map[string]any{"certificate": cert([]byte{0x30, 0x03, 0x02, 0x01, 0x01}), "revocation_time": 0}))})
+	revoke("lookup_data_empty", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(raw(200, `{"data":{}}`))})
 	revoke("lookup_data_null_then_file", "alice", "01:02", map[string][]clAnswer{ri("01:02"): one(raw(200, `{"data":null}`)), rf("01:02"): one(issued(bLeaf, 0)), revF: one(revOK), rotF: one(rotOK)})
 	revoke("revoke_500", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(e500)})
 	revoke("revoke_400", "alice", "03:04", map[string][]clAnswer{ri("03:04"): one(issued(yLeaf, 0)), revI: one(raw(400, `{"errors":["no such serial"]}`))})

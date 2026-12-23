@@ -3,9 +3,11 @@
 //! browsercert_test.go's `fakePKI`: a Vault with pki_int and pki_file
 //! (AppRole login, sign refusing every parameter but csr / common_name /
 //! ttl like enroll's policy, cert/ca, cert/<serial>, revoke and
-//! crl/rotate), recording "METHOD mount/path" for everything but the
-//! login. `lies` replaces the answer of one "METHOD /v1/path" (the
-//! hostile Vault answers).
+//! crl/rotate, each answered in Vault 2.2.2's shape: the client roles'
+//! CN SAN, `serial_number`, the revoke's `state`), recording "METHOD
+//! mount/path" for everything but the login. `lies` replaces the answer
+//! of one "METHOD /v1/path", `sign_lie` / `lie_serial` change what sign
+//! makes (the hostile Vault answers).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -166,22 +168,61 @@ pub struct CertSpec<'a> {
     pub dns: &'a [&'a str],
 }
 
+/// A leaf's shape beyond `CertSpec` (the hostile Vault's mutations).
+#[derive(Clone)]
+pub struct LeafOpts {
+    /// The EKU OIDs; `None` = no EKU extension.
+    pub eku: Option<Vec<Vec<u64>>>,
+    /// basicConstraints CA:true on a client leaf.
+    pub leaf_ca: bool,
+    /// The SAN extension as (critical, raw value), replacing `dns`.
+    pub san: Option<(bool, Vec<u8>)>,
+}
+
+pub const EKU_CLIENT: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 3, 2];
+pub const EKU_SERVER: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 3, 1];
+pub const EKU_ANY: &[u64] = &[2, 5, 29, 37, 0];
+
+impl Default for LeafOpts {
+    fn default() -> Self {
+        LeafOpts {
+            eku: Some(vec![EKU_CLIENT.to_vec()]),
+            leaf_ca: false,
+            san: None,
+        }
+    }
+}
+
+/// GeneralNames of dNSNames.
+pub fn dns_names(names: &[&str]) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = names.iter().map(|d| tlv(0x82, d.as_bytes())).collect();
+    let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    seq(&refs)
+}
+
 pub fn cert(c: &CertSpec, signer: &SigningKey) -> Vec<u8> {
+    cert_with(c, signer, &LeafOpts::default())
+}
+
+pub fn cert_with(c: &CertSpec, signer: &SigningKey, o: &LeafOpts) -> Vec<u8> {
     let mut exts = Vec::new();
     if c.ca {
         exts.push(ext(&[2, 5, 29, 19], true, &seq(&[&tlv(0x01, &[0xff])])));
         exts.push(ext(&[2, 5, 29, 15], true, &tlv(0x03, &[0x01, 0x06])));
     } else {
         exts.push(ext(&[2, 5, 29, 15], true, &tlv(0x03, &[0x07, 0x80])));
-        exts.push(ext(
-            &[2, 5, 29, 37],
-            false,
-            &seq(&[&oid(&[1, 3, 6, 1, 5, 5, 7, 3, 2])]),
-        ));
-        if !c.dns.is_empty() {
-            let names: Vec<Vec<u8>> = c.dns.iter().map(|d| tlv(0x82, d.as_bytes())).collect();
-            let refs: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
-            exts.push(ext(&[2, 5, 29, 17], false, &seq(&refs)));
+        if o.leaf_ca {
+            exts.push(ext(&[2, 5, 29, 19], true, &seq(&[&tlv(0x01, &[0xff])])));
+        }
+        if let Some(ekus) = &o.eku {
+            let oids: Vec<Vec<u8>> = ekus.iter().map(|e| oid(e)).collect();
+            let refs: Vec<&[u8]> = oids.iter().map(Vec::as_slice).collect();
+            exts.push(ext(&[2, 5, 29, 37], false, &seq(&refs)));
+        }
+        match &o.san {
+            Some((critical, value)) => exts.push(ext(&[2, 5, 29, 17], *critical, value)),
+            None if !c.dns.is_empty() => exts.push(ext(&[2, 5, 29, 17], false, &dns_names(c.dns))),
+            None => {}
         }
     }
     let refs: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();
@@ -306,6 +347,20 @@ pub fn serial_of(der: &[u8]) -> String {
 
 // ---------------------------------------------------------------- FakePki
 
+/// What the fake's sign makes before it signs (Vault's shape by
+/// default); a `sign_lie` changes it.
+pub struct SignTmpl {
+    pub not_before: SystemTime,
+    pub not_after: SystemTime,
+    /// Vault's CN SAN: `[cn]` when the CN matches its hostnameRegex.
+    pub dns: Vec<String>,
+    pub opts: LeafOpts,
+    /// Another issuer: (its subject, its key); `None` = the mount's CA.
+    pub signer: Option<(Vec<u8>, SigningKey)>,
+}
+
+pub type SignLie = Arc<dyn Fn(&mut SignTmpl) + Send + Sync>;
+
 pub struct Issued {
     pub der: Vec<u8>,
     pub revoked: bool,
@@ -320,6 +375,13 @@ pub struct PkiState {
     pub fail_rotate: bool,
     pub swap_key: bool,
     pub sign_delay: Duration,
+    /// Delays of the cert/<serial> lookup and of the revoke write.
+    pub lookup_delay: Duration,
+    pub revoke_delay: Duration,
+    /// Changes what sign makes (`browsercert_test.go`'s `lie`).
+    pub sign_lie: Option<SignLie>,
+    /// The sign answer's serial_number instead of the leaf's ("-" = none).
+    pub lie_serial: Option<String>,
     /// "METHOD /v1/path" → (status, body): a hostile answer.
     pub lies: HashMap<String, (u16, Vec<u8>)>,
 }
@@ -493,24 +555,61 @@ impl FakePki {
                 enroll::gocompat::x509::marshal_pkix_public_key(c.public_key.as_ref()).unwrap()
             };
             let delay = st.sign_delay;
+            let lie = st.sign_lie.clone();
+            let lie_serial = st.lie_serial.clone();
             drop(st);
             std::thread::sleep(delay);
-            let der = ca.leaf(
-                cn,
-                &key_der,
-                now() - Duration::from_secs(60),
-                now() + Duration::from_secs(h * 3600),
+            let hostname =
+                enroll::gocompat::regexp::Pattern::new(enroll::browsercert::VAULT_HOSTNAME_RE)
+                    .unwrap();
+            let mut tmpl = SignTmpl {
+                not_before: now() - Duration::from_secs(30),
+                not_after: now() + Duration::from_secs(h * 3600),
+                dns: if hostname.is_match(cn.as_bytes()) {
+                    vec![cn.to_string()]
+                } else {
+                    vec![]
+                },
+                opts: LeafOpts::default(),
+                signer: None,
+            };
+            if let Some(l) = lie {
+                l(&mut tmpl);
+            }
+            let (issuer, signer) = match &tmpl.signer {
+                Some((subj, k)) => (subj.clone(), k),
+                None => (ca.subject.clone(), &ca.key),
+            };
+            let dns: Vec<&str> = tmpl.dns.iter().map(String::as_str).collect();
+            let der = cert_with(
+                &CertSpec {
+                    serial: next_serial(),
+                    issuer: &issuer,
+                    subject: &name(cn),
+                    not_before: tmpl.not_before,
+                    not_after: tmpl.not_after,
+                    spki: &key_der,
+                    ca: false,
+                    dns: &dns,
+                },
+                signer,
+                &tmpl.opts,
             );
             let s = self.add(mount, &der, false);
-            return jbody(
-                200,
-                json!({"data": {
-                    "certificate": pem("CERTIFICATE", &der),
-                    "issuing_ca": pem("CERTIFICATE", &ca.der),
-                    "ca_chain": [pem("CERTIFICATE", &ca.der), pem("CERTIFICATE", &self.root.der)],
-                    "serial_number": s,
-                }}),
-            );
+            let mut data = json!({
+                "certificate": pem("CERTIFICATE", &der),
+                "issuing_ca": pem("CERTIFICATE", &ca.der),
+                "ca_chain": [pem("CERTIFICATE", &ca.der), pem("CERTIFICATE", &self.root.der)],
+                "serial_number": s,
+            });
+            match lie_serial.as_deref() {
+                Some("-") => {
+                    data.as_object_mut().unwrap().remove("serial_number");
+                }
+                Some(x) => data["serial_number"] = json!(x),
+                None => {}
+            }
+            return jbody(200, json!({ "data": data }));
         }
         if rest == "cert/ca" && method == "GET" {
             return jbody(
@@ -519,6 +618,12 @@ impl FakePki {
             );
         }
         if let Some(s) = rest.strip_prefix("cert/").filter(|_| method == "GET") {
+            if !st.lookup_delay.is_zero() {
+                let d = st.lookup_delay;
+                drop(st);
+                std::thread::sleep(d);
+                st = self.st.lock().unwrap();
+            }
             return match st.certs[mount].get(s) {
                 None => jbody(404, json!({"errors": []})),
                 Some(ic) if ic.unreadable => jbody(500, json!({"errors": ["internal error"]})),
@@ -532,13 +637,27 @@ impl FakePki {
             };
         }
         if rest == "revoke" && (method == "PUT" || method == "POST") {
+            if !st.revoke_delay.is_zero() {
+                let d = st.revoke_delay;
+                drop(st);
+                std::thread::sleep(d);
+                st = self.st.lock().unwrap();
+            }
             let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             let s = b["serial_number"].as_str().unwrap_or("").to_string();
             return match st.certs.get_mut(mount).unwrap().get_mut(&s) {
                 None => jbody(400, json!({"errors": ["no such serial"]})),
                 Some(ic) => {
                     ic.revoked = true;
-                    jbody(200, json!({"data": {"revocation_time": 1767225600}}))
+                    // Vault 2.2.2's answer (TestLiveCertVault).
+                    jbody(
+                        200,
+                        json!({"data": {
+                            "revocation_time": 1767225600,
+                            "revocation_time_rfc3339": "2026-01-01T00:00:00Z",
+                            "state": "revoked",
+                        }}),
+                    )
                 }
             };
         }

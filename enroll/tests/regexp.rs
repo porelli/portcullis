@@ -64,6 +64,11 @@ const PATTERNS: &[(&str, &str, &str)] = &[
         ssh::SSH_DNS_LABEL_RE,
         ssh::SSH_DNS_LABEL_RE,
     ),
+    (
+        "vaultHostnameRe",
+        browsercert::VAULT_HOSTNAME_RE,
+        browsercert::VAULT_HOSTNAME_RE,
+    ),
 ];
 
 fn unhex(s: &str) -> Vec<u8> {

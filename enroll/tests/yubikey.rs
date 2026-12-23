@@ -204,7 +204,7 @@ impl UserLookup for Users {
     fn lookup_user<'a>(&'a self, u: &'a [u8]) -> BoxFut<'a, Result<User, LdapError>> {
         Box::pin(async move {
             match u {
-                b"alice" | b"bob" => Ok(User {
+                b"alice" | b"bob" | b"a_b" => Ok(User {
                     username: u.to_vec(),
                     email: [u, b"@example.org"].concat(),
                     ..User::default()
@@ -272,9 +272,18 @@ struct Svc {
 }
 
 fn service_ttl(cert_ttl: &str, timeout: Option<Duration>) -> Svc {
+    service_full(cert_ttl, timeout, system_clock())
+}
+
+/// `service` with enroll's clock (`cfg.now`) set.
+fn service_clock(clock: Clock) -> Svc {
+    service_full("720h", None, clock)
+}
+
+fn service_full(cert_ttl: &str, timeout: Option<Duration>, clock: Clock) -> Svc {
     let fp = FakePki::new();
     let addr = fp.serve(runtime());
-    let cfg = cert_config(&addr, cert_ttl, system_clock());
+    let cfg = cert_config(&addr, cert_ttl, clock);
     let mut ops = CertOps::default();
     wire_yubikey(&cfg, &mut ops);
     let browser_calls = Arc::new(AtomicUsize::new(0));
@@ -884,8 +893,8 @@ fn signed_key_matches_csr_issue_and_renew() {
     assert_eq!(s.t.post(ISSUE, &b).code, 201, "matching key");
 }
 
-/// The oracle's P-224 and ML-DSA-44 CSRs for alice (Rust can't sign
-/// them).
+/// The oracle's P-224 and ML-DSA-44 / -65 / -87 CSRs for alice (Rust
+/// can't sign them).
 fn oracle_csr(scenario: &str) -> String {
     let sc = scenarios()
         .iter()
@@ -896,14 +905,16 @@ fn oracle_csr(scenario: &str) -> String {
 }
 
 /// TestCSRKeyTypes, the issue and renew halves: Vault is never asked to
-/// sign a P-224 or ML-DSA CSR (ruling A: validateCSR's refusal).
+/// sign a P-224 or ML-DSA-44 / -65 / -87 CSR, one with a broken signature
+/// included (ruling A: validateCSR refuses the key type before the
+/// signature).
 #[test]
 fn csr_key_types_never_signed() {
     let s = service();
     let k = key();
     let (cur, _) =
         s.fp.issue(MOUNT_YUBIKEY, "alice", Some(&spki(&k)), hours(24), false);
-    for name in ["p224", "mldsa44"] {
+    for name in ["p224", "mldsa44", "mldsa65", "mldsa87", "mldsa65_bad_signature"] {
         let csr = oracle_csr(&format!("issue_{name}"));
         let w = s.t.post(ISSUE, &issue_body("alice", &csr));
         assert!(
@@ -924,20 +935,773 @@ fn csr_key_types_never_signed() {
     assert!(s.fp.st.lock().unwrap().signs.is_empty());
 }
 
-/// The operations run under certOpTimeout: a sign past it is Go's 503.
+/// The operations run under certOpTimeout: a Vault call past it is Go's
+/// 503 "did not answer in time", on issue (a slow sign), renewal and
+/// revoke (a slow cert/<serial> lookup) and revoke (a slow revoke write),
+/// and nothing after the deadline is sent: no sign after a slow lookup,
+/// no revoke after a slow lookup, no rotate after a slow revoke. The log
+/// holds the refusal line (a set member: the slow handler's own line
+/// can come in any order).
 #[test]
 fn yubikey_ops_honour_the_deadline() {
+    let k = key();
+    let csr = csr_pem("alice", &k);
+    let late = |what: &str, w: &Resp| {
+        assert!(
+            w.code == 503 && w.error() == "the certificate authority did not answer in time",
+            "{what}: {} {}",
+            w.code,
+            w.body_str()
+        );
+    };
+    let deadline_line = |s: &Svc, prefix: &str| {
+        let logs = String::from_utf8(log_mask(s.t.logs().as_bytes())).unwrap();
+        assert!(
+            logs.lines()
+                .any(|l| l.starts_with(prefix) && l.contains("context deadline exceeded")),
+            "{prefix}: {logs}"
+        );
+    };
+
+    // issue: a slow sign.
     let s = service_ttl("720h", Some(Duration::from_millis(200)));
     s.fp.st.lock().unwrap().sign_delay = Duration::from_millis(600);
-    let w =
-        s.t.post(ISSUE, &issue_body("alice", &csr_pem("alice", &key())));
-    assert!(
-        w.code == 503 && w.error() == "the certificate authority did not answer in time",
-        "{} {}",
-        w.code,
-        w.body_str()
+    late("issue", &s.t.post(ISSUE, &issue_body("alice", &csr)));
+    std::thread::sleep(Duration::from_millis(700));
+    deadline_line(&s, "CERTIFICATES yubikey certificate for alice: ");
+    drop(s);
+
+    // renewal: a slow lookup; the sign is never asked.
+    let s = service_ttl("720h", Some(Duration::from_millis(200)));
+    let (cur, _) =
+        s.fp.issue(MOUNT_YUBIKEY, "alice", Some(&spki(&k)), hours(24), false);
+    s.fp.st.lock().unwrap().lookup_delay = Duration::from_millis(600);
+    late("renew", &s.t.post(RENEW, &renew_body("alice", &cur, &csr)));
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(s.fp.count("PUT pki_int/sign/"), 0, "{:?}", s.fp.calls());
+    deadline_line(&s, "CERTIFICATES yubikey renewal for alice: ");
+    drop(s);
+
+    // revoke: a slow lookup; no revoke is asked.
+    let s = service_ttl("720h", Some(Duration::from_millis(200)));
+    let (_, serial) = s.fp.issue(MOUNT_YUBIKEY, "alice", None, hours(24), false);
+    s.fp.st.lock().unwrap().lookup_delay = Duration::from_millis(600);
+    late(
+        "revoke lookup",
+        &s.t.post(REVOKE, &revoke_body("alice", &serial)),
     );
     std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(s.fp.count("PUT "), 0, "{:?}", s.fp.calls());
+    assert!(!s.fp.revoked(MOUNT_YUBIKEY, &serial));
+    deadline_line(&s, "CERTIFICATES revoke for alice: ");
+    drop(s);
+
+    // revoke: a slow revoke write; no rotate after it, nothing logged
+    // as revoked.
+    let s = service_ttl("720h", Some(Duration::from_millis(200)));
+    let (_, serial) = s.fp.issue(MOUNT_YUBIKEY, "alice", None, hours(24), false);
+    s.fp.st.lock().unwrap().revoke_delay = Duration::from_millis(600);
+    late(
+        "revoke write",
+        &s.t.post(REVOKE, &revoke_body("alice", &serial)),
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        s.fp.count("GET pki_int/crl/rotate"),
+        0,
+        "{:?}",
+        s.fp.calls()
+    );
+    assert!(!s.t.logs().contains("revoked yubikey"), "{}", s.t.logs());
+    deadline_line(&s, "CERTIFICATES revoke for alice: ");
+}
+
+// ---------------------------------------------------------------- Vault's answers checked
+
+/// One hostile sign answer (vaultlies_test.go's `vaultLie`, the client
+/// roles' half: the node half is Task 16's).
+struct SignLieCase {
+    name: &'static str,
+    lie: Option<pki::SignLie>,
+    serial: Option<&'static str>,
+    text: &'static str,
+}
+
+fn san_with_alice(extra: &[u8]) -> Vec<u8> {
+    pki::seq(&[&pki::tlv(0x82, b"alice"), extra])
+}
+
+/// An otherName general name (type-id 1.2.3.4, a UTF8String "alice").
+fn other_name() -> Vec<u8> {
+    pki::tlv(
+        0xa0,
+        &[
+            pki::oid(&[1, 2, 3, 4]),
+            pki::tlv(0xa0, &pki::tlv(0x0c, b"alice")),
+        ]
+        .concat(),
+    )
+}
+
+fn sign_lies(fp: &FakePki) -> Vec<SignLieCase> {
+    fn lie(f: impl Fn(&mut pki::SignTmpl) + Send + Sync + 'static) -> Option<pki::SignLie> {
+        Some(Arc::new(f))
+    }
+    let elsewhere = FakeCa::new("Elsewhere CA", None);
+    let impostor = FakeCa::new("example.org Intermediate CA", Some(&fp.root));
+    assert_eq!(
+        impostor.subject, fp.int.subject,
+        "the impostor's DN differs"
+    );
+    let signer = |ca: &FakeCa| (ca.subject.clone(), ca.key.clone());
+    let (else_s, imp_s, file_s) = (signer(&elsewhere), signer(&impostor), signer(&fp.file));
+    let eku = |e: &[&[u64]]| Some(e.iter().map(|o| o.to_vec()).collect::<Vec<_>>());
+    vec![
+        SignLieCase {
+            name: "another CA",
+            lie: lie(move |t| t.signer = Some(else_s.clone())),
+            serial: None,
+            text: "the certificate isn't issued by pki_int's CA",
+        },
+        SignLieCase {
+            name: "an impostor with the mount CA's name",
+            lie: lie(move |t| t.signer = Some(imp_s.clone())),
+            serial: None,
+            text: "the certificate isn't issued by pki_int's CA",
+        },
+        SignLieCase {
+            name: "the other mount's CA",
+            lie: lie(move |t| t.signer = Some(file_s.clone())),
+            serial: None,
+            text: "the certificate isn't issued by pki_int's CA",
+        },
+        SignLieCase {
+            name: "server auth only",
+            lie: {
+                let e = eku(&[pki::EKU_SERVER]);
+                lie(move |t| t.opts.eku = e.clone())
+            },
+            serial: None,
+            text: "the certificate isn't a client certificate",
+        },
+        SignLieCase {
+            name: "client and server auth",
+            lie: {
+                let e = eku(&[pki::EKU_CLIENT, pki::EKU_SERVER]);
+                lie(move |t| t.opts.eku = e.clone())
+            },
+            serial: None,
+            text: "the certificate isn't a client certificate",
+        },
+        SignLieCase {
+            name: "any extended key usage",
+            lie: {
+                let e = eku(&[pki::EKU_CLIENT, pki::EKU_ANY]);
+                lie(move |t| t.opts.eku = e.clone())
+            },
+            serial: None,
+            text: "the certificate isn't a client certificate",
+        },
+        SignLieCase {
+            name: "no extended key usage",
+            lie: lie(|t| t.opts.eku = None),
+            serial: None,
+            text: "the certificate isn't a client certificate",
+        },
+        SignLieCase {
+            name: "a CA certificate",
+            lie: lie(|t| t.opts.leaf_ca = true),
+            serial: None,
+            text: "the certificate isn't a client certificate",
+        },
+        SignLieCase {
+            name: "an extra DNS name",
+            lie: lie(|t| t.dns.push("evil.example.org".into())),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "another DNS name only",
+            lie: lie(|t| t.dns = vec!["bob".into()]),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "no DNS name where Vault adds the CN",
+            lie: lie(|t| t.dns.clear()),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "an email name",
+            lie: lie(|t| {
+                t.opts.san = Some((false, san_with_alice(&pki::tlv(0x81, b"alice@example.org"))))
+            }),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "an IP name",
+            lie: lie(|t| {
+                t.opts.san = Some((false, san_with_alice(&pki::tlv(0x87, &[127, 0, 0, 1]))))
+            }),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "a URI name",
+            lie: lie(|t| {
+                t.opts.san = Some((false, san_with_alice(&pki::tlv(0x86, b"spiffe://x/alice"))))
+            }),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "an otherName beside the CN",
+            lie: lie(|t| t.opts.san = Some((false, san_with_alice(&other_name())))),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "a critical SAN extension",
+            lie: lie(|t| t.opts.san = Some((true, pki::dns_names(&["alice"])))),
+            serial: None,
+            text: "the certificate names other alternative names",
+        },
+        SignLieCase {
+            name: "not valid for 10 more minutes",
+            lie: lie(|t| t.not_before = now() + Duration::from_secs(600)),
+            serial: None,
+            text: "the certificate's validity isn't the one asked for",
+        },
+        SignLieCase {
+            name: "expired",
+            lie: lie(|t| {
+                t.not_before = hours(-2);
+                t.not_after = hours(-1);
+            }),
+            serial: None,
+            text: "the certificate's validity isn't the one asked for",
+        },
+        SignLieCase {
+            name: "10 minutes longer than asked",
+            lie: lie(|t| t.not_after += Duration::from_secs(600)),
+            serial: None,
+            text: "the certificate's validity isn't the one asked for",
+        },
+        SignLieCase {
+            name: "serial_number of another certificate",
+            lie: None,
+            serial: Some("01:02"),
+            text: "serial_number isn't the certificate's",
+        },
+        SignLieCase {
+            name: "no serial_number",
+            lie: None,
+            serial: Some("-"),
+            text: "serial_number isn't the certificate's",
+        },
+    ]
+}
+
+fn set_sign_lie(fp: &FakePki, c: &SignLieCase) {
+    let mut st = fp.st.lock().unwrap();
+    st.sign_lie = c.lie.clone();
+    st.lie_serial = c.serial.map(str::to_string);
+}
+
+/// TestSignOnRefusesVaultLies, the YubiKey issue and renewal halves (the
+/// browser half: Task 15): every lie is the 503 with its fixed text
+/// (logged, never Vault's body), Vault signed (the fake stores it) and
+/// nothing was handed out or logged as issued.
+#[test]
+fn sign_on_refuses_vault_lies() {
+    let s = service();
+    let k = key();
+    let csr = csr_pem("alice", &k);
+    let (cur, _) =
+        s.fp.issue(MOUNT_YUBIKEY, "alice", Some(&spki(&k)), hours(24), false);
+    let lies = sign_lies(&s.fp);
+    assert_eq!(lies.len(), 21);
+    for c in &lies {
+        set_sign_lie(&s.fp, c);
+        s.t.logs.0.lock().unwrap().clear();
+        let before = s.fp.st.lock().unwrap().certs[MOUNT_YUBIKEY].len();
+        for (what, path, body, action) in [
+            (
+                "issue",
+                ISSUE,
+                issue_body("alice", &csr),
+                "yubikey certificate",
+            ),
+            (
+                "renew",
+                RENEW,
+                renew_body("alice", &cur, &csr),
+                "yubikey renewal",
+            ),
+        ] {
+            let w = s.t.post(path, &body);
+            assert!(
+                w.code == 503 && w.error() == "the certificate authority is unavailable",
+                "{what}, {}: {} {}",
+                c.name,
+                w.code,
+                w.body_str()
+            );
+            let want = format!(
+                "CERTIFICATES {action} for alice: vault sign on pki_int: {}\n",
+                c.text
+            );
+            assert!(
+                String::from_utf8(log_mask(s.t.logs().as_bytes()))
+                    .unwrap()
+                    .contains(&want),
+                "{what}, {}: {}",
+                c.name,
+                s.t.logs()
+            );
+        }
+        let after = s.fp.st.lock().unwrap().certs[MOUNT_YUBIKEY].len();
+        assert_eq!(after - before, 2, "{}: signs", c.name);
+        let logs = s.t.logs();
+        assert!(
+            !logs.lines().any(|l| l.starts_with("yubikey certificate ")),
+            "{}: a lie was logged as issued: {logs}",
+            c.name
+        );
+    }
+}
+
+/// TestSignOnAllowsClockSkew: a NotBefore up to 5 min ahead and a
+/// NotAfter up to 5 min past the requested ttl are Vault's skew.
+#[test]
+fn sign_on_allows_clock_skew() {
+    let s = service();
+    for (name, lie) in [
+        (
+            "4 minutes ahead",
+            Arc::new(|t: &mut pki::SignTmpl| t.not_before = now() + Duration::from_secs(240))
+                as pki::SignLie,
+        ),
+        (
+            "4 minutes longer",
+            Arc::new(|t: &mut pki::SignTmpl| t.not_after += Duration::from_secs(240)),
+        ),
+    ] {
+        s.fp.st.lock().unwrap().sign_lie = Some(lie);
+        let w =
+            s.t.post(ISSUE, &issue_body("alice", &csr_pem("alice", &key())));
+        assert_eq!(w.code, 201, "{name}: {}", w.body_str());
+    }
+}
+
+/// TestVaultCNSAN: exactly the client roles' SANs, as Vault 2.2.2 makes
+/// them: DNS:<cn> when cn is a hostname, else none.
+#[test]
+fn vault_cn_san_like_go() {
+    let ca = FakeCa::new("CA", None);
+    let k = spki(&key());
+    let leaf = |cn: &str, dns: &[&str], san: Option<(bool, Vec<u8>)>| {
+        let der = pki::cert_with(
+            &pki::CertSpec {
+                serial: pki::next_serial(),
+                issuer: &ca.subject,
+                subject: &pki::name(cn),
+                not_before: now(),
+                not_after: hours(1),
+                spki: &k,
+                ca: false,
+                dns,
+            },
+            &ca.key,
+            &pki::LeafOpts {
+                san,
+                ..pki::LeafOpts::default()
+            },
+        );
+        enroll::gocompat::x509::parse_certificate(&der).unwrap()
+    };
+    for (cn, dns, want) in [
+        ("alice", &["alice"][..], true),
+        ("alice", &[][..], false),
+        ("alice", &["alice", "alice"][..], false),
+        ("alice", &["Alice"][..], false),
+        ("a.b", &["a.b"][..], true),
+        ("a.b.", &["a.b."][..], true),
+        ("1", &["1"][..], true),
+        ("bob-1", &["bob-1"][..], true),
+        ("a_b", &[][..], true),
+        ("a_b", &["a_b"][..], false),
+        ("a-", &[][..], true),
+        ("a-", &["a-"][..], false),
+        ("-a", &[][..], true),
+        ("a..b", &[][..], true),
+    ] {
+        assert_eq!(
+            enroll::browsercert::vault_cn_san(&leaf(cn, dns, None), cn),
+            want,
+            "cn {cn:?} dns {dns:?}"
+        );
+    }
+    let only_other = leaf("a_b", &[], Some((false, pki::seq(&[&other_name()]))));
+    assert!(
+        !enroll::browsercert::vault_cn_san(&only_other, "a_b"),
+        "a_b with an otherName-only SAN accepted"
+    );
+    // A long CN: the DER length's long form.
+    let long = "a".repeat(60) + "." + &"b".repeat(60) + "." + &"c".repeat(60);
+    assert!(enroll::browsercert::vault_cn_san(
+        &leaf(&long, &[&long], None),
+        &long
+    ));
+}
+
+/// TestLookupIssuedRefusesOtherSerial, the YubiKey half (the node revoke:
+/// Task 16): a cert/<s> answer holding another serial's certificate, or
+/// one that doesn't parse, is "<mount>/cert/<s>: vault returned another
+/// certificate" (503) on revoke and renewal; nothing revoked or signed.
+#[test]
+fn lookup_issued_refuses_other_serial() {
+    let s = service();
+    let k = key();
+    let (a, sa) =
+        s.fp.issue(MOUNT_YUBIKEY, "alice", Some(&spki(&k)), hours(24), false);
+    let (b, sb) =
+        s.fp.issue(MOUNT_YUBIKEY, "alice", Some(&spki(&k)), hours(24), false);
+    s.fp.st
+        .lock()
+        .unwrap()
+        .certs
+        .get_mut(MOUNT_YUBIKEY)
+        .unwrap()
+        .get_mut(&sa)
+        .unwrap()
+        .der = b.clone();
+    let want = format!("pki_int/cert/{sa}: vault returned another certificate");
+    let w = s.t.post(REVOKE, &revoke_body("alice", &sa));
+    assert_eq!(w.code, 503, "revoke: {}", w.body_str());
+    assert!(
+        s.t.logs()
+            .contains(&format!("CERTIFICATES revoke for alice: {want}\n")),
+        "{}",
+        s.t.logs()
+    );
+    let w =
+        s.t.post(RENEW, &renew_body("alice", &a, &csr_pem("alice", &k)));
+    assert_eq!(w.code, 503, "renew: {}", w.body_str());
+    assert!(
+        s.t.logs().contains(&format!(
+            "CERTIFICATES yubikey renewal for alice: renewal lookup: {want}\n"
+        )),
+        "{}",
+        s.t.logs()
+    );
+    assert!(
+        s.fp.count("PUT pki_int/revoke") == 0
+            && s.fp.count("PUT pki_int/sign/") == 0
+            && !s.fp.revoked(MOUNT_YUBIKEY, &sa)
+            && !s.fp.revoked(MOUNT_YUBIKEY, &sb),
+        "something was revoked or signed: {:?}",
+        s.fp.calls()
+    );
+    s.fp.st
+        .lock()
+        .unwrap()
+        .certs
+        .get_mut(MOUNT_YUBIKEY)
+        .unwrap()
+        .get_mut(&sb)
+        .unwrap()
+        .der = vec![0x30, 0x03, 0x02, 0x01, 0x01];
+    assert_eq!(s.t.post(REVOKE, &revoke_body("alice", &sb)).code, 503);
+    assert!(
+        s.t.logs().contains(&format!(
+            "CERTIFICATES revoke for alice: pki_int/cert/{sb}: vault returned another certificate\n"
+        )),
+        "unparsable: {}",
+        s.t.logs()
+    );
+}
+
+/// TestRevokeNeedsVaultsConfirmation, the YubiKey half (the node revoke:
+/// Task 16): a revoke counts only when Vault's answer confirms it; else
+/// 503 "revocation not confirmed by Vault; try again", no rotate and no
+/// "revoked" line. A rotate answer without success true is only the
+/// WARNING, after the "revoked" line.
+#[test]
+fn revoke_needs_vaults_confirmation() {
+    let s = service();
+    let lie = |key: &str, body: &str| {
+        let mut st = s.fp.st.lock().unwrap();
+        st.lies.clear();
+        st.lies.insert(key.into(), (200, body.as_bytes().to_vec()));
+    };
+    for body in [
+        r#"{"data":{"revocation_time":1767225600}}"#,
+        r#"{"data":{"revocation_time":1767225600,"state":"active"}}"#,
+        r#"{"data":{"revocation_time":0,"state":"revoked"}}"#,
+        r#"{"data":{"revocation_time":-5,"state":"revoked"}}"#,
+        r#"{"data":{"revocation_time":"1767225600","state":"revoked"}}"#,
+        r#"{"data":{"revocation_time":1.5,"state":"revoked"}}"#,
+        r#"{"data":{"state":"revoked"}}"#,
+        r#"{"data":null}"#,
+        r#"{}"#,
+    ] {
+        let (_, serial) = s.fp.issue(MOUNT_YUBIKEY, "alice", None, hours(24), false);
+        lie("PUT /v1/pki_int/revoke", body);
+        s.t.logs.0.lock().unwrap().clear();
+        let rotates = s.fp.count("GET pki_int/crl/rotate");
+        let w = s.t.post(REVOKE, &revoke_body("alice", &serial));
+        assert!(
+            w.code == 503 && w.error() == "revocation not confirmed by Vault; try again",
+            "revoke answer {body}: {} {}",
+            w.code,
+            w.body_str()
+        );
+        assert!(
+            !s.t.logs().contains("revoked ") && s.fp.count("GET pki_int/crl/rotate") == rotates,
+            "revoke answer {body}: logged as revoked or rotated: {}",
+            s.t.logs()
+        );
+    }
+    for body in [
+        r#"{"data":{"success":false}}"#,
+        r#"{"data":{"success":"true"}}"#,
+        r#"{"data":{}}"#,
+        r#"{"data":null}"#,
+    ] {
+        let (_, serial) = s.fp.issue(MOUNT_YUBIKEY, "alice", None, hours(24), false);
+        lie("GET /v1/pki_int/crl/rotate", body);
+        s.t.logs.0.lock().unwrap().clear();
+        let w = s.t.post(REVOKE, &revoke_body("alice", &serial));
+        assert_eq!(w.code, 204, "rotate answer {body}: {}", w.body_str());
+        let lg = String::from_utf8(log_mask(s.t.logs().as_bytes())).unwrap();
+        let want = format!("WARNING: pki_int/crl/rotate after revoking {serial} failed (the delta CRL catches up within 2 min): vault did not confirm the rotation\n");
+        let i = lg.find(&format!("revoked yubikey certificate {serial} of alice\n"));
+        let j = lg.find(&want);
+        assert!(i.is_some() && j > i, "rotate answer {body}: log\n{lg}");
+    }
+}
+
+/// A clock the test moves (`cfg.now`).
+fn movable_clock() -> (Clock, Arc<Mutex<SystemTime>>) {
+    let at = Arc::new(Mutex::new(now()));
+    let a = at.clone();
+    (Arc::new(move || *a.lock().unwrap()), at)
+}
+
+/// TestRevokeExpiredIs409, the YubiKey and browser halves (the node
+/// revoke: Task 16): a certificate that expired more than 5 min ago (by
+/// enroll's clock) is 409 before any revoke is asked; within the margin
+/// Vault is always asked, a confirmed revoke is 204 (rotated, logged),
+/// and only Vault's exact "already expired" answer is the 409, and only
+/// within 5 min of the certificate's end (else 503). Already revoked
+/// still wins (204).
+#[test]
+fn revoke_expired_is_409() {
+    const TEXT: &str = "the certificate has expired, and Vault doesn't revoke expired certificates";
+    let (clock, at) = movable_clock();
+    let s = service_clock(clock);
+    fn expired_answer(serial: &str) -> String {
+        format!(
+            r#"{{"data":null,"warnings":["certificate with serial {serial} already expired; refusing to add to CRL"]}}"#
+        )
+    }
+    let secs = now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 3600;
+    let not_after = UNIX_EPOCH + Duration::from_secs(secs);
+    let skew = Duration::from_secs(300);
+    let ns = Duration::from_nanos(1);
+    let min = Duration::from_secs(60);
+    // (name, now − NotAfter as (sign, magnitude), Vault's expired answer,
+    // Vault asked, status).
+    let edges: Vec<(&str, bool, Duration, bool, bool, u16)> = vec![
+        (
+            "NotAfter − 6 min, Vault says expired",
+            false,
+            6 * min,
+            true,
+            true,
+            503,
+        ),
+        (
+            "NotAfter − 5 min − 1 ns, Vault says expired",
+            false,
+            skew + ns,
+            true,
+            true,
+            503,
+        ),
+        (
+            "NotAfter − 5 min, Vault says expired",
+            false,
+            skew,
+            true,
+            true,
+            409,
+        ),
+        ("NotAfter − 1 min", false, min, false, true, 204),
+        (
+            "NotAfter − 1 min, Vault says expired",
+            false,
+            min,
+            true,
+            true,
+            409,
+        ),
+        ("NotAfter", true, Duration::ZERO, false, true, 204),
+        ("NotAfter + 1 min, confirmed", true, min, false, true, 204),
+        (
+            "NotAfter + 1 min, Vault says expired",
+            true,
+            min,
+            true,
+            true,
+            409,
+        ),
+        (
+            "NotAfter + 5 min, Vault says expired",
+            true,
+            skew,
+            true,
+            true,
+            409,
+        ),
+        (
+            "NotAfter + 5 min + 1 ns",
+            true,
+            skew + ns,
+            false,
+            false,
+            409,
+        ),
+        ("NotAfter + 6 min", true, 6 * min, false, false, 409),
+    ];
+    for mount in [MOUNT_YUBIKEY, MOUNT_BROWSER] {
+        for (name, after, d, vault_expired, asked, code) in &edges {
+            let (_, serial) = s.fp.issue(mount, "alice", None, not_after, false);
+            {
+                let mut st = s.fp.st.lock().unwrap();
+                st.lies.clear();
+                if *vault_expired {
+                    st.lies.insert(
+                        format!("PUT /v1/{mount}/revoke"),
+                        (200, expired_answer(&serial).into_bytes()),
+                    );
+                }
+            }
+            *at.lock().unwrap() = if *after {
+                not_after + *d
+            } else {
+                not_after - *d
+            };
+            s.t.logs.0.lock().unwrap().clear();
+            let (puts, rotates) = (
+                s.fp.count(&format!("PUT {mount}/revoke")),
+                s.fp.count(&format!("GET {mount}/crl/rotate")),
+            );
+            let w = s.t.post(REVOKE, &revoke_body("alice", &serial));
+            assert_eq!(w.code, *code, "{mount} {name}: {}", w.body_str());
+            match code {
+                409 => assert_eq!(w.error(), TEXT, "{mount} {name}"),
+                503 => assert_eq!(
+                    w.error(),
+                    "revocation not confirmed by Vault; try again",
+                    "{mount} {name}"
+                ),
+                _ => {}
+            }
+            let was_asked = s.fp.count(&format!("PUT {mount}/revoke")) == puts + 1;
+            assert_eq!(
+                was_asked,
+                *asked,
+                "{mount} {name}: asked ({:?})",
+                s.fp.calls()
+            );
+            let ok = *code == 204;
+            let rotated = s.fp.count(&format!("GET {mount}/crl/rotate")) == rotates + 1;
+            assert_eq!(rotated, ok, "{mount} {name}: rotated");
+            assert_eq!(
+                s.t.logs().contains("revoked "),
+                ok,
+                "{mount} {name}: \"revoked\" logged: {}",
+                s.t.logs()
+            );
+        }
+    }
+
+    // Expired long ago and already revoked: 204, nothing asked.
+    *at.lock().unwrap() = now();
+    s.fp.st.lock().unwrap().lies.clear();
+    let (_, gone) = s.fp.issue(MOUNT_YUBIKEY, "alice", None, hours(-1), true);
+    let puts = s.fp.count("PUT ");
+    assert_eq!(s.t.post(REVOKE, &revoke_body("alice", &gone)).code, 204);
+    assert_eq!(s.fp.count("PUT "), puts, "{:?}", s.fp.calls());
+
+    // The race shapes, on a certificate one minute from its end; and a
+    // valid certificate (30 days left) Vault calls expired: 503.
+    fn warn(serial: &str) -> String {
+        format!("certificate with serial {serial} already expired; refusing to add to CRL")
+    }
+    type Body = Box<dyn Fn(&str) -> String>;
+    let cases: Vec<(&str, Body, u16)> = vec![
+        ("a valid certificate", Box::new(expired_answer), 503),
+        ("data null and the warning", Box::new(expired_answer), 409),
+        (
+            "no data and the warning",
+            Box::new(|s: &str| format!(r#"{{"warnings":["{}"]}}"#, warn(s))),
+            409,
+        ),
+        (
+            "another serial in the warning",
+            Box::new(|_: &str| format!(r#"{{"data":null,"warnings":["{}"]}}"#, warn("de:ad"))),
+            503,
+        ),
+        (
+            "two warnings",
+            Box::new(|s: &str| format!(r#"{{"data":null,"warnings":["{}","x"]}}"#, warn(s))),
+            503,
+        ),
+        (
+            "another warning",
+            Box::new(|s: &str| format!(r#"{{"data":null,"warnings":["{}."]}}"#, warn(s))),
+            503,
+        ),
+        (
+            "data beside the warning",
+            Box::new(|s: &str| {
+                format!(
+                    r#"{{"data":{{"state":"active"}},"warnings":["{}"]}}"#,
+                    warn(s)
+                )
+            }),
+            503,
+        ),
+    ];
+    for (name, body, code) in &cases {
+        let end = if *name == "a valid certificate" {
+            hours(30 * 24)
+        } else {
+            now() + Duration::from_secs(60)
+        };
+        let (_, serial) = s.fp.issue(MOUNT_YUBIKEY, "alice", None, end, false);
+        {
+            let mut st = s.fp.st.lock().unwrap();
+            st.lies.clear();
+            st.lies.insert(
+                "PUT /v1/pki_int/revoke".into(),
+                (200, body(&serial).into_bytes()),
+            );
+        }
+        let rotates = s.fp.count("GET pki_int/crl/rotate");
+        let w = s.t.post(REVOKE, &revoke_body("alice", &serial));
+        assert_eq!(w.code, *code, "{name}: {}", w.body_str());
+        assert_eq!(
+            s.fp.count("GET pki_int/crl/rotate"),
+            rotates,
+            "{name}: rotated"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- Vault lies
@@ -945,12 +1709,11 @@ fn yubikey_ops_honour_the_deadline() {
 /// A hostile Vault answer is refused with Go's text, never trusted:
 /// sign answers with another CN, another key, no / garbage / mistyped /
 /// undecodable certificate; a cert/ca of the browser CA or none; a
-/// cert/<serial> whose revocation state is missing or unreadable, or
-/// with no certificate. The lies Go accepts today (a leaf of another
-/// issuer from sign, a cert/<serial> answer for another serial on
-/// revoke) are pinned as Go's (yubikey.json: issue_sign_foreign_issuer,
-/// issue_sign_server_leaf, issue_sign_ca_leaf, issue_sign_extra_san,
-/// revoke_lookup_other_serial) and reported (task-14-report.md).
+/// cert/<serial> whose revocation state is missing or unreadable, with
+/// no certificate or another serial's. The lies Go accepted until
+/// e41d0976 (a leaf of another issuer, a server or CA leaf, extra SANs,
+/// an expired leaf, a serial_number mismatch, a cert/<serial> answer for
+/// another serial) are replayed from yubikey.json, now refused.
 #[test]
 fn vault_lies_are_refused() {
     let s = service();
@@ -1081,12 +1844,13 @@ fn vault_lies_are_refused() {
     );
     renew(
         "another certificate under the serial",
-        403,
-        "the presented certificate was not issued by this Portcullis",
+        503,
+        &format!("renewal lookup: pki_int/cert/{cur_serial}: vault returned another certificate"),
     );
 
     // Revoke: an unreadable revocation state, or a certificate of
-    // someone else under alice's serial, revokes nothing.
+    // someone else under alice's serial (another serial: 503), revokes
+    // nothing.
     lie(&lookup_key, 200, json!({"data": {"certificate": cur_pem}}));
     assert_eq!(
         s.t.post(REVOKE, &revoke_body("alice", &cur_serial)).code,
@@ -1099,13 +1863,14 @@ fn vault_lies_are_refused() {
     );
     assert_eq!(
         s.t.post(REVOKE, &revoke_body("alice", &cur_serial)).code,
-        404
+        503
     );
     assert_eq!(s.fp.count("PUT pki_int/revoke"), 0, "{:?}", s.fp.calls());
     assert!(!s.fp.revoked(MOUNT_YUBIKEY, &cur_serial));
     s.fp.st.lock().unwrap().lies.clear();
 
-    // The lies Go accepts are pinned as Go's in yubikey.json.
+    // The lies Go once accepted (e41d0976 refuses them): Go's answers in
+    // yubikey.json.
     let pinned: Vec<&str> = vec![
         "issue_sign_foreign_issuer",
         "issue_sign_server_leaf",
@@ -1382,6 +2147,6 @@ fn crl_rotate_failure_matches_go() {
             "{logs}"
         );
     }
-    let bad = replay(|n| n.starts_with("revoke_rotate_"), 5);
+    let bad = replay(|n| n.starts_with("revoke_rotate_"), 8);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

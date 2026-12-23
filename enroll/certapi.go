@@ -259,10 +259,9 @@ func (cfg *Config) rotateCRL(ctx context.Context, mount string) error {
 // (errCertExpired), no revoke asked; otherwise Vault is asked, and its
 // answer that the certificate expired (revokeRefusedExpired) is the same
 // 409 when enroll's clock puts it within signSkew of its end (nearExpiry),
-// else the 503.
-// Vault's revoke answer must confirm it (revokeConfirmed, else 503). Then that mount's CRL is rotated; a failed
-// or unconfirmed rotate is only logged (the delta CRL catches up within
-// 2 min).
+// else the 503. Vault's revoke answer must confirm it (revokeConfirmed,
+// else 503). Then that mount's CRL is rotated; a failed or unconfirmed
+// rotate is only logged (the delta CRL catches up within 2 min).
 func (cfg *Config) revokeCert(ctx context.Context, user, serial string) error {
 	s := strings.ToLower(strings.TrimSpace(serial))
 	notFound := refuse(404, "no such certificate")
