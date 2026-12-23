@@ -1,8 +1,22 @@
-//! internal/tunnel: keys and the device loop on the noise layer
-//! (`gotatun::noise::Tunn`): UDP sockets, the peer table, cryptokey
-//! routing, roaming, timers and stats (W5). Keys in Task 7 (`keys`), the
-//! rest in Task 8.
+//! internal/tunnel: one userspace WireGuard device per role, on the noise
+//! layer's protocol state machine (`gotatun::noise::Tunn`, W4) with our own
+//! device loop (W5): the UDP sockets (`device`), the peer table and
+//! `SyncPeers` (`peers`), cryptokey routing (`routing`), endpoint roaming,
+//! the timers and the peer stats (`stats`). Decrypted IP packets leave
+//! through `Stack::packets()`, where the role's netstack attaches (Task 9);
+//! nothing forwards between stacks.
 
+mod device;
 mod keys;
+mod peers;
+mod routing;
+mod stats;
 
+pub use device::{
+    bind_pair_with, open_udp, Bound, Family, OpenError, Packets, Stack, StackConfig, EADDRINUSE,
+    EAFNOSUPPORT,
+};
 pub use keys::{clamp, generate_key, key_string, public_key_of, KeyError, RngError};
+pub use peers::{PeerConfig, PeerInfo};
+pub use routing::{route_inbound, route_outbound};
+pub use stats::{truncate_to_second, PeerStat};
