@@ -261,8 +261,11 @@ impl VaultAuth {
 /// diffharness.go, ruling E3 / E3a): one RFC 3339 nano time in a file,
 /// re-read on every call. Fail closed: an unreadable file or a malformed
 /// time is fatal (Go's `log.Fatalf` text, exit 1), never a fall-back to the
-/// real clock. Unlike Go's tag build, no file named at all means the real
-/// clock (the test-hooks build also runs the crate's own tests).
+/// real clock. No file named at all: in the harness mode (feature
+/// `diffharness`, Go's tag build) that is fatal too, `diffharness:
+/// ENROLL_DIFF_CLOCK_FILE must be set` (`start_check` at the start of
+/// main, as Go's init, and every clock made); with test-hooks alone (the
+/// crate's own tests) it means the real clock.
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks {
     use std::path::PathBuf;
@@ -291,7 +294,19 @@ pub mod test_hooks {
             .map(PathBuf::from)
     }
 
+    /// Go's diffharness init text.
+    pub const MUST_BE_SET: &str = "diffharness: ENROLL_DIFF_CLOCK_FILE must be set";
+
+    /// Go's diffharness `init`: in the harness mode a run without a clock
+    /// file named ends here (log.Fatal, exit 1). A no-op otherwise.
+    pub fn start_check() {
+        if cfg!(feature = "diffharness") && named().is_none() {
+            fatal(MUST_BE_SET);
+        }
+    }
+
     pub(super) fn diff_clock() -> Option<Clock> {
+        start_check();
         let path = named()?;
         Some(Arc::new(move || read_clock(&path)))
     }

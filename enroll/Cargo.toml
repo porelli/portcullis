@@ -44,6 +44,10 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
 test-hooks = []
+# The differential harness's build (run.py, CI's enroll-diff job,
+# diff_fixed.rs): Go's `-tags diffharness`. The file clock is mandatory:
+# no ENROLL_DIFF_CLOCK_FILE is fatal at start, as Go's init. Debug only.
+diffharness = ["test-hooks"]
 
 [dev-dependencies]
 # The integration tests get the test-only hooks; `cargo build` never does

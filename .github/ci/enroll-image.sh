@@ -11,6 +11,8 @@
 # usr, usr/local, usr/local/bin, usr/local/bin/enroll. A container's export
 # would add what the engine creates for every container (.dockerenv,
 # dev/console, etc/hosts, …), which says nothing about the image.
+# The binary carries neither ENROLL_DIFF_RNG_SEED nor ENROLL_DIFF_CLOCK_FILE
+# (no test-hooks / diffharness build).
 # Fail closed: an unreadable save, manifest or layer is a failure.
 # CI enroll-rust, after the image build.
 set -euo pipefail
@@ -64,11 +66,27 @@ for layer in "${layers[@]}"; do
     case "$line" in
       *" usr/local/bin/enroll" | *" ./usr/local/bin/enroll")
         [ "${line:0:1}" = - ] || { echo "usr/local/bin/enroll is not a regular file: $line" >&2; exit 1; }
-        bin_seen=1 ;;
+        bin_seen=1
+        bin_layer="$layer"
+        bin_entry="${line##* }" ;;
     esac
   done <<< "$long"
 done
 [ "${bin_seen:-0}" = 1 ] || { echo "no layer holds usr/local/bin/enroll" >&2; exit 1; }
+
+# No test hook in the shipped binary (lib.rs refuses test-hooks and
+# diffharness in release builds; this checks the built bytes): neither the
+# harness's clock-file nor its RNG-seed variable name may be in it.
+mkdir "$tmp/bin"
+tar -xf "$tmp/image/$bin_layer" -C "$tmp/bin" "$bin_entry" \
+  || { echo "cannot extract $bin_entry from $bin_layer" >&2; exit 1; }
+[ -s "$tmp/bin/$bin_entry" ] || { echo "extracted usr/local/bin/enroll is empty" >&2; exit 1; }
+for hook in ENROLL_DIFF_RNG_SEED ENROLL_DIFF_CLOCK_FILE; do
+  if grep -aqF "$hook" "$tmp/bin/$bin_entry"; then
+    echo "enroll image binary carries a test hook ($hook): built with test-hooks / diffharness" >&2
+    exit 1
+  fi
+done
 
 # Normalise ./ prefixes and trailing slashes; drop the empty line.
 union="$(printf '%s' "$entries" | sed -e 's|^\./||' -e 's|/$||' | grep -v '^\.\{0,1\}$' | sort -u || true)"
@@ -87,3 +105,4 @@ echo "✓ Entrypoint: $entrypoint"
 echo "✓ Env: $env_json"
 echo "✓ ExposedPorts: $ports, no HEALTHCHECK"
 echo "✓ Layers: exactly /usr/local/bin/enroll"
+echo "✓ No test hooks in the binary"
