@@ -208,7 +208,8 @@ impl Encoding {
         let [d0, d1, d2, d3] = dbuf;
         let val =
             (u32::from(d0) << 18) | (u32::from(d1) << 12) | (u32::from(d2) << 6) | u32::from(d3);
-        let (b0, b1, b2) = ((val >> 16) as u8, (val >> 8) as u8, val as u8);
+        // val < 1 << 24: its low three bytes, high to low.
+        let [_, b0, b1, b2] = val.to_be_bytes();
         match dlen {
             4 => dst.extend([b0, b1, b2]),
             3 => {
