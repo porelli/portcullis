@@ -65,6 +65,10 @@
 .pc-ferr{overflow-wrap:anywhere}
 .pc-field-extra{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;font-size:13px}
 .pc-field-extra .pc-check{padding:0}
+/* A check box is a full touch target itself (the page checks measure the
+   input, not its label): its box 44 px tall, the drawn square still 18 px
+   (browsers draw the largest square that fits, centred), the same place */
+.pc-check input[type=checkbox]{height:var(--pc-touch);margin:-12px 0 0;flex:none}
 .pc-pw .pc-input{flex:1;min-width:0}
 #kc-form-login .pc-actions{margin-top:4px}
 .pc-actions.pc-actions--row .pc-btn--block{width:auto;flex:1 1 auto}
