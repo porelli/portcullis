@@ -2349,7 +2349,7 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 30 # 30: the gate page matrix (two engines)
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -2491,7 +2491,7 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/ms-playwright
-          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}
+          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}-webkit
 
       - name: Install Playwright (pinned) and trust the CA
         timeout-minutes: 10
@@ -2499,8 +2499,8 @@ jobs:
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           # OS packages always (apt); the browser download is skipped when cached.
-          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
-          /tmp/e2e-venv/bin/playwright install chromium
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium webkit
+          /tmp/e2e-venv/bin/playwright install chromium webkit
           sudo apt-get install -y -qq libnss3-tools >/dev/null
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
@@ -2608,6 +2608,11 @@ jobs:
           [ "$code" != 200 ] || { echo "FAIL: Grafana accepted X-Forwarded-User from a non-Traefik peer"; exit 1; }
           echo "PASS: monitoring: targets up, probes, metrics, rules, no Vault/CRL alert, Grafana gated"
 
+      - name: Gate page matrix (Chromium + WebKit)
+        if: success() || failure()
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-gate-pages.sh
+
       - name: Collect logs
         if: failure()
         run: |
@@ -2627,6 +2632,16 @@ jobs:
         with:
           name: e2e-artifacts
           path: e2e-artifacts/
+          retention-days: 7
+
+      # A green run: the gate page matrix's screenshots only (never traces or logs).
+      - name: Upload the gate page screenshots
+        timeout-minutes: 10
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-gate-pages
+          path: e2e-artifacts/pages/
           retention-days: 7
 
       - name: Cleanup

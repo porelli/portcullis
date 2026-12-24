@@ -532,7 +532,7 @@ def main() -> int:
                                    until=PORTAL, label=f"ai-{who}", expect_stepups=1)
             # Traced from here: the (consumed) setup link stays out of the trace.
             ctx.tracing.start(screenshots=True, snapshots=True, name=who)
-            assert f"Signed in as <strong>{who}</strong>" in page.content(), page.content()[:300]
+            assert f"Signed in as <b>{who}</b>" in page.content(), page.content()[:300]
             return page
 
         def gitea_sign_in(page: Page, who: str) -> None:

@@ -668,7 +668,7 @@ fn portal_filters_and_escapes() {
     assert!(!body.contains("[::1]")); // dropped, and the page still renders
     assert!(!body.contains("Secret"));
     assert!(!body.contains("hub.example.com"));
-    assert!(body.contains("Signed in as <strong>bob</strong>"));
+    assert!(body.contains("Signed in as <b>bob</b>"));
     let admin = g.portal("lldap_admin, users_secret", Some(&doc)).body;
     assert!(admin.contains("https://hub.example.com/"));
     assert!(admin.contains("Secret"));
@@ -1774,4 +1774,225 @@ fn impersonation_not_live_is_ended_page() {
         g.metric("group_gate_denials_total{reason=\"impersonation_ended\"}"),
         1
     );
+}
+
+// ── Plan 10a Task 5: Access Denied pages ──────────────────────────────
+
+/// A 403 Access Denied answer: headers exactly `Content-Type`, then one
+/// `Content-Security-Policy` = `signin_csp()` (nothing else: `_deny` adds
+/// no extra header), a whole document.
+fn assert_deny_page(r: &Resp, what: &str) {
+    assert_eq!(r.status, 403, "{what}");
+    let names: Vec<&str> = r.headers.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Content-Type", "Content-Security-Policy"],
+        "{what}: {:?}",
+        r.headers
+    );
+    assert_eq!(r.headers[0].1, "text/html; charset=utf-8", "{what}");
+    assert_eq!(
+        r.headers[1].1,
+        group_gate::pages::signin_csp(),
+        "{what}: the sign-in CSP"
+    );
+    assert!(r.headers[1].1.contains("form-action 'none'"), "{what}");
+    assert!(
+        r.body.starts_with("<!doctype html><html lang=\"en\">"),
+        "{what}: {}",
+        r.body.chars().take(80).collect::<String>()
+    );
+    assert!(
+        r.body.contains("<h1 class=\"pc-title\">Access Denied</h1>"),
+        "{what}"
+    );
+    assert!(
+        !r.body.contains("<form"),
+        "{what}: a form under form-action 'none'"
+    );
+}
+
+/// Every reason `_deny` counts, one request each on a fresh gate: the 403
+/// carries exactly one `Content-Security-Policy`, `signin_csp()`, right
+/// after `Content-Type`; the status, the counter and the log line are
+/// the deny's as before.
+#[test]
+fn every_deny_carries_the_signin_csp() {
+    type Case = (&'static str, fn(&Gate) -> Resp);
+    let cases: [Case; 14] = [
+        ("group", |g| {
+            g.full("grafana.example.com", Some("users_x"), &[], None, "/")
+        }),
+        ("path_group", |g| {
+            g.write_policy(
+                json!({"path_groups": {"random.example.com": [{"prefix": "/x", "group": "g"}]}}),
+            );
+            g.full("random.example.com", Some("users_x"), &[], Some("/x"), "/")
+        }),
+        ("reserved_group", |g| {
+            g.full("random.example.com", Some(DENY_GROUP), &[], None, "/")
+        }),
+        ("revoked_cert", |g| {
+            g.write_revoked(&["0a:bc"]);
+            let info = cert_info(&[0xABC]);
+            g.full(
+                "random.example.com",
+                Some("users_x"),
+                &[(CERT_INFO, Some(&info))],
+                None,
+                "/",
+            )
+        }),
+        ("revocation_unavailable", |g| {
+            std::fs::create_dir(g.path("revoked-serials.txt")).unwrap();
+            let info = cert_info(&[1]);
+            g.full(
+                "random.example.com",
+                Some("users_x"),
+                &[(CERT_INFO, Some(&info))],
+                None,
+                "/",
+            )
+        }),
+        ("public_guard", |g| {
+            g.decide(&GateRequest::get(
+                "/public-guard",
+                &[
+                    ("X-Forwarded-Host", "hub.example.com"),
+                    ("X-Forwarded-Uri", "/x"),
+                ],
+            ))
+        }),
+        ("unauthenticated", |g| {
+            g.full(
+                "random.example.com",
+                Some("users_x"),
+                &[("X-Auth-Request-Preferred-Username", None)],
+                None,
+                "/",
+            )
+        }),
+        ("no_user", |g| g.decide(&GateRequest::get("/portal", &[]))),
+        ("service_account", |g| {
+            g.full(
+                "hub.example.com",
+                Some("lldap_admin"),
+                &[("X-Auth-Request-Preferred-Username", Some("portcullis-hub"))],
+                None,
+                "/",
+            )
+        }),
+        ("claims_unreadable", |g| {
+            let payload = b64(
+                br#"{"amr": ["hwk"], "preferred_username": "bob", "x": NaN}"#,
+                true,
+            );
+            let t = format!("{}.{payload}.c2ln", b64(br#"{"alg": "RS256"}"#, true));
+            g.full(
+                "random.example.com",
+                Some("users_x"),
+                &[("X-Forwarded-Access-Token", Some(&t))],
+                None,
+                "/",
+            )
+        }),
+        ("policy_error", |g| {
+            g.write_policy_raw("{not json");
+            g.full("grafana.example.com", Some("users_grafana"), &[], None, "/")
+        }),
+        ("attributes_unreadable", |g| {
+            std::fs::write(
+                g.path("user-attributes.json"),
+                r#"{"version": 1, "x": NaN}"#,
+            )
+            .unwrap();
+            g.full("random.example.com", Some("users_x"), &[], None, "/")
+        }),
+        ("app_unavailable", |g| {
+            g.write_policy(json!({"groups": {"ghost.example.com": DENY_GROUP}}));
+            g.full("ghost.example.com", Some("users_ghost"), &[], None, "/")
+        }),
+        ("host", |g| {
+            g.full("x_y.example.com", Some("lldap_admin"), &[], None, "/")
+        }),
+    ];
+    for (reason, run) in cases {
+        let g = Gate::new();
+        let r = run(&g);
+        assert_deny_page(&r, reason);
+        let series = format!("group_gate_denials_total{{reason=\"{reason}\"}}");
+        assert_eq!(g.metric(&series), 1, "{reason}: {:?}", g.logs());
+        assert!(
+            g.logs()
+                .iter()
+                .any(|l| l.starts_with("group-gate: DENIED ")),
+            "{reason}: {:?}",
+            g.logs()
+        );
+        // The tone follows the reason (gate.html): groups and a revoked
+        // certificate are a danger, the rest warn.
+        let (tone, _) = group_gate::pages::deny_tone(reason);
+        let class = match tone {
+            group_gate::pages::Tone::Danger => "pc-alert pc-alert--danger",
+            group_gate::pages::Tone::Warn => "pc-alert pc-alert--warn",
+            group_gate::pages::Tone::Info => "pc-alert pc-alert--info",
+        };
+        assert!(
+            r.body.contains(&format!("<div class=\"{class}\"")),
+            "{reason}"
+        );
+    }
+}
+
+/// A live impersonation session (bob, by root): the impersonation file
+/// the Hub writes, fresh at NOW.
+fn write_live_impersonation(g: &Gate) -> String {
+    let id = "0f3caaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    std::fs::write(
+        g.path("impersonation.json"),
+        json!({"version": 1, "allowed": true, "written": "2026-01-01T00:00:00Z",
+               "clients": ["portcullis-forward-auth"], "pending": [],
+               "sessions": [{"id": id, "admin": "root", "target": "bob",
+                             "reason": "checking quota", "until": "2026-01-01T00:30:00Z",
+                             "ended": null}]})
+        .to_string(),
+    )
+    .unwrap();
+    token(json!({"amr": ["hwk"], "preferred_username": "bob",
+                 "act": {"sub": "root"}, "pc_imp": {"id": id, "until": NOW + 600.0}}))
+}
+
+/// Review focus 3: an Access Denied page while impersonated keeps the
+/// banner (before the slim bar) and carries the sign-in CSP; Stop is a
+/// plain link, so `form-action 'none'` blocks nothing.
+#[test]
+fn deny_while_impersonated_has_banner_and_csp() {
+    let g = Gate::new();
+    let t = write_live_impersonation(&g);
+    let r = g.full(
+        "grafana.example.com",
+        Some("users_x"),
+        &[("X-Forwarded-Access-Token", Some(&t))],
+        None,
+        "/",
+    );
+    assert_deny_page(&r, "impersonated group deny");
+    assert_eq!(
+        g.metric("group_gate_denials_total{reason=\"group\"}"),
+        1,
+        "{:?}",
+        g.logs()
+    );
+    let banner = r.body.find("id=\"pc-imp-banner\"").expect("the banner");
+    let bar = r
+        .body
+        .find("<header class=\"pc-top\"")
+        .expect("the slim bar");
+    assert!(banner < bar, "the banner comes first");
+    assert!(r.body.contains("You are signed in as bob (by root)"));
+    let stop = "<a id=\"pc-imp-stop\" class=\"pc-btn pc-btn--sm\" href=\"https://people.example.com/impersonation/stop\">Stop</a>";
+    assert!(r.body.contains(stop), "Stop is a plain link");
+    assert!(r
+        .body
+        .contains("User <b>bob</b> is not authorized to access <b>grafana.example.com</b>."));
 }

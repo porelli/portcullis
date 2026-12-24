@@ -22,6 +22,12 @@ libfuzzer-sys = "0.4.13"
 # feature needs (src/lib.rs refuses it in an optimised build without them).
 group_gate = { path = "..", features = ["test-hooks"] }
 
+[dev-dependencies]
+# Never built by `cargo fuzz` (no fuzz target uses it): only so this lock
+# holds the versions the crate's tests take through scraper (syn 2 beside
+# the shipped crate's syn 3), which `rust-hardening.sh locks` requires.
+scraper = { version = "=0.29.0", default-features = false }
+
 [lib]
 path = "src/lib.rs"
 test = false

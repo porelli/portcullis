@@ -544,7 +544,7 @@ def main() -> int:
             passkey_flow(page, until=PORTAL, label="admin", expect_stepups=1, stepups=stepups)
             shot(page, "portal-admin")
             body = page.content()
-            assert "Signed in as <strong>admin</strong>" in body, body[:400]
+            assert "Signed in as <b>admin</b>" in body, body[:400]
             assert f'href="https://hub.{DOMAIN}/"' in body, "portal has no Hub link for lldap_admin"
             # The portal's template (Standard) after the setup link: one
             # step-up, any passkey (`people` is ignored for a setup-link session).

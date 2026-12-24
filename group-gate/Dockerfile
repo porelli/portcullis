@@ -47,6 +47,8 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && : > src/lib.rs && \
     cargo build --locked --release --target "$(cat /build/target-triple)" && \
     rm -rf src
 
+# The shared style sheets the pages inline (include_str!).
+COPY assets/ assets/
 COPY src/ src/
 # touch: COPY keeps the context's mtimes, which can be older than the
 # empty crate's build above; cargo must rebuild the gate from the real src.
