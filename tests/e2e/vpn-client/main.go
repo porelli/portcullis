@@ -398,7 +398,8 @@ func fetch(ctx context.Context, tnet *netstack.Net, url string, res map[string]s
 		return err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	// 256 KiB: group-gate's pages inline their whole stylesheet (~24 KiB) before the text.
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	io.Copy(io.Discard, resp.Body) // all of it: the connection goes back to the idle pool
 	resp.Body.Close()
 	out.Status = resp.StatusCode
