@@ -23,7 +23,7 @@ awk -v owners="$owners" -v dir="$dir" '
     m = 0; for (i = 1; i <= n; i++) if (f[i] != "") g[++m] = f[i]
     if (m == 0) next
     if (m < 2 || m > 3 || (m == 3 && g[3] !~ /^host=[^\/]+\/[^\/]+$/)) { printf "%s:%d: want \"<file> <owner> [host=<goos>/<goarch>]\": %s\n", owners, FNR, $0; bad = 1; next }
-    if (g[2] != "forwarder" && g[2] != "enroll") { printf "%s:%d: unknown owner %s\n", owners, FNR, g[2]; bad = 1 }
+    if (g[2] != "forwarder" && g[2] != "enroll" && g[2] != "wg") { printf "%s:%d: unknown owner %s\n", owners, FNR, g[2]; bad = 1 }
     if (g[1] in own) { printf "%s:%d: %s listed twice\n", owners, FNR, g[1]; bad = 1 }
     own[g[1]] = g[2]
     next
