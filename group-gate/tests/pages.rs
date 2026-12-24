@@ -869,6 +869,45 @@ fn pages_escape_hostile_input() {
     ] {
         assert!(!page.contains("<script>") && !page.contains("\"'&"));
     }
+    // The hostile value as the domain of every page and bar that draws it
+    // (the slim bar, the site bar, the portal's links and title).
+    let escaped = "&lt;script&gt;&quot;&#x27;&amp;\u{202e}";
+    let admin: BTreeSet<String> = ["lldap_admin".to_string()].into_iter().collect();
+    for (what, page) in [
+        (
+            "render_deny_page",
+            render_deny_page("Access Denied", "<p>No.</p>", "", hostile, "group"),
+        ),
+        (
+            "render_vpn_page",
+            render_vpn_page("This page is only reachable over the VPN.", hostile),
+        ),
+        (
+            "render_portal",
+            render_portal(
+                "alice",
+                &admin,
+                Some(&[]),
+                hostile,
+                &[],
+                "",
+                false,
+            )
+            .unwrap(),
+        ),
+        (
+            "render_site_bar",
+            render_site_bar("alice", hostile, true, false, "portal"),
+        ),
+        (
+            "render_site_bar impersonated",
+            render_site_bar("alice", hostile, true, true, "portal"),
+        ),
+    ] {
+        assert!(!page.contains("<script>"), "{what}: a raw <script>");
+        assert!(!page.contains("\"'&"), "{what}: raw quotes");
+        assert!(page.contains(escaped), "{what}: the domain escaped");
+    }
 }
 
 #[test]
