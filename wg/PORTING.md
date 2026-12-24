@@ -700,10 +700,23 @@ accepts, controller ruling) are listed here as each task records them.
     `crlf_duplicate_one_expired`, where Go's Role admits the remaining
     peer once the other's `expires` passed and Rust keeps the whole
     document refused until the Hub rewrites it — this class's input,
-    nothing new. `apply_failure_texts_verbatim` replays Go's Role on Go's
-    document (parsed with a placeholder key, the CR / LF string put back:
-    the role then does exactly Go's) and checks that the daemon's path
-    (the document refused) leaves no peer and the role not ok.
+    nothing new. `apply_failure_texts_verbatim` replays every case twice,
+    every step (ticks included): Go's Role on Go's document (parsed with
+    a placeholder key, the CR / LF string put back: the role then does
+    exactly Go's, checked against every recorded step) and the daemon's
+    path (Rust's parser at the step's time, a refused document set as no
+    document with the parser's text). The steps where the daemon's path
+    differs from Go must be exactly the 8 pinned in
+    `accepted/vpndoc_duplicate_key_bytes.json` `people_apply`, with
+    those answers (5 cases; `crlf_duplicate_one_expired`'s tick at
+    5000 ms and set at 6000 ms are the Go allows: ok with the peer
+    configured, where Rust is not ok, the parser's text, no peer); every
+    refused document must pass the class's own input check
+    (`has_crlf_duplicate_key`, written apart from vpndoc), and a
+    differing step may only be not ok with no peer. Mutation check
+    (reverted): vpndoc's duplicate check on the key strings, as Go's →
+    "the daemon path's differences from Go must be exactly the pinned
+    steps" (none left).
 - Both classes: `tests/vpndoc.rs::vpndoc_parse_vectors` requires the cases
   where Rust differs from Go to be exactly the pinned ones, each of its
   class (an independent check of the input) and with the pinned answers;
@@ -2277,7 +2290,7 @@ harness needs is refused in an optimised build without them).
 | `agent_body` | `flags` u8 (bits 0–5: read size, 0 = 4096; bit 6: a second agent reads the same response; bit 7: a third agent failed), then an agent's raw response after the scrape's request, through `link::agent::gather::read_agent` (Task 16: `http1::read_agent_body` (identity only), `gather::parse_agent` with the caps) and `merge` | a read holds ≤ 2000 families, ≤ 20000 series and ≤ 128 labels a series; the merge starts with `wg_link_agent_scrape_ok`, one series per agent in order, 1 exactly for those read; every other family is `portcullis_agent_*`, not empty, sorted and unique; every series has exactly one `server` label, an agent that was read, labels sorted; no agent has more series in a family than it gave without a `server` label naming another (mutation check: the forged-series filter removed → "2 series of a, it gave 1" on a seed); every merged series' labels other than `server` are exactly a label set its agent gave in that family; a family's merged type is the first type any agent read gave it (fix round 1) |
 | `edge_inbound` | a selector (the listener's provider, a wrong port or gateway, four clocks, no document at either read) and the bytes a gateway sends, through `serve_gateway`'s checks in its order (`edge::hooks::gateway_bytes` calls `serve_gateway`'s own stage functions, `gateway_stage` → the PROXY header through the same 4096-byte reader → `header_stage` → `ingress_of` → the second document → `admit`; only the socket plumbing — the caps, the header timeout, the reject's close — stays outside) against a fixed document of two hook providers | an admission is exactly one of the document's devices of the listener's own provider, unexpired, at a clock where the document is valid and the provider fresh, with that device's id and user and the listener's port and gateway as its ingress (written independently of `admit`); nothing passes the gateway stage with a wrong port, gateway or no document, and nothing is read before it; every reject is a reason of its stage; the reader takes at most 4096 bytes and what it buffered past the header is the stream's next bytes |
 | `link_connect` | a selector (control or data path; the live and applied documents: both, no live, live without w3, none applied) and up to 4096 bytes a client sends on one connection, through gocompat's `serve_conn` and link's real handler (`Link::handler`) over a fake stack whose dials reach in-memory recording agents, against a fixed document (w1 ready, w2 enrolling, w3 ready; relays gitea and gitea-b on w1, app on w3) | a 200 only for a request starting `CONNECT ` with both documents present, exactly one dial; a control dial only to a listed peer's :7443 (never w3 when the live document lacks it); a data dial only to the relay's server's :7000, the agent's first line exactly the preamble `{"instance","service","port"}` with `I.S.relay:P` and `Bearer <I's token>` in the input and a service matching Go's `serviceRe` (written independently); every byte an agent got past the preamble is a suffix of the input (the hijack's buffered bytes, then the rest, in order); nothing but a preamble without a 200; no stream left once the connection is done |
-| `people_http` | `sel` u8 (bits 0–5: read size, 0 = 4096), then the bytes a client sends to the people role's :80 (the stream ends after them), through G-W1 `serve_conn` with `people::http_options()` (ReadHeaderTimeout 10 s, IdleTimeout 30 s) and `people::redirect_handler` on an in-memory stream | every answer's status is one the server may give (100, 200 for `OPTIONS *` with no body, 308, 400, 417, 431, 501, 505; 500 only with the test-hooks panic Host in the input); a 308 has one `Location` = `https://` + a host that is not empty (not `/` or `?` next), no body, `Content-Length` 0 or none (HEAD); the handler's 400 is `no host\n` as text/plain with nosniff; nothing follows an answer with `Connection: close`; no header line holds a CR; an ended in-memory connection never waits (5 s bound) |
+| `people_http` | `sel` u8 (bits 0–5: read size, 0 = 4096), then the bytes a client sends to the people role's :80 (the stream ends after them), through G-W1 `serve_conn` with `people::http_options()` (ReadHeaderTimeout 10 s, IdleTimeout 30 s) and `people::redirect_handler` on an in-memory stream | every answer's status is one the server may give (100, 200 for `OPTIONS *` with no body, 308, 400, 417, 431, 501, 505; 500 only with the test-hooks panic Host in the input); a 308 has one `Location` = `https://` + a host that is not empty (not `/` or `?` next), its authority (up to the first `/` or `?`) without `@`, `\`, space or a control byte, no body, `Content-Length` 0 or none (HEAD); the handler's 400 is `no host\n` as text/plain with nosniff; nothing follows an answer with `Connection: close`, and such an answer without a length has no `HTTP/1.` status line at its body's start or after a CRLF in it; no header line holds a CR; an ended in-memory connection never waits (5 s bound) |
 
 - **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
   usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,
@@ -2407,9 +2420,15 @@ harness needs is refused in an optimised build without them).
   as `public_key_of`'s. Not closable without `unsafe` (forbidden); kept as
   a known gap. Task 11: `people::load_key` reads the file into a
   `Zeroizing` buffer that grows by copying (never `Vec`'s reallocation),
-  decodes into a `Zeroizing` `Vec` (gocompat's decoder reserves `len · 3
-  / 4`, so a key's 32 bytes never reallocate) and copies into the
-  returned `Zeroizing<[u8; 32]>`; no plain copy is left.
+  decodes with gocompat's `decode_string` (it reserves `len · 3 / 4`, so
+  the output never reallocates) and wraps a successful result in
+  `Zeroizing` before copying it into the returned `Zeroizing<[u8; 32]>`.
+  Residual: `decode_string` builds a plain `Vec` and returns it only on
+  success; on a decode error (a file that isn't valid base64) that `Vec`,
+  holding the bytes decoded before the bad quantum, is dropped unzeroed,
+  and the decoder's per-quantum stack temporary (`dbuf`, 4 decoded
+  sextets) is never zeroed either. Closing it needs a gocompat decoder
+  into a caller-owned buffer; not done in Task 11.
 - (Task 7) `genkey` / `genkey-tls` drop the key `File` without checking
   close(2), where Go returns `f.Close()`'s error (exit 1). The write and
   fchmod are checked; only a deferred write-back error at close would go

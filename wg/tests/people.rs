@@ -279,11 +279,69 @@ fn go_doc(text: &str) -> (Arc<Doc>, bool) {
     }
 }
 
+/// The class's own input check, written apart from vpndoc: two built-in
+/// peers whose key strings differ but decode (CR / LF skipped, as Go's
+/// base64 decoder does) to the same 32 bytes.
+fn has_crlf_duplicate_key(text: &str) -> bool {
+    fn decode(s: &str) -> Option<Vec<u8>> {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let s: Vec<u8> = s.bytes().filter(|b| *b != b'\r' && *b != b'\n').collect();
+        if s.len() != 44 || !s.ends_with(b"=") || s[..43].contains(&b'=') {
+            return None;
+        }
+        let mut bits = 0u32;
+        let mut nb = 0;
+        let mut out = Vec::new();
+        for b in &s[..43] {
+            bits = (bits << 6) | A.iter().position(|a| a == b)? as u32;
+            nb += 6;
+            if nb >= 8 {
+                nb -= 8;
+                out.push((bits >> nb) as u8);
+                bits &= (1 << nb) - 1;
+            }
+        }
+        (out.len() == 32 && bits == 0).then_some(out)
+    }
+    let v: Value = serde_json::from_str(text).unwrap();
+    let keys: Vec<&str> = v["builtin"]["peers"]
+        .as_array()
+        .map(|ps| ps.iter().filter_map(|p| p["public_key"].as_str()).collect())
+        .unwrap_or_default();
+    keys.iter().enumerate().any(|(i, a)| {
+        keys[i + 1..]
+            .iter()
+            .any(|b| a != b && decode(a).is_some() && decode(a) == decode(b))
+    })
+}
+
+/// One role's state after a step: (ok, error, configured peers).
+type Answer = (bool, String, String);
+
+fn answer(v: &Value) -> Answer {
+    (
+        v["ok"].as_bool().unwrap(),
+        v["error"].as_str().unwrap().to_string(),
+        v["peers"].as_str().unwrap().to_string(),
+    )
+}
+
 /// people_apply.json: Go's Role over the same steps on a stack with the
 /// same key: the status and the configured peers after every step. Pins
 /// the failure texts verbatim, and what SyncPeers does with two built-in
 /// peers whose key strings differ only by CR / LF (the same 32 bytes):
 /// "tunnel: duplicate peer key or address", every peer removed.
+///
+/// Two roles run every case. The first gets the document Go's Role got
+/// (`go_doc`) and must give Go's answer at every step. The second takes
+/// the daemon's path, every step (ticks too): Rust's parser at the step's
+/// time, a refused document set as no document with the parser's text
+/// (Go's main does the same with Go's parser's error). Where its answer
+/// differs from Go's, the step must be pinned in
+/// accepted/vpndoc_duplicate_key_bytes.json `people_apply` with exactly
+/// that answer and Go's, and the steps that differ must be exactly the
+/// pinned ones (deny-side class `vpndoc-duplicate-key-bytes`: Rust
+/// refuses, never allows, where Go allows).
 #[tokio::test]
 async fn apply_failure_texts_verbatim() {
     let v = vectors("people_apply");
@@ -291,69 +349,146 @@ async fn apply_failure_texts_verbatim() {
         .unwrap()
         .try_into()
         .unwrap();
+    let pin = vectors("accepted/vpndoc_duplicate_key_bytes");
+    assert_eq!(pin["class"], "vpndoc-duplicate-key-bytes");
+    let mut pinned = std::collections::BTreeMap::new();
+    let mut pinned_at = std::collections::BTreeMap::new();
+    for c in pin["people_apply"]["cases"].as_array().unwrap() {
+        for st in c["steps"].as_array().unwrap() {
+            let k = (
+                c["name"].as_str().unwrap().to_string(),
+                st["step"].as_u64().unwrap() as usize,
+            );
+            let prev = pinned.insert(k.clone(), (answer(&st["go"]), answer(&st["rust"])));
+            assert!(prev.is_none(), "{k:?} pinned twice");
+            pinned_at.insert(k, (st["op"].clone(), st["at_ms"].clone()));
+        }
+    }
+    let mut differ = std::collections::BTreeMap::new();
+    let mut refused_cases = std::collections::BTreeSet::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut n = 0;
-    let mut pinned = 0;
+    let subnet = prefix(v["subnet"].as_str().unwrap());
     for case in v["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let s = stack_with(key, "10.213.0.1");
+        let s2 = stack_with(key, "10.213.0.1");
         let c = TestClock::new(pt0());
-        let r = Role::new(s.clone(), prefix(v["subnet"].as_str().unwrap()), c.clock());
+        let r = Role::new(s.clone(), subnet.clone(), c.clock());
+        let r2 = Role::new(s2.clone(), subnet.clone(), c.clock());
         for (i, st) in case["steps"].as_array().unwrap().iter().enumerate() {
             let at = st["at_ms"].as_i64().unwrap();
-            c.set(pt0() + Duration::from_millis(at as u64));
+            let now = pt0() + Duration::from_millis(at as u64);
+            c.set(now);
             match st["op"].as_str().unwrap() {
                 "set" => {
                     let d = st["doc"].as_str().unwrap_or("");
                     if d.is_empty() {
                         let e = st["err"].as_str().unwrap_or("");
-                        r.set_doc(None, (!e.is_empty()).then(|| e.to_string()));
+                        let e = (!e.is_empty()).then(|| e.to_string());
+                        r.set_doc(None, e.clone());
+                        r2.set_doc(None, e);
                     } else {
-                        let (doc, refused) = go_doc(d);
-                        if refused {
-                            pinned += 1;
-                            // The daemon's path: the refused document is
-                            // no document. Go ends in the same state (no
-                            // peer, not ok), its text SyncPeers'.
-                            let s2 = stack_with(key, "10.213.0.1");
-                            let r2 = Role::new(s2.clone(), prefix("10.213.0.0/22"), c.clock());
-                            let e = vpndoc::parse_at(d.as_bytes(), pt0(), &Reserved::default())
-                                .unwrap_err();
-                            r2.set_doc(None, Some(e.clone()));
-                            assert_eq!(r2.status(), (false, e), "{name} step {i}: refused doc");
-                            assert_eq!(peer_keys(&s2), "", "{name} step {i}: refused doc");
-                            s2.close().await;
+                        r.set_doc(Some(go_doc(d).0), None);
+                        match vpndoc::parse_at(d.as_bytes(), now, &Reserved::default()) {
+                            Ok(doc) => r2.set_doc(Some(Arc::new(doc)), None),
+                            Err(e) => {
+                                // Only this class's inputs are refused.
+                                assert!(
+                                    has_crlf_duplicate_key(d),
+                                    "{name} step {i}: refused outside the class: {e}"
+                                );
+                                refused_cases.insert(name.to_string());
+                                r2.set_doc(None, Some(e));
+                            }
                         }
-                        r.set_doc(Some(doc), None);
                     }
                 }
-                "tick" => r.tick(),
+                "tick" => {
+                    r.tick();
+                    r2.tick();
+                }
                 "status" => {}
                 op => panic!("op {op}"),
             }
-            let want = (
-                st["ok"].as_bool().unwrap(),
-                st["error"].as_str().unwrap().to_string(),
-            );
-            assert_eq!(r.status(), want, "{name} step {i}: status");
-            assert_eq!(
-                peer_keys(&s),
-                st["peers"].as_str().unwrap(),
-                "{name} step {i}: peers"
-            );
+            if let Some((op, at_ms)) = pinned_at.get(&(name.to_string(), i)) {
+                assert_eq!(
+                    (op, at_ms),
+                    (&st["op"], &st["at_ms"]),
+                    "{name} step {i}: pin"
+                );
+            }
+            let want = answer(st);
+            let (ok, e) = r.status();
+            assert_eq!((ok, e, peer_keys(&s)), want, "{name} step {i}: Go's role");
+            let (ok, e) = r2.status();
+            let daemon = (ok, e, peer_keys(&s2));
+            if daemon != want {
+                // Deny-side only: never ok, never a peer Go lacks.
+                assert!(
+                    !daemon.0 && daemon.2.is_empty(),
+                    "{name} step {i}: {daemon:?}"
+                );
+                differ.insert((name.to_string(), i), (want.clone(), daemon));
+            }
             seen.insert(want.1);
             n += 1;
         }
         s.close().await;
+        s2.close().await;
     }
     for t in APPLY_TEXTS {
         assert!(seen.contains(*t), "people_apply.json never shows {t:?}");
     }
     assert_eq!(n, 48, "steps");
-    // crlf_duplicate_key, lf_duplicate_key_reordered,
-    // crlf_duplicate_one_expired, duplicate_before_own_key,
-    // own_key_before_duplicate: Rust's parser refuses each.
-    assert!(pinned >= 5, "{pinned} refused documents");
+    assert_eq!(
+        differ, pinned,
+        "the daemon path's differences from Go must be exactly the pinned steps"
+    );
+    let pinned_cases: std::collections::BTreeSet<String> =
+        pinned.keys().map(|(c, _)| c.clone()).collect();
+    assert_eq!(refused_cases, pinned_cases, "refused cases");
+    let want_cases: std::collections::BTreeSet<String> = [
+        "crlf_duplicate_key",
+        "lf_duplicate_key_reordered",
+        "crlf_duplicate_one_expired",
+        "duplicate_before_own_key",
+        "own_key_before_duplicate",
+    ]
+    .map(String::from)
+    .into();
+    assert_eq!(refused_cases, want_cases, "refused cases");
+}
+
+/// `norm_date` masks exactly the oracle's Date pattern, nothing looser.
+#[test]
+fn norm_date_is_the_oracle_pattern() {
+    let ok = b"HTTP/1.1 308\r\nDate: Wed, 23 Dec 2026 19:05:61 GMT\r\nX: y\r\n";
+    assert_eq!(
+        norm_date(ok),
+        b"HTTP/1.1 308\r\nDate: *\r\nX: y\r\n".to_vec()
+    );
+    for bad in [
+        &b"Date: Wed, 23 Dec 2026 19:05:05 UTC\r\n"[..],
+        b"Date: Wex, 23 Dec 2026 19:05:05 GMT\r\n",
+        b"Date: Wed, 43 Dec 2026 19:05:05 GMT\r\n",
+        b"Date: Wed, 23 Dez 2026 19:05:05 GMT\r\n",
+        b"Date: Wed, 23 Dec 20x6 19:05:05 GMT\r\n",
+        b"Date: Wed, 23 Dec 2026 39:05:05 GMT\r\n",
+        b"Date: Wed, 23 Dec 2026 19:65:05 GMT\r\n",
+        b"Date: Wed, 23 Dec 2026 19:05:75 GMT\r\n",
+        b"Date: Wed; 23 Dec 2026 19:05:05 GMT\r\n",
+        b"Date: Wed, 23 Dec 2026 19:05:05 GMT\n\n",
+        b"Date: xxxxxxxxxxxxxxxxxxxxxxxxxxGMT\r\n",
+        b"Date: Wed, 23 Dec 2026 19:05:05 GMT",
+    ] {
+        assert_eq!(
+            norm_date(bad),
+            bad.to_vec(),
+            "{:?}",
+            String::from_utf8_lossy(bad)
+        );
+    }
 }
 
 /// Carry-over: the server's peers have no endpoint and no keepalive (Go's

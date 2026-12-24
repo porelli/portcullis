@@ -226,21 +226,41 @@ pub async fn exchange(
     (out, end)
 }
 
+/// Whether `b` starts with a match of the oracle's Date pattern
+/// (internal/people/oracle_test.go): `Date: (Mon|Tue|Wed|Thu|Fri|Sat|Sun),
+/// [0-3][0-9] (Jan|…|Dec) [0-9]{4} [0-2][0-9]:[0-5][0-9]:[0-6][0-9]
+/// GMT\r\n`, 37 bytes.
+fn date_line(b: &[u8]) -> bool {
+    const DAYS: [&[u8]; 7] = [b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat", b"Sun"];
+    const MONTHS: [&[u8]; 12] = [
+        b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov",
+        b"Dec",
+    ];
+    // Each byte of "Date: www, dd mmm yyyy hh:mm:ss GMT\r\n" after the
+    // names: a literal, or a digit up to the given one.
+    const SHAPE: &[u8] = b"Date: ___, 39 ___ 9999 29:59:69 GMT\r\n";
+    if b.len() < SHAPE.len() {
+        return false;
+    }
+    let names = DAYS.contains(&&b[6..9]) && MONTHS.contains(&&b[14..17]);
+    names
+        && SHAPE.iter().zip(b).all(|(&s, &c)| match s {
+            b'_' => true,
+            b'2'..=b'9' => (b'0'..=s).contains(&c),
+            _ => s == c,
+        })
+}
+
 /// Each `Date: <http date>\r\n` line as `Date: *\r\n` (the oracle's
-/// normalisation).
+/// normalisation, its exact pattern: `date_line`).
 pub fn norm_date(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         let rest = &b[i..];
-        // "Date: " + "Mon, 02 Jan 2006 15:04:05 GMT" (29) + "\r\n"
-        if rest.starts_with(b"Date: ")
-            && rest.len() >= 6 + 29 + 2
-            && &rest[6 + 26..6 + 29] == b"GMT"
-            && &rest[6 + 29..6 + 31] == b"\r\n"
-        {
+        if date_line(rest) {
             out.extend_from_slice(b"Date: *\r\n");
-            i += 6 + 31;
+            i += 37;
         } else {
             out.push(b[i]);
             i += 1;

@@ -475,7 +475,22 @@ fn people_responses(mut out: &[u8]) -> Vec<Response> {
                     out = &out[n.min(out.len())..];
                     b
                 }
-                None => std::mem::take(&mut out).to_vec(),
+                None => {
+                    let rest = std::mem::take(&mut out).to_vec();
+                    // A closing answer without a length runs to the end:
+                    // nothing in it may be a second response.
+                    let closes = hs
+                        .iter()
+                        .any(|(k, v)| k == b"Connection" && v.as_slice() == b"close");
+                    if closes {
+                        assert!(
+                            !rest.starts_with(b"HTTP/1.")
+                                && !rest.windows(9).any(|w| w == b"\r\nHTTP/1."),
+                            "a response inside a closing answer's body: {rest:?}"
+                        );
+                    }
+                    rest
+                }
             }
         };
         rs.push((code, hs, body));
@@ -490,9 +505,11 @@ fn people_responses(mut out: &[u8]) -> Vec<Response> {
 /// read size (0 = 4096). Checked: every answer is a status the server may
 /// give (500 only for the test-hooks panic Host); a 308 has exactly one
 /// `Location`, `https://` then a host that is neither empty nor starts a
-/// path (`/`, `?`), no body and `Content-Length: 0`; the handler's 400
-/// says `no host\n` as text/plain with nosniff; no answer follows one
-/// that closes the connection.
+/// path (`/`, `?`), an authority (up to the first `/` or `?`) without
+/// `@`, `\`, space or a control byte, no body and `Content-Length: 0`;
+/// the handler's 400 says `no host\n` as text/plain with nosniff; no
+/// answer follows one that closes the connection, and a closing answer
+/// without a length holds no `HTTP/1.` status line in its body.
 pub fn people_http(data: &[u8]) {
     let mut r = In(data);
     let Some(sel) = r.u8() else {
@@ -552,6 +569,20 @@ pub fn people_http(data: &[u8]) {
                 assert!(
                     matches!(rest.first(), Some(c) if *c != b'/' && *c != b'?'),
                     "a redirect without a host: {:?}",
+                    loc[0]
+                );
+                // The authority (up to the first `/` or `?`): not empty,
+                // no userinfo, backslash, space or control byte.
+                let auth = rest
+                    .iter()
+                    .position(|&c| c == b'/' || c == b'?')
+                    .map_or(rest, |i| &rest[..i]);
+                assert!(
+                    !auth.is_empty()
+                        && !auth
+                            .iter()
+                            .any(|&c| matches!(c, b'@' | b'\\' | b' ') || c < 0x20 || c == 0x7f),
+                    "a redirect to a bad authority: {:?}",
                     loc[0]
                 );
                 assert!(body.is_empty(), "a 308 with a body");

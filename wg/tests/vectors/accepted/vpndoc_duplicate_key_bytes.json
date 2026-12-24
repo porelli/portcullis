@@ -20,5 +20,28 @@
     {"name": "mut/5528/overlap+move+drop", "go": "vpn.json: providers: builtin ranges differ from builtin.subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
     {"name": "mut/5642/move+repeat", "go": "vpn.json: providers[0].ranges[1]: overlaps a range of builtin", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"},
     {"name": "mut/5942/swap+none", "go": "vpn.json: builtin.peers[2].ip: not a client address of the subnet", "rust": "vpn.json: builtin.peers[1].public_key: duplicate key"}
-  ]
+  ],
+  "people_apply": {
+    "rule": "the same class at the people role: people_apply.json's documents with two built-in peers whose key strings differ only by CR / LF. Go's Role gets the document, SyncPeers refuses the pair (\"tunnel: duplicate peer key or address\", or the own-key text first) and every peer is removed; once one of the pair expires, Go configures the other (crlf_duplicate_one_expired: the tick at 5000 ms and the set at 6000 ms). The daemon's path in Rust refuses the document in the parser, so the role has no document: not ok, the parser's text, no peer, at every step until a document it accepts. tests/people.rs apply_failure_texts_verbatim replays every step on both paths and requires the steps where they differ to be exactly these, with these answers (go = people_apply.json's recorded answer). peers = the configured keys, comma-separated, sorted.",
+    "cases": [
+      {"name": "crlf_duplicate_key", "steps": [
+        {"step": 1, "op": "set", "at_ms": 0, "go": {"ok": false, "error": "tunnel: duplicate peer key or address", "peers": ""}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[1].public_key: duplicate key", "peers": ""}},
+        {"step": 2, "op": "tick", "at_ms": 1000, "go": {"ok": false, "error": "tunnel: duplicate peer key or address", "peers": ""}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[1].public_key: duplicate key", "peers": ""}}
+      ]},
+      {"name": "lf_duplicate_key_reordered", "steps": [
+        {"step": 0, "op": "set", "at_ms": 0, "go": {"ok": false, "error": "tunnel: duplicate peer key or address", "peers": ""}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[2].public_key: duplicate key", "peers": ""}}
+      ]},
+      {"name": "crlf_duplicate_one_expired", "steps": [
+        {"step": 0, "op": "set", "at_ms": 0, "go": {"ok": false, "error": "tunnel: duplicate peer key or address", "peers": ""}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[1].public_key: duplicate key", "peers": ""}},
+        {"step": 1, "op": "tick", "at_ms": 5000, "go": {"ok": true, "error": "", "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[1].public_key: duplicate key", "peers": ""}},
+        {"step": 2, "op": "set", "at_ms": 6000, "go": {"ok": true, "error": "", "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[1].public_key: duplicate key", "peers": ""}}
+      ]},
+      {"name": "duplicate_before_own_key", "steps": [
+        {"step": 0, "op": "set", "at_ms": 0, "go": {"ok": false, "error": "tunnel: duplicate peer key or address", "peers": ""}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[1].public_key: duplicate key", "peers": ""}}
+      ]},
+      {"name": "own_key_before_duplicate", "steps": [
+        {"step": 0, "op": "set", "at_ms": 0, "go": {"ok": false, "error": "tunnel: a peer has the stack's own key", "peers": ""}, "rust": {"ok": false, "error": "vpn.json: builtin.peers[2].public_key: duplicate key", "peers": ""}}
+      ]}
+    ]
+  }
 }
