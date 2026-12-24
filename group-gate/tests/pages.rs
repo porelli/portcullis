@@ -420,11 +420,14 @@ fn every_page_is_a_full_document() {
 /// value, read as a browser does: leading whitespace and C0 controls
 /// dropped, tabs and newlines removed, any case; the same words as text
 /// are only text), a `<meta http-equiv=refresh>`, an `on…`, `style`,
-/// `formaction` or `formmethod` attribute.
+/// `formaction`, `formmethod`, `form` or `target` attribute (no page uses
+/// `form=` / `target=`: a control tied to another form or a link opened
+/// elsewhere would move behind the projection's back).
 fn script_problem(page: &str) -> Option<String> {
-    const BAD_ATTRS: &[&str] = &["style", "formaction", "formmethod"];
-    // `xlink:href` is `href` in scraper's attribute names (local name).
-    const URL_ATTRS: &[&str] = &["href", "src", "action", "formaction", "xlink:href"];
+    const BAD_ATTRS: &[&str] = &["style", "formaction", "formmethod", "form", "target"];
+    // `xlink:href` needs no entry: it is `href` in scraper's attribute
+    // names (the local name).
+    const URL_ATTRS: &[&str] = &["href", "src", "action", "formaction"];
     let low = page.to_ascii_lowercase();
     for bad in ["<script", "<base"] {
         if low.contains(bad) {
@@ -502,6 +505,9 @@ fn gate_pages_are_script_free() {
         "<meta http-equiv=\"Refresh\" content=\"0;url=https://evil.org/\">",
         "<form><button formaction=\"https://evil.org/\">x</button></form>",
         "<form><button formmethod=\"get\">x</button></form>",
+        "<button form=\"other\">x</button>",
+        "<a href=\"https://example.com/\" target=\"_blank\">x</a>",
+        "<svg><a xlink:href=\"javascript:x\"><text>x</text></a></svg>",
     ] {
         assert!(script_problem(bad).is_some(), "{bad}");
     }
