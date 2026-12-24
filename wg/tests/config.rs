@@ -10,6 +10,9 @@
     clippy::as_conversions
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -17,8 +20,7 @@ use wg::config::{self, Config};
 use wg::gocompat::netip::{self, Addr};
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 fn load(env: &BTreeMap<String, String>) -> Result<Config, String> {

@@ -23,6 +23,8 @@
 
 #[path = "support/link.rs"]
 mod support;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -1120,8 +1122,7 @@ async fn link_role_listen_errors() {
 // --- the Go oracle's link_connect.json ---
 
 fn vectors() -> Value {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/link_connect.json");
-    serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes("link_connect")).unwrap()
 }
 
 const REASONS: [&str; 11] = [

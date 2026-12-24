@@ -17,6 +17,8 @@
 
 #[path = "support/edge.rs"]
 mod support;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -504,10 +506,7 @@ async fn run_vector_case(
 // exactly as Go here).
 #[tokio::test(flavor = "multi_thread")]
 async fn edge_admission_vectors() {
-    let v: Value = serde_json::from_str(
-        &std::fs::read_to_string("tests/vectors/edge_admission.json").unwrap(),
-    )
-    .unwrap();
+    let v: Value = serde_json::from_slice(&vector_files::bytes("edge_admission")).unwrap();
     let parse_now = at(v["parse_now"].as_str().unwrap());
     let mut docs = BTreeMap::new();
     docs.insert(String::new(), None);
@@ -532,10 +531,8 @@ async fn edge_admission_vectors() {
     assert!(cases.len() >= 100, "{} cases", cases.len());
     // The deny-side class edge-stale-ingress: these cases' answers are
     // Rust's pinned ones (Go's outcome checked against the pin).
-    let pin: Value = serde_json::from_str(
-        &std::fs::read_to_string("tests/vectors/accepted/edge_stale_ingress.json").unwrap(),
-    )
-    .unwrap();
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/edge_stale_ingress")).unwrap();
     assert_eq!(pin["class"], "edge-stale-ingress");
     let pinned: BTreeMap<String, Value> = pin["cases"]
         .as_array()

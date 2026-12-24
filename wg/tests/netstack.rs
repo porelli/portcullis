@@ -17,6 +17,8 @@
 
 #[path = "support/client.rs"]
 mod client;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -1894,11 +1896,7 @@ async fn out_of_window_after_close_is_acked() {
 // --- the reachability surface (W6) against Go's vector ---
 
 fn vector() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/vectors/reachability_surface.json"
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes("reachability_surface")).unwrap()
 }
 
 /// Rust answers fewer than Go here: each is a transport-class entry of

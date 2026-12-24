@@ -13,6 +13,9 @@
     clippy::as_conversions
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -27,8 +30,7 @@ use wg::linkdoc::{self, parse, Doc, Watcher};
 // ------------------------------------------------------------ helpers
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 fn b64(s: &str) -> Vec<u8> {

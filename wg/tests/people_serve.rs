@@ -16,6 +16,8 @@
 
 #[path = "support/people.rs"]
 mod support;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,8 +31,7 @@ use wg::tunnel::Stack;
 static LOG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 /// The oracle's `take`: one of the four ports opened on the stack.

@@ -18,6 +18,8 @@
 
 #[path = "support/edge.rs"]
 mod support;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -332,10 +334,9 @@ async fn the_provider_user_count_returns_on_every_path() {
 // pinned one; the not_refused boundary cases are admitted as Go's.
 #[tokio::test(flavor = "multi_thread")]
 async fn deny_side_user_cap_per_provider_pinned() {
-    let pin: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string("tests/vectors/accepted/edge_user_cap_per_provider.json").unwrap(),
-    )
-    .unwrap();
+    let pin: serde_json::Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/edge_user_cap_per_provider"))
+            .unwrap();
     assert_eq!(pin["class"], "edge-user-cap-per-provider");
     let caps = |c: &serde_json::Value| {
         let or = |v: i64, d: i64| if v <= 0 { d } else { v };

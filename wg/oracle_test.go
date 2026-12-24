@@ -27,11 +27,22 @@
 // generator wrote. .github/ci/gocompat-vector-owners.sh fails on a file
 // without an owner.
 //
+// Spec D21 (≤ 25 MiB of vectors): a wg vector over 1 MiB
+// (oracle.GzipOver) is stored as <name>.json.gz, oracle.GzipVector's
+// deterministic gzip, and never also as <name>.json. OUT writes that form;
+// CHECK compares the decompressed bytes, and fails on the wrong form for
+// the size, on both forms, or on a .gz that isn't GzipVector of its own
+// content. tests/vectors/MANIFEST.json (TestOracleGzipCommitted) holds the
+// sha256 and length of each .gz's original bytes.
+//
 // The test is skipped when neither WG_ORACLE_OUT nor WG_ORACLE_CHECK
 // is set.
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,7 +59,8 @@ import (
 // output, so CHECK's stale-file rule leaves them alone. A name ending in
 // "/" is a whole directory.
 var oracleNonVectors = []string{
-	"accepted/", // deny-side cases pinned by hand / the harness (Task 20)
+	"accepted/",     // deny-side cases pinned by hand / the harness (Task 20)
+	"MANIFEST.json", // the .json.gz files' original sha256 / length (D21, tests/vectors_manifest.rs)
 }
 
 // oracleInPackage: the vectors an in-package oracle writes (a TestOracle
@@ -281,7 +293,7 @@ func checkNoStaleVectors(t *testing.T, ctx *oracle.Context) {
 		if d.IsDir() {
 			return nil
 		}
-		name := strings.TrimSuffix(rel, ".json")
+		name := strings.TrimSuffix(strings.TrimSuffix(rel, ".gz"), ".json")
 		if _, ok := oracleInPackage[name]; ok {
 			return nil // its package's TestOracle checks it
 		}
@@ -373,6 +385,81 @@ func TestOracleInPackage(t *testing.T) {
 		}
 	}
 	t.Logf("wg binary has %d dependencies (internal/oracle not among them)", len(deps))
+}
+
+// TestOracleGzipCommitted is the one-shot storage tool of spec D21 (run
+// with WG_ORACLE_GZIP_COMMITTED=1 from wg/, skipped otherwise; it never
+// regenerates a vector): each committed plain tests/vectors/<name>.json
+// over oracle.GzipOver bytes (not accepted/) gets <name>.json.gz =
+// oracle.GzipVector of its bytes, and tests/vectors/MANIFEST.json the
+// sha256 and length of those bytes. A .gz already there is refused. The
+// plain file is then removed with git rm, so CHECK and the Rust loaders
+// read the .gz.
+func TestOracleGzipCommitted(t *testing.T) {
+	if os.Getenv("WG_ORACLE_GZIP_COMMITTED") != "1" {
+		t.Skip("set WG_ORACLE_GZIP_COMMITTED=1 to gzip the committed vectors over 1 MiB")
+	}
+	dir := filepath.Join("tests", "vectors")
+	manifestPath := filepath.Join(dir, "MANIFEST.json")
+	type entry struct {
+		SHA256 string `json:"sha256"`
+		Length int    `json:"length"`
+	}
+	manifest := struct {
+		About string           `json:"about"`
+		Files map[string]entry `json:"files"`
+	}{Files: map[string]entry{}}
+	if b, err := os.ReadFile(manifestPath); err == nil {
+		if err := json.Unmarshal(b, &manifest); err != nil {
+			t.Fatalf("%s: %v", manifestPath, err)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	manifest.About = "Spec D21: every NAME.json.gz here is oracle.GzipVector of the committed NAME.json it replaced; sha256 and length are of those uncompressed bytes (tests/vectors_manifest.rs checks them)."
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range ents {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".json") || name == "MANIFEST.json" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) <= oracle.GzipOver {
+			continue
+		}
+		gzName := name + ".gz"
+		if _, err := os.Stat(filepath.Join(dir, gzName)); err == nil {
+			t.Fatalf("%s already exists", gzName)
+		}
+		gz, err := oracle.GzipVector(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, gzName), gz, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		manifest.Files[gzName] = entry{SHA256: hex.EncodeToString(sum[:]), Length: len(raw)}
+		t.Logf("%s: %d → %d bytes", gzName, len(raw), len(gz))
+		n++
+	}
+	if n == 0 {
+		t.Fatal("no committed vector over oracle.GzipOver")
+	}
+	out, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, append(out, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // goDeps returns the dependencies of pkg (from `go list -deps`), one per line.

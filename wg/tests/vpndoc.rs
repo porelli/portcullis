@@ -13,6 +13,9 @@
     clippy::as_conversions
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -56,8 +59,7 @@ fn addr(s: &str) -> Addr {
 // ------------------------------------------------------------ vectors
 
 fn vectors(name: &str) -> Vec<Value> {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 /// "<unix>.<ns>" → SystemTime.
@@ -237,8 +239,7 @@ fn pinned() -> std::collections::BTreeMap<String, (String, String, String)> {
             "vpndoc-duplicate-key-bytes",
         ),
     ] {
-        let p = format!("{}/tests/vectors/{file}.json", env!("CARGO_MANIFEST_DIR"));
-        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let v: Value = serde_json::from_slice(&vector_files::bytes(file)).unwrap();
         assert_eq!(v["class"], class);
         for c in v["cases"].as_array().unwrap() {
             let prev = out.insert(

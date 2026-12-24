@@ -21,6 +21,8 @@
 
 #[path = "support/edge.rs"]
 mod support;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -268,10 +270,8 @@ async fn the_header_stage_count_returns_on_every_path() {
 // `not_refused` case is admitted as Go's.
 #[tokio::test(flavor = "multi_thread")]
 async fn deny_side_header_stage_cap_pinned() {
-    let pin: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string("tests/vectors/accepted/edge_header_stage_cap.json").unwrap(),
-    )
-    .unwrap();
+    let pin: serde_json::Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/edge_header_stage_cap")).unwrap();
     assert_eq!(pin["class"], "edge-header-stage-cap");
     let ports = |p: &str| match p {
         "hs" => 9001,

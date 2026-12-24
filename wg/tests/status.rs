@@ -12,6 +12,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,8 +26,7 @@ use wg::gocompat::gotime::Time;
 use wg::status::{self, Doc, Link, LinkPeer, Peer, People, Role};
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 /// A fresh empty directory, removed on drop.

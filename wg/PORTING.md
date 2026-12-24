@@ -32,6 +32,43 @@ measured and the expected window. One runtime for all the vectors, not one
 each: 115 ticking runtimes burned about 15 s of CPU under amd64 emulation
 and starved the real-clock tests in the same file.
 
+## Vector storage (D21)
+
+Spec D21 caps a crate's vectors at 25 MiB (26 214 400 bytes). At
+`4e4bad70` `wg/tests/vectors` held **39 720 754 bytes** (43 files); now it
+holds **7 035 575 bytes** (44 files, about 6.8 MiB). Compression is a
+storage change only: no vector was regenerated.
+
+- Every vector over 1 MiB (`oracle.GzipOver`) is stored as
+  `<name>.json.gz` instead of `<name>.json` (never both): `config`,
+  `dns_codec`, `expfmt_parse`, `linkdoc_parse`, `prom_expose`,
+  `reachability_surface`, `vpndoc_lookup`, `vpndoc_parse`. `accepted/`
+  pins stay plain (small, reviewed by hand).
+- The gzip is `oracle.GzipVector` (wg/internal/oracle, Go's stdlib
+  `compress/gzip`): one member, level 9, mtime 0, no name / comment /
+  extra, OS 255, so the same bytes on every run. The `.gz` files were made
+  once by `TestOracleGzipCommitted` (`WG_ORACLE_GZIP_COMMITTED=1`, from
+  the committed bytes), which also wrote `tests/vectors/MANIFEST.json`:
+  each `.gz`'s sha256 and length of the uncompressed original, equal to
+  `git show 4e4bad70:wg/tests/vectors/<name>.json`.
+- The oracle frame: OUT writes a wg vector over 1 MiB as that `.gz` and
+  removes the plain copy (and the other way round); CHECK compares the
+  decompressed bytes and fails on the wrong form for the size, on both
+  forms, or on a `.gz` that isn't `GzipVector` of its own content.
+- The Rust side: every vector test loads through
+  `tests/support/vectors.rs` (`bytes(name)`: `.json` or `.json.gz`
+  decompressed with flate2, a strict single member with the oracle's
+  header; both present panics). `tests/vectors_manifest.rs`:
+  `vectors_manifest` (each `.gz` decompresses to its MANIFEST sha256 and
+  length; an entry without a file, a `.gz` without an entry, a `.json`
+  beside its `.json.gz`, a `.gz` under `accepted/` or a plain vector over
+  1 MiB fails) and `vectors_budget` (the directory, recursive, ≤ 25 MiB).
+- Known limit: CHECK's "`.gz` is `GzipVector` of its content" rule pins
+  Go's `compress/flate` output at level 9. A Go release that changed it
+  would fail CHECK with that message while MANIFEST still proves the
+  content; the fix is re-gzipping with the new toolchain (storage only),
+  never regenerating.
+
 ## Go → Rust mapping
 
 | Go | Rust | Tests |
@@ -68,6 +105,7 @@ Rust column `TODO` until its task ports it.
 | `TestDiffharnessClock` | n/a: diffharness hook test |
 | `TestDiffharnessClockFatal` | n/a: diffharness hook test |
 | `TestOracleInPackage` | n/a: oracle helper not linked into the binary |
+| `TestOracleGzipCommitted` | n/a: D21's one-shot storage tool (skipped unless `WG_ORACLE_GZIP_COMMITTED=1`); its output is checked by `tests/vectors_manifest.rs::vectors_manifest` |
 | `TestEdgeAcceptRules` | `tests/edge.rs::test_edge_accept_rules` |
 | `TestEdgeBuiltinHandle` | `tests/edge.rs::test_edge_builtin_handle` |
 | `TestEdgeGatewayClaimsBuiltinAddress` | `tests/edge.rs::test_edge_gateway_claims_builtin_address` |

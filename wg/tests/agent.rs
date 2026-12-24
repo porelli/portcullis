@@ -18,6 +18,9 @@
     clippy::string_slice
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -49,8 +52,7 @@ use wg::linkdoc::{self, Doc};
 // ------------------------------------------------------------------ files
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 /// Every pinned case of the accepted files whose name starts with `prefix`:
@@ -65,8 +67,8 @@ fn pins(prefix: &str) -> HashMap<String, Value> {
         .collect();
     names.sort();
     for n in names {
-        let v: Value =
-            serde_json::from_slice(&std::fs::read(format!("{dir}/{n}")).unwrap()).unwrap();
+        let name = format!("accepted/{}", n.strip_suffix(".json").unwrap());
+        let v: Value = serde_json::from_slice(&vector_files::bytes(&name)).unwrap();
         for c in v["cases"].as_array().unwrap() {
             let name = c["name"].as_str().unwrap().to_string();
             assert!(

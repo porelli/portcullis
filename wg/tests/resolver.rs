@@ -16,6 +16,9 @@
     clippy::as_conversions
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -32,8 +35,7 @@ use wg::resolver::{dns_server, Forwarder, Rewriter, ServerAddrs};
 // ------------------------------------------------------------ helpers
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 fn b64d(s: &str) -> Vec<u8> {

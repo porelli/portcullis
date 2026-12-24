@@ -17,6 +17,9 @@
     clippy::await_holding_lock
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,8 +37,7 @@ use wg::goport::prom::{
 use wg::metrics::{self, LinkMetrics, Metrics, ServeHooks};
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 /// A vector float: Go's `strconv.FormatFloat(v, 'g', -1, 64)`.

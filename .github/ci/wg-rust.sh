@@ -16,7 +16,9 @@
 #              Cargo.lock and fuzz/Cargo.lock), fuzz/Cargo.lock has every
 #              version of Cargo.lock, the seeds are make_seeds.py's output
 #              (the fuzzing itself: CI wg-fuzz).
-#   crate      fmt, clippy, tests of wg.
+#   crate      fmt, clippy, tests of wg; vectors_manifest (every .json.gz
+#              decompresses to its MANIFEST.json sha256 / length) and
+#              vectors_budget (tests/vectors ≤ 25 MiB, spec D21) must run.
 #   scripts    rust-toolchains-match.sh, gocompat-copies.sh,
 #              porting-go-tests.sh wg.
 #   image      wg/Dockerfile.rust with BuildKit (wg/ is also the Go image's
@@ -46,7 +48,8 @@ case "$stage" in
     bash "$ci/rust-hardening.sh" seeds wg
     ;;
   crate)
-    bash "$ci/rust-crate-check.sh" wg
+    RUST_CHECK_REQUIRE_TESTS="vectors_manifest vectors_budget" \
+      bash "$ci/rust-crate-check.sh" wg
     ;;
   scripts)
     bash "$ci/rust-toolchains-match.sh"

@@ -5,9 +5,11 @@ package oracle
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -78,8 +80,10 @@ func InPackage(t *testing.T, wgDir string) *Context {
 	return c
 }
 
-// WriteVectors writes v as stable JSON to the vector file for name; in
-// CHECK mode it compares the file byte for byte with the committed one.
+// WriteVectors writes v as stable JSON to the vector file for name (a wg
+// vector over GzipOver bytes as <name>.json.gz, GzipVector's bytes, the
+// other form removed); in CHECK mode it compares the JSON byte for byte
+// with the committed one (decompressed), whose form must match the size.
 func (c *Context) WriteVectors(t *testing.T, name string, v any) {
 	t.Helper()
 	if name == "" || strings.Contains(name, "..") || strings.HasSuffix(name, ".json") || filepath.IsAbs(name) {
@@ -94,28 +98,110 @@ func (c *Context) WriteVectors(t *testing.T, name string, v any) {
 	}
 	c.Written[name] = true
 	path := c.vectorPath(name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// wg's own vectors over GzipOver bytes are stored as <name>.json.gz
+	// (spec D21); the gocompat crate's stay plain.
+	gz := !strings.HasPrefix(name, "gocompat/") && len(data) > GzipOver
+	file, other := path, path+".gz"
+	stored := data
+	if gz {
+		file, other = path+".gz", path
+		if stored, err = GzipVector(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := os.WriteFile(file, stored, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Never a second copy in the other form.
+	if err := os.Remove(other); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	if !c.Check {
-		t.Logf("wrote %s", path)
+		t.Logf("wrote %s", file)
 		return
 	}
-	got, err := os.ReadFile(path)
+	got, _, err := ReadVector(strings.TrimSuffix(path, ".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile(c.committedPath(name))
+	committed := c.committedPath(name)
+	want, wantGz, err := ReadVector(strings.TrimSuffix(committed, ".json"))
 	if err != nil {
-		t.Fatalf("check mode: cannot read %s: %v", c.committedPath(name), err)
+		t.Fatalf("check mode: %v", err)
+	}
+	if wantGz != gz {
+		t.Errorf("check mode: %s: stored gzipped=%v, but a %d-byte vector is gzipped=%v (over %d bytes)",
+			committed, wantGz, len(data), gz, GzipOver)
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("check mode: %s differs from the regenerated %s (first differences: %s; regenerate with WG_ORACLE_OUT=$PWD)",
-			c.committedPath(name), path, vectorDiffNames(got, want))
+			committed, file, vectorDiffNames(got, want))
 	}
+}
+
+// GzipOver: a wg vector longer than this is stored gzipped (1 MiB).
+const GzipOver = 1 << 20
+
+// GzipVector is the one gzip of a vector file: one member, level 9
+// (BestCompression), header mtime 0, no name / comment / extra, OS 255
+// (unknown), so the same bytes on every run.
+func GzipVector(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ReadVector reads the vector file base+".json", or base+".json.gz"
+// decompressed (gz true). Both present is an error, and a .gz must be
+// exactly GzipVector of its content (one member, the fixed header): the
+// committed .gz is what write mode would write.
+func ReadVector(base string) (raw []byte, gz bool, err error) {
+	plain, gzPath := base+".json", base+".json.gz"
+	_, errP := os.Stat(plain)
+	_, errG := os.Stat(gzPath)
+	switch {
+	case errP == nil && errG == nil:
+		return nil, false, fmt.Errorf("both %s and %s exist", plain, gzPath)
+	case errG != nil:
+		raw, err = os.ReadFile(plain)
+		if err != nil {
+			return nil, false, fmt.Errorf("cannot read %s: %v", plain, err)
+		}
+		return raw, false, nil
+	}
+	stored, err := os.ReadFile(gzPath)
+	if err != nil {
+		return nil, true, fmt.Errorf("cannot read %s: %v", gzPath, err)
+	}
+	r, err := gzip.NewReader(bytes.NewReader(stored))
+	if err != nil {
+		return nil, true, fmt.Errorf("%s: %v", gzPath, err)
+	}
+	r.Multistream(false)
+	raw, err = io.ReadAll(r)
+	if err != nil {
+		return nil, true, fmt.Errorf("%s: %v", gzPath, err)
+	}
+	again, err := GzipVector(raw)
+	if err != nil {
+		return nil, true, err
+	}
+	if !bytes.Equal(again, stored) {
+		return nil, true, fmt.Errorf("%s is not GzipVector of its content (another gzip, header or trailing bytes)", gzPath)
+	}
+	return raw, true, nil
 }
 
 // Rand returns a generator's own PCG stream for the run's seed (the stream

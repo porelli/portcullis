@@ -1,0 +1,37 @@
+{
+  "about": "Spec D21: every NAME.json.gz here is oracle.GzipVector of the committed NAME.json it replaced; sha256 and length are of those uncompressed bytes (tests/vectors_manifest.rs checks them).",
+  "files": {
+    "config.json.gz": {
+      "sha256": "6ff058f727a19428382aecfb38973a08942662e579bc9bfab4a453e038ab3485",
+      "length": 1831702
+    },
+    "dns_codec.json.gz": {
+      "sha256": "56daeba873f8a56597e20197bec98415dd60889cca75564468f06e9ad95bcec5",
+      "length": 5499916
+    },
+    "expfmt_parse.json.gz": {
+      "sha256": "b5f697d47522f60af049d5b0e944e2bdefba20e591d3710b541519797bf252fe",
+      "length": 1055203
+    },
+    "linkdoc_parse.json.gz": {
+      "sha256": "e5c1d7daa79bf071d6cd91eb015b2736e38d066f18239c5d713f491bca9e2e83",
+      "length": 10816368
+    },
+    "prom_expose.json.gz": {
+      "sha256": "d2407dc3d19d89eb1336933a1d48a0c8abd10844444ec3dae64923cf134bea97",
+      "length": 1548124
+    },
+    "reachability_surface.json.gz": {
+      "sha256": "7b024c72a53d24d256b06d89234782b0d51be92f5395ec71f8418291fda64e89",
+      "length": 1083016
+    },
+    "vpndoc_lookup.json.gz": {
+      "sha256": "f0feaac7035b5b57643e3abe0adf11e0658dd95115556f5d97c9069a341cc2a3",
+      "length": 4355413
+    },
+    "vpndoc_parse.json.gz": {
+      "sha256": "99f4f896ec2bb5c613ff06c353de6b02239e0802600bcb6d9974e71c82ce70a3",
+      "length": 8625175
+    }
+  }
+}

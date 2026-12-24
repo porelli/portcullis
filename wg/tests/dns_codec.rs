@@ -16,13 +16,14 @@
 
 #[path = "support/dns_hickory.rs"]
 mod dns_hickory;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use serde_json::Value;
 use wg::goport::dns::{fqdn, Msg};
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 fn b64(s: &str) -> Vec<u8> {

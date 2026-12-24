@@ -15,6 +15,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "support/vectors.rs"]
+mod vector_files;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -41,8 +44,7 @@ const USAGE: &str = "usage: wg <command>
 ";
 
 fn vectors(name: &str) -> Value {
-    let p = format!("{}/tests/vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()
+    serde_json::from_slice(&vector_files::bytes(name)).unwrap()
 }
 
 /// A fresh empty directory, removed (modes repaired first) on drop.
