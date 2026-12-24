@@ -14,11 +14,12 @@
 # export into the workspace for the artifact step), and the Rust
 # diffharness tests: tests/diffharness.rs and tests/diff_fixed.rs
 # replaying THIS leg's export (ENROLL_DIFF_FIXED, set here only: no
-# workflow may set it). Every harness socket is loopback.
+# workflow may set it, rust-crate-check.sh refuses one that does). Every
+# harness socket is loopback.
 #
 # `enroll-diff.sh merge` (job enroll-diff-merge): the legs' artifacts in
 # legs/ joined by enroll-diff-merge.py into enroll-diff-export-full.json.gz
-# (what diff_fixed.rs reads; Task 22 commits it) and enroll-diff-report.json,
+# (Task 22 committed run 51540905573's as diff_fixed.rs's fixed export) and enroll-diff-report.json,
 # failing closed unless every scenario of the corpus is there exactly once.
 # Run from the checkout's root.
 set -euo pipefail
@@ -36,9 +37,6 @@ leg="${shard%%/*}"
 report="$PWD/enroll-diff-report-$leg.json"
 export_file="$tmp/enroll-diff-export-$leg.json"
 export_gz="$PWD/enroll-diff-export-$leg.json.gz"
-if grep -n ENROLL_DIFF_FIXED .github/workflows/*.yml; then
-  echo "::error::a workflow sets ENROLL_DIFF_FIXED (diff_fixed.rs's override, set by enroll-diff.sh only)"; exit 1
-fi
 img=$(grep -oE 'docker\.io/hashicorp/vault:[^ ]+@sha256:[0-9a-f]{64}' docker-compose.yml | head -1)
 [ -n "$img" ] || { echo "::error::no pinned Vault image in docker-compose.yml"; exit 1; }
 

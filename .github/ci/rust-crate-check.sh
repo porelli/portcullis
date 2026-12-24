@@ -11,9 +11,16 @@
 # as `test <name> ... ok` in cargo test's output, else the step fails — the
 # evidence that feature-gated test files compiled and ran. CI gate-rust (group-gate), forwarder-rust (rust-shared/gocompat,
 # forwarder), enroll-rust (enroll).
+# ENROLL_DIFF_FIXED (enroll/tests/diff_fixed.rs's override, which skips
+# its PINNED check): no workflow may set it and it must be unset here, so
+# the replay checks the committed export. Run from the checkout's root.
 set -euo pipefail
 dir="${1:?usage: rust-crate-check.sh <crate dir>}"
 shift
+if grep -n ENROLL_DIFF_FIXED .github/workflows/*.yml; then
+  echo "::error::a workflow sets ENROLL_DIFF_FIXED (diff_fixed.rs's override, which skips its PINNED check: never in a workflow)"; exit 1
+fi
+[ -z "${ENROLL_DIFF_FIXED+x}" ] || { echo "::error::ENROLL_DIFF_FIXED is set: diff_fixed.rs would skip the pinned export"; exit 1; }
 [ -f "$dir/Cargo.toml" ] || { echo "::error::rust-crate-check.sh: $dir/Cargo.toml not found"; exit 1; }
 cd "$dir"
 echo "== cargo fmt --check ($dir)"

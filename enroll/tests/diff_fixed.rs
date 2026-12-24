@@ -39,14 +39,15 @@
 //! export's `exact`; the bound transcript has `N` / `${LEN}`). The recorded
 //! `rust` keys must be exactly the known set (an unknown one fails).
 //!
-//! `tests/vectors/diff_fixed.json.gz` is the (merged) export of the last
-//! green CI run of the harness against Go; Task 22 commits it and pins its
-//! run id, counts and the sha256 of the .gz and of its JSON in `PINNED`.
-//! Until then the replay SKIPS (printing why) — in the default suite too:
-//! this file needs only `test-hooks`, which the tests always get. A local
-//! or fresh export (plain or gzipped): `ENROLL_DIFF_FIXED=<file> cargo test
-//! --test diff_fixed` (PINNED not checked; each CI enroll-diff leg replays
-//! its own partial export that way).
+//! `tests/fixed/diff_fixed.json.gz` is the (merged) export of the last
+//! green CI run of the harness against Go (run 51540905573), fixed and
+//! never regenerated; `PINNED` pins its run id, counts and the sha256 of
+//! the .gz and of its JSON. It must be there: a missing or changed file
+//! fails — in the default suite too: this file needs only `test-hooks`,
+//! which the tests always get. A local or fresh export (plain or gzipped):
+//! `ENROLL_DIFF_FIXED=<file> cargo test --test diff_fixed` (PINNED not
+//! checked; set by .github/ci/enroll-diff.sh only, each leg replaying its
+//! own partial export; no workflow may set it).
 
 #![cfg(feature = "test-hooks")]
 #![allow(
@@ -86,7 +87,7 @@ use replay::{latin1, latin1_bytes, py_json_compact, py_json_sorted};
 /// The committed export (gzip -9 of the merged JSON).
 const EXPORT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/vectors/diff_fixed.json.gz"
+    "/tests/fixed/diff_fixed.json.gz"
 );
 
 /// What `PINNED` pins of the committed export.
@@ -100,9 +101,16 @@ struct Pinned {
     json_sha256: &'static str,
 }
 
-/// TODO(Task 22): the committed export's pin, set with the file. `None` =
-/// no export committed yet.
-const PINNED: Option<Pinned> = None;
+/// The committed export's pin (Task 22): CI run 51540905573's merged
+/// enroll-diff export, recompressed with `gzip -9 -n` (the JSON byte for
+/// byte the artifact's).
+const PINNED: Pinned = Pinned {
+    run_id: "51540905573",
+    scenarios: 1230,
+    steps: 18808,
+    gz_sha256: "58a5674a6d5391f1ed013cb22c94f1a2f46c2b91b80588cb148d74f58a1578b0",
+    json_sha256: "93bc132610d8ad4e7c6b766c783bc1d452d898baeddcf37431440adb3bcaa841",
+};
 
 /// The decompressed export's cap (main's ruling for Task 22): past it the
 /// replay fails, naming the cap. It MUST equal `.github/ci/enroll-diff-merge.py`'s
@@ -2074,13 +2082,7 @@ fn replay_diff_fixed() {
         println!("diff_fixed: PASS, {s} scenarios, {n} steps replayed from ENROLL_DIFF_FIXED (not the pinned export)");
         return;
     }
-    if !Path::new(EXPORT).exists() {
-        println!("diff_fixed: SKIP: {EXPORT} is absent until Task 22 commits the harness's last green CI export (a local one: ENROLL_DIFF_FIXED=<file>)");
-        return;
-    }
-    let pin = PINNED.as_ref().expect(
-        "tests/vectors/diff_fixed.json.gz exists: set PINNED to its run id, counts and sha256s (Task 22)",
-    );
+    let pin = &PINNED;
     let (gz, text) = load_export(Path::new(EXPORT), EXPORT_CAP).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(sha_bytes(&gz), pin.gz_sha256, "the committed .gz's sha256");
     assert_eq!(
@@ -2102,15 +2104,15 @@ fn replay_diff_fixed() {
     );
 }
 
-/// PINNED and the file go together.
+/// PINNED and the file go together: the committed export must be there
+/// (fails closed when it is missing) and be the pinned bytes.
 #[test]
 fn pinned_names_the_committed_export() {
-    if !Path::new(EXPORT).exists() {
-        assert!(PINNED.is_none(), "PINNED is set but {EXPORT} is absent");
-    } else {
-        assert!(
-            PINNED.is_some(),
-            "{EXPORT} exists: set PINNED to its run id and counts"
-        );
-    }
+    let gz = std::fs::read(EXPORT)
+        .unwrap_or_else(|e| panic!("{EXPORT}: {e} (the committed export is required)"));
+    assert_eq!(
+        sha_bytes(&gz),
+        PINNED.gz_sha256,
+        "{EXPORT} isn't the pinned export"
+    );
 }
