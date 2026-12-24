@@ -941,6 +941,15 @@ jobs:
       - name: Clippy without test-hooks (enroll, the release build)
         working-directory: enroll
         run: cargo clippy --locked --release --lib --bins -- -D warnings
+      # group-gate/SECURITY.md's hardening for enroll and the shared gocompat:
+      # [lints] = rust-lints.toml, cargo deny (pinned, sha256) with deny.toml.
+      - name: Rust hardening (lints, cargo deny; enroll, gocompat)
+        run: |
+          bash .github/ci/rust-hardening.sh lints enroll
+          bash .github/ci/rust-hardening.sh lints rust-shared/gocompat
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny enroll
+          bash .github/ci/rust-hardening.sh deny rust-shared/gocompat
       # TestLiveCertVault for the Rust operations: the compose Vault pin in
       # dev mode, throwaway, with the real vault/policies/enroll.hcl and
       # scripts/lib/pki.sh's own roles — YubiKey issue, renewal, revoke (a
