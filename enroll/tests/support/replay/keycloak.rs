@@ -1,4 +1,4 @@
-//! The replay fake Keycloak: a port of tests/enroll_diff/fake_keycloak.py
+//! The replay fake Keycloak: a port of the (deleted) tests/enroll_diff/fake_keycloak.py
 //! (`FakeKeycloak.handle` and `record`) on 127.0.0.1:KC_PORT, configured
 //! from the export's scenario and step set-ups.
 

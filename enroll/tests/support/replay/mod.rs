@@ -1,5 +1,5 @@
 //! The replay fakes of tests/diff_fixed.rs (Vault, LDAP, Keycloak) and the
-//! few Python behaviours they share with tests/enroll_diff/ (latin-1
+//! few Python behaviours they share with the deleted tests/enroll_diff/ (latin-1
 //! text, `json.dumps`, `urllib.parse.parse_qsl`).
 
 pub mod binder;

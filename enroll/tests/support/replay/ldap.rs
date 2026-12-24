@@ -1,4 +1,4 @@
-//! The replay fake LDAP: a port of tests/enroll_diff/fake_ldap.py (its BER
+//! The replay fake LDAP: a port of the (deleted) tests/enroll_diff/fake_ldap.py (its BER
 //! reader, `answer` and the per-connection records) on
 //! 127.0.0.1:LDAP_PORT, its directory from the export's set-ups. Like the
 //! Go oracle's ldServer.settle / ldWantConns, `wait` blocks until the

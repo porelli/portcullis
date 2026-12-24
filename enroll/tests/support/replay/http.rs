@@ -1,4 +1,4 @@
-//! The replay fakes' HTTP/1.1 server: a port of tests/enroll_diff/
+//! The replay fakes' HTTP/1.1 server: a port of the (deleted) tests/enroll_diff/
 //! fixtures.py `HttpFake` (one thread per connection, the request parsed
 //! as `_serve` does, every exchange recorded in order).
 
