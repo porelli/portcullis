@@ -107,6 +107,7 @@ fn marshal_metric(m: &Metric) -> Vec<u8> {
         }
         Value::Histogram {
             sample_count,
+            sample_count_float,
             sample_sum,
             bucket,
         } => {
@@ -115,6 +116,9 @@ fn marshal_metric(m: &Metric) -> Vec<u8> {
             if let Some(ts) = m.timestamp_ms {
                 put_int(&mut out, 6, ts);
             }
+            // Fields by number: sample_count 1, sample_sum 2, bucket 3,
+            // sample_count_float 4; a bucket's cumulative_count 1,
+            // upper_bound 2, cumulative_count_float 4.
             let mut h = Vec::new();
             if let Some(n) = sample_count {
                 put_varint(&mut h, 1, *n);
@@ -126,8 +130,10 @@ fn marshal_metric(m: &Metric) -> Vec<u8> {
                     put_varint(&mut bb, 1, n);
                 }
                 put_opt_double(&mut bb, 2, b.upper_bound);
+                put_opt_double(&mut bb, 4, b.cumulative_count_float);
                 put_bytes(&mut h, 3, &bb);
             }
+            put_opt_double(&mut h, 4, *sample_count_float);
             put_bytes(&mut out, 7, &h);
         }
     }
@@ -353,14 +359,18 @@ fn text_metric(e: &mut TextEnc, m: &Metric) {
         Value::Untyped { value } => e.message("untyped", |e| e.field_double("value", *value)),
         Value::Histogram {
             sample_count,
+            sample_count_float,
             sample_sum,
             bucket,
         } => e.message("histogram", |e| {
+            // Declaration order.
             e.field_u64("sample_count", *sample_count);
+            e.field_double("sample_count_float", *sample_count_float);
             e.field_double("sample_sum", *sample_sum);
             for b in bucket {
                 e.message("bucket", |e| {
                     e.field_u64("cumulative_count", b.cumulative_count);
+                    e.field_double("cumulative_count_float", b.cumulative_count_float);
                     e.field_double("upper_bound", b.upper_bound);
                 });
             }

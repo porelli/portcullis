@@ -531,7 +531,9 @@ fn check_metric_consistency(
     m: &mut Metric,
     hashes: &mut BTreeSet<MetricKey>,
 ) -> Result<(), String> {
-    if m.value.metric_type() != typ {
+    // Go checks the five classic types only: a GAUGE_HISTOGRAM family's
+    // metrics pass whatever they hold.
+    if typ != MetricType::GaugeHistogram && m.value.metric_type() != typ {
         return Err(format!(
             "collected metric {} {{ {}}} is not a {}",
             quote(name),
@@ -594,7 +596,9 @@ fn type_word(t: MetricType) -> &'static str {
         MetricType::Gauge => "should be a Gauge",
         MetricType::Summary => "should be a Summary",
         MetricType::Untyped => "should be Untyped",
-        MetricType::Histogram => "should be a Histogram",
+        // A collector's metric never makes GAUGE_HISTOGRAM (only the text
+        // parser does): processMetric's histogram case.
+        MetricType::Histogram | MetricType::GaugeHistogram => "should be a Histogram",
     }
 }
 

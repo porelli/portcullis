@@ -387,7 +387,9 @@ fn text_body(w: &mut BufW<'_>, mf: &Family) -> Result<(), String> {
         MetricType::Gauge => " gauge\n",
         MetricType::Summary => " summary\n",
         MetricType::Untyped => " untyped\n",
-        MetricType::Histogram => " histogram\n",
+        // The classic text format has no gauge histogram: Go renders it as
+        // a histogram.
+        MetricType::Histogram | MetricType::GaugeHistogram => " histogram\n",
     });
     for m in &mf.metric {
         let wrong = || {
@@ -398,7 +400,7 @@ fn text_body(w: &mut BufW<'_>, mf: &Family) -> Result<(), String> {
                     MetricType::Gauge => "gauge",
                     MetricType::Untyped => "untyped",
                     MetricType::Summary => "summary",
-                    MetricType::Histogram => "histogram",
+                    MetricType::Histogram | MetricType::GaugeHistogram => "histogram",
                 },
                 proto::text_metric_compact(m)
             ))
@@ -438,9 +440,10 @@ fn text_body(w: &mut BufW<'_>, mf: &Family) -> Result<(), String> {
                 );
             }
             (
-                MetricType::Histogram,
+                MetricType::Histogram | MetricType::GaugeHistogram,
                 Value::Histogram {
                     sample_count,
+                    sample_count_float,
                     sample_sum,
                     bucket,
                 },
@@ -448,19 +451,20 @@ fn text_body(w: &mut BufW<'_>, mf: &Family) -> Result<(), String> {
                 let mut inf_seen = false;
                 for b in bucket {
                     let ub = b.upper_bound.unwrap_or(0.0);
-                    write_sample(
-                        w,
-                        name,
-                        "_bucket",
-                        m,
-                        Some(("le", ub)),
-                        u64_to_f64(b.cumulative_count.unwrap_or(0)),
-                    );
+                    // GetCumulativeCountFloat(), the integer count when 0.
+                    let mut v = b.cumulative_count_float.unwrap_or(0.0);
+                    if v == 0.0 {
+                        v = u64_to_f64(b.cumulative_count.unwrap_or(0));
+                    }
+                    write_sample(w, name, "_bucket", m, Some(("le", ub)), v);
                     if ub == f64::INFINITY {
                         inf_seen = true;
                     }
                 }
-                let count = u64_to_f64(sample_count.unwrap_or(0));
+                let mut count = sample_count_float.unwrap_or(0.0);
+                if count == 0.0 {
+                    count = u64_to_f64(sample_count.unwrap_or(0));
+                }
                 if !inf_seen {
                     write_sample(w, name, "_bucket", m, Some(("le", f64::INFINITY)), count);
                 }

@@ -119,6 +119,7 @@ fn family(f: &Value) -> Family {
                         },
                         "histogram" => PValue::Histogram {
                             sample_count: m["count"].as_u64(),
+                            sample_count_float: None,
                             sample_sum: opt_float(&m["sum"]),
                             bucket: m["bucket"]
                                 .as_array()
@@ -126,6 +127,7 @@ fn family(f: &Value) -> Family {
                                     bs.iter()
                                         .map(|b| Bucket {
                                             cumulative_count: b["count"].as_u64(),
+                                            cumulative_count_float: None,
                                             upper_bound: opt_float(&b["upper"]),
                                         })
                                         .collect()

@@ -4,9 +4,9 @@
 //!
 //! - [`Family`] / [`Metric`] are client_model's `dto.MetricFamily` /
 //!   `dto.Metric`, restricted to what wg's collectors and the agents' text
-//!   exposition can hold (no exemplars, no native histograms, no float
-//!   counts); every proto2 optional that changes an encoding is an
-//!   `Option`.
+//!   exposition can hold (no exemplars, no native histograms; the text
+//!   parser's GAUGE_HISTOGRAM and float histogram counts are there); every
+//!   proto2 optional that changes an encoding is an `Option`.
 //! - [`registry`]: `Registry` (`Register`'s checks, `Gather` with
 //!   `processMetric`), `CounterVec` / `GaugeVec` / `Gauge`, const metrics,
 //!   `Gatherers` (merge + consistency checks), Go's error texts.
@@ -38,7 +38,8 @@ pub use registry::{
 use gocompat::http::server::Reply;
 use gocompat::http::{Answer, Body, Header};
 
-/// `dto.MetricType` (the five the text formats carry).
+/// `dto.MetricType` (the six the text parser makes: an agent's
+/// `# TYPE x gauge_histogram` is GAUGE_HISTOGRAM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MetricType {
     Counter,
@@ -46,6 +47,7 @@ pub enum MetricType {
     Summary,
     Untyped,
     Histogram,
+    GaugeHistogram,
 }
 
 impl MetricType {
@@ -57,6 +59,7 @@ impl MetricType {
             MetricType::Summary => "SUMMARY",
             MetricType::Untyped => "UNTYPED",
             MetricType::Histogram => "HISTOGRAM",
+            MetricType::GaugeHistogram => "GAUGE_HISTOGRAM",
         }
     }
 
@@ -68,6 +71,7 @@ impl MetricType {
             MetricType::Summary => 2,
             MetricType::Untyped => 3,
             MetricType::Histogram => 4,
+            MetricType::GaugeHistogram => 5,
         }
     }
 }
@@ -93,10 +97,12 @@ pub struct Quantile {
     pub value: Option<f64>,
 }
 
-/// `dto.Bucket` (classic buckets only).
+/// `dto.Bucket` (classic buckets only; the float count is the text
+/// parser's for a non-integer bucket line).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bucket {
     pub cumulative_count: Option<u64>,
+    pub cumulative_count_float: Option<f64>,
     pub upper_bound: Option<f64>,
 }
 
@@ -120,13 +126,15 @@ pub enum Value {
     },
     Histogram {
         sample_count: Option<u64>,
+        sample_count_float: Option<f64>,
         sample_sum: Option<f64>,
         bucket: Vec<Bucket>,
     },
 }
 
 impl Value {
-    /// The family type a metric of this value makes (processMetric).
+    /// The family type a metric of this value makes (processMetric); a
+    /// histogram value is also a GAUGE_HISTOGRAM family's.
     pub fn metric_type(&self) -> MetricType {
         match self {
             Value::Counter { .. } => MetricType::Counter,
