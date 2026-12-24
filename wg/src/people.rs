@@ -47,6 +47,7 @@ use crate::edge::{Clock, Edge};
 use crate::metrics::Metrics;
 use crate::resolver::dns_server;
 use crate::status;
+use crate::supervise;
 use crate::tunnel::{PeerConfig, Stack};
 use crate::vpndoc::{self, Doc};
 
@@ -338,9 +339,21 @@ impl Role {
             .listen_udp(53)
             .map_err(|_| "people: listening on 53/udp failed".to_string())?;
 
-        let mut tasks = JoinSet::new();
-        let (c, h) = (ctx.clone(), redirect_handler(metrics));
-        tasks.spawn(async move {
+        // D24: each sub-server runs under catch; a panic there is logged
+        // and counted with its name (`Err(task)` below), and the serve
+        // unwinds with `Counted` so its supervisor restarts it (and so
+        // every listener).
+        let dns = Arc::new(GuardedDns {
+            inner: dns,
+            metrics: metrics.clone(),
+        });
+        let mut tasks: JoinSet<Result<(), &'static str>> = JoinSet::new();
+        let (c, h, m) = (
+            ctx.clone(),
+            redirect_handler(metrics.clone()),
+            metrics.clone(),
+        );
+        tasks.spawn(caught("people_http_accept", async move {
             let local = l80.local_addr();
             let opts = http_options();
             let mut conns = JoinSet::new();
@@ -349,10 +362,21 @@ impl Role {
                 match l80.accept().await {
                     Ok(st) => {
                         let (remote, h, o) = (st.peer_addr(), h.clone(), opts.clone());
-                        conns.spawn(async move {
-                            server::serve_conn(st, remote.into(), local.into(), h, &o, Ctx::new())
+                        conns.spawn(supervise::guard(
+                            "people_http_conn",
+                            m.clone(),
+                            async move {
+                                server::serve_conn(
+                                    st,
+                                    remote.into(),
+                                    local.into(),
+                                    h,
+                                    &o,
+                                    Ctx::new(),
+                                )
                                 .await;
-                        });
+                            },
+                        ));
                     }
                     Err(_) => break,
                 }
@@ -364,9 +388,9 @@ impl Role {
             }
             // Go's Serve returned; its connections live until hs.Close.
             c.done().await;
-        });
+        }));
         let (c, d) = (ctx.clone(), dns.clone());
-        tasks.spawn(async move {
+        tasks.spawn(caught("people_dns_tcp", async move {
             let local = l53.local_addr();
             let _ = dns_server::serve_tcp(l53, d).await;
             if !c.is_done() {
@@ -374,24 +398,38 @@ impl Role {
                     "people: dns/tcp: accept tcp {local}: endpoint is in invalid state"
                 ));
             }
-        });
+        }));
         let c = ctx.clone();
-        tasks.spawn(async move {
+        tasks.spawn(caught("people_dns_udp", async move {
             let _ = dns_server::serve_udp(p53, dns).await;
             if !c.is_done() {
                 log::printf("people: dns/udp: EOF");
             }
-        });
+        }));
 
         loop {
             tokio::select! {
                 () = ctx.done() => break,
+                Some(r) = tasks.join_next() => {
+                    // A sub-server ended: normally only once ctx is done
+                    // (Go's goroutine returns); a panic is counted here
+                    // and the serve restarts.
+                    let task = match r {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(task)) => task,
+                        Err(_) => "people_serve",
+                    };
+                    supervise::note(task, metrics.as_deref());
+                    drop(l443);
+                    tasks.shutdown().await;
+                    supervise::rethrow_counted();
+                }
                 got = l443.accept() => match got {
                     Ok(st) => {
                         let (e, client) = (edge.clone(), *st.peer_addr().ip());
-                        tokio::spawn(async move {
+                        tokio::spawn(supervise::guard("people_edge", metrics.clone(), async move {
                             e.handle(st, vpndoc::BUILTIN_ID, client).await;
-                        });
+                        }));
                     }
                     Err(_) => {
                         // gVisor's error is never net.ErrClosed: Go waits
@@ -407,6 +445,37 @@ impl Role {
         drop(l443);
         tasks.shutdown().await;
         Ok(())
+    }
+}
+
+/// `fut` under catch: Err(`task`) when it panicked (a [`supervise::Counted`]
+/// panic is reported the same way: the serve restarts either way).
+async fn caught<F: std::future::Future<Output = ()>>(
+    task: &'static str,
+    fut: F,
+) -> Result<(), &'static str> {
+    supervise::catch(fut).await.map_err(|_| task)
+}
+
+/// The resolver with each query under catch (D24): a panicking query is
+/// logged and counted once (`people_dns`) and gets no answer; the
+/// servers go on.
+struct GuardedDns<H> {
+    inner: Arc<H>,
+    metrics: Option<Arc<Metrics>>,
+}
+
+impl<H: dns_server::Handler> dns_server::Handler for GuardedDns<H> {
+    async fn serve_dns(&self, req: crate::goport::dns::Msg, udp: bool) -> crate::goport::dns::Msg {
+        match supervise::catch(self.inner.serve_dns(req, udp)).await {
+            Ok(m) => m,
+            Err(p) => {
+                if !supervise::is_counted(&*p) {
+                    supervise::note("people_dns", self.metrics.as_deref());
+                }
+                supervise::rethrow_counted()
+            }
+        }
     }
 }
 

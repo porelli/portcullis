@@ -136,11 +136,18 @@ impl EdgeListeners {
     }
 }
 
+impl EdgeListeners {
+    /// Go's context ending: every listener closes (none is bound again).
+    pub fn close(&self) {
+        for (_, o) in std::mem::take(&mut self.lock().open) {
+            o.task.abort();
+        }
+    }
+}
+
 impl Drop for EdgeListeners {
     /// Go's context ending: every listener closes.
     fn drop(&mut self) {
-        for o in self.lock().open.values() {
-            o.task.abort();
-        }
+        self.close();
     }
 }

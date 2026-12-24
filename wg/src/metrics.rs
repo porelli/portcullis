@@ -217,8 +217,9 @@ impl EdgeCounters {
 }
 
 /// link.New's vectors and internal/link/metrics.go's descriptors (the
-/// peer collector itself is the link role's, Task 15).
-#[derive(Debug)]
+/// peer collector itself is the link role's, Task 15). A clone shares the
+/// counters (a restarted link role keeps the registered ones).
+#[derive(Debug, Clone)]
 pub struct LinkMetrics {
     pub rejected: Arc<CounterVec>,
     pub closed: Arc<CounterVec>,

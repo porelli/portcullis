@@ -34,6 +34,7 @@ use smoltcp::time::Instant;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
+use crate::supervise::{spawn_watched, Tripwire};
 use crate::tunnel::{Packets, Stack};
 
 pub use tcp::{DialError, TunnelListener, TunnelStream};
@@ -217,6 +218,9 @@ pub(crate) struct Shared {
     pub(crate) inner: Mutex<Inner>,
     pub(crate) kick: Notify,
     pub(crate) addr: Ipv4Addr,
+    /// test-hooks: the poll loop's next step panics (D24).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) panic_next: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -591,12 +595,28 @@ impl Net {
         cfg: NetConfig,
     ) -> Result<Net, NetError> {
         let seed = random_seed()?;
-        Ok(Net::with_seed(packets, addr, mtu, cfg, seed))
+        Ok(Net::with_seed(
+            packets,
+            addr,
+            mtu,
+            cfg,
+            seed,
+            Tripwire::new(),
+        ))
     }
 
-    fn with_seed(packets: Packets, addr: Ipv4Addr, mtu: u16, cfg: NetConfig, seed: u64) -> Net {
+    /// The poll task runs watched (D24): a panic trips `wire` with
+    /// `netstack` (the stack's wire: the role's supervisor rebuilds it).
+    fn with_seed(
+        packets: Packets,
+        addr: Ipv4Addr,
+        mtu: u16,
+        cfg: NetConfig,
+        seed: u64,
+        wire: Tripwire,
+    ) -> Net {
         let shared = Net::shared_with_seed(addr, mtu, cfg, seed);
-        let task = tokio::spawn(run(shared.clone(), packets));
+        let task = spawn_watched("netstack", wire, run(shared.clone(), packets));
         Net {
             shared,
             task: Mutex::new(Some(task)),
@@ -648,6 +668,8 @@ impl Net {
             inner: Mutex::new(inner),
             kick: Notify::new(),
             addr,
+            #[cfg(feature = "test-hooks")]
+            panic_next: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -696,10 +718,25 @@ impl Drop for Net {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+#[allow(clippy::panic)]
+fn test_hook_panic(sh: &Shared) {
+    if sh
+        .panic_next
+        .swap(false, std::sync::atomic::Ordering::SeqCst)
+    {
+        panic!("netstack test hook");
+    }
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn test_hook_panic(_sh: &Shared) {}
+
 async fn run(sh: Arc<Shared>, packets: Packets) {
     let Packets { mut rx, tx } = packets;
     let mut batch: Vec<Vec<u8>> = Vec::with_capacity(BATCH);
     loop {
+        test_hook_panic(&sh);
         let delay = {
             let mut g = lock(&sh.inner);
             if g.closed {
@@ -738,8 +775,26 @@ impl Stack {
         // Before the packets are taken: a refusal leaves the stack as it was.
         let seed = random_seed()?;
         let packets = self.packets().ok_or(NetError::AlreadyAttached)?;
-        let net = Net::with_seed(packets, self.address(), self.mtu(), cfg, seed);
+        let net = Net::with_seed(
+            packets,
+            self.address(),
+            self.mtu(),
+            cfg,
+            seed,
+            self.wire().clone(),
+        );
         self.set_net(net).map_err(|_| NetError::AlreadyAttached)
+    }
+
+    /// test-hooks: the netstack's poll loop panics at its next step (D24).
+    #[cfg(feature = "test-hooks")]
+    pub fn panic_netstack_next(&self) {
+        if let Some(n) = self.net() {
+            n.shared
+                .panic_next
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            n.shared.kick();
+        }
     }
 
     fn netstack(&self) -> Result<&Net, NetError> {

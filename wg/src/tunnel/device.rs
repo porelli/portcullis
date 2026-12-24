@@ -30,6 +30,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
+use crate::supervise::{spawn_watched, Tripwire};
+
 use super::keys::key_string;
 use super::peers::{validate, IdxEntry, PeerConfig, PeerInfo, Table};
 use super::ratelimit::{HandshakeLoad, Ratelimiter};
@@ -697,6 +699,8 @@ pub struct Stack {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// The role's netstack once attached (netstack::Stack::attach_netstack).
     net: OnceLock<crate::netstack::Net>,
+    /// Tripped by a loop (or the netstack) that panicked (D24).
+    wire: Tripwire,
 }
 
 impl fmt::Debug for Stack {
@@ -734,15 +738,21 @@ impl Stack {
         let (in_tx, in_rx) = mpsc::channel(QUEUE);
         let (out_tx, out_rx) = mpsc::channel(QUEUE);
         let shared = Arc::new(Shared::new(secret, mtu, Sockets { v4, v6 }, in_tx));
+        let wire = Tripwire::new();
+        let watched = |task| (task, wire.clone());
         let mut tasks = Vec::new();
         if has_v4 {
-            tasks.push(tokio::spawn(recv_loop(shared.clone(), Family::V4)));
+            let (t, w) = watched("tunnel_recv");
+            tasks.push(spawn_watched(t, w, recv_loop(shared.clone(), Family::V4)));
         }
         if has_v6 {
-            tasks.push(tokio::spawn(recv_loop(shared.clone(), Family::V6)));
+            let (t, w) = watched("tunnel_recv");
+            tasks.push(spawn_watched(t, w, recv_loop(shared.clone(), Family::V6)));
         }
-        tasks.push(tokio::spawn(outbound_loop(shared.clone(), out_rx)));
-        tasks.push(tokio::spawn(timer_loop(shared.clone())));
+        let (t, w) = watched("tunnel_send");
+        tasks.push(spawn_watched(t, w, outbound_loop(shared.clone(), out_rx)));
+        let (t, w) = watched("tunnel_timers");
+        tasks.push(spawn_watched(t, w, timer_loop(shared.clone())));
         Ok(Stack {
             shared,
             public: public.to_bytes(),
@@ -754,7 +764,20 @@ impl Stack {
             })),
             tasks: Mutex::new(tasks),
             net: OnceLock::new(),
+            wire,
         })
+    }
+
+    /// The wire the stack's loops and its netstack trip when one of them
+    /// panics (D24: the role's supervisor rebuilds the role).
+    pub fn wire(&self) -> &Tripwire {
+        &self.wire
+    }
+
+    /// Waits until a loop or the netstack panicked: that task's name
+    /// (`tunnel_recv`, `tunnel_send`, `tunnel_timers`, `netstack`).
+    pub async fn failed(&self) -> &'static str {
+        self.wire.wait().await
     }
 
     /// The netstack MTU (Go `Config.MTU`, 0 = 1280).

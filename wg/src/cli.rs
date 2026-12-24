@@ -193,16 +193,62 @@ pub fn run(
                     let _ = writeln!(stderr, "wg: {e}");
                     2
                 }
-                Ok(_) => {
-                    // The service is Task 18: refuse rather than pretend.
-                    let _ = stderr.write_all(b"wg: run: not ported yet\n");
-                    1
-                }
+                Ok(cfg) => serve_until_signal(cfg, stderr),
             }
         }
         c => {
             let _ = write!(stderr, "wg: unknown command {}\n{USAGE}", quote_bytes(c));
             2
+        }
+    }
+}
+
+/// Go's `run`: `signal.NotifyContext(SIGTERM, SIGINT)` + `serve`, exit 0
+/// once a signal ended the run (Go's `serve` returns nil then). A runtime
+/// or signal handler that can't be set up, or a serve start error, is exit
+/// 1 with `wg: <error>`. The panic hook prints nothing: every panic wg
+/// recovers is logged by its supervisor with a fixed line (D24), and a
+/// panic message never reaches the log.
+fn serve_until_signal(cfg: config::Config, stderr: &mut dyn Write) -> i32 {
+    std::panic::set_hook(Box::new(|_| {}));
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            let _ = writeln!(stderr, "wg: runtime: {e}");
+            return 1;
+        }
+    };
+    let res = rt.block_on(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).map_err(|e| format!("signal: {e}"))?;
+        let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("signal: {e}"))?;
+        let state = crate::serve::start_state(cfg, crate::serve::Hooks::production())?;
+        let shutdown = Box::pin(async move {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
+        });
+        let h = crate::serve::serve_with(
+            state,
+            crate::serve::Listeners {
+                shutdown,
+                metrics: None,
+            },
+        );
+        let _ = h.await;
+        Ok::<(), String>(())
+    });
+    // Tasks still running (a connection's) end with the runtime.
+    rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    match res {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(stderr, "wg: {e}");
+            1
         }
     }
 }

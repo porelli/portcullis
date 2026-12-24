@@ -240,6 +240,8 @@ pub struct Edge {
     budget: budget::Budget,
     headers: headers::HeaderPool,
     stage: headers::HeaderStage,
+    /// D24: where a connection's panic is counted.
+    panics: std::sync::OnceLock<Arc<crate::metrics::Metrics>>,
     #[cfg(feature = "test-hooks")]
     header_hook: Mutex<Option<HeaderHook>>,
     #[cfg(feature = "test-hooks")]
@@ -316,6 +318,7 @@ impl Edge {
             budget: budget::Budget::new(limits.splice_budget),
             headers: headers::HeaderPool::new(limits.header_pool),
             stage: headers::HeaderStage::new(limits.header_stage),
+            panics: std::sync::OnceLock::new(),
             #[cfg(feature = "test-hooks")]
             header_hook: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
@@ -407,6 +410,17 @@ impl Edge {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         hook.is_none_or(|h| h())
+    }
+
+    /// D24: count a gateway connection's panic in `m` (`wg_panics_total`,
+    /// task `edge_conn`; logged once, the edge keeps serving).
+    pub fn count_panics_in(&self, m: Arc<crate::metrics::Metrics>) {
+        let _ = self.panics.set(m);
+    }
+
+    /// Where a gateway connection's panic is counted (None: logged only).
+    pub fn panic_metrics(&self) -> Option<Arc<crate::metrics::Metrics>> {
+        self.panics.get().cloned()
     }
 
     /// Counts on `counters` (wg's registered vectors, `Metrics::edge_counters`).
@@ -597,7 +611,10 @@ impl Edge {
                 Ok((c, _)) => {
                     let e = self.clone();
                     let id = id.clone();
-                    tokio::spawn(async move { e.serve_gateway(c, &id, port).await });
+                    let m = self.panics.get().cloned();
+                    tokio::spawn(crate::supervise::guard("edge_conn", m, async move {
+                        e.serve_gateway(c, &id, port).await;
+                    }));
                 }
                 Err(_) => tokio::time::sleep(ACCEPT_RETRY).await,
             }

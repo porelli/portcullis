@@ -13,8 +13,8 @@
 # Fail closed: no test file, no table or zero tests found is a failure.
 # A Rust cell with the word TODO or PARTIAL (a test not ported yet, or
 # ported in part: `PARTIAL (Task N: what is missing)`) is listed; with
-# --strict (or PORTING_STRICT=1) each one fails — CI switches to strict
-# once every task is in (Task 20).
+# --strict (or PORTING_STRICT=1) each one fails — CI runs wg strict since
+# its Task 18 (wg-rust.sh scripts).
 # CI enroll-rust (enroll); later wg (the forwarder's Go is gone).
 set -euo pipefail
 strict="${PORTING_STRICT:-0}"

@@ -20,7 +20,8 @@
 #              decompresses to its MANIFEST.json sha256 / length) and
 #              vectors_budget (tests/vectors ≤ 25 MiB, spec D21) must run.
 #   scripts    rust-toolchains-match.sh, gocompat-copies.sh,
-#              porting-go-tests.sh wg.
+#              porting-go-tests.sh --strict wg (every Go test mapped, no
+#              TODO / PARTIAL row).
 #   image      wg/Dockerfile.rust with BuildKit (wg/ is also the Go image's
 #              context: Dockerfile.rust.dockerignore), then wg-image.sh
 #              (User 10006:10006, Entrypoint ["/wg"], Cmd ["run"], only /wg
@@ -54,7 +55,7 @@ case "$stage" in
   scripts)
     bash "$ci/rust-toolchains-match.sh"
     bash "$ci/gocompat-copies.sh"
-    bash "$ci/porting-go-tests.sh" wg
+    bash "$ci/porting-go-tests.sh" --strict wg
     ;;
   image)
     docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg

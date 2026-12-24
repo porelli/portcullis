@@ -58,7 +58,7 @@ wg_need hardening 'rust-hardening.sh" deny wg'
 wg_need hardening 'rust-hardening.sh" locks wg'
 wg_need hardening 'rust-hardening.sh" seeds wg'
 wg_need crate 'rust-crate-check.sh" wg'
-wg_need scripts 'porting-go-tests.sh" wg'
+wg_need scripts 'porting-go-tests.sh" --strict wg'
 wg_need scripts 'rust-toolchains-match.sh"'
 wg_need scripts 'gocompat-copies.sh"'
 wg_need image "docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg"

@@ -325,6 +325,12 @@ impl Link {
     /// by it and by the document the last [`Link::reload`] applied (none
     /// yet: every CONNECT refused, status "link.json: not read yet").
     pub fn new(stack: Arc<dyn LinkStack>, doc: DocSource) -> Link {
+        Link::with_metrics(stack, doc, LinkMetrics::new())
+    }
+
+    /// [`Link::new`] counting on `metrics` (a restarted link role's: the
+    /// registered vectors stay the same).
+    pub fn with_metrics(stack: Arc<dyn LinkStack>, doc: DocSource, metrics: LinkMetrics) -> Link {
         Link {
             inner: Arc::new(Inner {
                 stack,
@@ -336,7 +342,7 @@ impl Link {
                     next_id: 0,
                     limits: Limits::default(),
                 }),
-                metrics: LinkMetrics::new(),
+                metrics,
                 panics: OnceLock::new(),
                 #[cfg(feature = "test-hooks")]
                 panic_next: std::sync::atomic::AtomicBool::new(false),
