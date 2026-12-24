@@ -68,6 +68,7 @@ var oracleInPackage = map[string]string{
 	"expfmt_parse":         "internal/link",
 	"agent_tls":            "internal/link",
 	"agent_gather":         "internal/link",
+	"edge_admission":       "internal/edge",
 }
 
 // committedGocompat is the shared crate's vector directory, from wg/

@@ -54,6 +54,10 @@ pub(crate) fn new_socket(rx: usize, tx: usize) -> tcp::Socket<'static> {
     s.set_timeout(Some(smoltcp::time::Duration::from_secs(
         TCP_TIMEOUT.as_secs(),
     )));
+    // gVisor's endpoints start without Nagle (the delay option off,
+    // tcp/endpoint.go:902-905; wireguard-go's netstack never turns the
+    // stack's TCPDelayEnabled on): a tunnel stream sends at once, as Go's.
+    s.set_nagle_enabled(false);
     s
 }
 
@@ -173,5 +177,20 @@ impl Pool {
             inner.orphan(h, true);
         }
         self.notify.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Fix round 4, M3: gVisor's TCP endpoints start with the delay option
+    // off (no Nagle: endpoint.go:902-905 sets it only when the stack's
+    // TCPDelayEnabled is on, which wireguard-go's netstack never sets),
+    // so every socket of a stack (accepted and dialled) sends at once, as
+    // Go's tunnel streams do. smoltcp's default is Nagle on.
+    #[test]
+    fn sockets_send_without_nagle() {
+        assert!(!new_socket(RX_BUFFER, TX_BUFFER).nagle_enabled());
     }
 }

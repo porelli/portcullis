@@ -89,6 +89,9 @@ fn seeds_reach_every_path() {
         resolver_rewritten,
         agent_read,
         agent_merged,
+        edge_headers,
+        edge_admitted,
+        edge_swap_refused,
     } = got;
     for (what, n) in [
         ("fragments_fed", fragments_fed),
@@ -107,6 +110,9 @@ fn seeds_reach_every_path() {
         ("resolver_rewritten", resolver_rewritten),
         ("agent_read", agent_read),
         ("agent_merged", agent_merged),
+        ("edge_headers", edge_headers),
+        ("edge_admitted", edge_admitted),
+        ("edge_swap_refused", edge_swap_refused),
     ] {
         assert!(n > 0, "no seed reaches {what}: {got:?}");
     }

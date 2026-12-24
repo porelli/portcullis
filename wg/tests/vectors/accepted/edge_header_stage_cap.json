@@ -1,0 +1,44 @@
+{
+  "class": "edge-header-stage-cap",
+  "rule": "a gateway connection that passed Go's provider cap when the header stage (the connections waiting for a header permit or holding one) has no place for it: header_stage places in all (2048 by default, a hard bound), a reserve of min(16, header_stage / 94) per edge provider taken first, the rest shared and drawn on only once the provider's reserve is spent. Go has no such bound: it allocates the connection's reader and reads its header (here a valid one from a device of the provider: Go admits it). Rust refuses it at once, right after the provider cap and before the document read, port and gateway checks: reject busy (Go's accept-stage label, counted rejected{provider,busy}), SO_LINGER 0 (an RST, Go's close at the accept stage), nothing read, nothing waits, nothing sent to Traefik, the stage's count unchanged. Each case holds connections that never send a header (held: [provider, count], all still at the stage), then connects once more as connect with the PROXY header naming header. The fixture is tests/edge_headers.rs's doc(): providers hs (9001, device 100.64.0.7 alice), tm (9002, 10.50.0.1 carol), yy (9004, 10.52.0.1 kim), the header timeout 4 s; replayed by tests/edge_headers.rs::deny_side_header_stage_cap_pinned, which requires every case's answer exactly. not_refused: the boundary, where Rust admits as Go does (another provider below its reserve).",
+  "cases": [
+    {
+      "name": "provider_past_its_reserve_and_the_shared_places",
+      "header_stage": 94,
+      "held": [["hs", 48]],
+      "connect": "hs",
+      "header": "100.64.0.7:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "busy", "close": "rst", "reply": ""}
+    },
+    {
+      "name": "second_provider_past_its_reserve_shared_taken_by_another",
+      "header_stage": 94,
+      "held": [["hs", 48], ["tm", 1]],
+      "connect": "tm",
+      "header": "10.50.0.1:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "busy", "close": "rst", "reply": ""}
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "another_provider_through_its_reserve",
+      "header_stage": 94,
+      "held": [["hs", 48]],
+      "connect": "tm",
+      "header": "10.50.0.1:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    },
+    {
+      "name": "the_flooding_provider_once_a_place_is_back_is_as_go",
+      "header_stage": 94,
+      "held": [["hs", 47]],
+      "connect": "hs",
+      "header": "100.64.0.7:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    }
+  ]
+}

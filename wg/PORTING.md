@@ -48,7 +48,7 @@ and starved the real-clock tests in the same file.
 | internal/tunnel: `GenerateKey`, `PublicKeyOf`, `KeyString` | `tunnel::{generate_key, clamp, public_key_of, key_string, RngError, KeyError}` (`PublicKeyOf`'s panic → `KeyError`, D23) | `tests/cli.rs::tunnel_keys`, `keypair_never_logs`, `cli_vectors` (keypair / genkey shapes); `tests/tunnel.rs::test_keys` |
 | internal/tunnel: `Config`, `PeerConfig`, `Stack`, `New`, `SyncPeers` (+ `resyncLocked`: our sync can't fail half-way, so there is nothing to resync), `Handshakes`, `PeerStat`, `PeerStats`, `PublicKey`, `Close`; wireguard-go's `device` + `conn.NewDefaultBind` under them (W5, table "Device loop" below) | `tunnel::{Stack, StackConfig, PeerConfig, PeerInfo, PeerStat, Packets}` (`Stack::{new, sync_peers, handshakes, peer_stats, peers, public_key, address, listen_port, packets, close}`), `tunnel::{route_inbound, route_outbound, truncate_to_second, bind_pair_with, open_udp, message_type, Bound, Family, OpenError}`, `tunnel::{HandshakeLoad, Ratelimiter, UNDER_LOAD_MESSAGES}` (wireguard-go's `IsUnderLoad` and ratelimiter package); files `src/tunnel/{device,peers,ratelimit,routing,stats}.rs`. Go's IPv4 and port-range refusals in `New` / `SyncPeers` are the types (`Ipv4Addr`, `u16`). `ListenTCP` / `ListenUDP` / `DialTCP` / `Net`: Task 9 on `packets()` | `tests/tunnel.rs` (25 tests); the client `tests/support/client.rs` (the same noise crate: a cross-check, not an independent client) |
 | internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool,reasm,closing}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, half-open limits, the D12 cap and buffer budget), 16 KiB buffers (link dials 8 KiB), IP fragmentation up to 8192 bytes and reassembly (one incomplete datagram per source, four in all, 4 s, poisoned keys 30 s, bounded per peer), every packet with IP options dropped, every TCP fragment dropped, the close-with-unread reset, the reset of data after a full close, dial failure on ICMP unreachable, no start without randomness. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`, and fix round 1's 17: budget, close reset / FIN, timeout without RST, UDP 4096 both ways, reassembly slots, split header, half-open flood / per port / expiry, each `DialError`, device gone, ICMP limiter; fix round 2's 8: reassembly flood, reassembly beyond 8192 bytes, half-open per source over ports, no randomness, listener-close reset through the filter, data after close, out of window after close, and the ICMP limiter's fixed-clock unit test; fix round 3: `fragment_validity_follows_gvisor`, `reassembly_past_65515_never_panics`, `reasm::tests::{holes_follow_gvisor, ranges_counts_separate_data}`, the surface test's canary re-probe of answers Go gave and Rust didn't and its canary after the named probes (failing as "transport lost" when the tunnel or the netstack is gone); fix round 4: `fragment_past_bound_poisons_key`, `fourth_range_poisons_key`, `source_limit_poisons_key`, `timed_out_key_is_tombstoned`, `ip_options_dropped`, `fragment_with_ip_options_poisons_key`, `poison_flood_never_blocks_other_peers`, `reasm::tests::{poison_lasts_30s_and_renews, expired_slot_becomes_tombstone, full_source_is_blocked, one_peer_flood_never_fills_table, full_table_blocks_only_the_new_source, blocks_past_the_exact_table_use_buckets, refuse_poisons}`, and the surface test failing on any answer it can't credit to a probe); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 156 named probes) |
-| internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
+| internal/edge (`New`, `Limits`, `Run`, `Revalidate`, `ServeProvider`, `serveGateway`, `Handle`, `forward`, `reject`, `relieve`, `takeProvider` / `takeClient` / `takeUser`, `session`, `recheck`, `splice`, `bufConn`, `Reasons`, `CloseReasons`, `Default*`), `edgeListeners` (main.go) | `edge` (`Edge`, `Limits` (`from_config`), `DocSource`, `Clock`, `EdgeCounters` (metrics.rs: the one declaration of Go's three vectors), `run`, `revalidate`, `relieve`, `serve_provider`, `handle`, `sessions`), `edge::admit` (`admit`, `gateway_ingress`, `header_client`, `Admission`, `SessionFacts` — private fields, `admit` its only constructor —, `Ingress`, `Reason`), `edge::recheck` (`recheck`, `CloseReason`), `edge::caps` (RAII `Held`, `heaviest`), `edge::session`, `edge::splice` (`dial_traefik(&SessionFacts, …)` and `write_header` pub(crate), `Splice`, `SPLICE_BUFFER`), `edge::budget` (Rust only: `Budget` (`admit`), the `Ledger` (`take`, `release`), `Caps`, `Kind`, `PersonKey`, `Tenant`, RAII `Slot`, `EDGE_SPLICE_BUDGET`, `SLOT_BYTES`, `PROVIDER_RESERVE`, `RESERVE_PROVIDERS`, `PERSON_SHARE`, `PROVIDER_SHARE`), `edge::headers` (Rust only: `HeaderPool` (`acquire`, `acquire_entered`, `try_take`), RAII `Permit`, `Wait`, `Counts`, `HeaderStage` (`try_enter`), RAII `Entry`, `HEADER_BUFFER`, `HEADER_POOL`, `HEADER_RESERVE`, `HEADER_RESERVE_PROVIDERS`, `HEADER_STAGE_CAP`, `HEADER_STAGE_RESERVE`; `Limits::header_pool`, `Limits::header_stage`), `splice::go_keepalive`, test-hooks `edge::hooks::{gateway_bytes, frame_sizes}` (the fuzz target; the memory sum's sizes) and `Edge::{set_header_hook, set_socket_hook, set_header_hold}`; `edge_listeners` (`EdgeListeners::{new, sync, err, open}`) | `tests/edge.rs` (`edge_admission_vectors`: 111 cases of Go's oracle `internal/edge/oracle_test.go`, outcome, reason, close kind, Traefik's header and payload, reply, document reads; `proxy_header_split_at_every_byte`, `doc_replaced_mid_admission`, `dial_failure_uncounted`, `gateway_reject_is_rst`, `tunnel_reject_rst_with_unread_fin_after_read`, `caps_under_concurrent_accept`, `splice_32k_half_close`, `edge_listeners_follow_the_document`, the edge_test.go ports), `tests/edge_recheck.rs` (recheck_test.go's ports, `pressure_tie_break_matches_go`, `closed_counted_before_close`), `tests/edge_budget.rs` (the session buffer slots: the reserves, pressure and shares, the `busy` refusal, the built-in path), `tests/edge_headers.rs` (the header pool: the bound, the reserve, `slow_header` at the timeout, the hand-off; the header stage's cap: `busy` past it, the reserve, the bound, the count back on every path, the `edge_header_stage_cap.json` pin; TCP_NODELAY and keepalive on both legs), `tests/edge_memory.rs` (the futures' sizes pinned; the ignored Linux RSS measurement), `tests/edge_duplex.rs` (no circular wait), `tests/edge_count_order.rs` (N2: no close counted before `accepted`; m2: relief sees only accepted sessions), `edge::splice::tests`, `edge::budget::tests` (incl. the seeded simulation), `edge::headers::tests`, `netstack::pool::tests::sockets_send_without_nagle`, the compile-fail doc tests `traefik_reachable_only_through_admit` (src/edge/admit.rs), fuzz target `edge_inbound`; vector `edge_admission.json` |
 | internal/people | `people` — TODO (Task 11) | |
 | miekg/dns v1.1.74, the subset internal/resolver uses (D19, hand port, section "DNS codec" below): `Msg` (`Unpack`, `Pack` / `PackBuffer` with and without compression, `Len`, `Copy`, `SetQuestion`, `SetReply`, `SetRcode`, `IsEdns0`, `IsTsig`, `Truncate`), `MsgHdr`, `Question`, `RR_Header`, every `TypeToRR` type (80, generated unpack / pack / len), RFC 3597 unknown types, `OPT` + every EDNS0 option, SVCB / HTTPS values, APL, NSEC bitmaps, `RR.String()` / `OPT`'s pseudosection, `Fqdn` / `IsFqdn` | `goport::dns` (`Msg`, `MsgHdr`, `Question`, `Rr` = `Typed { spec, fields }` / `Unknown`, `RrHeader`, `TypeSpec` + `TYPES`, `Kind`, `Val`, `Opt`, `EdnsOpt`, `SvcbKv`, `AplPrefix`, `fqdn`, `is_fqdn`); files `src/goport/dns/{mod,msg,rr,rdata,compress,string,truncate,edns}.rs` | `tests/dns_codec.rs` (`dns_codec_vectors`, `dns_string_vectors`, `hickory_parses_every_emitted_message`); vectors `dns_codec.json` (4819 messages: unpack, header, sections, EDNS, Len, pack, Copy, compressed pack, repack, Truncate at 0 / 511 / 512 / 513 / 1232 / 4096 and random sizes; + 34 SetQuestion and 279 SetRcode rows), `dns_string.json` (1942 messages' `String()`) from `internal/resolver/oracle_test.go`; fuzz target `dns_codec` |
 | internal/resolver (`Rewriter`, `InScope`, `Rewrite`, `rewriteSection`, `Forwarder`, `Exchange`, `ServeDNS`, `ServerAddrs` with `Get` / `Refresh` / `Run`); miekg/dns v1.1.74's server (`ServeUDP` / `ServeTCP` loops, `serveDNS`, `DefaultMsgAcceptFunc`, `SetRcodeFormatError`, `WriteMsg`) and client (`Client.ExchangeContext` with `Timeout`, UDP / TCP, id matching, TSIG without secrets) as the resolver runs them | `resolver` (`Rewriter`, `Forwarder`, `RewriterFn`, `udp_size`, `ServerAddrs`, `EVERY`, `RETRY`, `BUDGET`, `DEFAULT_TIMEOUT`; `dns_server` = `resolver::server`: `serve_udp`, `serve_tcp`, `Handler`, `PacketConn` / `Listener` (tunnel and tokio sockets), `accept`, `request`, `reply_bytes`, `handle`; `resolver::client::exchange`), `goport::dns::{raw_header, RawHeader, write_msg_no_secret}`; files `src/resolver/{mod,rewrite,forward,client,server,server_addrs}.rs`, `src/goport/dns/tsig.rs` (section "People resolver" below) | `tests/resolver.rs` (`resolver_rewrite_vectors`, `truncate_at_boundary_vectors`, `resolver_server_vectors`, `budget_10s_3s_per_exchange`, `tcp_query_cap_128`, `tcp_read_and_idle_timeouts`, `accept_before_unpack_and_formerr_from_partial`, `dns_over_the_tunnel`, `tsig_then_rrsig_skips_truncation`, `serve_udp_waits_for_in_flight_answers`); vectors `resolver_rewrite.json` (515 rewrites over 6 configurations, 110 at truncation boundaries, 120 `InScope` names), `resolver_server.json` (194 server cases on real sockets, 16 at a time) from `internal/resolver/resolver_oracle_test.go`; fuzz target `resolver_inbound` |
@@ -68,24 +68,24 @@ Rust column `TODO` until its task ports it.
 | `TestDiffharnessClock` | n/a: diffharness hook test |
 | `TestDiffharnessClockFatal` | n/a: diffharness hook test |
 | `TestOracleInPackage` | n/a: oracle helper not linked into the binary |
-| `TestEdgeAcceptRules` | TODO |
-| `TestEdgeBuiltinHandle` | TODO |
-| `TestEdgeGatewayClaimsBuiltinAddress` | TODO |
-| `TestEdgeNoDocDeniesAll` | TODO |
-| `TestEdgeCaps` | TODO |
-| `TestEdgeConcurrentClose` | TODO |
-| `TestEdgeDocNilClosesAll` | TODO |
-| `TestEdgeIdleDeadline` | TODO |
-| `TestEdgeLifetimeCap` | TODO |
-| `TestEdgePressureEvictsHeaviestIdle` | TODO |
-| `TestEdgeReassignedAddressCloses` | TODO |
-| `TestEdgeReboundClosesOldIngress` | TODO |
-| `TestEdgeRevokedMidConnection` | TODO |
-| `TestEdgeRunTicks` | TODO |
-| `TestEdgeStaleByClockCloses` | TODO |
-| `TestEdgeUserCap` | TODO |
-| `TestEdgeValidConnectionStaysOpen` | TODO |
-| `TestEdgeValidUntilClosesAndRejects` | TODO |
+| `TestEdgeAcceptRules` | `tests/edge.rs::test_edge_accept_rules` |
+| `TestEdgeBuiltinHandle` | `tests/edge.rs::test_edge_builtin_handle` |
+| `TestEdgeGatewayClaimsBuiltinAddress` | `tests/edge.rs::test_edge_gateway_claims_builtin_address` |
+| `TestEdgeNoDocDeniesAll` | `tests/edge.rs::test_edge_no_doc_denies_all` |
+| `TestEdgeCaps` | `tests/edge.rs::test_edge_caps` |
+| `TestEdgeConcurrentClose` | `tests/edge_recheck.rs::test_edge_concurrent_close` |
+| `TestEdgeDocNilClosesAll` | `tests/edge_recheck.rs::test_edge_doc_nil_closes_all` |
+| `TestEdgeIdleDeadline` | `tests/edge_recheck.rs::test_edge_idle_deadline` |
+| `TestEdgeLifetimeCap` | `tests/edge_recheck.rs::test_edge_lifetime_cap` |
+| `TestEdgePressureEvictsHeaviestIdle` | `tests/edge_recheck.rs::test_edge_pressure_evicts_heaviest_idle` |
+| `TestEdgeReassignedAddressCloses` | `tests/edge_recheck.rs::test_edge_reassigned_address_closes` |
+| `TestEdgeReboundClosesOldIngress` | `tests/edge_recheck.rs::test_edge_rebound_closes_old_ingress` |
+| `TestEdgeRevokedMidConnection` | `tests/edge_recheck.rs::test_edge_revoked_mid_connection` |
+| `TestEdgeRunTicks` | `tests/edge_recheck.rs::test_edge_run_ticks` |
+| `TestEdgeStaleByClockCloses` | `tests/edge_recheck.rs::test_edge_stale_by_clock_closes` |
+| `TestEdgeUserCap` | `tests/edge.rs::test_edge_user_cap` |
+| `TestEdgeValidConnectionStaysOpen` | `tests/edge_recheck.rs::test_edge_valid_connection_stays_open` |
+| `TestEdgeValidUntilClosesAndRejects` | `tests/edge_recheck.rs::test_edge_valid_until_closes_and_rejects` |
 | `TestAgentMetricsRelabelled` | `tests/agent.rs::agent_metrics_relabelled`: the agent part (relabelling, the forged `server` series dropped, only `portcullis_agent_*` kept, `wg_link_agent_scrape_ok`); its `wg_link_peer_*` assertions come with Task 15's Link collectors (+ `agent_gather_vectors`, `agent_forgery_vectors`) |
 | `TestBadDocMeansNoPeers` | TODO |
 | `TestControlConnectRules` | TODO |
@@ -733,6 +733,197 @@ answers; a stale pin fails).
   makes P-256 keys only. *Pinned:* `accepted/agent_tls_client_key.json`
   (3 cases).
 
+Task 10 (the edge):
+
+- **`edge-stale-ingress`** (Task 10, security review fix): a gateway
+  connection whose document is replaced between the PROXY header read and
+  `forward` (the two document reads) so that the listener's provider is
+  re-slotted to another edge port or its gateway moved.
+  - *Go:* checks the port and gateway only against the first document;
+    `forward` checks the second for expiry, ranges, freshness and the
+    device map only, so it admits on the old ingress and the next
+    `Revalidate` closes it (`rebound`), after bytes reached Traefik.
+  - *Rust:* `admit` runs `gateway_ingress` again against the document it
+    was handed (after Go's own checks, so every Go reject keeps its label):
+    `wrong_port` / `wrong_gateway`, a plain close (FIN) like `forward`'s
+    other rejects, nothing reaches Traefik. A provider removed stays Go's
+    `outside_ranges`; a change that leaves this provider's port and
+    gateway alone (`replaced_reassigned`) still admits. Also, once a
+    session is registered `forward` reads the document once more and runs
+    `recheck` on it before the PROXY header is written to Traefik (fix
+    round 1, M3: the dial and the header write are split): a change
+    landing during the dial is closed (`closed{rebound}` etc., counted
+    after `accepted` as before) and Traefik sees a connection that closes
+    with no byte. A failed header write is still uncounted, as Go's. That
+    third read is why the replay allows Go's `doc_reads` + 1 on admitted
+    cases.
+  - *Why:* stricter than Go (never admits what Go rejects); a provider
+    moved or removed must not keep its old listener for even one
+    connection.
+  - *Pinned:* `tests/vectors/accepted/edge_stale_ingress.json`
+    (`replaced_reslotted` → `wrong_port`, `replaced_gateway_moved` →
+    `wrong_gateway`, Go's recorded outcome `admit` with each), replayed by
+    `tests/edge.rs::edge_admission_vectors` (which requires every pinned
+    case to be met); `stale_ingress_refused_after_header` and
+    `swap_during_dial_closes_before_splice`; fuzz target `edge_inbound`'s
+    `swap` byte. The other 109 cases of `edge_admission.json` match Go's
+    outcome, reason, close kind, header, payload and reply exactly.
+  - *Counts (fix round 2, N2):* the session is in the table while its
+    header goes out, before `accepted` is counted; a close landing then
+    (this recheck, or a `Revalidate` / relief running meanwhile) is kept
+    by the session (`Session::close_for`) and counted only after
+    `accepted` (`Session::accept`), and dropped uncounted when the header
+    write fails: Go's counts in every interleaving (Go registers the
+    session after the header write, so it counts nothing before
+    `accepted` and nothing for a failed write). A session closed before
+    its header gets none (M3) but is counted `accepted` + `closed{r}`, as
+    Go's would be after its next `Revalidate`. Tests
+    `tests/edge_count_order.rs` (`close_during_header_counts_after_accepted`,
+    `close_during_failed_header_counts_nothing`, driven by the test-hooks
+    header hook). Relief likewise (fix round 5, m2): `relieve` picks the
+    heaviest user and its victims among *accepted* sessions only
+    (`Session::is_accepted`), Go's table; a session still in its header
+    write is neither counted toward its user nor closed
+    (`relief_sees_only_accepted_sessions`; RED before: bob's two
+    not-yet-accepted sessions made him the heaviest, alice's idle one
+    stayed open).
+- **`edge-session-buffers`** (Task 10 fix round 3, Alternative A,
+  "Edge memory"): a connection that passed every Go check (the user cap
+  last) when the edge's session buffer budget has no slot for it.
+  - *Go:* admits it (two 32 KiB buffers more, no bound).
+  - *Rust:* rejects it `busy` (Go's label, counted
+    `rejected{provider,busy}`), a plain close like `forward`'s other
+    rejects, before the dial: nothing reaches Traefik. Only then: with
+    its provider's reserve spent (16 slots), every shared slot taken
+    (2048), or under pressure (1024 shared taken) its provider at 512
+    shared slots or its person at 128. At the default caps a provider
+    alone is refused only past Go's own provider cap (it reaches 1040),
+    and a person alone only past Go's user cap (144 > 128): this needs
+    several providers' sessions together.
+  - *Never:* an admitted session is never delayed, made to give a buffer
+    back or closed for memory (no wait, no yield, no eviction), so every
+    `pressure` close is Go's `relieve`'s. Fix round 2's
+    `edge-buffer-pressure` class (closes for buffers) is gone.
+  - *Pinned:* `tests/edge_budget.rs`
+    (`a_spent_budget_refuses_busy_until_a_session_ends`,
+    `a_budget_without_slots_refuses_every_session`,
+    `a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full`),
+    `edge::budget::tests`. Go's 111 admission cases still match
+    (`edge_admission_vectors`, default budget).
+- **`edge-header-pool`** (Task 10 fix round 4, I1, "Edge memory"): a
+  gateway connection that passed Go's accept-stage checks (the provider
+  cap's `busy`, `no_doc`, `wrong_port`, `wrong_gateway`) when the header
+  readers' pool (`HEADER_POOL` 1024 permits of 4096 bytes, a reserve of
+  `HEADER_RESERVE` 8 per edge provider, 648 shared) has no permit for it.
+  - *Go:* allocates its 4096-byte bufio reader at once and reads the
+    header within the header timeout (bounded only by the provider cap:
+    4 MiB a full provider, 188 MiB with all 47 edge ports full).
+  - *Rust:* the connection waits for a permit holding no reader (FIFO,
+    per provider and overall, one waiter woken per freed permit), inside
+    the same deadline as Go's read (it starts where Go's
+    `SetReadDeadline` does, after the gateway checks; the wait and the
+    read share it). No permit by the deadline: rejected `slow_header`
+    (Go's label, counted `rejected{provider,slow_header}`), an RST as
+    Go's `slow_header` on its TCPConn; a permit late in the deadline
+    leaves less of it for the read, so a header that arrives later than
+    that is `slow_header` too. Nothing reaches Traefik either way. The
+    permit is held until the session has its buffer slot (or the
+    connection ends), so the header's leftover is always covered.
+  - *Never:* nothing waits before `accept` (Go's accept-stage `busy` is
+    unchanged: a connection Go refuses `busy` is never admitted later out
+    of the backlog); the built-in path (`handle`) reads no header and
+    takes no permit; a connection with a permit is as Go's.
+  - *How narrow:* every connection has the same timeout and the queue is
+    FIFO, so every permit holder ahead of a waiter reaches its deadline
+    first: a waiter is handed a permit before its own deadline unless a
+    holder keeps it past that (only a holder past its header, for the
+    instant to its slot) or more than 47 providers hold permits (the hard
+    bound). A provider holding fewer than 8 header-stage connections is
+    never made to wait (its reserve), however others flood the pool.
+  - *Pinned:* `tests/edge_headers.rs`
+    (`a_header_flood_never_passes_the_pool`,
+    `a_provider_holding_nothing_gets_its_header_reserve`,
+    `a_permit_wait_ends_slow_header_at_the_timeout` — through the test
+    hook `Edge::set_header_hold`, which keeps a permit past its header so
+    a holder outlasts a waiter —, `a_freed_permit_admits_the_waiter`),
+    `edge::headers::tests` (`never_past_the_pool_and_the_reserve_holds`,
+    `k_releases_wake_k_waiters_oldest_first`,
+    `a_reserve_permit_stays_with_its_provider`,
+    `a_wait_ends_at_the_deadline`,
+    `past_47_providers_the_hard_bound_holds`). Go's 111 admission cases
+    still match (`edge_admission_vectors`, default pool). REDs: against
+    762e31bc the new tests don't compile (no pool, no hooks); by mutation,
+    each reverted: no pool (every take admitted: the flood, reserve,
+    timeout and hand-off integration tests fail), no reserve (the reserve
+    integration test, the flood test and three unit tests fail), the
+    newest waiter served first (`k_releases_wake_k_waiters_oldest_first`
+    fails).
+  - *The hard bound's refill (fix round 5, m1):* a freed reserve permit
+    nobody of its own provider waits for goes back to the pool, which then
+    serves the oldest waiter if it can take a permit, else the oldest
+    waiter whose provider is below its reserve (a scan of the waiting
+    providers, only at the hard bound), so a head whose reserve is spent
+    with the shared permits gone never blocks a waiter that could take
+    its own reserve (`the_hard_bound_refill_passes_a_head_that_cannot_take`;
+    RED before: that waiter waited on).
+- **`edge-header-stage-cap`** (Task 10 fix round 5, C1, controller
+  ruling; "Edge memory"): a gateway connection that passed Go's provider
+  cap (`busy`) when the header stage has no place for it. The header
+  stage is every connection waiting for a header permit or holding one:
+  counted from right after `take_provider` succeeds until its header
+  permit goes back (or the connection ends before), as an RAII `Entry` of
+  `edge::headers::HeaderStage` that moves into the permit
+  (`HeaderPool::acquire_entered`). `HEADER_STAGE_CAP` 2048 places in all
+  (a hard bound), a reserve of `HEADER_STAGE_RESERVE` 16 for each of the
+  47 edge providers (752), taken first; the other 1296 shared, drawn on
+  only once a provider's own reserve is spent (the header pool's shape and
+  code: `headers::Counts`). A provider below its reserve is always
+  admitted, with at most 47 providers at the stage. `Limits::header_stage`
+  sets the cap (0 = the default).
+  - *Go:* has no such bound: it reads the connection's header within the
+    header timeout (bounded only by the provider cap: 47 × 1024 at the
+    stage), and admits it when the header and document allow.
+  - *Rust:* a non-waiting try right after `take_provider`, before the
+    first document read and the port / gateway checks; without a place
+    the connection is rejected `busy` (Go's accept-stage label, counted
+    `rejected{provider,busy}`) with SO_LINGER 0 (an RST, Go's close kind
+    at the accept stage), at once: nothing waits, nothing is read,
+    nothing reaches Traefik, the stage's count is unchanged. Go's
+    provider-cap `busy` and `relieve` are exactly as before. With the
+    stage full, a connection Go would refuse later as `no_doc`,
+    `wrong_port` or `wrong_gateway` is refused `busy` here (both
+    refuse; only the label and its counter differ), and a stage `busy`
+    can't be told apart from the provider cap's in the metrics.
+  - *How narrow:* only a provider with more than 16 connections at the
+    header stage while the 1296 shared places are taken (or more than 47
+    providers at the stage at once: the hard bound) is refused; with the
+    5 s header timeout a gateway that sends its header holds a place for
+    an instant, so this needs gateways holding connections without
+    headers.
+  - *Pinned:* `tests/vectors/accepted/edge_header_stage_cap.json` (two
+    refused cases, Go's outcome `admit`; two `not_refused` boundary cases
+    admitted as Go's), replayed by
+    `tests/edge_headers.rs::deny_side_header_stage_cap_pinned`;
+    `tests/edge_headers.rs`
+    (`a_header_stage_flood_is_refused_busy_another_provider_gets_in`,
+    `the_header_stage_never_passes_its_cap`,
+    `the_header_stage_count_returns_on_every_path` — refused, the read
+    and the wait timed out, a header error, a header read (the place goes
+    back with the permit, the session still open) —), and
+    `support::edge::wait_idle` requires the stage's count and entries at
+    0 after every edge test; `edge::headers::tests` (`the_default_stage`,
+    `the_stage_never_passes_its_cap_and_the_reserve_holds` — at most 2048
+    at every step, one provider 16 + 1296, 46 more 16 each, the 48th
+    provider refused at the hard bound —,
+    `the_stage_entry_rides_with_the_permit`). Go's 111 admission cases
+    still match (`edge_admission_vectors`, default cap). REDs by mutation,
+    each reverted (a grep shows no `MUTANT` left): no cap (every try
+    admitted: `the_stage_never_passes_its_cap_and_the_reserve_holds` and
+    the four integration tests above fail), no reserve (`the_default_stage`,
+    that unit test and the same four integration tests fail), the place
+    never given back (two unit tests and all nine `edge_headers` tests
+    fail, through `wait_idle`).
+
 Not tightened (controller ruling 2026-12-23, Go already refuses or the
 ruling says keep): two link.json peers whose keys decode to the same 32
 bytes (CR / LF inside the base64) — Go's duplicate check compares the
@@ -1317,7 +1508,20 @@ listed here. Each delivers or answers no more than Go.
   sockets: those are 16 KiB each way (32 KiB a socket) and charged to the
   same 48 MiB. Below Go's documented 8192 data streams and the link cap of
   10448 (user-approved 2026-12-23, relayed by the controller).
-  `buffer_budget_refuses_dials`.
+  `buffer_budget_refuses_dials`. Task 10 fix round 1: the edge's splice
+  buffers share one budget, `EDGE_SPLICE_BUDGET` 16 MiB (Go: unbounded).
+  Fix round 3 (Alternative A): the budget is 22 MiB of session slots, two
+  4 KiB buffers each, taken at admission with a reserve per provider;
+  a session without a slot is refused `busy` (deny-side class
+  `edge-session-buffers`), an admitted one never waits or closes for
+  memory (Recorded differences, Task 10, "Edge memory"). Fix round 4: the
+  gateway connections' 4096-byte header readers come from a pool of 1024
+  permits (4 MiB; 8 reserved per edge provider), a connection without one
+  waits inside its header deadline and is `slow_header` at it (deny-side
+  class `edge-header-pool`). Fix round 5: at most 2048 connections at the
+  header stage (16 reserved per edge provider), refused `busy` at once
+  past it (deny-side class `edge-header-stage-cap`), so the waiters'
+  per-connection state is bounded too (≈ 3 MiB).
 - **D23** Go's panic sites (RNG failure, `PublicKeyOf`) become errors,
   recorded as deny-side. (Task 7: `tunnel::KeyError`, classes
   `keypair-public-key` and `qr-too-long` above.)
@@ -1424,6 +1628,328 @@ listed here. Each delivers or answers no more than Go.
     (Go's lookup is inside `metricsAddr`, after both), and sleeps 2 s after
     every failed try, the last included, as Go's loop does before its
     `wg: metrics off: …` line.
+- **Task 10, the edge:**
+  - How a reject closes follows Go's code, not the spec's one line
+    ("rejects use SO_LINGER 0"). Go's `reject` lingers only when the
+    connection has `SetLinger`: a gateway connection is a `*net.TCPConn`
+    until its header is read (busy, no_doc, wrong_port, wrong_gateway,
+    slow_header, no_header, a TCPv6 header's outside_ranges: SO_LINGER 0,
+    an RST), and Go's `bufConn` after it, which embeds the `net.Conn`
+    interface and so has no `SetLinger`: every reject in `forward` (no_doc,
+    expired, outside_ranges, stale, not_in_map, the client and user caps)
+    is a plain close, a FIN, or the kernel's RST when the client's bytes
+    are unread. A tunnel stream has no `SetLinger` (gonet, W7): its close
+    is an RST with unread data and a FIN otherwise. The oracle records the
+    close kind of every case and the vector holds it (`close`); mutation
+    check: forward's rejects through SO_LINGER 0 → "14 of 111 cases
+    differ".
+  - A document replaced between the two reads: Go checks the second only
+    in `forward` (expiry, ranges, freshness, the device map), never the
+    port or gateway again, so it admits a provider re-slotted or a gateway
+    moved on the old ingress; Rust refuses those two (deny-side class
+    `edge-stale-ingress` above) and admits `replaced_reassigned` as Go
+    does. Mutation checks: the first document reused → "55 of 111 cases
+    differ" and `doc_replaced_mid_admission` fails; admit's second
+    `gateway_ingress` off → "2 of 111 cases differ" (the pinned ones).
+  - A session's lifetime is max(wall-clock age, monotonic age): with the
+    clock source moved back (the diffharness clock, a test clock) a session
+    still closes no later than Go-prod's monotonic `time.Since(started)`;
+    with the clock moved forward, earlier (stricter, never longer).
+  - Same as Go, noted because it looks odd: `relieve`'s threshold
+    `n*100 > limit*pct` uses Go's wrapping int64 arithmetic, so with a
+    provider cap past ~9.2e16 (main.go accepts any positive int) the
+    product wraps and the edge relieves exactly when Go does.
+  - In tests, an accept-stage reject (SO_LINGER 0) can reset the client's
+    connect before it returns on Linux; the tests count that as the
+    reject (`connect_edge`), as the oracle does.
+  - A gateway connection already reset when `serve_gateway` asks for its
+    peer address (`peer_addr()` fails: the client gave up while the
+    accept queue was long) is refused `wrong_gateway` at the gateway
+    stage; Go caches `RemoteAddr` at accept and would most likely refuse
+    it `no_header` (the header read fails). Both refuse it; only the
+    label differs (fix round 1, M1). Likewise a failed `local_addr()`
+    there becomes port 0, so the label is `wrong_port` where Go would
+    most likely say `no_header`; both refuse (fix round 5, m4).
+  - `Run(every)` clamps `every` to at least 1 ms, and an interval past the
+    clock's range never ticks; Go's `time.NewTicker` panics on a
+    non-positive interval (main.go passes a constant).
+  - `EdgeListeners::err` returns the smallest provider id's error, Go a
+    random one (map range, D3).
+  - A panic inside one connection's task ends that task (its connection
+    closes by unwinding, its caps and session entry released by their
+    guards); counting it in `wg_panics_total` is Task 18's supervisor.
+  - **Edge memory (worst case).** Go copies each direction of a session
+    through a 32 KiB buffer (`io.CopyBuffer`) for its whole life, without
+    a bound: 64 KiB per session, 64 MiB a full provider, about 3 GiB with
+    all 48 providers full (47 edge ports, 9001–9047, and the built-in
+    people sessions, at Go's 1024 each), so one full provider plus the
+    people netstack already passed the 128 MiB limit (an OOM kill of wg,
+    every VPN connection with it). Rust bounds it at admission (fix round
+    3, the coordinator's direction after the security review: Alternative
+    A, decided in the last round of this subsystem):
+    - *Slots:* a session is admitted only with a slot of
+      `EDGE_SPLICE_BUDGET` (22 MiB) = `N` = 2816 slots of `SLOT_BYTES` =
+      2 × `SPLICE_BUFFER` (4 KiB a direction), taken after Go's user cap
+      and before the dial (`budget::Budget::admit`, RAII `Slot`, held by
+      `forward` until the session ends, also when its task unwinds), and
+      refused `busy` when none is left (deny side,
+      `edge-session-buffers`). Each direction allocates its own 4 KiB
+      when it polls its source and frees it when a read finds nothing,
+      so an idle session holds no buffer; nothing is lent or given back
+      mid-session.
+    - *Reserves:* each provider has `R` = min(`PROVIDER_RESERVE`, `N` /
+      (2 × `RESERVE_PROVIDERS`)) = 16 slots of its own
+      (`RESERVE_PROVIDERS` = 48, one document's providers); the other
+      `S` = `N` − 48 `R` = 2048 are shared. A session takes from its
+      provider's reserve first.
+    - *Pressure and shares:* under pressure (at least `S / 2` = 1024
+      shared slots taken) a shared slot goes only to a session whose
+      provider holds fewer than `Cv` = max(`S / PROVIDER_SHARE`, 1) = 512
+      shared slots and whose person (`PersonKey`, below) fewer than `Cp`
+      = max(`S / PERSON_SHARE`, 1) = 128. Without pressure the shares
+      never apply (the coordinator's amendment (1)).
+    - *Properties* (each decision O(1) under one lock, `Ledger::take` /
+      `release`; checked by `the_budget_keeps_its_rules_in_seeded_runs`,
+      seeded runs over shapes up to 2816 slots and 60 providers — the
+      default 2816 shape with 2, 48 and 60 providers, 3 runs × 9000 steps
+      each —, half the takes biased to two providers and two people and
+      filled in waves, so the default shapes reach pressure, both shares
+      and the hard bound (fix round 4: the run counts each, and fails
+      unless every one was reached; last run: pressure 58 490 takes,
+      refused at a provider's share 14 159, at a person's 16 195 (the
+      ledger alone, without Go's user cap in front, M1 below), at `N`
+      3 414, a reserve take at `N` 626), against its own model's counts
+      and each property checked as its own implication, not by restating
+      `take`): (i) at most `N` slots,
+      so at most `N` × 8 KiB = 22 MiB of session buffers; (ii) without
+      pressure no session is refused, except at `N`, which with at most
+      48 providers can't be reached without pressure; (iii) under
+      pressure a session is refused only when its provider's reserve is
+      spent and every shared slot is taken or its provider or person is
+      at its share; (iv) with at most 48 providers holding slots, a
+      provider holding fewer than `R` sessions is always admitted,
+      however the others fill the shared slots (the security review's
+      finding 1); (v) a provider holds at most `R` + max(`S / 2`, `Cv`)
+      = 1040 slots; (vi) every count returns to 0. An admitted session
+      is never delayed, made to give anything back or closed for memory:
+      no wait, no yield, no eviction.
+    - *Rust ≤ Go on admits:* every Rust-only refusal is
+      `edge-session-buffers`, after every Go check. At the default caps a
+      provider alone reaches 1040 sessions, past Go's own provider cap
+      (1024), and a person alone `R` + `Cp` = 144, past Go's user cap
+      (128), so a refusal Go doesn't make needs several providers'
+      sessions together (more than 1024 shared slots taken).
+    - *The design (the coordinator's amendment (2) and the security
+      review of the lending design):*
+      - *A, small buffers + admit-time caps under pressure (chosen):* the
+        bound is paid at admission, so nothing is lent, nothing can be
+        held back from others and nothing needs taking back. Its cost is
+        a refusal Go doesn't make, only when the edge holds more than
+        about 2800 sessions across providers (Go's caps allow 49 152;
+        at 8 KiB a session that is 384 MiB, so some refusal below Go's
+        caps is unavoidable inside 128 MiB without lending).
+      - *B, lending with yields (75188fb9's queue and relief, then the
+        lend-or-floor pool of this round's first draft, never pushed):*
+        no refusal, but a provider or
+        person over its share had to give buffers back. The security
+        review found two holes in it: at-share holders filling the pool
+        lock out a provider holding none (finding 1: two providers at
+        `B / 2` each, nobody "over"), and a direction blocked on a write
+        never reaches a buffer boundary, so it never yields (finding 2:
+        an attacker's stalled reader keeps its lease). Fixing them needs
+        a reserve and an eviction timeout with its close class: the
+        machinery the earlier rounds removed.
+      - Per finding: *finding 1* can't arise in A as described: a
+        provider holding nothing takes its reserve, which no other
+        provider's sessions can use
+        (`a_provider_with_nothing_is_admitted_however_the_others_fill`,
+        `a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full`;
+        RED with no reserve). *Finding 2* can't arise: there is no lease;
+        a write-blocked session holds its own two buffers, paid for by its
+        slot at admission, and keeps nothing anyone else could get
+        (`a_write_blocked_session_holds_only_its_own_slot`). The round-3
+        review's I1–I5 and M1–M3, M5 (the queue, grants, relief, the
+        holder table scans) stay closed by the machinery's removal, M6 by
+        reading the caps outside the lock, M4 by the leftover below.
+    - *Throughput (measured, `edge::splice::tests::splice_throughput`,
+      ignored, opt-level 3, loopback TCP through the real splice, macOS
+      dev host under other load, two runs each; the 8 and 32 KiB rows
+      with `SPLICE_BUFFER` set to that size for the measurement):* one
+      stream: 4 KiB ≈ 1900–2200 MB/s, 8 KiB ≈ 2500–2800, 32 KiB (Go's
+      size) ≈ 5500–6600; 16 streams in all: 4 KiB ≈ 3000–3100, 8 KiB ≈
+      5000–5100, 32 KiB ≈ 6400–7100. 4 KiB moves about 15 Gbit/s per
+      session on loopback, far past any uplink a VPN gateway sits behind;
+      8 KiB would halve the sessions the budget admits (1408, fewer than
+      Go's one-provider cap after the reserves). Linux (fix round 4, M4:
+      7.0 aarch64, `--rm --network none` container, opt-level 3, two
+      rounds; MB/s and CPU s per GB moved, from `/proc/self/stat`): one
+      stream, 4 KiB 1709 / 1904 (0.58 / 0.73 CPU s/GB), 32 KiB 2269 /
+      1838 (0.46 / 0.82); 16 streams, 4 KiB 2875 / 6652 (0.88 / 0.55),
+      32 KiB 1825 / 2052 (0.70 / 0.81). Keeping a direction's freed 4 KiB
+      buffer while idle: one stream 1763 / 1880 (0.60 / 0.76), 16 streams
+      5305 / 6100 (0.61 / 0.58), within the runs' noise of freeing it, so
+      no churn shows and the buffer is still freed while idle
+      (`an_idle_direction_holds_no_buffer` unchanged). 32 KiB isn't faster
+      on this host.
+    - *TCP_NODELAY (fix round 4, M3):* Go's `net` sets `TCP_NODELAY` on
+      every `TCPConn`, accepted and dialled, so the edge's accepted
+      gateway stream and its Traefik dial set it too
+      (`both_tcp_legs_are_nodelay`, through the test-hooks socket hook;
+      RED before: both false). gVisor's TCP has delay (Nagle) off unless
+      `TCPDelayEnabled` is set (endpoint.go:902-905), which wireguard-go's
+      netstack never sets, so every smoltcp socket is made with Nagle off
+      (`netstack::pool::new_socket`,
+      `netstack::pool::tests::sockets_send_without_nagle`; RED before).
+    - *TCP keepalive (fix round 5, I1):* since Go 1.23 every `TCPConn`
+      `net.Listen` accepts or `net.Dialer` dials with a zero `KeepAlive`
+      / `KeepAliveConfig` (`newTCPConn`) gets SO_KEEPALIVE with idle
+      15 s, interval 15 s, count 9, so both kernel legs set the same
+      (`splice::go_keepalive`, socket2's `set_tcp_keepalive`, the error
+      ignored as Go's): a dead peer closes in about 2.5 min, as Go's,
+      not after the 1 h idle timeout with its caps and slot held.
+      `both_tcp_legs_are_nodelay` asserts SO_KEEPALIVE and the three
+      values on both legs (RED before: off, with the host's defaults,
+      macOS's 7200 s / 75 s / 8). The tunnel side needs nothing: gVisor's keepalive is off by
+      default and gonet never enables it.
+    - *Residual (recorded):* sessions that stall (a peer that reads
+      nothing) keep their slots until they end (idle 1 h, lifetime), as
+      in Go, where they also live on; each holds only its own slot. With
+      more than 48 providers holding slots at once (sessions of providers
+      a reload removed, until their recheck closes them) the reserves can
+      exceed their share of `N` and the hard bound may refuse a reserve
+      take; likewise a provider id the document reuses while the old
+      provider's sessions still hold that id's reserve: the new provider
+      gets only shared slots until they end (both pinned as refusals,
+      `past_48_providers_or_a_reused_id_a_reserve_can_be_refused`; the
+      simulation's 60-provider shapes reach it, `reserve_refused_hard`).
+      Every such refusal is still `busy` after every Go check. A person's
+      sessions on its provider's reserve don't count toward its share.
+    - *The person's share at the defaults (M1, recorded):* `Cp` = 128
+      never binds at the default caps: Go's user cap (`takeUser`,
+      `MaxPerUser` 128, checked first) already keeps a person below 128
+      sessions across every provider, so its shared slots under one
+      provider never reach 128. It binds only with `max_per_user` raised
+      past `Cp`; `PERSON_SHARE` is kept as is (not lowered: that would
+      add refusals Go doesn't make for one provider's people).
+    - *The person's key (fix round 2, kept):* a person is keyed as
+      (provider, person) (`budget::PersonKey`), not the person alone:
+      the person is the device map's `user` (`SessionFacts::user`, set
+      by `admit` from `Doc::device(provider, …)`'s `user`), and the Hub
+      fills a hook provider's map from that provider's own identity hook
+      (`runVPNProvider`, internal/hub/vpn_providers.go: the hook's
+      `owner`, lowercased for `username` owners or looked up as a
+      Keycloak id for `oidc_sub`, kept when it is ANY enabled VPN
+      person, `vpnUserOK` — the VPN users group is server-wide, not per
+      provider). So a provider (or a compromised gateway's hook) can
+      name another provider's people; keyed on the person alone its
+      sessions would fill their share (a cross-tenant denial of
+      service). Keyed with the provider, a session is charged only
+      within the provider it was admitted through, so provider A can
+      never produce provider B's key under pressure
+      (`a_provider_never_spends_another_providers_person`). Go's
+      connection cap per user (`takeUser`) keys on the user alone and is
+      kept as Go's (keying it per provider would admit what Go refuses).
+      The person's and the provider's counts and the global ones are
+      checked and charged under one lock (`budget::Ledger::take`); the
+      RAII `Slot` gives them back under the same lock, also when a task
+      unwinds (`a_slot_goes_back_on_drop_and_unwind`).
+    - *Activity:* every read with bytes records activity, as Go's reads
+      do (more, smaller reads: the same instants of activity).
+    - *Logged:* one line at the first refusal, then at most one a minute
+      ("wg: edge: session buffers under pressure, a session refused busy
+      (2816 sessions of 2 x 4 KiB: 16 per provider reserved, 2048 shared;
+      under pressure a provider's share 512, a person's 128)"). The
+      refusal is counted on Go's `rejected{provider,busy}`; no new
+      metric.
+    - *Header readers (fix round 4, I1; deny side `edge-header-pool`):*
+      a gateway connection's 4096-byte reader (Go's bufio size, kept for
+      the byte-exact leftover) is allocated only with a permit of
+      `edge::headers::HeaderPool`: `HEADER_POOL` 1024 permits (4 MiB), a
+      reserve of `HEADER_RESERVE` 8 for each of `HEADER_RESERVE_PROVIDERS`
+      47 edge providers (one document's edge ports, 9001–9047), 648
+      shared, the pool's size a hard bound. The permit is taken after
+      Go's accept-stage checks and before the reader exists, never before
+      `accept`; a connection without one waits holding only its small
+      future (FIFO overall and per provider; each freed permit wakes one
+      waiter: a reserve permit its provider's oldest, a shared one the
+      oldest overall; O(log n) per event, `BTreeMap` / `BTreeSet` of the
+      waiters), inside the header deadline, and is `slow_header` at it.
+      The task's larger part (the reader, the session) is boxed after
+      the permit, so a waiting connection is the 424-byte
+      `serve_gateway` future (`tests/edge_memory.rs::frame_sizes_are_pinned`,
+      debug: `read_header` 1136, `handle` 1000, the session 216, the
+      facts 96, a cap guard 40, a slot 48, a permit 32). Before fix round
+      4 they were bounded only by the provider cap: 4 MiB a full
+      provider, 188 MiB with all 47 edge ports full of connections
+      stalling their header (M5: 47 ports, not 48).
+    - *Per-connection overhead (measured, `tests/edge_memory.rs::per_connection_rss`,
+      ignored, Linux 7.0 aarch64 in a `--rm --network none` container,
+      debug build, the process's RSS from `/proc/self/statm`):* 1548 B
+      for a connection waiting for a header permit (4000 of them: its
+      task, future, socket registration and the provider-cap entry) and
+      3277 B for an idle admitted session (1000: both sockets, the
+      session entry, the caps, the splice task, no buffer while idle).
+      Kernel socket memory isn't in these numbers (under cgroup v2 it is
+      charged to wg's cgroup: at least a few KiB a socket while idle).
+    - *The sum:* people netstack 40 MiB (`PEOPLE_BUFFER_BUDGET`) + link
+      netstack 48 MiB (`LINK_BUFFER_BUDGET`, 3072 sockets) + the edge's
+      session buffers 22 MiB (2816 × 8 KiB) + the header readers 4 MiB
+      (1024 × 4 KiB) = 114 MiB of byte budgets. The per-connection state
+      is bounded too since fix round 5 (C1): at most 2816 admitted
+      sessions × 3277 B ≈ 9 MiB, and at most `HEADER_STAGE_CAP` 2048
+      header-stage connections × 1548 B ≈ 3 MiB (deny-side class
+      `edge-header-stage-cap`; it replaces fix round 4's "≈ 71 MiB with
+      all 47 edge ports full", which had no bound but the provider caps),
+      plus the boxed `read_header` frame of at most 1024 permit holders
+      (1136 B each, from the pinned sizes, not measured) ≈ 1.1 MiB. That
+      is ≈ 127 MiB in the worst case, **which leaves about 1 MiB of the
+      128 MiB limit for the process baseline** (binary, tokio, the tunnel;
+      not measured yet: the daemon is assembled in Tasks 14–18) — not
+      enough for a baseline of several MiB — **and nothing for kernel
+      socket memory**, which isn't in the measured numbers: under
+      cgroup v2 it is charged to wg's cgroup, at least a few KiB a socket
+      while idle, and the worst case holds 2048 header-stage sockets and
+      2816 × 2 session sockets. The 128 MiB limit is a user ruling and is
+      not raised; the final fit is checked in Tasks 18 / 20, which
+      rebalance the budgets if needed (shrinking the people netstack's
+      40 MiB is allowed). This round changes no other budget. Go in the
+      same case: unbounded (a 4 KiB reader and a goroutine stack, ≥ 8 KiB,
+      for each of up to 48 128 header-stage connections alone, ≥ 560 MiB).
+    - Tests: `tests/edge_budget.rs`
+      (`without_pressure_a_person_and_a_provider_go_past_their_shares`,
+      `a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full`,
+      `a_write_blocked_session_holds_only_its_own_slot`,
+      `a_spent_budget_refuses_busy_until_a_session_ends`,
+      `a_budget_without_slots_refuses_every_session`,
+      `the_built_in_path_refuses_busy_without_a_slot` (fix round 4: the
+      built-in path through `handle` and a `TunnelStream`); every `busy`
+      refusal's close is pinned as a FIN (`refused_at`); each ends with
+      the sessions, caps, slots and the budget's per-tenant entries at 0
+      — `support::edge::wait_idle` also requires 0 slots, 0 header
+      permits and 0 waiters —, and none closes a session for `pressure`,
+      `idle` or `lifetime`), the slots back at 0 after a dial failure
+      (`tests/edge.rs::dial_failure_uncounted`), a failed header write
+      (`tests/edge_count_order.rs::a_failed_header_write_gives_its_slot_back`)
+      and a closed failed header (`close_during_failed_header_counts_nothing`),
+      `tests/edge_duplex.rs::full_duplex_sessions_never_wait_on_each_other`,
+      `edge::splice::tests` (`pending_is_spliced_whole`,
+      `the_bytes_go_through_whole`, `an_idle_direction_holds_no_buffer`,
+      the ignored `splice_throughput`) and `edge::budget::tests` (the
+      default sizes, `without_pressure_the_shares_never_apply` — a
+      provider alone reaches 1040 —, `under_pressure_only_within_the_shares`,
+      `a_provider_with_nothing_is_admitted_however_the_others_fill`,
+      `a_provider_never_spends_another_providers_person`,
+      `a_budget_without_slots_admits_nothing`,
+      `a_slot_goes_back_on_drop_and_unwind` and the seeded simulation
+      above). REDs by mutation, each reverted: the shares applied without
+      pressure (four unit tests and three integration tests fail), no
+      reserve (four unit tests and the finding-1 integration test fail),
+      no refusal at admission (the three `busy` integration tests fail).
+      Fix round 4's simulation REDs: the shares applied without pressure
+      (`the_budget_keeps_its_rules_in_seeded_runs` fails with three other
+      unit tests), the person share dropped (it fails with two others).
+    - The header reader's leftover (≤ 4096 bytes) is spliced as its own
+      exact-size buffer, never truncated (M4).
 
 ## Go-side notes
 
@@ -1473,7 +1999,7 @@ SECURITY.md of its own until the port ends):
 
 | Defence | What it stops | Where | Checked by |
 |---|---|---|---|
-| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets, DNS messages, agent metrics responses) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
+| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets, DNS messages, agent metrics responses, a gateway's edge stream) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
 
 `fuzz/` is group-gate's shape: a cargo-fuzz crate with its own workspace
 and Cargo.lock, thin targets around `fuzz/src/harness.rs` (its module docs
@@ -1491,6 +2017,7 @@ harness needs is refused in an optimised build without them).
 | `dns_codec` | `flags` u8 (bit 0: compress), `size` u16, then a DNS message through `goport::dns` (Task 12): unpack (with Go's partial result on an error), every record's `String()`, pack, `Copy`, unpack of the packed bytes, `Truncate(size)` | an unpack error leaves a message that packs or refuses without panicking; `Copy` equals the message; the packed message is ≤ `Len()` + 1 bytes (Go's buffer); unless a record ended early (`is_partial`) or holds an octet string with a backslash (both unstable in Go too), the packed message unpacks and packs to the same bytes; `Truncate` leaves a TSIG-signed message alone, a message that fits unchanged and uncompressed, and otherwise only drops records (each section a prefix, the OPT record moved last), sets TC when it drops one, and packs to ≤ `max(size, 512)` bytes unless only the question and OPT are left. On stable, `tests/fuzz_regressions.rs` `dns_codec_outputs_parse_with_hickory` also has hickory-proto parse every message it packs from the seeds and regressions (the fuzz lock has no hickory) |
 | `resolver_inbound` | `flags` u8 (bit 0: TCP, bit 1: an upstream reply follows), `qlen` u16, a request of `qlen` bytes, then the upstream's reply, through `resolver::dns_server::request` (Task 13: raw header, accept rules, unpack) and the Rewriter (example.org, team-b.test; server 203.0.113.10 / 2001:db8::10), truncation and `reply_bytes` | only a message without a header or with QR set goes unanswered; a refusal has the request's id, QR, FORMERR or NOTIMP, AA and Z clear and no records; a served request had an accepted header (≤ 1 answer, ≤ 1 authority, ≤ 2 additional; no question only for miekg's "Qdcount is a lie" at the 12-byte end); the answer has the request's id, is SERVFAIL without an upstream and the upstream's unchanged outside the domains; inside them no AD, no RRSIG, no answer A / AAAA at a server address (v4-mapped included) and no duplicate in a section; a UDP answer packs to ≤ max(512, EDNS size) unless only question and OPT are left or it is TSIG-signed |
 | `agent_body` | `flags` u8 (bits 0–5: read size, 0 = 4096; bit 6: a second agent reads the same response; bit 7: a third agent failed), then an agent's raw response after the scrape's request, through `link::agent::gather::read_agent` (Task 16: `http1::read_agent_body` (identity only), `gather::parse_agent` with the caps) and `merge` | a read holds ≤ 2000 families, ≤ 20000 series and ≤ 128 labels a series; the merge starts with `wg_link_agent_scrape_ok`, one series per agent in order, 1 exactly for those read; every other family is `portcullis_agent_*`, not empty, sorted and unique; every series has exactly one `server` label, an agent that was read, labels sorted; no agent has more series in a family than it gave without a `server` label naming another (mutation check: the forged-series filter removed → "2 series of a, it gave 1" on a seed); every merged series' labels other than `server` are exactly a label set its agent gave in that family; a family's merged type is the first type any agent read gave it (fix round 1) |
+| `edge_inbound` | a selector (the listener's provider, a wrong port or gateway, four clocks, no document at either read) and the bytes a gateway sends, through `serve_gateway`'s checks in its order (`edge::hooks::gateway_bytes` calls `serve_gateway`'s own stage functions, `gateway_stage` → the PROXY header through the same 4096-byte reader → `header_stage` → `ingress_of` → the second document → `admit`; only the socket plumbing — the caps, the header timeout, the reject's close — stays outside) against a fixed document of two hook providers | an admission is exactly one of the document's devices of the listener's own provider, unexpired, at a clock where the document is valid and the provider fresh, with that device's id and user and the listener's port and gateway as its ingress (written independently of `admit`); nothing passes the gateway stage with a wrong port, gateway or no document, and nothing is read before it; every reject is a reason of its stage; the reader takes at most 4096 bytes and what it buffered past the header is the stream's next bytes |
 
 - **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
   usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,
@@ -1534,10 +2061,23 @@ harness needs is refused in an optimised build without them).
   hickory refusal outside the exemptions.
 - **Not reached.** Wall-clock timers (the ICMP limiter, the half-open
   8 s and orphan 60 s timeouts) don't follow the moved clock; dials never
-  time out (their timer runtime is never driven). The edge's PROXY /
-  HTTP paths are ported later (Task 10), which adds its target.
+  time out (their timer runtime is never driven).
   `resolver_inbound` stops before the network: the upstream exchange
   (sockets, timeouts) is the vectors' (`resolver_server_vectors`).
+  `edge_inbound` covers the decisions, not the sockets: the caps, the
+  header timeout, the splice and the close kinds are `tests/edge.rs`'s
+  (the stream never stalls, so slow_header is never reached). The people
+  role's HTTP paths are ported later (Task 11), which adds its target.
+- **Edge (Task 10).** Seeds: 31 programs (each provider, wrong port and
+  gateway, the four clocks, no document at each read, v1 / LOCAL / TCPv6
+  / UDP headers, TLVs, truncated and non-PROXY streams, a payload past the
+  reader's buffer). `seeds_reach_every_path` also requires an edge header
+  read and an admission (`edge_headers`, `edge_admitted`). Mutation check
+  (reverted): the port check removed from `gateway_ingress` → "past the
+  gateway checks with a wrong port / gateway / no doc". The target builds
+  with the pinned nightly; it was not run under libFuzzer locally
+  (cargo-fuzz isn't installed here): CI `wg-fuzz` runs it 60 s like the
+  others (`cargo fuzz list`).
 - **Locks.** `fuzz/Cargo.lock` was resolved offline from wg's lock
   (`cargo metadata --offline` on a copy of ../Cargo.lock): it adds only
   libfuzzer-sys 0.4.13, arbitrary 1.5.0 and jobserver 0.1.36 (group-gate's
@@ -1548,7 +2088,9 @@ harness needs is refused in an optimised build without them).
 - **Test hooks in wg** (feature `test-hooks`, refused in release builds):
   `netstack::hooks` records what a manually driven stack fed, sent and
   aborted (an `Option` field of `Inner`, None outside `Net::manual`), and
-  `tunnel::DeviceProbe` builds the device's shared state without sockets.
+  `tunnel::DeviceProbe` builds the device's shared state without sockets,
+  and `edge::hooks::gateway_bytes` runs `serve_gateway`'s checks on
+  in-memory bytes (the same functions; no socket, cap or splice).
   Production paths only moved: `Net::shared_with_seed` and
   `Shared::new` / `Shared::sync_peers` are the old bodies of `with_seed`,
   `Stack::new` and `Stack::sync_peers`.

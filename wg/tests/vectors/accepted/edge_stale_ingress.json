@@ -1,0 +1,16 @@
+{
+  "class": "edge-stale-ingress",
+  "rule": "a gateway connection whose provider is re-slotted (edge_port) or whose gateway moved in the vpn.json read after the PROXY header: Go's forward checks only expiry, ranges, freshness and the device map against that second document (the port and gateway were checked against the first one), so Go admits on the old authorization until the next recheck closes it as rebound; Rust runs the accept-time port / gateway check (gateway_ingress) again on the second document and refuses with Go's accept-time label (wrong_port, wrong_gateway), a plain close (post-header: Go's bufConn has no SetLinger), nothing sent to Traefik. The inputs are the edge_admission.json cases of these names (Go's answer recorded there); tests/edge.rs requires the differing cases to be exactly these, with exactly these answers. Every admitted case also reads the document once more (doc_reads = Go's + 1: the session's recheck right after it is registered), which edge_admission_vectors allows for admits only.",
+  "cases": [
+    {
+      "name": "replaced_reslotted",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "wrong_port", "close": "fin", "header": "", "payload": "", "reply": "", "doc_reads": 2}
+    },
+    {
+      "name": "replaced_gateway_moved",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "wrong_gateway", "close": "fin", "header": "", "payload": "", "reply": "", "doc_reads": 2}
+    }
+  ]
+}

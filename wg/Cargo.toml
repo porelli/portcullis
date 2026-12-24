@@ -60,6 +60,8 @@ diffharness = ["test-hooks"]
 [dev-dependencies]
 # The integration tests get the test-only hooks; `cargo build` never does.
 wg = { path = ".", features = ["test-hooks"] }
+# Paused time for the edge's buffer wait (a feature, no other crate).
+tokio = { version = "=1.55.0", features = ["test-util"] }
 # The vector files (tests/vectors/*.json).
 serde_json = "=1.0.157"
 # Every emitted DNS message parses (W8), a cross-check only.

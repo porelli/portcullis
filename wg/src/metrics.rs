@@ -68,23 +68,12 @@ impl Metrics {
     /// main.go:593-599: `reg.MustRegister(e.Collectors()...)` (rejected,
     /// accepted, closed), then the four gauges; then D24's counter.
     pub fn new() -> Metrics {
+        let edge = EdgeCounters::new();
         let m = Metrics {
             registry: Arc::new(Registry::new()),
-            edge_rejected: Arc::new(CounterVec::new(
-                "wg_edge_rejected_total",
-                "Connections the edge closed, by provider and reason.",
-                &["provider", "reason"],
-            )),
-            edge_accepted: Arc::new(CounterVec::new(
-                "wg_edge_accepted_total",
-                "Connections the edge forwarded to Traefik, by provider.",
-                &["provider"],
-            )),
-            edge_closed: Arc::new(CounterVec::new(
-                "wg_edge_closed_total",
-                "Admitted connections the edge closed on a re-check, by provider and reason.",
-                &["provider", "reason"],
-            )),
+            edge_rejected: edge.rejected,
+            edge_accepted: edge.accepted,
+            edge_closed: edge.closed,
             provider_stale: Arc::new(GaugeVec::new(
                 "wg_provider_stale",
                 "1 while a wired provider's device map is stale.",
@@ -122,6 +111,17 @@ impl Metrics {
             let _ = m.registry.register(c);
         }
         m
+    }
+
+    /// The registered edge vectors, for `Edge::with_counters` (main.go's
+    /// `reg.MustRegister(e.Collectors()...)`: the edge's own vectors are
+    /// the registry's).
+    pub fn edge_counters(&self) -> EdgeCounters {
+        EdgeCounters {
+            rejected: self.edge_rejected.clone(),
+            accepted: self.edge_accepted.clone(),
+            closed: self.edge_closed.clone(),
+        }
     }
 
     /// main.go:600: `if cfg.Mode != "apps" { restricted.Set(1) }`.
@@ -167,6 +167,52 @@ impl Metrics {
             None => self.registry.clone(),
             Some(a) => Arc::new(Gatherers(vec![self.registry.clone(), a])),
         }
+    }
+}
+
+/// edge.New's three vectors: Go's names, helps and labels (declared here
+/// only; `Metrics` registers these, the edge counts on them).
+#[derive(Debug, Clone)]
+pub struct EdgeCounters {
+    pub rejected: Arc<CounterVec>,
+    pub accepted: Arc<CounterVec>,
+    pub closed: Arc<CounterVec>,
+}
+
+impl Default for EdgeCounters {
+    fn default() -> Self {
+        EdgeCounters::new()
+    }
+}
+
+impl EdgeCounters {
+    pub fn new() -> EdgeCounters {
+        EdgeCounters {
+            rejected: Arc::new(CounterVec::new(
+                "wg_edge_rejected_total",
+                "Connections the edge closed, by provider and reason.",
+                &["provider", "reason"],
+            )),
+            accepted: Arc::new(CounterVec::new(
+                "wg_edge_accepted_total",
+                "Connections the edge forwarded to Traefik, by provider.",
+                &["provider"],
+            )),
+            closed: Arc::new(CounterVec::new(
+                "wg_edge_closed_total",
+                "Admitted connections the edge closed on a re-check, by provider and reason.",
+                &["provider", "reason"],
+            )),
+        }
+    }
+
+    /// Go's `Collectors()`: rejected, accepted, closed.
+    pub fn collectors(&self) -> Vec<Arc<dyn Collector>> {
+        vec![
+            self.rejected.clone(),
+            self.accepted.clone(),
+            self.closed.clone(),
+        ]
     }
 }
 

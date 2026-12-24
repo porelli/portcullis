@@ -1,0 +1,3708 @@
+{
+  "cases": [
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "accepted",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        },
+        {
+          "hex": "70696e670a",
+          "pause_ms": 50
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "accepted_payload_later",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "accepted_no_payload",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9002,
+      "name": "wrong_port",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_port",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "unknown_provider",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "zz",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_port",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "builtin_on_gateway",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_port",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_on_gateway_port0",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_port",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "gw9"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "wrong_gateway",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_gateway",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        ""
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "no_doc",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_doc",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "",
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "no_doc_then_doc",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_doc",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "noprov"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "no_provider_in_doc",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_port",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "474554202f20485454502f312e310d0a486f73743a20780d0a0d0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "http_request",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "16030100050100000100",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "tls_client_hello",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "50524f58592054435034203130302e36342e302e37203137322e33312e3235342e3320343030303020393030310d0a70696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v1_tcp4",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "50524f5859205443503620666430303a3a3720666430303a3a3320343030303020393030310d0a70696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v1_tcp6",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "50524f58592054435036206664",
+          "pause_ms": 0
+        },
+        {
+          "hex": "30303a3a3720666430303a3a3320343030303020393030310d0a70696e670a",
+          "pause_ms": 50
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v1_tcp6_split",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "50524f585920554e4b4e4f574e0d0a70696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v1_unknown",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "50524f5859205443503420780d0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v1_bad",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": null,
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "empty_eof",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "eof_in_signature",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "eof_after_signature",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "eof_in_addresses",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": false,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "slow_in_signature",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "slow_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": false,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "slow_after_signature",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "slow_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c4023",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": false,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "slow_in_addresses",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "slow_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549580a2111000c",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "signature_then_junk",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a1111000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_version_1",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a3111000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_version_3",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2211000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_command_2",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2011000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_local",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a20000000",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_local_unspec",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a20210024fd000000000000000000000000000007fd0000000000000000000000000000039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_local_tcp6",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a21000000",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_proxy_unspec",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2112000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_udp4",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a21220024fd000000000000000000000000000007fd0000000000000000000000000000039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_udp6",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a213100d8000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_unix",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2113000c64400007ac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_family_bad",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a21210024fd00000000000000000000000000000700000000000000000000ffffac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_tcp6",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2121002400000000000000000000ffff6440000700000000000000000000ffffac1ffe039c402329",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_tcp6_mapped",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000864400007ac1ffe03",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_length_short",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a21111001",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_length_huge",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_header",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111001264400007ac1ffe039c40232904000361626370696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_with_tlvs",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111001064400007ac1ffe039c4023290400096170696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_with_bad_tlv",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe030000232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_source_port_0",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f000001000020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007080808089c40000170696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_dest_ignored",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c4023290d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "v2_two_headers",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c0a090909ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "outside_ranges",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c0ad50005ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "claims_builtin_address",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400008ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "not_in_map",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "stale"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "stale",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "stale",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "expired"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "expired",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "expired",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "devexp"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "device_expired",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "static"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "static_map",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "stale_by_clock",
+      "now": "2026-11-13T10:03:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "stale",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "expired_by_clock",
+      "now": "2026-11-13T11:00:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "expired",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        ""
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_by_nil",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_doc",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "revoked"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_revoked",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "mallory"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_reassigned",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "reslot"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_reslotted",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "gw9"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_gateway_moved",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "stale"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_stale",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "stale",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "expired"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_expired",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "expired",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "noprov"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_provider_gone",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "reslot",
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_then_restored",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_port",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "gw9",
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_wrong_gateway_first",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "wrong_gateway",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549",
+          "pause_ms": 0
+        },
+        {
+          "hex": "540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 100
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok",
+        "revoked"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "replaced_slow",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_01",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_02",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_03",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a",
+          "pause_ms": 0
+        },
+        {
+          "hex": "000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_04",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a00",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_05",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_06",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a",
+          "pause_ms": 0
+        },
+        {
+          "hex": "515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_07",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a51",
+          "pause_ms": 0
+        },
+        {
+          "hex": "5549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_08",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a5155",
+          "pause_ms": 0
+        },
+        {
+          "hex": "49540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_09",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549",
+          "pause_ms": 0
+        },
+        {
+          "hex": "540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_10",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a51554954",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_11",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a",
+          "pause_ms": 0
+        },
+        {
+          "hex": "2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_12",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a21",
+          "pause_ms": 0
+        },
+        {
+          "hex": "11000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_13",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111",
+          "pause_ms": 0
+        },
+        {
+          "hex": "000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_14",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a211100",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_15",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c",
+          "pause_ms": 0
+        },
+        {
+          "hex": "64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_16",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64",
+          "pause_ms": 0
+        },
+        {
+          "hex": "400007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_17",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c6440",
+          "pause_ms": 0
+        },
+        {
+          "hex": "0007ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_18",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c644000",
+          "pause_ms": 0
+        },
+        {
+          "hex": "07ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_19",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007",
+          "pause_ms": 0
+        },
+        {
+          "hex": "ac1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_20",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac",
+          "pause_ms": 0
+        },
+        {
+          "hex": "1ffe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_21",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1f",
+          "pause_ms": 0
+        },
+        {
+          "hex": "fe039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_22",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe",
+          "pause_ms": 0
+        },
+        {
+          "hex": "039c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_23",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe03",
+          "pause_ms": 0
+        },
+        {
+          "hex": "9c40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_24",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c",
+          "pause_ms": 0
+        },
+        {
+          "hex": "40232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_25",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40",
+          "pause_ms": 0
+        },
+        {
+          "hex": "232970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_26",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c4023",
+          "pause_ms": 0
+        },
+        {
+          "hex": "2970696e670a",
+          "pause_ms": 30
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "split_at_27",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0a",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0d",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0a",
+          "pause_ms": 5
+        },
+        {
+          "hex": "00",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0d",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0a",
+          "pause_ms": 5
+        },
+        {
+          "hex": "51",
+          "pause_ms": 5
+        },
+        {
+          "hex": "55",
+          "pause_ms": 5
+        },
+        {
+          "hex": "49",
+          "pause_ms": 5
+        },
+        {
+          "hex": "54",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0a",
+          "pause_ms": 5
+        },
+        {
+          "hex": "21",
+          "pause_ms": 5
+        },
+        {
+          "hex": "11",
+          "pause_ms": 5
+        },
+        {
+          "hex": "00",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0c",
+          "pause_ms": 5
+        },
+        {
+          "hex": "64",
+          "pause_ms": 5
+        },
+        {
+          "hex": "40",
+          "pause_ms": 5
+        },
+        {
+          "hex": "00",
+          "pause_ms": 5
+        },
+        {
+          "hex": "07",
+          "pause_ms": 5
+        },
+        {
+          "hex": "ac",
+          "pause_ms": 5
+        },
+        {
+          "hex": "1f",
+          "pause_ms": 5
+        },
+        {
+          "hex": "fe",
+          "pause_ms": 5
+        },
+        {
+          "hex": "03",
+          "pause_ms": 5
+        },
+        {
+          "hex": "9c",
+          "pause_ms": 5
+        },
+        {
+          "hex": "40",
+          "pause_ms": 5
+        },
+        {
+          "hex": "23",
+          "pause_ms": 5
+        },
+        {
+          "hex": "29",
+          "pause_ms": 5
+        },
+        {
+          "hex": "70",
+          "pause_ms": 5
+        },
+        {
+          "hex": "69",
+          "pause_ms": 5
+        },
+        {
+          "hex": "6e",
+          "pause_ms": 5
+        },
+        {
+          "hex": "67",
+          "pause_ms": 5
+        },
+        {
+          "hex": "0a",
+          "pause_ms": 5
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "one_byte_at_a_time",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "70696e670a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "0d0a0d0a000d0a515549540a2111000c64400007ac1ffe039c40232970696e670a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "",
+      "client_port": 0,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 9001,
+      "name": "traefik_down",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "gateway",
+      "provider": "hs",
+      "traefik_down": true,
+      "wait_ms": 0,
+      "want": {
+        "close": "fin",
+        "doc_reads": 2,
+        "header": "",
+        "outcome": "closed",
+        "payload": "",
+        "reason": "",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_accepted",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "fin",
+        "doc_reads": 1,
+        "header": "0d0a0d0a000d0a515549540a2111000c0ad500057f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "68656c6c6f0a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": null,
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_accepted_nothing_sent",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "fin",
+        "doc_reads": 1,
+        "header": "0d0a0d0a000d0a515549540a2111000c0ad500057f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.6",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_not_in_map",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": null,
+      "client": "10.213.0.6",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_not_in_map_nothing_sent",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "fin",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "100.64.0.7",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_outside_ranges",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        ""
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_no_doc",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_doc",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": null,
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        ""
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_no_doc_nothing_sent",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "fin",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "no_doc",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "expired"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_expired",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "expired",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "nopeer"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_peer_missing",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "noprov"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_no_provider",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "fin",
+        "doc_reads": 1,
+        "header": "0d0a0d0a000d0a515549540a2111000c0ad500057f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "68656c6c6f0a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.1",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_server_address",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "not_in_map",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_under_hook_id",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "100.64.0.7",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_hook_device_via_hook_id",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "hs",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "fin",
+        "doc_reads": 1,
+        "header": "0d0a0d0a000d0a515549540a2111000c644000077f0000019c4020fb",
+        "outcome": "admit",
+        "payload": "68656c6c6f0a",
+        "reason": "",
+        "reply": "706f6e670a"
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_unknown_id",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "zz",
+      "traefik_down": false,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "reject",
+        "payload": "",
+        "reason": "outside_ranges",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": [
+        {
+          "hex": "68656c6c6f0a",
+          "pause_ms": 0
+        }
+      ],
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_traefik_down",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": true,
+      "wait_ms": 100,
+      "want": {
+        "close": "rst",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "closed",
+        "payload": "",
+        "reason": "",
+        "reply": ""
+      }
+    },
+    {
+      "chunks": null,
+      "client": "10.213.0.5",
+      "client_port": 40000,
+      "close_write": true,
+      "docs": [
+        "ok"
+      ],
+      "header_timeout_ms": 1000,
+      "local_port": 0,
+      "name": "builtin_traefik_down_nothing_sent",
+      "now": "2026-11-13T10:01:00Z",
+      "path": "builtin",
+      "provider": "builtin",
+      "traefik_down": true,
+      "wait_ms": 100,
+      "want": {
+        "close": "fin",
+        "doc_reads": 1,
+        "header": "",
+        "outcome": "closed",
+        "payload": "",
+        "reason": "",
+        "reply": ""
+      }
+    }
+  ],
+  "comment": "wg/internal/edge/oracle_test.go: scripted connections through a Go Edge → outcome, reason, close, header, payload, reply, doc reads",
+  "docs": {
+    "devexp": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":\"2026-11-13T10:00:00Z\"},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "expired": "{\"version\":2,\"valid_until\":\"2026-11-13T10:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "gw9": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.9\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "mallory": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"mallory\",\"device_id\":\"hs:9\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "nopeer": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "noprov": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\n \"devices\":[{\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "ok": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "reslot": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9002,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "revoked": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":false}],\n \"devices\":[\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "stale": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"hook\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"refreshed_at\":\"2026-11-13T10:00:00Z\",\"stale_after\":\"2026-11-13T10:03:00Z\",\"stale\":true}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}",
+    "static": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\n \"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\",\"domains\":[],\n  \"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\",\"device_id\":\"d1\",\"expires\":null}]},\n \"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false},\n  {\"id\":\"hs\",\"source\":\"static\",\"label\":\"t\",\"ranges\":[\"100.64.0.0/10\"],\"edge_port\":9001,\"gateway_ip\":\"127.0.0.1\",\n   \"stale\":false}],\n \"devices\":[{\"ip\":\"100.64.0.7\",\"provider\":\"hs\",\"user\":\"alice\",\"device_id\":\"hs:1\",\"name\":\"a\",\"expires\":null},\n  {\"ip\":\"10.213.0.5\",\"provider\":\"builtin\",\"user\":\"bob\",\"device_id\":\"d1\",\"name\":\"p\",\"expires\":null}]}"
+  },
+  "parse_now": "2026-11-13T10:01:00Z",
+  "reasons": [
+    "wrong_port",
+    "wrong_gateway",
+    "no_header",
+    "slow_header",
+    "outside_ranges",
+    "not_in_map",
+    "stale",
+    "no_doc",
+    "expired",
+    "busy"
+  ],
+  "traefik_port_placeholder": 8443
+}

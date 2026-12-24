@@ -136,6 +136,32 @@
 //! forged series never passes); every series' other labels are exactly
 //! those of a series its agent gave in that family; a family's type is
 //! the first agent's (in order) that gave it an exposable series.
+//!
+//! **edge_inbound**: `sel` u8, then the bytes a gateway sends on its edge
+//! connection (the stream ends after them), through `serve_gateway`'s
+//! checks in its order (`wg::edge::hooks::gateway_bytes`: the port and
+//! gateway, the PROXY header through the same 4096-byte reader, the
+//! document read again, `admit`). `sel`: bits 0–1 the provider the
+//! listener serves (hs, tm, builtin, an unknown id), bit 2 the wrong local
+//! port, bit 3 the wrong gateway address, bits 4–5 the clock (10:01; 10:02:30,
+//! after carol's device expired; 10:04, both hook providers stale; 11:30,
+//! past the document's valid_until), bit 6 no document at all, bit 7 a
+//! `swap` u8 follows: the second read's document, `swap % 5` = 0 none, 1
+//! hs re-slotted (9005), 2 hs's gateway moved, 3 hs gone (its range and
+//! devices provider hx's), 4 the same document (also without bit 7).
+//! Fixed document: hs (100.64.0.0/10, gateway
+//! 172.31.254.16, port 9001; alice 100.64.0.7, carol 100.64.0.9 until
+//! 10:02) and tm (198.51.100.0/24, gateway 172.31.254.17, port 9002; dave
+//! 198.51.100.5). Checked, independently of the edge's code: an admitted
+//! client is exactly one of those devices of the listener's own provider,
+//! at a clock where the document is valid, the provider fresh and the
+//! device unexpired, with that device's id and user, the listener's port
+//! and gateway as its ingress, and never on a swapped document that no
+//! longer gives that provider the same port and gateway (the deny-side
+//! class edge-stale-ingress), while a swap that leaves it alone never
+//! refuses it as wrong_port / wrong_gateway; every reject is a reason of its stage; the
+//! reader took at most 4096 bytes, and what it buffered past the header
+//! is the input's next bytes.
 
 #![allow(
     clippy::unwrap_used,
@@ -175,6 +201,7 @@ pub const TARGETS: &[Target] = &[
     ("dns_codec", dns_codec),
     ("resolver_inbound", resolver_inbound),
     ("agent_body", agent_body),
+    ("edge_inbound", edge_inbound),
 ];
 
 /// The bounds the netstack claims (netstack/reasm.rs, mod.rs), written
@@ -234,6 +261,12 @@ pub struct Reached {
     pub agent_read: usize,
     /// Agent series that reached the merged output.
     pub agent_merged: usize,
+    /// Edge streams whose PROXY header was read and named a client.
+    pub edge_headers: usize,
+    /// Edge streams admitted.
+    pub edge_admitted: usize,
+    /// Edge streams refused on a swapped document's port or gateway.
+    pub edge_swap_refused: usize,
 }
 
 thread_local! {
@@ -1680,5 +1713,220 @@ fn agent_merge_invariants(out: &[Family], given: &[(String, bool)], offered: &Of
             );
         }
         reach(|r| r.agent_merged += f.metric.len());
+    }
+}
+
+/// edge_inbound's fixed document (the module docs' hs and tm).
+const EDGE_DOC: &str = r#"{"version":2,"valid_until":"2026-11-13T11:00:00Z",
+ "builtin":{"subnet":"10.213.0.0/22","server_public_key":"HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=","domains":[],
+  "peers":[{"ip":"10.213.0.5","public_key":"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=","device_id":"d1","expires":null}]},
+ "providers":[{"id":"builtin","source":"builtin","ranges":["10.213.0.0/22"],"edge_port":0,"gateway_ip":"","stale":false},
+  {"id":"hs","source":"hook","label":"h","ranges":["100.64.0.0/10"],"edge_port":9001,"gateway_ip":"172.31.254.16",
+   "refreshed_at":"2026-11-13T10:00:00Z","stale_after":"2026-11-13T10:03:00Z","stale":false},
+  {"id":"tm","source":"hook","label":"t","ranges":["198.51.100.0/24"],"edge_port":9002,"gateway_ip":"172.31.254.17",
+   "refreshed_at":"2026-11-13T10:00:00Z","stale_after":"2026-11-13T10:03:00Z","stale":false}],
+ "devices":[{"ip":"100.64.0.7","provider":"hs","user":"alice","device_id":"hs:1","name":"a","expires":null},
+  {"ip":"100.64.0.9","provider":"hs","user":"carol","device_id":"hs:2","name":"c","expires":"2026-11-13T10:02:00Z"},
+  {"ip":"198.51.100.5","provider":"tm","user":"dave","device_id":"tm:1","name":"d","expires":null},
+  {"ip":"10.213.0.5","provider":"builtin","user":"bob","device_id":"d1","name":"p","expires":null}]}"#;
+
+/// 2026-11-13T10:01:00Z.
+const EDGE_T0: u64 = 1_794_564_060;
+
+fn edge_time(secs_after_t0: u64) -> std::time::SystemTime {
+    std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(EDGE_T0 + secs_after_t0)
+}
+
+fn edge_doc(text: &str) -> wg::vpndoc::Doc {
+    wg::vpndoc::parse_at(
+        text.as_bytes(),
+        edge_time(0),
+        &wg::vpndoc::Reserved::default(),
+    )
+    .expect("edge_inbound's document")
+}
+
+static EDGE_DOC_PARSED: LazyLock<wg::vpndoc::Doc> = LazyLock::new(|| edge_doc(EDGE_DOC));
+
+/// The second reads of a swap (the module docs' `swap`): hs re-slotted,
+/// hs's gateway moved, hs gone (its range and devices another provider's).
+static EDGE_SWAPS: LazyLock<[wg::vpndoc::Doc; 3]> = LazyLock::new(|| {
+    [
+        edge_doc(&EDGE_DOC.replacen(r#""edge_port":9001"#, r#""edge_port":9005"#, 1)),
+        edge_doc(&EDGE_DOC.replacen(r#""172.31.254.16""#, r#""172.31.254.30""#, 1)),
+        edge_doc(
+            &EDGE_DOC
+                .replacen(r#""id":"hs""#, r#""id":"hx""#, 1)
+                .replace(r#""provider":"hs""#, r#""provider":"hx""#),
+        ),
+    ]
+});
+
+/// A gateway's edge stream through `serve_gateway`'s checks (the module
+/// docs: `sel`, then the stream).
+pub fn edge_inbound(data: &[u8]) {
+    use wg::edge::hooks::{gateway_bytes, Stage};
+    use wg::edge::{Admission, Reason};
+
+    let Some((&sel, mut bytes)) = data.split_first() else {
+        return;
+    };
+    // Bit 7: a `swap` byte follows (the document of the second read).
+    let mut swap = 4u8;
+    if sel & 0x80 != 0 {
+        let Some((&s, rest)) = bytes.split_first() else {
+            return;
+        };
+        swap = s % 5;
+        bytes = rest;
+    }
+    // (id, edge port, gateway)
+    let providers: [(&str, u16, Ipv4Addr); 4] = [
+        ("hs", 9001, Ipv4Addr::new(172, 31, 254, 16)),
+        ("tm", 9002, Ipv4Addr::new(172, 31, 254, 17)),
+        ("builtin", 0, Ipv4Addr::UNSPECIFIED),
+        ("nope", 9003, Ipv4Addr::new(172, 31, 254, 18)),
+    ];
+    let (provider, port, gateway) = providers[usize::from(sel & 3)];
+    let local_port = if sel & 4 != 0 {
+        port.wrapping_add(1)
+    } else {
+        port
+    };
+    let peer = if sel & 8 != 0 {
+        Ipv4Addr::new(172, 31, 254, 99)
+    } else {
+        gateway
+    };
+    // seconds after 10:01
+    let clock = [0u64, 90, 180, 5340][usize::from((sel >> 4) & 3)];
+    let now = edge_time(clock);
+    let doc: &wg::vpndoc::Doc = &EDGE_DOC_PARSED;
+    let first = (sel & 0x40 == 0).then_some(doc);
+    let swaps: &[wg::vpndoc::Doc; 3] = &EDGE_SWAPS;
+    let second = match swap {
+        0 => None,
+        1..=3 => Some(&swaps[usize::from(swap - 1)]),
+        _ => Some(doc),
+    };
+    // Whether the second document still authorizes this listener's
+    // provider at the same port and gateway (only hs changes in a swap).
+    let still_authorized = match swap {
+        0 => false,
+        1..=3 => provider != "hs",
+        _ => true,
+    };
+
+    let run = gateway_bytes(
+        first,
+        second,
+        provider,
+        Some(local_port),
+        Some(peer),
+        bytes,
+        now,
+    );
+    // The header reader: at most its buffer, and what it holds past the
+    // header is the stream's next bytes.
+    assert!(
+        run.consumed <= bytes.len() && run.consumed <= 4096,
+        "{run:?}"
+    );
+    assert!(run.pending.len() <= run.consumed, "{run:?}");
+    let header_len = run.consumed - run.pending.len();
+    assert_eq!(
+        &bytes[header_len..run.consumed],
+        &run.pending[..],
+        "pending isn't the next bytes"
+    );
+
+    match (run.stage, &run.outcome) {
+        (Stage::Gateway, Admission::Reject(r)) => {
+            assert!(
+                matches!(r, Reason::NoDoc | Reason::WrongPort | Reason::WrongGateway),
+                "{r:?}"
+            );
+            assert_eq!(run.consumed, 0, "read before the gateway checks");
+            // Independently: what the port / gateway checks must refuse.
+            let ok = first.is_some()
+                && matches!(provider, "hs" | "tm")
+                && local_port == port
+                && peer == gateway;
+            assert!(!ok, "a right port and gateway refused: {r:?}");
+        }
+        (Stage::Gateway, Admission::Admit(_)) => panic!("admitted at the gateway stage"),
+        (_, _)
+            if first.is_none()
+                || !matches!(provider, "hs" | "tm")
+                || local_port != port
+                || peer != gateway =>
+        {
+            panic!("past the gateway checks with a wrong port / gateway / no doc: {run:?}")
+        }
+        (Stage::Header, Admission::Reject(r)) => {
+            assert!(
+                matches!(
+                    r,
+                    Reason::NoHeader | Reason::SlowHeader | Reason::OutsideRanges
+                ),
+                "{r:?}"
+            );
+            assert!(
+                *r != Reason::SlowHeader,
+                "a stream that never stalls timed out"
+            );
+        }
+        (Stage::Header, Admission::Admit(_)) => panic!("admitted at the header stage"),
+        (Stage::Admit, Admission::Reject(r)) => {
+            reach(|r| r.edge_headers += 1);
+            assert!(
+                matches!(
+                    r,
+                    Reason::NoDoc
+                        | Reason::Expired
+                        | Reason::OutsideRanges
+                        | Reason::Stale
+                        | Reason::NotInMap
+                        | Reason::WrongPort
+                        | Reason::WrongGateway
+                ),
+                "{r:?}"
+            );
+            if matches!(r, Reason::WrongPort | Reason::WrongGateway) {
+                reach(|r| r.edge_swap_refused += 1);
+                assert!(!still_authorized, "an unchanged ingress refused: {r:?}");
+            }
+        }
+        (Stage::Admit, Admission::Admit(f)) => {
+            reach(|r| {
+                r.edge_headers += 1;
+                r.edge_admitted += 1;
+            });
+            assert!(second.is_some(), "admitted without a document");
+            assert!(
+                still_authorized,
+                "admitted on a swapped document that no longer authorizes {provider} (swap {swap})"
+            );
+            // valid_until 11:00, stale_after 10:03 (both providers).
+            assert!(
+                clock < 120,
+                "admitted at {clock} s after 10:01 (stale or expired)"
+            );
+            let (ip, user, id) = match (provider, f.client().ip().octets()) {
+                ("hs", [100, 64, 0, 7]) => ([100, 64, 0, 7], "alice", "hs:1"),
+                // carol's device expired at 10:02.
+                ("hs", [100, 64, 0, 9]) if clock < 60 => ([100, 64, 0, 9], "carol", "hs:2"),
+                ("tm", [198, 51, 100, 5]) => ([198, 51, 100, 5], "dave", "tm:1"),
+                (p, a) => panic!("admitted {a:?} for {p} at +{clock} s"),
+            };
+            assert_eq!(f.client().ip().octets(), ip);
+            assert_eq!(
+                (f.user(), f.device_id(), f.provider()),
+                (user, id, provider)
+            );
+            let ing = f.ingress().expect("a gateway session has its ingress");
+            assert_eq!((ing.gateway, ing.port), (gateway, port));
+            assert!(header_len >= 16, "a PROXY v2 header is at least 16 bytes");
+        }
     }
 }

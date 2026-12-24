@@ -421,6 +421,70 @@ def dns_programs():
     return progs
 
 
+PP2_SIG = b"\r\n\r\n\x00\r\nQUIT\n"
+
+
+def pp2(src, sport=5555, dst=(172, 31, 254, 3), dport=9001, cmd=0x21, fam=0x11, tlv=b""):
+    """A PROXY v2 header (cmd 0x21 PROXY, 0x20 LOCAL; fam 0x11 TCP4)."""
+    if fam in (0x21, 0x22):
+        addrs = bytes(16) + bytes(15) + b"\x01" + u16(sport) + u16(dport)
+    else:
+        addrs = bytes(src) + bytes(dst) + u16(sport) + u16(dport)
+    body = addrs + tlv
+    return PP2_SIG + u8(cmd) + u8(fam) + u16(len(body)) + body
+
+
+ALICE, CAROL, DAVE, STRANGER = (100, 64, 0, 7), (100, 64, 0, 9), (198, 51, 100, 5), (100, 64, 0, 8)
+
+
+def edge_programs():
+    """edge_inbound: sel u8 (provider, port, gateway, clock, documents),
+    then the gateway's stream."""
+    ping = b"ping\n"
+    progs = [
+        u8(0x00) + pp2(ALICE) + ping,
+        u8(0x00) + pp2(CAROL) + ping,
+        u8(0x10) + pp2(CAROL) + ping,
+        u8(0x10) + pp2(ALICE) + ping,
+        u8(0x01) + pp2(DAVE, dport=9002) + ping,
+        u8(0x01) + pp2(ALICE) + ping,
+        u8(0x00) + pp2(DAVE) + ping,
+        u8(0x00) + pp2(STRANGER) + ping,
+        u8(0x00) + pp2((10, 213, 0, 5)) + ping,
+        u8(0x20) + pp2(ALICE) + ping,
+        u8(0x30) + pp2(ALICE) + ping,
+        u8(0x40) + pp2(ALICE) + ping,
+        # bit 7: a swap byte (the second read's document): none,
+        # hs re-slotted, hs's gateway moved, hs gone, the same document
+        u8(0x80) + u8(0) + pp2(ALICE) + ping,
+        u8(0x80) + u8(1) + pp2(ALICE) + ping,
+        u8(0x80) + u8(2) + pp2(ALICE) + ping,
+        u8(0x80) + u8(3) + pp2(ALICE) + ping,
+        u8(0x80) + u8(4) + pp2(ALICE) + ping,
+        u8(0x81) + u8(1) + pp2(DAVE, dport=9002) + ping,
+        u8(0x81) + u8(3) + pp2(DAVE, dport=9002) + ping,
+        u8(0x04) + pp2(ALICE) + ping,
+        u8(0x08) + pp2(ALICE) + ping,
+        u8(0x02) + pp2((10, 213, 0, 5)) + ping,
+        u8(0x03) + pp2(ALICE) + ping,
+        u8(0x00) + b"PROXY TCP4 100.64.0.7 172.31.254.3 5555 9001\r\n" + ping,
+        u8(0x00) + b"PROXY TCP6 ::1 ::1 5555 9001\r\n" + ping,
+        u8(0x00) + pp2(ALICE, cmd=0x20) + ping,
+        u8(0x00) + pp2(ALICE, fam=0x21) + ping,
+        u8(0x00) + pp2(ALICE, fam=0x12) + ping,
+        u8(0x00) + pp2(ALICE, tlv=b"\x04\x00\x03abc") + ping,
+        u8(0x00) + pp2(ALICE, tlv=b"\x04\x00\x09abc") + ping,
+        u8(0x00) + pp2(ALICE)[:20],
+        u8(0x00) + pp2(ALICE)[:12],
+        u8(0x00) + PP2_SIG + b"\x22\x11\x00\x0c" + bytes(12),
+        u8(0x00) + b"GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+        u8(0x00),
+        u8(0x00) + pp2(ALICE) + bytes(range(256)) * 20,
+        u8(0x00) + pp2(ALICE) + pp2(DAVE) + ping,
+    ]
+    return progs
+
+
 # ------------------------------------------------------- resolver_inbound
 
 def res_input(query, upstream=None, tcp=False):
@@ -546,6 +610,7 @@ TARGETS = {
     "dns_codec": dns_programs,
     "resolver_inbound": resolver_programs,
     "agent_body": agent_programs,
+    "edge_inbound": edge_programs,
 }
 
 
