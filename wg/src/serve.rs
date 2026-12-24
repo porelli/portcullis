@@ -307,7 +307,11 @@ impl State {
 
     /// Go's `onDoc`: a new document or its error. Stored and handed to the
     /// people role under the `people` lock (see `Inner::doc`).
-    pub fn on_doc(&self, r: Result<Doc, String>) {
+    ///
+    /// The edge listeners follow it under the `doc` lock, as `build`'s
+    /// retry does, so a retry never syncs an older document over a newer
+    /// one (lock order: `people`, `doc`, the listeners' own).
+    fn on_doc(&self, r: Result<Doc, String>) {
         let i = &self.0;
         let (d, err) = match r {
             Err(e) => {
@@ -318,13 +322,22 @@ impl State {
         };
         {
             let p = lock(&i.people);
-            *lock(&i.doc) = (d.clone(), err.clone().unwrap_or_default());
+            let mut doc = lock(&i.doc);
+            *doc = (d.clone(), err.clone().unwrap_or_default());
             if let Some(role) = &p.role {
                 role.set_doc(d.clone(), err);
             }
+            drop(p);
+            i.listeners.sync(d.as_deref());
+            drop(doc);
         }
-        i.listeners.sync(d.as_deref());
         i.edge.revalidate();
+    }
+
+    /// test-hooks: [`State::on_doc`] (the vpn.json watcher's delivery).
+    #[cfg(feature = "test-hooks")]
+    pub fn inject_doc(&self, r: Result<Doc, String>) {
+        self.on_doc(r);
     }
 
     /// test-hooks: `f` runs in each people rebuild between reading the
@@ -334,7 +347,8 @@ impl State {
         *lock(&self.0.rebuild_hook) = f;
     }
 
-    /// The reserved ranges (for a test's `vpndoc::parse_at`).
+    /// test-hooks: the reserved ranges (for a test's `vpndoc::parse_at`).
+    #[cfg(feature = "test-hooks")]
     pub fn reserved(&self) -> &Reserved {
         &self.0.reserved
     }
@@ -342,11 +356,17 @@ impl State {
     /// Go's `build`: the status document now (and the gauges it sets).
     pub fn build(&self) -> status::Doc {
         let i = &self.0;
-        let d = self.doc();
+        let d = {
+            // Under the doc lock (see on_doc): the retry syncs the
+            // current document, never one a newer document replaced.
+            let doc = lock(&i.doc);
+            let d = doc.0.clone();
+            if d.is_some() && !i.listeners.err().is_empty() {
+                i.listeners.sync(d.as_deref()); // retry a failed bind
+            }
+            d
+        };
         let now = (i.hooks.now)();
-        if d.is_some() && !i.listeners.err().is_empty() {
-            i.listeners.sync(d.as_deref()); // retry a failed bind
-        }
         let mut st = status::Doc {
             mode: i.cfg.mode.clone(),
             ..status::Doc::default()

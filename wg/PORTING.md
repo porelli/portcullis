@@ -767,10 +767,20 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   restart loads link.json itself (its own watcher), so neither keeps a
   copy that could go stale. `rebuild_takes_the_newest_document`
   (test-hooks `State::set_rebuild_hook`: a newer document — device d1
-  re-keyed — handed to `on_doc` from another thread between the read and
+  re-keyed — handed to `on_doc` (test-hooks `State::inject_doc`) from
+  another thread between the read and
   the install; the rebuilt role must end with only the new key). RED
   under the old ordering (the document read and applied before the
   lock): the rebuilt role keeps the revoked key.
+- **The edge listeners never follow an older document (Rust-only
+  tightening).** Go's `build` reads the document, releases it and then
+  retries the failed binds with that copy, so a newer document synced by
+  `onDoc` in between can be overwritten by the older one until the next
+  document (availability only: the gateway stage re-checks every
+  connection against the current document). Rust syncs under the `doc`
+  lock in both places (`on_doc` and `build`'s retry; lock order
+  `people`, `doc`, the listeners' own), so the listeners always follow
+  the current document. Nothing Go accepts is refused.
 - **`wg_panics_total{task}` labels** (each a fixed `&'static str`):
   handlers (Tasks 14–17): `metrics`, `statusport`, `people_http`,
   `link_control`, `link_data`; connections: `edge_conn`,

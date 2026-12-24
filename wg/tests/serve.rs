@@ -473,7 +473,7 @@ async fn rebuild_takes_the_newest_document() {
         let (tx, rx) = std::sync::mpsc::channel();
         let st = st.clone();
         std::thread::spawn(move || {
-            st.on_doc(Ok(d));
+            st.inject_doc(Ok(d));
             let _ = tx.send(());
         });
         // on_doc waits for the people lock (held here) with the fix; it
