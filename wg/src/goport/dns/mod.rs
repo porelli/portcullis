@@ -3,7 +3,11 @@
 //! `SetQuestion` / `SetReply` / `SetRcode`, `IsEdns0` / `IsTsig`, every
 //! type of `TypeToRR` typed (the generated field codecs of zmsg.go /
 //! ztypes.go driven by one table, `rr::TYPES`), unknown types as RFC 3597,
-//! and every record's `String()` (the resolver's dedup key).
+//! and every record's `String()` (the resolver's dedup key). For the
+//! resolver's server and client (Task 13): [`raw_header`] (`unpackMsgHdr`
+//! alone: the accept rules read the header before anything is unpacked)
+//! and [`write_msg_no_secret`] (`Conn.WriteMsg` of a query that ends in a
+//! TSIG record, with no secrets: tsig.rs).
 //!
 //! A hand port, not hickory: the proof is byte equality with miekg on the
 //! in-package oracle's vectors (`wg/internal/resolver/oracle_test.go` →
@@ -29,12 +33,14 @@ mod rdata;
 mod rr;
 mod string;
 mod truncate;
+mod tsig;
 
 pub use compress::{fqdn, is_fqdn};
 pub use edns::{EdnsOpt, Opt};
-pub use msg::{Msg, MsgHdr, Question};
+pub use msg::{raw_header, Msg, MsgHdr, Question, RawHeader};
 pub use rdata::{AplPrefix, SvcbKv};
 pub use rr::{Kind, Rr, RrHeader, TypeSpec, Val, TYPES};
+pub use tsig::write_msg_no_secret;
 
 pub(crate) const ERR_BUF: &str = "buffer size too small";
 pub(crate) const ERR_FQDN: &str = "domain must be fully qualified";

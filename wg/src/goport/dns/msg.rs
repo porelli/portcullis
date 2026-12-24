@@ -88,6 +88,33 @@ fn unpack_msg_hdr(msg: &[u8]) -> Result<(WireHdr, usize), String> {
     ))
 }
 
+/// `Header` as `unpackMsgHdr` reads it: the six 16-bit words, nothing
+/// else parsed (what miekg's server hands its `MsgAcceptFunc` before it
+/// unpacks the rest).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RawHeader {
+    pub id: u16,
+    pub bits: u16,
+    pub qdcount: u16,
+    pub ancount: u16,
+    pub nscount: u16,
+    pub arcount: u16,
+}
+
+/// `unpackMsgHdr(msg, 0)`: `None` when the message is shorter than the
+/// 12 header bytes.
+pub fn raw_header(msg: &[u8]) -> Option<RawHeader> {
+    let (h, _) = unpack_msg_hdr(msg).ok()?;
+    Some(RawHeader {
+        id: h.id,
+        bits: h.bits,
+        qdcount: h.qd,
+        ancount: h.an,
+        nscount: h.ns,
+        arcount: h.ar,
+    })
+}
+
 /// `unpackQuestion`.
 fn unpack_question(msg: &[u8], off: usize) -> Result<(Question, usize), String> {
     let mut q = Question::default();
