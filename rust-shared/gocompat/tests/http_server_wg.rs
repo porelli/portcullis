@@ -7,8 +7,15 @@
 //! `serve_conn`, as on a tunnel stream). The same probe handler as the Go
 //! oracle's answers every case on a fresh server; the client replays the
 //! steps and the bytes read (Date by shape), how the connection ended,
-//! the whole seconds it took and whether a log line named the client must
-//! be Go's.
+//! when it ended and whether a log line named the client must be Go's.
+//!
+//! When it ended: Go's vector holds whole seconds (`secs`, the floor of
+//! Go's elapsed time). Rust's elapsed time, on the monotonic clock, must be
+//! at least `secs` (a timeout that fires early fails: the server's timer
+//! starts after the client's clock) and under `secs + 1 + LATE_SLACK` (one
+//! that fires late by more than the slack, or never, fails; never also
+//! ends "open"). The slack absorbs a loaded host's scheduling delay, which
+//! made the rounded seconds come out one high (11 for Go's 10).
 //!
 //! Plus: a hijack hands over the bytes the server read past the request;
 //! keep-alive off answers one request and closes; 16 KiB of headers plus
@@ -210,8 +217,16 @@ fn date_normalize(out: &[u8]) -> Vec<u8> {
     re.replace_all(out, &b"Date: *\r\n"[..]).into_owned()
 }
 
-/// The oracle's wgHTTPRun: (out, end, secs, the client's address).
-fn run_client(addr: &str, steps: Vec<Step>, wait: u64) -> (Vec<u8>, String, i64, String) {
+/// How much later than Go's whole-second window a connection may end.
+const LATE_SLACK: Duration = Duration::from_secs(1);
+
+/// The oracle's wgHTTPRun: (out, end, the elapsed time unless the
+/// connection stayed open, the client's address).
+fn run_client(
+    addr: &str,
+    steps: Vec<Step>,
+    wait: u64,
+) -> (Vec<u8>, String, Option<Duration>, String) {
     let start = Instant::now();
     let c = TcpStream::connect(addr).unwrap();
     let local = c.local_addr().unwrap().to_string();
@@ -254,12 +269,8 @@ fn run_client(addr: &str, steps: Vec<Step>, wait: u64) -> (Vec<u8>, String, i64,
             Err(e) => panic!("read: {e}"),
         }
     };
-    let secs = if end == "open" {
-        -1
-    } else {
-        start.elapsed().as_secs() as i64
-    };
-    (date_normalize(&out), end.to_string(), secs, local)
+    let took = (end != "open").then(|| start.elapsed());
+    (date_normalize(&out), end.to_string(), took, local)
 }
 
 #[derive(Clone, Default)]
@@ -308,7 +319,7 @@ fn http_server_wg_vectors() {
     let logs = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
     gocompat::log::set_output(None);
     let mut m = Mismatches::default();
-    for (c, (out, end, secs, local)) in results {
+    for (c, (out, end, took, local)) in results {
         m.checked();
         let name = c["name"].as_str().unwrap();
         let want_out = unhex(c["out"].as_str().unwrap());
@@ -322,8 +333,20 @@ fn http_server_wg_vectors() {
         if end != c["end"].as_str().unwrap() {
             m.add(format!("{name}: end {end}, Go {}", c["end"]));
         }
-        if secs != c["secs"].as_i64().unwrap() {
-            m.add(format!("{name}: secs {secs}, Go {}", c["secs"]));
+        let go = c["secs"].as_i64().unwrap();
+        let ok = match (go, took) {
+            (-1, None) => true,
+            (s, Some(d)) if s >= 0 => {
+                let from = Duration::from_secs(s as u64);
+                d >= from && d < from + Duration::from_secs(1) + LATE_SLACK
+            }
+            _ => false,
+        };
+        if !ok {
+            m.add(format!(
+                "{name}: ended after {took:?}, Go {go} s (allowed [{go}, {} s))",
+                go + 1 + LATE_SLACK.as_secs() as i64
+            ));
         }
         let logged = logs.contains(&format!(" {local}:")) || logs.contains(&format!(" {local}\n"));
         if logged != c["logged"].as_bool().unwrap() {

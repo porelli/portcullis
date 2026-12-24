@@ -13,6 +13,17 @@ Task 17 review fixes"), imported byte for byte (`git show
 d0b9f85a:rust-shared/gocompat`; commit `gocompat: import enroll's tree at
 d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 
+`rust-shared/gocompat/tests/http_server_wg.rs` (`http_server_wg_vectors`,
+the vector from `gocompat_http_oracle_test.go`, not regenerated) compares
+when a connection ended against Go's whole seconds (`secs`, the floor of
+Go's elapsed time) as a window, not equality (fix round 3 F7: under load,
+amd64 under QEMU, the rounded seconds came out one high, 11 for Go's 10,
+2 runs in 7): Rust's monotonic elapsed time must be at least `secs` (a
+timeout firing early fails; the server's timer starts after the client's
+clock) and under `secs + 1 + LATE_SLACK` (1 s: firing later than that
+fails; never firing ends "open", which `end` and the `secs` = −1 rule
+catch).
+
 ## Go → Rust mapping
 
 | Go | Rust | Tests |
