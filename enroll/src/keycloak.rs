@@ -497,6 +497,11 @@ impl Keycloak {
         ctx: Instant,
     ) -> Result<Resp, Vec<u8>> {
         let u = Self::request_url(raw_url, query)?;
+        // Shadow mode (shadow branch only): a Keycloak update is refused
+        // here, before any network I/O.
+        if let Some(t) = crate::shadow::backend::keycloak_refusal(method, &u.path) {
+            return Err(t.to_vec());
+        }
         let host = u.host.clone();
         let req = Request {
             method,

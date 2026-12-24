@@ -699,6 +699,22 @@ pub fn start_state(cfg: EnrollConfig) -> Result<State, StartupError> {
 /// [`start_state`] with `tuning` (production passes [`Tuning::go`]; only
 /// the `test-hooks` build can make another).
 pub fn start_state_tuned(cfg: EnrollConfig, tuning: Tuning) -> Result<State, StartupError> {
+    start_state_with(cfg, tuning, None)
+}
+
+/// What shadow mode (shadow branch only) puts in place of the production
+/// invite crypto and Keycloak actions.
+pub struct Overrides {
+    pub crypto: Arc<dyn crate::invite::InviteCrypto>,
+    pub actions: Arc<dyn crate::keycloak::RequireActions>,
+}
+
+/// [`start_state_tuned`] with the shadow's overrides.
+pub fn start_state_with(
+    cfg: EnrollConfig,
+    tuning: Tuning,
+    overrides: Option<Overrides>,
+) -> Result<State, StartupError> {
     let secret = |s: &Option<SecretBytes>| {
         Zeroizing::new(s.as_ref().map(|s| s.expose().to_vec()).unwrap_or_default())
     };
@@ -715,15 +731,24 @@ pub fn start_state_tuned(cfg: EnrollConfig, tuning: Tuning) -> Result<State, Sta
         cfg.ldap_bind_dn.as_bytes(),
         cfg.ldap_bind_password.clone(),
     ));
-    let crypto = RustCrypto::generate().map_err(|_| StartupError::InviteService)?;
+    let (crypto, actions): (
+        Arc<dyn crate::invite::InviteCrypto>,
+        Arc<dyn crate::keycloak::RequireActions>,
+    ) = match overrides {
+        Some(o) => (o.crypto, o.actions),
+        None => (
+            Arc::new(RustCrypto::generate().map_err(|_| StartupError::InviteService)?),
+            keycloak.clone(),
+        ),
+    };
     let invite = InviteService::new(InviteDeps {
         domain: cfg.domain.as_bytes().to_vec(),
         client_secret: secret(&cfg.invite_client_secret),
         api_secret: api_secret.clone(),
         directory: directory.clone(),
         protected: cfg.protected_groups.clone(),
-        keycloak: keycloak.clone(),
-        crypto: Arc::new(crypto),
+        keycloak: actions,
+        crypto,
         clock: system_clock(),
     })
     .map_err(|_| StartupError::InviteService)?;
@@ -794,6 +819,11 @@ impl State {
             Listener::Api => invite::INVITE_API_ADDR,
             Listener::Local => invite::INVITE_LOCAL_ADDR,
         }
+    }
+
+    /// The invite service (the shadow adopts Go's expiries into it).
+    pub(crate) fn invite_service(&self) -> &InviteService {
+        &self.0.invite
     }
 
     /// The servers' settings.

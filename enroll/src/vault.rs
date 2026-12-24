@@ -657,6 +657,11 @@ impl Vault {
         token: &Token,
         deadline: Option<Instant>,
     ) -> Result<Raw, VaultError> {
+        // Shadow mode (shadow branch only): a mutating call is refused
+        // here, before any network I/O.
+        if let Some(t) = crate::shadow::backend::vault_refusal(method, path, list) {
+            return Err(VaultError::new(t));
+        }
         if !valid_token(token.expose()) {
             return Err(VaultError::new(
                 "configured Vault token contains non-printable characters and cannot be used",

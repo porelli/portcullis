@@ -42,6 +42,12 @@ fn serve() -> i32 {
         log::printf(&e.log_line());
         return 1;
     }
+    // Shadow mode (branch shadow/enroll-rust only, never merged): only
+    // when ENROLL_SHADOW_UPSTREAM is set; a set but invalid value refuses
+    // to start.
+    if let Some(v) = std::env::var_os(enroll::shadow::ENV) {
+        return enroll::shadow::main(cfg, &lines, v.as_encoded_bytes());
+    }
     for l in &lines {
         log::printf(l);
     }

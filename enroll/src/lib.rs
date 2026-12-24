@@ -29,6 +29,8 @@ pub mod pkcs12;
 pub mod rng;
 pub mod self_renew;
 pub mod server;
+/// Shadow mode (branch shadow/enroll-rust only, never merged).
+pub mod shadow;
 pub mod ssh;
 pub mod vault;
 pub mod vault_auth;

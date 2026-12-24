@@ -1895,7 +1895,13 @@ fn rust_crypto_is_the_only_implementation() {
         &re,
         &mut targets,
     );
-    assert_eq!(targets, vec!["RustCrypto".to_string()]);
+    // Branch shadow/enroll-rust (never merged): shadow mode's adopting
+    // wrapper over RustCrypto (src/shadow/backend.rs) is the one other.
+    targets.sort();
+    assert_eq!(
+        targets,
+        vec!["RustCrypto".to_string(), "ShadowCrypto".to_string()]
+    );
     for probe in [
         "impl crate::invite::crypto::InviteCrypto for Fake {",
         "impl<T: Send + Sync> InviteCrypto for T {",
@@ -1903,6 +1909,49 @@ fn rust_crypto_is_the_only_implementation() {
     ] {
         assert!(re.is_match(probe.as_bytes()), "{probe}");
     }
+}
+
+/// Branch shadow/enroll-rust: the shadow's crypto is defined only in
+/// src/shadow/backend.rs, and `Overrides` (the `pub` way to put it into
+/// the services) is built only in src/shadow.rs.
+#[test]
+fn shadow_overrides_stay_in_shadow_mode() {
+    fn walk(d: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let s = String::from_utf8(std::fs::read(&p).unwrap()).unwrap();
+                let rel = p
+                    .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                out.push((rel, s));
+            }
+        }
+    }
+    let mut files = vec![];
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut crypto = vec![];
+    let mut built = vec![];
+    for (f, s) in &files {
+        let s = squash(s);
+        if s.contains("struct ShadowCrypto") || s.contains("enum ShadowCrypto") {
+            crypto.push(f.clone());
+        }
+        let n = s.matches("Overrides {").count() - s.matches("struct Overrides {").count();
+        if n > 0 {
+            built.push(f.clone());
+        }
+    }
+    assert_eq!(crypto, vec!["src/shadow/backend.rs".to_string()]);
+    assert_eq!(built, vec!["src/shadow.rs".to_string()]);
 }
 
 /// D23 at start: no key without the CSPRNG. A failing source, or one
