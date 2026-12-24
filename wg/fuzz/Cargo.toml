@@ -94,3 +94,10 @@ path = "fuzz_targets/link_connect.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "people_http"
+path = "fuzz_targets/people_http.rs"
+test = false
+doc = false
+bench = false

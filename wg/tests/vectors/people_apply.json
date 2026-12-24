@@ -1,0 +1,496 @@
+{
+  "address": "10.213.0.1",
+  "cases": [
+    {
+      "name": "initial",
+      "steps": [
+        {
+          "at_ms": 0,
+          "error": "vpn.json: not read yet",
+          "ok": false,
+          "op": "status",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "syncs_peers",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=,kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"YJC4c2IZGSXvydz8wDvZ4XBm6fehtB0PZEE7pgdVhxw=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "YJC4c2IZGSXvydz8wDvZ4XBm6fehtB0PZEE7pgdVhxw=,ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"q58mKMMlwUHp+yQw8QaFD2KTC8PwsS3zmpuEpJx8HRI=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "vpn.json: builtin.server_public_key isn't this server's key",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "err": "vpn.json: missing",
+          "error": "vpn.json: missing",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.99.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.99.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "vpn.json: builtin.subnet isn't this server's subnet",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    },
+    {
+      "name": "nil_without_error",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "error": "vpn.json: unavailable",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        },
+        {
+          "at_ms": 1000,
+          "error": "vpn.json: unavailable",
+          "ok": false,
+          "op": "tick",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "builtin_null",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":null,\"providers\":[],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "server_key_crlf",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhs\\r\\ntCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "vpn.json: builtin.server_public_key isn't this server's key",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "server_key_lf",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8\\ni3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "vpn.json: builtin.server_public_key isn't this server's key",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "crlf_duplicate_key",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.7\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"dc\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6\\r\\nutPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "tunnel: duplicate peer key or address",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        },
+        {
+          "at_ms": 1000,
+          "error": "tunnel: duplicate peer key or address",
+          "ok": false,
+          "op": "tick",
+          "peers": ""
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    },
+    {
+      "name": "lf_duplicate_key_reordered",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.9\",\"public_key\":\"ZrdqRTX3TG\\n9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.8\",\"public_key\":\"YJC4c2IZGSXvydz8wDvZ4XBm6fehtB0PZEE7pgdVhxw=\",\"device_id\":\"db\",\"expires\":null},{\"ip\":\"10.213.0.5\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"dc\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "tunnel: duplicate peer key or address",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "crlf_duplicate_one_expired",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":\"2026-11-13T10:00:05Z\"},{\"ip\":\"10.213.0.6\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6\\r\\nutPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "tunnel: duplicate peer key or address",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        },
+        {
+          "at_ms": 5000,
+          "error": "",
+          "ok": true,
+          "op": "tick",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 6000,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6\\r\\nutPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"db\",\"expires\":\"2026-11-13T10:00:05Z\"}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    },
+    {
+      "name": "own_key_peer",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "tunnel: a peer has the stack's own key",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "own_key_peer_crlf",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.6\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"db\",\"expires\":null},{\"ip\":\"10.213.0.5\",\"public_key\":\"B6N8vBQgk8i3VdwbEOhs\\r\\ntCY3StFqqFPtC9/AsrhtHHw=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "tunnel: a peer has the stack's own key",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "duplicate_before_own_key",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6\\r\\nutPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"db\",\"expires\":null},{\"ip\":\"10.213.0.7\",\"public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"device_id\":\"dc\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "tunnel: duplicate peer key or address",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "own_key_before_duplicate",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.7\",\"public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"device_id\":\"dc\",\"expires\":null},{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6\\r\\nutPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "tunnel: a peer has the stack's own key",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "valid_until",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T10:00:05Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 4999,
+          "error": "",
+          "ok": true,
+          "op": "tick",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 5000,
+          "error": "vpn.json: past valid_until (the Hub hasn't republished it)",
+          "ok": false,
+          "op": "tick",
+          "peers": ""
+        },
+        {
+          "at_ms": 4000,
+          "error": "",
+          "ok": true,
+          "op": "tick",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    },
+    {
+      "name": "expires",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"d1\",\"expires\":\"2026-11-13T10:00:05Z\"},{\"ip\":\"10.213.0.6\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"d2\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=,kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 4999,
+          "error": "",
+          "ok": true,
+          "op": "tick",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=,kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 5000,
+          "error": "",
+          "ok": true,
+          "op": "tick",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo="
+        },
+        {
+          "at_ms": 1000,
+          "error": "",
+          "ok": true,
+          "op": "tick",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=,kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    },
+    {
+      "name": "expired_at_set",
+      "steps": [
+        {
+          "at_ms": 10000,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"d1\",\"expires\":\"2026-11-13T10:00:05Z\"},{\"ip\":\"10.213.0.6\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"d2\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo="
+        }
+      ]
+    },
+    {
+      "name": "foreign_subnet",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.4.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.4.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "vpn.json: builtin.subnet isn't this server's subnet",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "wider_subnet",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/21\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/21\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "vpn.json: builtin.subnet isn't this server's subnet",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "narrower_subnet",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/23\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/23\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "vpn.json: builtin.subnet isn't this server's subnet",
+          "ok": false,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "no_peers",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": ""
+        }
+      ]
+    },
+    {
+      "name": "same_doc_twice",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    },
+    {
+      "name": "address_moves",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.9\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    },
+    {
+      "name": "addresses_swap",
+      "steps": [
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.5\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.6\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=,kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        },
+        {
+          "at_ms": 0,
+          "doc": "{\"version\":2,\"valid_until\":\"2026-11-13T11:00:00Z\",\"builtin\":{\"subnet\":\"10.213.0.0/22\",\"server_public_key\":\"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=\",\"domains\":[],\"peers\":[{\"ip\":\"10.213.0.6\",\"public_key\":\"kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc=\",\"device_id\":\"da\",\"expires\":null},{\"ip\":\"10.213.0.5\",\"public_key\":\"ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=\",\"device_id\":\"db\",\"expires\":null}]},\"providers\":[{\"id\":\"builtin\",\"source\":\"builtin\",\"ranges\":[\"10.213.0.0/22\"],\"edge_port\":0,\"gateway_ip\":\"\",\"stale\":false}],\"devices\":[]}",
+          "error": "",
+          "ok": true,
+          "op": "set",
+          "peers": "ZrdqRTX3TG9GTI8jlcsFGGTQAnmsiMP8eT+gA1Li6lo=,kJcFsOfRgX21bNy4m6L6utPpoBssI7xz4+ydmi/5uCc="
+        }
+      ]
+    }
+  ],
+  "pt0": "2026-11-13T10:00:00Z",
+  "server_private": "0002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f60",
+  "subnet": "10.213.0.0/22"
+}

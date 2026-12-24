@@ -183,6 +183,16 @@
 //! line is a suffix of the input (the hijack's buffered bytes and the
 //! rest, in order), and nothing past the preamble without a 200; no
 //! stream is left once the connection is done.
+//!
+//! **people_http**: `sel` u8 (bits 0–5 the read size, 0 = 4096), then
+//! the bytes a client sends to the people role's :80 (the stream ends
+//! after them), through G-W1 `serve_conn` with the role's options and
+//! redirect handler (Task 11). Checked: every answer's status is one the
+//! server may give (500 only for the test-hooks panic Host); a 308 has
+//! one `Location` = `https://` + a non-empty host, no body and
+//! `Content-Length: 0`; the handler's 400 is `no host\n` as text/plain
+//! with nosniff; nothing follows an answer with `Connection: close`; no
+//! header line holds a CR.
 
 #![allow(
     clippy::unwrap_used,
@@ -224,6 +234,7 @@ pub const TARGETS: &[Target] = &[
     ("agent_body", agent_body),
     ("edge_inbound", edge_inbound),
     ("link_connect", link_connect),
+    ("people_http", people_http),
 ];
 
 /// The bounds the netstack claims (netstack/reasm.rs, mod.rs), written
@@ -297,6 +308,12 @@ pub struct Reached {
     pub link_spliced: usize,
     /// Data CONNECTs whose agent got link's preamble.
     pub link_preambles: usize,
+    /// People :80 answers redirected (308).
+    pub people_redirects: usize,
+    /// People :80 answers that are the handler's `no host`.
+    pub people_no_host: usize,
+    /// People :80 requests Go's server refuses before the handler.
+    pub people_refused: usize,
 }
 
 thread_local! {
@@ -362,6 +379,208 @@ static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .build()
         .unwrap()
 });
+
+// ------------------------------------------------------------ people_http
+
+/// The client's bytes in, the server's out (a stream in memory: reads
+/// give at most `chunk` bytes, then EOF; writes are kept).
+struct Mem {
+    input: Vec<u8>,
+    pos: usize,
+    chunk: usize,
+    out: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl AsyncRead for Mem {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let n = (self.input.len() - self.pos)
+            .min(self.chunk)
+            .min(buf.remaining());
+        let start = self.pos;
+        buf.put_slice(&self.input[start..start + n]);
+        self.pos += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Mem {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        b: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.out.lock().unwrap().extend_from_slice(b);
+        Poll::Ready(Ok(b.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The statuses the :80 server may answer: the handler's 308 / 400 (and
+/// the test-hooks panic's 500), Go's server's own refusals, 100 Continue
+/// and the server's own 200 to `OPTIONS *` (no handler).
+const PEOPLE_STATUSES: &[u16] = &[100, 200, 308, 400, 417, 431, 500, 501, 505];
+
+/// One parsed response: status, headers, body.
+type Response = (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>);
+
+/// The responses in `out`, in order. A body is `Content-Length` bytes,
+/// none when the next bytes start a status line (a HEAD answer), else the
+/// rest (Go's `Connection: close` refusals).
+fn people_responses(mut out: &[u8]) -> Vec<Response> {
+    let mut rs = Vec::new();
+    while !out.is_empty() {
+        let end = out
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or_else(|| panic!("a response without its head's end: {out:?}"));
+        let head = &out[..end];
+        out = &out[end + 4..];
+        let mut lines = head
+            .split(|&b| b == b'\n')
+            .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+        let sl = lines.next().unwrap();
+        assert!(
+            sl.starts_with(b"HTTP/1.1 ") || sl.starts_with(b"HTTP/1.0 "),
+            "status line {sl:?}"
+        );
+        let code: u16 = std::str::from_utf8(&sl[9..12]).unwrap().parse().unwrap();
+        let mut hs = Vec::new();
+        for l in lines {
+            assert!(!l.contains(&b'\r'), "a CR inside a header line: {l:?}");
+            let i = l.iter().position(|&b| b == b':').expect("header name");
+            let v = &l[i + 1..];
+            hs.push((l[..i].to_vec(), v.strip_prefix(b" ").unwrap_or(v).to_vec()));
+        }
+        let len = hs
+            .iter()
+            .find(|(k, _)| k == b"Content-Length")
+            .map(|(_, v)| std::str::from_utf8(v).unwrap().parse::<usize>().unwrap());
+        let body = if code == 100 || out.starts_with(b"HTTP/1.") {
+            Vec::new()
+        } else {
+            match len {
+                Some(n) => {
+                    let b = out[..n.min(out.len())].to_vec();
+                    out = &out[n.min(out.len())..];
+                    b
+                }
+                None => std::mem::take(&mut out).to_vec(),
+            }
+        };
+        rs.push((code, hs, body));
+    }
+    rs
+}
+
+/// **people_http**: `sel` u8, then the bytes a client sends to the people
+/// role's :80 (the stream ends after them), through the role's server:
+/// G-W1 `serve_conn` with Go's people timeouts and the redirect handler
+/// (`wg::people::{http_options, redirect_handler}`). `sel` bits 0–5: the
+/// read size (0 = 4096). Checked: every answer is a status the server may
+/// give (500 only for the test-hooks panic Host); a 308 has exactly one
+/// `Location`, `https://` then a host that is neither empty nor starts a
+/// path (`/`, `?`), no body and `Content-Length: 0`; the handler's 400
+/// says `no host\n` as text/plain with nosniff; no answer follows one
+/// that closes the connection.
+pub fn people_http(data: &[u8]) {
+    let mut r = In(data);
+    let Some(sel) = r.u8() else {
+        return;
+    };
+    let chunk = match usize::from(sel & 0x3f) {
+        0 => 4096,
+        n => n,
+    };
+    let out = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mem = Mem {
+        input: r.0.to_vec(),
+        pos: 0,
+        chunk,
+        out: out.clone(),
+    };
+    let remote = SocketAddr::from((Ipv4Addr::new(10, 213, 0, 5), 40000));
+    let local = SocketAddr::from((PEOPLE, 80));
+    let opts = wg::people::http_options();
+    let h = wg::people::redirect_handler(None);
+    RT.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            wg::gocompat::http::server::serve_conn(
+                mem,
+                remote,
+                local,
+                h,
+                &opts,
+                wg::gocompat::http::server::Ctx::new(),
+            ),
+        )
+        .await
+        .expect("an in-memory connection that ended never waits")
+    });
+    let out = out.lock().unwrap().clone();
+    let hook = data
+        .windows(wg::people::PANIC_HOST.len())
+        .any(|w| w == wg::people::PANIC_HOST.as_bytes());
+    let rs = people_responses(&out);
+    let n = rs.len();
+    for (i, (code, hs, body)) in rs.into_iter().enumerate() {
+        assert!(PEOPLE_STATUSES.contains(&code), "status {code}");
+        assert!(code != 500 || hook, "500 without the test-hooks Host");
+        let get = |k: &[u8]| -> Vec<&Vec<u8>> {
+            hs.iter().filter(|(n, _)| n == k).map(|(_, v)| v).collect()
+        };
+        let closes = get(b"Connection").iter().any(|v| v.as_slice() == b"close");
+        assert!(!closes || i + 1 == n, "an answer after Connection: close");
+        match code {
+            308 => {
+                let loc = get(b"Location");
+                assert_eq!(loc.len(), 1, "Location {loc:?}");
+                let rest = loc[0]
+                    .strip_prefix(b"https://")
+                    .unwrap_or_else(|| panic!("Location {:?}", loc[0]));
+                assert!(
+                    matches!(rest.first(), Some(c) if *c != b'/' && *c != b'?'),
+                    "a redirect without a host: {:?}",
+                    loc[0]
+                );
+                assert!(body.is_empty(), "a 308 with a body");
+                // None for a HEAD (Go sets no length when nothing was
+                // written to a HEAD answer).
+                assert!(
+                    get(b"Content-Length").iter().all(|v| v.as_slice() == b"0"),
+                    "a 308 with a length"
+                );
+                reach(|r| r.people_redirects += 1);
+            }
+            400 if body == b"no host\n" => {
+                assert_eq!(
+                    get(b"Content-Type"),
+                    [&b"text/plain; charset=utf-8".to_vec()]
+                );
+                assert_eq!(get(b"X-Content-Type-Options"), [&b"nosniff".to_vec()]);
+                reach(|r| r.people_no_host += 1);
+            }
+            200 => {
+                assert!(body.is_empty(), "a 200 with a body");
+                assert_eq!(get(b"Content-Length"), [&b"0".to_vec()]);
+                assert!(get(b"Location").is_empty(), "a 200 with a Location");
+            }
+            400 | 417 | 431 | 501 | 505 => reach(|r| r.people_refused += 1),
+            _ => {}
+        }
+    }
+}
 
 // ---------------------------------------------------------------- packets
 

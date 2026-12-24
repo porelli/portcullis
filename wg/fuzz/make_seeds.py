@@ -17,8 +17,10 @@ requests with upstream replies (rewritten, out of scope, no upstream,
 truncated, refused from the header or after unpacking, ignored), and agent
 responses (identity, chunked, a refused Content-Encoding, 1xx, forged
 server labels, type conflicts, a body Go's parser panics on, caps,
-refusals), and link's CONNECT requests (both paths, every document
-variant, accepted and refused targets and bearers). At most
+refusals), link's CONNECT requests (both paths, every document
+variant, accepted and refused targets and bearers), and requests to the
+people role's :80 (redirects, the handler's no host, Go's server's own
+refusals, pipelining, HEAD, 100-continue, cut requests). At most
 MAX_FILES per target, each at most MAX_BYTES: libFuzzer grows its own
 corpus from them in CI's scratch directory, never here.
 tests/fuzz_regressions.rs replays every seed on each `cargo test` and
@@ -666,6 +668,46 @@ def link_programs():
     return progs
 
 
+# ------------------------------------------------------------ people_http
+
+
+def people_programs():
+    """sel u8 (read size), then what a client sends to the people :80."""
+    def get(host, target=b"/p/q?z=1", method=b"GET", proto=b"HTTP/1.1", extra=b""):
+        return method + b" " + target + b" " + proto + b"\r\nHost: " + host + b"\r\n" + extra + b"\r\n"
+
+    return [
+        u8(0) + get(b"app.example.org"),
+        u8(1) + get(b"app.example.org:80"),
+        u8(7) + get(b"[2001:db8::1]:80", b"/a%2Fb?x=%41"),
+        u8(0) + get(b""),
+        u8(0) + get(b":80"),
+        u8(0) + get(b"a@b"),
+        u8(0) + get(b"a b"),
+        u8(0) + get(b"x", b"http://app.example.org/abs?q"),
+        u8(0) + get(b"app.example.org", b"*", b"OPTIONS"),
+        u8(0) + get(b"app.example.org", b"/", b"HEAD"),
+        u8(0) + get(b"app.example.org", b"/", b"GET", b"HTTP/1.0"),
+        u8(0) + get(b"app.example.org", b"/", b"GET", b"HTTP/2.0"),
+        u8(3) + get(b"one.example", b"/a") + get(b"", b"/b") + get(b"two.example", b"/c"),
+        u8(0) + get(b"app.example.org", b"/", b"POST", extra=b"Content-Length: 5\r\n") + b"hello",
+        u8(0) + get(b"app.example.org", b"/", b"POST", extra=b"Expect: 100-continue\r\nContent-Length: 2\r\n") + b"hi",
+        u8(0) + get(b"app.example.org", b"/", b"POST", extra=b"Transfer-Encoding: gzip\r\n"),
+        u8(0) + get(b"app.example.org", b"/", b"POST", extra=b"Transfer-Encoding: chunked\r\n") + b"3\r\nabc\r\n0\r\n\r\n",
+        u8(0) + get(b"app.example.org", extra=b"Connection: close\r\n") + get(b"never.example"),
+        u8(0) + get(b"app.example.org", extra=b"X-Big: " + b"a" * 6000 + b"\r\n"),
+        u8(0) + b"GET /p HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
+        u8(0) + b"GET /p HTTP/1.0\r\n\r\n",
+        u8(0) + b"GET /p HTTP/1.1\r\nHost: app.example.org\r\n x\r\n\r\n",
+        u8(0) + b"GARBAGE\r\n\r\n",
+        u8(0) + b"GET /p HTTP/1.1\r\nHost: app.example.org",
+        u8(0) + b"\r\n\r\nGET / HTTP/1.1\r\nHost: app.example.org\r\n\r\n",
+        u8(0) + get(b"app.example.org", b"/x\xff?\x01"),
+        u8(0) + get(b"app.example.org", b"opaque"),
+        u8(0) + b"",
+    ]
+
+
 TARGETS = {
     "netstack_inbound": netstack_programs,
     "tunnel_inbound": tunnel_programs,
@@ -674,6 +716,7 @@ TARGETS = {
     "agent_body": agent_programs,
     "edge_inbound": edge_programs,
     "link_connect": link_programs,
+    "people_http": people_programs,
 }
 
 

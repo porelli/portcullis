@@ -70,6 +70,9 @@ var oracleInPackage = map[string]string{
 	"agent_gather":         "internal/link",
 	"link_connect":         "internal/link",
 	"edge_admission":       "internal/edge",
+	"people_redirect":      "internal/people",
+	"people_apply":         "internal/people",
+	"people_serve":         "internal/people",
 }
 
 // committedGocompat is the shared crate's vector directory, from wg/

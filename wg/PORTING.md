@@ -49,7 +49,7 @@ and starved the real-clock tests in the same file.
 | internal/tunnel: `Config`, `PeerConfig`, `Stack`, `New`, `SyncPeers` (+ `resyncLocked`: our sync can't fail half-way, so there is nothing to resync), `Handshakes`, `PeerStat`, `PeerStats`, `PublicKey`, `Close`; wireguard-go's `device` + `conn.NewDefaultBind` under them (W5, table "Device loop" below) | `tunnel::{Stack, StackConfig, PeerConfig, PeerInfo, PeerStat, Packets}` (`Stack::{new, sync_peers, handshakes, peer_stats, peers, public_key, address, listen_port, packets, close}`), `tunnel::{route_inbound, route_outbound, truncate_to_second, bind_pair_with, open_udp, message_type, Bound, Family, OpenError}`, `tunnel::{HandshakeLoad, Ratelimiter, UNDER_LOAD_MESSAGES}` (wireguard-go's `IsUnderLoad` and ratelimiter package); files `src/tunnel/{device,peers,ratelimit,routing,stats}.rs`. Go's IPv4 and port-range refusals in `New` / `SyncPeers` are the types (`Ipv4Addr`, `u16`). `ListenTCP` / `ListenUDP` / `DialTCP` / `Net`: Task 9 on `packets()` | `tests/tunnel.rs` (25 tests); the client `tests/support/client.rs` (the same noise crate: a cross-check, not an independent client) |
 | internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool,reasm,closing}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, half-open limits, the D12 cap and buffer budget), 16 KiB buffers (link dials 8 KiB), IP fragmentation up to 8192 bytes and reassembly (one incomplete datagram per source, four in all, 4 s, poisoned keys 30 s, bounded per peer), every packet with IP options dropped, every TCP fragment dropped, the close-with-unread reset, the reset of data after a full close, dial failure on ICMP unreachable, no start without randomness. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`, and fix round 1's 17: budget, close reset / FIN, timeout without RST, UDP 4096 both ways, reassembly slots, split header, half-open flood / per port / expiry, each `DialError`, device gone, ICMP limiter; fix round 2's 8: reassembly flood, reassembly beyond 8192 bytes, half-open per source over ports, no randomness, listener-close reset through the filter, data after close, out of window after close, and the ICMP limiter's fixed-clock unit test; fix round 3: `fragment_validity_follows_gvisor`, `reassembly_past_65515_never_panics`, `reasm::tests::{holes_follow_gvisor, ranges_counts_separate_data}`, the surface test's canary re-probe of answers Go gave and Rust didn't and its canary after the named probes (failing as "transport lost" when the tunnel or the netstack is gone); fix round 4: `fragment_past_bound_poisons_key`, `fourth_range_poisons_key`, `source_limit_poisons_key`, `timed_out_key_is_tombstoned`, `ip_options_dropped`, `fragment_with_ip_options_poisons_key`, `poison_flood_never_blocks_other_peers`, `reasm::tests::{poison_lasts_30s_and_renews, expired_slot_becomes_tombstone, full_source_is_blocked, one_peer_flood_never_fills_table, full_table_blocks_only_the_new_source, blocks_past_the_exact_table_use_buckets, refuse_poisons}`, and the surface test failing on any answer it can't credit to a probe); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 156 named probes) |
 | internal/edge (`New`, `Limits`, `Run`, `Revalidate`, `ServeProvider`, `serveGateway`, `Handle`, `forward`, `reject`, `relieve`, `takeProvider` / `takeClient` / `takeUser`, `session`, `recheck`, `splice`, `bufConn`, `Reasons`, `CloseReasons`, `Default*`), `edgeListeners` (main.go) | `edge` (`Edge`, `Limits` (`from_config`), `DocSource`, `Clock`, `EdgeCounters` (metrics.rs: the one declaration of Go's three vectors), `run`, `revalidate`, `relieve`, `serve_provider`, `handle`, `sessions`), `edge::admit` (`admit`, `gateway_ingress`, `header_client`, `Admission`, `SessionFacts` — private fields, `admit` its only constructor —, `Ingress`, `Reason`), `edge::recheck` (`recheck`, `CloseReason`), `edge::caps` (RAII `Held`, `heaviest`; Rust only: `per_provider_user_cap`, `Caps::take_provider_user`, Task 10S), `edge::session`, `edge::splice` (`dial_traefik(&SessionFacts, …)` and `write_header` pub(crate), `Splice`, `SPLICE_BUFFER`), `edge::budget` (Rust only: `Budget` (`admit`), the `Ledger` (`take`, `release`), `Caps`, `Kind`, `PersonKey`, `Tenant`, RAII `Slot`, `EDGE_SPLICE_BUDGET`, `SLOT_BYTES`, `PROVIDER_RESERVE`, `RESERVE_PROVIDERS`, `PERSON_SHARE`, `PROVIDER_SHARE`), `edge::headers` (Rust only: `HeaderPool` (`acquire`, `acquire_entered`, `try_take`), RAII `Permit`, `Wait`, `Counts`, `HeaderStage` (`try_enter`), RAII `Entry`, `HEADER_BUFFER`, `HEADER_POOL`, `HEADER_RESERVE`, `HEADER_RESERVE_PROVIDERS`, `HEADER_STAGE_CAP`, `HEADER_STAGE_RESERVE`; `Limits::header_pool`, `Limits::header_stage`), `splice::go_keepalive`, test-hooks `edge::hooks::{gateway_bytes, frame_sizes}` (the fuzz target; the memory sum's sizes) and `Edge::{set_header_hook, set_socket_hook, set_header_hold}`; `edge_listeners` (`EdgeListeners::{new, sync, err, open}`) | `tests/edge.rs` (`edge_admission_vectors`: 111 cases of Go's oracle `internal/edge/oracle_test.go`, outcome, reason, close kind, Traefik's header and payload, reply, document reads; `proxy_header_split_at_every_byte`, `doc_replaced_mid_admission`, `dial_failure_uncounted`, `gateway_reject_is_rst`, `tunnel_reject_rst_with_unread_fin_after_read`, `caps_under_concurrent_accept`, `splice_32k_half_close`, `edge_listeners_follow_the_document`, the edge_test.go ports), `tests/edge_recheck.rs` (recheck_test.go's ports, `pressure_tie_break_matches_go`, `closed_counted_before_close`), `tests/edge_budget.rs` (the session buffer slots: the reserves, pressure and shares, the `busy` refusal, the built-in path), `tests/edge_headers.rs` (the header pool: the bound, the reserve, `slow_header` at the timeout, the hand-off; the header stage's cap: `busy` past it, the reserve, the bound, the count back on every path, the `edge_header_stage_cap.json` pin; TCP_NODELAY and keepalive on both legs), `tests/edge_memory.rs` (the futures' sizes pinned; the ignored Linux RSS measurement), `tests/edge_user_cap.rs` (Task 10S: the per-(provider, user) share of the user cap, Go's global cap across providers, the count back on every path, the `edge_user_cap_per_provider.json` pin), `tests/edge_duplex.rs` (no circular wait), `tests/edge_count_order.rs` (N2: no close counted before `accepted`; m2: relief sees only accepted sessions), `edge::splice::tests`, `edge::budget::tests` (incl. the seeded simulation), `edge::headers::tests`, `netstack::pool::tests::sockets_send_without_nagle`, the compile-fail doc tests `traefik_reachable_only_through_admit` (src/edge/admit.rs), fuzz target `edge_inbound`; vector `edge_admission.json` |
-| internal/people | `people` — TODO (Task 11) | |
+| internal/people (`LoadKey`, `Role`, `NewRole`, `SetDoc`, `Tick`, `fail`, `applyLocked`, `Run`, `Status`, `Peers`, `Count`, `RedirectHandler`, `Serve`) | `people` (`load_key` → `Option<Zeroizing<[u8; 32]>>`, `Role::{new, set_doc, tick, run, status, peers, count, serve, serve_with}`, `redirect_answer`, `redirect_handler`, `http_options`, `READ_HEADER_TIMEOUT`, `IDLE_TIMEOUT`, test-hooks `PANIC_HOST`; `run(every)` ends when dropped, where Go's ends with ctx; `serve` is generic over `dns_server::Handler`, where Go takes a `dns.Handler`: the resolver's trait returns `impl Future`, so it isn't object-safe) | `tests/people.rs` (the five people_test.go ports, `redirect_vectors`, `apply_failure_texts_verbatim`, `peers_sorted_no_endpoint_and_handshake`), `tests/people_serve.rs` (`serve_vectors`, `panic_in_redirect_handler_500_and_counted`), fuzz target `people_http`; vectors `people_redirect.json`, `people_apply.json`, `people_serve.json` |
 | miekg/dns v1.1.74, the subset internal/resolver uses (D19, hand port, section "DNS codec" below): `Msg` (`Unpack`, `Pack` / `PackBuffer` with and without compression, `Len`, `Copy`, `SetQuestion`, `SetReply`, `SetRcode`, `IsEdns0`, `IsTsig`, `Truncate`), `MsgHdr`, `Question`, `RR_Header`, every `TypeToRR` type (80, generated unpack / pack / len), RFC 3597 unknown types, `OPT` + every EDNS0 option, SVCB / HTTPS values, APL, NSEC bitmaps, `RR.String()` / `OPT`'s pseudosection, `Fqdn` / `IsFqdn` | `goport::dns` (`Msg`, `MsgHdr`, `Question`, `Rr` = `Typed { spec, fields }` / `Unknown`, `RrHeader`, `TypeSpec` + `TYPES`, `Kind`, `Val`, `Opt`, `EdnsOpt`, `SvcbKv`, `AplPrefix`, `fqdn`, `is_fqdn`); files `src/goport/dns/{mod,msg,rr,rdata,compress,string,truncate,edns}.rs` | `tests/dns_codec.rs` (`dns_codec_vectors`, `dns_string_vectors`, `hickory_parses_every_emitted_message`); vectors `dns_codec.json` (4819 messages: unpack, header, sections, EDNS, Len, pack, Copy, compressed pack, repack, Truncate at 0 / 511 / 512 / 513 / 1232 / 4096 and random sizes; + 34 SetQuestion and 279 SetRcode rows), `dns_string.json` (1942 messages' `String()`) from `internal/resolver/oracle_test.go`; fuzz target `dns_codec` |
 | internal/resolver (`Rewriter`, `InScope`, `Rewrite`, `rewriteSection`, `Forwarder`, `Exchange`, `ServeDNS`, `ServerAddrs` with `Get` / `Refresh` / `Run`); miekg/dns v1.1.74's server (`ServeUDP` / `ServeTCP` loops, `serveDNS`, `DefaultMsgAcceptFunc`, `SetRcodeFormatError`, `WriteMsg`) and client (`Client.ExchangeContext` with `Timeout`, UDP / TCP, id matching, TSIG without secrets) as the resolver runs them | `resolver` (`Rewriter`, `Forwarder`, `RewriterFn`, `udp_size`, `ServerAddrs`, `EVERY`, `RETRY`, `BUDGET`, `DEFAULT_TIMEOUT`; `dns_server` = `resolver::server`: `serve_udp`, `serve_tcp`, `Handler`, `PacketConn` / `Listener` (tunnel and tokio sockets), `accept`, `request`, `reply_bytes`, `handle`; `resolver::client::exchange`), `goport::dns::{raw_header, RawHeader, write_msg_no_secret}`; files `src/resolver/{mod,rewrite,forward,client,server,server_addrs}.rs`, `src/goport/dns/tsig.rs` (section "People resolver" below) | `tests/resolver.rs` (`resolver_rewrite_vectors`, `truncate_at_boundary_vectors`, `resolver_server_vectors`, `budget_10s_3s_per_exchange`, `tcp_query_cap_128`, `tcp_read_and_idle_timeouts`, `accept_before_unpack_and_formerr_from_partial`, `dns_over_the_tunnel`, `tsig_then_rrsig_skips_truncation`, `serve_udp_waits_for_in_flight_answers`); vectors `resolver_rewrite.json` (515 rewrites over 6 configurations, 110 at truncation boundaries, 120 `InScope` names), `resolver_server.json` (194 server cases on real sockets, 16 at a time) from `internal/resolver/resolver_oracle_test.go`; fuzz target `resolver_inbound` |
 | metrics (main.go:593-602, 701-727, `serveMetrics` main.go:752; edge.New's and link.New's vectors, internal/link/metrics.go's descriptors); client_golang v1.25.0 `Registry` (`Register`, `Gather`, `processMetric`, `checkSuffixCollisions`, `checkMetricConsistency`, `NormalizeMetricFamilies`, `safeCollect`, `MultiError`), `Gatherers`, `CounterVec` / `GaugeVec` / `Gauge` / `NewConstMetric` / `NewDesc`; promhttp `HandlerFor(…, ContinueOnError)`; common v0.74.0 expfmt (`NegotiateAccept`, `FormatType`, `ToEscapingScheme`, `NewEncoder`, `MetricFamilyToText`, `EscapeMetricFamily`); goautoneg `ParseAccept` (Go's `sort.Sort`, `ParseFloat(q, 32)`); gddo `NegotiateContentEncoding`; protobuf-go binary / prototext / compact text of client_model | `metrics` (`Metrics`, `LinkMetrics`, `ServeHooks`, `serve`, `serve_with`, `serve_listener`, `METRICS_TRIES`, `METRICS_RETRY`), `goport::prom` (`Registry`, `Collector`, `Gatherer`, `Gatherers`, `CounterVec`, `GaugeVec`, `Gauge`, `ConstMetric`, `Desc`, `Family`, `handler`; `negotiate`, `expose`, `proto`, `gzip`, `sort` = Go's pdqsort) | `tests/metrics.rs` (`prom_expose_vectors`: 2488 answers — 17 cases' requests with status, header map, write sizes and body, 1500 negotiated Content-Types, 800 Content-Encodings —, `no_go_or_process_series`, `metrics_off_line_after_30_tries`, `metrics_route_only_get_metrics`, `collector_panic_is_an_error_not_a_crash`, `register_refuses_duplicates`); unit tests `negotiate::parse_float32_go_grammar`, `expose::format_float_is_go_g`, `expose::bufio_write_sizes`; vector `prom_expose.json` (`prom_oracle_test.go`) |
@@ -105,11 +105,11 @@ Rust column `TODO` until its task ports it.
 | `TestLinkDocVectors` | `tests/linkdoc.rs::test_link_doc_vectors` (+ `linkdoc_parse_vectors`, `linkdoc_patterns_vectors`, `deny_side_trailing_close_pinned`) |
 | `TestLookups` | `tests/linkdoc.rs::test_lookups` (Go's nil-`*Doc` lookups have no Rust value to call them on: an absent document is `Option<Doc>`'s None) |
 | `TestReasons` | `tests/linkdoc.rs::test_reasons` (+ `load_missing_unreadable_and_too_large`) |
-| `TestExpiredPeerDroppedByClock` | TODO |
-| `TestLoadKey` | TODO |
-| `TestPeersDroppedAtValidUntil` | TODO |
-| `TestPeopleHTTPRedirect` | TODO |
-| `TestPeopleRoleSyncsPeers` | TODO |
+| `TestExpiredPeerDroppedByClock` | `tests/people.rs::test_expired_peer_dropped_by_clock` |
+| `TestLoadKey` | `tests/people.rs::test_load_key` (+ Unicode spaces, a CR / LF inside the key, a whitespace-only file, a directory) |
+| `TestPeersDroppedAtValidUntil` | `tests/people.rs::test_peers_dropped_at_valid_until` (+ `apply_failure_texts_verbatim`) |
+| `TestPeopleHTTPRedirect` | `tests/people.rs::test_people_http_redirect` (+ the handler's own refusals, `redirect_vectors`) |
+| `TestPeopleRoleSyncsPeers` | `tests/people.rs::test_people_role_syncs_peers` (+ `apply_failure_texts_verbatim`, `peers_sorted_no_endpoint_and_handshake`) |
 | `TestCIUpstream` | `tests/resolver.rs::test_ci_upstream` (+ `resolver_server_vectors`' `rewrite/*` cases) |
 | `TestForwarder` | `tests/resolver.rs::test_forwarder` (+ `resolver_server_vectors`, `budget_10s_3s_per_exchange`) |
 | `TestRewriteCNAMEChain` | `tests/resolver.rs::test_rewrite_cname_chain` |
@@ -588,6 +588,64 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   deadline: ends in 5–7 s). Mutations: a 7 s header timeout fails both,
   `per_conn_deadline` dropped fails both and five vector cases.
 
+## People role (internal/people, Task 11)
+
+- **Oracle.** `wg/internal/people/oracle_test.go` (in-package, listed in
+  `oracle_test.go`'s `oracleInPackage`) writes three vectors:
+  `people_redirect.json` (135 raw requests to Go's `RedirectHandler`
+  behind an `http.Server` with Serve's settings on loopback: the bytes
+  out, Date lines masked, and the end eof / reset / open after 800 ms),
+  `people_apply.json` (23 cases, 48 steps of SetDoc / Tick / Status on a
+  stack with a fixed key: the status and the configured peers after
+  each), `people_serve.json` (Serve with each listener taken, ctx ended,
+  the stack closed under it).
+- **Apply.** Go's order and texts verbatim (`apply_failure_texts_verbatim`
+  requires all eight): `vpn.json: not read yet` (before any document),
+  the document's error or `vpn.json: unavailable`, `vpn.json: past
+  valid_until (the Hub hasn't republished it)`, built-in off = no peers
+  and ok, `vpn.json: builtin.server_public_key isn't this server's key`
+  (a string comparison: a key string with CR / LF is refused although it
+  decodes to the stack's key — Go's too), `vpn.json: builtin.subnet isn't
+  this server's subnet`, then SyncPeers' own `tunnel: duplicate peer key
+  or address` / `tunnel: a peer has the stack's own key` (whichever peer
+  comes first). Every failure removes every peer (`; removing the peers
+  failed` appended if that fails). Go's SyncPeers also refuses a non-IPv4
+  address in the same pass; vpndoc admits only IPv4, so the replica of
+  that pass in `peer_configs` never fires. The server's peers have no
+  endpoint and no keepalive (Go passes neither;
+  `peers_sorted_no_endpoint_and_handshake`); `peers()` is sorted by key
+  (D18), the handshake truncated to the second.
+- **:80.** `serve_conn` (G-W1) per accepted `TunnelStream`, with
+  `http_options()` = Go's `http.Server{ReadHeaderTimeout: 10s,
+  IdleTimeout: 30s}` (no connection cap, as Go's). The handler splits the
+  port off with a byte port of `net.SplitHostPort` (Request.Host may be
+  any bytes) and refuses an empty host or one with `/`, `\`, `@` or a
+  space (`no host`, 400); over the wire Go's server already refuses those
+  characters as a malformed Host, so only the empty host reaches it
+  (`redirect_vectors`). All 135 cases byte-equal, same ends: no deny-side
+  class and no pin.
+- **Serve.** Listens 443, 80, 53/tcp, 53/udp in Go's order; a failure
+  returns `people: listening on <port> failed` with the earlier listeners
+  dropped (closed), the others free (`serve_vectors`). On ctx's end
+  everything is aborted and dropped, Ok. A stack closed under it:
+  gVisor's `Accept` error never matches `net.ErrClosed`, so Go's 443 loop
+  sleeps 50 ms and retries until ctx ends (it never returns `people: the
+  443 listener closed`) — Rust does the same; Go's other servers end with
+  `people: http: accept tcp 10.213.0.1:80: endpoint is in invalid state`,
+  `people: dns/tcp: accept tcp 10.213.0.1:53: endpoint is in invalid
+  state`, `people: dns/udp: EOF` (only while ctx isn't done), which Rust
+  writes as fixed texts with the listener's address (gVisor's wording;
+  the netstack's errors say `netstack: closed`). A 443 connection goes
+  to `Edge::handle(stream, "builtin", client)` in its own task, which ctx
+  doesn't end (Go's `go e.Handle`).
+- **D24.** The redirect runs under `catch_unwind`: a panic answers 500
+  `internal error\n`, logs `wg: ERROR: request handler panicked (people
+  :80)` and counts `wg_panics_total{task="people_http"}` when
+  `serve_with` got the registry (`serve` counts nothing). Pinned by
+  `panic_in_redirect_handler_500_and_counted` through the test-hooks Host
+  `PANIC_HOST` (absent without test-hooks); the server answers the next
+  connection.
+
 ## Deny-side classes
 
 The differences accepted as deny-side (spec "Allow and deny": Rust refuses
@@ -632,6 +690,20 @@ accepts, controller ruling) are listed here as each task records them.
     cases of `vpndoc_parse.json` (7 Go accepts, 11 Go later errors); the 14
     documents of `vpndoc_lookup.json` that hold such peers are refused too
     (`vpndoc_lookup_vectors` requires each to be a pinned input).
+  - *People role (Task 11):* Go's Role refuses such a document anyway:
+    SyncPeers gets the same 32 bytes twice, "tunnel: duplicate peer key
+    or address", every peer removed (people_apply.json:
+    `crlf_duplicate_key`, `lf_duplicate_key_reordered`,
+    `duplicate_before_own_key`, `own_key_before_duplicate`), so both end
+    with no peer and the role not ok; only the status text differs (the
+    parser's). One case is a Rust refusal of a Go allow:
+    `crlf_duplicate_one_expired`, where Go's Role admits the remaining
+    peer once the other's `expires` passed and Rust keeps the whole
+    document refused until the Hub rewrites it — this class's input,
+    nothing new. `apply_failure_texts_verbatim` replays Go's Role on Go's
+    document (parsed with a placeholder key, the CR / LF string put back:
+    the role then does exactly Go's) and checks that the daemon's path
+    (the document refused) leaves no peer and the role not ok.
 - Both classes: `tests/vpndoc.rs::vpndoc_parse_vectors` requires the cases
   where Rust differs from Go to be exactly the pinned ones, each of its
   class (an independent check of the input) and with the pinned answers;
@@ -2205,6 +2277,7 @@ harness needs is refused in an optimised build without them).
 | `agent_body` | `flags` u8 (bits 0–5: read size, 0 = 4096; bit 6: a second agent reads the same response; bit 7: a third agent failed), then an agent's raw response after the scrape's request, through `link::agent::gather::read_agent` (Task 16: `http1::read_agent_body` (identity only), `gather::parse_agent` with the caps) and `merge` | a read holds ≤ 2000 families, ≤ 20000 series and ≤ 128 labels a series; the merge starts with `wg_link_agent_scrape_ok`, one series per agent in order, 1 exactly for those read; every other family is `portcullis_agent_*`, not empty, sorted and unique; every series has exactly one `server` label, an agent that was read, labels sorted; no agent has more series in a family than it gave without a `server` label naming another (mutation check: the forged-series filter removed → "2 series of a, it gave 1" on a seed); every merged series' labels other than `server` are exactly a label set its agent gave in that family; a family's merged type is the first type any agent read gave it (fix round 1) |
 | `edge_inbound` | a selector (the listener's provider, a wrong port or gateway, four clocks, no document at either read) and the bytes a gateway sends, through `serve_gateway`'s checks in its order (`edge::hooks::gateway_bytes` calls `serve_gateway`'s own stage functions, `gateway_stage` → the PROXY header through the same 4096-byte reader → `header_stage` → `ingress_of` → the second document → `admit`; only the socket plumbing — the caps, the header timeout, the reject's close — stays outside) against a fixed document of two hook providers | an admission is exactly one of the document's devices of the listener's own provider, unexpired, at a clock where the document is valid and the provider fresh, with that device's id and user and the listener's port and gateway as its ingress (written independently of `admit`); nothing passes the gateway stage with a wrong port, gateway or no document, and nothing is read before it; every reject is a reason of its stage; the reader takes at most 4096 bytes and what it buffered past the header is the stream's next bytes |
 | `link_connect` | a selector (control or data path; the live and applied documents: both, no live, live without w3, none applied) and up to 4096 bytes a client sends on one connection, through gocompat's `serve_conn` and link's real handler (`Link::handler`) over a fake stack whose dials reach in-memory recording agents, against a fixed document (w1 ready, w2 enrolling, w3 ready; relays gitea and gitea-b on w1, app on w3) | a 200 only for a request starting `CONNECT ` with both documents present, exactly one dial; a control dial only to a listed peer's :7443 (never w3 when the live document lacks it); a data dial only to the relay's server's :7000, the agent's first line exactly the preamble `{"instance","service","port"}` with `I.S.relay:P` and `Bearer <I's token>` in the input and a service matching Go's `serviceRe` (written independently); every byte an agent got past the preamble is a suffix of the input (the hijack's buffered bytes, then the rest, in order); nothing but a preamble without a 200; no stream left once the connection is done |
+| `people_http` | `sel` u8 (bits 0–5: read size, 0 = 4096), then the bytes a client sends to the people role's :80 (the stream ends after them), through G-W1 `serve_conn` with `people::http_options()` (ReadHeaderTimeout 10 s, IdleTimeout 30 s) and `people::redirect_handler` on an in-memory stream | every answer's status is one the server may give (100, 200 for `OPTIONS *` with no body, 308, 400, 417, 431, 501, 505; 500 only with the test-hooks panic Host in the input); a 308 has one `Location` = `https://` + a host that is not empty (not `/` or `?` next), no body, `Content-Length` 0 or none (HEAD); the handler's 400 is `no host\n` as text/plain with nosniff; nothing follows an answer with `Connection: close`; no header line holds a CR; an ended in-memory connection never waits (5 s bound) |
 
 - **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
   usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,
@@ -2253,8 +2326,27 @@ harness needs is refused in an optimised build without them).
   (sockets, timeouts) is the vectors' (`resolver_server_vectors`).
   `edge_inbound` covers the decisions, not the sockets: the caps, the
   header timeout, the splice and the close kinds are `tests/edge.rs`'s
-  (the stream never stalls, so slow_header is never reached). The people
-  role's HTTP paths are ported later (Task 11), which adds its target.
+  (the stream never stalls, so slow_header is never reached).
+  `people_http` covers one connection's bytes through `serve_conn`, not
+  the role's listeners or the 443 hand-off to the edge
+  (`tests/people_serve.rs`, the edge's own tests); its stream never
+  stalls, so ReadHeaderTimeout and IdleTimeout are never reached (the
+  vectors' `stall_*` cases are `redirect_vectors`').
+  `link_connect` stops at 4096 bytes, so the header cap's 431 is
+  `link_connect_vectors`' (Link below).
+- **People (Task 11).** Seeds: 28 requests (hosts with and without
+  ports, IPv6, an empty host and `:80` — the handler's `no host` —,
+  characters Go's server refuses as a malformed Host first, absolute-form,
+  `OPTIONS *`, HEAD, HTTP/1.0 and 2.0, pipelining with a refusal in the
+  middle, a body, 100-continue, chunked and an unknown transfer coding,
+  `Connection: close` then another request, a large header, a duplicate
+  or folded Host, garbage, a cut request, leading CRLFs, an opaque
+  target). `seeds_reach_every_path` also requires a redirect, a `no host`
+  and a server refusal (`people_redirects`, `people_no_host`,
+  `people_refused`). Mutation check (reverted): the handler's empty-host
+  check removed → "a redirect without a host: https:///p/q?z=1" on a
+  seed. Not run under libFuzzer locally (no cargo-fuzz here): CI
+  `wg-fuzz` runs it 60 s like the others.
 - **Edge (Task 10).** Seeds: 31 programs (each provider, wrong port and
   gateway, the four clocks, no document at each read, v1 / LOCAL / TCPv6
   / UDP headers, TLVs, truncated and non-PROXY streams, a payload past the
@@ -2313,8 +2405,11 @@ harness needs is refused in an optimised build without them).
   remaining copy is the by-value `StaticSecret::from([u8; 32])` (x25519
   has no constructor from a reference), a stack temporary per `Stack::new`,
   as `public_key_of`'s. Not closable without `unsafe` (forbidden); kept as
-  a known gap. Task 11's `people::load_key` should go straight to the
-  `Zeroizing` buffer as well.
+  a known gap. Task 11: `people::load_key` reads the file into a
+  `Zeroizing` buffer that grows by copying (never `Vec`'s reallocation),
+  decodes into a `Zeroizing` `Vec` (gocompat's decoder reserves `len · 3
+  / 4`, so a key's 32 bytes never reallocate) and copies into the
+  returned `Zeroizing<[u8; 32]>`; no plain copy is left.
 - (Task 7) `genkey` / `genkey-tls` drop the key `File` without checking
   close(2), where Go returns `f.Close()`'s error (exit 1). The write and
   fchmod are checked; only a deferred write-back error at close would go
