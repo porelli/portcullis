@@ -106,16 +106,25 @@ pub(crate) fn socket_set() -> SocketSet<'static> {
     SocketSet::new(Vec::new())
 }
 
-/// The inbound filter: only a well-formed IPv4 header whose destination
-/// is the role's own address reaches the interface. IPv6 (W6), the
-/// subnet's other addresses, broadcast, multicast, loopback and every
-/// other destination are dropped silently (smoltcp would answer an echo
+/// The inbound filter: only a well-formed IPv4 header without options
+/// whose destination is the role's own address reaches the interface.
+/// IPv6 (W6), the subnet's other addresses, broadcast, multicast,
+/// loopback and every other destination are dropped silently (smoltcp would answer an echo
 /// to 255.255.255.255; gVisor's answers are the surface vector's).
 pub(crate) fn admit(p: &[u8], own: Ipv4Addr) -> bool {
     let Some(&v) = p.first() else {
         return false;
     };
     if v >> 4 != 4 {
+        return false;
+    }
+    // IP options (IHL > 5, fix round 4 G2, deny side): gVisor checks them
+    // on fragments and on local delivery (ipv4.go:1243-1253 and
+    // `processIPOptions`), dropping a malformed one or answering a
+    // parameter problem; smoltcp ignores them. So no packet with options
+    // reaches smoltcp, fragments included (`ip_options_to`: the caller
+    // poisons such a fragment's key, `reasm::Reassembly::refuse`).
+    if v & 0x0f > 5 {
         return false;
     }
     // gVisor handles IGMP (2) and ICMPv6 (58, its icmp.NewProtocol6 is a
@@ -148,6 +157,13 @@ pub(crate) fn admit(p: &[u8], own: Ipv4Addr) -> bool {
         Some(d) => d == own.octets(),
         None => false,
     }
+}
+
+/// An IPv4 packet to `own` with IP options, which `admit` drops: when it
+/// is a fragment gVisor would reassemble it, so its key must be poisoned.
+pub(crate) fn ip_options_to(p: &[u8], own: Ipv4Addr) -> bool {
+    p.first().is_some_and(|&v| v >> 4 == 4 && v & 0x0f > 5)
+        && p.get(16..20).is_some_and(|d| d == own.octets())
 }
 
 /// A TCP packet that is a fragment (more fragments set or an offset).

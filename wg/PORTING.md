@@ -39,7 +39,7 @@ catch).
 | internal/status (`Write`, `Read`, `CheckDir`, `Run`, `Version`, `Interval`, `MaxAge`, `SharedGID`, the document types; `Time.MarshalJSON`'s strict RFC 3339) | `status` (`write`, `document`, `read`, `parse`, `check_dir`, `run`, `marshal_time`, `Doc`, `Role`, `People`, `Peer`, `Link`, `LinkPeer`, `VERSION`, `INTERVAL`, `MAX_AGE_NS`, `SHARED_GID`) | `tests/status.rs` (`status_json_vectors`, `status_document`, `check_dir`, `people_peers_sorted_by_public_key`, `write_error_texts`); vectors `status_json.json` (400 writes, 648 reads) |
 | internal/tunnel: `GenerateKey`, `PublicKeyOf`, `KeyString` | `tunnel::{generate_key, clamp, public_key_of, key_string, RngError, KeyError}` (`PublicKeyOf`'s panic → `KeyError`, D23) | `tests/cli.rs::tunnel_keys`, `keypair_never_logs`, `cli_vectors` (keypair / genkey shapes); `tests/tunnel.rs::test_keys` |
 | internal/tunnel: `Config`, `PeerConfig`, `Stack`, `New`, `SyncPeers` (+ `resyncLocked`: our sync can't fail half-way, so there is nothing to resync), `Handshakes`, `PeerStat`, `PeerStats`, `PublicKey`, `Close`; wireguard-go's `device` + `conn.NewDefaultBind` under them (W5, table "Device loop" below) | `tunnel::{Stack, StackConfig, PeerConfig, PeerInfo, PeerStat, Packets}` (`Stack::{new, sync_peers, handshakes, peer_stats, peers, public_key, address, listen_port, packets, close}`), `tunnel::{route_inbound, route_outbound, truncate_to_second, bind_pair_with, open_udp, message_type, Bound, Family, OpenError}`, `tunnel::{HandshakeLoad, Ratelimiter, UNDER_LOAD_MESSAGES}` (wireguard-go's `IsUnderLoad` and ratelimiter package); files `src/tunnel/{device,peers,ratelimit,routing,stats}.rs`. Go's IPv4 and port-range refusals in `New` / `SyncPeers` are the types (`Ipv4Addr`, `u16`). `ListenTCP` / `ListenUDP` / `DialTCP` / `Net`: Task 9 on `packets()` | `tests/tunnel.rs` (25 tests); the client `tests/support/client.rs` (the same noise crate: a cross-check, not an independent client) |
-| internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool,reasm,closing}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, half-open limits, the D12 cap and buffer budget), 16 KiB buffers (link dials 8 KiB), IP fragmentation up to 8192 bytes and reassembly (one incomplete datagram per source, four in all, 4 s), every TCP fragment dropped, the close-with-unread reset, the reset of data after a full close, dial failure on ICMP unreachable, no start without randomness. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`, and fix round 1's 17: budget, close reset / FIN, timeout without RST, UDP 4096 both ways, reassembly slots, split header, half-open flood / per port / expiry, each `DialError`, device gone, ICMP limiter; fix round 2's 8: reassembly flood, reassembly beyond 8192 bytes, half-open per source over ports, no randomness, listener-close reset through the filter, data after close, out of window after close, and the ICMP limiter's fixed-clock unit test; fix round 3: `fragment_validity_follows_gvisor`, `reassembly_past_65515_never_panics`, `reasm::tests::{holes_follow_gvisor, ranges_counts_separate_data}`, the surface test's canary re-probe of answers Go gave and Rust didn't and its canary after the named probes (failing as "transport lost" when the tunnel or the netstack is gone)); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 143 named probes) |
+| internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool,reasm,closing}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, half-open limits, the D12 cap and buffer budget), 16 KiB buffers (link dials 8 KiB), IP fragmentation up to 8192 bytes and reassembly (one incomplete datagram per source, four in all, 4 s, poisoned keys 30 s), every packet with IP options dropped, every TCP fragment dropped, the close-with-unread reset, the reset of data after a full close, dial failure on ICMP unreachable, no start without randomness. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`, and fix round 1's 17: budget, close reset / FIN, timeout without RST, UDP 4096 both ways, reassembly slots, split header, half-open flood / per port / expiry, each `DialError`, device gone, ICMP limiter; fix round 2's 8: reassembly flood, reassembly beyond 8192 bytes, half-open per source over ports, no randomness, listener-close reset through the filter, data after close, out of window after close, and the ICMP limiter's fixed-clock unit test; fix round 3: `fragment_validity_follows_gvisor`, `reassembly_past_65515_never_panics`, `reasm::tests::{holes_follow_gvisor, ranges_counts_separate_data}`, the surface test's canary re-probe of answers Go gave and Rust didn't and its canary after the named probes (failing as "transport lost" when the tunnel or the netstack is gone); fix round 4: `fragment_past_bound_poisons_key`, `fourth_range_poisons_key`, `source_limit_poisons_key`, `timed_out_key_is_tombstoned`, `ip_options_dropped`, `fragment_with_ip_options_poisons_key`, `reasm::tests::{poison_lasts_30s_and_renews, expired_slot_becomes_tombstone, full_source_is_blocked, full_table_blocks_everyone, refuse_poisons}`, and the surface test failing on any answer it can't credit to a probe); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 143 named probes) |
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
 | internal/resolver (miekg/dns) | `resolver`, `goport` — TODO (Tasks 12, 13) | |
@@ -567,12 +567,16 @@ listed here. Each delivers or answers no more than Go.
     four in all, for 4 s at most, so one peer flooding first fragments
     with new ids can't keep another's fragmented datagram from being
     reassembled (`reassembly_flood_one_per_source`,
-    `reassembly_not_held_by_one_peer`). The consequence, stated plainly
-    (fix round 3 F3): a source that lost a fragment of one datagram, or
-    sent an invalid fragment sequence (below), gets no other fragmented
-    datagram through for up to 4 s; unfragmented packets are unaffected.
-    The surface test waits out that gap before each fragment probe that
-    follows a silent one, so every fragment probe is compared with Go
+    `reassembly_not_held_by_one_peer`). Since fix round 4 (G1) a fragment
+    refused by these limits poisons its key (below), as does a slot that
+    times out incomplete. The consequence, stated plainly: a source that
+    lost a fragment of one datagram, or sent an invalid fragment sequence
+    (below), gets no other fragmented datagram through for up to 4 s, and
+    that datagram's IP id stays refused for 30 s after its last fragment;
+    a source with 16 such keys at once gets no fragment through until 30 s
+    after its last one; unfragmented packets are unaffected. The surface
+    test waits out the 4 s gap before each fragment probe that follows a
+    silent one, so every fragment probe is compared with Go
     (`echo_fragment_duplicated` is answered as Go again).
   - **Fragment validity** (fix round 3 F1; before it Rust reassembled
     what gVisor drops, the Critical class). smoltcp reassembles anything
@@ -580,14 +584,21 @@ listed here. Each delivers or answers no more than Go.
     covers. `netstack::reasm` now runs every fragment through a port of
     gVisor's reassembler (gvisor.dev/gvisor@v0.0.0-20250503011706-39ed1f5ac29c,
     pkg/tcpip/network) and passes smoltcp only what gVisor takes into an
-    empty hole, so smoltcp holds gVisor's bytes and completes when gVisor
-    would:
+    empty hole. Wherever Rust refuses a fragment gVisor would keep, the
+    key is *poisoned* (fix round 4 G1; see "Poisoned keys" below), never
+    the fragment dropped alone, because gVisor still holding it can
+    release later where Rust would complete:
     - a fragment without payload (ipv4/ipv4.go:1235-1241) or past
       `header.IPv4MaximumPayloadSize`, offset + size > 65536
       (ipv4.go:1255-1259; the constant is 65536 in the pinned gVisor,
       header/ipv4.go:136, not 65535 − 20 = 65515 as the round 3 finding
-      assumed): dropped, the reassembly untouched. **Rust's bound is
-      65515** all the same, whatever the fragments' IHL (`reasm::MAX_PAYLOAD`, stricter): a reassembled payload of
+      assumed): dropped alone, as gVisor drops it before any reassembler
+      state. **Rust's bound is 65515** all the same, whatever the
+      fragments' IHL (`reasm::MAX_PAYLOAD`, stricter): a fragment ending
+      in 65516–65536, which gVisor keeps, poisons its key (G1 a; before
+      round 4 it was dropped alone, and gVisor's then non-final hole let
+      Rust complete what gVisor releases: `*_fragment_past_bound`). A
+      reassembled payload of
       65516 or more made *smoltcp panic* building its answer
       (wire/ipv4.rs:594, `header_len as u16 + payload_len as u16`
       overflows; `overflow-checks` is on in release too) — the port
@@ -595,15 +606,12 @@ listed here. Each delivers or answers no more than Go.
       unreachable error, the echo reply — which killed the netstack task
       (every later packet unanswered). That was a remote crash of the
       Rust netstack before round 3 (it had no payload bound at all); now
-      a fragment ending past 65515 is dropped alone
+      no fragment ending past 65515 reaches smoltcp
       (`reassembly_past_65515_never_panics`, RED with 65536: the panic).
       So `udp_fragment_near_max_9` (65520 bytes) is silent where Go
-      answers ICMP 3/3: FEWER, deny side. Go itself reassembles an echo
-      request of 65516–65536 bytes and then *panics* building the reply
-      (ipv4/icmp.go:451 "expected to parse IPv4 header we just created":
-      the reply's total length overflows), so one fragmented echo from a
-      peer crashes the Go wg; Rust drops it. The vector probes ICMP only
-      past 65536 (`echo_fragment_over_max`) and UDP also at 65520;
+      answers ICMP 3/3: FEWER, deny side. Go itself crashes on the echo
+      case (see "Go-side notes"). The vector probes ICMP only past 65536
+      (`echo_fragment_over_max`) and UDP also at 65520;
     - a non-final fragment whose size isn't a multiple of 8
       (internal/fragmentation/fragmentation.go:172-175): dropped before
       any reassembler, as gVisor;
@@ -612,8 +620,7 @@ listed here. Each delivers or answers no more than Go.
       end or inside a non-final hole (:97-102, `ErrFragmentConflict`), or
       one beyond the end (:157-160): gVisor releases the whole reassembly
       (fragmentation.go:201-208). smoltcp still holds the earlier
-      fragments, so Rust *poisons* the key instead: it and every later
-      fragment of it are dropped until the 4 s timeout. Stricter than Go,
+      fragments, so Rust *poisons* the key instead. Stricter than Go,
       which would start a new reassembly for a later fragment of that id:
       Go answers `*_final_conflict` only because its probe is sent twice
       (the oracle's one retry of a silent probe), the first fragment left
@@ -622,35 +629,102 @@ listed here. Each delivers or answers no more than Go.
     - a fragment inside a filled hole, an exact or contained duplicate
       (reassembler.go:106-110): ignored, the first copy wins, as gVisor
       (smoltcp would keep the last);
-    - a fragment that would make a fourth separate data range: dropped,
-      the reassembly untouched (`MAX_RANGES` = 3, deliberately one below
-      smoltcp's `ASSEMBLER_MAX_SEGMENT_COUNT` = 4, past which smoltcp
-      silently loses a range; stricter than Go, which has no range limit).
+    - a fragment that would make a fourth separate data range: the key
+      is poisoned (`MAX_RANGES` = 3, deliberately one below smoltcp's
+      `ASSEMBLER_MAX_SEGMENT_COUNT` = 4, past which smoltcp silently loses
+      a range; stricter than Go, which has no range limit; G1 b, before
+      round 4 dropped alone: `*_fragment_fourth_range`).
     Probes (both roles, ICMP echo and UDP to the closed port 9):
     `*_overlap`, `*_odd_size`, `*_over_max`, `*_duplicate_differs`,
-    `*_contained_differs`, `*_final_conflict`, `udp_fragment_near_max_9`;
+    `*_contained_differs`, `*_final_conflict`, `udp_fragment_near_max_9`,
+    and round 4's `*_past_bound`, `*_fourth_range`, `*_options_overlap`,
+    `fragment_source_limit`, `udp_fragment_timed_out_9`;
     `fragment_validity_follows_gvisor`,
     `reassembly_past_65515_never_panics` (UDP, echo and protocol 99 at
     65515 / 65516 / 65536, each on a fresh stack, which must still
     answer an echo afterwards),
     `reasm::tests::holes_follow_gvisor`.
+  - **Poisoned keys** (fix round 4 G1, deny side; before it Rust dropped
+    such fragments alone, the Critical class: deterministic single-peer
+    sequences that gVisor releases but Rust completed). A poisoned key
+    (source, protocol, IP id) has every fragment dropped until 30 s
+    (gVisor's `ReassembleTimeout`, ipv4.go:48) after the last fragment of
+    it that was refused; each refused fragment renews it (gVisor would
+    start a new reassembler with it). A key is poisoned when gVisor
+    releases its reassembly (overlap, conflict, beyond the end), and
+    whenever Rust refuses a fragment gVisor keeps: an end in 65516–65536
+    (G1 a), a fourth range (G1 b), the per-source or slot limit (G1 c), a
+    fragment with IP options (`reachability-ip-options`, G2:
+    `iface::ip_options_to` + `Reassembly::refuse`); and a slot that times
+    out incomplete under Rust's 4 s becomes a tombstone until 30 s after
+    its end (G1 d: gVisor keeps it 30 s). Poisoned keys without a slot
+    are tombstones, bounded: 16 per source (`TOMBS_PER_SOURCE`) and 256
+    in all with the blocked sources (`TOMBS_TOTAL`). A key that can't get
+    a tombstone blocks its whole source (every fragment from it dropped,
+    each renewing the block for 30 s); when the table is full, every
+    fragment from anyone is dropped the same way. Both are deny side and
+    never forget a poisoned key early. Memory: a tombstone or a block is
+    a 16-byte B-tree entry, so under 16 KiB per stack, next to the four
+    slots' 256 KiB below and the D12 budgets (people 40 MiB, link 48 MiB):
+    the 128 MiB ruling is unaffected. `fragment_past_bound_poisons_key`,
+    `fourth_range_poisons_key`, `source_limit_poisons_key`,
+    `timed_out_key_is_tombstoned`, `fragment_with_ip_options_poisons_key`,
+    `reassembly_flood_one_per_source` (the flooder's 16 refused keys
+    block it until 30 s after its last fragment),
+    `reasm::tests::{poison_lasts_30s_and_renews,
+    expired_slot_becomes_tombstone, full_source_is_blocked,
+    full_table_blocks_everyone, refuse_poisons}`.
+  - Why Rust never completes a datagram gVisor releases: for every key,
+    either the fragments smoltcp got are exactly those gVisor's
+    reassembler took (and nothing gVisor holds for the key was refused),
+    so smoltcp completes exactly when gVisor does; or the key is
+    poisoned until 30 s after its last refused fragment, which outlives
+    any gVisor reassembler holding something Rust doesn't (it lives at
+    most 30 s from its first fragment), and Rust completes nothing for
+    it. A fragment `iface::admit` drops for any other reason (TCP, IGMP /
+    ICMPv6, another destination) belongs to a key no fragment of which
+    ever reaches smoltcp. The one thing not followed: gVisor evicts
+    reassemblies by memory across all peers (fragmentation.go:217-225,
+    `HighFragThreshold` 4 MiB down to `LowFragThreshold` 3 MiB), which
+    depends on other peers' traffic, so equality is required only for
+    deterministic single-peer sequences.
   - What matches Go in the vector, and what is stricter: in-order,
     reversed, small (8-byte), 3000-byte and duplicated fragments are
     reassembled and answered as Go (`echo_fragments_2`,
     `echo_fragments_reversed`, `echo_fragments_small`,
     `echo_fragments_3000`, `echo_fragment_duplicated`, `udp_fragments_*`),
-    and every invalid sequence above is silent as in Go; stricter, never
-    more: TCP fragments (`reachability-tcp-fragments`), one incomplete
-    datagram per source and four in all, 4 s instead of 30 s, poisoned
-    keys, at most 3 separate ranges, 65515 bytes instead of 65536
-    (`udp_fragment_near_max_9`). With smoltcp's `alloc` feature (on
-    through `std`) a reassembly buffer is a `Vec` that grows to the
+    the invalid sequences above are silent as in Go, and of two keys of
+    one source the one gVisor completes is answered as Go
+    (`fragment_source_limit`). Stricter (deny side, each FEWER-pinned
+    where the vector shows it): TCP fragments
+    (`reachability-tcp-fragments`), fragments with IP options
+    (`reachability-ip-options`), one incomplete datagram per source and
+    four in all, a 4 s slot (30 s tombstone) instead of a 30 s
+    reassembly, poisoned keys where gVisor starts afresh
+    (`*_final_conflict`), at most 3 separate ranges, 65515 bytes instead
+    of 65536 (`udp_fragment_near_max_9`). With smoltcp's `alloc` feature
+    (on through `std`) a reassembly buffer is a `Vec` that grows to the
     datagram (`reassembly-buffer-size-8192` is only its initial size;
     smoltcp itself has no cap): the 65515 rule bounds one slot's buffer
     at 65515 bytes of payload (under 64 KiB; the IP header isn't held),
     so at most four such buffers, under 256 KiB, per stack
     (`reassembly_beyond_8192` delivers 12000 bytes); a UDP socket's
     16 KiB receive buffer caps what is delivered.
+  - **`reachability-ip-options`** (deny side, fix round 4 G2): every
+    inbound IPv4 packet with options (IHL > 5), fragments included, is
+    dropped before the interface (`iface::admit`); a fragment's key is
+    poisoned (above). *Go:* gVisor checks the options on fragments
+    (ipv4.go:1243-1253) and on local delivery (`processIPOptions`):
+    valid ones are processed and the packet answered, a malformed one is
+    dropped or answered with an ICMP parameter problem. *Rust:* smoltcp
+    ignores options, so it could answer where gVisor is silent or sends
+    a parameter problem; dropping them all answers nothing.
+    `echo_ip_options`, `syn_ip_options_443` and the round 4 probes
+    `echo_ip_options_{bad_length,bad_pointer,unknown}`,
+    `udp_ip_options_9`, `echo_fragments_ip_options` are silent in Rust
+    (FEWER where Go answers); `ip_options_dropped`,
+    `fragment_with_ip_options_poisons_key`. No peer's stack sends IP
+    options on its own traffic.
 - **`netstack-listen-pool`** (Task 9; half-open limits deny side, fix
   round 1). gVisor queues up to 4096 handshakes per listener
   (gonet.go:73) and answers with SYN cookies once that fills, so no peer
@@ -886,6 +960,29 @@ listed here. Each delivers or answers no more than Go.
     every failed try, the last included, as Go's loop does before its
     `wg: metrics off: …` line.
 
+## Go-side notes
+
+Observations about the Go wg made while porting (no Go fix: user ruling
+2026-12-23; reporting upstream is the user's call).
+
+- **A remote crash of the Go wg** (Task 9 fix round 3, recorded in round
+  4): gVisor reassembles a fragmented ICMP echo request of 65516–65536
+  bytes of payload (its bound is `header.IPv4MaximumPayloadSize` = 65536,
+  ipv4.go:1255-1259) and then panics building the reply at
+  ipv4/icmp.go:451 ("expected to parse IPv4 header we just created"): the
+  reply's total length overflows 16 bits. One fragmented echo from any
+  peer of a role crashes the Go wg. The range is likely wider when the
+  request carries IP options, since the reply copies them (a longer
+  header, so a shorter payload already overflows); not probed. Rust never
+  reassembles past 65515 bytes and drops every packet with options
+  (`reachability-ip-options`), so it answers neither. The vector probes
+  ICMP only past 65536 for that reason.
+- gVisor evicts reassemblies by memory across all peers
+  (fragmentation.go:217-225, 4 MiB high, 3 MiB low), so its reassembly
+  outcome can depend on other peers' traffic; the Rust equivalence
+  ("Poisoned keys" above) is required only for deterministic single-peer
+  sequences.
+
 ## Known gaps
 
 - (Task 7) Secret copies not zeroed: x25519-dalek takes the private
@@ -910,7 +1007,7 @@ listed here. Each delivers or answers no more than Go.
   payload (the pinned gVisor: 65536; past 65515 smoltcp panicked answering,
   fix round 3) (the `alloc` buffers grow; four datagrams at once with
   `reassembly-buffer-count-4`, one per source, 4 s, gVisor's fragment
-  rules; fix rounds 1 to 3),
+  rules, poisoned keys for 30 s; fix rounds 1 to 4),
   so a 4096-byte EDNS answer is delivered (`udp_4096_fragmented_both_ways`)
   and a UDP socket's 16 KiB receive buffer caps a reassembled datagram.
   gVisor sends up to 65535; `TunnelUdp::send_to` refuses a datagram over `UDP_MAX_PAYLOAD`

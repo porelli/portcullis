@@ -96,7 +96,10 @@ type portRun struct {
 type namedProbe struct {
 	Name    string   `json:"name"`
 	Packets []string `json:"packets"` // hex, sent in order
-	Answer  string   `json:"answer"`
+	// A pause of PauseMs before packet PauseAfter (0: none), each attempt.
+	PauseAfter int    `json:"pause_after,omitempty"`
+	PauseMs    int    `json:"pause_ms,omitempty"`
+	Answer     string `json:"answer"`
 }
 
 type roleSurface struct {
@@ -209,7 +212,10 @@ func surveyRole(t *testing.T, r surfaceRole) roleSurface {
 	})
 	phase("ip_protocols and icmp_types")
 	for _, np := range namedProbes(r) {
-		res.Probes = append(res.Probes, namedProbe{Name: np.name, Packets: hexAll(np.pkts), Answer: pr.single(np.pkts)})
+		res.Probes = append(res.Probes, namedProbe{
+			Name: np.name, Packets: hexAll(np.pkts), PauseAfter: np.pauseAfter, PauseMs: np.pauseMs,
+			Answer: pr.single(np.pkts, np.pauseAfter, time.Duration(np.pauseMs)*time.Millisecond),
+		})
 	}
 	phase("probes")
 	return res
@@ -436,14 +442,18 @@ func (p *prober) collect(all map[string]int, batch []int, pending map[int]bool, 
 	}
 }
 
-// single sends one probe's packets and records everything that comes back
-// until quietWindow passes with nothing (a silent probe is retried once,
-// alone, with a longer wait).
-func (p *prober) single(pkts [][]byte) string {
+// single sends one probe's packets (with a pause before packet pauseAfter
+// when it is > 0) and records everything that comes back until
+// quietWindow passes with nothing (a silent probe is retried once, alone,
+// with a longer wait).
+func (p *prober) single(pkts [][]byte, pauseAfter int, pause time.Duration) string {
 	got := map[string]bool{}
 	for attempt := 0; attempt < 2 && len(got) == 0; attempt++ {
 		time.Sleep(60 * time.Millisecond)
-		for _, b := range pkts {
+		for i, b := range pkts {
+			if pauseAfter > 0 && i == pauseAfter {
+				time.Sleep(pause)
+			}
 			p.tun.out <- b
 		}
 		wait := sweepWait
@@ -774,8 +784,9 @@ func ipv6Packet(next uint8, payload []byte) []byte {
 }
 
 type surfaceCase struct {
-	name string
-	pkts [][]byte
+	name                string
+	pkts                [][]byte
+	pauseAfter, pauseMs int
 }
 
 // namedProbes: the role's one-at-a-time probes.
@@ -784,7 +795,7 @@ func namedProbes(r surfaceRole) []surfaceCase {
 	o := own.As4()
 	at := func(last byte) netip.Addr { return netip.AddrFrom4([4]byte{o[0], o[1], o[2], last}) }
 	var cs []surfaceCase
-	add := func(name string, pkts ...[]byte) { cs = append(cs, surfaceCase{name, pkts}) }
+	add := func(name string, pkts ...[]byte) { cs = append(cs, surfaceCase{name: name, pkts: pkts}) }
 
 	addrs := []struct {
 		name string
@@ -902,6 +913,100 @@ func namedProbes(r surfaceRole) []surfaceCase {
 	add("echo_empty", icmpProbe(src, own, 8, 0, 7, 10, nil))
 	add("echo_1200", icmpProbe(src, own, 8, 0, 7, 11, pattern(1200)))
 	add("echo_over_mtu_unfragmented", icmpProbe(src, own, 8, 0, 7, 12, pattern(r.mtu)))
+	// IP options (Task 9 fix round 4, G2: Rust drops every packet with
+	// options): a bad length, a record route with a bad pointer, an
+	// unknown option on an echo; valid options on UDP to a closed port.
+	for _, o := range []struct {
+		name string
+		opts []byte
+	}{
+		{"bad_length", []byte{0x44, 1, 0, 0}},
+		{"bad_pointer", []byte{7, 7, 2, 0, 0, 0, 0, 0}},
+		{"unknown", []byte{0x9e, 4, 0, 0}},
+	} {
+		add("echo_ip_options_"+o.name, ipv4Packet(src, own, 1, 1, 0, 64, o.opts, icmpMessage(8, 0, 7, 31, pattern(56))))
+	}
+	add("udp_ip_options_9", ipv4Packet(src, own, 17, 1, 0, 64, []byte{1, 1, 1, 0}, udpDatagram(src, own, 40013, 9, []byte("probe"))))
+
+	// Task 9 fix round 4 (G1): fragments gVisor keeps where Rust can't,
+	// each followed by a sequence gVisor releases (so Go is silent) but a
+	// reassembly that had dropped the fragment alone would complete. They
+	// come before the other fragment probes, and none leaves gVisor holding
+	// a first fragment (whose reassembly timeout, 30 s later, sends an ICMP
+	// 11/1 into whichever probe is running), so the probes after keep
+	// their timing. Each on an ICMP echo and on UDP to the closed port 9:
+	//   - past_bound: a last fragment ending at 65520 (within gVisor's
+	//     65536, past Rust's 65515) makes the hole [1200, 64999] non-final,
+	//     so the last fragment [1200, 1399] conflicts;
+	//   - fourth_range: the fourth separate range [48, 55] (Rust keeps
+	//     three), then [40, 55] overlaps it;
+	//   - options_overlap: a first fragment [0, 7] with valid options (NOPs;
+	//     Rust drops every packet with options, G2), then [0, 15] overlaps.
+	fr := func(proto uint8, id uint16, b []byte, off int, more bool) []byte {
+		word := uint16(off / 8)
+		if more {
+			word |= 0x2000
+		}
+		return ipv4Packet(src, own, proto, id, word, 64, nil, b)
+	}
+	for _, v := range []struct {
+		kind  string
+		proto uint8
+		base  uint16
+		body  func(seq uint16) []byte
+	}{
+		{"echo", 1, 0x117, func(seq uint16) []byte { return icmpMessage(8, 0, 7, seq, pattern(1392)) }},
+		{"udp", 17, 0x127, func(_ uint16) []byte { return udpDatagram(src, own, 40010, 9, pattern(1392)) }},
+	} {
+		name := func(what string) string {
+			if v.kind == "udp" {
+				return "udp_fragment_" + what + "_9"
+			}
+			return "echo_fragment_" + what
+		}
+		m := v.body(27)
+		add(name("past_bound"), fr(v.proto, v.base, m[:1200], 0, true), fr(v.proto, v.base, make([]byte, 520), 65000, false), fr(v.proto, v.base, m[1200:], 1200, false))
+		m = v.body(28)
+		var four [][]byte
+		for _, rg := range [][2]int{{0, 8}, {16, 24}, {32, 40}, {48, 56}, {40, 56}, {8, 16}, {24, 32}, {56, 1400}} {
+			four = append(four, fr(v.proto, v.base+1, m[rg[0]:rg[1]], rg[0], rg[1] < len(m)))
+		}
+		add(name("fourth_range"), four...)
+		m = v.body(29)
+		add(name("options_overlap"),
+			ipv4Packet(src, own, v.proto, v.base+2, 0x2000, 64, []byte{1, 1, 1, 0}, m[:8]),
+			fr(v.proto, v.base+2, m[:16], 0, true), fr(v.proto, v.base+2, m[16:], 16, false))
+	}
+	// Two keys of one source, and a timeout:
+	//   - fragment_source_limit: k2's first fragment arrives while k1 (an
+	//     echo) is open (Rust holds one incomplete datagram per source,
+	//     gVisor keeps both); k1 completes; k2's [8, 1007] overlaps the
+	//     [0, 999] gVisor holds (released), then [0, 7] and the last
+	//     fragment: only k1 is answered; a last [0, 15] overlaps [0, 7]
+	//     (released: nothing held);
+	//   - udp_fragment_timed_out_9: a first fragment, 4.5 s (past Rust's 4 s
+	//     slot, within gVisor's 30 s), then [8, 1007] (overlaps: released),
+	//     [0, 7], the last fragment, and [0, 15] (overlaps [0, 7]: released,
+	//     so the retry starts from nothing).
+	k1 := icmpMessage(8, 0, 7, 30, pattern(1392))
+	k2 := udpDatagram(src, own, 40011, 9, pattern(1392))
+	add("fragment_source_limit",
+		fr(1, 0x130, k1[:1000], 0, true), fr(17, 0x131, k2[:1000], 0, true),
+		fr(1, 0x130, k1[1000:], 1000, false), fr(17, 0x131, k2[8:1008], 8, true),
+		fr(17, 0x131, k2[:8], 0, true), fr(17, 0x131, k2[1008:], 1008, false),
+		fr(17, 0x131, k2[:16], 0, true))
+	k := udpDatagram(src, own, 40012, 9, pattern(1392))
+	cs = append(cs, surfaceCase{name: "udp_fragment_timed_out_9", pauseAfter: 1, pauseMs: 4500, pkts: [][]byte{
+		fr(17, 0x132, k[:1000], 0, true), fr(17, 0x132, k[8:1008], 8, true),
+		fr(17, 0x132, k[:8], 0, true), fr(17, 0x132, k[1008:], 1008, false),
+		fr(17, 0x132, k[:16], 0, true),
+	}})
+	// A fragmented echo whose first fragment carries valid options.
+	e := icmpMessage(8, 0, 7, 32, pattern(1392))
+	add("echo_fragments_ip_options",
+		ipv4Packet(src, own, 1, 0x133, 0x2000, 64, []byte{1, 1, 1, 0}, e[:1000]),
+		fr(1, 0x133, e[1000:], 1000, false))
+
 	echo1400 := icmpMessage(8, 0, 7, 13, pattern(1400))
 	add("echo_fragments_2", fragments(src, own, 1, 0x101, echo1400, 1000)...)
 	f2 := fragments(src, own, 1, 0x102, icmpMessage(8, 0, 7, 14, pattern(1400)), 1000)

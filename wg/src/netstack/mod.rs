@@ -37,7 +37,9 @@ use crate::tunnel::{Packets, Stack};
 pub use tcp::{DialError, TunnelListener, TunnelStream};
 pub use udp::{TunnelUdp, UDP_MAX_PAYLOAD};
 
-use iface::{admit, icmp_unreachable_tcp, outbound_syn, tcp_rst, tcp_syn, Dev, IcmpLimiter};
+use iface::{
+    admit, icmp_unreachable_tcp, ip_options_to, outbound_syn, tcp_rst, tcp_syn, Dev, IcmpLimiter,
+};
 use pool::{Pool, HALF_OPEN_PER_PORT, HALF_OPEN_PER_SOURCE, POOL, POOL_SOCKET_BYTES};
 use reasm::Reassembly;
 
@@ -480,7 +482,13 @@ impl Inner {
         let now = smol_now(self.origin);
         self.iface.poll_maintenance(now);
         for p in batch.drain(..) {
-            if !admit(&p, self.addr) || !self.reasm.admit(&p, now) {
+            if !admit(&p, self.addr) {
+                if ip_options_to(&p, self.addr) {
+                    self.reasm.refuse(&p, now);
+                }
+                continue;
+            }
+            if !self.reasm.admit(&p, now) {
                 continue;
             }
             if let Some((src, sport, dport)) = tcp_syn(&p) {

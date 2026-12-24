@@ -1117,8 +1117,9 @@ async fn reassembled(u: &wg::netstack::TunnelUdp) -> Option<(usize, SocketAddrV4
 
 // R1: one peer flooding never-completed first fragments with new IP ids
 // holds one reassembly at a time (smoltcp's 4 slots are shared): another
-// peer's datagram is reassembled during the flood, and the flooder's own
-// keys expire after the 4 s reassembly timeout.
+// peer's datagram is reassembled during the flood; the slots free after
+// the 4 s timeout, and the flooder (its refused keys poisoned, fix round
+// 4) gets through again 30 s after its last fragment.
 #[tokio::test]
 async fn reassembly_flood_one_per_source() {
     let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
@@ -1147,22 +1148,28 @@ async fn reassembly_flood_one_per_source() {
         reassembled(&u).await.is_none(),
         "more than 4 reassemblies held"
     );
-    // After the timeout every key is gone: A and B are reassembled again.
+    // After the 4 s timeout the slots are free: B is reassembled again. A
+    // refused 16 keys (fix round 4, G1: each a 30 s tombstone), so its
+    // timed-out first key blocks the whole source (TOMBS_PER_SOURCE), and
+    // each of its fragments renews the block.
     tokio::time::sleep(Duration::from_millis(4_500)).await;
     udp_frags(&r, a, 0x7300, true).await;
     udp_frags(&r, b, 0x5300, true).await;
-    let mut got = BTreeSet::new();
-    for _ in 0..2 {
-        let (n, from) = reassembled(&u)
-            .await
-            .expect("not reassembled after the timeout");
-        assert_eq!(n, 2000);
-        got.insert(from);
-    }
-    assert_eq!(
-        got,
-        BTreeSet::from([sa("10.213.0.30:40000"), sa("10.213.0.5:40000")])
+    let (n, from) = reassembled(&u)
+        .await
+        .expect("B not reassembled after the timeout");
+    assert_eq!((n, from), (2000, sa("10.213.0.5:40000")));
+    assert!(
+        reassembled(&u).await.is_none(),
+        "A reassembled with its tombstones full"
     );
+    // 30 s after A's last fragment everything of A has expired.
+    tokio::time::sleep(Duration::from_millis(29_000)).await;
+    udp_frags(&r, a, 0x7400, true).await;
+    let (n, from) = reassembled(&u)
+        .await
+        .expect("A not reassembled 30 s after its last fragment");
+    assert_eq!((n, from), (2000, sa("10.213.0.30:40000")));
     let _ = r.drain(Duration::from_millis(50)).await;
 }
 
@@ -1373,6 +1380,262 @@ async fn reassembly_past_65515_never_panics() {
             1,
             "proto {proto}, {n} bytes: the netstack stopped"
         );
+    }
+}
+
+// --- fix round 4 (G1, G2): poisoned keys, IP options ---
+
+/// The answer classes within 500 ms, non-first fragments ("") left out.
+async fn classes(r: &mut Raw) -> Vec<String> {
+    r.drain(Duration::from_millis(500))
+        .await
+        .iter()
+        .map(|p| pk::classify(p).1)
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// An IP payload of `n` bytes: UDP from `src` to the closed port 9
+/// (answered ICMP 3/3 once reassembled) or an echo request (answered
+/// 0/0), so a completed datagram is always seen.
+fn closed_udp(src: Ipv4Addr, n: usize) -> Vec<u8> {
+    let data: Vec<u8> = (0..n - 8).map(|i| (i * 7 + 1) as u8).collect();
+    pk::udp_datagram(src, ip("10.213.0.1"), 40000, 9, &data)
+}
+
+fn echo_msg(src: Ipv4Addr, n: usize) -> Vec<u8> {
+    let data: Vec<u8> = (0..n - 8).map(|i| (i * 5 + 3) as u8).collect();
+    pk::icmp(src, ip("10.213.0.1"), 8, 0, 7, 1, &data)[20..].to_vec()
+}
+
+fn proto_answer(proto: u8) -> &'static str {
+    if proto == 1 {
+        "icmp 0/0"
+    } else {
+        "icmp 3/3"
+    }
+}
+
+// G1(a): a fragment Rust refuses past its 65515 bound but gVisor holds
+// (65000 + 520 = 65520 ≤ 65536) must poison its key: gVisor's hole
+// [1200, 64999] is then non-final, so the last fragment [1200, 1399]
+// conflicts and gVisor releases; Rust, had it dropped the fragment alone,
+// would complete [0, 1399] and answer.
+#[tokio::test]
+async fn fragment_past_bound_poisons_key() {
+    for (proto, i) in [(17u8, 0u8), (1, 1)] {
+        let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+        let (s, c) = (
+            Ipv4Addr::new(10, 213, 2, 10 + i),
+            Ipv4Addr::new(10, 213, 2, 20 + i),
+        );
+        let m = |s| {
+            if proto == 1 {
+                echo_msg(s, 1400)
+            } else {
+                closed_udp(s, 1400)
+            }
+        };
+        // Control: without the 65000 fragment the datagram is answered.
+        let mc = m(c);
+        r.send(frag_at(c, proto, 0xa00, &mc[..1200], 0, true)).await;
+        r.send(frag_at(c, proto, 0xa00, &mc[1200..], 1200, false))
+            .await;
+        assert_eq!(classes(&mut r).await, [proto_answer(proto)], "control");
+        let ms = m(s);
+        r.send(frag_at(s, proto, 0xa01, &ms[..1200], 0, true)).await;
+        r.send(frag_at(s, proto, 0xa01, &[0u8; 520], 65000, false))
+            .await;
+        r.send(frag_at(s, proto, 0xa01, &ms[1200..1400], 1200, false))
+            .await;
+        assert_eq!(classes(&mut r).await, Vec::<String>::new(), "proto {proto}");
+    }
+}
+
+// G1(b): the fourth separate range (MAX_RANGES) is refused by Rust and held
+// by gVisor; [40, 55] then overlaps it and gVisor releases. Rust must not
+// complete with [8, 15], [24, 31] and the last fragment.
+#[tokio::test]
+async fn fourth_range_poisons_key() {
+    for (proto, i) in [(17u8, 0u8), (1, 1)] {
+        let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+        let (s, c) = (
+            Ipv4Addr::new(10, 213, 2, 30 + i),
+            Ipv4Addr::new(10, 213, 2, 40 + i),
+        );
+        let m = |s| {
+            if proto == 1 {
+                echo_msg(s, 1400)
+            } else {
+                closed_udp(s, 1400)
+            }
+        };
+        let send = |r: &Raw, s: Ipv4Addr, id: u16, m: &[u8], ranges: &[(usize, usize)]| {
+            let pkts: Vec<Vec<u8>> = ranges
+                .iter()
+                .map(|&(a, b)| frag_at(s, proto, id, &m[a..b], a, b < m.len()))
+                .collect();
+            let tx = r.to_net.clone();
+            async move {
+                for p in pkts {
+                    tx.send(p).await.unwrap();
+                }
+            }
+        };
+        // Control: the same ranges without the fourth one are answered.
+        let mc = m(c);
+        send(
+            &r,
+            c,
+            0xa10,
+            &mc,
+            &[
+                (0, 8),
+                (16, 24),
+                (32, 40),
+                (40, 56),
+                (8, 16),
+                (24, 32),
+                (56, 1400),
+            ],
+        )
+        .await;
+        assert_eq!(classes(&mut r).await, [proto_answer(proto)], "control");
+        let ms = m(s);
+        send(
+            &r,
+            s,
+            0xa11,
+            &ms,
+            &[
+                (0, 8),
+                (16, 24),
+                (32, 40),
+                (48, 56),
+                (40, 56),
+                (8, 16),
+                (24, 32),
+                (56, 1400),
+            ],
+        )
+        .await;
+        assert_eq!(classes(&mut r).await, Vec::<String>::new(), "proto {proto}");
+    }
+}
+
+// G1(c): while k1 is open, k2's first fragment is refused by Rust's
+// per-source limit and held by gVisor; once k1 completes, k2's [8, 1007]
+// overlaps it (gVisor releases) and k2's [0, 7] and last fragment would
+// complete a fresh Rust reassembly. Only k1 (the echo) is answered.
+#[tokio::test]
+async fn source_limit_poisons_key() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let s = Ipv4Addr::new(10, 213, 2, 50);
+    let (k1, k2) = (echo_msg(s, 1400), closed_udp(s, 1400));
+    r.send(frag_at(s, 1, 0xa20, &k1[..1000], 0, true)).await;
+    r.send(frag_at(s, 17, 0xa21, &k2[..1000], 0, true)).await;
+    r.send(frag_at(s, 1, 0xa20, &k1[1000..], 1000, false)).await;
+    r.send(frag_at(s, 17, 0xa21, &k2[8..1008], 8, true)).await;
+    r.send(frag_at(s, 17, 0xa21, &k2[..8], 0, true)).await;
+    r.send(frag_at(s, 17, 0xa21, &k2[1008..], 1008, false))
+        .await;
+    assert_eq!(classes(&mut r).await, ["icmp 0/0"]);
+}
+
+// G1(d): Rust's slot times out after 4 s, gVisor's after 30 s: the timed-out
+// key stays poisoned (a tombstone), so the same sequence after the pause
+// (gVisor: [8, 1007] overlaps the held [0, 999] and releases) is not
+// completed. A new key from the same source still is.
+#[tokio::test]
+async fn timed_out_key_is_tombstoned() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let s = Ipv4Addr::new(10, 213, 2, 60);
+    let m = closed_udp(s, 1400);
+    r.send(frag_at(s, 17, 0xa30, &m[..1000], 0, true)).await;
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    r.send(frag_at(s, 17, 0xa30, &m[8..1008], 8, true)).await;
+    r.send(frag_at(s, 17, 0xa30, &m[..8], 0, true)).await;
+    r.send(frag_at(s, 17, 0xa30, &m[1008..], 1008, false)).await;
+    assert_eq!(classes(&mut r).await, Vec::<String>::new());
+    for (a, b) in [(0, 1000), (1000, 1400)] {
+        r.send(frag_at(s, 17, 0xa31, &m[a..b], a, b < m.len()))
+            .await;
+    }
+    assert_eq!(classes(&mut r).await, ["icmp 3/3"], "a new key");
+}
+
+// G2: every inbound IPv4 packet with options (IHL > 5) is dropped: valid
+// options, a bad length, a bad pointer, an unknown option; echo, UDP to a
+// closed port, a SYN to an open port. The same packets without options
+// are answered.
+#[tokio::test]
+async fn ip_options_dropped() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _l = r.net.listen_tcp(443).unwrap();
+    let (s, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let echo = pk::icmp(s, own, 8, 0, 7, 1, &[1u8; 56])[20..].to_vec();
+    let udp = pk::udp_datagram(s, own, 40000, 9, b"probe");
+    let syn = pk::tcp(s, own, 40001, 443, pk::SYN, 1000, 0, true)[20..].to_vec();
+    for (proto, body, want) in [
+        (1u8, &echo, "icmp 0/0"),
+        (17, &udp, "icmp 3/3"),
+        (6, &syn, "tcp SA mss=1240"),
+    ] {
+        r.send(pk::ipv4(s, own, proto, 1, 0, 64, &[], body)).await;
+        let got = classes(&mut r).await;
+        assert_eq!(got.len(), 1, "control {proto}: {got:?}");
+        assert!(got[0].starts_with(want), "control {proto}: {got:?}");
+        if proto == 6 {
+            // Forget the half-open connection before its retries.
+            r.send(pk::tcp(s, own, 40001, 443, pk::RST, 1001, 0, false))
+                .await;
+        }
+        for opts in OPTION_VARIANTS {
+            r.send(pk::ipv4(s, own, proto, 2, 0, 64, opts, body)).await;
+            let got = classes(&mut r).await;
+            assert!(got.is_empty(), "proto {proto}, options {opts:?}: {got:?}");
+        }
+    }
+}
+
+/// The options probed (also in the Go vector): NOPs + EOL, a bad length,
+/// a record route with a bad pointer, an unknown option.
+const OPTION_VARIANTS: [&[u8]; 4] = [
+    &[1, 1, 1, 0],
+    &[0x44, 1, 0, 0],
+    &[7, 7, 2, 0, 0, 0, 0, 0],
+    &[0x9e, 4, 0, 0],
+];
+
+// G2 + G1: a fragment with options is dropped and poisons its key, as any
+// fragment Rust refuses where gVisor reassembles: gVisor holds [0, 7] (its
+// options are valid), then [0, 15] overlaps it and gVisor releases; Rust
+// must not complete [0, 15] with the last fragment.
+#[tokio::test]
+async fn fragment_with_ip_options_poisons_key() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let own = ip("10.213.0.1");
+    for (proto, i) in [(17u8, 0u8), (1, 1)] {
+        let s = Ipv4Addr::new(10, 213, 2, 70 + i);
+        let m = if proto == 1 {
+            echo_msg(s, 1400)
+        } else {
+            closed_udp(s, 1400)
+        };
+        r.send(pk::ipv4(
+            s,
+            own,
+            proto,
+            0xa40,
+            0x2000,
+            64,
+            &[1, 1, 1, 0],
+            &m[..8],
+        ))
+        .await;
+        r.send(frag_at(s, proto, 0xa40, &m[..16], 0, true)).await;
+        r.send(frag_at(s, proto, 0xa40, &m[16..], 16, false)).await;
+        assert_eq!(classes(&mut r).await, Vec::<String>::new(), "proto {proto}");
     }
 }
 
@@ -1689,6 +1952,42 @@ const FEWER: &[(&str, &str, &str)] = &[
         "udp_fragment_final_conflict_9",
         "Go answers only on its retry (attempt 1's first fragment); Rust poisons the key",
     ),
+    // reachability-ip-options (deny side, fix round 4 G2)
+    (
+        "*",
+        "echo_ip_options",
+        "every packet with IP options is dropped",
+    ),
+    (
+        "*",
+        "syn_ip_options_443",
+        "every packet with IP options is dropped",
+    ),
+    (
+        "*",
+        "echo_ip_options_bad_length",
+        "every packet with IP options is dropped (Go: parameter problem)",
+    ),
+    (
+        "*",
+        "echo_ip_options_bad_pointer",
+        "every packet with IP options is dropped (Go: parameter problem)",
+    ),
+    (
+        "*",
+        "echo_ip_options_unknown",
+        "every packet with IP options is dropped",
+    ),
+    (
+        "*",
+        "udp_ip_options_9",
+        "every packet with IP options is dropped",
+    ),
+    (
+        "*",
+        "echo_fragments_ip_options",
+        "a fragment with IP options is dropped and poisons its key",
+    ),
 ];
 
 fn fewer_allowed(role: &str, what: &str) -> bool {
@@ -1718,6 +2017,10 @@ struct Prober {
     t0: Instant,
     rekeys: Vec<f64>,
     canary_seq: u16,
+    /// Answers no probe can be credited with (G3): a non-canary answer in
+    /// a canary, an unmatched one after a sweep or re-probe round. Each
+    /// fails the test.
+    stray: Vec<String>,
 }
 
 /// The server's reassembly timeout plus a margin: a fragment probe waits
@@ -1777,17 +2080,22 @@ impl Prober {
 
     /// A forced rekey, then an echo request that must be answered: the
     /// tunnel works (else the test fails as "transport lost", never as a
-    /// missing answer). Answers to anything else are dropped (nothing is
-    /// pending when it runs).
+    /// missing answer). Nothing is pending when it runs, so any other
+    /// answer it sees is recorded as stray (G3) and fails the test.
     async fn canary(&mut self) {
         self.since = Instant::now()
             .checked_sub(Duration::from_secs(61))
             .unwrap_or(self.since);
         let mut late = Vec::new();
         self.refresh(&mut late).await;
+        for p in late {
+            let (k, c) = pk::classify(&p);
+            self.stray_answer("canary rekey", &k, &c);
+        }
         self.canary_seq = self.canary_seq.wrapping_add(1);
         let (src, dst, seq) = (self.src, self.dst, self.canary_seq);
         let want = pk::icmp_type_key(dst, 8, 0xcafe, seq);
+        let mine = |k: &str, c: &str| k == want && c == "icmp 0/0";
         for _ in 0..3 {
             self.send(&pk::icmp(src, dst, 8, 0, 0xcafe, seq, &[0; 8]))
                 .await;
@@ -1795,12 +2103,16 @@ impl Prober {
             loop {
                 let left = end.saturating_duration_since(Instant::now());
                 match self.next(left).await {
-                    Some((k, c)) if k == want && c == "icmp 0/0" => {
+                    Some((k, c)) if mine(&k, &c) => {
                         // A second copy's late answer must not reach a batch.
-                        while self.next(QUIET).await.is_some() {}
+                        while let Some((k, c)) = self.next(QUIET).await {
+                            if !mine(&k, &c) {
+                                self.stray_answer("canary", &k, &c);
+                            }
+                        }
                         return;
                     }
-                    Some(_) => {}
+                    Some((k, c)) => self.stray_answer("canary", &k, &c),
                     None => break,
                 }
             }
@@ -1856,6 +2168,15 @@ impl Prober {
 
     async fn send(&mut self, p: &[u8]) {
         self.client.send_ip(p).await;
+    }
+
+    /// Records an answer no probe is credited with (a non-first
+    /// fragment, class "", is never classified, as in Go).
+    fn stray_answer(&mut self, at: &str, key: &str, class: &str) {
+        if !class.is_empty() {
+            let t = self.t0.elapsed().as_secs_f64();
+            self.stray.push(format!("{at} ({t:.1} s): {key} {class}"));
+        }
     }
 
     /// One answer within `wait` (None after it); answers a SYN-ACK with RST.
@@ -1924,6 +2245,9 @@ impl Prober {
             let p = mk(it).1;
             self.send(&p).await;
         }
+        // An unmatched answer with no batch to charge it to (the closing
+        // `batch(&[], …)` of a sweep or re-probe round) is stray (G3).
+        let mut lost: Vec<(String, String)> = Vec::new();
         let mut record = |key: String, class: String, pending: &mut BTreeSet<u32>| {
             if class.is_empty() {
                 return;
@@ -1933,6 +2257,7 @@ impl Prober {
                     answers.get_mut(it).unwrap().insert(class);
                     pending.remove(it);
                 }
+                None if chunk.is_empty() => lost.push((key, class)),
                 None => {
                     for i in chunk {
                         answers
@@ -1952,20 +2277,24 @@ impl Prober {
         loop {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() || (!chunk.is_empty() && pending.is_empty()) {
-                return;
+                break;
             }
             match self.next(left).await {
                 Some((k, c)) => record(k, c, &mut pending),
-                None => return,
+                None => break,
             }
+        }
+        for (k, c) in lost {
+            self.stray_answer("after a sweep or re-probe round", &k, &c);
         }
     }
 
     /// Go's single: everything one probe brings back. One attempt (Go's
     /// second, for its silent probes, would add nothing here: a late Rust
     /// answer lands in the next probe's window, or the trailing one, and
-    /// fails there).
-    async fn single(&mut self, pkts: &[Vec<u8>]) -> String {
+    /// fails there). `pause`: Go's pause before a packet (the vector's
+    /// `pause_after` / `pause_ms`).
+    async fn single(&mut self, pkts: &[Vec<u8>], pause: Option<(usize, Duration)>) -> String {
         let mut got = BTreeSet::new();
         let mut late = Vec::new();
         self.refresh(&mut late).await;
@@ -1976,7 +2305,12 @@ impl Prober {
             }
         }
         tokio::time::sleep(Duration::from_millis(60)).await;
-        for p in pkts {
+        for (i, p) in pkts.iter().enumerate() {
+            if let Some((at, d)) = pause {
+                if i == at {
+                    tokio::time::sleep(d).await;
+                }
+            }
             self.send(p).await;
         }
         let end = Instant::now() + SWEEP_WAIT;
@@ -2056,6 +2390,7 @@ async fn surface(role: &str) {
         t0: Instant::now(),
         rekeys: Vec::new(),
         canary_seq: 0,
+        stray: Vec::new(),
     };
     let (src, dst) = (pr.src, server_ip);
 
@@ -2166,20 +2501,28 @@ async fn surface(role: &str) {
                 tokio::time::sleep(left).await;
             }
         }
-        let got = pr.single(&pkts).await;
+        let pause = p["pause_after"].as_u64().map(|i| {
+            (
+                i as usize,
+                Duration::from_millis(p["pause_ms"].as_u64().unwrap()),
+            )
+        });
+        let got = pr.single(&pkts, pause).await;
         if frag {
             frag_silent_at = (got == "silent").then(Instant::now);
         }
         judge(name.to_string(), p["answer"].as_str().unwrap(), &got);
     }
     // A late answer to the last probe has no next probe to fail in.
-    let trailing = pr.single(&[]).await;
+    let trailing = pr.single(&[], None).await;
     judge("trailing window".to_string(), "silent", &trailing);
     // The netstack must still answer after the single probes too (a
     // probe that killed it, as the 65520-byte UDP datagram did before
     // round 3's 65515 bound, leaves every later probe silent): fails as
     // "transport lost" here instead of a list of missing answers.
     pr.canary().await;
+    // G3: an answer no probe could be credited with is a failure too.
+    bad.extend(pr.stray.iter().map(|s| format!("unattributed answer: {s}")));
     drop(held_tcp);
     drop(held_udp);
     let listed: BTreeSet<String> = FEWER
@@ -2187,10 +2530,7 @@ async fn surface(role: &str) {
         .filter(|(r, _, _)| *r == role || *r == "*")
         .map(|(_, w, _)| w.to_string())
         .collect();
-    assert_eq!(
-        listed, used,
-        "{role}: FEWER entries that no longer apply (stale)"
-    );
+    // Extra or different answers first: they matter most.
     assert!(
         bad.is_empty() && fewer.is_empty(),
         "{role}: {} answers differ from Go's (extra or different = FAIL):\n{}\n{} answers Rust lacks without a FEWER entry:\n{}\nby section: {}\n{}",
@@ -2200,6 +2540,10 @@ async fn surface(role: &str) {
         fewer.iter().take(40).cloned().collect::<Vec<_>>().join("\n"),
         by_section(&fewer),
         pr.diag(),
+    );
+    assert_eq!(
+        listed, used,
+        "{role}: FEWER entries that no longer apply (stale)"
     );
 }
 
