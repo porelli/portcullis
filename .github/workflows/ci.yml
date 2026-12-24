@@ -260,8 +260,8 @@ jobs:
         run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh .github/ci/ec2-runner/*.sh tests/e2e/ha/*.sh
       - name: ci.yml stays under GitHub's workflow size limit (lint at 450,000 bytes; GitHub refuses 500 KB)
         run: tests/lint_ci_size.sh
-      - name: Shared CSS copies; e2e page helper
-        run: bash scripts/check-shared-css.sh && PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_pagecheck.py
+      - name: Shared CSS copies; e2e page helper; Keycloak theme
+        run: bash scripts/check-shared-css.sh && PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_pagecheck.py && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/test_keycloak_theme.py
       - name: No compiled program is tracked (tests/lint_no_binaries.sh)
         run: bash tests/lint_no_binaries.sh
       - name: No Actions cache write from the builder (runner=builder jobs; tests/lint_builder_cache.sh)
@@ -3004,8 +3004,8 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-signin,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-signin ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-signin,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-signin ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    # 40 (part 3): the impersonation cases add the 2 min 10 s expiry wait.
-    timeout-minutes: 40
+    # 55: part 3's 2 min 10 s expiry wait, then the Keycloak page matrix.
+    timeout-minutes: 55
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -3237,8 +3237,8 @@ jobs:
           /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           # pyotp (the authenticator-code cases), hashed in its own file (P8).
           /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-totp.txt
-          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
-          /tmp/e2e-venv/bin/playwright install chromium
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium webkit
+          /tmp/e2e-venv/bin/playwright install chromium webkit
           sudo apt-get install -y -qq libnss3-tools >/dev/null
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
@@ -3275,6 +3275,9 @@ jobs:
           E2E_HUB_SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$E2E_HUB_SECRET"
           export E2E_HUB_SECRET
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_totp.py
+      - name: Keycloak page matrix
+        if: success() || failure()
+        run: bash .github/ci/e2e-keycloak-pages.sh
 
       # Keycloak's portcullis-needs-stronger.ftl in core's portcullis theme
       # (a Keycloak page: no secret on it), kept on success too.

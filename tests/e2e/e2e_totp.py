@@ -340,11 +340,11 @@ def type_code(page: Page, code: str, label: str | None = None) -> None:
     page.wait_for_selector("#otp", state="visible")
     assert not visible(page, "input[type=password]"), "a password field next to the code"
     if label and page.locator("[id^=kc-otp-credential-]").count() > 1:
-        # Keycloak's own list of the person's apps (login-otp.ftl): a click
-        # sets the hidden selectedCredentialId.
+        # The theme's list of the person's apps (login-otp.ftl override):
+        # a click on a label checks its selectedCredentialId radio.
         cid = next(c["id"] for c in otp_ids("pat") if c.get("userLabel") == label)
         page.locator("[id^=kc-otp-credential-]", has_text=label).first.click()
-        got = page.locator("#selectedCredentialId").input_value()
+        got = page.locator("input[name=selectedCredentialId]:checked").input_value()
         assert got == cid, f"the code's app isn't selected: {got} != {cid}"
     page.fill("#otp", code)
     with page.expect_navigation(wait_until="domcontentloaded"):

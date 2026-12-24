@@ -634,7 +634,7 @@ def drive_popup(popup: Page, label: str) -> dict:
                     btn.first.click()
                     popup.wait_for_timeout(1500)
                     continue
-                err = popup.locator(".pf-m-danger, .alert-error, #input-error, .kc-feedback-text")
+                err = popup.locator(".pc-alert--danger, .alert-error, #input-error, .kc-feedback-text")
                 if err.count() and err.first.is_visible():
                     base.shot(popup, f"{label}-kc-error")
                     raise AssertionError(f"Keycloak error in the popup: {err.first.inner_text()!r}")
