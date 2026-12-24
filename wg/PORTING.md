@@ -100,7 +100,7 @@ regenerated.
 | internal/link/metrics.go: `AgentGatherer` (`Gather`, `scrape`, `tlsConfig`, `getClientCertificate`, `merge` / relabel, the `wg_link_agent_scrape_ok` family, `maxAgentBody` / `maxAgentFamilies` / `maxAgentMetrics`, the 5 s timeout); the parts of Go 1.27.4 it runs: `http.Transport` (one `DisableKeepAlives` GET, no redirects, its `Accept-Encoding` line left out: `DisableCompression`'s request), `http.ReadResponse` / `readTransfer` / the chunked reader / `bufio.Reader`, crypto/tls's client with `x509.Certificate.Verify` and `CertPool.AppendCertsFromPEM`; common v0.74.0 `expfmt.TextParser` (`TextToMetricFamilies`, UTF8Validation) | `link::agent` (`AgentGatherer { link, cert_file, key_file, ca_file, timeout }` implementing `prom::Gatherer`, `AgentLink`, `scrape`, `gather::request_bytes`, `tls::load` (rustls 0.23 / ring, TLS 1.3 only, no resumption, no ALPN), `GoVerifier` = `x509::chain` (a strict DER parser accepting a subset of Go's `ParseCertificate`, Go's path rules, then webpki on exactly that path), `GoClientCert`, `TlsStream`), `goport::http1` (`read_response`, `read_agent_body` (identity bodies only), `BufReader`, `Body`, `Header` indexed by key), `goport::expfmt::parse_text` / `parse_text_limited` (`gather::parse_agent`, `AGENT_LIMITS`), `goport::pkcs8::parse_sec1` (Task 16) | `tests/agent.rs` (`expfmt_parse_vectors`, `agent_response_framing_vectors`, `agent_tls_vectors`, `request_bytes_match_go_transport`, `agent_gather_vectors`, `agent_forgery_vectors`, `agent_metrics_relabelled`, `files_reread_every_gather`, `live_must_be_applied_doc_same_value`, `parser_panic_body_refused`, `gather_on_current_thread_runtime_fails_closed`, `many_labels_parse_in_linear_time`, `agent_label_cap_128`, `caps_checked_while_parsing`, `big_head_reads_in_linear_time`, `header_index_keeps_arrival_order`, `content_encoding_refused`), `tests/agent_alloc.rs` (`capped_parse_peak_memory`); vectors `expfmt_parse.json` (4190 cases), `agent_tls.json` (100 cases), `agent_gather.json` (102 gather cases, 450 framing) from `internal/link/oracle_test.go`; deny-side `accepted/expfmt_help_not_utf8.json` (2), `accepted/agent_body_*.json` (6), `accepted/agent_tls_*.json` (20) |
 | internal/link (the rest: link.go `New`, `Reload`, `CloseAll`, `Status`, `OpenStreams`, `Peers`, `newStreamLocked`, the caps and `Default*`, `peerConfigs`; connect.go `ServeControl`, `ServeData`, `handleControl`, `handleData`, `splice`, `reject`, `ParseRelayTarget`, `serviceRe`; stream.go `stream`, `attach`, `close`, `allowedBy`; metrics.go's `Collectors` / peer collector), link_role.go (`startLinkRole`, `loadLinkKey`, the watcher, the listeners' retry, `status`) | `link` (`Link`, `Limits`, `LinkStack` (implemented by `tunnel::Stack`), `UpStream`, `UpDial`, `DocSource`, `server_options`, `BufferedUp`; files `src/link/{mod,connect,stream,target}.rs`), `link::parse_relay_target` → `Preamble`, `link::control_target`, `link_role` (`start`, `start_with`, `LinkConfig`, `LinkRole::{status, link, gatherer, close}`, `load_link_key`); `TunnelStream::{poll_peek, consume, poll_send_space}` for the zero-copy splice | `tests/link.rs` (the 14 Go tests below, `link_connect_vectors`, `reload_racing_connects_no_survivor`, `preamble_write_deadline_10s`, `hijack_forwards_buffered_bytes`, `panic_in_handler_500_and_counted`, `dial_failure_is_502`, `link_peers_have_no_endpoint_or_keepalive`, `link_role_listen_errors`, the ignored `per_stream_overhead`), `tests/agent.rs::agent_metrics_relabelled`; vector `link_connect.json` (12 document variants, 223 cases) from `internal/link/oracle_test.go`; no deny-side class |
 | statusport.go (`statusPath`, `statusMax`, `statusMaxConns`, `statusDeadline`, `newStatusServer`, `serveStatusPort`, `boundedListener` / `slotConn`, `statusHandler`, `readStatus`) | `statusport` (`STATUS_PATH`, `STATUS_MAX`, `STATUS_MAX_CONNS`, `STATUS_DEADLINE`, `options` = gocompat `ServerOptions` with `max_conns` 4 and `per_conn_deadline` (the bounded listener and its clamp, G-W1), `serve`, `serve_with`, `serve_listener`, `handler`, `read_status`, `StatusReadError`) (section "Status port" below) | `tests/statusport.rs` (`status_endpoint`, `status_port_bounds`, `statusport_vectors`, `fifth_connection_waits_for_a_slot`, `read_status_states`); vector `statusport.json` (97 cases: the request corpus and 17 file states, `statusport_oracle_test.go`); the server's mechanics in gocompat's `http_server_wg.json` "status" / "status_short" cases |
-| `serve`, its `build` closure, `onDoc`, the people forwarder and the goroutines it starts, `b2f`, `newEdgeListeners` (main.go) | `serve` (`start_state`, `serve_with`, `Hooks` (`production`), `Listeners`, `State::{build, on_doc, metrics, edge, people_stack, link_role, doc}`, `b2f`; `EdgeListeners::new` / `close`), `supervise` (Rust only, D24: `spawn`, `guard`, `catch`, `note`, `Tripwire`, `spawn_watched`, `Counted` / `rethrow_counted`, `RESTART_DELAY`); `LinkRole::{failed, stack, restart}`, `link_role::Registration` (one registration across restarts), `Stack::{wire, failed}`; section "Serve and supervisors (Task 18)" | `tests/serve.rs` (`serve_end_to_end`, `build_matches_go_status_json`, `panic_in_handler_500_and_counted`, `panic_in_task_restarts`, `netstack_panic_restarts_role`, `rebuild_takes_the_newest_document`, `link_netstack_panic_restarts_role`, `sigterm_exits_zero`, `no_secret_markers_anywhere`), `tests/stress.rs` (`repeated_netstack_panics_restart_cleanly`); vector `serve_status.json` (19 cases, `serve_oracle_test.go`: Go's real `serve`, the `status.json` after each step) |
+| `serve`, its `build` closure, `onDoc`, the people forwarder and the goroutines it starts, `b2f`, `newEdgeListeners` (main.go) | `serve` (`start_state`, `serve_with`, `Hooks` (`production`), `Listeners`, `State::{build, on_doc, metrics, edge, people_stack, link_role, doc}`, `b2f`; `EdgeListeners::new` / `close` (async), test-hooks `Edge::panic_accept_next`), `supervise` (Rust only, D24: `spawn`, `guard`, `catch`, `note`, `Tripwire`, `spawn_watched`, `Counted` / `rethrow_counted`, `RESTART_DELAY`); `LinkRole::{failed, stack, restart, start_error}`, `link_role::Registration` (one registration across restarts), `Stack::{wire, failed}`; section "Serve and supervisors (Task 18)" | `tests/serve.rs` (`serve_end_to_end`, `build_matches_go_status_json`, `panic_in_handler_500_and_counted`, `panic_in_task_restarts`, `netstack_panic_restarts_role`, `rebuild_takes_the_newest_document`, `link_netstack_panic_restarts_role`, `sigterm_exits_zero`, `no_secret_markers_anywhere`; fix round 1: `panic_in_spawn_closure_restarts`, `people_rebuild_retries_quietly`, `link_restart_retries_until_it_works`), `tests/edge.rs::edge_listener_panic_rebinds`, `tests/stress.rs` (`repeated_netstack_panics_restart_cleanly`); vector `serve_status.json` (19 cases, `serve_oracle_test.go`: Go's real `serve`, the `status.json` after each step) |
 | Helpers not named above: edge.go `addrPortOf`, `dropClient` / `dropProvider` / `dropUser`, `Sessions`; vpndoc.go `SetClock`, `serverAddr`, `SubnetPrefix`, `Prefixes`, `contains`, `indexOf`; tunnel.go `parsePeers`; resolver.go `isServer`; link.go `docsLocked`; connect.go `closeWrite`, `parseRelayTarget`; metrics.go `Describe`, `forgedServer`; link_role.go `setLnErr`; statusport.go `slotConn.SetDeadline` / `SetWriteDeadline`; diffharness.go `diffClock`; internal/oracle (`WriteVectors`, `vectorPath`, `committedPath`, `decodeVector`, `stableJSON`, `vectorDiffNames`) | the accepted stream's `SocketAddr` (no conversion); `edge::caps::Held`'s drop; `Edge::sessions`; the caller's `now` (no global clock, see vpndoc above); `vpndoc::server_addr`, `Builtin::subnet_prefix`, `Provider::{prefixes, contains}`, `indexOf` = the shape check's key lookup in `vpndoc`; none (`Stack::peers` reads the peer table, no `IpcGet` text); `resolver::rewrite`'s `is_server`; `Link::docs`; the splice's `shutdown` (`netstack::tcp` `close_write`); `link::parse_relay_target`; `SwapCollector` / the peer collector's `describe`; `link::agent::gather::forged_server`; `link_role`'s `set_ln_err`; gocompat `per_conn_deadline` (G-W1); `clock::diff_clock`; n/a: the oracle frame is Go test tooling (the Rust side reads vectors through `tests/support`) | the rows above |
 
 ## Go test → Rust test mapping
@@ -734,8 +734,9 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   runs on Linux only (gocompat's errno texts are Linux's; macOS's
   EADDRINUSE is another number).
 - **Supervisors (D24, Rust only; Go's process dies on these panics).**
-  `supervise::spawn(task, metrics, f)`: `f()` runs under `catch_unwind`;
-  a panic logs `wg: ERROR: task panicked (<task>)` (never the message),
+  `supervise::spawn(task, metrics, f)`: `f()` and its future run under
+  `catch_unwind` (a panic while `f` builds the future included:
+  `panic_in_spawn_closure_restarts`, review fix round 1); a panic logs `wg: ERROR: task panicked (<task>)` (never the message),
   counts `wg_panics_total{task}` and runs `f()` again after
   `RESTART_DELAY` (1 s); a normal return ends it. `supervise::guard`
   does the same for one connection without a restart. A role's tunnel
@@ -746,8 +747,18 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   settings (people: the current document applied; link: the same
   `Registration`, so the registry's collectors stay registered once and
   follow the new link: `link_netstack_panic_restarts_role`). While a
-  rebuild fails, the role's status shows its error and it is retried
-  every second. People serve (Task 11's carry): the :80 accept loop and
+  rebuild fails (its UDP port taken meanwhile, …), the role's status
+  shows its error and it is retried every second; the error is logged on
+  the first failure and whenever its text changes, not on every try
+  (review fix round 1: `people_rebuild_retries_quietly`,
+  `link_restart_retries_until_it_works`). Both roles rebuild from the key
+  read at the start, kept in memory (`Zeroizing`): the people role's
+  `People::key`, the link role's `RoleInner::key`; a link restart never
+  reads link.key again (fix round 1, I1: before it, a failed link restart
+  was a role without settings, so it was never tried again — dead until
+  the process restarted — and a restart re-read link.key). A first
+  start's error is Go's: never retried (Go's role stays failed until the
+  process restarts). People serve (Task 11's carry): the :80 accept loop and
   the DNS tcp / udp servers run in its `JoinSet`; one ending by a panic
   is logged and counted by its own name, the other listeners stop and the
   outer `people_serve` restarts them all (the panic is rethrown as
@@ -781,6 +792,15 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   lock in both places (`on_doc` and `build`'s retry; lock order
   `people`, `doc`, the listeners' own), so the listeners always follow
   the current document. Nothing Go accepts is refused.
+- **A provider listener's accept loop (fix round 1).** It runs under
+  `supervise::catch`: a panic is logged and counted
+  (`edge_provider_listen`), the listener is dropped, and the provider
+  leaves `open` with Go's bind error text (`edge: listening on port <n>
+  for <id> failed`), so the edge's status shows it and `build`'s retry
+  binds the port again (`edge_listener_panic_rebinds`; a newer bind of
+  the same provider is never removed by an older loop's panic).
+  `EdgeListeners::close` is async: it aborts every accept loop and
+  awaits it, so every listener is dropped when shutdown goes on.
 - **`wg_panics_total{task}` labels** (each a fixed `&'static str`):
   handlers (Tasks 14–17): `metrics`, `statusport`, `people_http`,
   `link_control`, `link_data`; connections: `edge_conn`,
@@ -792,21 +812,35 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   `link_tunnel_recv`, `link_tunnel_send`, `link_tunnel_timers`,
   `link_stack`, `link_reload`, `link_watcher`, `link_control_listen`,
   `link_data_listen`, `link_unit`; serve: `vpn_watcher`, `edge_recheck`,
-  `server_addrs`, `metrics_server`, `status_port`, `status_writer`.
+  `server_addrs`, `metrics_server`, `status_port`, `status_writer`;
+  `edge_provider_listen` (a provider listener's accept loop); `serve`
+  (the serve task itself, `wg run`).
 - **`wg run` (cli.rs `serve_until_signal`).** Go's `signal.NotifyContext
   (SIGTERM, SIGINT)`: either signal ends the run with exit 0
   (`sigterm_exits_zero`, the real binary); the runtime is shut down with
-  a 1 s grace for connections still open. A silent panic hook (D24).
+  a 1 s grace for connections still open. A silent panic hook (D24). The
+  serve task itself ending by a panic (a bug: everything inside it is
+  supervised) logs `wg: ERROR: task panicked (serve)`, counts it and
+  exits 1 (fix round 1; Go's process would die with exit 2).
 - **Test-only hooks.** `Hooks { now, status_every, watch_every }`
   (production: `clock::now`, 10 s, 2 s) and `Listeners::metrics` (a
   listener already bound) are the tests' timing and port; under
   `test-hooks` `Stack::panic_netstack_next` makes the netstack's next
-  poll panic. None changes what production does.
+  poll panic and `Edge::panic_accept_next` a provider listener's next
+  accept. None changes what production does.
 - **Secrets.** `no_secret_markers_anywhere` runs keys and document values
   marked `RDSECRET` through every input (people.key, link.key,
   link-tls.key, vpn.json, link.json, a data CONNECT's bearer token) and
-  finds none in the log, `/metrics` or any `status.json` written; nor
-  any real private key's base64. vpndoc's errors name unknown object
+  finds none in the log, `/metrics` or `status.json`; nor any real
+  private key's base64. status.json (written every 100 ms there) is
+  sampled every 50 ms while each document is current, and once at the
+  end of each part, so most writes are read, not provably every one.
+  Part B (fix round 1) also loads a real agent TLS key: a ready peer in
+  link.json and `WG_LINK_TLS_KEY` / `WG_LINK_TLS_CERT` / `WG_LINK_CA` set
+  to the agent vectors' client key, certificate and CA, so a `/metrics`
+  scrape loads link-tls.key (its `wg_link_agent_scrape_ok{server="w1"}
+  0` shows the TLS configuration loaded and the agent tried); none of
+  the key's base64 lines appears. vpndoc's errors name unknown object
   keys, as Go's, so markers are only values there.
 - **Tests.** `tests/serve.rs` (above), `tests/stress.rs::
   repeated_netstack_panics_restart_cleanly` (five restarts in a row:
@@ -822,6 +856,16 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
   stored after its restart (`link_netstack_panic_restarts_role`), the old
   stack not closed (`repeated_…`: the port stays held, no new stack), the
   key file's text in `load_key`'s error (`no_secret_markers_anywhere`).
+  Fix round 1: `link_restart_retries_until_it_works` RED against the
+  round's base code (the restart re-read the emptied link.key: "link: no
+  key", never recovering) and with a failed restart kept without its
+  settings (times out: the role never runs again); one log line per try
+  instead of per error text (link: 4 lines, not 1;
+  `people_rebuild_retries_quietly`: 4, not 1); `panic_in_spawn_closure_
+  restarts` RED against the base (the JoinError of the panic in `f`); the
+  panicked accept loop's entry kept (`edge_listener_panic_rebinds`: no
+  error). Surviving: `close` aborting without awaiting the loops (an
+  aborted idle accept loop ends before the next connect can tell).
 
 ## Deny-side classes
 
@@ -2388,6 +2432,27 @@ listed here. Each delivers or answers no more than Go.
         (8 503 296 B; the shell and the binary's page cache included),
         wg's RSS 4.37 MiB, anon 1.0 MiB, kernel 1.2 MiB, sock 0. The
         in-process serve (test binary) adds 2.4 MiB to its harness.
+        The exact run (fix round 1: recorded so it can be repeated):
+        `cargo build --release --locked --offline --bin wg` in the image,
+        the binary copied to `<out>/wg-release`, then `docker run --rm
+        --network none --memory 128m --ulimit nofile=65536 -v
+        <out>:/out:ro rust@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0
+        sh -c '…'` with, inside: `mkdir -p /tmp/wgrun`, `/out/wg-release
+        genkey /tmp/wgrun/people.key`, the same for `link.key`, then
+        `WG_VPN_FILE=/tmp/wgrun/vpn.json WG_STATUS_FILE=/tmp/wgrun/status.json
+        WG_PEOPLE_KEY=/tmp/wgrun/people.key WG_PEOPLE=on WG_PORT=51820
+        WG_VPN_ADDR=127.0.0.1 WG_EDGE_ADDR=127.0.0.2 WG_TRAEFIK=127.0.0.1:1
+        WG_DNS_UPSTREAM=127.0.0.1:1 WG_DOMAIN=example.org
+        WG_METRICS=127.0.0.1:9586 WG_LINK=on WG_LINK_KEY=/tmp/wgrun/link.key
+        WG_LINK_FILE=/tmp/wgrun/link.json WG_LINK_PORT=51821
+        WG_LINK_CONTROL_ADDR=192.0.2.1:3128 WG_LINK_DATA_ADDR=192.0.2.2:3129
+        /out/wg-release run &`, `sleep 8`, then
+        `cat /sys/fs/cgroup/memory.current` (the 8.11 MiB) and
+        `/proc/<pid>/statm`'s second field × 4096 (the RSS; that image's
+        page size is 4 KiB), `memory.stat`'s anon / kernel / sock, and
+        `kill -TERM` (exit 0). The test binaries' RSS reads VmRSS from
+        `/proc/self/status` (fix round 1; it was statm × 4096 before,
+        the same on that 4 KiB-page host).
       - (d) an idle loopback TCP socket: 3 800 B of `memory.current`,
         3 764 B of it kernel (slab), sock 0 (4 000 sockets).
       - (b) an idle spliced link stream: 16 699 B with two sockets (the

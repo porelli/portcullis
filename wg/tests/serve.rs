@@ -351,6 +351,39 @@ async fn panic_in_task_restarts() {
     assert!(!log_text().contains("task test hook"));
 }
 
+/// supervise::spawn (review fix round 1): a panic in `f` itself, while it
+/// builds the future, is the task's panic too: counted and restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn panic_in_spawn_closure_restarts() {
+    log();
+    let m = Arc::new(wg::metrics::Metrics::new());
+    let runs = Arc::new(AtomicU32::new(0));
+    let r = runs.clone();
+    let h = wg::supervise::spawn("edge_recheck", Some(m.clone()), move || {
+        if r.fetch_add(1, Ordering::SeqCst) < 2 {
+            panic!("closure test hook");
+        }
+        async {}
+    });
+    tokio::time::timeout(Duration::from_secs(10), h)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+    let reply =
+        wg::goport::prom::handler(&*m.gatherer(None), &wg::gocompat::http::Header::new(), b"");
+    let scrape = String::from_utf8(reply.answer.body.as_bytes().to_vec()).unwrap();
+    assert!(
+        scrape.contains("wg_panics_total{task=\"edge_recheck\"} 2\n"),
+        "{scrape}"
+    );
+    assert!(!log_text().contains("closure test hook"));
+}
+
+/// The tests that trip a people netstack (each logs the line another
+/// counts): one at a time.
+static PEOPLE_TRIPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// D24 (Task 9's carry): a panic in the people netstack restarts the
 /// people role (a new stack on the same key and port, the current
 /// document applied), is logged and counted as `people_netstack`, and the
@@ -358,6 +391,7 @@ async fn panic_in_task_restarts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn netstack_panic_restarts_role() {
     log();
+    let _one = PEOPLE_TRIPS.lock().await;
     let dir = TempDir::new();
     let (srv_key, cli_key) = (new_key(), new_key());
     std::fs::write(
@@ -419,6 +453,71 @@ async fn netstack_panic_restarts_role() {
     run.stop().await;
 }
 
+/// Review fix round 1 (6): a people rebuild that fails (its UDP port taken
+/// while the old stack closed) is retried every second, logged once for
+/// the same error, and the role comes back once the port is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn people_rebuild_retries_quietly() {
+    log();
+    let _one = PEOPLE_TRIPS.lock().await;
+    let dir = TempDir::new();
+    let (srv_key, cli_key) = (new_key(), new_key());
+    std::fs::write(
+        dir.path("people.key"),
+        format!("{}\n", tunnel::key_string(&srv_key)),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path("vpn.json"),
+        e2e_doc(&pub_of(&srv_key), &pub_of(&cli_key)),
+    )
+    .unwrap();
+    let port = free_udp();
+    let mut env = base_env(&dir);
+    env.insert("WG_PEOPLE".into(), "on".into());
+    env.insert("WG_PORT".into(), port.to_string());
+    let run = start(&env, hooks(None, Duration::from_millis(100)), None);
+    let file = dir.path("status.json");
+    wait_for("people ok", 10, || {
+        status_doc(&file).is_some_and(|d| d.people.is_some_and(|p| p.role.ok))
+    })
+    .await;
+    let old = run.state.people_stack().unwrap();
+    old.panic_netstack_next();
+    drop(old);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let busy = loop {
+        if let Ok(s) = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+            break s;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the old stack kept the port"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    };
+    let err = |f: &Path| {
+        status_doc(f)
+            .and_then(|d| d.people)
+            .map(|p| p.role.error)
+            .filter(|e| e.contains(&port.to_string()))
+    };
+    wait_for("the rebuild's error in status.json", 10, || {
+        err(&file).is_some()
+    })
+    .await;
+    let e = err(&file).unwrap();
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    assert_eq!(count_lines(&log_text(), &format!("wg: {e}")), 1);
+    drop(busy);
+    wait_for("people ok again", 10, || {
+        status_doc(&file).is_some_and(|d| d.people.is_some_and(|p| p.role.ok))
+    })
+    .await;
+    assert_eq!(run.state.people_stack().unwrap().listen_port(), port);
+    run.stop().await;
+}
+
 /// Security fix (coordinator finding): a document that arrives while the
 /// people role is being rebuilt reaches the rebuilt role. The hook runs
 /// between the rebuild's document read and the role's install and hands
@@ -427,6 +526,7 @@ async fn netstack_panic_restarts_role() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rebuild_takes_the_newest_document() {
     log();
+    let _one = PEOPLE_TRIPS.lock().await;
     let dir = TempDir::new();
     let (srv_key, old_cli, new_cli) = (new_key(), new_key(), new_key());
     std::fs::write(
@@ -499,11 +599,16 @@ async fn rebuild_takes_the_newest_document() {
     run.stop().await;
 }
 
+/// The tests that trip a link netstack count the same log line: one at a
+/// time.
+static LINK_TRIPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The link role's twin: a panic in its netstack restarts the role on
 /// the same key, port and registered metrics (`link_netstack`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn link_netstack_panic_restarts_role() {
     log();
+    let _one = LINK_TRIPS.lock().await;
     let dir = TempDir::new();
     let lk = new_key();
     std::fs::write(
@@ -551,6 +656,87 @@ async fn link_netstack_panic_restarts_role() {
         1,
         "{scrape}"
     );
+    run.stop().await;
+}
+
+/// I1 (review fix round 1): a link restart that fails (its UDP port taken
+/// while the old role closed) is the failed role, retried every second
+/// from the key in memory (link.key emptied meanwhile), logged once for
+/// the same error; once the port is free the role runs again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn link_restart_retries_until_it_works() {
+    log();
+    let _one = LINK_TRIPS.lock().await;
+    let dir = TempDir::new();
+    let lk = new_key();
+    std::fs::write(
+        dir.path("link.key"),
+        format!("{}\n", tunnel::key_string(&lk)),
+    )
+    .unwrap();
+    let lp = free_udp();
+    let mut env = base_env(&dir);
+    for (k, v) in [
+        ("WG_LINK", "on".to_string()),
+        ("WG_LINK_KEY", dir.path("link.key").display().to_string()),
+        ("WG_LINK_FILE", dir.path("link.json").display().to_string()),
+        ("WG_LINK_PORT", lp.to_string()),
+        ("WG_LINK_CONTROL_ADDR", LINK_CONTROL.to_string()),
+        ("WG_LINK_DATA_ADDR", LINK_DATA.to_string()),
+    ] {
+        env.insert(k.to_string(), v);
+    }
+    let run = start(&env, hooks(None, Duration::from_millis(100)), None);
+    let old = run.state.link_role().unwrap();
+    let public_key = old.status().public_key;
+    // A restart must not need the file.
+    std::fs::write(dir.path("link.key"), "").unwrap();
+    old.stack().unwrap().panic_netstack_next();
+    // Take the port as soon as the old stack lets it go (the restart waits
+    // a second after the close).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let busy = loop {
+        if let Ok(s) = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, lp)) {
+            break s;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the old stack kept the port"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    };
+    let failed_now = |s: &wg::serve::State| {
+        s.link_role()
+            .is_some_and(|r| r.stack().is_none() && !r.status().role.error.is_empty())
+    };
+    wait_for("the failed restart installed", 10, || {
+        failed_now(&run.state)
+    })
+    .await;
+    let err = run.state.link_role().unwrap().status().role.error;
+    assert!(err.contains(&lp.to_string()), "{err}");
+    let file = dir.path("status.json");
+    wait_for("status.json shows the error", 5, || {
+        status_doc(&file).is_some_and(|d| d.link.is_some_and(|l| l.role.error == err))
+    })
+    .await;
+    // Retried quietly: three more tries, still one line for this error.
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    assert!(failed_now(&run.state));
+    assert_eq!(count_lines(&log_text(), &format!("wg: link: {err}")), 1);
+    drop(busy);
+    wait_for("the link role runs again", 10, || {
+        run.state
+            .link_role()
+            .is_some_and(|r| r.stack().is_some_and(|s| s.listen_port() == lp))
+    })
+    .await;
+    let new = run.state.link_role().unwrap();
+    assert_eq!(new.status().public_key, public_key);
+    wait_for("status.json without the error", 5, || {
+        status_doc(&file).is_some_and(|d| d.link.is_some_and(|l| l.role.error != err))
+    })
+    .await;
     run.stop().await;
 }
 
@@ -652,15 +838,31 @@ async fn no_secret_markers_anywhere() {
             if let Some(l) = link.get(i) {
                 std::fs::write(dir.path("link.json"), l).unwrap();
             }
-            // The link watcher polls every 2 s.
-            tokio::time::sleep(Duration::from_millis(2600)).await;
-            seen.push_str(&std::fs::read_to_string(&file).unwrap_or_default());
+            // The link watcher polls every 2 s; status.json (written every
+            // 100 ms) is sampled every 50 ms meanwhile.
+            let until = tokio::time::Instant::now() + Duration::from_millis(2600);
+            while tokio::time::Instant::now() < until {
+                seen.push_str(&std::fs::read_to_string(&file).unwrap_or_default());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
         seen.push_str(&http_get(mp, "/metrics").await);
         run.stop().await;
     }
-    // B: valid keys, a CONNECT with a marker token.
+    // B: valid keys, a CONNECT with a marker token, and the agent's TLS
+    // key loaded by a scrape (a ready peer in link.json, the agent
+    // vectors' client certificate, key and CA).
     let (pk, lk) = (new_key(), new_key());
+    let agent: serde_json::Value =
+        serde_json::from_slice(&vector_files::bytes("agent_gather")).unwrap();
+    let tls_key = agent["client_key"].as_str().unwrap().to_string();
+    // The key's base64 lines (the PEM armour isn't secret).
+    let tls_lines: Vec<String> = tls_key
+        .lines()
+        .filter(|l| !l.starts_with("-----") && l.len() >= 16)
+        .map(str::to_string)
+        .collect();
+    assert!(!tls_lines.is_empty());
     let secrets = [tunnel::key_string(&pk), tunnel::key_string(&lk)];
     {
         let dir = TempDir::new();
@@ -675,9 +877,25 @@ async fn no_secret_markers_anywhere() {
             ("WG_LINK_PORT", lp.to_string()),
             ("WG_LINK_CONTROL_ADDR", LINK_CONTROL.to_string()),
             ("WG_LINK_DATA_ADDR", LINK_DATA.to_string()),
+            (
+                "WG_LINK_TLS_KEY",
+                dir.path("link-tls.key").display().to_string(),
+            ),
+            (
+                "WG_LINK_TLS_CERT",
+                dir.path("link-tls.crt").display().to_string(),
+            ),
+            ("WG_LINK_CA", dir.path("node-ca.crt").display().to_string()),
         ] {
             env.insert(k.to_string(), v);
         }
+        std::fs::write(dir.path("link-tls.key"), &tls_key).unwrap();
+        std::fs::write(
+            dir.path("link-tls.crt"),
+            agent["client_cert"].as_str().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.path("node-ca.crt"), agent["ca"].as_str().unwrap()).unwrap();
         std::fs::write(dir.path("people.key"), format!("{}\n", secrets[0])).unwrap();
         std::fs::write(dir.path("link.key"), format!("{}\n", secrets[1])).unwrap();
         std::fs::write(
@@ -725,7 +943,16 @@ async fn no_secret_markers_anywhere() {
         srv.abort();
         seen.push_str(&answer);
         seen.push_str(&std::fs::read_to_string(&file).unwrap_or_default());
-        seen.push_str(&http_get(mp, "/metrics").await);
+        // The scrape loads link-tls.key and tries w1's agent (which never
+        // answers: AGENT_TIMEOUT, 5 s); its scrape_ok family shows the TLS
+        // configuration loaded.
+        let scrape = slow_get(mp, "/metrics").await;
+        assert!(
+            scrape.contains("wg_link_agent_scrape_ok{server=\"w1\"} 0"),
+            "{scrape}"
+        );
+        seen.push_str(&scrape);
+        seen.push_str(&std::fs::read_to_string(&file).unwrap_or_default());
         run.stop().await;
     }
     seen.push_str(&log_text());
@@ -733,4 +960,18 @@ async fn no_secret_markers_anywhere() {
     for s in &secrets {
         assert!(!seen.contains(s.as_str()), "a private key leaked");
     }
+    for l in &tls_lines {
+        assert!(!seen.contains(l.as_str()), "the agent TLS key leaked");
+    }
+}
+
+/// [`http_get`] with room for the agent scrape's 5 s timeout.
+async fn slow_get(port: u16, path: &str) -> String {
+    let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    c.write_all(format!("GET {path} HTTP/1.1\r\nHost: wg\r\nConnection: close\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(20), c.read_to_end(&mut out)).await;
+    String::from_utf8_lossy(&out).into_owned()
 }

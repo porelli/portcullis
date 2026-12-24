@@ -1338,3 +1338,69 @@ async fn edge_listeners_follow_the_document() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// D24 (review fix round 1): a provider's accept loop that panics is
+/// counted once (`edge_provider_listen`), leaves `open` with the bind
+/// error's text (so `build`'s retry runs), and the next sync binds the
+/// port again; `close` returns once every accept loop has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn edge_listener_panic_rebinds() {
+    let tr = fake_traefik().await;
+    // From the top of the range: edge_listeners_follow_the_document picks
+    // from the bottom and could take the port while it is free here.
+    let mut p = 0;
+    for q in (9001..=9047u16).rev() {
+        if TcpListener::bind(("127.0.0.1", q)).await.is_ok() {
+            p = q;
+            break;
+        }
+    }
+    assert_ne!(p, 0, "no free edge port");
+    let d = doc_on_port(p);
+    let doc = TestDoc::new(Some(d.clone()));
+    let e = Edge::new(
+        tr.addr,
+        local(),
+        doc.source(),
+        fixed_clock(now0()),
+        Limits::default(),
+    );
+    let m = Arc::new(wg::metrics::Metrics::new());
+    e.count_panics_in(m.clone());
+    let e = Arc::new(e);
+    let ls = wg::edge_listeners::EdgeListeners::new(e.clone(), Ipv4Addr::LOCALHOST);
+    ls.sync(Some(&d));
+    admitted_on(p).await;
+
+    e.panic_accept_next();
+    let _ = TcpStream::connect(("127.0.0.1", p)).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ls.err().is_empty() {
+        assert!(Instant::now() < deadline, "the panicked loop left no error");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        ls.err(),
+        format!("edge: listening on port {p} for hs failed")
+    );
+    assert!(ls.open().is_empty());
+    let reply =
+        wg::goport::prom::handler(&*m.gatherer(None), &wg::gocompat::http::Header::new(), b"");
+    let scrape = String::from_utf8(reply.answer.body.as_bytes().to_vec()).unwrap();
+    assert!(
+        scrape.contains("wg_panics_total{task=\"edge_provider_listen\"} 1\n"),
+        "{scrape}"
+    );
+
+    // build's retry: the next sync binds the port again.
+    ls.sync(Some(&d));
+    assert_eq!(ls.err(), "");
+    assert_eq!(ls.open(), vec![(String::from("hs"), i64::from(p))]);
+    admitted_on(p).await;
+
+    // close: every accept loop has ended (its listener dropped) when it
+    // returns, so nothing accepts on the port any more.
+    ls.close().await;
+    assert!(ls.open().is_empty());
+    assert!(TcpStream::connect(("127.0.0.1", p)).await.is_err());
+}

@@ -206,9 +206,10 @@ pub fn run(
 /// Go's `run`: `signal.NotifyContext(SIGTERM, SIGINT)` + `serve`, exit 0
 /// once a signal ended the run (Go's `serve` returns nil then). A runtime
 /// or signal handler that can't be set up, or a serve start error, is exit
-/// 1 with `wg: <error>`. The panic hook prints nothing: every panic wg
-/// recovers is logged by its supervisor with a fixed line (D24), and a
-/// panic message never reaches the log.
+/// 1 with `wg: <error>`. A panic of the serve task itself is exit 1 with
+/// `wg: ERROR: task panicked (serve)` (counted). The panic hook prints
+/// nothing: every panic wg recovers is logged by its supervisor with a
+/// fixed line (D24), and a panic message never reaches the log.
 fn serve_until_signal(cfg: config::Config, stderr: &mut dyn Write) -> i32 {
     std::panic::set_hook(Box::new(|_| {}));
     let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -226,6 +227,7 @@ fn serve_until_signal(cfg: config::Config, stderr: &mut dyn Write) -> i32 {
         let mut term = signal(SignalKind::terminate()).map_err(|e| format!("signal: {e}"))?;
         let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("signal: {e}"))?;
         let state = crate::serve::start_state(cfg, crate::serve::Hooks::production())?;
+        let metrics = state.metrics().clone();
         let shutdown = Box::pin(async move {
             tokio::select! {
                 _ = term.recv() => {}
@@ -239,13 +241,18 @@ fn serve_until_signal(cfg: config::Config, stderr: &mut dyn Write) -> i32 {
                 metrics: None,
             },
         );
-        let _ = h.await;
-        Ok::<(), String>(())
+        // The serve task itself panicked (D24: every task inside it is
+        // supervised, so this is a bug): the fixed line, counted, exit 1.
+        if h.await.is_err() {
+            crate::supervise::note("serve", Some(&metrics));
+            return Ok(1);
+        }
+        Ok::<i32, String>(0)
     });
     // Tasks still running (a connection's) end with the runtime.
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     match res {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(e) => {
             let _ = writeln!(stderr, "wg: {e}");
             1

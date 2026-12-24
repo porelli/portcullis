@@ -40,8 +40,16 @@ pub fn read() -> Option<Mem> {
         .parse()
         .ok()?;
     let stat = std::fs::read_to_string("/sys/fs/cgroup/memory.stat").ok()?;
-    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let rss = statm.split_whitespace().nth(1)?.parse::<u64>().ok()? * 4096;
+    // VmRSS is in kB whatever the page size (statm counts pages).
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let rss = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?
+        * 1024;
     Some(Mem {
         current,
         anon: stat_key(&stat, "anon"),

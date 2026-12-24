@@ -248,6 +248,8 @@ pub struct Edge {
     socket_hook: Mutex<Option<SocketHook>>,
     #[cfg(feature = "test-hooks")]
     header_hold: Mutex<Option<Duration>>,
+    #[cfg(feature = "test-hooks")]
+    accept_panic: std::sync::atomic::AtomicBool,
 }
 
 /// Runs once the PROXY header to Traefik was written, before `accepted`
@@ -325,6 +327,23 @@ impl Edge {
             socket_hook: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             header_hold: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            accept_panic: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// The next accept of a provider listener panics (in its accept loop,
+    /// not in the connection's task). Test-only.
+    #[cfg(feature = "test-hooks")]
+    pub fn panic_accept_next(&self) {
+        self.accept_panic.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[allow(clippy::panic)]
+    fn accept_hook_panic(&self) {
+        if self.accept_panic.swap(false, Ordering::SeqCst) {
+            panic!("edge accept test hook");
         }
     }
 
@@ -609,6 +628,8 @@ impl Edge {
         loop {
             match listener.accept().await {
                 Ok((c, _)) => {
+                    #[cfg(feature = "test-hooks")]
+                    self.accept_hook_panic();
                     let e = self.clone();
                     let id = id.clone();
                     let m = self.panics.get().cloned();

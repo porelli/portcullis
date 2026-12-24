@@ -165,10 +165,15 @@ struct RoleInner {
     link: Option<Link>,
     stack: Option<Arc<Stack>>,
     gatherer: Option<Arc<AgentGatherer>>,
-    /// The settings and registry the role started with (a restart's).
+    /// The settings, registry and key a restart starts from (D24): set on
+    /// a running role and on a restart that failed (retried), None after
+    /// the first start's error (Go's: no retry).
     cfg: Option<LinkConfig>,
     metrics: Option<Arc<Metrics>>,
     reg: Option<Arc<Registration>>,
+    /// The key read at the first start: a restart never reads link.key
+    /// again (the key the role ran with, as the people role's).
+    key: Option<Zeroizing<[u8; 32]>>,
     public_key: String,
     port: i64,
     st: Mutex<RoleState>,
@@ -214,19 +219,31 @@ pub fn start(cfg: &Config, metrics: &Arc<Metrics>) -> Option<LinkRole> {
     Some(start_with(&lc, metrics))
 }
 
-fn failed(msg: String, reg: Option<Arc<Registration>>) -> LinkRole {
+/// What a failed restart keeps to try again (D24).
+struct Retry {
+    cfg: LinkConfig,
+    metrics: Arc<Metrics>,
+    key: Zeroizing<[u8; 32]>,
+}
+
+fn failed(msg: String, reg: Option<Arc<Registration>>, retry: Option<Retry>) -> LinkRole {
     if let Some(r) = &reg {
         *r.peers.cur.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *r.agent.cur.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
+    let (cfg, metrics, key) = match retry {
+        Some(r) => (Some(r.cfg), Some(r.metrics), Some(r.key)),
+        None => (None, None, None),
+    };
     LinkRole {
         inner: Arc::new(RoleInner {
             link: None,
             stack: None,
             gatherer: None,
-            cfg: None,
-            metrics: None,
+            cfg,
+            metrics,
             reg,
+            key,
             public_key: String::new(),
             port: 0,
             st: Mutex::new(RoleState {
@@ -240,25 +257,33 @@ fn failed(msg: String, reg: Option<Arc<Registration>>) -> LinkRole {
 
 /// [`start`] with the link settings.
 pub fn start_with(cfg: &LinkConfig, metrics: &Arc<Metrics>) -> LinkRole {
-    start_registered(cfg, metrics, None)
-}
-
-/// [`start_with`] on the registration of a role that ran before (None:
-/// the first start registers the link's metrics).
-fn start_registered(
-    cfg: &LinkConfig,
-    metrics: &Arc<Metrics>,
-    reg: Option<Arc<Registration>>,
-) -> LinkRole {
     let key = match load_link_key(&cfg.key) {
         Ok(k) => k,
         Err(e) => {
             gocompat::log::printf(&format!("wg: {e}"));
-            return failed(e, reg);
+            return failed(e, None, None);
         }
     };
+    match start_registered(cfg, metrics, None, key) {
+        Ok(r) => r,
+        Err(e) => {
+            gocompat::log::printf(&format!("wg: link: {e}"));
+            failed(e, None, None)
+        }
+    }
+}
+
+/// The role on `key`, on the registration of a role that ran before
+/// (None: the first start registers the link's metrics). Err: the stack's
+/// error (not logged here).
+fn start_registered(
+    cfg: &LinkConfig,
+    metrics: &Arc<Metrics>,
+    reg: Option<Arc<Registration>>,
+    key: Zeroizing<[u8; 32]>,
+) -> Result<LinkRole, String> {
     let stack = Stack::new(StackConfig {
-        private_key: key,
+        private_key: key.clone(),
         listen_port: cfg.port,
         address: std::net::Ipv4Addr::new(10, 214, 0, 1),
         mtu: MTU,
@@ -269,13 +294,7 @@ fn start_registered(
             .map_err(|e| format!("link: {e}"))?;
         Ok(s)
     });
-    let stack = match stack {
-        Ok(s) => Arc::new(s),
-        Err(e) => {
-            gocompat::log::printf(&format!("wg: link: {e}"));
-            return failed(e, reg);
-        }
-    };
+    let stack = Arc::new(stack?);
     let live: Arc<Mutex<Option<Arc<Doc>>>> = Arc::new(Mutex::new(None));
     let source = {
         let live = live.clone();
@@ -319,6 +338,7 @@ fn start_registered(
         cfg: Some(cfg.clone()),
         metrics: Some(metrics.clone()),
         reg: Some(reg),
+        key: Some(key),
         public_key: stack.public_key(),
         port: i64::from(cfg.port),
         st: Mutex::new(RoleState {
@@ -393,7 +413,7 @@ fn start_registered(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .extend([reloader, watcher, control, data]);
-    LinkRole { inner }
+    Ok(LinkRole { inner })
 }
 
 /// Go `linkRole.listen`: listen on `addr`, serve until accepting fails,
@@ -494,12 +514,35 @@ impl LinkRole {
         self.inner.stack.as_ref()
     }
 
-    /// A new role with the same settings, counting on the same registered
-    /// metrics (D24: after its stack or netstack panicked; close this one
-    /// first, its UDP port is the new one's). None after a start error.
+    /// A new role with the same settings and key, counting on the same
+    /// registered metrics (D24: after its stack or netstack panicked;
+    /// close this one first, its UDP port is the new one's). A restart
+    /// that fails is a failed role ([`LinkRole::start_error`]) that can be
+    /// restarted again; nothing is logged here (the supervisor logs).
+    /// None after the first start's error (Go's: no retry).
     pub fn restart(&self) -> Option<LinkRole> {
-        let (cfg, metrics) = (self.inner.cfg.as_ref()?, self.inner.metrics.as_ref()?);
-        Some(start_registered(cfg, metrics, self.inner.reg.clone()))
+        let i = &self.inner;
+        let (cfg, metrics, key) = (i.cfg.as_ref()?, i.metrics.as_ref()?, i.key.as_ref()?);
+        Some(
+            match start_registered(cfg, metrics, i.reg.clone(), key.clone()) {
+                Ok(r) => r,
+                Err(e) => failed(
+                    e,
+                    i.reg.clone(),
+                    Some(Retry {
+                        cfg: cfg.clone(),
+                        metrics: metrics.clone(),
+                        key: key.clone(),
+                    }),
+                ),
+            },
+        )
+    }
+
+    /// The start's error (None: the role runs).
+    pub fn start_error(&self) -> Option<String> {
+        let st = self.inner.lock();
+        (!st.start_err.is_empty()).then(|| st.start_err.clone())
     }
 
     /// The role's end (Go: the context's cancel): the tasks stop, every

@@ -6,6 +6,10 @@
 //! the smallest provider id's (D3: Rust's order is sorted). A listener's
 //! accept loop is a task; closing it (Go's context cancel) aborts the task,
 //! which drops the listener. Connections already accepted go on, as in Go.
+//!
+//! D24: an accept loop that panics is logged and counted
+//! (`edge_provider_listen`); its provider leaves `open` with the bind
+//! error's text, so the next sync (`build`'s retry) binds it again.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -14,21 +18,25 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gocompat::log;
 use tokio::net::{TcpListener, TcpSocket};
-use tokio::task::AbortHandle;
+use tokio::task::JoinHandle;
 
 use crate::edge::Edge;
+use crate::supervise;
 use crate::vpndoc::{Doc, BUILTIN_ID};
 
 #[derive(Debug)]
 struct Open {
     port: i64,
-    task: AbortHandle,
+    /// Which bind this is (a panicked loop removes only its own entry).
+    seq: u64,
+    task: JoinHandle<()>,
 }
 
 #[derive(Debug, Default)]
 struct Inner {
     open: BTreeMap<String, Open>,
     errors: BTreeMap<String, String>,
+    seq: u64,
 }
 
 /// Go's `edgeListeners`.
@@ -36,7 +44,7 @@ struct Inner {
 pub struct EdgeListeners {
     edge: Arc<Edge>,
     addr: Ipv4Addr,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 /// Go's `net.Listen("tcp4", addr)`: SO_REUSEADDR, the kernel's backlog
@@ -48,18 +56,27 @@ fn listen(addr: SocketAddrV4) -> io::Result<TcpListener> {
     s.listen(65535)
 }
 
+fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Go's bind error text (a panicked accept loop reports it too).
+fn bind_error(port: i64, id: &str) -> String {
+    format!("edge: listening on port {port} for {id} failed")
+}
+
 impl EdgeListeners {
     /// Go `newEdgeListeners(ctx, e, addr)`.
     pub fn new(edge: Arc<Edge>, addr: Ipv4Addr) -> EdgeListeners {
         EdgeListeners {
             edge,
             addr,
-            inner: Mutex::new(Inner::default()),
+            inner: Arc::new(Mutex::new(Inner::default())),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner)
     }
 
     /// Go `sync(d)`: with no document the listeners stay (they refuse with
@@ -96,18 +113,28 @@ impl EdgeListeners {
                 .and_then(|p| listen(SocketAddrV4::new(self.addr, p)));
             match ln {
                 Err(_) => {
-                    let msg = format!("edge: listening on port {port} for {id} failed");
+                    let msg = bind_error(*port, id);
                     log::printf(&format!("wg: {msg}"));
                     inner.errors.insert(id.clone(), msg);
                 }
                 Ok(ln) => {
                     inner.errors.remove(id);
-                    let task = tokio::spawn(self.edge.clone().serve_provider(ln, id.clone()));
+                    inner.seq = inner.seq.wrapping_add(1);
+                    let seq = inner.seq;
+                    let task = tokio::spawn(accept_loop(
+                        self.edge.clone(),
+                        self.inner.clone(),
+                        ln,
+                        id.clone(),
+                        *port,
+                        seq,
+                    ));
                     inner.open.insert(
                         id.clone(),
                         Open {
                             port: *port,
-                            task: task.abort_handle(),
+                            seq,
+                            task,
                         },
                     );
                 }
@@ -134,20 +161,51 @@ impl EdgeListeners {
             .map(|(id, o)| (id.clone(), o.port))
             .collect()
     }
-}
 
-impl EdgeListeners {
-    /// Go's context ending: every listener closes (none is bound again).
-    pub fn close(&self) {
-        for (_, o) in std::mem::take(&mut self.lock().open) {
+    /// Go's context ending: every listener closes (none is bound again);
+    /// done once every accept loop has ended (its listener dropped).
+    pub async fn close(&self) {
+        let open = std::mem::take(&mut self.lock().open);
+        for o in open.values() {
             o.task.abort();
         }
+        for (_, o) in open {
+            let _ = o.task.await;
+        }
+    }
+}
+
+/// A provider's accept loop (D24): a panic is logged and counted once,
+/// and the provider is left without a listener, with the bind error's
+/// text, unless a newer bind replaced it meanwhile.
+async fn accept_loop(
+    edge: Arc<Edge>,
+    inner: Arc<Mutex<Inner>>,
+    ln: TcpListener,
+    id: String,
+    port: i64,
+    seq: u64,
+) {
+    let m = edge.panic_metrics();
+    let r = supervise::catch(edge.serve_provider(ln, id.clone())).await;
+    let Err(p) = r else {
+        return;
+    };
+    if !supervise::is_counted(&*p) {
+        supervise::note("edge_provider_listen", m.as_deref());
+    }
+    let mut g = lock(&inner);
+    if g.open.get(&id).is_some_and(|o| o.seq == seq) {
+        g.open.remove(&id);
+        g.errors.insert(id.clone(), bind_error(port, &id));
     }
 }
 
 impl Drop for EdgeListeners {
     /// Go's context ending: every listener closes.
     fn drop(&mut self) {
-        self.close();
+        for o in self.lock().open.values() {
+            o.task.abort();
+        }
     }
 }

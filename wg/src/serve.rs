@@ -487,6 +487,7 @@ fn link_label(task: &'static str) -> &'static str {
 async fn people_unit(st: State, fw: Arc<Forwarder>) {
     let i = st.0.clone();
     let m = Some(i.metrics.clone());
+    let mut last_err: Option<String> = None;
     loop {
         let (stack, role) = {
             let p = lock(&i.people);
@@ -557,28 +558,53 @@ async fn people_unit(st: State, fw: Arc<Forwarder>) {
                 p.err.clear();
             }
             Err(e) => {
-                log::printf(&format!("wg: {e}"));
+                // Retried every second: logged on the first failure and
+                // whenever the error's text changes.
+                if last_err.as_deref() != Some(e.as_str()) {
+                    log::printf(&format!("wg: {e}"));
+                }
+                last_err = Some(e.clone());
                 lock(&i.people).err = e;
+                continue;
             }
         }
+        last_err = None;
     }
 }
 
 /// The link role's supervisor (D24): when its stack trips, the role is
 /// closed and started again on the same registered metrics.
+///
+/// A restart that fails (its UDP port taken meanwhile, …) is installed as
+/// the failed role (the status shows its error) and tried again every
+/// [`RESTART_DELAY`] from the key kept in memory; its error is logged on
+/// the first failure and whenever its text changes. A first start's error
+/// is Go's: never retried.
 async fn link_unit(st: State) {
     let m = Some(st.0.metrics.clone());
+    let mut last_err: Option<String> = None;
     loop {
         let Some(lr) = st.link_role() else {
             return;
         };
-        let task = lr.failed().await;
-        supervise::note(link_label(task), m.as_deref());
-        lr.close().await;
+        if lr.stack().is_some() {
+            let task = lr.failed().await;
+            supervise::note(link_label(task), m.as_deref());
+            lr.close().await;
+        }
         tokio::time::sleep(RESTART_DELAY).await;
         let Some(new) = lr.restart() else {
             return;
         };
+        match new.start_error() {
+            Some(e) => {
+                if last_err.as_deref() != Some(e.as_str()) {
+                    log::printf(&format!("wg: link: {e}"));
+                }
+                last_err = Some(e);
+            }
+            None => last_err = None,
+        }
         *lock(&st.0.link) = Some(Arc::new(new));
     }
 }
@@ -741,7 +767,7 @@ async fn run(st: State, l: Listeners) {
     l.shutdown.await;
     i.ctx.cancel();
     tasks.stop().await;
-    i.listeners.close();
+    i.listeners.close().await;
     let lr = lock(&i.link).clone();
     if let Some(lr) = lr {
         lr.close().await;

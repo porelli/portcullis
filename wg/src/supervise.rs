@@ -84,8 +84,8 @@ where
 }
 
 /// Spawns the long-lived task `f()`: restarted [`RESTART_DELAY`] after
-/// each panic, ended by a normal return or the handle's abort. Must run
-/// inside a tokio runtime.
+/// each panic (in `f` or in its future), ended by a normal return or the
+/// handle's abort. Must run inside a tokio runtime.
 pub fn spawn<F, Fut>(task: &'static str, metrics: Option<Arc<Metrics>>, mut f: F) -> JoinHandle<()>
 where
     F: FnMut() -> Fut + Send + 'static,
@@ -93,7 +93,9 @@ where
 {
     tokio::spawn(async move {
         loop {
-            match catch(f()).await {
+            // `f()` itself runs inside the catch too: a panic while it
+            // builds the future is the task's panic.
+            match catch(async { f().await }).await {
                 Ok(()) => return,
                 Err(p) => {
                     if !is_counted(&*p) {
