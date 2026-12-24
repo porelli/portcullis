@@ -79,10 +79,6 @@
 .pc-eye.pc-eye--off{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49%22/%3E%3Cpath d=%22M14.084 14.158a3 3 0 0 1-4.242-4.242%22/%3E%3Cpath d=%22M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143%22/%3E%3Cpath d=%22m2 2 20 20%22/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49%22/%3E%3Cpath d=%22M14.084 14.158a3 3 0 0 1-4.242-4.242%22/%3E%3Cpath d=%22M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143%22/%3E%3Cpath d=%22m2 2 20 20%22/%3E%3C/svg%3E")}
 @media (forced-colors:active){.pc-eye{background:ButtonText}}
 
-/* password-commons.ftl's "Sign out from other devices" (div.checkbox > label) */
-#kc-form-options .checkbox label{display:flex;gap:10px;align-items:flex-start;min-height:var(--pc-touch);padding:10px 0 0;font-size:13.5px}
-#kc-form-options .checkbox input{width:18px;height:18px;margin:1px 0 0;accent-color:var(--pc-accent)}
-
 /* Nested inputs: user-profile-commons.ftl writes span.pc-input > input.pc-input on pages not reached today */
 .pc-page span.pc-input:has(> input){border:0;padding:0;background:none}
 
