@@ -1,7 +1,7 @@
 # Rust builder with pinned digest (a multi-arch index). It runs on the BUILD
 # platform and cross-compiles for the target: a linux/arm64 image is built
 # natively on an amd64 runner (and the other way round), never under QEMU.
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-alpine3.25@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-alpine3.25@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS build
 
 WORKDIR /build
 
