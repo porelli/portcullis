@@ -37,7 +37,7 @@ fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
 
 /// The CertificationRequestInfo Go writes for CN link.control and `k`.
 pub fn tbs(k: &SecretKey) -> Vec<u8> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     // Name: RDNSequence { SET { AttributeTypeAndValue { 2.5.4.3, PrintableString } } }
     let mut atv = vec![0x06, 0x03, 0x55, 0x04, 0x03];
     atv.extend(tlv(0x13, LINK_CN.as_bytes()));
@@ -47,7 +47,7 @@ pub fn tbs(k: &SecretKey) -> Vec<u8> {
         0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
         0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
     ];
-    let point = k.public_key().to_encoded_point(false);
+    let point = k.public_key().to_sec1_point(false);
     let mut bits = vec![0x00];
     bits.extend_from_slice(point.as_bytes());
     let mut spki = alg.to_vec();

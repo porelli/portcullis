@@ -50,13 +50,13 @@ const PUB_PREFIX: [u8; 6] = [0xa1, 0x44, 0x03, 0x42, 0x00, 0x04];
 
 /// Go `x509.MarshalPKCS8PrivateKey(k)` for a P-256 key: 138 bytes.
 pub fn marshal_p256(k: &SecretKey) -> Zeroizing<Vec<u8>> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     let mut out = Zeroizing::new(Vec::with_capacity(138));
     out.extend_from_slice(&PREFIX);
     let d = Zeroizing::new(k.to_bytes());
     out.extend_from_slice(&d);
     out.extend_from_slice(&PUB_PREFIX);
-    let p = k.public_key().to_encoded_point(false);
+    let p = k.public_key().to_sec1_point(false);
     // Uncompressed: 04 || X || Y; the 04 is in PUB_PREFIX.
     out.extend_from_slice(p.as_bytes().get(1..).unwrap_or_default());
     out
