@@ -45,6 +45,18 @@ pub struct Client {
     pub private: [u8; 32],
     pub public: [u8; 32],
     rate_limiter: Arc<RateLimiter>,
+    /// What `recv_ip` saw: datagrams refused or consumed (`Got::Nothing`,
+    /// decrypt failures among them), handshake / cookie traffic answered,
+    /// keepalives and packets (diagnostics for the surface tests).
+    pub stats: RecvStats,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RecvStats {
+    pub nothing: u64,
+    pub network: u64,
+    pub keepalives: u64,
+    pub packets: u64,
 }
 
 impl Client {
@@ -75,6 +87,7 @@ impl Client {
             private,
             public: public.to_bytes(),
             rate_limiter,
+            stats: RecvStats::default(),
         }
     }
 
@@ -167,9 +180,16 @@ impl Client {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             let d = self.recv_raw(left).await?;
             match self.process(&d, self.server) {
-                Got::Tunnel(p) if !p.is_empty() => return Some(p),
-                Got::Network(out) => self.send_raw(&out).await,
-                _ => {}
+                Got::Tunnel(p) if !p.is_empty() => {
+                    self.stats.packets += 1;
+                    return Some(p);
+                }
+                Got::Tunnel(_) => self.stats.keepalives += 1,
+                Got::Network(out) => {
+                    self.stats.network += 1;
+                    self.send_raw(&out).await;
+                }
+                Got::Nothing => self.stats.nothing += 1,
             }
         }
     }

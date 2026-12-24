@@ -1187,6 +1187,195 @@ async fn reassembly_beyond_8192() {
     assert!(buf[..n] == data[..], "{n} bytes, differ");
 }
 
+/// One fragment of `payload` (an IP payload) at `off`.
+fn frag_at(src: Ipv4Addr, proto: u8, id: u16, payload: &[u8], off: usize, more: bool) -> Vec<u8> {
+    let word = (off / 8) as u16 | if more { 0x2000 } else { 0 };
+    pk::ipv4(src, ip("10.213.0.1"), proto, id, word, 64, &[], payload)
+}
+
+/// One datagram within 500 ms: (bytes, sender).
+async fn recv_udp(u: &wg::netstack::TunnelUdp) -> Option<(Vec<u8>, SocketAddrV4)> {
+    let mut buf = vec![0u8; 4096];
+    let (n, from) = tokio::time::timeout(Duration::from_millis(500), u.recv_from(&mut buf))
+        .await
+        .ok()?
+        .unwrap();
+    buf.truncate(n);
+    Some((buf, from))
+}
+
+fn changed(b: &[u8]) -> Vec<u8> {
+    let mut c = b.to_vec();
+    c[100] ^= 0xff;
+    c
+}
+
+// F1: gVisor's fragment rules in front of smoltcp (reasm.rs). Each case
+// from its own source (one incomplete reassembly per source):
+// - a non-final fragment of 1004 bytes is dropped alone, the reassembly
+//   goes on (fragmentation.go:172-175);
+// - a duplicate first fragment: the first copy wins (reassembler.go:106-110),
+//   bad first = nothing delivered, good first = the good bytes;
+// - a changed copy contained in a received fragment is ignored;
+// - an overlap, two different last fragments, and a fragment past 65536
+//   are never reassembled (ErrFragmentOverlap / ErrFragmentConflict release
+//   the reassembly; ipv4.go:1255-1259), nor is the key's next fragment.
+#[tokio::test]
+async fn fragment_validity_follows_gvisor() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let u = r.net.listen_udp(53).unwrap();
+    let own = ip("10.213.0.1");
+    let src = |i: u8| Ipv4Addr::new(10, 213, 0, 50 + i);
+    let data: Vec<u8> = (0..1400u32).map(|i| (i * 11 + 5) as u8).collect();
+    let dgram = |s: Ipv4Addr| pk::udp_datagram(s, own, 40000, 53, &data);
+    let recv = || recv_udp(&u);
+
+    // Odd size: dropped alone; the valid first fragment then completes.
+    let (s, d) = (src(0), dgram(src(0)));
+    r.send(frag_at(s, 17, 0x900, &d[..1004], 0, true)).await;
+    r.send(frag_at(s, 17, 0x900, &d[1000..], 1000, false)).await;
+    assert!(
+        recv().await.is_none(),
+        "reassembled with an odd-size fragment"
+    );
+    r.send(frag_at(s, 17, 0x900, &d[..1000], 0, true)).await;
+    let (b, from) = recv().await.expect("the valid fragments not reassembled");
+    assert_eq!((b, from.ip()), (data.clone(), &s));
+
+    // Duplicate first fragment, the bad copy first: nothing (checksum).
+    let (s, d) = (src(1), dgram(src(1)));
+    r.send(frag_at(s, 17, 0x901, &changed(&d[..1000]), 0, true))
+        .await;
+    r.send(frag_at(s, 17, 0x901, &d[..1000], 0, true)).await;
+    r.send(frag_at(s, 17, 0x901, &d[1000..], 1000, false)).await;
+    assert!(recv().await.is_none(), "the later copy of a duplicate won");
+    // The good copy first: delivered as sent.
+    let (s, d) = (src(2), dgram(src(2)));
+    r.send(frag_at(s, 17, 0x902, &d[..1000], 0, true)).await;
+    r.send(frag_at(s, 17, 0x902, &changed(&d[..1000]), 0, true))
+        .await;
+    r.send(frag_at(s, 17, 0x902, &d[1000..], 1000, false)).await;
+    let (b, _) = recv()
+        .await
+        .expect("duplicate first fragment: not reassembled");
+    assert!(b == data, "the duplicate's bytes were taken");
+    // A changed copy of bytes 8..504 inside the first fragment: ignored.
+    let (s, d) = (src(3), dgram(src(3)));
+    r.send(frag_at(s, 17, 0x903, &d[..1000], 0, true)).await;
+    r.send(frag_at(s, 17, 0x903, &changed(&d[8..504]), 8, true))
+        .await;
+    r.send(frag_at(s, 17, 0x903, &d[1000..], 1000, false)).await;
+    let (b, _) = recv().await.expect("contained copy: not reassembled");
+    assert!(b == data, "the contained copy's bytes were taken");
+
+    // Overlap: released; the key's next fragment too.
+    let (s, d) = (src(4), dgram(src(4)));
+    r.send(frag_at(s, 17, 0x904, &d[..1000], 0, true)).await;
+    r.send(frag_at(s, 17, 0x904, &d[992..], 992, false)).await;
+    r.send(frag_at(s, 17, 0x904, &d[1000..], 1000, false)).await;
+    // Two different last fragments, then the first.
+    let (s, d) = (src(5), dgram(src(5)));
+    r.send(frag_at(s, 17, 0x905, &d[1000..], 1000, false)).await;
+    r.send(frag_at(s, 17, 0x905, &d[1000..1200], 1000, false))
+        .await;
+    r.send(frag_at(s, 17, 0x905, &d[..1000], 0, true)).await;
+    assert!(
+        recv().await.is_none(),
+        "an overlap or a conflict reassembled"
+    );
+    // Past 65536 bytes (the pinned gVisor's IPv4MaximumPayloadSize), to the
+    // closed port 9: no ICMP error.
+    let s = src(6);
+    let big: Vec<u8> = vec![7u8; 65544 - 8];
+    let d = pk::udp_datagram(s, own, 40000, 9, &big);
+    let _ = r.drain(Duration::from_millis(50)).await;
+    let mut off = 0;
+    while off < d.len() {
+        let end = (off + 1200).min(d.len());
+        r.send(frag_at(s, 17, 0x906, &d[off..end], off, end < d.len()))
+            .await;
+        off = end;
+    }
+    let answers: Vec<String> = r
+        .drain(Duration::from_millis(500))
+        .await
+        .iter()
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(
+        answers.is_empty(),
+        "a datagram past 65536 bytes: {answers:?}"
+    );
+}
+
+// F1: a reassembled payload past 65515 bytes made smoltcp panic building
+// its answer (wire/ipv4.rs:594, a u16 overflow: the ICMP error to a closed
+// port, the echo reply, the protocol-unreachable error), killing the
+// netstack task. reasm.rs drops a fragment past 65515; 65515 itself is
+// still answered, and the stack still answers afterwards.
+#[tokio::test]
+async fn reassembly_past_65515_never_panics() {
+    let own = ip("10.213.0.1");
+    let s = Ipv4Addr::new(10, 213, 1, 1);
+    let probe = |proto: u8, n: usize| {
+        let d = match proto {
+            17 => pk::udp_datagram(s, own, 40000, 9, &vec![7u8; n - 8]),
+            1 => pk::icmp(s, own, 8, 0, 7, 1, &vec![7u8; n - 8])[20..].to_vec(),
+            _ => vec![7u8; n],
+        };
+        let mut out = Vec::new();
+        let mut off = 0;
+        while off < d.len() {
+            let end = (off + 1200).min(d.len());
+            out.push(frag_at(s, proto, 0x300, &d[off..end], off, end < d.len()));
+            off = end;
+        }
+        out
+    };
+    // Go (the vector, `*_over_max` / `udp_fragment_near_max_9`): UDP to
+    // port 9 answers ICMP 3/3 up to 65536 and nothing past it; an echo of
+    // 65516-65536 panics the Go wg. Rust answers the same or less.
+    for (proto, n, want) in [
+        (17u8, 65515usize, Some("icmp 3/3")),
+        (17, 65516, None),
+        (17, 65536, None),
+        // An echo reply past the 8192-byte fragmentation buffer is never
+        // sent (netstack-udp-max-payload): these must only not panic.
+        (1, 65515, None),
+        (1, 65516, None),
+        (1, 65536, None),
+        (1, 1408, Some("icmp 0/0")),
+        (99, 65515, Some("icmp 3/2")),
+        (99, 65516, None),
+    ] {
+        // A stack per case: a refused datagram holds its reassembly slot.
+        let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+        for f in probe(proto, n) {
+            r.send(f).await;
+        }
+        let got: Vec<String> = r
+            .drain(Duration::from_millis(500))
+            .await
+            .iter()
+            .map(|p| pk::classify(p).1)
+            // A reply's non-first fragments classify as "" (the 1408-byte
+            // echo reply is fragmented at the 1280 MTU).
+            .filter(|c| !c.is_empty())
+            .collect();
+        let want: Vec<String> = want.into_iter().map(String::from).collect();
+        assert_eq!(got, want, "proto {proto}, {n} bytes");
+        // The netstack task is still alive (an unfragmented echo).
+        r.send(pk::icmp(ip("10.213.1.200"), own, 8, 0, 9, 1, b"alive"))
+            .await;
+        let got = r.drain(Duration::from_millis(500)).await;
+        assert_eq!(
+            got.len(),
+            1,
+            "proto {proto}, {n} bytes: the netstack stopped"
+        );
+    }
+}
+
 // R2: the per-source half-open limit counts every listening port.
 #[tokio::test]
 async fn half_open_per_source_all_ports() {
@@ -1484,13 +1673,21 @@ const FEWER: &[(&str, &str, &str)] = &[
         "syn_fragments_9",
         "every fragmented TCP segment is dropped",
     ),
-    // reachability-reassembly-per-source (deny side, fix round 2 R1): the
-    // probe source's earlier never-completed echo_first_fragment_only
-    // still holds its one reassembly (4 s timeout).
+    // Fragment validity (fix round 3 F1, deny side)
     (
         "*",
-        "echo_fragment_duplicated",
-        "one incomplete reassembly per source at a time",
+        "udp_fragment_near_max_9",
+        "a reassembled payload past 65515 is dropped (smoltcp panicked answering it)",
+    ),
+    (
+        "*",
+        "echo_fragment_final_conflict",
+        "Go answers only on its retry (attempt 1's first fragment); Rust poisons the key",
+    ),
+    (
+        "*",
+        "udp_fragment_final_conflict_9",
+        "Go answers only on its retry (attempt 1's first fragment); Rust poisons the key",
     ),
 ];
 
@@ -1515,7 +1712,22 @@ fn expand(runs: &Value) -> BTreeMap<u32, String> {
 struct Prober {
     client: Client,
     src: Ipv4Addr,
+    dst: Ipv4Addr,
     since: Instant,
+    /// The prober's start, and when each rekey completed (s since it).
+    t0: Instant,
+    rekeys: Vec<f64>,
+    canary_seq: u16,
+}
+
+/// The server's reassembly timeout plus a margin: a fragment probe waits
+/// this long after a silent fragment probe, so the source's one
+/// incomplete reassembly (`reasm`, R1) never blocks the next probe.
+const REASSEMBLY_GAP: Duration = Duration::from_millis(4_500);
+
+/// Whether a packet is an IP fragment (MF or an offset).
+fn is_fragment(p: &[u8]) -> bool {
+    p.len() >= 8 && u16::from_be_bytes([p[6], p[7]]) & 0x3fff != 0
 }
 
 const QUIET: Duration = Duration::from_millis(150);
@@ -1542,13 +1754,104 @@ impl Prober {
                 Got::Network(k) => {
                     self.client.send_raw(&k).await;
                     self.since = Instant::now();
+                    self.rekeys.push(self.t0.elapsed().as_secs_f64());
                     return;
                 }
                 Got::Tunnel(p) if !p.is_empty() => sink.push(p),
                 _ => {}
             }
         }
-        panic!("no rekey handshake");
+        panic!("transport lost: no rekey handshake ({})", self.diag());
+    }
+
+    /// Rekey times and what the client's receive path saw.
+    fn diag(&self) -> String {
+        let r: Vec<String> = self.rekeys.iter().map(|t| format!("{t:.1}")).collect();
+        format!(
+            "rekeys at [{}] s, client {:?}, {:.1} s in",
+            r.join(", "),
+            self.client.stats,
+            self.t0.elapsed().as_secs_f64()
+        )
+    }
+
+    /// A forced rekey, then an echo request that must be answered: the
+    /// tunnel works (else the test fails as "transport lost", never as a
+    /// missing answer). Answers to anything else are dropped (nothing is
+    /// pending when it runs).
+    async fn canary(&mut self) {
+        self.since = Instant::now()
+            .checked_sub(Duration::from_secs(61))
+            .unwrap_or(self.since);
+        let mut late = Vec::new();
+        self.refresh(&mut late).await;
+        self.canary_seq = self.canary_seq.wrapping_add(1);
+        let (src, dst, seq) = (self.src, self.dst, self.canary_seq);
+        let want = pk::icmp_type_key(dst, 8, 0xcafe, seq);
+        for _ in 0..3 {
+            self.send(&pk::icmp(src, dst, 8, 0, 0xcafe, seq, &[0; 8]))
+                .await;
+            let end = Instant::now() + RETRY_WAIT;
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                match self.next(left).await {
+                    Some((k, c)) if k == want && c == "icmp 0/0" => {
+                        // A second copy's late answer must not reach a batch.
+                        while self.next(QUIET).await.is_some() {}
+                        return;
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        }
+        panic!(
+            "transport lost: the canary echo went unanswered ({})",
+            self.diag()
+        );
+    }
+
+    /// Up to two more rounds for the sweep items Go answered and Rust left
+    /// silent, each after a canary (F2: a lost transport can't pass as a
+    /// missing answer). An item stays silent unless answered; whatever an
+    /// item gets is judged against Go as before, so this can't hide an
+    /// extra answer. Returns the items answered in a later round.
+    async fn reprobe(
+        &mut self,
+        want: &BTreeMap<u32, String>,
+        got: &mut BTreeMap<u32, String>,
+        mk: &dyn Fn(u32) -> (String, Vec<u8>),
+    ) -> Vec<u32> {
+        let mut recovered = Vec::new();
+        for _ in 0..2 {
+            let items: Vec<u32> = want
+                .iter()
+                .filter(|(i, w)| *w != "silent" && got.get(i).is_some_and(|g| g == "silent"))
+                .map(|(i, _)| *i)
+                .collect();
+            if items.is_empty() {
+                break;
+            }
+            self.canary().await;
+            let mut answers: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+            let mut all: BTreeMap<String, u32> = BTreeMap::new();
+            for &it in &items {
+                answers.insert(it, BTreeSet::new());
+                all.insert(mk(it).0, it);
+            }
+            for chunk in items.chunks(20) {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                self.batch(chunk, mk, &all, &mut answers, RETRY_WAIT).await;
+            }
+            self.batch(&[], mk, &all, &mut answers, QUIET).await;
+            for (it, a) in answers {
+                if !a.is_empty() {
+                    recovered.push(it);
+                    got.insert(it, join(&a));
+                }
+            }
+        }
+        recovered
     }
 
     async fn send(&mut self, p: &[u8]) {
@@ -1708,6 +2011,15 @@ fn join(s: &BTreeSet<String>) -> String {
 /// Probes the Rust stack of `role` as the Go generator probed Go's and
 /// compares: an extra or different answer fails; a missing one fails
 /// unless FEWER lists it.
+/// One sweep section: name, items, batch, gap, and the probe maker.
+type Section<'a> = (
+    &'a str,
+    &'a [u32],
+    usize,
+    Duration,
+    &'a dyn Fn(u32) -> (String, Vec<u8>),
+);
+
 async fn surface(role: &str) {
     let v = vector();
     let r = &v["roles"][role];
@@ -1739,7 +2051,11 @@ async fn surface(role: &str) {
     let mut pr = Prober {
         client,
         src: client_ip,
+        dst: server_ip,
         since: Instant::now(),
+        t0: Instant::now(),
+        rekeys: Vec::new(),
+        canary_seq: 0,
     };
     let (src, dst) = (pr.src, server_ip);
 
@@ -1761,55 +2077,78 @@ async fn surface(role: &str) {
         bad.push(format!("{what}: Go {go:?}, Rust {rust:?}"));
     };
 
+    let mk_tcp = move |p: u32| {
+        let p = p as u16;
+        (
+            pk::tcp_key(dst, p, SOURCE_PORT),
+            pk::tcp(src, dst, SOURCE_PORT, p, pk::SYN, 1000, 0, true),
+        )
+    };
+    let mk_udp = move |p: u32| {
+        let p = p as u16;
+        (
+            pk::udp_key(dst, p, SOURCE_PORT),
+            pk::udp(src, dst, SOURCE_PORT, p, b"probe"),
+        )
+    };
+    let mk_ip = move |p: u32| {
+        (
+            pk::ip_key(dst, p as u8),
+            pk::ipv4(src, dst, p as u8, 1, 0, 64, &[], &[0; 8]),
+        )
+    };
+    let mk_icmp = move |t: u32| {
+        (
+            pk::icmp_type_key(dst, t as u8, t as u16, 1),
+            pk::icmp(src, dst, t as u8, 0, t as u16, 1, &[0; 8]),
+        )
+    };
     let ports: Vec<u32> = (1..=65535).collect();
-    let tcp = pr
-        .sweep(&ports, 512, Duration::ZERO, &|p| {
-            let p = p as u16;
-            (
-                pk::tcp_key(dst, p, SOURCE_PORT),
-                pk::tcp(src, dst, SOURCE_PORT, p, pk::SYN, 1000, 0, true),
-            )
-        })
-        .await;
-    let udp = pr
-        .sweep(&ports, 40, Duration::from_millis(45), &|p| {
-            let p = p as u16;
-            (
-                pk::udp_key(dst, p, SOURCE_PORT),
-                pk::udp(src, dst, SOURCE_PORT, p, b"probe"),
-            )
-        })
-        .await;
     let protos: Vec<u32> = (0..256).filter(|p| ![1, 6, 17].contains(p)).collect();
-    let ipp = pr
-        .sweep(&protos, 40, Duration::from_millis(45), &|p| {
-            (
-                pk::ip_key(dst, p as u8),
-                pk::ipv4(src, dst, p as u8, 1, 0, 64, &[], &[0; 8]),
-            )
-        })
-        .await;
     let types: Vec<u32> = (0..256).collect();
-    let icmp = pr
-        .sweep(&types, 40, Duration::from_millis(45), &|t| {
-            (
-                pk::icmp_type_key(dst, t as u8, t as u16, 1),
-                pk::icmp(src, dst, t as u8, 0, t as u16, 1, &[0; 8]),
-            )
-        })
-        .await;
-    for (section, got) in [
-        ("tcp_ports", &tcp),
-        ("udp_ports", &udp),
-        ("ip_protocols", &ipp),
-        ("icmp_types", &icmp),
-    ] {
+    let sections: [Section<'_>; 4] = [
+        ("tcp_ports", &ports, 512, Duration::ZERO, &mk_tcp),
+        ("udp_ports", &ports, 40, Duration::from_millis(45), &mk_udp),
+        (
+            "ip_protocols",
+            &protos,
+            40,
+            Duration::from_millis(45),
+            &mk_ip,
+        ),
+        (
+            "icmp_types",
+            &types,
+            40,
+            Duration::from_millis(45),
+            &mk_icmp,
+        ),
+    ];
+    let mut swept = Vec::new();
+    for (section, items, batch, gap, mk) in sections {
+        let got = pr.sweep(items, batch, gap, mk).await;
+        swept.push((section, got, mk));
+    }
+    let mut recovered: Vec<String> = Vec::new();
+    for (section, mut got, mk) in swept {
         let want = expand(&r[section]);
         assert_eq!(want.len(), got.len(), "{section} size");
+        let back = pr.reprobe(&want, &mut got, mk).await;
+        if !back.is_empty() {
+            recovered.push(format!("{section}: {}", runs(&back)));
+        }
         for (i, w) in &want {
             judge(format!("{section}:{i}"), w, &got[i]);
         }
     }
+    if !recovered.is_empty() {
+        eprintln!(
+            "{role}: answered only when probed again: {} ({})",
+            recovered.join("; "),
+            pr.diag()
+        );
+    }
+    let mut frag_silent_at: Option<Instant> = None;
     for p in r["probes"].as_array().unwrap() {
         let name = p["name"].as_str().unwrap();
         let pkts: Vec<Vec<u8>> = p["packets"]
@@ -1818,12 +2157,29 @@ async fn surface(role: &str) {
             .iter()
             .map(|h| hex::decode(h.as_str().unwrap()).unwrap())
             .collect();
+        let frag = pkts.iter().any(|p| is_fragment(p));
+        if frag {
+            // F3: an earlier silent fragment probe may still hold the
+            // source's one reassembly (R1); it expires within the gap.
+            if let Some(t) = frag_silent_at {
+                let left = REASSEMBLY_GAP.saturating_sub(t.elapsed());
+                tokio::time::sleep(left).await;
+            }
+        }
         let got = pr.single(&pkts).await;
+        if frag {
+            frag_silent_at = (got == "silent").then(Instant::now);
+        }
         judge(name.to_string(), p["answer"].as_str().unwrap(), &got);
     }
     // A late answer to the last probe has no next probe to fail in.
     let trailing = pr.single(&[]).await;
     judge("trailing window".to_string(), "silent", &trailing);
+    // The netstack must still answer after the single probes too (a
+    // probe that killed it, as the 65520-byte UDP datagram did before
+    // round 3's 65515 bound, leaves every later probe silent): fails as
+    // "transport lost" here instead of a list of missing answers.
+    pr.canary().await;
     drop(held_tcp);
     drop(held_udp);
     let listed: BTreeSet<String> = FEWER
@@ -1837,12 +2193,55 @@ async fn surface(role: &str) {
     );
     assert!(
         bad.is_empty() && fewer.is_empty(),
-        "{role}: {} answers differ from Go's (extra or different = FAIL):\n{}\n{} answers Rust lacks without a FEWER entry:\n{}",
+        "{role}: {} answers differ from Go's (extra or different = FAIL):\n{}\n{} answers Rust lacks without a FEWER entry:\n{}\nby section: {}\n{}",
         bad.len(),
         bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"),
         fewer.len(),
         fewer.iter().take(40).cloned().collect::<Vec<_>>().join("\n"),
+        by_section(&fewer),
+        pr.diag(),
     );
+}
+
+/// Sorted items as runs: "48600-49382 (783), 50000 (1)".
+fn runs(items: &[u32]) -> String {
+    let mut v = items.to_vec();
+    v.sort_unstable();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+            j += 1;
+        }
+        out.push(if i == j {
+            format!("{} (1)", v[i])
+        } else {
+            format!("{}-{} ({})", v[i], v[j], j - i + 1)
+        });
+        i = j + 1;
+    }
+    format!("{} items: {}", v.len(), out.join(", "))
+}
+
+/// The missing sweep answers per section, as first / last / count runs.
+fn by_section(fewer: &[String]) -> String {
+    let mut m: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for f in fewer {
+        let name = f.split(": ").next().unwrap_or("");
+        if let Some((s, i)) = name.split_once(':') {
+            if let Ok(i) = i.parse::<u32>() {
+                m.entry(s).or_default().push(i);
+            }
+        }
+    }
+    if m.is_empty() {
+        return "none".to_string();
+    }
+    m.iter()
+        .map(|(s, v)| format!("{s}: {}", runs(v)))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[tokio::test(flavor = "multi_thread")]

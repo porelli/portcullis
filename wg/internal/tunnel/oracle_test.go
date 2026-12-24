@@ -918,6 +918,78 @@ func namedProbes(r surfaceRole) []surfaceCase {
 		f := fragments(src, own, 1, 0x10b, icmpMessage(8, 0, 7, 19, pattern(1400)), 1000)
 		add("echo_fragment_duplicated", f[0], f[0], f[1])
 	}
+	// Fragment validity (Task 9 fix round 3, F1), each on an ICMP echo and
+	// on a UDP datagram to the closed port 9, so a reassembled datagram is
+	// answered either way:
+	//   - overlap: the second fragment starts 8 bytes inside the first
+	//     (gVisor reassembler.go ErrFragmentOverlap: the reassembly goes);
+	//   - odd_size: a non-final fragment of 1004 bytes, not a multiple of 8
+	//     (fragmentation.go: refused), then the rest from offset 1000;
+	//   - over_max: a 65544-byte payload, its last fragment past 65536
+	//     (ipv4.go:1255 against header.IPv4MaximumPayloadSize, 65536 in
+	//     this gVisor: dropped). Not between 65516 and 65536 on ICMP: gVisor
+	//     reassembles that and then panics building the echo reply
+	//     (icmp.go:451); UDP there is probed alone (near_max);
+	//   - duplicate_differs: the first fragment twice, the first copy with
+	//     one byte changed (gVisor keeps the first copy);
+	//   - contained_differs: a changed copy of bytes 8..504 inside the
+	//     first fragment (ignored as a duplicate by gVisor);
+	//   - final_conflict: two last fragments with different ends, then the
+	//     first (ErrFragmentConflict: the reassembly goes).
+	for _, v := range []struct {
+		kind  string
+		proto uint8
+		body  func(n int, seq uint16) []byte
+	}{
+		{"echo", 1, func(n int, seq uint16) []byte { return icmpMessage(8, 0, 7, seq, pattern(n-8)) }},
+		{"udp", 17, func(n int, _ uint16) []byte { return udpDatagram(src, own, 40010, 9, pattern(n-8)) }},
+	} {
+		name := func(what string) string {
+			if v.kind == "udp" {
+				return "udp_fragment_" + what + "_9"
+			}
+			return "echo_fragment_" + what
+		}
+		frag := func(id uint16, b []byte, off int, more bool) []byte {
+			word := uint16(off / 8)
+			if more {
+				word |= 0x2000
+			}
+			return ipv4Packet(src, own, v.proto, id, word, 64, nil, b)
+		}
+		base := uint16(0x110)
+		if v.kind == "udp" {
+			base = 0x120
+		}
+		changed := func(b []byte) []byte {
+			c := append([]byte(nil), b...)
+			c[100] ^= 0xff
+			return c
+		}
+		m := v.body(1408, 20)
+		add(name("overlap"), frag(base, m[:1000], 0, true), frag(base, m[992:], 992, false))
+		m = v.body(1408, 21)
+		add(name("odd_size"), frag(base+1, m[:1004], 0, true), frag(base+1, m[1000:], 1000, false))
+		split := func(id uint16, m []byte) [][]byte {
+			var out [][]byte
+			for off := 0; off < len(m); off += 1200 {
+				end := min(off+1200, len(m))
+				out = append(out, frag(id, m[off:end], off, end < len(m)))
+			}
+			return out
+		}
+		add(name("over_max"), split(base+2, v.body(65544, 22))...)
+		if v.kind == "udp" {
+			add(name("near_max"), split(base+6, v.body(65520, 26))...)
+		}
+		m = v.body(1408, 23)
+		add(name("duplicate_differs"), frag(base+3, changed(m[:1000]), 0, true), frag(base+3, m[:1000], 0, true), frag(base+3, m[1000:], 1000, false))
+		m = v.body(1408, 24)
+		inner := changed(m[8:504])
+		add(name("contained_differs"), frag(base+4, m[:1000], 0, true), frag(base+4, inner, 8, true), frag(base+4, m[1000:], 1000, false))
+		m = v.body(1408, 25)
+		add(name("final_conflict"), frag(base+5, m[1000:], 1000, false), frag(base+5, m[1000:1200], 1000, false), frag(base+5, m[:1000], 0, true))
+	}
 	// A TCP header split across fragments (RFC 1858): a first fragment of
 	// 8 bytes (no flags in it), and a fragment at offset 1 (byte 8) that
 	// rewrites the flags of an ACK first fragment into a SYN / a FIN.

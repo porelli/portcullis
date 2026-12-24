@@ -200,6 +200,8 @@ pub(crate) struct Inner {
     /// Sockets we closed with a FIN, for gVisor's reset of data after a
     /// full close (R7).
     closing: closing::Tracker,
+    /// The start of smoltcp's monotonic clock (`smol_now`).
+    origin: std::time::Instant,
     next_port: u16,
 }
 
@@ -225,6 +227,18 @@ const EPHEMERAL_FIRST: u16 = 49152;
 
 fn socket_bytes(s: &stcp::Socket<'_>) -> usize {
     s.recv_capacity().saturating_add(s.send_capacity())
+}
+
+/// Where smoltcp's clock starts (1 s, away from `Instant::ZERO`, which
+/// smoltcp uses for "never").
+const CLOCK_BASE_US: i64 = 1_000_000;
+
+/// smoltcp's clock (fix round 3, F4): monotonic time since `origin`.
+/// smoltcp's own `Instant::now()` follows the wall clock, whose backward
+/// step would stretch reassembly slots and TCP timers.
+fn smol_now(origin: std::time::Instant) -> Instant {
+    let us = i64::try_from(origin.elapsed().as_micros()).unwrap_or(i64::MAX);
+    Instant::from_micros(us.saturating_add(CLOCK_BASE_US))
 }
 
 /// A connected socket's (our port, remote address, remote port).
@@ -463,7 +477,7 @@ impl Inner {
 
     /// One poll round; returns how long until smoltcp needs the next one.
     fn step(&mut self, batch: &mut Vec<Vec<u8>>, tx: &mpsc::Sender<Vec<u8>>) -> Option<Duration> {
-        let now = Instant::now();
+        let now = smol_now(self.origin);
         self.iface.poll_maintenance(now);
         for p in batch.drain(..) {
             if !admit(&p, self.addr) || !self.reasm.admit(&p, now) {
@@ -499,7 +513,7 @@ impl Inner {
         self.sweep_orphans();
         self.flush(tx, true);
         self.iface
-            .poll_delay(Instant::now(), &self.sockets)
+            .poll_delay(smol_now(self.origin), &self.sockets)
             .map(|d| Duration::from_micros(d.total_micros()))
     }
 
@@ -560,7 +574,8 @@ impl Net {
 
     fn with_seed(packets: Packets, addr: Ipv4Addr, mtu: u16, cfg: NetConfig, seed: u64) -> Net {
         let mut dev = Dev::new(mtu);
-        let iface = iface::interface(&mut dev, addr, seed);
+        let origin = std::time::Instant::now();
+        let iface = iface::interface(&mut dev, addr, seed, smol_now(origin));
         let span = u16::MAX.saturating_sub(EPHEMERAL_FIRST);
         let start = seed
             .checked_rem(u64::from(span))
@@ -592,6 +607,7 @@ impl Net {
             limiter: IcmpLimiter::new(),
             reasm: Reassembly::new(),
             closing: closing::Tracker::default(),
+            origin,
             next_port: EPHEMERAL_FIRST.saturating_add(start),
         };
         let shared = Arc::new(Shared {

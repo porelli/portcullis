@@ -711,23 +711,50 @@ async fn peer_stats_byte_counts() {
     let key = tunnel::key_string(&a.public);
     a.handshake().await;
     poll_handshake(&srv.stack, &key).await;
-    let st = srv.stack.peer_stats()[&key];
-    assert_eq!((st.rx, st.tx), (148 + 32, 92));
+    poll_stats(&srv.stack, &key, (148 + 32, 92)).await;
     // 28 + 5 = 33 bytes, padded to 48: 16 + 48 + 16 on the wire.
     let p = udp("10.213.0.5", "10.213.0.1", b"hello");
     a.send_ip(&p).await;
     expect_packet(&mut srv.packets.rx, &p).await;
-    let st = srv.stack.peer_stats()[&key];
-    assert_eq!((st.rx, st.tx), (148 + 32 + 80, 92));
+    poll_stats(&srv.stack, &key, (148 + 32 + 80, 92)).await;
     // A dropped (spoofed) packet still counts as received (receive.go:463
     // is before the source check).
     a.send_ip(&udp("10.213.0.6", "10.213.0.1", b"hello")).await;
     expect_none(&mut srv.packets.rx).await;
-    assert_eq!(srv.stack.peer_stats()[&key].rx, 148 + 32 + 160);
+    poll_stats(&srv.stack, &key, (148 + 32 + 160, 92)).await;
     let back = udp("10.213.0.1", "10.213.0.5", b"hello");
     srv.packets.tx.send(back).await.unwrap();
     a.recv_ip(WAIT).await.expect("nothing back");
-    assert_eq!(srv.stack.peer_stats()[&key].tx, 92 + 80);
+    poll_stats(&srv.stack, &key, (148 + 32 + 160, 92 + 80)).await;
+}
+
+/// Waits (bounded by WAIT) until the peer's (rx, tx) is `want`, then
+/// asserts it (F5: the device counts tx after `send_to`, as wireguard-go's
+/// peer.go:142, so a test that reads it right after the datagram arrived
+/// can be early under load; the counts are only ever added to).
+async fn poll_stats(s: &Stack, key: &str, want: (u64, u64)) {
+    let end = tokio::time::Instant::now() + WAIT;
+    loop {
+        let st = s.peer_stats()[key];
+        if (st.rx, st.tx) == want || tokio::time::Instant::now() >= end {
+            assert_eq!((st.rx, st.tx), want, "peer (rx, tx)");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits (bounded by WAIT) until the peer's endpoint is `want`.
+async fn poll_endpoint(s: &Stack, key: &[u8; 32], want: SocketAddr) {
+    let end = tokio::time::Instant::now() + WAIT;
+    loop {
+        let got = endpoint_of(s, key);
+        if got == Some(want) || tokio::time::Instant::now() >= end {
+            assert_eq!(got, Some(want), "peer endpoint");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 // Keys never reach a Debug form or an error text.
@@ -794,20 +821,35 @@ async fn handshake_flood_dropped() {
         .sync_peers(&[peer(a.public, "10.213.0.5")])
         .unwrap();
     let other = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let init1 = a.initiation();
-    let init2 = a.initiation();
-    a.send_raw(&init1).await;
-    other.send_to(&init2, srv.endpoint).await.unwrap();
-    let resp = a.recv_raw(WAIT).await.expect("no response to the first");
-    assert_eq!(resp.len(), 92, "not a response: {resp:02x?}");
     let mut buf = vec![0u8; 2048];
-    assert!(
-        tokio::time::timeout(QUIET, other.recv_from(&mut buf))
+    // F5: the drop needs the device to handle the second initiation within
+    // 20 ms of the first, which a loaded host can't promise; so the pair
+    // is tried up to 5 times, and one attempt must show the drop. A device
+    // without the check answers every attempt and fails.
+    let mut init2 = None;
+    let mut answered = 0;
+    for _ in 0..5 {
+        let i1 = a.initiation();
+        let i2 = a.initiation();
+        a.send_raw(&i1).await;
+        other.send_to(&i2, srv.endpoint).await.unwrap();
+        let resp = a.recv_raw(WAIT).await.expect("no response to the first");
+        assert_eq!(resp.len(), 92, "not a response: {resp:02x?}");
+        let flooded = tokio::time::timeout(QUIET, other.recv_from(&mut buf))
             .await
-            .is_err(),
-        "the flooding initiation was answered"
-    );
-    assert_eq!(endpoint_of(&srv.stack, &a.public), Some(a.local()));
+            .is_err();
+        if flooded {
+            init2 = Some(i2);
+            break;
+        }
+        answered += 1;
+        // Past the window before the next pair, with fresher initiations.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let init2 = init2.unwrap_or_else(|| {
+        panic!("the flooding initiation was answered in all {answered} attempts")
+    });
+    poll_endpoint(&srv.stack, &a.public, a.local()).await;
     assert!(a.recv_raw(Duration::from_millis(100)).await.is_none());
 
     // Past the 20 ms, the same (fresh) initiation is consumed.
@@ -818,10 +860,7 @@ async fn handshake_flood_dropped() {
         .expect("the later initiation was not answered")
         .unwrap();
     assert_eq!(n, 92);
-    assert_eq!(
-        endpoint_of(&srv.stack, &a.public),
-        Some(other.local_addr().unwrap())
-    );
+    poll_endpoint(&srv.stack, &a.public, other.local_addr().unwrap()).await;
 }
 
 // Sockets for spread-source load: distinct loopback addresses where the

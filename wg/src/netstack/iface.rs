@@ -88,10 +88,11 @@ impl Device for Dev {
 /// The role's interface: `Medium::Ip`, the address as a `/32`, no route,
 /// no `any_ip` (smoltcp's default), checksums verified on input, the
 /// reassembly timeout `REASSEMBLY_TIMEOUT` (smoltcp's default is 60 s).
-pub(crate) fn interface(dev: &mut Dev, addr: Ipv4Addr, seed: u64) -> Interface {
+/// `now` is the netstack's monotonic clock (`Inner::now`).
+pub(crate) fn interface(dev: &mut Dev, addr: Ipv4Addr, seed: u64, now: Instant) -> Interface {
     let mut cfg = Config::new(HardwareAddress::Ip);
     cfg.random_seed = seed;
-    let mut iface = Interface::new(cfg, dev, Instant::now());
+    let mut iface = Interface::new(cfg, dev, now);
     iface.set_reassembly_timeout(super::reasm::REASSEMBLY_TIMEOUT);
     iface.update_ip_addrs(|a| {
         // One address in a fresh list: the capacity (2) can't be exceeded.
