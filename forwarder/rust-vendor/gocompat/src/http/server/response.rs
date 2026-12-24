@@ -36,6 +36,9 @@ pub(crate) struct RespState {
     req_content_length: i64,
     pub(crate) wants10_keep_alive: bool,
     pub(crate) wants_close: bool,
+    /// `w.conn.server.doKeepAlives()` (true unless the server disabled
+    /// keep-alives; set by the server loop).
+    pub(crate) keep_alives: bool,
     pub(crate) close_after_reply: bool,
     pub(crate) handler_done: bool,
     wrote_header: bool,
@@ -61,6 +64,7 @@ impl RespState {
             req_content_length: req.content_length,
             wants10_keep_alive: req.wants_http10_keep_alive(),
             wants_close: req.wants_close(),
+            keep_alives: true,
             close_after_reply: h2_upgrade,
             handler_done: false,
             wrote_header: false,
@@ -243,7 +247,7 @@ impl W<'_> {
     /// 100-999 are Go's panic: refused here (the caller closes).
     pub(crate) async fn write_header(&mut self, code: u16) -> Result<(), String> {
         if self.ex.resp.wrote_header {
-            crate::log::printf("http: superfluous response.WriteHeader call");
+            self.io.logf("http: superfluous response.WriteHeader call");
             return Ok(());
         }
         if !(100..=999).contains(&code) {
@@ -270,7 +274,7 @@ impl W<'_> {
             self.io.flush().await;
             return Ok(());
         }
-        let r = self.r();
+        let r = &mut self.ex.resp;
         r.wrote_header = true;
         r.status = code;
         r.cw_header = Some(r.handler_header.clone());
@@ -279,7 +283,7 @@ impl W<'_> {
             match crate::strconv::parse_int(&cl, 10, 64) {
                 Ok(v) if v >= 0 => r.content_length = v,
                 _ => {
-                    crate::log::printf(&format!(
+                    self.io.logf(&format!(
                         "http: invalid Content-Length of {}",
                         crate::strconv::quote_bytes(&cl)
                     ));
@@ -466,7 +470,8 @@ impl W<'_> {
 
         // If this was an HTTP/1.0 request with keep-alive and we sent a
         // Content-Length back, we can make this a keep-alive response.
-        if self.ex.resp.wants10_keep_alive {
+        let keep_alives = self.ex.resp.keep_alives;
+        if self.ex.resp.wants10_keep_alive && keep_alives {
             let sent_length = !hget(&header, b"Content-Length").is_empty();
             if sent_length && hget(&header, b"Connection") == b"keep-alive" {
                 self.ex.resp.close_after_reply = false;
@@ -486,7 +491,7 @@ impl W<'_> {
             self.ex.resp.close_after_reply = true;
         }
 
-        if hget(&header, b"Connection") == b"close" {
+        if hget(&header, b"Connection") == b"close" || !keep_alives {
             self.ex.resp.close_after_reply = true;
         }
 
@@ -566,7 +571,7 @@ impl W<'_> {
         }
 
         if has_cl && has_te && te != b"identity" {
-            crate::log::printf(&format!(
+            self.io.logf(&format!(
                 "http: WriteHeader called with both Transfer-Encoding of {} and a Content-Length of {}",
                 crate::strconv::quote_bytes(&te),
                 self.ex.resp.content_length
@@ -631,7 +636,7 @@ impl W<'_> {
                 b"Upgrade",
             );
         let del_connection_header = self.ex.resp.close_after_reply
-            && !has_token(hget(&header, b"Connection"), b"close")
+            && (!keep_alives || !has_token(hget(&header, b"Connection"), b"close"))
             && !protocol_switch;
         if del_connection_header {
             header.del(b"Connection");

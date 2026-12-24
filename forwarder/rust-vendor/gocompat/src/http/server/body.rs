@@ -539,6 +539,17 @@ pub(crate) struct Exchange {
     /// and no background byte pending (`startBackgroundRead`).
     pub(crate) bg_start: Arc<AtomicBool>,
     pub(crate) resp: super::response::RespState,
+    /// The handler hijacked the connection ([`Body::hijack`]).
+    pub(crate) hijack: Option<Hijack>,
+}
+
+/// A recorded hijack.
+pub(crate) struct Hijack(pub(crate) super::HijackFn);
+
+impl std::fmt::Debug for Hijack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hijack")
+    }
 }
 
 /// The handler's request body (Go `Request.Body`, through the
@@ -597,6 +608,20 @@ impl Body<'_> {
     /// `MaxBytesReader` on this request calls when its limit is hit.
     pub fn request_too_large(&mut self) {
         self.ex.request_body_limit_hit = true;
+    }
+
+    /// Go `w.(http.Hijacker).Hijack()` (server.go:2229, `hijackLocked`
+    /// :318), G-W2: once the handler returns, the server writes nothing of
+    /// its Reply (Go resets `bufw`), stops the background read and runs
+    /// `f` with the connection and the bytes it read past the request;
+    /// the connection is `f`'s from then on (the server never closes it).
+    /// The request's context stays live until `f` returns, as Go's does
+    /// until the hijacking handler returns. A second call is ignored (Go's
+    /// second Hijack fails with `ErrHijacked`).
+    pub fn hijack(&mut self, f: super::HijackFn) {
+        if self.ex.hijack.is_none() {
+            self.ex.hijack = Some(Hijack(f));
+        }
     }
 }
 

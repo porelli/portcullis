@@ -49,6 +49,96 @@ impl Addr {
     pub fn is6(&self) -> bool {
         matches!(self.ip, IpAddr::V6(_))
     }
+
+    /// Go `AddrFrom4` (netip.go:91).
+    pub fn from4(a: [u8; 4]) -> Addr {
+        Addr {
+            ip: IpAddr::V4(Ipv4Addr::from(a)),
+            zone: None,
+        }
+    }
+
+    /// Go `Addr.Is4In6` (netip.go:467): an IPv4-mapped IPv6 address.
+    fn is4in6(&self) -> bool {
+        match self.ip {
+            IpAddr::V6(v6) => u128::from(v6) >> 32 == 0xffff,
+            IpAddr::V4(_) => false,
+        }
+    }
+
+    /// Go `Addr.Unmap` (netip.go:481): an IPv4-mapped IPv6 address as
+    /// the IPv4 one (its zone dropped); anything else unchanged.
+    pub fn unmap(&self) -> Addr {
+        match self.ip {
+            IpAddr::V6(v6) if self.is4in6() => Addr {
+                ip: IpAddr::V4(Ipv4Addr::from(
+                    u32::try_from(u128::from(v6) & 0xffff_ffff).unwrap_or(0),
+                )),
+                zone: None,
+            },
+            _ => self.clone(),
+        }
+    }
+
+    /// Go `Addr.As4` (netip.go:715): the 4 bytes of an IPv4 or an
+    /// IPv4-mapped IPv6 address; None where Go panics (any other IPv6).
+    pub fn as4(&self) -> Option<[u8; 4]> {
+        match self.unmap().ip {
+            IpAddr::V4(v4) => Some(v4.octets()),
+            IpAddr::V6(_) => None,
+        }
+    }
+
+    /// Go `Addr.IsLoopback` (netip.go:538): 127.0.0.0/8 (an IPv4-mapped
+    /// one too) or ::1 (any zone).
+    pub fn is_loopback(&self) -> bool {
+        match self.unmap().ip {
+            IpAddr::V4(v4) => v4.octets().first() == Some(&127),
+            IpAddr::V6(v6) => u128::from(v6) == 1,
+        }
+    }
+
+    /// Go `Addr.IsUnspecified` (netip.go:670): exactly 0.0.0.0 or :: (no
+    /// zone; ::ffff:0.0.0.0 isn't).
+    pub fn is_unspecified(&self) -> bool {
+        self.zone.is_none()
+            && match self.ip {
+                IpAddr::V4(v4) => u32::from(v4) == 0,
+                IpAddr::V6(v6) => u128::from(v6) == 0,
+            }
+    }
+
+    /// Go `Addr.Next` (netip.go:745): the next address (the zone kept);
+    /// None for Go's zero Addr past 255.255.255.255 / ffff:…:ffff.
+    pub fn next(&self) -> Option<Addr> {
+        let ip = match self.ip {
+            IpAddr::V4(v4) => IpAddr::V4(Ipv4Addr::from(u32::from(v4).checked_add(1)?)),
+            IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6).checked_add(1)?)),
+        };
+        Some(Addr {
+            ip,
+            zone: self.zone.clone(),
+        })
+    }
+}
+
+/// The address with every bit after the first `bits` cleared (IPv4 bits
+/// count from the IPv4 address: Go's effectiveBits + 96).
+fn mask_ip(ip: IpAddr, bits: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => {
+            let keep = u32::MAX
+                .checked_shl(32u32.saturating_sub(u32::from(bits)))
+                .unwrap_or(0);
+            IpAddr::V4(Ipv4Addr::from(u32::from(v4) & keep))
+        }
+        IpAddr::V6(v6) => {
+            let keep = u128::MAX
+                .checked_shl(128u32.saturating_sub(u32::from(bits)))
+                .unwrap_or(0);
+            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & keep))
+        }
+    }
 }
 
 impl AddrPort {
@@ -569,6 +659,53 @@ pub fn parse_prefix(s: &str) -> Result<Prefix, String> {
 }
 
 impl Prefix {
+    /// Go `Prefix.Bits` (netip.go:1310).
+    pub fn bits(&self) -> u8 {
+        self.bits
+    }
+
+    /// Go `Prefix.Addr` (netip.go:1305): the address as given (not
+    /// masked), never with a zone.
+    pub fn addr(&self) -> Addr {
+        Addr {
+            ip: self.addr,
+            zone: None,
+        }
+    }
+
+    /// Go `Prefix.Contains` (netip.go:1419): `ip` is of the prefix's
+    /// family (an IPv4-mapped address is IPv6), has no zone and shares
+    /// its first `bits` bits (the prefix's address need not be masked).
+    pub fn contains(&self, ip: &Addr) -> bool {
+        if ip.zone.is_some() {
+            return false;
+        }
+        match (self.addr, ip.ip) {
+            (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_)) => {
+                mask_ip(self.addr, self.bits) == mask_ip(ip.ip, self.bits)
+            }
+            _ => false,
+        }
+    }
+
+    /// Go `Prefix.Overlaps` (netip.go:1449): both of one family (an
+    /// IPv4-mapped prefix is IPv6) and equal in their shorter length.
+    pub fn overlaps(&self, o: &Prefix) -> bool {
+        if self == o {
+            return true;
+        }
+        let min_bits = match (self.addr, o.addr) {
+            (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_)) => {
+                self.bits.min(o.bits)
+            }
+            _ => return false,
+        };
+        if min_bits == 0 {
+            return true;
+        }
+        mask_ip(self.addr, min_bits) == mask_ip(o.addr, min_bits)
+    }
+
     /// Go `Prefix.Masked` (netip.go:1407) through `Addr.Prefix` (:679):
     /// every bit after the first `bits` cleared (IPv4 bits count from
     /// the IPv4 address, a 4in6 address's from its 16 bytes).

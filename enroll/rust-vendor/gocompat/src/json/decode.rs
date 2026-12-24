@@ -249,6 +249,104 @@ struct Stream<S> {
     /// first byte the resumable scanner then consumes, so this bounds the
     /// bytes examined within a factor of two.
     work: u64,
+    /// The token state machine (`Tokens`, jsontext/state.go:140): what
+    /// `Token` has opened so far.
+    toks: Toks,
+}
+
+/// One level of Go's `stateMachine` (`stateEntry`, jsontext/state.go):
+/// object or array, and how many names + values / elements it has had.
+#[derive(Debug, Clone, Copy, Default)]
+struct Entry {
+    obj: bool,
+    count: u64,
+}
+
+impl Entry {
+    /// `NeedObjectName`: an object at an even count.
+    fn need_name(self) -> bool {
+        self.obj && self.count.is_multiple_of(2)
+    }
+
+    /// `needObjectValue` (= `needImplicitColon`): an object at an odd count.
+    fn need_value(self) -> bool {
+        self.obj && !self.count.is_multiple_of(2)
+    }
+
+    /// `needImplicitComma`.
+    fn need_comma(self, next: u8) -> bool {
+        !self.need_value() && self.count > 0 && next != b'}' && next != b']'
+    }
+
+    fn increment(&mut self) {
+        self.count = self.count.saturating_add(1);
+    }
+}
+
+/// Go's `stateMachine`: the open containers below `last` (the top level
+/// is a virtual array, `last` when nothing is open).
+#[derive(Debug, Default)]
+struct Toks {
+    stack: Vec<Entry>,
+    last: Entry,
+}
+
+impl Toks {
+    /// `Depth()`: 1 at the top level.
+    fn depth(&self) -> usize {
+        add(self.stack.len(), 1)
+    }
+
+    /// `needDelim` (jsontext/state.go): the delimiter wanted before `next`.
+    fn need_delim(&self, next: u8) -> u8 {
+        if self.last.need_value() {
+            b':'
+        } else if self.last.need_comma(next) && !self.stack.is_empty() {
+            b','
+        } else {
+            0
+        }
+    }
+
+    /// `wrapSyntacticError`'s text for `errMismatchDelim` (jsontext/errors.go:88).
+    fn mismatch_where(&self) -> &'static str {
+        if !self.stack.is_empty() && self.last.count > 0 {
+            if self.last.obj {
+                "after object value (expecting ',' or '}')"
+            } else {
+                "after array element (expecting ',' or ']')"
+            }
+        } else {
+            "at start of value"
+        }
+    }
+}
+
+/// `ErrNonStringName` (jsontext/state.go).
+const NON_STRING_NAME: &str = "object member name must be a string";
+/// `errMissingValue` (jsontext/state.go).
+const MISSING_VALUE: &str = "missing value after object name";
+
+/// A token `read_token` read: its kind and its span.
+#[derive(Debug, Clone, Copy)]
+struct RawTok {
+    kind: u8,
+    start: usize,
+    end: usize,
+}
+
+/// `json.Token` (v2_stream.go:200) without `UseNumber`: a delimiter
+/// (`json.Delim`), a bool, a number (float64), a string (invalid UTF-8
+/// and lone surrogates as U+FFFD) or null (nil).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Token {
+    /// `json.Delim`: one of `{` `}` `[` `]`.
+    Delim(char),
+    Bool(bool),
+    /// A number as Go's float64.
+    Number(f64),
+    String(String),
+    Null,
 }
 
 /// Poll a future that never waits (the in-memory source's) to its end;
@@ -273,6 +371,7 @@ impl<S: Src> Stream<S> {
             prev_start: 0,
             prev_end: 0,
             work: 0,
+            toks: Toks::default(),
         }
     }
 
@@ -440,8 +539,15 @@ impl<S: Src> Stream<S> {
     }
 
     /// Go `consumeValue` / `consumeObject` / `consumeArray` (jsontext/decode.go:857, 972, 1075,
-    /// :767, :862) at depth 1, iterative: the end of the value at `pos`.
+    /// :767, :862) at the token state's depth, iterative: the end of the
+    /// value at `pos`. A `]` / `}` where a value starts is Go's
+    /// `errMismatchDelim` when it closes the kind `Token` has open
+    /// (`d.Tokens.Last`, whatever the value's own nesting), reported as
+    /// an invalid character with the token state's text.
     async fn consume_value(&mut self, mut pos: usize) -> Result<usize, (usize, ReadErr)> {
+        let base = self.toks.depth();
+        let last_obj = self.toks.last.obj;
+        let mismatch = self.toks.mismatch_where();
         // true = object, false = array.
         let mut stack: Vec<bool> = Vec::new();
         enum St {
@@ -461,7 +567,7 @@ impl<S: Src> Stream<S> {
                             st = St::After;
                         }
                         open @ (b'{' | b'[') => {
-                            if add(stack.len(), 1) == add(MAX_NESTING_DEPTH, 1) {
+                            if add(stack.len(), base) == add(MAX_NESTING_DEPTH, 1) {
                                 return Err((pos, WireError::MaxDepth.into()));
                             }
                             pos = self.skip_ws(add(pos, 1)).await?;
@@ -475,9 +581,14 @@ impl<S: Src> Stream<S> {
                             }
                         }
                         _ => {
+                            let where_ = if (last_obj && c == b']') || (!last_obj && c == b'}') {
+                                mismatch
+                            } else {
+                                "at start of value"
+                            };
                             return Err((
                                 pos,
-                                wire::invalid_character(self.buf(pos), "at start of value").into(),
+                                wire::invalid_character(self.buf(pos), where_).into(),
                             ));
                         }
                     }
@@ -542,37 +653,164 @@ impl<S: Src> Stream<S> {
         }
     }
 
-    /// Go `ReadValue` (jsontext/decode.go:681) at the top level: the value's span.
-    async fn read_value(&mut self) -> Result<(usize, usize), StreamErr> {
-        // invalidatePreviousRead
+    /// The lead-in that Go's `PeekKind`, `ReadToken` and `ReadValue`
+    /// share (jsontext/decode.go:317, :472, :681): invalidatePreviousRead,
+    /// whitespace (its end at depth 1 is `io.EOF`), one optional `:` / `,`
+    /// and `checkDelim` / `checkDelimBeforeIOError` against the token
+    /// state. The next token's position and kind (0 = none). At the top
+    /// level no delimiter is ever wanted, so one there is an error at the
+    /// delimiter whatever follows it.
+    async fn lead(&mut self) -> Result<(usize, u8), StreamErr> {
         self.prev_start = self.prev_end;
-        let pos = match self.skip_ws(self.prev_end).await {
+        let mut pos = match self.skip_ws(self.prev_end).await {
             Ok(p) => p,
             Err((p, e)) => {
                 // io.ErrUnexpectedEOF at depth 1 = io.EOF.
-                if e == ReadErr::Wire(WireError::UnexpectedEof) {
+                if e == ReadErr::Wire(WireError::UnexpectedEof) && self.toks.stack.is_empty() {
                     return Err(StreamErr::Eof);
                 }
                 return Err(self.wrap(e, p));
             }
         };
+        let mut delim = 0u8;
         let c = self.byte(pos).unwrap_or(0);
         if c == b':' || c == b',' {
-            // checkDelim: no delimiter is wanted at the top level, so the
-            // error is at the delimiter whatever follows it.
-            return Err(self.wrap(
-                wire::invalid_character(self.buf(pos), "at start of value").into(),
-                pos,
-            ));
+            delim = c;
+            pos = match self.skip_ws(add(pos, 1)).await {
+                Ok(p) => p,
+                Err((p, e)) => {
+                    // checkDelimBeforeIOError: a string could follow.
+                    if self.toks.need_delim(b'"') != delim {
+                        return Err(self.check_delim(b'"'));
+                    }
+                    return Err(self.wrap(e, p));
+                }
+            };
         }
-        match self.consume_value(pos).await {
-            Ok(end) => {
-                self.prev_start = pos;
+        let next = wire::kind(self.byte(pos).unwrap_or(0));
+        if self.toks.need_delim(next) != delim {
+            return Err(self.check_delim(next));
+        }
+        Ok((pos, next))
+    }
+
+    /// Go `checkDelim` (jsontext/decode.go:391) when the delimiter doesn't
+    /// fit: the error at the first byte after the previous token's
+    /// whitespace.
+    fn check_delim(&self, next: u8) -> StreamErr {
+        let where_ = match self.toks.need_delim(next) {
+            b':' => "after object name (expecting ':')",
+            b',' if self.toks.last.obj => "after object value (expecting ',' or '}')",
+            b',' => "after array element (expecting ',' or ']')",
+            _ => "at start of value",
+        };
+        let pos = add(
+            self.prev_end,
+            wire::consume_whitespace(self.buf(self.prev_end)),
+        );
+        self.wrap(wire::invalid_character(self.buf(pos), where_).into(), pos)
+    }
+
+    /// A structural error (`ErrNonStringName`, `errMissingValue`): v1
+    /// reports it one byte past `pos`.
+    fn structural(msg: &'static str, pos: usize) -> StreamErr {
+        StreamErr::Structural(msg, add(pos, 1))
+    }
+
+    /// Go `ReadValue` (jsontext/decode.go:681): the next value's span, in
+    /// the token state (a name where `Token` wants one, a value after it,
+    /// an element; one value at a time at the top level).
+    async fn read_value(&mut self) -> Result<(usize, usize), StreamErr> {
+        let (pos, next) = self.lead().await?;
+        let end = match self.consume_value(pos).await {
+            Ok(end) => end,
+            Err((p, e)) => return Err(self.wrap(e, p)),
+        };
+        if next != b'"' && self.toks.last.need_name() {
+            // appendLiteral / appendNumber / pushObject / pushArray.
+            return Err(Self::structural(NON_STRING_NAME, pos));
+        }
+        self.toks.last.increment();
+        self.prev_start = pos;
+        self.prev_end = end;
+        Ok((pos, end))
+    }
+
+    /// Go `ReadToken` (jsontext/decode.go:472): the next token, and the
+    /// token state moved past it.
+    async fn read_token(&mut self) -> Result<RawTok, StreamErr> {
+        let (pos, next) = self.lead().await?;
+        let (start, end) = match next {
+            b'n' | b'f' | b't' | b'"' | b'0' => {
+                let end = match self.consume_scalar(pos, next).await {
+                    Ok(end) => end,
+                    Err((p, e)) => return Err(self.wrap(e, p)),
+                };
+                if next != b'"' && self.toks.last.need_name() {
+                    return Err(Self::structural(NON_STRING_NAME, pos));
+                }
+                self.toks.last.increment();
+                if next == b'"' || next == b'0' {
+                    self.prev_start = pos;
+                } else {
+                    // ReadToken keeps no buffer for null and the bools.
+                    self.prev_start = end;
+                }
                 self.prev_end = end;
-                Ok((pos, end))
+                return Ok(RawTok {
+                    kind: next,
+                    start: pos,
+                    end,
+                });
             }
-            Err((p, e)) => Err(self.wrap(e, p)),
-        }
+            b'{' | b'[' => {
+                if self.toks.last.need_name() {
+                    return Err(Self::structural(NON_STRING_NAME, pos));
+                }
+                if self.toks.stack.len() == MAX_NESTING_DEPTH {
+                    return Err(self.wrap(WireError::MaxDepth.into(), pos));
+                }
+                self.toks.last.increment();
+                let last = self.toks.last;
+                self.toks.stack.push(last);
+                self.toks.last = Entry {
+                    obj: next == b'{',
+                    count: 0,
+                };
+                (pos, add(pos, 1))
+            }
+            b'}' | b']' => {
+                let fits = if next == b'}' {
+                    self.toks.last.obj
+                } else {
+                    !self.toks.last.obj && !self.toks.stack.is_empty()
+                };
+                if !fits {
+                    let where_ = self.toks.mismatch_where();
+                    return Err(
+                        self.wrap(wire::invalid_character(self.buf(pos), where_).into(), pos)
+                    );
+                }
+                if self.toks.last.need_value() {
+                    return Err(Self::structural(MISSING_VALUE, pos));
+                }
+                self.toks.last = self.toks.stack.pop().unwrap_or_default();
+                (pos, add(pos, 1))
+            }
+            _ => {
+                return Err(self.wrap(
+                    wire::invalid_character(self.buf(pos), "at start of value").into(),
+                    pos,
+                ));
+            }
+        };
+        self.prev_start = end;
+        self.prev_end = end;
+        Ok(RawTok {
+            kind: next,
+            start,
+            end,
+        })
     }
 
     /// Go `wrapSyntacticError` (jsontext/errors.go:74) with
@@ -591,25 +829,12 @@ impl<S: Src> Stream<S> {
         }
     }
 
-    /// Go `PeekKind` (jsontext/decode.go:317) at the top level, for `More`.
+    /// Go `PeekKind` (jsontext/decode.go:317), for `More`: the next kind,
+    /// or the error `More`'s `ReadToken` then gets (the cached peek
+    /// error, or the invalid character a kind 0 is).
     async fn peek_kind(&mut self) -> Result<u8, StreamErr> {
-        let pos = match self.skip_ws(self.prev_end).await {
-            Ok(p) => p,
-            Err((p, e)) => {
-                if e == ReadErr::Wire(WireError::UnexpectedEof) {
-                    return Err(StreamErr::Eof);
-                }
-                return Err(self.wrap(e, p));
-            }
-        };
-        let c = self.byte(pos).unwrap_or(0);
-        if c == b':' || c == b',' {
-            return Err(self.wrap(
-                wire::invalid_character(self.buf(pos), "at start of value").into(),
-                pos,
-            ));
-        }
-        match wire::kind(c) {
+        let (pos, next) = self.lead().await?;
+        match next {
             0 => Err(self.wrap(
                 wire::invalid_character(self.buf(pos), "at start of value").into(),
                 pos,
@@ -617,21 +842,69 @@ impl<S: Src> Stream<S> {
             k => Ok(k),
         }
     }
+
+    /// `Token()`'s value of a token `read_token` read (v2_stream.go:243):
+    /// a number is `tok.Float()`, one out of float64's range an
+    /// `UnmarshalTypeError` at `InputOffset` (the number's end).
+    fn token_value(&self, t: RawTok) -> Result<Token, DecodeError> {
+        let b = self.src.data().get(t.start..t.end).unwrap_or_default();
+        Ok(match t.kind {
+            b'n' => Token::Null,
+            b'f' => Token::Bool(false),
+            b't' => Token::Bool(true),
+            b'"' => Token::String(String::from_utf8_lossy(&wire::unquote(b)).into_owned()),
+            b'0' => {
+                let text = String::from_utf8_lossy(b);
+                match text.parse::<f64>() {
+                    Ok(f) if f.is_finite() => Token::Number(f),
+                    _ => {
+                        return Err(DecodeError::Type {
+                            value: format!("number {text}"),
+                            go_type: "float64".to_string(),
+                            offset: u64::try_from(t.end).unwrap_or(u64::MAX),
+                            struct_name: String::new(),
+                            field: String::new(),
+                        })
+                    }
+                }
+            }
+            k => Token::Delim(char::from(k)),
+        })
+    }
 }
 
 enum StreamErr {
     Eof,
     Io(String),
     Syntax(WireError, usize),
+    /// A structural error (jsontext/state.go) and its v1 offset.
+    Structural(&'static str, usize),
 }
 
 /// `transformSyntacticError` (v2_scanner.go:56), then `Decode`'s
 /// "unexpected end of JSON input" → `io.ErrUnexpectedEOF`.
 fn transform(e: StreamErr) -> DecodeError {
     match e {
+        StreamErr::Syntax(WireError::UnexpectedEof, _) => DecodeError::UnexpectedEof,
+        e => transform_syntactic(e),
+    }
+}
+
+/// `transformSyntacticError` (v2_scanner.go:56) alone, as `More` and
+/// `Token` use it: an input that ends inside a container is the
+/// `SyntaxError` "unexpected end of JSON input" there.
+fn transform_syntactic(e: StreamErr) -> DecodeError {
+    match e {
         StreamErr::Eof => DecodeError::Eof,
         StreamErr::Io(t) => DecodeError::Io(t),
-        StreamErr::Syntax(WireError::UnexpectedEof, _) => DecodeError::UnexpectedEof,
+        StreamErr::Structural(msg, off) => DecodeError::Syntax {
+            msg: wire::v1_message(msg),
+            offset: u64::try_from(off).unwrap_or(u64::MAX),
+        },
+        StreamErr::Syntax(WireError::UnexpectedEof, off) => DecodeError::Syntax {
+            msg: "unexpected end of JSON input".to_string(),
+            offset: u64::try_from(off).unwrap_or(u64::MAX),
+        },
         StreamErr::Syntax(w, off) => {
             let msg = match w {
                 WireError::Text(t) => t.text(),
@@ -680,15 +953,40 @@ impl<S: Src> Core<S> {
         Ok(self.s.src.data().get(s..e).unwrap_or_default().to_vec())
     }
 
+    /// `More()` (v2_stream.go:270): a failed peek's error becomes the
+    /// sticky one (transformSyntacticError, without `Decode`'s
+    /// `io.ErrUnexpectedEOF`).
     async fn more(&mut self) -> bool {
         match self.s.peek_kind().await {
             Ok(k) => k != b']' && k != b'}',
             Err(e) => {
                 if self.err.is_none() {
-                    self.err = Some(transform(e));
+                    self.err = Some(transform_syntactic(e));
                 }
                 self.err != Some(DecodeError::Eof)
             }
+        }
+    }
+
+    /// `Token()` (v2_stream.go:220): the sticky error first; its own
+    /// errors aren't sticky. An input that ends inside a token's
+    /// container is `io.EOF` when only whitespace, `,` and `:` are left
+    /// unread, else `io.ErrUnexpectedEOF`.
+    async fn token(&mut self) -> Result<Token, DecodeError> {
+        if let Some(e) = &self.err {
+            return Err(e.clone());
+        }
+        match self.s.read_token().await {
+            Ok(t) => self.s.token_value(t),
+            Err(StreamErr::Syntax(WireError::UnexpectedEof, _)) => {
+                let rest = self.s.buf(self.s.prev_end);
+                if rest.iter().all(|c| b" \r\n\t,:".contains(c)) {
+                    Err(DecodeError::Eof)
+                } else {
+                    Err(DecodeError::UnexpectedEof)
+                }
+            }
+            Err(e) => Err(transform_syntactic(e)),
         }
     }
 }
@@ -748,6 +1046,14 @@ impl<'a> Decoder<'a> {
     pub fn more(&mut self) -> bool {
         now(self.c.more()).unwrap_or(true)
     }
+
+    /// `Token()` (v2_stream.go:220): the next token; delimiters are
+    /// matched, `,` and `:` elided (wg's vpndoc / linkdoc `object`).
+    /// `More`, `Decode` and `Token` share the token state, so a value
+    /// can be decoded after a name, as Go's can.
+    pub fn token(&mut self) -> Result<Token, DecodeError> {
+        now(self.c.token()).unwrap_or_else(|| Err(waited()))
+    }
 }
 
 /// Go's `json.NewDecoder(r)` over a real reader, read as Go's decoder
@@ -803,6 +1109,11 @@ impl<'r, R: AsyncGoReader + ?Sized> ReaderDecoder<'r, R> {
     /// `More()` (v2_stream.go:270).
     pub async fn more(&mut self) -> bool {
         self.c.more().await
+    }
+
+    /// `Token()` (v2_stream.go:220).
+    pub async fn token(&mut self) -> Result<Token, DecodeError> {
+        self.c.token().await
     }
 
     /// The scan steps so far: every fetch and scanner call counts 1 plus
