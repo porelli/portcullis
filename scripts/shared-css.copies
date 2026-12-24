@@ -1,0 +1,3 @@
+# Shared CSS copies from Hub's dist/shared/ pinned in shared-css.sha256
+check-shared-css.sh scripts/check-shared-css.sh
+copy-shared-css.sh scripts/copy-shared-css.sh
