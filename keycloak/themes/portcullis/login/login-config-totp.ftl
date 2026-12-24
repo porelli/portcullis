@@ -6,7 +6,10 @@
      6 digits, 30 s). Plan 10b: the shared markup instead of PatternFly's
      literal classes — the steps an ol.pc-steps (numbered span.n), the apps
      pc-code chips, the manual key span.pc-code, the fields div.pc-field with
-     label.pc-label (for = the input), input.pc-input and span.pc-ferr. Everything
+     label.pc-label (for = the input), input.pc-input and span.pc-ferr. On a
+     replace (the extension sets portcullisTotpReplace) "Sign out other
+     sessions" is ticked by default: password-commons' markup with
+     value=true; an add (attribute absent) keeps the stock macro, unticked. Everything
      else is verbatim: the QR code (#kc-totp-secret-qr-code) and manual key
      (#kc-totp-secret-key) ids, the hidden totpSecret input and the mode
      handling (the required action's processAction reads totpSecret, totp,
@@ -110,7 +113,18 @@
             </div>
 
             <div class="${properties.kcFormGroupClass!}">
-                <@passwordCommons.logoutOtherSessions/>
+                <#if portcullisTotpReplace!false>
+                    <#-- A replace (the extension's attribute): password-commons'
+                         markup with the box ticked: a replaced app is usually a
+                         lost or compromised device. -->
+                    <div id="kc-form-options" class="${properties.kcFormOptionsClass!}">
+                        <div class="${properties.kcFormOptionsWrapperClass!}">
+                            <@field.checkbox name="logout-sessions" label=msg("logoutOtherSessions") value=true />
+                        </div>
+                    </div>
+                <#else>
+                    <@passwordCommons.logoutOtherSessions/>
+                </#if>
             </div>
 
             <#if isAppInitiatedAction??>
