@@ -12,12 +12,16 @@
 # "443:443" fails "address already in use" (~1 job in 35-40). We can't free
 # that address; a re-run lands on another VM.
 #
-# A job counts only when its log has BOTH Docker's / Podman's refusal of
-# 0.0.0.0:443 AND the `ss` line naming outbound-proxy on 127.0.0.2:443
-# (every job's failure logs print it: ci.yml "Collect logs", and
-# ./portcullis's own up names the holder). One failed job without both =
-# a real failure: nothing is re-run. Only attempt 1 is re-run (one re-run,
-# never a loop). Logs are data: only matched with grep, never run or echoed.
+# A job counts only when its log has the `ss` line naming outbound-proxy on
+# 127.0.0.2:443 AND either Docker's / Podman's refusal of 0.0.0.0:443 (the
+# late bind: every job's failure logs print the ss line — ci.yml "Collect
+# logs" — and ./portcullis's own up names the holder) or the FAIL line
+# .github/ci/port443-precheck.sh (the jobs' step right after checkout)
+# prints when GitHub's proxy is the only listener on :80 / :443 (its line
+# for any other listener, e.g. a leftover container, never counts). One
+# failed job without both = a real failure: nothing is re-run. Only
+# attempt 1 is re-run (one re-run, never a loop). Logs are data: only
+# matched with grep, never run or echoed.
 set -euo pipefail
 
 : "${REPO:?REPO=<owner/repo>}" "${RUN_ID:?RUN_ID=<run id>}"
@@ -27,6 +31,9 @@ DRY_RUN="${DRY_RUN:-false}"
 
 BIND_RE='(failed to bind host port (for )?0\.0\.0\.0:443[^ ]*|listen tcp4? 0\.0\.0\.0:443: bind): address already in use'
 HOLDER_RE='127\.0\.0\.2:443 .*\(\("outbound-proxy",'
+# port443-precheck.sh's line when GitHub's proxy is the only listener
+# (fixed string; its line for any other listener never matches).
+PRECHECK_LINE="port443-precheck: FAIL: only GitHub's outbound-proxy holds 127.0.0.2:443 on this runner"
 
 say() { echo "$*"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >> "$GITHUB_STEP_SUMMARY"; }
 
@@ -54,7 +61,8 @@ while IFS=$'\t' read -r id name; do
        "${GITHUB_API_URL:-https://api.github.com}/repos/$REPO/actions/jobs/$id/logs"; then
     real+=("$name (log unreadable)"); continue
   fi
-  if grep -Eq "$BIND_RE" "$work/log" && grep -Eq "$HOLDER_RE" "$work/log"; then
+  if grep -Eq "$HOLDER_RE" "$work/log" &&
+     { grep -Eq "$BIND_RE" "$work/log" || grep -Fq "$PRECHECK_LINE" "$work/log"; }; then
     flaky+=("$name")
   else
     real+=("$name")
