@@ -55,7 +55,9 @@
     clippy::panic,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
-    clippy::too_many_lines
+    clippy::too_many_lines,
+    clippy::as_conversions,
+    clippy::string_slice
 )]
 
 #[path = "support/replay/mod.rs"]
@@ -1985,7 +1987,7 @@ fn id_tokens_verify_against_the_jwks() {
     use p256::ecdsa::signature::Signer;
     let b64 = |b: &[u8]| enroll::gocompat::base64::url_nopad_encode(b);
     let sk = p256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap();
-    let pt = sk.verifying_key().to_encoded_point(false);
+    let pt = sk.verifying_key().to_sec1_point(false);
     let jwks = json!({"keys": [{"kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "k1", "use": "sig",
         "x": b64(pt.x().unwrap()), "y": b64(pt.y().unwrap())}]});
     let si = format!(
