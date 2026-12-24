@@ -60,12 +60,29 @@
 //! first poll past `expires_at`); a poisoned active key holds its source's
 //! one slot for that long too (smoltcp still holds its bytes).
 //!
-//! **Bounded poison.** Poisoned keys without a slot are tombstones:
-//! `TOMBS_PER_SOURCE` per source and `TOMBS_TOTAL` in all (with the blocked
-//! sources). A key that can't get a tombstone blocks its whole source
-//! instead (every fragment from it dropped, renewed by each), and when the
-//! table is full, every fragment from anyone (renewed the same way): both
-//! deny side. Worst case about 260 small entries per stack.
+//! **Bounded poison, per peer (G5).** The source here is the peer: the
+//! device delivers a decrypted packet only when its source is the
+//! sending peer's one allowed `/32` (`routing::route_inbound`,
+//! receive.go:466-499), and no two peers share an address
+//! (`peers::validate`), so a peer can't vary its source. Poisoned keys
+//! without a slot are tombstones: `TOMBS_PER_SOURCE` per source and
+//! `TOMBS_TOTAL` in all. A key that can't get a tombstone (its source's
+//! are full, or the table is) blocks its own source instead: the
+//! source's tombstones fold into the block (its deadline the latest of
+//! them), so a flooding peer holds at most `TOMBS_PER_SOURCE` tombstones
+//! and then one block, never the table. A blocked source has every
+//! fragment of a *new* key dropped, each renewing its block; its open,
+//! unpoisoned slot goes on (smoltcp and gVisor hold the same fragments
+//! for it). Nothing blocks everyone: a full table only means the next
+//! source to need a tombstone is blocked itself, and only that source's
+//! own refused fragments renew anything. Blocks are exact for
+//! `BLOCKED_SOURCES` misbehaving sources (four times the link role's
+//! peer limit); past that a
+//! block lands in one of `BLOCK_BUCKETS` buckets by a per-stack keyed hash
+//! of the source (a never-full fallback: an innocent source sharing the
+//! bucket is refused new keys too, deny side; a peer can't choose its
+//! source, nor learn the key). Worst case 256 tombstones, 1024 blocks and
+//! 8 KiB of buckets per stack, under 48 KiB.
 //!
 //! What this can't follow: gVisor evicts reassemblies by memory across
 //! all peers (fragmentation.go:217-225, `HighFragThreshold` 4 MiB down to
@@ -78,7 +95,9 @@
 //! purpose.
 
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 
 use smoltcp::time::{Duration, Instant};
 
@@ -91,8 +110,13 @@ pub(crate) const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(4);
 const POISON_TTL_US: i64 = 30_000_000;
 /// Tombstones one source may hold.
 pub(crate) const TOMBS_PER_SOURCE: usize = 16;
-/// Tombstones plus blocked sources, in all.
+/// Tombstones in all.
 pub(crate) const TOMBS_TOTAL: usize = 256;
+/// Blocked sources kept exactly (the link role has at most
+/// `linkdoc::MAX_PEERS`, 250).
+pub(crate) const BLOCKED_SOURCES: usize = 1024;
+/// Hashed blocks past `BLOCKED_SOURCES`.
+const BLOCK_BUCKETS: usize = 1024;
 /// Separate data ranges one datagram may have: one below smoltcp's
 /// assembler (`ASSEMBLER_MAX_SEGMENT_COUNT` = 4), deliberately.
 const MAX_RANGES: usize = 3;
@@ -139,10 +163,18 @@ pub(crate) struct Reassembly {
     keys: BTreeMap<Key, Entry>,
     /// Poisoned keys without a slot, until (µs).
     tombs: BTreeMap<Key, i64>,
-    /// Sources whose tombstones were full, until (µs).
+    /// Sources refused a tombstone, until (µs): new keys dropped.
     blocked: BTreeMap<Ipv4Addr, i64>,
-    /// The table was full: every fragment is dropped until (µs).
-    all_blocked: Option<i64>,
+    /// Blocks past `BLOCKED_SOURCES`, until (µs), by `bucket` (empty until
+    /// first needed).
+    buckets: Vec<i64>,
+    /// The per-stack key of `bucket`.
+    hasher: RandomState,
+}
+
+/// Every key of `src`, in `Key` order.
+fn of_source(src: Ipv4Addr) -> RangeInclusive<Key> {
+    (src, 0, 0)..=(src, u8::MAX, u16::MAX)
 }
 
 /// The fields of a fragment's header smoltcp checks.
@@ -292,7 +324,8 @@ impl Reassembly {
             keys: BTreeMap::new(),
             tombs: BTreeMap::new(),
             blocked: BTreeMap::new(),
-            all_blocked: None,
+            buckets: Vec::new(),
+            hasher: RandomState::new(),
         }
     }
 
@@ -377,16 +410,23 @@ impl Reassembly {
         }
     }
 
-    /// Whether the key is poisoned (a tombstone, a poisoned slot, its source
-    /// or everything blocked); if so the refusal renews it.
+    /// Whether the key is poisoned (a poisoned slot, a tombstone, or a new
+    /// key of a blocked source); if so the refusal renews it. An open slot
+    /// that isn't poisoned goes on even when its source is blocked (G5):
+    /// smoltcp and gVisor hold the same fragments for it.
     fn poisoned(&mut self, key: Key, now: i64) -> bool {
         let until = now.saturating_add(POISON_TTL_US);
         let renew = |u: &mut i64| *u = (*u).max(until);
-        if let Some(u) = self.all_blocked.as_mut() {
-            renew(u);
-            return true;
+        if let Some(e) = self.keys.get_mut(&key) {
+            return match e.poisoned.as_mut() {
+                Some(u) => {
+                    renew(u);
+                    true
+                }
+                None => false,
+            };
         }
-        if let Some(u) = self.blocked.get_mut(&key.0) {
+        if let Some(u) = self.block_of(key.0, now) {
             renew(u);
             return true;
         }
@@ -394,11 +434,26 @@ impl Reassembly {
             renew(u);
             return true;
         }
-        if let Some(u) = self.keys.get_mut(&key).and_then(|e| e.poisoned.as_mut()) {
-            renew(u);
-            return true;
-        }
         false
+    }
+
+    /// The source's live block (exact, else its bucket), if any.
+    fn block_of(&mut self, src: Ipv4Addr, now: i64) -> Option<&mut i64> {
+        if self.blocked.contains_key(&src) {
+            return self.blocked.get_mut(&src);
+        }
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let b = self.bucket(src);
+        self.buckets.get_mut(b).filter(|u| **u >= now)
+    }
+
+    /// The source's bucket: a keyed hash, so a peer can't aim at another.
+    fn bucket(&self, src: Ipv4Addr) -> usize {
+        let h = self.hasher.hash_one(src);
+        let n = u64::try_from(BLOCK_BUCKETS).unwrap_or(1);
+        usize::try_from(h.checked_rem(n).unwrap_or(0)).unwrap_or(0)
     }
 
     /// Poisons the key for `POISON_TTL` from now (a slot it holds keeps
@@ -409,35 +464,54 @@ impl Reassembly {
             e.poisoned = Some(e.poisoned.map_or(until, |u| u.max(until)));
             return;
         }
-        self.tomb(key, until);
+        self.tomb(key, until, now);
     }
 
-    /// Records a poisoned key without a slot: a tombstone, else its source
-    /// blocked, else everything blocked (never forgotten early).
-    fn tomb(&mut self, key: Key, until: i64) {
+    /// Records a poisoned key without a slot: a tombstone, else its own
+    /// source blocked (never forgotten early, never anyone else's).
+    fn tomb(&mut self, key: Key, until: i64, now: i64) {
         let renew = |u: &mut i64| *u = (*u).max(until);
-        if let Some(u) = self.all_blocked.as_mut() {
-            renew(u);
-            return;
-        }
-        if let Some(u) = self.blocked.get_mut(&key.0) {
-            renew(u);
-            return;
-        }
         if let Some(u) = self.tombs.get_mut(&key) {
             renew(u);
             return;
         }
-        let total = self.tombs.len().saturating_add(self.blocked.len());
-        if total >= TOMBS_TOTAL {
-            self.all_blocked = Some(until);
+        if let Some(u) = self.block_of(key.0, now) {
+            renew(u);
             return;
         }
-        let own = self.tombs.keys().filter(|k| k.0 == key.0).count();
-        if own >= TOMBS_PER_SOURCE {
-            self.blocked.insert(key.0, until);
+        let own = self.tombs.range(of_source(key.0)).count();
+        if own >= TOMBS_PER_SOURCE || self.tombs.len() >= TOMBS_TOTAL {
+            self.block(key.0, until);
         } else {
             self.tombs.insert(key, until);
+        }
+    }
+
+    /// Blocks the source until at least `until`, its tombstones folded in
+    /// (the block lasts as long as the longest of them): exact while
+    /// `BLOCKED_SOURCES` allow, else in its bucket.
+    fn block(&mut self, src: Ipv4Addr, until: i64) {
+        let own: Vec<Key> = self.tombs.range(of_source(src)).map(|(k, _)| *k).collect();
+        let mut until = until;
+        for k in own {
+            if let Some(u) = self.tombs.remove(&k) {
+                until = until.max(u);
+            }
+        }
+        if let Some(u) = self.blocked.get_mut(&src) {
+            *u = (*u).max(until);
+            return;
+        }
+        if self.blocked.len() < BLOCKED_SOURCES {
+            self.blocked.insert(src, until);
+            return;
+        }
+        if self.buckets.is_empty() {
+            self.buckets = vec![i64::MIN; BLOCK_BUCKETS];
+        }
+        let b = self.bucket(src);
+        if let Some(u) = self.buckets.get_mut(b) {
+            *u = (*u).max(until);
         }
     }
 
@@ -447,9 +521,6 @@ impl Reassembly {
     /// after its end (gVisor keeps its reassembly 30 s), or longer when
     /// it was poisoned later than that.
     fn expire(&mut self, now: i64) {
-        if self.all_blocked.is_some_and(|u| u < now) {
-            self.all_blocked = None;
-        }
         self.blocked.retain(|_, u| *u >= now);
         self.tombs.retain(|_, u| *u >= now);
         let t = i64::try_from(REASSEMBLY_TIMEOUT.total_micros()).unwrap_or(i64::MAX);
@@ -465,7 +536,7 @@ impl Reassembly {
         for (k, until) in gone {
             self.keys.remove(&k);
             if until >= now {
-                self.tomb(k, until);
+                self.tomb(k, until, now);
             }
         }
     }
@@ -613,10 +684,13 @@ mod tests {
         }
         assert_eq!(r.tombs.len(), TOMBS_PER_SOURCE);
         assert!(r.blocked.is_empty());
-        // One more refusal blocks the source: its open slot is dropped too.
+        // One more refusal blocks the source, its tombstones folded into
+        // the block (G5); its open, equal slot goes on.
         assert!(!r.admit(&frag(5, 0x200, 0, 16, true), at(0.1)));
         assert!(r.blocked.contains_key(&Ipv4Addr::new(10, 213, 0, 5)));
-        assert!(!r.admit(&frag(5, 0, 16, 16, true), at(0.2)));
+        assert!(r.tombs.is_empty(), "folded into the block");
+        assert!(r.admit(&frag(5, 0, 16, 16, true), at(0.2)), "open slot");
+        assert!(!r.admit(&frag(5, 0x100, 0, 16, true), at(0.2)), "new key");
         assert!(r.admit(&frag(6, 1, 0, 16, true), at(0.3)), "another source");
         // Each fragment renews the block: past the tombstones' 34 s.
         assert!(!r.admit(&frag(5, 0x300, 0, 16, true), at(20.0)));
@@ -628,10 +702,36 @@ mod tests {
         assert!(r.tombs.len() + r.blocked.len() <= TOMBS_TOTAL);
     }
 
-    // The table is bounded in all: when it is full, every fragment from
-    // anyone is dropped until 30 s after the last one.
+    // G5: one peer flooding refused keys holds at most TOMBS_PER_SOURCE
+    // tombstones, then one block; it never fills the table, and another
+    // peer's fragmented datagrams and poisoned keys are kept as before.
     #[test]
-    fn full_table_blocks_everyone() {
+    fn one_peer_flood_never_fills_table() {
+        let mut r = Reassembly::new();
+        // Never more than its share at any moment.
+        for id in 0..4000u16 {
+            r.refuse(&frag(5, id, 0, 16, true), at(0.0));
+            assert!(r.tombs.len() <= TOMBS_PER_SOURCE, "{id}: {}", r.tombs.len());
+        }
+        assert_eq!(r.blocked.len(), 1);
+        // Another peer: a datagram completes, a refused key is a tombstone.
+        assert!(r.admit(&frag(6, 1, 0, 16, true), at(1.0)));
+        assert!(r.admit(&frag(6, 1, 16, 16, false), at(1.0)), "completes");
+        r.refuse(&frag(6, 2, 0, 16, true), at(1.0));
+        assert!(r.tombs.contains_key(&(Ipv4Addr::new(10, 213, 0, 6), 17, 2)));
+        assert!(r.admit(&frag(6, 3, 0, 16, true), at(1.0)), "a new key");
+        // The flood goes on: still only the flooder's own block grows.
+        refuse_keys(&mut r, 5, 4000, 4000, 2.0);
+        assert!(r.admit(&frag(6, 3, 16, 16, false), at(2.0)), "completes");
+        assert_eq!(r.blocked.len(), 1);
+    }
+
+    // G5: a full table blocks only the next source that needs a
+    // tombstone; other sources' fragments, tracked keys included, never
+    // renew anything of it, and the table empties 30 s after its last
+    // refusals (injected clock).
+    #[test]
+    fn full_table_blocks_only_the_new_source() {
         let mut r = Reassembly::new();
         let n = u16::try_from(TOMBS_PER_SOURCE).unwrap();
         let sources = u8::try_from(TOMBS_TOTAL / TOMBS_PER_SOURCE).unwrap();
@@ -639,12 +739,59 @@ mod tests {
             refuse_keys(&mut r, 10 + s, 0x100, n, 0.0);
         }
         assert_eq!(r.tombs.len(), TOMBS_TOTAL);
-        assert!(r.all_blocked.is_none());
-        r.refuse(&frag(10, 0x400, 0, 16, true), at(1.0));
-        assert!(r.all_blocked.is_some());
-        assert!(!r.admit(&frag(200, 1, 0, 16, true), at(2.0)), "anyone");
-        assert!(r.tombs.len() + r.blocked.len() <= TOMBS_TOTAL);
-        assert!(r.admit(&frag(200, 1, 0, 16, true), at(40.0)));
+        assert!(r.blocked.is_empty());
+        // A source with an open slot keeps it while the table is full.
+        assert!(r.admit(&frag(201, 1, 0, 16, true), at(0.5)));
+        // A new refusal from a source without tombstones: that source alone.
+        r.refuse(&frag(200, 0x400, 0, 16, true), at(1.0));
+        assert!(r.blocked.contains_key(&Ipv4Addr::new(10, 213, 0, 200)));
+        assert_eq!(r.tombs.len(), TOMBS_TOTAL);
+        assert!(!r.admit(&frag(200, 1, 0, 16, true), at(2.0)), "itself");
+        assert!(r.admit(&frag(202, 1, 0, 16, true), at(2.0)), "others");
+        assert!(r.admit(&frag(201, 1, 16, 16, false), at(2.0)), "tracked");
+        assert!(r.admit(&frag(202, 1, 16, 16, false), at(2.0)), "completes");
+        // Everyone else's fragmented traffic for 29 s renews nothing.
+        for i in 0..290u16 {
+            let t = 2.0 + f64::from(i) * 0.1;
+            assert!(r.admit(&frag(203, 0x500 + i, 0, 16, true), at(t)));
+            assert!(r.admit(&frag(203, 0x500 + i, 16, 16, false), at(t)));
+        }
+        // 30 s after the last refusals (200's at 2 s): everything expired.
+        assert!(r.admit(&frag(10, 0x100, 0, 16, true), at(31.0)));
+        assert!(r.admit(&frag(200, 2, 0, 16, true), at(32.5)), "unblocked");
+        assert!(r.tombs.is_empty() && r.blocked.is_empty());
+    }
+
+    /// A source address for each `i` (a peer each, as on the device).
+    fn src_n(i: u32) -> Ipv4Addr {
+        Ipv4Addr::from(0x0ad5_0000 | i)
+    }
+
+    // G5: past BLOCKED_SOURCES exact blocks a block lands in its source's
+    // bucket: the source is refused new keys, a source of another bucket
+    // isn't, and memory stays bounded.
+    #[test]
+    fn blocks_past_the_exact_table_use_buckets() {
+        let mut r = Reassembly::new();
+        let last = u32::try_from(BLOCKED_SOURCES).unwrap() + 1;
+        for i in 1..=last {
+            r.block(src_n(i), POISON_TTL_US);
+        }
+        assert_eq!(r.blocked.len(), BLOCKED_SOURCES);
+        assert_eq!(r.buckets.len(), BLOCK_BUCKETS);
+        let over = src_n(last);
+        assert!(
+            r.poisoned((over, 17, 1), 1_000_000),
+            "the overflowed source"
+        );
+        let mine = r.bucket(over);
+        let other = (last + 1..last + 5000)
+            .map(src_n)
+            .find(|s| r.bucket(*s) != mine)
+            .unwrap();
+        assert!(!r.poisoned((other, 17, 1), 1_000_000), "another bucket");
+        // The bucket expires like a block (renewed to 31 s above).
+        assert!(!r.poisoned((over, 17, 1), 62_000_000));
     }
 
     // G2: a refused fragment (IP options) poisons its key.

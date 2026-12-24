@@ -1639,6 +1639,46 @@ async fn fragment_with_ip_options_poisons_key() {
     }
 }
 
+// G5: peers flooding refused keys (fragments with IP options, each a new
+// IP id) fill the tombstone table, more than one peer's worth: every other
+// peer's fragmented echo is still answered, and each flooder only blocks
+// itself.
+#[tokio::test]
+async fn poison_flood_never_blocks_other_peers() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let own = ip("10.213.0.1");
+    for a in 0..20u8 {
+        let s = Ipv4Addr::new(10, 213, 4, 10 + a);
+        for id in 0..40u16 {
+            r.send(pk::ipv4(
+                s,
+                own,
+                1,
+                id,
+                0x2000,
+                64,
+                &[1, 1, 1, 0],
+                &[0u8; 8],
+            ))
+            .await;
+        }
+    }
+    assert_eq!(classes(&mut r).await, Vec::<String>::new(), "the flood");
+    for v in 0..3u8 {
+        let s = Ipv4Addr::new(10, 213, 5, 10 + v);
+        let m = echo_msg(s, 1400);
+        r.send(frag_at(s, 1, 0xb00, &m[..1000], 0, true)).await;
+        r.send(frag_at(s, 1, 0xb00, &m[1000..], 1000, false)).await;
+        assert_eq!(classes(&mut r).await, ["icmp 0/0"], "peer {v}");
+    }
+    // A flooder is blocked itself: its own new key isn't reassembled.
+    let s = Ipv4Addr::new(10, 213, 4, 10);
+    let m = echo_msg(s, 1400);
+    r.send(frag_at(s, 1, 0xb01, &m[..1000], 0, true)).await;
+    r.send(frag_at(s, 1, 0xb01, &m[1000..], 1000, false)).await;
+    assert_eq!(classes(&mut r).await, Vec::<String>::new(), "flooder");
+}
+
 // R2: the per-source half-open limit counts every listening port.
 #[tokio::test]
 async fn half_open_per_source_all_ports() {

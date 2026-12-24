@@ -39,7 +39,7 @@ catch).
 | internal/status (`Write`, `Read`, `CheckDir`, `Run`, `Version`, `Interval`, `MaxAge`, `SharedGID`, the document types; `Time.MarshalJSON`'s strict RFC 3339) | `status` (`write`, `document`, `read`, `parse`, `check_dir`, `run`, `marshal_time`, `Doc`, `Role`, `People`, `Peer`, `Link`, `LinkPeer`, `VERSION`, `INTERVAL`, `MAX_AGE_NS`, `SHARED_GID`) | `tests/status.rs` (`status_json_vectors`, `status_document`, `check_dir`, `people_peers_sorted_by_public_key`, `write_error_texts`); vectors `status_json.json` (400 writes, 648 reads) |
 | internal/tunnel: `GenerateKey`, `PublicKeyOf`, `KeyString` | `tunnel::{generate_key, clamp, public_key_of, key_string, RngError, KeyError}` (`PublicKeyOf`'s panic → `KeyError`, D23) | `tests/cli.rs::tunnel_keys`, `keypair_never_logs`, `cli_vectors` (keypair / genkey shapes); `tests/tunnel.rs::test_keys` |
 | internal/tunnel: `Config`, `PeerConfig`, `Stack`, `New`, `SyncPeers` (+ `resyncLocked`: our sync can't fail half-way, so there is nothing to resync), `Handshakes`, `PeerStat`, `PeerStats`, `PublicKey`, `Close`; wireguard-go's `device` + `conn.NewDefaultBind` under them (W5, table "Device loop" below) | `tunnel::{Stack, StackConfig, PeerConfig, PeerInfo, PeerStat, Packets}` (`Stack::{new, sync_peers, handshakes, peer_stats, peers, public_key, address, listen_port, packets, close}`), `tunnel::{route_inbound, route_outbound, truncate_to_second, bind_pair_with, open_udp, message_type, Bound, Family, OpenError}`, `tunnel::{HandshakeLoad, Ratelimiter, UNDER_LOAD_MESSAGES}` (wireguard-go's `IsUnderLoad` and ratelimiter package); files `src/tunnel/{device,peers,ratelimit,routing,stats}.rs`. Go's IPv4 and port-range refusals in `New` / `SyncPeers` are the types (`Ipv4Addr`, `u16`). `ListenTCP` / `ListenUDP` / `DialTCP` / `Net`: Task 9 on `packets()` | `tests/tunnel.rs` (25 tests); the client `tests/support/client.rs` (the same noise crate: a cross-check, not an independent client) |
-| internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool,reasm,closing}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, half-open limits, the D12 cap and buffer budget), 16 KiB buffers (link dials 8 KiB), IP fragmentation up to 8192 bytes and reassembly (one incomplete datagram per source, four in all, 4 s, poisoned keys 30 s), every packet with IP options dropped, every TCP fragment dropped, the close-with-unread reset, the reset of data after a full close, dial failure on ICMP unreachable, no start without randomness. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`, and fix round 1's 17: budget, close reset / FIN, timeout without RST, UDP 4096 both ways, reassembly slots, split header, half-open flood / per port / expiry, each `DialError`, device gone, ICMP limiter; fix round 2's 8: reassembly flood, reassembly beyond 8192 bytes, half-open per source over ports, no randomness, listener-close reset through the filter, data after close, out of window after close, and the ICMP limiter's fixed-clock unit test; fix round 3: `fragment_validity_follows_gvisor`, `reassembly_past_65515_never_panics`, `reasm::tests::{holes_follow_gvisor, ranges_counts_separate_data}`, the surface test's canary re-probe of answers Go gave and Rust didn't and its canary after the named probes (failing as "transport lost" when the tunnel or the netstack is gone); fix round 4: `fragment_past_bound_poisons_key`, `fourth_range_poisons_key`, `source_limit_poisons_key`, `timed_out_key_is_tombstoned`, `ip_options_dropped`, `fragment_with_ip_options_poisons_key`, `reasm::tests::{poison_lasts_30s_and_renews, expired_slot_becomes_tombstone, full_source_is_blocked, full_table_blocks_everyone, refuse_poisons}`, and the surface test failing on any answer it can't credit to a probe); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 143 named probes) |
+| internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool,reasm,closing}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, half-open limits, the D12 cap and buffer budget), 16 KiB buffers (link dials 8 KiB), IP fragmentation up to 8192 bytes and reassembly (one incomplete datagram per source, four in all, 4 s, poisoned keys 30 s, bounded per peer), every packet with IP options dropped, every TCP fragment dropped, the close-with-unread reset, the reset of data after a full close, dial failure on ICMP unreachable, no start without randomness. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`, and fix round 1's 17: budget, close reset / FIN, timeout without RST, UDP 4096 both ways, reassembly slots, split header, half-open flood / per port / expiry, each `DialError`, device gone, ICMP limiter; fix round 2's 8: reassembly flood, reassembly beyond 8192 bytes, half-open per source over ports, no randomness, listener-close reset through the filter, data after close, out of window after close, and the ICMP limiter's fixed-clock unit test; fix round 3: `fragment_validity_follows_gvisor`, `reassembly_past_65515_never_panics`, `reasm::tests::{holes_follow_gvisor, ranges_counts_separate_data}`, the surface test's canary re-probe of answers Go gave and Rust didn't and its canary after the named probes (failing as "transport lost" when the tunnel or the netstack is gone); fix round 4: `fragment_past_bound_poisons_key`, `fourth_range_poisons_key`, `source_limit_poisons_key`, `timed_out_key_is_tombstoned`, `ip_options_dropped`, `fragment_with_ip_options_poisons_key`, `poison_flood_never_blocks_other_peers`, `reasm::tests::{poison_lasts_30s_and_renews, expired_slot_becomes_tombstone, full_source_is_blocked, one_peer_flood_never_fills_table, full_table_blocks_only_the_new_source, blocks_past_the_exact_table_use_buckets, refuse_poisons}`, and the surface test failing on any answer it can't credit to a probe); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 156 named probes) |
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
 | internal/resolver (miekg/dns) | `resolver`, `goport` — TODO (Tasks 12, 13) | |
@@ -573,8 +573,10 @@ listed here. Each delivers or answers no more than Go.
     lost a fragment of one datagram, or sent an invalid fragment sequence
     (below), gets no other fragmented datagram through for up to 4 s, and
     that datagram's IP id stays refused for 30 s after its last fragment;
-    a source with 16 such keys at once gets no fragment through until 30 s
-    after its last one; unfragmented packets are unaffected. The surface
+    a source with 16 such keys at once (or one needing a tombstone while
+    the table is full) gets no new fragmented datagram through until
+    30 s after its last refused fragment, its open one going on; no other
+    source is affected (G5); unfragmented packets are unaffected. The surface
     test waits out the 4 s gap before each fragment probe that follows a
     silent one, so every fragment probe is compared with Go
     (`echo_fragment_duplicated` is answered as Go again).
@@ -658,22 +660,59 @@ listed here. Each delivers or answers no more than Go.
     `iface::ip_options_to` + `Reassembly::refuse`); and a slot that times
     out incomplete under Rust's 4 s becomes a tombstone until 30 s after
     its end (G1 d: gVisor keeps it 30 s). Poisoned keys without a slot
-    are tombstones, bounded: 16 per source (`TOMBS_PER_SOURCE`) and 256
-    in all with the blocked sources (`TOMBS_TOTAL`). A key that can't get
-    a tombstone blocks its whole source (every fragment from it dropped,
-    each renewing the block for 30 s); when the table is full, every
-    fragment from anyone is dropped the same way. Both are deny side and
-    never forget a poisoned key early. Memory: a tombstone or a block is
-    a 16-byte B-tree entry, so under 16 KiB per stack, next to the four
-    slots' 256 KiB below and the D12 budgets (people 40 MiB, link 48 MiB):
-    the 128 MiB ruling is unaffected. `fragment_past_bound_poisons_key`,
+    are tombstones, bounded **per peer** (fix round 4 G5):
+    - *The source is the peer.* The device hands the netstack a decrypted
+      packet only when its source is the sending peer's one allowed `/32`
+      (`routing::route_inbound`, receive.go:466-499), and `peers::validate`
+      refuses two peers with one address, so a peer can't vary its source
+      and per source = per WireGuard peer; nothing needs threading
+      through.
+    - *Bounds.* `TOMBS_PER_SOURCE` 16 tombstones per source,
+      `TOMBS_TOTAL` 256 in all, `BLOCKED_SOURCES` 1024 exact blocks (the
+      link role has at most `linkdoc::MAX_PEERS`, 250), then
+      `BLOCK_BUCKETS` 1024 hashed blocks; timeouts: poison and blocks 30 s
+      after their last refused fragment (`POISON_TTL_US`), slots 4 s
+      (`REASSEMBLY_TIMEOUT`), an expired slot a tombstone until 30 s after
+      its end.
+    - *Overflow blocks only its own source.* A key that can't get a
+      tombstone (its source has 16, or the table is full) blocks its own
+      source: the source's tombstones fold into the block, whose deadline
+      is the latest of them, so a flooding peer holds at most 16
+      tombstones and then one block, never the table. A blocked source
+      has every fragment of a new key dropped, each renewing its block
+      (needed: gVisor would hold each); its open, unpoisoned slot goes on
+      (smoltcp and gVisor hold the same fragments for it). There is no
+      all-sources state: when the table is full (16 peers each holding
+      16), only the next source to need a tombstone is blocked, other
+      sources' fragments and tracked keys are kept and renew nothing, and
+      the table empties 30 s after its owners' last refusals. Before G5 a
+      full table dropped every fragment from anyone and any fragment
+      renewed it (an all-peer denial a few peers could hold).
+    - *Never full.* Past 1024 blocked sources at once (four times the
+      link role's peer limit; the people role's devices are bounded by
+      the directory, not here) a block lands in one of 1024 buckets by a per-stack keyed hash
+      (std `RandomState`) of the source: an innocent source in the same
+      bucket is refused new keys too (deny side); a peer can't choose its
+      source nor learn the key to aim at another.
+    - All of it is deny side and never forgets a poisoned key early, so
+      Rust still never completes a datagram gVisor releases. Memory: 256
+      tombstones and 1024 blocks as B-tree entries plus 8 KiB of buckets,
+      under 48 KiB per stack, next to the four slots' 256 KiB below and the
+      D12 budgets (people 40 MiB, link 48 MiB): the 128 MiB ruling is
+      unaffected.
+
+    Tests: `fragment_past_bound_poisons_key`,
     `fourth_range_poisons_key`, `source_limit_poisons_key`,
     `timed_out_key_is_tombstoned`, `fragment_with_ip_options_poisons_key`,
-    `reassembly_flood_one_per_source` (the flooder's 16 refused keys
-    block it until 30 s after its last fragment),
-    `reasm::tests::{poison_lasts_30s_and_renews,
+    `poison_flood_never_blocks_other_peers` (G5: 20 flooding sources, 40
+    refused keys each; three other peers' fragmented echoes answered, a
+    flooder's own new key not), `reassembly_flood_one_per_source` (the
+    flooder's 16 refused keys block it until 30 s after its last
+    fragment), `reasm::tests::{poison_lasts_30s_and_renews,
     expired_slot_becomes_tombstone, full_source_is_blocked,
-    full_table_blocks_everyone, refuse_poisons}`.
+    one_peer_flood_never_fills_table, full_table_blocks_only_the_new_source,
+    blocks_past_the_exact_table_use_buckets, refuse_poisons}` (injected
+    clock, no sleeps).
   - Why Rust never completes a datagram gVisor releases: for every key,
     either the fragments smoltcp got are exactly those gVisor's
     reassembler took (and nothing gVisor holds for the key was refused),
