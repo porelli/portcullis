@@ -46,7 +46,8 @@ updates:
   # their own group WITHOUT update-types, listed first (a dependency goes to
   # the first group it matches), so tag and digest bumps of golang / rust
   # move every directory in one PR; neither has a major in sight (a 2.0
-  # would be grouped too and held by automerge's major-update label).
+  # would be grouped too and, like any green major outside
+  # MANUAL_MAJOR_DEPS, auto-merged).
   - package-ecosystem: docker
     directories:
       - /enroll
@@ -73,10 +74,16 @@ updates:
     # ">= X.Y.0.a, < X.Y.0" is exactly X.Y.0's alphas, betas and rcs
     # (golang 1.28rc1 = Gem 1.28.rc.1). Add the next minor when its
     # pre-releases start; .github/automerge closes any pre-release PR that
-    # still gets through.
+    # still gets through. The FROM lines are fully qualified
+    # (docker.io/library/...), so Dependabot names them library/<image>
+    # (#176, #195): each rule lists both forms.
     ignore:
+      - dependency-name: "library/golang"
+        versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
       - dependency-name: "golang"
         versions: [">= 1.28.a, < 1.28", ">= 1.29.a, < 1.29", ">= 1.30.a, < 1.30"]
+      - dependency-name: "library/python"
+        versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
       - dependency-name: "python"
         versions: [">= 3.16.0.a, < 3.16.0", ">= 3.17.0.a, < 3.17.0", ">= 3.18.0.a, < 3.18.0"]
 
@@ -140,12 +147,19 @@ updates:
   # group-gate/fuzz is its own workspace with its own Cargo.lock, which must
   # hold every group-gate/Cargo.lock version (`rust-hardening.sh locks`,
   # gate-rust): it is in the group, so one PR bumps both locks (#194 bumped
-  # tokio in group-gate alone and failed that check).
+  # tokio in group-gate alone and failed that check). In the fuzz workspace
+  # group-gate's dependencies (tokio, hyper, ...) are lockfile-only (its
+  # path dependency's manifest is a support file to Dependabot), and the
+  # default `allow` takes direct dependencies only: `dependency-type: all`
+  # makes the fuzz lock take them too, at the same newest compatible version
+  # as group-gate's (the fuzz lock holds every one of its versions).
   - package-ecosystem: cargo
     directories:
       - /group-gate
       - /group-gate/fuzz
       - /forwarder
+    allow:
+      - dependency-type: "all"
     schedule:
       interval: weekly
     groups:
