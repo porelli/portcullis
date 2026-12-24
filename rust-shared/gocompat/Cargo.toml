@@ -2,6 +2,8 @@
 name = "gocompat"
 version = "0.1.0"
 edition = "2021"
+# Ours, never published (deny.toml: [licenses.private] ignores its license).
+publish = false
 
 [dependencies]
 # Go regexp on fixed patterns (src/regexp.rs; group-gate's version).
