@@ -221,22 +221,24 @@ fn read_header_timeout_10s() {
         ServeOpts::go().read_header_timeout(),
         Duration::from_secs(10)
     );
-    // Scaled by 100: 100 ms. A head that never ends is dropped (Go: a
+    // Scaled by 10: 1 s. A head that never ends is dropped (Go: a
     // timeout read error, no answer) at the timeout, counted from the
-    // connection's start.
-    let addr = start(false, ServeOpts::go().with_time_scale(100));
+    // connection's start. The upper bound stays under both the unscaled
+    // 10 s and the scaled idle timeout (6 s); a 100 ms window (scale 100)
+    // was missed by 2 s on a loaded machine (rc101 report).
+    let addr = start(false, ServeOpts::go().with_time_scale(10));
     let mut c = TcpStream::connect(&addr).unwrap();
     c.write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n").unwrap();
-    let t = closes_within(&mut c, Duration::from_secs(5)).expect("never closed");
+    let t = closes_within(&mut c, Duration::from_secs(8)).expect("never closed");
     assert!(
-        t >= Duration::from_millis(80) && t < Duration::from_secs(2),
+        t >= Duration::from_millis(800) && t < Duration::from_secs(5),
         "{t:?}"
     );
     // Nothing sent at all: the same.
     let mut c = TcpStream::connect(&addr).unwrap();
-    let t = closes_within(&mut c, Duration::from_secs(5)).expect("never closed");
+    let t = closes_within(&mut c, Duration::from_secs(8)).expect("never closed");
     assert!(
-        t >= Duration::from_millis(80) && t < Duration::from_secs(2),
+        t >= Duration::from_millis(800) && t < Duration::from_secs(5),
         "{t:?}"
     );
     // A head that ends in time is served.
@@ -248,24 +250,25 @@ fn read_header_timeout_10s() {
 #[test]
 fn idle_keepalive_60s() {
     assert_eq!(ServeOpts::go().idle_timeout(), Duration::from_secs(60));
-    // Scaled by 100: idle 600 ms, ReadHeaderTimeout 100 ms. An idle
-    // keep-alive connection outlives the header timeout (Go waits for the
-    // next request's first bytes before starting it) and closes at the
-    // idle timeout.
-    let addr = start(false, ServeOpts::go().with_time_scale(100));
+    // Scaled by 10: idle 6 s, ReadHeaderTimeout 1 s. An idle keep-alive
+    // connection outlives the header timeout (Go waits for the next
+    // request's first bytes before starting it) and closes at the idle
+    // timeout. Scale 100's 100 ms / 600 ms windows were missed on a loaded
+    // machine (a reset connection; rc101 report).
+    let addr = start(false, ServeOpts::go().with_time_scale(10));
     let mut c = TcpStream::connect(&addr).unwrap();
     c.write_all(GET_OK).unwrap();
     read_ok(&mut c);
-    let t = closes_within(&mut c, Duration::from_secs(5)).expect("never closed");
+    let t = closes_within(&mut c, Duration::from_secs(35)).expect("never closed");
     assert!(
-        t >= Duration::from_millis(450) && t < Duration::from_secs(3),
+        t >= Duration::from_millis(4500) && t < Duration::from_secs(30),
         "{t:?}"
     );
     // A second request inside the idle window is served.
     let mut c = TcpStream::connect(&addr).unwrap();
     c.write_all(GET_OK).unwrap();
     read_ok(&mut c);
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(Duration::from_millis(2500));
     c.write_all(GET_OK).unwrap();
     read_ok(&mut c);
 }
