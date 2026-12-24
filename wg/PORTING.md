@@ -463,8 +463,9 @@ Go's recorded head with exactly that line removed, SNI
   added: Cargo.lock) and forbids unsafe, so `O_NOFOLLOW` / `O_NONBLOCK`
   are the kernel's values per target (Linux x86_64 0o400000 / aarch64
   0o100000, `O_NONBLOCK` 0o4000; macOS 0x100 / 0x4) and any other target
-  is a `compile_error!`. A wrong value is caught on each host by the
-  vectors' symlink cases and `read_status_states` (a FIFO must not block;
+  is a `compile_error!`. A wrong value fails the vectors' symlink cases
+  and `read_status_states` (a FIFO must not block): proven on macOS and
+  x86_64 in CI; aarch64 checked locally (Alpine arm64) (
   the mutation with `O_NOFOLLOW` dropped fails `state_symlink` and
   `state_symlink_dangling`).
 - **Vector states** (`statusport.json`): absent (the file, its parent), a
@@ -477,10 +478,21 @@ Go's recorded head with exactly that line removed, SNI
 - **Equal throughout.** Every case is byte-equal (Date lines masked) with
   the same connection end: no deny-side class and no pin.
 - **D24.** The read runs in `spawn_blocking` and the checks before it
-  under `catch_unwind`: a panic answers 500 `internal error\n`, logs `wg:
+  under `catch_unwind`: a panic answers 500 `internal error\n` with
+  `Cache-Control: no-store` (Go's handler sets it first), logs `wg:
   ERROR: request handler panicked (/v1/status)` and counts
   `wg_panics_total{task="statusport"}` when `serve_with` got the registry
   (Go's server would close the connection; spec "Panics and hangs").
+  `serve(addr, file)` counts nothing; the daemon uses `serve_with(…,
+  Some(metrics))` (Task 18). Pinned by `panic_in_handler_500_and_counted`
+  through the test-hooks trigger (`PANIC_FILE_NAME`: a status file of
+  that name panics in the read; absent without test-hooks).
+- **Settings and timing pinned.** `options_are_go_new_status_server`
+  compares `options()`'s Debug with Go's newStatusServer /
+  newBoundedListener values; `stalled_header_ends_at_its_deadline` shows
+  the clamp (1.5 s deadline: ends in 1.5–3 s) and ReadHeaderTimeout (30 s
+  deadline: ends in 5–7 s). Mutations: a 7 s header timeout fails both,
+  `per_conn_deadline` dropped fails both and five vector cases.
 
 ## Deny-side classes
 

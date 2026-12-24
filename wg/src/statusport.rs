@@ -203,9 +203,29 @@ impl StatusHandler {
         if let Some(m) = &self.metrics {
             m.panicked("statusport");
         }
-        gocompat::http::error(Header::new(), b"internal error", 500).into()
+        // Go's handler sets Cache-Control first, before anything can fail.
+        let mut h = Header::new();
+        h.set(b"Cache-Control", b"no-store");
+        gocompat::http::error(h, b"internal error", 500).into()
     }
 }
+
+/// test-hooks: a status file named [`PANIC_FILE_NAME`] makes the read
+/// panic (the D24 path; tests/statusport.rs `panic_in_handler_500_and_
+/// counted`). Per path, so parallel tests don't see it.
+#[cfg(feature = "test-hooks")]
+pub const PANIC_FILE_NAME: &str = "wg-test-hook-panic.json";
+
+#[cfg(feature = "test-hooks")]
+#[allow(clippy::panic)]
+fn test_hook_panic(file: &Path) {
+    if file.file_name().and_then(|n| n.to_str()) == Some(PANIC_FILE_NAME) {
+        panic!("statusport test hook");
+    }
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn test_hook_panic(_file: &Path) {}
 
 impl Handler for StatusHandler {
     fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, _body: &'a mut Body<'c>) -> HandlerFuture<'a> {
@@ -216,7 +236,11 @@ impl Handler for StatusHandler {
                 Ok(Pre::Read) => {}
             }
             let file = self.file.clone();
-            match tokio::task::spawn_blocking(move || Self::read_answer(read_status(&file))).await {
+            let read = move || {
+                test_hook_panic(&file);
+                Self::read_answer(read_status(&file))
+            };
+            match tokio::task::spawn_blocking(read).await {
                 Ok(a) => a.into(),
                 Err(_) => self.panicked(),
             }
@@ -245,6 +269,8 @@ pub async fn serve_listener(
 /// Go `serveStatusPort(ctx, addr, file)`: listens (a failure is logged
 /// and ends it), logs the start line and serves until the listener fails
 /// (logged). Ending it on shutdown is the caller's (`srv.Close` on ctx).
+/// It counts no panic (no registry): the daemon (Task 18) calls
+/// [`serve_with`]`(addr, file, Some(metrics))` instead.
 pub async fn serve(addr: SocketAddrV4, file: PathBuf) {
     serve_with(addr, file, None).await;
 }

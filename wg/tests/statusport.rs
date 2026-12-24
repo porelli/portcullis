@@ -246,6 +246,11 @@ async fn statusport_vectors() {
         let name = c["name"].as_str().unwrap().to_string();
         let state = c["state"].as_str().unwrap().to_string();
         if root && state == "unreadable" {
+            // CI runs as a non-root user: there the case must run.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "{name}: running as root under CI, where the unreadable state must be checked"
+            );
             eprintln!("{name}: skipped as root (mode 0 doesn't stop root)");
             continue;
         }
@@ -519,4 +524,137 @@ async fn fifth_connection_waits_for_a_slot() {
     // Still three taken and one free again: a sixth is served at once.
     let (out, _) = exchange(&addr, &get("/v1/status"), Duration::from_secs(5)).await;
     assert!(out.starts_with(b"HTTP/1.1 200 OK"), "sixth: {out:?}");
+}
+
+/// The server's settings, transcribed from Go: newStatusServer
+/// (statusport.go:34-41: ReadHeaderTimeout 5 s, ReadTimeout 10 s,
+/// WriteTimeout 30 s, MaxHeaderBytes 16 << 10, SetKeepAlivesEnabled(false),
+/// no IdleTimeout, the standard ErrorLog) on newBoundedListener
+/// (statusport.go:53: statusMaxConns 4 slots, each connection clamped to
+/// its deadline).
+#[test]
+fn options_are_go_new_status_server() {
+    let want = |d: &str| {
+        format!(
+            "ServerOptions {{ config: Config {{ read_header_timeout: Some(5s), idle_timeout: None, \
+             max_conns: Some(4) }}, max_header_bytes: Some(16384), read_timeout: Some(10s), \
+             write_timeout: Some(30s), disable_keep_alives: true, error_log: Default, \
+             per_conn_deadline: Some({d}) }}"
+        )
+    };
+    assert_eq!(
+        format!("{:?}", statusport::options(statusport::STATUS_DEADLINE)),
+        want("30s")
+    );
+    assert_eq!(
+        format!("{:?}", statusport::options(Duration::from_millis(1500))),
+        want("1.5s")
+    );
+    assert_eq!(statusport::STATUS_DEADLINE, Duration::from_secs(30));
+    assert_eq!(statusport::STATUS_MAX_CONNS, 4);
+    assert_eq!(statusport::STATUS_MAX, 4 << 20);
+}
+
+/// When a stalled request head ends: with a 1.5 s per-connection deadline
+/// the clamp ends it (1.5 to 3 s), with the production 30 s deadline
+/// ReadHeaderTimeout does (5 s, within 7). The client waits 12 s, longer
+/// than both. Silent close, as Go (a timeout is a common net read error).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_header_ends_at_its_deadline() {
+    let dir = TempDir::new();
+    let file = dir.0.join("status.json");
+    std::fs::write(&file, SP_DOC).unwrap();
+    let stall = b"GET /v1/status HTTP/1.1\r\nHost: x\r\n";
+    let run = |deadline: Duration| {
+        let file = file.clone();
+        async move {
+            let addr = start(file, deadline).await;
+            let t = Instant::now();
+            let (out, end) = exchange(&addr, stall, Duration::from_secs(12)).await;
+            (out, end, t.elapsed())
+        }
+    };
+    let (short, long) = tokio::join!(
+        run(Duration::from_millis(1500)),
+        run(statusport::STATUS_DEADLINE)
+    );
+    for (name, (out, end, _)) in [("short", &short), ("long", &long)] {
+        assert_eq!(end, &"eof", "{name}");
+        assert!(out.is_empty(), "{name}: {out:?}");
+    }
+    assert!(
+        short.2 >= Duration::from_millis(1500) && short.2 < Duration::from_secs(3),
+        "1.5 s deadline: ended after {:?}",
+        short.2
+    );
+    assert!(
+        long.2 >= Duration::from_secs(5) && long.2 < Duration::from_secs(7),
+        "30 s deadline: ended after {:?} (want ReadHeaderTimeout 5 s)",
+        long.2
+    );
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// D24: a panic in the handler (the test-hooks trigger) answers 500
+/// `internal error\n` with `Cache-Control: no-store`, logs the line
+/// without the message and counts wg_panics_total{task="statusport"}.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn panic_in_handler_500_and_counted() {
+    let dir = TempDir::new();
+    let file = dir.0.join(statusport::PANIC_FILE_NAME);
+    std::fs::write(&file, SP_DOC).unwrap();
+    let m = std::sync::Arc::new(wg::metrics::Metrics::new());
+    let log = LogBuf::default();
+    wg::gocompat::log::set_output(Some(Box::new(log.clone())));
+    let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ln.local_addr().unwrap().to_string();
+    let srv = tokio::spawn(statusport::serve_listener(
+        ln,
+        file,
+        Duration::from_secs(5),
+        Some(m.clone()),
+    ));
+    let (out, end) = exchange(&addr, &get("/v1/status"), Duration::from_secs(5)).await;
+    srv.abort();
+    wg::gocompat::log::set_output(None);
+    assert_eq!(
+        status_of(&out),
+        b"HTTP/1.1 500 Internal Server Error",
+        "{out:?}"
+    );
+    assert_eq!(header_of(&out, "Cache-Control"), Some("no-store"));
+    assert_eq!(
+        header_of(&out, "Content-Type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(body_of(&out), b"internal error\n");
+    assert_eq!(end, "eof");
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains(" wg: ERROR: request handler panicked (/v1/status)\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("test hook"),
+        "the panic message was logged: {text}"
+    );
+    let reply =
+        wg::goport::prom::handler(&*m.gatherer(None), &wg::gocompat::http::Header::new(), b"");
+    let scrape = String::from_utf8(reply.answer.body.as_bytes().to_vec()).unwrap();
+    assert!(
+        scrape.contains("wg_panics_total{task=\"statusport\"} 1\n"),
+        "{scrape}"
+    );
 }
