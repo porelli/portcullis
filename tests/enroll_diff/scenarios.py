@@ -661,7 +661,9 @@ def flows(c):
     token_body = ("client_id=keycloak&client_secret=${FIX:CLIENT_SECRET}&code=${CAP:code}&code_verifier=%s"
                   "&grant_type=authorization_code&redirect_uri=%s" % (FLOW_VERIFIER, v["{redirect}"]))
     same = [["Sec-Fetch-Site", "same-origin"]]
-    c.add(dict(live, name="flow:invite", steps=[
+    # flow:invite never calls Vault after the start's login: a scripted
+    # Vault (the login only), so it compares exactly (no proxy binding).
+    c.add(dict(live, name="flow:invite", vault=script({}), steps=[
         api_post("create", "/internal/invites", '{"username":"alice","ttl":"2h"}', capture=CAPTURES["tok"]),
         step("show", "public", capi_bytes("GET", "/invite/${CAP:tok}", [])),
         step("redeem", "public", capi_bytes("POST", "/invite/${CAP:tok}", same), capture=CAPTURES["cookie"]),

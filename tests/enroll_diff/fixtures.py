@@ -745,7 +745,9 @@ def es256_verify(x, y, signing_input, sig):
 
 def marker_forms(extra=()):
     """The marker and the fixture secrets in every form a leak may take:
-    as is, hex, base64 (three alignments), URL- and JSON-escaped."""
+    as is, hex (lower and upper case), base64 and base64url (each at all
+    three alignments). Every secret is alphanumeric plus "-", so its URL-
+    and JSON-escaped forms are the raw one."""
     forms = set()
     for s in [MARK] + list(extra):
         if not s:

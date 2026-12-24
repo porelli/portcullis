@@ -632,7 +632,11 @@ def gen_invite(c, seed):
         return r
     steps = []
     budget = CAPS["invite"]
-    for kind, name, data in pick(rng, cases, len(cases)):
+    # Shuffled with the family's rng before the budget cut: another seed
+    # runs other cases.
+    order = list(cases)
+    rng.shuffle(order)
+    for kind, name, data in order:
         if len(steps) >= budget:
             break
         nm = "%s_%s" % (kind, name)

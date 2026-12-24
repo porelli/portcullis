@@ -257,7 +257,7 @@ jobs:
           "$d/shellcheck-v0.12.0/shellcheck" --version | grep -x 'version: 0.12.0'
           echo "$d/shellcheck-v0.12.0" >> "$GITHUB_PATH"
       - name: shellcheck
-        run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh .github/ci/ec2-runner/*.sh tests/e2e/ha/*.sh
+        run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh .github/ci/ec2-runner/*.sh tests/e2e/ha/*.sh tests/enroll_diff/*.sh
       - name: ci.yml stays under GitHub's workflow size limit (lint at 450,000 bytes; GitHub refuses 500 KB)
         run: tests/lint_ci_size.sh
       - name: No compiled program is tracked (tests/lint_no_binaries.sh)
@@ -968,14 +968,20 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   # enroll's differential harness while Go exists (proof bar B; tests/enroll_diff/, .github/ci/enroll-diff.sh):
-  # Go -tags diffharness against Rust --features diffharness, two dev Vaults, seed = the run id; then diff_fixed.rs replays the export.
+  # Go -tags diffharness against Rust --features diffharness, two dev Vaults, seed = the run id, the corpus in 8
+  # legs (run.py --shard, by name hash; ~0.35 s/step run + replay, the largest leg ~5200 steps: action_user:users
+  # alone is 3516); each leg's diff_fixed.rs replays its export.
   enroll-diff:
     needs: jobs-input
     if: >-
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',enroll-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',enroll-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' enroll-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' enroll-diff ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -993,17 +999,39 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('enroll/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      - name: Build both, dev Vaults, self-test, harness, diffharness + diff_fixed tests
-        timeout-minutes: 25
+      - name: Build both, dev Vaults, self-test, harness leg, diffharness + diff_fixed tests
+        timeout-minutes: 45
         env:
           ENROLL_DIFF_SEED: ${{ github.run_id }}
+          ENROLL_DIFF_SHARD: ${{ matrix.leg }}/8
         run: bash .github/ci/enroll-diff.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: enroll-diff
-          path: enroll-diff-*.json
+          name: enroll-diff-leg-${{ matrix.leg }}
+          path: enroll-diff-*
           if-no-files-found: ignore
+
+  # The legs joined: every scenario exactly once, else it fails (enroll-diff-merge.py); the export diff_fixed.rs reads.
+  enroll-diff-merge:
+    needs: enroll-diff
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: enroll-diff-leg-*
+          path: legs
+          merge-multiple: true
+      - name: Merge the legs
+        run: bash .github/ci/enroll-diff.sh merge
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: enroll-diff
+          path: |
+            enroll-diff-export-full.json.gz
+            enroll-diff-report.json
 
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the

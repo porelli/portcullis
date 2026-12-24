@@ -104,6 +104,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -111,7 +112,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
 import fixtures as fx  # noqa: E402
-from fake_keycloak import FakeKeycloak, record as kc_record  # noqa: E402
+from fake_keycloak import FakeKeycloak, default_users as default_kc_users, record as kc_record  # noqa: E402
 from fake_ldap import FakeLdap  # noqa: E402
 from fake_vault import FakeVault  # noqa: E402
 
@@ -180,6 +181,69 @@ PEM_RE = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----((?:\\n|\\r|[\r\n]|[A-Za-z0-9+
 
 class HarnessError(Exception):
     """A step that could not run: the scenario fails."""
+
+
+# The fakes' raw requests are scanned for every secret form (scan_request)
+# BEFORE any binding. enroll sends a few credentials to the fakes by
+# design; each such (fake, method, path, place, value) is listed here, and
+# that one occurrence is removed before the scan only when the value at
+# that place is exactly the expected one. The same credential anywhere
+# else in the request, another value at its place, or it at another
+# endpoint is still a leak.
+KC_CLIENT_ID = "portcullis-enroll"
+KC_TOKEN_PATH = "/realms/portcullis/protocol/openid-connect/token"
+EXPECTED_CREDENTIALS = (
+    # gocloak's LoginClient: the service account's client credentials as
+    # Basic auth (QueryEscape(id):QueryEscape(secret)) on the token POST.
+    ("keycloak", "POST", re.compile(r"^%s$" % re.escape(KC_TOKEN_PATH)), "header:Authorization",
+     lambda sid: "Basic " + base64.b64encode(("%s:%s" % (KC_CLIENT_ID, fx.KC_SECRET)).encode()).decode()),
+    # The same secret as a form client_secret (Keycloak's other client
+    # authentication; enroll doesn't send it today) on the token POST only.
+    ("keycloak", "POST", re.compile(r"^%s$" % re.escape(KC_TOKEN_PATH)), "form:client_secret",
+     lambda sid: fx.KC_SECRET),
+    # The admin API calls carry the token the fake's token endpoint issued.
+    ("keycloak", None, re.compile(r"^/admin/realms/portcullis/users(?:[/?]|$)"), "header:Authorization",
+     lambda sid: "Bearer " + fx.KC_TOKEN),
+    # Vault's AppRole login: this side's own secret-id (proxy: its dev
+    # Vault's, which is in the scan forms; script: "secret").
+    ("vault", "PUT", re.compile(r"^/v1/auth/[^/?]+/login$"), "json:secret_id", lambda sid: sid),
+)
+# The LDAP fake keeps records, not bytes: its bind records the password as
+# booleans only, so LDAP_PW (sent in every bind) is never in what is scanned.
+
+
+def scan_request(fake, req, sid, forms):
+    """The secret forms found in one raw request a fake received (method,
+    target, every header, the body), less the EXPECTED_CREDENTIALS at their
+    one place when exactly the expected value."""
+    headers = list(req.headers)
+    body = req.body.decode("latin-1")
+    path = req.target.split("?", 1)[0]
+    for f, method, rx, place, value in EXPECTED_CREDENTIALS:
+        if f != fake or (method and req.method != method) or not rx.match(path):
+            continue
+        want = value(sid)
+        kind, _, name = place.partition(":")
+        if kind == "header":
+            hits = [i for i, (k, v) in enumerate(headers) if k.lower() == name.lower()]
+            if len(hits) == 1 and headers[hits[0]][1] == want:
+                del headers[hits[0]]
+        elif kind == "form":
+            pairs = body.split("&")
+            hits = [i for i, p in enumerate(pairs) if p.split("=", 1)[0] == name]
+            if len(hits) == 1 and urllib.parse.unquote_plus(pairs[hits[0]].split("=", 1)[-1]) == want:
+                del pairs[hits[0]]
+                body = "&".join(pairs)
+        elif kind == "json":
+            try:
+                doc = json.loads(body)
+            except ValueError:
+                doc = None
+            lit = '"%s":%s' % (name, json.dumps(want))
+            if isinstance(doc, dict) and doc.get(name) == want and body.count(lit) == 1:
+                body = body.replace(lit, '"%s":""' % name, 1)
+    text = "%s %s\r\n%s\r\n\r\n%s" % (req.method, req.target, "".join("%s: %s\r\n" % kv for kv in headers), body)
+    return fx.scan(text.encode("latin-1", "replace"), forms)
 
 
 # --- output with the secret scan -------------------------------------------
@@ -888,12 +952,19 @@ def raw_vault_answer(resp, binder):
     return text
 
 
-def transcripts(world, binder, conns, raw=None):
+def transcripts(world, binder, conns, raw=None, scan=None, exact=None):
     """The three transcripts; raw (a list) also gets each Vault answer's
-    replay input {answer, close, delay} (raw_vault_answer), in order."""
+    replay input {answer, close, delay} (raw_vault_answer), in order; scan
+    (fake, req or LDAP record) sees every request before any binding (the
+    secret scan); exact (a list) gets each Vault request's Content-Length
+    values as sent (a proxy scenario's transcript has ${LEN})."""
     vault = []
     for e in world.vault.take():
         req = e["req"]
+        if scan:
+            scan("vault", req)
+        if exact is not None:
+            exact.append([v for k, v in req.headers if k.lower() == "content-length"])
         heads, _ = fx._parse_answers(e["resp"]) if e["resp"] else ([], b"")
         st = int(heads[-1][0].split(" ")[1]) if heads else None
         hdrs = [[k, binder.header(k, v)] for k, v in req.headers]
@@ -917,11 +988,15 @@ def transcripts(world, binder, conns, raw=None):
                         "delay": e.get("delay", 0)})
     ldap = []
     for e in world.ldap.take():
+        if scan:
+            scan("ldap", e)
         e = dict(e)
         e["conn"] = conns["ldap"](e["conn"])
         ldap.append(json.loads(binder.text(json.dumps(e, sort_keys=True, default=str))))
     kc = []
     for e in world.kc.take():
+        if scan:
+            scan("keycloak", e["req"])
         r = kc_record(e)
         r["conn"] = conns["keycloak"](r["conn"])
         r["target"] = binder.text(r["target"])
@@ -932,9 +1007,12 @@ def transcripts(world, binder, conns, raw=None):
 
 def answer_summary(a, binder, head_request):
     heads = []
+    exact = {"framing": [], "content_length": []}
     parsed, rest = fx._parse_answers(a.raw, head_request) if a.raw else ([], b"")
     for status, hdrs, framing, body in parsed:
         hs = [[k, binder.header(k, v)] for k, v in hdrs]
+        exact["framing"].append(framing)
+        exact["content_length"].append([v for k, v in hdrs if k.lower() == "content-length"])
         if binder.vault_times:
             # Proxy scenarios: a bound value's length is that Vault's (an
             # SSH serial's decimal digits): lengths compared by shape.
@@ -942,9 +1020,11 @@ def answer_summary(a, binder, head_request):
             hs = [[k, "${LEN}" if k.lower() == "content-length" else v] for k, v in hs]
         heads.append({"status_line": status, "headers": hs, "framing": framing,
                       "body": binder.text(body.decode("latin-1"))})
-    # ended_by: in the report only (never compared or exported).
+    # ended_by: in the report only (never compared or exported). exact: a
+    # proxy scenario's framing digits and Content-Lengths as sent (bound
+    # above for the Go-vs-Rust comparison): exported for the replay only.
     return {"status": a.status, "heads": heads, "end": a.end, "extra": binder.text(rest.decode("latin-1")),
-            "ended_by": a.ended_by}
+            "ended_by": a.ended_by, "exact": exact if binder.vault_times else None}
 
 
 CL_RE = re.compile(r"(?im)^content-length:[ \t]*([0-9]+)[ \t]*$")
@@ -1042,6 +1122,30 @@ def run_cli(binary, args, env, cwd, timeout):
         return "timeout", e.stdout or b"", e.stderr or b""
 
 
+def prebound(scen):
+    """Proxy scenarios bind UUIDs and SSH keys by order (each side's own
+    Vault makes some). The ones the scenario itself gives (the fake
+    Keycloak's user ids, the requests' SSH public keys) are bound by value
+    up front instead, the same on both sides: ${FIXUUID<n>} /
+    ${FIXSSHKEY<n>}, numbered in sorted order. Script scenarios compare
+    them as exact values anyway: nothing."""
+    if (scen.get("vault") or {}).get("mode", "down") != "proxy":
+        return {}
+    uuids, keys = set(), set()
+    users = [default_kc_users(), (scen.get("keycloak") or {}).get("users")]
+    users += [(st.get("keycloak") or {}).get("users") for st in scen["steps"]]
+    for u in users:
+        for v in (u or {}).values():
+            if isinstance(v, dict) and isinstance(v.get("id"), str) and UUID_RE.fullmatch(v["id"]):
+                uuids.add(v["id"])
+    for st in scen["steps"]:
+        text = json.dumps(jsonable(st.get("request") or st.get("cli")), ensure_ascii=False)
+        keys.update(m.group(0) for m in SSH_KEY_RE.finditer(text))
+    out = {"FIXUUID%d" % (i + 1): v for i, v in enumerate(sorted(uuids))}
+    out.update({"FIXSSHKEY%d" % (i + 1): v for i, v in enumerate(sorted(keys))})
+    return out
+
+
 def run_side(binary, side, scen, ctx):
     """One side's run of a scenario: [step results], each {name, answer, transcripts, logs, ...}."""
     vmode = (scen.get("vault") or {}).get("mode", "down")
@@ -1054,14 +1158,26 @@ def run_side(binary, side, scen, ctx):
     clock = scen["_clock"]
     now = parse_ns(clock)
     base = now / 1e9
-    binder = Binder(dict({"FIX:%s" % k: v for k, v in FIX.items()}, ROLE_ID=role_id, SECRET_ID=secret_id), base,
-                    vault_times=vmode == "proxy")
+    binder = Binder(dict({"FIX:%s" % k: v for k, v in FIX.items()}, ROLE_ID=role_id, SECRET_ID=secret_id,
+                         **prebound(scen)), base, vault_times=vmode == "proxy")
     conns = {k: ConnIds() for k in TRANSCRIPTS}
     world = ctx["world"]
     quiet = scen.get("settle", DEFAULT_SETTLE)
     work = tempfile.mkdtemp(prefix="ed-%s-" % side)
     results = []
     raw_answers = []
+    forms = set(_forms) | set(fx.marker_forms([secret_id] if len(secret_id) >= 8 else []))
+    leaks = []
+    where = ["start"]
+
+    def scan(fake, item):
+        # Every request a fake got, before any binding (the secret scan).
+        if fake == "ldap":
+            hit = fx.scan(json.dumps(item, sort_keys=True, default=str).encode("latin-1", "replace"), forms)
+        else:
+            hit = scan_request(fake, item, secret_id, forms)
+        if hit:
+            leaks.append("%s request of step %s" % (fake, where[0]))
     proc = None
     try:
         fx.write_fixture_files(work, role_id, secret_id, scen.get("files"))
@@ -1084,10 +1200,12 @@ def run_side(binary, side, scen, ctx):
             return jwks_cache[0]
         state = proc.wait_ready(START_TIMEOUT)
         settle(world, proc)
-        vraw = []
+        vraw, vcl = [], []
         start = {"name": "start", "kind": "start", "state": state, "status": 0,
-                 "transcripts": transcripts(world, binder, conns, vraw), "vault_raw": vraw,
+                 "transcripts": transcripts(world, binder, conns, vraw, scan, vcl), "vault_raw": vraw,
                  "logs": norm_logs(proc.new_err(), binder)}
+        if binder.vault_times:
+            start["vault_cl_exact"] = vcl
         start["shapes"], start["vtimes"] = binder.take_shapes(), binder.take_vtimes()
         results.append(start)
         for step in scen["steps"]:
@@ -1104,12 +1222,14 @@ def run_side(binary, side, scen, ctx):
             world.configure(scen, step=step, upstream=upstream)
             since = len(binder.order)
             vraw = []
+            where[0] = step["name"]
+            vcl = []
             if "cli" in step:
                 code, out, err = run_cli(binary, [binder.sub(x) for x in step["cli"]], env, work,
                                          step.get("timeout", 30.0))
                 raw_answers.append(out + err)
                 settle(world, proc, min_s=quiet)
-                r["transcripts"] = transcripts(world, binder, conns, vraw)
+                r["transcripts"] = transcripts(world, binder, conns, vraw, scan, vcl)
                 r["vault_raw"] = vraw
                 r["cli"] = {"exit": code, "stdout": binder.text(out.decode("latin-1")),
                             "stderr": norm_logs(err, binder)}
@@ -1123,10 +1243,16 @@ def run_side(binary, side, scen, ctx):
                 settle(world, proc, min_s=quiet)
                 # Transcripts first (the order of first appearance follows the
                 # request's own flow: Vault / LDAP / Keycloak, then the answer).
-                r["transcripts"] = transcripts(world, binder, conns, vraw)
+                r["transcripts"] = transcripts(world, binder, conns, vraw, scan, vcl)
                 r["vault_raw"] = vraw
                 r["answer"] = answer_summary(a, binder, head)
                 r["status"] = a.status
+                # Each raw id_token of the answer, in order (the replay
+                # checks each occurrence exactly).
+                r["id_tokens"] = [fx.sha(m.group(2)) for m in JSON_FIELD_RE.finditer(a.raw.decode("latin-1"))
+                                  if m.group(1) == "id_token" and m.group(2)]
+            if binder.vault_times:
+                r["vault_cl_exact"] = vcl
             r["logs"] = norm_logs(proc.new_err(), binder)
             if "cli" not in step:
                 checks = body_checks(a, head, binder, work, base, jwks)
@@ -1139,14 +1265,15 @@ def run_side(binary, side, scen, ctx):
             results.append(r)
         code = proc.stop()
         tail = proc.err[proc.mark:]
-        vraw = []
+        vraw, vcl = [], []
+        where[0] = "stop"
         stop = {"name": "stop", "kind": "stop", "status": 0, "exit": code,
-                "transcripts": transcripts(world, binder, conns, vraw), "vault_raw": vraw,
+                "transcripts": transcripts(world, binder, conns, vraw, scan, vcl), "vault_raw": vraw,
                 "logs": norm_logs(bytes(tail), binder)}
+        if binder.vault_times:
+            stop["vault_cl_exact"] = vcl
         stop["shapes"], stop["vtimes"] = binder.take_shapes(), binder.take_vtimes()
         results.append(stop)
-        forms = set(_forms) | set(fx.marker_forms([secret_id] if len(secret_id) >= 8 else []))
-        leaks = []
         if fx.scan(bytes(proc.err), forms) or fx.scan(bytes(proc.out), forms):
             leaks.append("logs")
         for i, raw in enumerate(raw_answers):
@@ -1333,6 +1460,13 @@ def compare_step(scen, go_r, rust_r, pins):
     go, rust = components(go_r), components(rust_r)
     diffs = sorted(k for k in go if not k.startswith("_") and not same(k, go[k], rust[k]))
     klass = "allow" if is_allow(go, rust) else "deny"
+    # An id_token must verify with its side's own JWKS on EACH side: equal
+    # failures are no pass.
+    unverified = [side for side, c in (("go", go), ("rust", rust))
+                  if c["id_token"] is not None and c["id_token"].get("verifies") is not True]
+    if unverified:
+        return "fail", sorted(set(diffs) | {"id_token"}) + ["id_token unverified on %s" % "+".join(unverified)], \
+            klass, None
     if not diffs:
         return "ok", [], klass, None
     if klass == "allow":
@@ -1366,12 +1500,28 @@ def load_pins(path):
     if not f.exists():
         return []
     doc = json.loads(f.read_text())
+    if not isinstance(doc, dict) or not isinstance(doc.get("pins", []), list):
+        raise HarnessError("%s: not {pins: [...]}" % f)
     pins = doc.get("pins", [])
     seen = set()
     for pin in pins:
+        if not isinstance(pin, dict):
+            raise HarnessError("a pin that isn't an object")
         for k in ("id", "class", "scenario", "step", "may_differ", "why"):
             if k not in pin:
                 raise HarnessError("pin %s: no %s" % (pin.get("id"), k))
+        for k in ("scenario", "step"):
+            rx = pin[k]
+            if not (isinstance(rx, str) and len(rx) >= 2 and rx.startswith("^") and rx.endswith("$")
+                    and not rx.endswith("\\$")):
+                raise HarnessError("pin %s: %s %r is not an anchored regex (^...$)" % (pin["id"], k, rx))
+            try:
+                re.compile(rx)
+            except re.error as e:
+                raise HarnessError("pin %s: %s: %s" % (pin["id"], k, e))
+        st = (pin.get("rust") or {}).get("status")
+        if not (isinstance(st, int) and not isinstance(st, bool) and st >= 400):
+            raise HarnessError("pin %s: rust.status must name Rust's refusal (>= 400)" % pin["id"])
         if pin["id"] in seen:
             raise HarnessError("pin %s twice" % pin["id"])
         seen.add(pin["id"])
@@ -1418,6 +1568,21 @@ def export_bindings(binder):
     return {ph: fx.sha(v) for v, ph in kept}, {ph: len(v) for v, ph in kept}
 
 
+def fix_refs(o):
+    """A scenario set-up for the export: every fixture secret in it (a
+    secret file's content, an env value) as its ${FIX:NAME}, longest first,
+    which diff_fixed.rs fills in again."""
+    if isinstance(o, str):
+        for name, value in sorted(FIX.items(), key=lambda kv: len(kv[1]), reverse=True):
+            o = o.replace(value, "${FIX:%s}" % name)
+        return o
+    if isinstance(o, list):
+        return [fix_refs(x) for x in o]
+    if isinstance(o, dict):
+        return {k: fix_refs(v) for k, v in o.items()}
+    return o
+
+
 def export_step(scen, step_def, r):
     a = r.get("answer") or {}
     heads = a.get("heads") or []
@@ -1438,16 +1603,44 @@ def export_step(scen, step_def, r):
                      "end": a.get("end"), "extra": a.get("extra"), "shapes": r.get("shapes"),
                      "transcript": r.get("transcripts"), "logs": r.get("logs"), "exit": r.get("exit"),
                      "state": r.get("state"), "vtimes": r.get("vtimes"), "cli": r.get("cli"),
-                     "captured": r.get("captured")}}
+                     "captured": r.get("captured"),
+                     # Each raw id_token's sha256 in order (replayed exactly),
+                     # the .p12 / id_token checks' results, and a proxy
+                     # scenario's framing digits and Content-Lengths as sent.
+                     "id_tokens": r.get("id_tokens"), "checks": r.get("checks"),
+                     "exact": None if r.get("vault_cl_exact") is None else {
+                         "framing": (a.get("exact") or {}).get("framing"),
+                         "content_length": (a.get("exact") or {}).get("content_length"),
+                         "vault_content_length": r["vault_cl_exact"]}}}
 
 
-def write_scanned(path, obj, what, forms):
-    text = json.dumps(obj, indent=1, ensure_ascii=False, sort_keys=True, default=str) + "\n"
-    if fx.scan(text.encode("utf-8", "surrogateescape"), forms):
+def dump(obj):
+    return json.dumps(obj, indent=1, ensure_ascii=False, sort_keys=True, default=str) + "\n"
+
+
+def write_scanned(path, obj, what, forms, secrets):
+    """The UN-redacted object scanned for every secret form first (a hit
+    fails the run and nothing is written); only then redacted and written."""
+    if fx.scan(dump(obj).encode("utf-8", "surrogateescape"), forms):
         say("FAIL secret scan: the %s carries a secret marker; not written" % what)
         return False
-    Path(path).write_text(text, encoding="utf-8", errors="surrogateescape")
+    Path(path).write_text(dump(redact_obj(obj, secrets)), encoding="utf-8", errors="surrogateescape")
     return True
+
+
+def shard_of(name, n):
+    """The leg (1..n) of a scenario: a stable hash of its name alone, so
+    every scenario lands in exactly one leg whatever the corpus order."""
+    return int(hashlib.sha256(("enroll-diff-shard:" + name).encode("utf-8", "surrogateescape")).hexdigest()[:16],
+               16) % n + 1
+
+
+def corpus_digest(names):
+    """{corpus_sha256, corpus_count} of a set of scenario names (sorted,
+    newline-joined): what the merge checks the legs' union against."""
+    names = sorted(names)
+    h = hashlib.sha256("\n".join(names).encode("utf-8", "surrogateescape")).hexdigest()
+    return {"corpus_sha256": h, "corpus_count": len(names)}
 
 
 def load_scenarios(path, seed):
@@ -1493,6 +1686,7 @@ def main():
     ap.add_argument("--accepted", default=str(ROOT / "enroll" / "tests" / "vectors" / "accepted"))
     ap.add_argument("--only", help="run only the scenarios whose name matches this regex")
     ap.add_argument("--scenarios", default=str(HERE / "scenarios.py"))
+    ap.add_argument("--shard", help="I/N: run only the scenarios whose name hashes to leg I of N (shard_of)")
     a = ap.parse_args()
     go_bin, rust_bin = os.path.abspath(a.go), os.path.abspath(a.rust)
     run_id = os.environ.get("GITHUB_RUN_ID", "local")
@@ -1510,7 +1704,7 @@ def main():
                 vaults[side] = v
                 if len(v[2]) >= 8:
                     _forms.update(fx.marker_forms([v[2]]))
-    except (HarnessError, OSError, ValueError) as e:
+    except (HarnessError, OSError, ValueError, TypeError, AttributeError) as e:
         say("FAIL precondition: %s" % e)
         return 1
     scens, coverage = load_scenarios(a.scenarios, a.seed)
@@ -1521,6 +1715,16 @@ def main():
     if a.only:
         rx = re.compile(a.only)
         scens = [s for s in scens if rx.search(s["name"])]
+    shard = None
+    if a.shard:
+        m = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", a.shard)
+        if not m or int(m.group(1)) > int(m.group(2)):
+            say("FAIL precondition: --shard is I/N with 1 <= I <= N")
+            return 1
+        i, n = int(m.group(1)), int(m.group(2))
+        shard = dict(corpus_digest(s["name"] for s in scens), index=i, count=n)
+        scens = [s for s in scens if shard_of(s["name"], n) == i]
+        say("note: shard %d/%d: %d of the corpus's %d scenarios" % (i, n, len(scens), shard["corpus_count"]))
     if not scens:
         say("FAIL zero scenarios run")
         return 1
@@ -1537,6 +1741,10 @@ def main():
     report = {"run_id": run_id, "seed": a.seed, "go": bin_id(go_bin), "rust": bin_id(rust_bin),
               "coverage": coverage, "scenarios": []}
     export = {"version": EXPORT_VERSION, "run_id": run_id, "seed": a.seed, "scenarios": [], "steps": []}
+    if shard:
+        # One leg's partial export (and report): enroll-diff-merge.py joins
+        # the legs and checks the corpus is covered exactly once.
+        report["shard"] = export["shard"] = shard
     counts = {"scenarios": 0, "steps": 0, "allow": 0, "deny": 0, "accepted": {}, "failed_steps": 0,
               "failed_scenarios": 0}
     secrets = list(FIX.values()) + [v[2] for v in vaults.values()]
@@ -1599,10 +1807,10 @@ def main():
             else:
                 setup["approle_lens"] = [len(vaults["rust"][1]), len(vaults["rust"][2])]
             shas, lens = export_bindings(rust["binder"])
-            export["scenarios"].append({"name": scen["name"], "clock": scen["_clock"], "setup": jsonable(setup),
+            export["scenarios"].append({"name": scen["name"], "clock": scen["_clock"], "setup": fix_refs(jsonable(setup)),
                                         "settle": scen.get("settle", DEFAULT_SETTLE),
                                         "rust_seed": "enroll-diff:%s:%s" % (a.seed, scen["name"]),
-                                        "bindings": shas, "lens": lens})
+                                        "prebound": prebound(scen), "bindings": shas, "lens": lens})
     finally:
         world.close()
     for p in pins:
@@ -1611,15 +1819,13 @@ def main():
     counts["failed_scenarios"] = len(failed)
     report["counts"] = export["counts"] = counts
     forms = set(_forms)
-    if a.report and not write_scanned(a.report, redact_obj(report, secrets), "report", forms):
+    if a.report and not write_scanned(a.report, report, "report", forms, secrets):
         failed.append("<report>")
     if a.export:
         if failed:
             say("export not written: the run failed")
-        else:
-            exp = redact_obj(export, secrets)
-            if not write_scanned(a.export, exp, "export", forms):
-                failed.append("<export>")
+        elif not write_scanned(a.export, export, "export", forms, secrets):
+            failed.append("<export>")
     took = time.monotonic() - t0
     if _leaked:
         failed.append("<output>")

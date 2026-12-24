@@ -22,19 +22,58 @@ Set-Cookie, an XML token: accepted/keycloak_transcript.json, user ruling
 cases pinned by that file, so a live difference on them is never
 accepted by the harness.
 
+The token endpoint checks the client's credentials as Keycloak does:
+Basic auth (`portcullis-enroll:<secret>`, gocloak's form) when given, else
+a form client_secret; anything but the fixture secret (KC_SECRET) is
+Keycloak's 401 invalid-client answer. The admin calls need exactly the
+issued token.
+
 Recorded per request: method, target, the Authorization scheme only
-(Basic / Bearer / none: never the credentials), the content type and the
-body (a form body's client_secret replaced by its presence; the PUT's
-JSON as is: it holds the id and the actions only).
+(Basic / Bearer / none: never the credentials), whether each credential
+was the expected one (client_secret_ok, basic_auth_ok: None when not
+sent; auth_ok: the Bearer was exactly the issued token or the Basic auth
+the client's), the content type and the body (a form body's
+client_secret replaced by its presence; the PUT's JSON as is: it holds
+the id and the actions only).
 """
+import base64
+import binascii
 import json
 import threading
 import urllib.parse
 
-from fixtures import HttpFake, KC_PORT, KC_TOKEN
+from fixtures import HttpFake, KC_PORT, KC_SECRET, KC_TOKEN
 
 REALM = "/admin/realms/portcullis/users"
 TOKEN = "/realms/portcullis/protocol/openid-connect/token"
+CLIENT_ID = "portcullis-enroll"
+# Keycloak 26's answer to a wrong or missing client credential.
+BAD_CLIENT = {"error": "unauthorized_client", "error_description": "Invalid client or Invalid client credentials"}
+
+
+def credentials(req):
+    """(basic_auth_ok, client_secret_ok): whether the Basic auth / the form
+    client_secret was the client's fixture credential; None when not sent."""
+    auth = req.header("Authorization")
+    basic = None
+    if auth is not None and auth.split(" ", 1)[0] == "Basic":
+        try:
+            raw = base64.b64decode(auth.split(" ", 1)[1] if " " in auth else "", validate=True).decode("latin-1")
+        except (binascii.Error, ValueError):
+            raw = None
+        if raw is not None and ":" in raw:
+            cid, _, sec = raw.partition(":")
+            basic = urllib.parse.unquote_plus(cid) == CLIENT_ID and urllib.parse.unquote_plus(sec) == KC_SECRET
+        else:
+            basic = False
+    form = None
+    ct = req.header("Content-Type")
+    if ct and ct.startswith("application/x-www-form-urlencoded"):
+        got = [v for k, v in urllib.parse.parse_qsl(req.body.decode("latin-1"), keep_blank_values=True)
+               if k == "client_secret"]
+        if got:
+            form = len(got) == 1 and got[0] == KC_SECRET
+    return basic, form
 
 
 def default_users():
@@ -74,6 +113,9 @@ class FakeKeycloak(HttpFake):
             return {"raw": b"", "close": True}
         path, _, q = req.target.partition("?")
         if req.method == "POST" and path == TOKEN:
+            basic, form = credentials(req)
+            if not (basic if basic is not None else form):
+                return self._json(401, BAD_CLIENT, "Unauthorized")
             if mode == "token_401":
                 return self._json(401, {"error": "unauthorized_client"}, "Unauthorized")
             if mode == "token_500":
@@ -130,7 +172,9 @@ def record(entry):
         body = "&".join("%s=%s" % (k, "<present>" if k == "client_secret" else v) for k, v in pairs)
     else:
         body = body.decode("utf-8", "replace")
+    basic, form = credentials(req)
     return {"conn": entry["conn"], "method": req.method, "target": req.target, "auth": scheme,
-            "auth_ok": auth is not None and (KC_TOKEN in auth or scheme == "Basic"),
+            "auth_ok": auth == "Bearer " + KC_TOKEN or basic is True,
+            "basic_auth_ok": basic, "client_secret_ok": form,
             "headers": [k for k, _ in req.headers], "content_type": ct, "body": body,
             "status": entry["resp"].split(b" ", 2)[1].decode() if entry["resp"] else None}

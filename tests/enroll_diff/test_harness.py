@@ -10,6 +10,9 @@ runs one of:
   allow_diff   an extra field in the 201 of a Vault sign  -> fails (allow-side)
   deny_diff    another 404 text on a refused path         -> fails unless pinned
   leak         logs the Hub bearer (an RDSECRET marker)   -> the secret scan fails
+  leak_vault   / leak_kc / leak_answer: the bearer in a header to the fake
+               Vault, in a request to the fake Keycloak, in a 404 page
+                                                          -> the secret scan fails
   rust_denies  403 where Go signs (201 + a Vault call)    -> fails (allow-side)
 
 plus: a pin can never accept an allow-side diff, a filter that selects no
@@ -90,6 +93,8 @@ class H(BaseHTTPRequestHandler):
         if port == 8443 and self.path == "/healthz":
             return self.answer(200, "text/plain; charset=utf-8", "ok\n")
         text = "not found\n" if MODE == "deny_diff" else "nope\n"
+        if MODE == "leak_answer":
+            text = "nope " + API + "\n"
         return self.answer(404, "text/plain; charset=utf-8", text)
 
     def do_POST(self):
@@ -109,10 +114,17 @@ class H(BaseHTTPRequestHandler):
         if MODE == "rust_denies":
             return self.answer(403, "application/json", '{"error":"forbidden"}\n')
         c = http.client.HTTPConnection(VAULT, timeout=10)
-        c.request("PUT", "/v1/pki_int/sign/client-cert", body='{"common_name":"alice"}',
-                  headers={"Content-Type": "application/json"})
+        hdrs = {"Content-Type": "application/json"}
+        if MODE == "leak_vault":
+            hdrs["X-Leak"] = API
+        c.request("PUT", "/v1/pki_int/sign/client-cert", body='{"common_name":"alice"}', headers=hdrs)
         v = json.loads(c.getresponse().read())
         c.close()
+        if MODE == "leak_kc":
+            k = http.client.HTTPConnection(os.environ["KEYCLOAK_URL"].split("//", 1)[1], timeout=10)
+            k.request("GET", "/admin/realms/portcullis/users?exact=true&username=alice", headers={"X-Leak": API})
+            k.getresponse().read()
+            k.close()
         out = {"serial": v["data"]["serial_number"], "token": secrets.token_hex(16)}
         if MODE == "allow_diff":
             out["extra"] = 1
@@ -168,6 +180,14 @@ def scenarios(seed):
          "steps": [{"name": "token", "listener": "oidc",
                     "request": {"method": "POST", "target": "/oidc/token", "body": "x=1"}}]},
     ]
+'''
+
+# A step named with a marker: it reaches the report and the export only.
+MARKER_SCENARIOS = r'''
+def scenarios(seed):
+    return [{"name": "health", "clock": "2027-01-01T12:00:00Z", "vault": {"mode": "script", "answers": {}},
+             "steps": [{"name": "get_" + "RDSECRET" + "9", "listener": "public",
+                        "request": {"method": "GET", "target": "/healthz"}}]}]
 '''
 
 VECTORS = HERE.parents[1] / "enroll" / "tests" / "vectors"
@@ -238,7 +258,8 @@ PIN_404 = {"id": "selftest-404-text", "class": "selftest", "scenario": "^deny$",
            "why": "self-test: both refuse, only the page text differs"}
 # A pin over the allow-side step: must never be honoured.
 PIN_ALLOW = {"id": "selftest-allow", "class": "selftest", "scenario": "^sign$", "step": "^ok$",
-             "may_differ": ["headers", "body", "framing"], "why": "self-test: an allow pin is refused"}
+             "may_differ": ["headers", "body", "framing"], "rust": {"status": 403},
+             "why": "self-test: an allow pin is refused"}
 
 
 class HarnessSelfTest(unittest.TestCase):
@@ -255,8 +276,10 @@ class HarnessSelfTest(unittest.TestCase):
         cls.fakes = {}
         cls.check_scen = d / "selftest_check_scenarios.py"
         cls.check_scen.write_text(CHECK_SCENARIOS)
+        cls.marker_scen = d / "selftest_marker_scenarios.py"
+        cls.marker_scen.write_text(MARKER_SCENARIOS)
         for mode in ("go", "allow_diff", "deny_diff", "leak", "rust_denies", "cli_diff", "p12_diff", "jwt_badsig",
-                     "jwt_claims"):
+                     "jwt_claims", "leak_vault", "leak_kc", "leak_answer"):
             p = d / ("fake-%s.py" % mode)
             p12, tok, jwks = check_answers(mode)
             p.write_text(FAKE.replace("@PYTHON@", sys.executable).replace("@MODE@", mode)
@@ -274,10 +297,10 @@ class HarnessSelfTest(unittest.TestCase):
         (Path(d) / "harness.json").write_text(json.dumps({"about": "self-test pins", "pins": list(pins)}))
         return d
 
-    def harness(self, mode, *extra, accepted=None, scenarios=None):
+    def harness(self, mode, *extra, accepted=None, scenarios=None, go_mode="go"):
         d = tempfile.mkdtemp(dir=self.tmp.name)
         report, export = os.path.join(d, "report.json"), os.path.join(d, "export.json")
-        cmd = [sys.executable, "-I", str(RUN), "--go", self.fakes["go"], "--rust", self.fakes[mode],
+        cmd = [sys.executable, "-I", str(RUN), "--go", self.fakes[go_mode], "--rust", self.fakes[mode],
                "--scenarios", str(scenarios or self.scen), "--seed", "7", "--report", report, "--export", export,
                "--accepted", accepted or self.pins()]
         p = subprocess.run(cmd + list(extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
@@ -421,6 +444,77 @@ class HarnessSelfTest(unittest.TestCase):
         code, out, _, _ = self.harness("jwt_claims", scenarios=self.check_scen)
         self.assertNotEqual(code, 0, out)
         self.assertIn("allow-side diff: id_token", out)
+
+    def test_n_a_marker_in_a_vault_request_fails(self):
+        code, out, _, export = self.harness("leak_vault")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("secret scan: a marker in rust's vault request of step ok", out)
+        self.assertFalse(os.path.exists(export))
+
+    def test_o_a_marker_in_a_keycloak_request_fails(self):
+        code, out, _, _ = self.harness("leak_kc")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("secret scan: a marker in rust's keycloak request of step ok", out)
+
+    def test_p_a_marker_in_an_answer_fails(self):
+        code, out, _, _ = self.harness("leak_answer", "--only", "^deny$")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("secret scan: a marker in rust's the answer of step missing", out)
+
+    def test_q_a_marker_in_the_report_fails(self):
+        """The report is scanned before it is redacted: a marker that
+        reaches it (here a step's name) fails the run and is never written."""
+        code, out, report, export = self.harness("go", scenarios=self.marker_scen)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("FAIL secret scan: the report carries a secret marker", out)
+        self.assertFalse(os.path.exists(report))
+        self.assertFalse(os.path.exists(export))
+
+    def test_r_a_malformed_harness_json_exits_non_zero(self):
+        for text in ("{not json", json.dumps({"pins": "x"}), json.dumps({"pins": [dict(PIN_404, scenario="deny")]}),
+                     json.dumps({"pins": [dict(PIN_404, step="^missing")]}),
+                     json.dumps({"pins": [dict(PIN_404, rust={"body": "not found\n"})]}),
+                     json.dumps({"pins": [dict(PIN_404, rust={"status": 200, "body": "not found\n"})]})):
+            d = tempfile.mkdtemp(dir=self.tmp.name)
+            (Path(d) / "harness.json").write_text(text)
+            code, out, _, _ = self.harness("go", "--only", "^health$", accepted=d)
+            self.assertEqual(code, 1, (text, out))
+            self.assertIn("FAIL precondition", out)
+
+    def test_s_an_id_token_unverified_on_both_sides_fails(self):
+        code, out, _, _ = self.harness("jwt_badsig", scenarios=self.check_scen, go_mode="jwt_badsig")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("FAIL token/token", out)
+        self.assertIn("id_token unverified on go+rust", out)
+
+    def test_t_the_shards_cover_the_corpus_once(self):
+        names = []
+        for i in (1, 2, 3):
+            code, out, report, export = self.harness("go", "--shard", "%d/3" % i)
+            if code != 0:
+                self.assertIn("zero scenarios", out)
+                continue
+            exp = json.loads(Path(export).read_text())
+            self.assertEqual((exp["shard"]["index"], exp["shard"]["count"], exp["shard"]["corpus_count"]), (i, 3, 4))
+            names += [s["name"] for s in exp["scenarios"]]
+        self.assertEqual(sorted(names), ["cli", "deny", "health", "sign"])
+        code, out, _, _ = self.harness("go", "--shard", "4/3")
+        self.assertEqual(code, 1, out)
+
+    def test_u_the_export_carries_the_exact_replay_checks(self):
+        """id_tokens (each raw token's sha256, in order) and the checks;
+        exact is a proxy scenario's only (None here)."""
+        code, out, _, export = self.harness("go", scenarios=self.check_scen)
+        self.assertEqual(code, 0, out)
+        exp = json.loads(Path(export).read_text())
+        tok = [s for s in exp["steps"] if s["step"] == "token"][0]["rust"]
+        self.assertEqual(tok["id_tokens"], [__import__("hashlib").sha256(check_answers("go")[1].encode()).hexdigest()])
+        self.assertIs(tok["checks"]["id_token"]["verifies"], True)
+        self.assertIsNone(tok["exact"])
+        p12 = [s for s in exp["steps"] if s["step"] == "issue"][0]["rust"]
+        self.assertEqual(p12["id_tokens"], [])
+        self.assertIn("p12", p12["checks"])
+        self.assertEqual([s["prebound"] for s in exp["scenarios"]], [{}, {}])
 
     def test_h_no_scenario_selected_fails(self):
         code, out, _, _ = self.harness("go", "--only", "^no such scenario$")
@@ -600,6 +694,229 @@ class RunUnitTest(unittest.TestCase):
             self.assertEqual(k.users["alice"]["requiredActions"], [])
         finally:
             k.close()
+
+
+    def test_fake_keycloak_checks_the_client_credentials(self):
+        """The token endpoint answers 200 to the client's Basic auth or form
+        secret only, else Keycloak's 401; the record says which was right."""
+        import base64
+        import http.client
+        import fixtures as fx
+        from fake_keycloak import FakeKeycloak, BAD_CLIENT, record
+        k = FakeKeycloak(port=0)
+        port = k.sock.getsockname()[1]
+
+        def token(headers, body):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("POST", "/realms/portcullis/protocol/openid-connect/token", body=body,
+                      headers=dict(headers, **{"Content-Type": "application/x-www-form-urlencoded"}))
+            r = c.getresponse()
+            out = (r.status, json.loads(r.read()))
+            c.close()
+            return out, record(k.take()[-1])
+        basic = lambda cid, sec: {"Authorization": "Basic " + base64.b64encode(("%s:%s" % (cid, sec)).encode()).decode()}  # noqa: E731
+        try:
+            (st, doc), rec = token(basic("portcullis-enroll", fx.KC_SECRET), "grant_type=client_credentials")
+            self.assertEqual((st, doc["access_token"]), (200, fx.KC_TOKEN))
+            self.assertEqual((rec["basic_auth_ok"], rec["client_secret_ok"], rec["auth_ok"]), (True, None, True))
+            for h, body in ((basic("portcullis-enroll", fx.WRONG_BEARER), "grant_type=client_credentials"),
+                            (basic("other", fx.KC_SECRET), "grant_type=client_credentials"),
+                            ({}, "grant_type=client_credentials"),
+                            ({}, "grant_type=client_credentials&client_secret=" + fx.WRONG_BEARER),
+                            # Basic wins: a wrong Basic with a right form secret is refused.
+                            (basic("portcullis-enroll", "x"), "client_secret=" + fx.KC_SECRET)):
+                (st, doc), rec = token(h, body)
+                self.assertEqual((st, doc), (401, BAD_CLIENT), (h, body))
+                self.assertIs(rec["auth_ok"], False)
+            (st, _), rec = token({}, "grant_type=client_credentials&client_secret=" + fx.KC_SECRET)
+            self.assertEqual((st, rec["client_secret_ok"], rec["basic_auth_ok"]), (200, True, None))
+            self.assertNotIn(fx.KC_SECRET, json.dumps(rec))
+        finally:
+            k.close()
+
+    def req(self, method, target, headers, body=b""):
+        from fixtures import RawRequest
+        return RawRequest(1, method, target, headers, body, b"")
+
+    def test_request_scan_lets_each_expected_credential_through_at_its_place_only(self):
+        import base64
+        import fixtures as fx
+        r = self.rp
+        forms = set(fx.marker_forms(fx.FIXTURE_SECRETS)) | set(fx.marker_forms(["sid-0123456789-abcdef"]))
+        tok = "/realms/portcullis/protocol/openid-connect/token"
+        users = "/admin/realms/portcullis/users?exact=true&username=alice"
+        login = "/v1/auth/approle/login"
+        basic = "Basic " + base64.b64encode(("portcullis-enroll:" + fx.KC_SECRET).encode()).decode()
+        bearer = "Bearer " + fx.KC_TOKEN
+        lbody = b'{"role_id":"rid","secret_id":"sid-0123456789-abcdef"}'
+        sid = "sid-0123456789-abcdef"
+        ok = [("keycloak", self.req("POST", tok, [("Authorization", basic)], b"grant_type=client_credentials")),
+              ("keycloak", self.req("POST", tok, [], b"grant_type=x&client_secret=" + fx.KC_SECRET.encode())),
+              ("keycloak", self.req("GET", users, [("Authorization", bearer)])),
+              ("keycloak", self.req("PUT", "/admin/realms/portcullis/users/u1", [("Authorization", bearer)], b"{}")),
+              ("vault", self.req("PUT", login, [("Content-Length", "51")], lbody))]
+        for fake, q in ok:  # (a) the credential at its place
+            self.assertEqual(r.scan_request(fake, q, sid, forms), [], (fake, q.target, q.headers, q.body))
+        bad = [
+            # (b) the same credential elsewhere in that request
+            ("keycloak", self.req("POST", tok, [("Authorization", basic), ("X-Copy", basic)], b"")),
+            ("keycloak", self.req("POST", tok + "?s=" + fx.KC_SECRET, [("Authorization", basic)], b"")),
+            ("keycloak", self.req("POST", tok, [("Authorization", basic)], b"x=" + fx.KC_SECRET.encode())),
+            ("keycloak", self.req("GET", users, [("Authorization", bearer), ("Cookie", fx.KC_TOKEN)])),
+            ("vault", self.req("PUT", login, [("X-Sid", sid)], lbody)),
+            ("vault", self.req("PUT", login, [], b'{"secret_id":"%s","x":"%s"}' % (sid.encode(), sid.encode()))),
+            # (c) another marker at the credential's place
+            ("keycloak", self.req("POST", tok, [("Authorization", "Basic " + base64.b64encode(
+                ("portcullis-enroll:" + fx.WRONG_BEARER).encode()).decode())], b"")),
+            ("keycloak", self.req("GET", users, [("Authorization", "Bearer " + fx.API_SECRET)])),
+            ("vault", self.req("PUT", login, [], b'{"role_id":"r","secret_id":"%s"}' % fx.API_SECRET.encode())),
+            # (d) the right credential at the wrong endpoint
+            ("keycloak", self.req("GET", users, [("Authorization", "Bearer " + fx.KC_SECRET)])),
+            ("keycloak", self.req("POST", tok, [("Authorization", bearer)], b"")),
+            ("keycloak", self.req("GET", users, [("Authorization", basic)])),
+            ("vault", self.req("PUT", "/v1/pki_int/sign/client-cert", [], lbody)),
+            ("vault", self.req("PUT", login, [("Authorization", bearer)], b"")),
+            ("keycloak", self.req("PUT", login, [], lbody)),
+        ]
+        for fake, q in bad:
+            self.assertNotEqual(r.scan_request(fake, q, sid, forms), [], (fake, q.target, q.headers, q.body))
+
+    def test_proxy_scenarios_prebind_the_fixture_uuids_and_ssh_keys(self):
+        r = self.rp
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+        scen = {"name": "p", "vault": {"mode": "proxy"}, "keycloak": {"users": {
+            "zed": {"id": "22222222-bbbb-4bbb-8bbb-000000000001"}}},
+            "steps": [{"name": "a", "request": {"raw": "POST / HTTP/1.1\r\n\r\n{\"public_key\":\"%s x@y\"}" % key}}]}
+        pre = r.prebound(scen)
+        self.assertEqual(pre["FIXSSHKEY1"], key)
+        self.assertIn("22222222-bbbb-4bbb-8bbb-000000000001", pre.values())
+        self.assertIn("11111111-aaaa-4aaa-8aaa-000000000001", pre.values())
+        self.assertEqual(r.prebound(dict(scen, vault={"mode": "script"})), {})
+        b = r.Binder(dict(pre), 0.0, vault_times=True)
+        # Bound by value, not by order: another order of appearance gives
+        # the same text.
+        t = b.text('{"id":"22222222-bbbb-4bbb-8bbb-000000000001","k":"%s"}' % key)
+        self.assertIn('"id":"${FIXUUID', t)
+        self.assertIn("${FIXSSHKEY1}", t)
+        self.assertNotIn("${UUID1}", t)
+
+    def test_shard_of_partitions_the_corpus(self):
+        import scenarios
+        names = [s["name"] for s in scenarios.scenarios("1")]
+        for n in (1, 2, 4, 6):
+            legs = {i: [x for x in names if self.rp.shard_of(x, n) == i] for i in range(1, n + 1)}
+            got = [x for i in sorted(legs) for x in legs[i]]
+            self.assertEqual(sorted(got), sorted(names), n)
+            self.assertEqual(len(got), len(set(got)), n)
+            self.assertTrue(all(legs.values()), n)
+        # Independent of the order: the same name, the same leg.
+        self.assertEqual([self.rp.shard_of(x, 4) for x in names],
+                         [self.rp.shard_of(x, 4) for x in reversed(names)][::-1])
+
+    def test_load_pins_refuses_unanchored_or_allowing_pins(self):
+        base = dict(PIN_404)
+        for bad in (dict(base, scenario="deny"), dict(base, step="missing$"), dict(base, step="^missing\\$"),
+                    dict(base, rust={"body": "x"}), dict(base, rust={"status": 399}),
+                    dict(base, rust={"status": "404"}), dict(base, scenario="^(unclosed$")):
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "harness.json").write_text(json.dumps({"pins": [bad]}))
+                with self.assertRaises(self.rp.HarnessError, msg=bad):
+                    self.rp.load_pins(d)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "harness.json").write_text(json.dumps({"pins": [base]}))
+            self.assertEqual(len(self.rp.load_pins(d)), 1)
+
+
+MERGE = HERE.parents[1] / ".github" / "ci" / "enroll-diff-merge.py"
+
+
+class MergeUnitTest(unittest.TestCase):
+    """.github/ci/enroll-diff-merge.py: the legs' partial exports joined
+    into the one export diff_fixed.rs reads, failing closed."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("enroll_diff_merge", MERGE)
+        cls.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.m)
+        cls.rp = load_run()
+
+    def legs(self, names=("a", "b", "c", "d", "e"), n=2):
+        out = []
+        dig = self.rp.corpus_digest(names)
+        for i in range(1, n + 1):
+            mine = [x for x in names if self.rp.shard_of(x, n) == i]
+            steps = [{"scenario": x, "step": s, "kind": s, "rust": {}} for x in mine for s in ("start", "stop")]
+            out.append({"version": 1, "run_id": "r1", "seed": "5", "shard": dict(dig, index=i, count=n),
+                        "scenarios": [{"name": x} for x in mine], "steps": steps,
+                        "counts": {"scenarios": len(mine), "steps": len(steps), "allow": 0, "deny": len(steps),
+                                   "accepted": {}, "failed_steps": 0, "failed_scenarios": 0}})
+        return out
+
+    def test_a_good_merge(self):
+        legs = self.legs()
+        doc = self.m.merge(legs)
+        self.assertNotIn("shard", doc)
+        self.assertEqual(sorted(s["name"] for s in doc["scenarios"]), ["a", "b", "c", "d", "e"])
+        self.assertEqual(doc["counts"]["scenarios"], 5)
+        self.assertEqual(doc["counts"]["steps"], 10)
+        self.assertEqual(doc["counts"]["deny"], 10)
+        self.assertEqual((doc["version"], doc["run_id"], doc["seed"]), (1, "r1", "5"))
+        self.assertEqual(sorted(doc), ["counts", "run_id", "scenarios", "seed", "steps", "version"])
+
+    def test_a_missing_leg_fails(self):
+        with self.assertRaises(self.m.MergeError):
+            self.m.merge(self.legs()[:1])
+
+    def test_a_duplicated_scenario_fails(self):
+        legs = self.legs()
+        legs[1]["scenarios"].append(legs[0]["scenarios"][0])
+        legs[1]["counts"]["scenarios"] += 1
+        with self.assertRaises(self.m.MergeError):
+            self.m.merge(legs)
+        legs = self.legs()
+        with self.assertRaises(self.m.MergeError):
+            self.m.merge(legs + [legs[0]])
+
+    def test_a_count_mismatch_fails(self):
+        for k in ("scenarios", "steps"):
+            legs = self.legs()
+            legs[0]["counts"][k] += 1
+            with self.assertRaises(self.m.MergeError, msg=k):
+                self.m.merge(legs)
+
+    def test_another_corpus_or_run_fails(self):
+        legs = self.legs()
+        legs[0]["scenarios"].pop()
+        legs[0]["steps"] = [s for s in legs[0]["steps"] if s["scenario"] in {x["name"] for x in legs[0]["scenarios"]}]
+        legs[0]["counts"].update(scenarios=len(legs[0]["scenarios"]), steps=len(legs[0]["steps"]))
+        with self.assertRaises(self.m.MergeError):
+            self.m.merge(legs)
+        for k, v in (("run_id", "r2"), ("seed", "6"), ("version", 2)):
+            legs = self.legs()
+            legs[1][k] = v
+            with self.assertRaises(self.m.MergeError, msg=k):
+                self.m.merge(legs)
+        legs = self.legs()
+        del legs[1]["shard"]
+        with self.assertRaises(self.m.MergeError):
+            self.m.merge(legs)
+
+    def test_files_round_trip_gzipped(self):
+        import gzip
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for i, leg in enumerate(self.legs()):
+                p = Path(d, "leg%d.json.gz" % i)
+                p.write_bytes(gzip.compress(json.dumps(leg).encode()))
+                paths.append(str(p))
+            out = Path(d, "full.json.gz")
+            rep = Path(d, "report.json")
+            code = self.m.main(["--out", str(out), "--report-out", str(rep)] + paths)
+            self.assertEqual(code, 0)
+            doc = json.loads(gzip.decompress(out.read_bytes()))
+            self.assertEqual(doc["counts"]["scenarios"], 5)
+            self.assertEqual(self.m.main(["--out", str(out), "--report-out", str(rep)] + paths[:1]), 1)
 
 
 class ExchangeUnitTest(unittest.TestCase):
@@ -928,6 +1245,15 @@ class GeneratorsUnitTest(unittest.TestCase):
         self.assertEqual(json.dumps(self.c1.out, sort_keys=True), json.dumps(self.c1b.out, sort_keys=True))
         self.assertNotEqual(json.dumps(self.c1.out, sort_keys=True), json.dumps(self.c2.out, sort_keys=True))
 
+    def test_each_family_differs_per_seed(self):
+        """Every family picks other cases under another seed (none is the
+        same list cut by the budget whatever the seed)."""
+        def fam(c, f):
+            return json.dumps([s["steps"] for s in c.out if s["name"].split(":")[1] == f], sort_keys=True)
+        for f in self.g.CAPS:
+            self.assertTrue(fam(self.c1, f) != "[]", f)
+            self.assertNotEqual(fam(self.c1, f), fam(self.c2, f), f)
+
     def test_capped(self):
         for fam, n in self.one.items():
             cap = self.g.CAPS[fam]
@@ -966,6 +1292,9 @@ class GeneratorsUnitTest(unittest.TestCase):
         self.assertTrue(any(n.startswith("gen:cop:") for n in names))
         self.assertEqual(len(names), len(set(names)))
         self.assertIn("gen.bodies", scenarios.coverage("1"))
+        # flow:invite never calls Vault after its login: scripted, compared exactly.
+        flow = [s for s in scenarios.scenarios("1") if s["name"] == "flow:invite"][0]
+        self.assertEqual(flow["vault"]["mode"], "script")
 
 
 def doc_key_d():
