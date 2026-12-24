@@ -20,16 +20,17 @@ socket2 = "0.6.7"
 # user-approved RustCrypto set, 2026-12-22): RSA PKCS#1 v1.5 + PSS,
 # ECDSA P-256 / P-384 / P-521, Ed25519, and SHA-1 for CSRs (Go's
 # allowSHA1). Optional so the forwarder's copy pulls none of them.
-# rsa is verify-only: RUSTSEC-2023-0071 (Marvin) concerns private-key
-# operations, which gocompat never does.
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
-p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
-p521 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
-rsa = { version = "0.9", default-features = false, features = ["std"], optional = true }
+# The RustCrypto generation on crypto-bigint 0.7 (p256 / p384 / p521 0.14,
+# rsa 0.10, sha1 / sha2 0.11, signature 3). rsa 0.10 is outside the range
+# of RUSTSEC-2023-0071 (Marvin), and gocompat is verify-only anyway.
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"], optional = true }
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"], optional = true }
+p521 = { version = "=0.14.1", default-features = false, features = ["ecdsa", "std"], optional = true }
+rsa = { version = "=0.10.0", default-features = false, features = ["std"], optional = true }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"], optional = true }
-sha1 = { version = "0.10", default-features = false, optional = true }
-sha2 = { version = "0.10", optional = true }
-signature = { version = "2", optional = true }
+sha1 = { version = "=0.11.0", default-features = false, optional = true }
+sha2 = { version = "=0.11.3", optional = true }
+signature = { version = "=3.0.0", optional = true }
 
 [features]
 x509 = ["dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:ed25519-dalek", "dep:sha1", "dep:sha2", "dep:signature"]
