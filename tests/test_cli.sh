@@ -1986,10 +1986,10 @@ ENE="$WORK/enexec"; mkdir -p "$ENE/scripts" "$ENE/.github/ci" "$ENE/tests/e2e"
   printf '%s\n' 'docker compose exec -T enroll wget -q -O - http://127.0.0.1:8445/oidc/jwks' 'rt_exec enroll -- cat /etc/group-gate/map.conf'
   printf '%s\n' 'rt_exec enroll -- enroll invite alice' 'dc exec -T enroll /usr/local/bin/enroll healthcheck' 'docker exec portcullis-enroll-1 sh -c x'
   printf '%s\n' 'kube_ctl -n "$ns" exec deploy/enroll -c enroll -- wget -q x' 'kubectl exec deploy/enroll -- enroll invite bob'
-  printf '%s\n' 'exec python3 -I .github/ci/enroll-diff-merge.py --out enroll-diff-export.json.gz' 'docker compose exec -T enroll-go wget -q x' 'dc exec -T hub cat /run/secrets/portcullis-enroll/x'
+  printf '%s\n' 'exec python3 -I .github/ci/enroll-report.py --out enroll-report.json.gz' 'docker compose exec -T enroll-go wget -q x' 'dc exec -T hub cat /run/secrets/portcullis-enroll/x'
 } > "$ENE/.github/ci/a.sh"
 printf 'K("-n", NS, "exec", "deploy/enroll", "-c", "enroll", "--", "cat", "/x")\ndexec("web-1", "portcullis", "host", "enroll", "--service", "none")\n' > "$ENE/tests/e2e/b.py"
-expect_eq "the enroll-exec guard catches wget / cat / sh in compose, docker, rt_exec, kubectl and argv lists (not enroll …, enroll-go, enroll-diff, the portcullis CLI's enroll verb)" \
+expect_eq "the enroll-exec guard catches wget / cat / sh in compose, docker, rt_exec, kubectl and argv lists (not enroll …, enroll-go, enroll-report, the portcullis CLI's enroll verb)" \
   "$(svc_exec_cmds "$ENE" enroll | paste -sd' ' -)" ".github/ci/a.sh:1: wget .github/ci/a.sh:2: cat .github/ci/a.sh:5: sh .github/ci/a.sh:6: wget tests/e2e/b.py:1: cat"
 expect_eq "enroll's healthcheck is exactly [CMD, /usr/local/bin/enroll, healthcheck] in compose and the chart, no wget / shell probe" \
   "$(svc_health "$ROOT_DIR" enroll)" ""

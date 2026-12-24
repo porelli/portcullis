@@ -14,7 +14,7 @@
 //! refuses both key types before any signature check anyway.
 //!
 //! Pinned by the Go oracle vectors `tests/vectors/x509_csr.json` and
-//! `x509_cert.json` (generator `x509`, enroll/oracle_x509_test.go).
+//! `x509_cert.json` (generator `x509`, enroll's deleted oracle_x509_test.go).
 
 pub(crate) mod asn1;
 mod asn1time;

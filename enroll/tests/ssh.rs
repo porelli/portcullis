@@ -2,7 +2,7 @@
 //! sockets (a fake backend for the HTTP checks, a fake SSH Vault that signs
 //! with a fresh Ed25519 CA for the Vault-side ones), the Hub's shared
 //! vectors (testdata/ssh_vectors.json, a byte copy), and the Go oracle's
-//! vectors (tests/vectors/ssh.json, enroll/oracle_ssh_test.go, seed 1):
+//! vectors (tests/vectors/ssh.json, enroll's deleted oracle_ssh_test.go, seed 1):
 //! `sshRoundRoleTTL`'s edges, `verifyEd25519Strict`, `checkSignedCert`
 //! and per route scenario the raw request, Vault's requests, the whole
 //! answer and the log, byte for byte.

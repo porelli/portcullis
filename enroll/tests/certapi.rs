@@ -1,6 +1,6 @@
 //! The certificate API frame and the certificates listing (src/certapi):
 //! Go's certapi_test.go / main_test.go frame tests ported over real
-//! sockets, and the Go oracle's vectors (enroll/oracle_certapi_test.go,
+//! sockets, and the Go oracle's vectors (enroll's deleted oracle_certapi_test.go,
 //! seed 1): `action_user` (actionUser over the Unicode corpus and
 //! validateCSR's email EqualFold), `clip_text`, `cert_api` (the frame:
 //! every answer, log line and operation call byte for byte) and

@@ -1423,7 +1423,7 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: portcullis
-      # One-time invite links (enroll/invite.go): public, no forward-auth
+      # One-time invite links (enroll/src/invite/): public, no forward-auth
       # (the user has no passkey yet). The only router on enroll.<domain>
       # (contract §5 "Core routers"): any other path there gets Traefik's
       # 404. Only /invite/* reaches enroll this way; the token / JWKS
@@ -1439,7 +1439,7 @@ services:
     volumes:
       - ./secrets/enroll:/run/secrets/portcullis-enroll:ro
       # Core-console groups (auth, hub, directory, ... entries): the Hub's
-      # invite API refuses their members like lldap_admin's (enroll/invite.go).
+      # invite API refuses their members like lldap_admin's (enroll/src/invite/).
       - ./group-gate/group-gate-map.conf:/etc/group-gate/map.conf:ro
     depends_on:
       vault:

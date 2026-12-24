@@ -8,11 +8,12 @@
     clippy::string_slice
 )]
 
-//! diffharness_test.go's port: the `test-hooks` file clock (ruling E3 /
-//! E3a) reaches every clock `start_state` wires and the Keycloak token
-//! cache, re-read on every call; a missing or malformed file is fatal.
-//! Also the seeded random stream the harness's Rust run and the replay
-//! share (`enroll::rng`, test-hooks only).
+//! The port of the deleted diffharness_test.go: the `test-hooks` file
+//! clock (ruling E3 / E3a) reaches every clock `start_state` wires and the
+//! Keycloak token cache, re-read on every call; a missing or malformed
+//! file is fatal. Also the seeded random stream (`enroll::rng`, test-hooks
+//! only). Both are what tests/diff_fixed.rs replays with, so these test
+//! the Rust hooks alone (no Go, no harness).
 
 mod support;
 
@@ -219,9 +220,7 @@ fn diffharness_clock_fatal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Without the harness mode (feature `diffharness` off: the crate's own
-/// tests), test-hooks with no clock file named keeps the real clock.
-#[cfg(not(feature = "diffharness"))]
+/// With no clock file named, test-hooks keeps the real clock.
 #[test]
 fn diffharness_off_keeps_real_clock() {
     let _g = serial();
@@ -232,77 +231,6 @@ fn diffharness_off_keeps_real_clock() {
         .duration_since(SystemTime::now())
         .unwrap_or_else(|e| e.duration());
     assert!(d < Duration::from_secs(5));
-}
-
-/// The harness mode (feature `diffharness`, what run.py, CI and
-/// diff_fixed.rs build with) refuses to run without a clock file, as Go's
-/// `-tags diffharness` init does: `diffharness: ENROLL_DIFF_CLOCK_FILE must
-/// be set`, exit 1, for every subcommand and an empty value alike; and a
-/// clock made in-process with nothing named is the same fatal.
-#[cfg(feature = "diffharness")]
-#[test]
-fn diffharness_mode_requires_clock_file() {
-    let stamped = |err: &str| {
-        let b = err.as_bytes();
-        b.len() > 20
-            && b[..19].iter().enumerate().all(|(i, c)| match i {
-                4 | 7 => *c == b'/',
-                10 => *c == b' ',
-                13 | 16 => *c == b':',
-                _ => c.is_ascii_digit(),
-            })
-            && &err[19..] == " diffharness: ENROLL_DIFF_CLOCK_FILE must be set\n"
-    };
-    for (args, val) in [
-        (&[][..], None),
-        (&[][..], Some("")),
-        (&["healthcheck"][..], None),
-        (&["invite", "list"][..], None),
-    ] {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_enroll"));
-        c.args(args).env_remove("ENROLL_DIFF_CLOCK_FILE");
-        if let Some(v) = val {
-            c.env("ENROLL_DIFF_CLOCK_FILE", v);
-        }
-        // A binary that starts serving instead must fail the test, not hang it.
-        let mut child = c
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let end = std::time::Instant::now() + Duration::from_secs(20);
-        while child.try_wait().unwrap().is_none() {
-            if std::time::Instant::now() > end {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("{args:?} {val:?}: still running without a clock file");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let out = child.wait_with_output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{args:?} {val:?}: {err}");
-        assert!(stamped(&err), "{args:?} {val:?}: {err:?}");
-        assert!(out.stdout.is_empty());
-    }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "diffharness_clock_fatal_child",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env("ENROLL_DIFF_CLOCK_CHILD", "1")
-        .env_remove("ENROLL_DIFF_CLOCK_FILE")
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert!(
-        err.contains("diffharness: ENROLL_DIFF_CLOCK_FILE must be set\n"),
-        "{err:?}"
-    );
 }
 
 /// The seeded stream: the same seed draws the same bytes (the invite key,

@@ -14,31 +14,10 @@ finds it: it goes to the controller first.
 | `keycloak_transcript.json` | `tests/keycloak.rs` | the Keycloak client's recorded cases, the five `go_allows: true` exceptions included |
 | `ldap_transcript.json` | `tests/ldap.rs` | `dir_url_4` / `dir_url_5` (D13) |
 | `vault_transcript.json` | `tests/vault.rs` | `redirect_userinfo_then_403` |
-| `harness.json` | `tests/enroll_diff/run.py --accepted` | the live differential harness's pins |
 
-## harness.json
+## The live harness (deleted)
 
-The format is run.py's: `{"pins": [{id, class, scenario, step, may_differ,
-go, rust, why}]}`.
-
-- `scenario` and `step` are anchored regexes.
-- `may_differ` is a subset of {status, body, headers, framing, end, logs,
-  shapes, exit, extra}. A transcript can never be listed.
-- `go` / `rust` give each side's answer ({status, body, end, framing,
-  logs}). Rust's status must be named and must be a refusal (≥ 400).
-- run.py refuses a malformed pin before anything runs. It never honours a
-  pin on an allow-side step. `test_harness.py` (`PinsUnitTest`) checks that
-  every pin of this file is anchored, names Rust's refusal, and fails on
-  allow-side steps (an answer below 400 on either side, or a refusal with
-  a side effect).
-
-**`harness.json` holds no pin today.** None of the listed classes can reach
-the harness at request level: the corpus (`tests/enroll_diff/scenarios.py`)
-and the seeded generators (`tests/enroll_diff/generators.py`) never reach
-one. A dead pin would only hide a later difference, so each class is
-recorded below with the reason instead. If a run ever shows one of these
-classes at a step, its pin goes here, as narrow as the step allows, once
-the controller has reviewed it.
+The differential harness (`tests/enroll_diff/`, deleted with the Go code in Task 23) read its pins from `harness.json`, which never held one: none of the classes below reached it at request level, so each is recorded here with the reason instead. Its last green run is the fixed export `tests/fixed/diff_fixed.json.gz` (`tests/diff_fixed.rs`, 0 accepted deny-side steps).
 
 ## The classes, and why each isn't a harness pin
 

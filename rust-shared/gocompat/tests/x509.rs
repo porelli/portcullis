@@ -1,6 +1,6 @@
 //! gocompat::x509 against Go 1.27.4 crypto/x509: the oracle vectors
 //! `x509_csr.json` / `x509_cert.json` (generator `x509`,
-//! enroll/oracle_x509_test.go) and x509.go's signature table.
+//! enroll's deleted oracle_x509_test.go) and x509.go's signature table.
 //!
 //! Every summary is rebuilt from the Rust API exactly as the generator's
 //! `xcsrSummary` / `xcertSummary` build it from Go's structs. The one

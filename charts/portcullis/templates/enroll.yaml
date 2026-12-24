@@ -1,6 +1,6 @@
 {{- /* enroll (compose: enroll): setup links, certificate API. One replica
 in HA too: its invites, redemptions, sign-in codes and IdP signing key
-live in its memory (enroll/invite.go), so a second replica would refuse
+live in its memory (enroll/src/invite/), so a second replica would refuse
 links the first made (a Task 19 concern: shared state first). */ -}}
 {{- $s := dict
   "name" "enroll" "uid" .Values.uids.enroll "gid" .Values.uids.enroll "pin" true

@@ -15,7 +15,7 @@
 # ported in part: `PARTIAL (Task N: what is missing)`) is listed; with
 # --strict (or PORTING_STRICT=1) each one fails — CI switches to strict
 # once every task is in (Task 20).
-# CI enroll-rust (enroll); later wg (the forwarder's Go is gone).
+# CI: later wg (the forwarder's and enroll's Go are gone).
 set -euo pipefail
 strict="${PORTING_STRICT:-0}"
 if [ "${1:-}" = "--strict" ]; then

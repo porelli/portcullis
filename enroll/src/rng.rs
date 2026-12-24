@@ -4,8 +4,9 @@
 //!
 //! Production is the OS CSPRNG (`getrandom`) and nothing else. Only the
 //! `test-hooks` build (debug only, lib.rs) can replace it with a seeded
-//! stream, so that the differential harness's Rust run and its replay
-//! (`tests/diff_fixed.rs`) draw the same bytes in the same order: the
+//! stream, so that the replay (`tests/diff_fixed.rs`) draws the bytes the
+//! differential harness's Rust run drew (before it was deleted with the Go
+//! code), in the same order: the
 //! environment variable `ENROLL_DIFF_RNG_SEED` (read once, at the first
 //! draw) or [`test_hooks::seed`]. The stream is SHA-256 in counter mode
 //! over a key derived from the seed; it is never in a release build.

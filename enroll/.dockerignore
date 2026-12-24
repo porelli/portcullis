@@ -1,11 +1,8 @@
 # The image builds from Cargo.*, rust-toolchain.toml, src/, web/ and
-# rust-vendor/ (Dockerfile). Ignore what it never copies: the Go code
-# (kept until it is deleted, never in the image), the tests and vectors.
+# rust-vendor/ (Dockerfile). Ignore what it never copies: the tests and
+# vectors.
 target/
 rust-vendor/*/target/
 rust-vendor/*/tests/
-*.go
-go.mod
-go.sum
 tests/
 testdata/

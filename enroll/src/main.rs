@@ -8,9 +8,6 @@ use enroll::gocompat::log;
 use enroll::server;
 
 fn main() {
-    // Go's `-tags diffharness` init, before any subcommand.
-    #[cfg(feature = "diffharness")]
-    enroll::vault_auth::test_hooks::start_check();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let code = match cli::command(&args) {
         Command::Invite => {

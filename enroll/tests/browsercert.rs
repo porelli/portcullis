@@ -4,7 +4,7 @@
 //! halves of the frame and YubiKey tests (TestCertAPIProtectedNames,
 //! TestCertificatesBothMountsKinds, TestSignedKeyMatchesCSR,
 //! TestSignOnRefusesVaultLies), and the Go oracle's vectors
-//! (enroll/oracle_browsercert_test.go, seed 1): go-pkcs12 v0.8.0
+//! (enroll's deleted oracle_browsercert_test.go, seed 1): go-pkcs12 v0.8.0
 //! Modern2023's bytes for a fixed random stream and its ASN.1 tree
 //! (`pkcs12_tree.json`), Go's CSR (`browser_csr.json`), the password
 //! mapping (`browser_password.json`) and the file name

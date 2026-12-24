@@ -9,7 +9,7 @@
 )]
 
 //! csr.rs against Go: `validateCSR` over the hostile corpus
-//! `validate_csr.json` (oracle generator `x509`, enroll/oracle_x509_test.go:
+//! `validate_csr.json` (oracle generator `x509`, enroll's deleted oracle_x509_test.go:
 //! every key × signature algorithm, broken signatures, hostile SPKIs and
 //! subjects, SANs, PEM framing), and the ports of main_test.go's
 //! TestValidateCSR / TestCSRKeyTypes and certapi_test.go's

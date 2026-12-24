@@ -1,4 +1,4 @@
-# Least-privilege policy for enroll (enroll/main.go).
+# Least-privilege policy for enroll (enroll/src/).
 # Attached to the `portcullis-enroll` AppRole by ./portcullis vault init.
 #
 # enroll works on both CAs of the internal certificate authority: pki_int
@@ -153,7 +153,8 @@ path "pki_node/crl/rotate" {
 # certificates over 12 h.
 #
 # What a stolen enroll token can still do on a role (security review,
-# checked live on Vault 2.2.1 by TestLiveSSHVault):
+# checked live on Vault 2.2.1 by TestLiveSSHVault, now
+# enroll/tests/live_ssh_vault.rs):
 #   - allowed_users: NOT a fence for which principals. It is one
 #     comma-joined string and a policy glob sees only its start, so "s:*" /
 #     "sp:*" / "u:*" / "up:*" refuse just a bare "*" (Vault's "any

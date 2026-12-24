@@ -3,7 +3,7 @@
 //! self_test.go tests ported over real sockets against `FakePki` (the
 //! twin of Go's fakePKI), the halves of the frame tests that need the
 //! real operations, and the Go oracle's vectors (yubikey.json,
-//! enroll/oracle_yubikey_test.go, seed 1): per scenario the Vault
+//! enroll's deleted oracle_yubikey_test.go, seed 1): per scenario the Vault
 //! requests (method, URI, body), the whole answer and the log, byte for
 //! byte.
 

@@ -12,7 +12,7 @@
 # would add what the engine creates for every container (.dockerenv,
 # dev/console, etc/hosts, …), which says nothing about the image.
 # The binary carries neither ENROLL_DIFF_RNG_SEED nor ENROLL_DIFF_CLOCK_FILE
-# (no test-hooks / diffharness build). Last, rust-image-files.py on the
+# (no test-hooks build). Last, rust-image-files.py on the
 # same save: root-owned, not writable, nothing setuid / setgid, a static
 # ELF with an NX stack and full RELRO (group-gate/SECURITY.md "Container").
 # Fail closed: an unreadable save, manifest or layer is a failure.
@@ -76,16 +76,16 @@ for layer in "${layers[@]}"; do
 done
 [ "${bin_seen:-0}" = 1 ] || { echo "no layer holds usr/local/bin/enroll" >&2; exit 1; }
 
-# No test hook in the shipped binary (lib.rs refuses test-hooks and
-# diffharness in release builds; this checks the built bytes): neither the
-# harness's clock-file nor its RNG-seed variable name may be in it.
+# No test hook in the shipped binary (lib.rs refuses test-hooks in
+# release builds; this checks the built bytes): neither the
+# test hooks' clock-file nor RNG-seed variable name may be in it.
 mkdir "$tmp/bin"
 tar -xf "$tmp/image/$bin_layer" -C "$tmp/bin" "$bin_entry" \
   || { echo "cannot extract $bin_entry from $bin_layer" >&2; exit 1; }
 [ -s "$tmp/bin/$bin_entry" ] || { echo "extracted usr/local/bin/enroll is empty" >&2; exit 1; }
 for hook in ENROLL_DIFF_RNG_SEED ENROLL_DIFF_CLOCK_FILE; do
   if grep -aqF "$hook" "$tmp/bin/$bin_entry"; then
-    echo "enroll image binary carries a test hook ($hook): built with test-hooks / diffharness" >&2
+    echo "enroll image binary carries a test hook ($hook): built with test-hooks" >&2
     exit 1
   fi
 done

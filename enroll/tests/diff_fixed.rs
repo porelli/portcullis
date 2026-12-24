@@ -1,7 +1,8 @@
 //! The differential harness's export replayed in process (design "After
 //! Go is deleted: fixed-vector replay"; Task 19 part 4).
 //!
-//! `tests/enroll_diff/run.py --export` writes, per scenario, its set-up
+//! The harness's `run.py --export` (tests/enroll_diff/, deleted with the
+//! Go code in Task 23; this file needs none of it) wrote, per scenario, its set-up
 //! (env, files, the fakes, the AppRole ids, the clock, the Rust side's RNG
 //! seed and binding table as sha256s) and per step the request template,
 //! the clock, the step's own fake set-up and everything the Rust enroll
@@ -44,10 +45,9 @@
 //! never regenerated; `PINNED` pins its run id, counts and the sha256 of
 //! the .gz and of its JSON. It must be there: a missing or changed file
 //! fails — in the default suite too: this file needs only `test-hooks`,
-//! which the tests always get. A local or fresh export (plain or gzipped):
-//! `ENROLL_DIFF_FIXED=<file> cargo test --test diff_fixed` (PINNED not
-//! checked; set by .github/ci/enroll-diff.sh only, each leg replaying its
-//! own partial export; no workflow may set it).
+//! which the tests always get. The replay reads only that file: with the
+//! harness gone there is no other export to replay (the local-export
+//! override `ENROLL_DIFF_FIXED` went with it).
 
 #![cfg(feature = "test-hooks")]
 #![allow(
@@ -102,7 +102,7 @@ struct Pinned {
 }
 
 /// The committed export's pin (Task 22): CI run 51540905573's merged
-/// enroll-diff export, recompressed with `gzip -9 -n` (the JSON byte for
+/// differential-harness export, recompressed with `gzip -9 -n` (the JSON byte for
 /// byte the artifact's).
 const PINNED: Pinned = Pinned {
     run_id: "51540905573",
@@ -113,8 +113,8 @@ const PINNED: Pinned = Pinned {
 };
 
 /// The decompressed export's cap (main's ruling for Task 22): past it the
-/// replay fails, naming the cap. It MUST equal `.github/ci/enroll-diff-merge.py`'s
-/// `CAP` (the merge refuses a bigger export; test_harness.py checks both).
+/// replay fails, naming the cap (the harness's merge, deleted in Task 23,
+/// refused a bigger export with the same cap).
 const EXPORT_CAP: u64 = 512 * 1024 * 1024;
 
 /// The recorded `rust` keys of a step (run.py `export_step`): exactly
@@ -1777,11 +1777,6 @@ fn load_export(path: &Path, cap: u64) -> Result<(Vec<u8>, String), String> {
 }
 
 /// Replays a whole export: (scenarios, steps) replayed.
-fn replay(path: &Path) -> (usize, usize) {
-    let (_, text) = load_export(path, EXPORT_CAP).unwrap_or_else(|e| panic!("{e}"));
-    replay_text(&text)
-}
-
 fn replay_text(text: &str) -> (usize, usize) {
     let forms = marker_forms();
     assert!(
@@ -2077,11 +2072,6 @@ fn replay_keycloak_checks_the_client_credentials() {
 #[test]
 fn replay_diff_fixed() {
     let _g = serial();
-    if let Some(p) = std::env::var_os("ENROLL_DIFF_FIXED").filter(|p| !p.is_empty()) {
-        let (s, n) = replay(&PathBuf::from(&p));
-        println!("diff_fixed: PASS, {s} scenarios, {n} steps replayed from ENROLL_DIFF_FIXED (not the pinned export)");
-        return;
-    }
     let pin = &PINNED;
     let (gz, text) = load_export(Path::new(EXPORT), EXPORT_CAP).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(sha_bytes(&gz), pin.gz_sha256, "the committed .gz's sha256");

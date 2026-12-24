@@ -10,7 +10,7 @@
 
 //! The argv dispatch (main.go `main`, invite.go `runInviteCommand`): the
 //! refusals that never reach the network. Expected texts are Go 1.27.4's
-//! own output (enroll built from enroll/*.go, run on linux).
+//! own output (the Go enroll, since deleted, built and run on linux).
 
 use std::process::Command;
 

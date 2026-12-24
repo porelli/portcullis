@@ -16,9 +16,9 @@
 //! | `<strong>{{.Domain}}</strong>` | text | `_html_template_htmlescaper` |
 //! | `expires {{.Expires}}.` (in `<p class="muted">`) | text | `_html_template_htmlescaper` |
 //!
-//! The oracle (enroll/oracle_url_test.go `generateHTMLEscape`) checks the
-//! escaped tree has exactly these pipelines before it writes a vector, so a
-//! new site or context in invite.html fails it. Only the text escaper is
+//! The oracle (enroll's oracle_url_test.go, now deleted: `generateHTMLEscape`) checked the
+//! escaped tree had exactly these pipelines before it wrote a vector, so a
+//! new site or context in invite.html failed it. Only the text escaper is
 //! ported: no attribute, URL, JS or CSS site exists. Every value enroll
 //! passes there is a Go `string` (invite.go:462–530), so `stringify`
 //! (content.go:151) gives `contentTypePlain` and `htmlEscaper` (html.go:45)

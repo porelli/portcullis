@@ -1,7 +1,7 @@
 //! Node certificates (src/nodes): Go's nodes_test.go and the node halves
 //! of vaultlies_test.go ported over real sockets against `FakePki` (with
 //! pki_node, its own self-signed root), and the Go oracle's vectors
-//! (nodes.json, enroll/oracle_nodes_test.go, seed 1): `checkNodeRequest`
+//! (nodes.json, enroll's deleted oracle_nodes_test.go, seed 1): `checkNodeRequest`
 //! over every role × common name × bearer × CSR shape, and per handler
 //! scenario the raw request, the Vault requests (method, URI, body), the
 //! whole answer and the log, byte for byte.
