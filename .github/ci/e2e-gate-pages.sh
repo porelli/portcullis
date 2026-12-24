@@ -11,7 +11,8 @@
 set -euo pipefail
 export E2E_USER=e2e
 # WebKit doesn't read Chromium's NSS database (where the job trusts core's
-# CA); the matrix's contexts ignore certificate errors instead (the local
-# CI stack only). The Chromium sign-ins keep verifying.
+# CA): the switch for the WebKit matrix contexts only, which ignore
+# certificate errors instead (the local CI stack only). Every Chromium
+# context (the sign-ins and the matrix) keeps verifying.
 export E2E_IGNORE_HTTPS_ERRORS=1
 NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_gate_pages.py

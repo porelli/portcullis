@@ -39,7 +39,8 @@ text, never a URL's query, never a cookie or a setup link (masked, and
 redacted from failure messages). No trace, no HAR, no HTML dump (e2e_login's
 shot() is switched off here). Screenshots: $E2E_ARTIFACTS/pages/.
 Environment: E2E_DOMAIN, E2E_USER, E2E_ARTIFACTS, E2E_IGNORE_HTTPS_ERRORS=1
-(WebKit doesn't read Chromium's NSS trust store), NODE_EXTRA_CA_CERTS.
+(the WebKit contexts only: WebKit doesn't read Chromium's NSS trust store;
+Chromium's contexts always verify), NODE_EXTRA_CA_CERTS.
 """
 from __future__ import annotations
 
@@ -270,13 +271,22 @@ def main(pw) -> int:
     check(f"setup: admin and {PERSON} signed in from new setup links (Chromium); Access Denied's CSP, "
           "length and body", setup)
 
-    try:
-        for engine, (w, _h), scheme, ctx in pagecheck.matrix(pw):
-            check(f"gate_pages: {engine} {w} {scheme}: the six gate pages",
-                  lambda: one_context(ctx))
-    except Exception as e:  # noqa: BLE001  (a browser that doesn't start)
-        results.append(("gate_pages: the matrix", False, clean(f"{type(e).__name__}: {e}")))
-        print(clean(f"FAIL: gate_pages: the matrix: {type(e).__name__}: {e}"), flush=True)
+    # Chromium verifies certificates (it trusts core's CA through the job's
+    # NSS database); only WebKit, which doesn't read it, may ignore
+    # certificate errors, and only with E2E_IGNORE_HTTPS_ERRORS=1. The
+    # explicit ignore_https_errors overrides matrix's environment default.
+    webkit_ignore = os.environ.get("E2E_IGNORE_HTTPS_ERRORS") == "1"
+    for engines, ignore in ((("chromium",), False), (("webkit",), webkit_ignore)):
+        try:
+            for engine, (w, _h), scheme, ctx in pagecheck.matrix(pw, engines=engines,
+                                                                  ignore_https_errors=ignore):
+                check(f"gate_pages: {engine} {w} {scheme}: the six gate pages",
+                      lambda: one_context(ctx))
+        except Exception as e:  # noqa: BLE001  (a browser that doesn't start)
+            results.append((f"gate_pages: the {engines[0]} matrix", False,
+                            clean(f"{type(e).__name__}: {e}")))
+            print(clean(f"FAIL: gate_pages: the {engines[0]} matrix: {type(e).__name__}: {e}"),
+                  flush=True)
 
     failed = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
