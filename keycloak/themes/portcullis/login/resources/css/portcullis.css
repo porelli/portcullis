@@ -49,7 +49,7 @@
 #kc-header-wrapper{overflow-wrap:anywhere;text-align:center}
 .pc-who-line .pc-who-name{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
 #kc-attempted-username{overflow-wrap:anywhere;min-width:0}
-#reset-login{display:inline-flex;align-items:center;gap:4px;min-height:32px;margin-left:auto}
+#reset-login{display:inline-flex;align-items:center;gap:4px;min-height:var(--pc-touch);margin-block:-6px;margin-left:auto}
 .pc-another{margin:16px 0 0;text-align:center}
 .pc-another .pc-btn{white-space:normal}
 #kc-info{margin-top:16px;text-align:center}
@@ -83,6 +83,9 @@
 #kc-form-options .checkbox label{display:flex;gap:10px;align-items:flex-start;min-height:var(--pc-touch);padding:10px 0 0;font-size:13.5px}
 #kc-form-options .checkbox input{width:18px;height:18px;margin:1px 0 0;accent-color:var(--pc-accent)}
 
+/* Nested inputs: user-profile-commons.ftl writes span.pc-input > input.pc-input on pages not reached today */
+.pc-page span.pc-input:has(> input){border:0;padding:0;background:none}
+
 /* Option rows: select-authenticator.ftl's buttons; webauthn-authenticate.ftl
    lists the person's passkeys with the same row (kcSelectAuthListItemClass),
    not clickable there */
@@ -95,7 +98,9 @@
 .pc-webauthn-icon{display:flex;color:var(--pc-accent)}
 .pc-webauthn-icon svg,.pc-webauthn-icon img{width:24px;height:24px}
 
-/* login-otp.ftl's apps */
+/* login-otp.ftl's apps: the legend and 44 px radio hit boxes (the drawn radio stays 16 px, centred) */
+.pc-choices legend{padding:0 0 6px;font-weight:500;font-size:13px}
+.pc-choice input{height:var(--pc-touch);margin:-14px 0 0;flex:none}
 .pc-choice span{min-width:0;overflow-wrap:anywhere}
 
 /* Steps (login-config-totp.ftl): the apps as chips, the key, the QR code */
