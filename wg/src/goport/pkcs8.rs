@@ -116,6 +116,12 @@ pub fn parse(der: &[u8]) -> Parsed {
     parse_inner(der).unwrap_or(Parsed::Invalid)
 }
 
+/// Go `x509.ParseECPrivateKey(der)` (SEC1, the curve from the key)
+/// reduced to [`Parsed`] (the agent scrape's link.control key).
+pub fn parse_sec1(der: &[u8]) -> Parsed {
+    parse_ec(None, der).unwrap_or(Parsed::Invalid)
+}
+
 fn parse_inner(der: &[u8]) -> Option<Parsed> {
     // pkcs8 { Version int; Algo AlgorithmIdentifier; PrivateKey []byte }
     let Value::Bytes(seq) = asn1::unmarshal(der, Kind::Sequence).ok()? else {

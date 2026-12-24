@@ -1,0 +1,9 @@
+{
+  "class": "agent-tls-client-key",
+  "why": "The link's client key is refused when it is RSA (Go's PKCS#1 / RSA PKCS#8 path isn't ported) or P-521 (ring can't sign with it): no config, no scrape. Go loads them. wg link-csr makes P-256 keys only.",
+  "cases": [
+    {"name": "files_client_rsa2048_pkcs8", "go": "ok", "rust": "no_config"},
+    {"name": "files_client_rsa2048_pkcs1", "go": "ok", "rust": "no_config"},
+    {"name": "files_client_p521_pkcs8", "go": "ok", "rust": "no_config"}
+  ]
+}

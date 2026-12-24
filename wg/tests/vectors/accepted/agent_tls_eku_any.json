@@ -1,0 +1,8 @@
+{
+  "class": "agent-tls-eku-any",
+  "why": "Go's Verify treats anyExtendedKeyUsage in a leaf or intermediate as matching serverAuth. webpki (rustls) needs serverAuth itself, so a server certificate path whose only EKU is any is refused.",
+  "cases": [
+    {"name": "eku_any", "go": "ok", "rust": "fail"},
+    {"name": "intermediate_eku_any", "go": "ok", "rust": "fail"}
+  ]
+}

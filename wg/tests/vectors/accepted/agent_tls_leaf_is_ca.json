@@ -1,0 +1,7 @@
+{
+  "class": "agent-tls-leaf-is-ca",
+  "why": "Go accepts a server leaf with basicConstraints cA=true. webpki refuses a CA certificate used as the end entity.",
+  "cases": [
+    {"name": "leaf_is_ca", "go": "ok", "rust": "fail"}
+  ]
+}

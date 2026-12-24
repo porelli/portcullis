@@ -53,7 +53,8 @@ and starved the real-clock tests in the same file.
 | miekg/dns v1.1.74, the subset internal/resolver uses (D19, hand port, section "DNS codec" below): `Msg` (`Unpack`, `Pack` / `PackBuffer` with and without compression, `Len`, `Copy`, `SetQuestion`, `SetReply`, `SetRcode`, `IsEdns0`, `IsTsig`, `Truncate`), `MsgHdr`, `Question`, `RR_Header`, every `TypeToRR` type (80, generated unpack / pack / len), RFC 3597 unknown types, `OPT` + every EDNS0 option, SVCB / HTTPS values, APL, NSEC bitmaps, `RR.String()` / `OPT`'s pseudosection, `Fqdn` / `IsFqdn` | `goport::dns` (`Msg`, `MsgHdr`, `Question`, `Rr` = `Typed { spec, fields }` / `Unknown`, `RrHeader`, `TypeSpec` + `TYPES`, `Kind`, `Val`, `Opt`, `EdnsOpt`, `SvcbKv`, `AplPrefix`, `fqdn`, `is_fqdn`); files `src/goport/dns/{mod,msg,rr,rdata,compress,string,truncate,edns}.rs` | `tests/dns_codec.rs` (`dns_codec_vectors`, `dns_string_vectors`, `hickory_parses_every_emitted_message`); vectors `dns_codec.json` (4819 messages: unpack, header, sections, EDNS, Len, pack, Copy, compressed pack, repack, Truncate at 0 / 511 / 512 / 513 / 1232 / 4096 and random sizes; + 34 SetQuestion and 279 SetRcode rows), `dns_string.json` (1942 messages' `String()`) from `internal/resolver/oracle_test.go`; fuzz target `dns_codec` |
 | internal/resolver (`Rewriter`, `InScope`, `Rewrite`, `rewriteSection`, `Forwarder`, `Exchange`, `ServeDNS`, `ServerAddrs` with `Get` / `Refresh` / `Run`); miekg/dns v1.1.74's server (`ServeUDP` / `ServeTCP` loops, `serveDNS`, `DefaultMsgAcceptFunc`, `SetRcodeFormatError`, `WriteMsg`) and client (`Client.ExchangeContext` with `Timeout`, UDP / TCP, id matching, TSIG without secrets) as the resolver runs them | `resolver` (`Rewriter`, `Forwarder`, `RewriterFn`, `udp_size`, `ServerAddrs`, `EVERY`, `RETRY`, `BUDGET`, `DEFAULT_TIMEOUT`; `dns_server` = `resolver::server`: `serve_udp`, `serve_tcp`, `Handler`, `PacketConn` / `Listener` (tunnel and tokio sockets), `accept`, `request`, `reply_bytes`, `handle`; `resolver::client::exchange`), `goport::dns::{raw_header, RawHeader, write_msg_no_secret}`; files `src/resolver/{mod,rewrite,forward,client,server,server_addrs}.rs`, `src/goport/dns/tsig.rs` (section "People resolver" below) | `tests/resolver.rs` (`resolver_rewrite_vectors`, `truncate_at_boundary_vectors`, `resolver_server_vectors`, `budget_10s_3s_per_exchange`, `tcp_query_cap_128`, `tcp_read_and_idle_timeouts`, `accept_before_unpack_and_formerr_from_partial`, `dns_over_the_tunnel`, `tsig_then_rrsig_skips_truncation`, `serve_udp_waits_for_in_flight_answers`); vectors `resolver_rewrite.json` (515 rewrites over 6 configurations, 110 at truncation boundaries, 120 `InScope` names), `resolver_server.json` (194 server cases on real sockets, 16 at a time) from `internal/resolver/resolver_oracle_test.go`; fuzz target `resolver_inbound` |
 | metrics (main.go:593-602, 701-727, `serveMetrics` main.go:752; edge.New's and link.New's vectors, internal/link/metrics.go's descriptors); client_golang v1.25.0 `Registry` (`Register`, `Gather`, `processMetric`, `checkSuffixCollisions`, `checkMetricConsistency`, `NormalizeMetricFamilies`, `safeCollect`, `MultiError`), `Gatherers`, `CounterVec` / `GaugeVec` / `Gauge` / `NewConstMetric` / `NewDesc`; promhttp `HandlerFor(…, ContinueOnError)`; common v0.74.0 expfmt (`NegotiateAccept`, `FormatType`, `ToEscapingScheme`, `NewEncoder`, `MetricFamilyToText`, `EscapeMetricFamily`); goautoneg `ParseAccept` (Go's `sort.Sort`, `ParseFloat(q, 32)`); gddo `NegotiateContentEncoding`; protobuf-go binary / prototext / compact text of client_model | `metrics` (`Metrics`, `LinkMetrics`, `ServeHooks`, `serve`, `serve_with`, `serve_listener`, `METRICS_TRIES`, `METRICS_RETRY`), `goport::prom` (`Registry`, `Collector`, `Gatherer`, `Gatherers`, `CounterVec`, `GaugeVec`, `Gauge`, `ConstMetric`, `Desc`, `Family`, `handler`; `negotiate`, `expose`, `proto`, `gzip`, `sort` = Go's pdqsort) | `tests/metrics.rs` (`prom_expose_vectors`: 2488 answers — 17 cases' requests with status, header map, write sizes and body, 1500 negotiated Content-Types, 800 Content-Encodings —, `no_go_or_process_series`, `metrics_off_line_after_30_tries`, `metrics_route_only_get_metrics`, `collector_panic_is_an_error_not_a_crash`, `register_refuses_duplicates`); unit tests `negotiate::parse_float32_go_grammar`, `expose::format_float_is_go_g`, `expose::bufio_write_sizes`; vector `prom_expose.json` (`prom_oracle_test.go`) |
-| internal/link, link_role.go | `link` — TODO (Tasks 15, 16) | |
+| internal/link/metrics.go: `AgentGatherer` (`Gather`, `scrape`, `tlsConfig`, `getClientCertificate`, `merge` / relabel, the `wg_link_agent_scrape_ok` family, `maxAgentBody` / `maxAgentFamilies` / `maxAgentMetrics`, the 5 s timeout); the parts of Go 1.27.4 it runs: `http.Transport` (one `DisableKeepAlives` GET, no redirects, `Accept-Encoding: gzip` + the transparent `gzipReader`), `http.ReadResponse` / `readTransfer` / the chunked reader / `bufio.Reader`, compress/gzip + compress/flate's acceptance, crypto/tls's client with `x509.Certificate.Verify` and `CertPool.AppendCertsFromPEM`; common v0.74.0 `expfmt.TextParser` (`TextToMetricFamilies`, UTF8Validation) | `link::agent` (`AgentGatherer { link, cert_file, key_file, ca_file, timeout }` implementing `prom::Gatherer`, `AgentLink`, `scrape`, `gather::request_bytes`, `tls::load` (rustls 0.23 / ring, TLS 1.3 only, no resumption, no ALPN), `GoVerifier` = `x509::chain` (a strict DER parser accepting a subset of Go's `ParseCertificate`, Go's path rules, then webpki on exactly that path), `GoClientCert`, `TlsStream`), `goport::http1` (`read_response`, `read_agent_body`, `BufReader`, `Body`), `goport::flate` (Go's inflate / gunzip: miniz_oxide accepts distances Go refuses), `goport::expfmt::parse_text`, `goport::pkcs8::parse_sec1` (Task 16) | `tests/agent.rs` (`expfmt_parse_vectors`, `agent_response_framing_vectors`, `agent_gzip_vectors`, `agent_deflate_vectors`, `agent_tls_vectors`, `request_bytes_match_go_transport`, `agent_gather_vectors`, `agent_forgery_vectors`, `agent_metrics_relabelled`, `files_reread_every_gather`, `live_must_be_applied_doc_same_value`, `parser_panic_body_refused`, `gather_on_current_thread_runtime_fails_closed`); vectors `expfmt_parse.json` (4190 cases), `agent_tls.json` (98 cases), `agent_gather.json` (127 gather cases, 606 framing, 806 gzip, 1506 deflate) from `internal/link/oracle_test.go`; deny-side `accepted/expfmt_help_not_utf8.json` (2), `accepted/agent_body_*.json` (3), `accepted/agent_tls_*.json` (18) |
+| internal/link (the rest), link_role.go | `link` — TODO (Task 15) | |
 | statusport.go | `statusport` — TODO (Task 17) | |
 | `serve`, `build` (main.go) | `serve`, `supervise` — TODO (Task 18) | |
 
@@ -85,7 +86,7 @@ Rust column `TODO` until its task ports it.
 | `TestEdgeUserCap` | TODO |
 | `TestEdgeValidConnectionStaysOpen` | TODO |
 | `TestEdgeValidUntilClosesAndRejects` | TODO |
-| `TestAgentMetricsRelabelled` | TODO |
+| `TestAgentMetricsRelabelled` | `tests/agent.rs::agent_metrics_relabelled`: the agent part (relabelling, the forged `server` series dropped, only `portcullis_agent_*` kept, `wg_link_agent_scrape_ok`); its `wg_link_peer_*` assertions come with Task 15's Link collectors (+ `agent_gather_vectors`, `agent_forgery_vectors`) |
 | `TestBadDocMeansNoPeers` | TODO |
 | `TestControlConnectRules` | TODO |
 | `TestDataConnectRules` | TODO |
@@ -356,6 +357,55 @@ TCP) to send that shape. Over the tunnel Rust sends at most 8164 bytes
 TSIG records too, or truncate regardless) is a behaviour change for Go
 and Rust together, for after the port.
 
+## Agent metrics (Task 16)
+
+The link role's `AgentGatherer` scrapes every ready worker's agent
+(`https://<id>.node.portcullis.internal:7443/v1/metrics` through the
+link tunnel) on each /metrics request. The request bytes are Go's
+Transport's exactly (`request_bytes_match_go_transport`: the head, SNI
+`<id>.node.portcullis.internal`, no ALPN).
+
+- **Input bounds, Rust vs Go.**
+
+  | Bound | Go | Rust |
+  |---|---|---|
+  | body read (after gunzip when gzip) | `LimitReader(4 MiB + 1)`, over 4 MiB refused | `MAX_AGENT_BODY` 4 MiB, the same (identity and decompressed) |
+  | response head, 1xx included | 10 MiB (`MaxResponseHeaderBytes` default) | `MAX_HEAD` 1 MiB (deny side, `agent-http-head-1mib`) |
+  | 1xx responses | no count cap (their bytes count toward the head limit) | the same |
+  | chunk-size line | 4096 bytes, at most 16 hex digits, Go's wrapping size check | the same |
+  | gzip FNAME / FCOMMENT | 512 bytes with the NUL | the same |
+  | families / series per agent | 2000 / 20000 | the same (`MAX_AGENT_FAMILIES`, `MAX_AGENT_METRICS`) |
+  | time per scrape | 5 s (`http.Client.Timeout`) | `AGENT_TIMEOUT` 5 s over dial, handshake, head and body |
+  | intermediates the server sends | Go's path builder (no fixed cap) | `MAX_INTERMEDIATES` 4, one candidate per issuer name (deny side, `agent-tls-chain-extra`) |
+
+- **Inflate is Go's.** flate2's miniz_oxide accepts a distance reaching
+  before the start of the output (deflate vector cases refuse it in Go),
+  so `goport::flate` ports compress/flate's decoder acceptance (Huffman
+  table completeness, HLIT ≤ 286, HDIST ≤ 30, symbols 286 / 287 and
+  distances 30 / 31 corrupt, a 16-repeat with no previous length, stored
+  blocks' NLEN) and compress/gzip's multistream reader; no flate2 on this
+  path.
+- **TLS equal-or-stricter.** Go's checks (validity of every certificate
+  with the anchor's, CA + keyCertSign on issuers, path length, the
+  server EKU rule, Go's `matchHostnames`) run on the one path
+  `x509::chain` builds; then webpki verifies that path with only that
+  anchor and exactly those intermediates, plus the server name. A server
+  certificate passes only when both Go's rules and webpki's pass, so
+  Rust accepts nothing Go refuses (`agent_tls_vectors`: no case looser).
+- **Float → uint64.** A summary / histogram count is Go's `uint64(f)`;
+  its result for NaN, ±Inf, ≤ -1 or ≥ 2^64 depends on GOARCH.
+  `expfmt::go_f64_to_u64` is amd64's (CVTTSD2SI, the 2^63 split); the
+  oracle leaves such inputs out so the committed vectors are the same on
+  amd64 and arm64.
+- **P3b (the "read tcp ->:" error text).** Not observable: `Gather`
+  discards every scrape error (only `wg_link_agent_scrape_ok` 0 is
+  exposed) and nothing logs it, in Go and in Rust.
+- **Runtime.** `gather` runs the scrapes with `block_in_place` on a
+  multi-thread tokio runtime; on a current-thread runtime it returns no
+  family (fail closed: `gather_on_current_thread_runtime_fails_closed`).
+- **Gaps.** `TestAgentMetricsRelabelled`'s `wg_link_peer_*` checks wait
+  for Task 15's Link collectors.
+
 ## Deny-side classes
 
 The differences accepted as deny-side (spec "Allow and deny": Rust refuses
@@ -477,6 +527,88 @@ accepts, controller ruling) are listed here as each task records them.
   low-order X25519 result; Rust returns `KeyError` ("wg keypair: deriving
   the public key failed", exit 1). Unreachable with a clamped key (the
   base point has prime order); no vector.
+
+Task 16 (agent metrics). Each class only makes Rust scrape fewer agents
+or read fewer families than Go: `agent_tls_vectors` fails on any case
+where Rust's outcome ranks above Go's (`no_config` < `fail` < `ok`; looser
+is critical), and the gather / forgery tests fail unless every line of a
+pinned Rust body is a line of Go's body or a `wg_link_agent_scrape_ok`
+line saying 0 where Go says 1. Every class is checked against its pins
+(the cases that differ must be exactly the pinned ones, with the pinned
+answers; a stale pin fails).
+
+- **`expfmt-help-not-utf8`** (Task 16).
+  - *Input:* a text whose `# HELP` text isn't UTF-8.
+  - *Go:* `TextParser` with UTF8Validation checks names and label values
+    only; it keeps the HELP bytes as they are.
+  - *Rust:* `expfmt::parse_text` refuses the whole text,
+    `expfmt: a HELP text is not UTF-8` (`HELP_NOT_UTF8`).
+  - *Why:* Rust's `Family::help` is a `String`, and re-exposing a remote
+    server's invalid bytes on the link's /metrics is not wanted.
+  - *Pinned:* `tests/vectors/accepted/expfmt_help_not_utf8.json` (2 cases
+    of `expfmt_parse.json`).
+- **`agent-body-help-not-utf8`** (Task 16): the same input in an agent's
+  body. Go re-exposes the family with the raw bytes; Rust refuses that
+  agent's scrape (`wg_link_agent_scrape_ok` 0, none of its families).
+  *Pinned:* `accepted/agent_body_help_not_utf8.json` (1 case:
+  `forgery_help_not_utf8`).
+- **`agent-body-parser-panic`** (Task 16, no oracle case: Go can't record
+  it). A body Go's parser panics on (a nil map write in `startLabelValue`:
+  expfmt_parse's "P" cases, e.g. a summary family named inside braces
+  after a TYPE line that never reset `currentLabels`) kills the Go
+  process: the scrape goroutine has no `recover`. Rust returns
+  `expfmt::PANIC` as an error and refuses that agent's scrape.
+  `expfmt_parse_vectors` requires Rust's `PANIC` exactly where Go
+  panics (`corpus 56`, `corpus 57`; not pinned: both answers are "P");
+  `tests/agent.rs::parser_panic_body_refused` scrapes one. See "Go-side
+  notes".
+- **`agent-http-head-1mib`** (Task 16).
+  - *Input:* an agent response whose head (status line and headers,
+    1xx responses included) is over 1 MiB.
+  - *Go:* the Transport reads up to `MaxResponseHeaderBytes`' default,
+    10 MiB.
+  - *Rust:* `http1::MAX_HEAD` = 1 MiB; past it the scrape is refused
+    (`wg_link_agent_scrape_ok` 0).
+  - *Why:* a bound 10× smaller on memory per scrape; an agent's head is
+    a few hundred bytes.
+  - *Pinned:* `accepted/agent_body_http_head_1mib.json` (2 cases:
+    `http_headers_2mib`, `http_line_1mib`).
+- **`agent-tls-eku-any`** (Task 16): a server leaf or intermediate whose
+  only EKU is anyExtendedKeyUsage. Go's `Verify` counts it as
+  serverAuth; webpki needs serverAuth, so the handshake fails. *Pinned:*
+  `accepted/agent_tls_eku_any.json` (`eku_any`, `intermediate_eku_any`).
+- **`agent-tls-leaf-is-ca`** (Task 16): a server leaf with
+  basicConstraints cA=true. Go accepts it; webpki refuses a CA as the end
+  entity. *Pinned:* `accepted/agent_tls_leaf_is_ca.json`.
+- **`agent-tls-chain-extra`** (Task 16): the server sends a certificate
+  that isn't on the verified path. Go ignores it; `x509::chain` requires
+  every sent certificate on the one path (and exactly one candidate per
+  issuer name, at most `MAX_INTERMEDIATES` = 4), so the handshake fails.
+  *Pinned:* `accepted/agent_tls_chain_extra.json`
+  (`chain_unrelated_extra`).
+- **`agent-tls-algorithms`** (Task 16): P-521 keys, RSA keys under 2048
+  bits and ECDSA-with-SHA-512 signatures. Go accepts them; rustls / ring
+  (webpki) doesn't: a server certificate using one fails, a CA file
+  holding such a root loads no config (nothing scraped). Portcullis's
+  node CA and certificates are P-256. *Pinned:*
+  `accepted/agent_tls_algorithms.json` (5 cases).
+- **`agent-tls-kx-groups`** (Task 16): a server that accepts only P-521
+  or only an ML-KEM hybrid key exchange. Go's client offers them; rustls
+  with ring offers X25519, P-256 and P-384, so the handshake fails.
+  *Pinned:* `accepted/agent_tls_kx_groups.json` (`params_p521`,
+  `params_mlkem`).
+- **`agent-tls-name-constraints`** (Task 16): a CA certificate with
+  nameConstraints (also policyMappings, inhibitAnyPolicy and the other
+  path-shaping 2.5.29.x extensions; policyConstraints is allowed on the
+  anchor). Go applies them; Rust's strict parser refuses such a CA file
+  (no config: nothing scraped), also where Go then fails the name.
+  *Pinned:* `accepted/agent_tls_name_constraints.json` (4 cases: 2 Go
+  ok, 2 Go fail).
+- **`agent-tls-client-key`** (Task 16): an RSA (PKCS#8 or PKCS#1) or
+  P-521 link client key. Go loads it; Rust refuses (Go's RSA parsing
+  isn't ported, ring can't sign with P-521): no config. `wg link-csr`
+  makes P-256 keys only. *Pinned:* `accepted/agent_tls_client_key.json`
+  (3 cases).
 
 Not tightened (controller ruling 2026-12-23, Go already refuses or the
 ruling says keep): two link.json peers whose keys decode to the same 32
@@ -1187,6 +1319,16 @@ Observations about the Go wg made while porting (no Go fix: user ruling
   reassembles past 65515 bytes and drops every packet with options
   (`reachability-ip-options`), so it answers neither. The vector probes
   ICMP only past 65536 for that reason.
+- **A worker can crash the Go wg on the primary** (Task 16): the link
+  role's /metrics scrape parses each agent's body with expfmt's
+  `TextParser`, which panics (a nil map write in `startLabelValue`) on
+  e.g. `# TYPE s summary\n# TYPE g gauge\n{"s",b="1"} 1\n`. The scrape
+  goroutine has no `recover`, so one worker's agent (compromised or
+  buggy) answering such a body kills the whole wg process (every role)
+  at the next Prometheus scrape. Rust refuses that agent's scrape
+  (`agent-body-parser-panic`).
+- Go re-exposes an agent's HELP text with invalid UTF-8 bytes on the
+  primary's /metrics (`agent-body-help-not-utf8`; Rust refuses).
 - gVisor evicts reassemblies by memory across all peers
   (fragmentation.go:217-225, 4 MiB high, 3 MiB low), so its reassembly
   outcome can depend on other peers' traffic; the Rust equivalence
@@ -1200,7 +1342,7 @@ SECURITY.md of its own until the port ends):
 
 | Defence | What it stops | Where | Checked by |
 |---|---|---|---|
-| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets, DNS messages) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
+| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets, DNS messages, agent metrics responses) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
 
 `fuzz/` is group-gate's shape: a cargo-fuzz crate with its own workspace
 and Cargo.lock, thin targets around `fuzz/src/harness.rs` (its module docs
@@ -1217,6 +1359,7 @@ harness needs is refused in an optimised build without them).
 | `tunnel_inbound` | a program of UDP datagrams at the WireGuard socket (raw, valid shapes with junk, a gotatun client's initiations and data messages with byte patches, replays, floods that put the device under load) through the device's receive path (`tunnel::DeviceProbe`: `Shared::incoming` without a socket), plus netstack packets out, timers, aged sessions and peer re-syncs; the client answers what the device sends it | answers go only to the datagram's sender and are well-formed WireGuard messages; a datagram failing receive.go's shape check gets nothing, delivers nothing, moves no endpoint; only the client peer's endpoint moves, by an initiation, a response or a transport message, to the sender; every delivered packet is IPv4, cut to its total length, from the client peer's own address (cryptokey routing); a netstack packet goes only to the endpoint of the peer whose address is its destination; `sync_peers` refuses exactly the duplicate |
 | `dns_codec` | `flags` u8 (bit 0: compress), `size` u16, then a DNS message through `goport::dns` (Task 12): unpack (with Go's partial result on an error), every record's `String()`, pack, `Copy`, unpack of the packed bytes, `Truncate(size)` | an unpack error leaves a message that packs or refuses without panicking; `Copy` equals the message; the packed message is ≤ `Len()` + 1 bytes (Go's buffer); unless a record ended early (`is_partial`) or holds an octet string with a backslash (both unstable in Go too), the packed message unpacks and packs to the same bytes; `Truncate` leaves a TSIG-signed message alone, a message that fits unchanged and uncompressed, and otherwise only drops records (each section a prefix, the OPT record moved last), sets TC when it drops one, and packs to ≤ `max(size, 512)` bytes unless only the question and OPT are left. On stable, `tests/fuzz_regressions.rs` `dns_codec_outputs_parse_with_hickory` also has hickory-proto parse every message it packs from the seeds and regressions (the fuzz lock has no hickory) |
 | `resolver_inbound` | `flags` u8 (bit 0: TCP, bit 1: an upstream reply follows), `qlen` u16, a request of `qlen` bytes, then the upstream's reply, through `resolver::dns_server::request` (Task 13: raw header, accept rules, unpack) and the Rewriter (example.org, team-b.test; server 203.0.113.10 / 2001:db8::10), truncation and `reply_bytes` | only a message without a header or with QR set goes unanswered; a refusal has the request's id, QR, FORMERR or NOTIMP, AA and Z clear and no records; a served request had an accepted header (≤ 1 answer, ≤ 1 authority, ≤ 2 additional; no question only for miekg's "Qdcount is a lie" at the 12-byte end); the answer has the request's id, is SERVFAIL without an upstream and the upstream's unchanged outside the domains; inside them no AD, no RRSIG, no answer A / AAAA at a server address (v4-mapped included) and no duplicate in a section; a UDP answer packs to ≤ max(512, EDNS size) unless only question and OPT are left or it is TSIG-signed |
+| `agent_body` | `flags` u8 (bits 0–5: read size, 0 = 4096; bit 6: a second agent reads the same response; bit 7: a third agent failed), then an agent's raw response after the scrape's request, through `link::agent::gather::read_agent` (Task 16: `http1::read_agent_body`, `expfmt::parse_text`, the caps) and `merge` | a read holds ≤ 2000 families and ≤ 20000 series; the merge starts with `wg_link_agent_scrape_ok`, one series per agent in order, 1 exactly for those read; every other family is `portcullis_agent_*`, not empty, sorted and unique; every series has exactly one `server` label, an agent that was read, labels sorted; no agent has more series in a family than it gave without a `server` label naming another (mutation check: the forged-series filter removed → "2 series of a, it gave 1" on a seed) |
 
 - **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
   usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,

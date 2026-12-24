@@ -1,0 +1,16 @@
+{
+  "class": "agent-http-head-1mib",
+  "why": "Go's Transport reads a response head (status line + headers) up to 10 MiB (MaxResponseHeaderBytes default). Rust caps the head at 1 MiB (http1::MAX_HEAD) and refuses the scrape (scrape_ok 0) past it.",
+  "cases": [
+    {
+      "name": "http_headers_2mib",
+      "go_body_sha256": "3b8cc5acf1370eedaecdc6516c9cd15fcf8183bffc87c9ec8fe0e91f014b80a0",
+      "rust_body": "# HELP wg_link_agent_scrape_ok 1 when the server's agent metrics were read.\n# TYPE wg_link_agent_scrape_ok gauge\nwg_link_agent_scrape_ok{server=\"a\"} 0\n# HELP wg_role_up 1 while the role is up.\n# TYPE wg_role_up gauge\nwg_role_up{role=\"link\"} 1\n"
+    },
+    {
+      "name": "http_line_1mib",
+      "go_body_sha256": "3b8cc5acf1370eedaecdc6516c9cd15fcf8183bffc87c9ec8fe0e91f014b80a0",
+      "rust_body": "# HELP wg_link_agent_scrape_ok 1 when the server's agent metrics were read.\n# TYPE wg_link_agent_scrape_ok gauge\nwg_link_agent_scrape_ok{server=\"a\"} 0\n# HELP wg_role_up 1 while the role is up.\n# TYPE wg_role_up gauge\nwg_role_up{role=\"link\"} 1\n"
+    }
+  ]
+}

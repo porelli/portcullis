@@ -1,0 +1,18 @@
+HTTP/1.1 200 OK
+Content-Length: 474
+
+# TYPE portcullis_agent_up gauge
+portcullis_agent_up 1
+portcullis_agent_x{server="a",k="1"} 1
+portcullis_agent_x{server="evil"} 2
+# TYPE portcullis_agent_s summary
+portcullis_agent_s{quantile="0.5"} 1
+portcullis_agent_s_sum 2
+portcullis_agent_s_count 3
+# TYPE portcullis_agent_h histogram
+portcullis_agent_h_bucket{le="1"} 1
+portcullis_agent_h_bucket{le="+Inf"} 2
+portcullis_agent_h_sum 3
+portcullis_agent_h_count 2
+wg_link_peer_rx_bytes_total{server="x"} 9
+go_goroutines 3

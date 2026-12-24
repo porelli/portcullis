@@ -1,0 +1,8 @@
+{
+  "class": "agent-tls-kx-groups",
+  "why": "Go's client also offers P-521 and the hybrid ML-KEM groups. rustls with ring offers X25519, P-256 and P-384 only, so a server that accepts only P-521 or only ML-KEM key exchange fails the handshake.",
+  "cases": [
+    {"name": "params_p521", "go": "ok", "rust": "fail"},
+    {"name": "params_mlkem", "go": "ok", "rust": "fail"}
+  ]
+}

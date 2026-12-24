@@ -1,0 +1,33 @@
+//! internal/link metrics.go: the agent metrics. The link role scrapes each
+//! ready worker's agent (`https://<id>.node.portcullis.internal:7443/
+//! v1/metrics` through the tunnel, mTLS with link.control) and exposes its
+//! `portcullis_agent_*` families relabelled with `server=<id>`, plus
+//! `wg_link_agent_scrape_ok`.
+//!
+//! - [`tls`]: the TLS client (`tlsConfig`, crypto/tls), with [`x509`]'s
+//!   certificate gate.
+//! - [`gather`]: `AgentGatherer` (Gather, scrape, the merge).
+//! - The response: `goport::http1` (Go's Transport); the body:
+//!   `goport::expfmt` (common's TextParser).
+
+pub mod gather;
+pub mod tls;
+mod x509;
+
+pub use gather::{scrape, AgentGatherer, AgentLink, DialFuture};
+pub use tls::{Conn, TlsStream};
+
+/// Go `AgentMetricPrefix`: the only families an agent may expose.
+pub const AGENT_METRIC_PREFIX: &str = "portcullis_agent_";
+/// Go `NodeDomain`.
+pub const NODE_DOMAIN: &str = "node.portcullis.internal";
+/// Go `ControlPort`: the agent's port on its tunnel address.
+pub const CONTROL_PORT: u16 = 7443;
+/// Go `maxAgentBody`: 4 MiB, after gzip.
+pub const MAX_AGENT_BODY: usize = 4 << 20;
+/// Go `maxAgentFamilies`.
+pub const MAX_AGENT_FAMILIES: usize = 2000;
+/// Go `maxAgentMetrics`.
+pub const MAX_AGENT_METRICS: usize = 20000;
+/// Go `agentTimeout`: one scrape's whole time (Client.Timeout).
+pub const AGENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

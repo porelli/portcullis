@@ -1,0 +1,11 @@
+{
+  "class": "agent-body-help-not-utf8",
+  "why": "Go's text parser validates names and label values as UTF-8 but not HELP text, so a server's agent could publish a HELP line with invalid UTF-8 and the link role re-exposed those raw bytes. Rust refuses the whole scrape (scrape_ok 0) instead.",
+  "cases": [
+    {
+      "name": "forgery_help_not_utf8",
+      "go_body_sha256": "a0ae7b4352a18f693cfd9c9b77661e9d1da6f7036bae6dc0645709dded56f3ba",
+      "rust_body": "# HELP wg_link_agent_scrape_ok 1 when the server's agent metrics were read.\n# TYPE wg_link_agent_scrape_ok gauge\nwg_link_agent_scrape_ok{server=\"a\"} 0\n# HELP wg_role_up 1 while the role is up.\n# TYPE wg_role_up gauge\nwg_role_up{role=\"link\"} 1\n"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "class": "agent-tls-algorithms",
+  "why": "rustls with ring (webpki) supports no P-521 keys, no RSA keys under 2048 bits and no ECDSA with SHA-512. Go accepts them. A server certificate using one fails the handshake; a CA file holding such a root loads no config at all (no scrape). Portcullis issues P-256 node certificates only.",
+  "cases": [
+    {"name": "key_p521", "go": "ok", "rust": "fail"},
+    {"name": "key_rsa1024", "go": "ok", "rust": "fail"},
+    {"name": "sig_ecdsa-sha512", "go": "ok", "rust": "fail"},
+    {"name": "root_p521", "go": "ok", "rust": "no_config"},
+    {"name": "root_rsa1024", "go": "ok", "rust": "no_config"}
+  ]
+}

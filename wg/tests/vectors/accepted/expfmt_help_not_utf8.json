@@ -1,0 +1,16 @@
+{
+  "class": "expfmt-help-not-utf8",
+  "why": "Go's TextParser (UTF8Validation) checks metric names and label values but keeps a HELP text's bytes as they are, invalid UTF-8 included. Rust's parse_text refuses the whole text instead.",
+  "cases": [
+    {
+      "name": "corpus 147",
+      "go": "F \"x\" UNTYPED ~\"bad \\xff utf8\"\nM | u=3ff0000000000000\n",
+      "rust": "E expfmt: a HELP text is not UTF-8"
+    },
+    {
+      "name": "mutation 653",
+      "go": "F \"c_total\" UNTYPED -\nM \"k\"=\"a\" | u=7ff8000000000001\nF \"\u00fc.temp\" UNTYPED ~\"UTF-8 \\xbc.temp\\\" UTF-8 \\\\ name\\n\"\nM \"a.b\"=\"c\\\"d\" | u=fff0000000000000\n",
+      "rust": "E expfmt: a HELP text is not UTF-8"
+    }
+  ]
+}

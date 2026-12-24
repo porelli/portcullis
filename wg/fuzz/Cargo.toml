@@ -73,3 +73,10 @@ path = "fuzz_targets/resolver_inbound.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "agent_body"
+path = "fuzz_targets/agent_body.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,157 @@
+ÀHTTP/1.1 200 OK
+Transfer-Encoding: chunked
+
+7
+# TYPE 
+7
+portcul
+7
+lis_age
+7
+nt_up g
+7
+auge
+po
+7
+rtculli
+7
+s_agent
+7
+_up 1
+p
+7
+ortcull
+7
+is_agen
+7
+t_x{ser
+7
+ver="a"
+7
+,k="1"}
+7
+ 1
+port
+7
+cullis_
+7
+agent_x
+7
+{server
+7
+="evil"
+7
+} 2
+# T
+7
+YPE por
+7
+tcullis
+7
+_agent_
+7
+s summa
+7
+ry
+port
+7
+cullis_
+7
+agent_s
+7
+{quanti
+7
+le="0.5
+7
+"} 1
+po
+7
+rtculli
+7
+s_agent
+7
+_s_sum 
+7
+2
+portc
+7
+ullis_a
+7
+gent_s_
+7
+count 3
+7
+
+# TYPE
+7
+ portcu
+7
+llis_ag
+7
+ent_h h
+7
+istogra
+7
+m
+portc
+7
+ullis_a
+7
+gent_h_
+7
+bucket{
+7
+le="1"}
+7
+ 1
+port
+7
+cullis_
+7
+agent_h
+7
+_bucket
+7
+{le="+I
+7
+nf"} 2
+
+7
+portcul
+7
+lis_age
+7
+nt_h_su
+7
+m 3
+por
+7
+tcullis
+7
+_agent_
+7
+h_count
+7
+ 2
+wg_l
+7
+ink_pee
+7
+r_rx_by
+7
+tes_tot
+7
+al{serv
+7
+er="x"}
+7
+ 9
+go_g
+7
+oroutin
+5
+es 3
+
+0
+X-T: 1
+

@@ -116,6 +116,23 @@
 //! server's addresses and no duplicate in any section; over UDP it fits
 //! `max(512, EDNS size)` unless only the question and OPT are left or it
 //! is TSIG-signed.
+//!
+//! **agent_body**: `flags` u8, then the raw bytes an agent answers after
+//! the scrape's request (status line, headers, body: identity, chunked,
+//! close-delimited or gzip) through the link role's read and merge
+//! (`link::agent::gather::{read_agent, merge}`, Task 16: Go's
+//! `http.ReadResponse` + the transparent gzip reader + `expfmt`'s text
+//! parser and the caps). `flags` bits 0–5: the source's read size (0 =
+//! 4096); bit 6: a second agent `b` reads the same response (merging,
+//! type conflicts); bit 7: a third agent `c` failed. Checked: a read
+//! that succeeds holds ≤ 2000 families and ≤ 20000 series; the merge
+//! starts with `wg_link_agent_scrape_ok`, one series per agent in order,
+//! 1 exactly for the agents read; every other family is named
+//! `portcullis_agent_*`, not empty, sorted and unique by name; every
+//! series carries exactly one `server` label, an agent that was read, and
+//! its labels sorted by name; and no agent has more series in a family
+//! than it gave there without a `server` label naming another agent (a
+//! forged series never passes).
 
 #![allow(
     clippy::unwrap_used,
@@ -154,6 +171,7 @@ pub const TARGETS: &[Target] = &[
     ("tunnel_inbound", tunnel_inbound),
     ("dns_codec", dns_codec),
     ("resolver_inbound", resolver_inbound),
+    ("agent_body", agent_body),
 ];
 
 /// The bounds the netstack claims (netstack/reasm.rs, mod.rs), written
@@ -209,6 +227,10 @@ pub struct Reached {
     pub resolver_served: usize,
     /// Answers with an A record rewritten to the tunnel's address.
     pub resolver_rewritten: usize,
+    /// Agent responses read and parsed within the caps.
+    pub agent_read: usize,
+    /// Agent series that reached the merged output.
+    pub agent_merged: usize,
 }
 
 thread_local! {
@@ -1455,4 +1477,139 @@ pub fn resolver_inbound(data: &[u8]) {
     }
     let _ = dns_server::reply_bytes(&m, tcp);
     reach(|r| r.resolver_served += 1);
+}
+
+// ------------------------------------------------------------ agent_body
+
+use wg::goport::flate::run_ready;
+use wg::goport::http1::{BufReader, SliceSource};
+use wg::goport::prom::Family;
+use wg::link::agent::gather::{merge, read_agent};
+
+/// The harness's own copies of the caps (link/agent/mod.rs).
+const AGENT_FAMILIES: usize = 2000;
+const AGENT_SERIES: usize = 20000;
+const AGENT_PREFIX: &str = "portcullis_agent_";
+
+pub fn agent_body(data: &[u8]) {
+    let mut r = In(data);
+    let Some(flags) = r.u8() else {
+        return;
+    };
+    let chunk = match usize::from(flags & 0x3f) {
+        0 => 4096,
+        n => n,
+    };
+    let read = |chunk: usize| {
+        let mut br = BufReader::new(SliceSource::new(r.0.to_vec(), chunk));
+        run_ready(read_agent(&mut br)).expect("an in-memory read never waits")
+    };
+    let a = read(chunk).ok();
+    if let Some(f) = &a {
+        let series: usize = f.values().map(|f| f.metric.len()).sum();
+        assert!(f.len() <= AGENT_FAMILIES, "{} families", f.len());
+        assert!(series <= AGENT_SERIES, "{series} series");
+        for (name, fam) in f {
+            assert_eq!(name, &fam.name);
+        }
+        reach(|r| r.agent_read += 1);
+    }
+    let mut scrapes = vec![("a".to_string(), a)];
+    if flags & 0x40 != 0 {
+        scrapes.push(("b".to_string(), read(4096).ok()));
+    }
+    if flags & 0x80 != 0 {
+        scrapes.push(("c".to_string(), None));
+    }
+    let given: Vec<(String, bool)> = scrapes
+        .iter()
+        .map(|(id, f)| (id.clone(), f.is_some()))
+        .collect();
+    // (family, agent) → that agent's series of the family that may be
+    // exposed: no `server` label, or its own id.
+    let mut offered: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for (id, f) in &scrapes {
+        for (name, fam) in f.iter().flatten() {
+            let own = fam
+                .metric
+                .iter()
+                .filter(|m| m.label.iter().all(|l| l.name != "server" || l.value == *id))
+                .count();
+            *offered.entry((name.clone(), id.clone())).or_default() += own;
+        }
+    }
+    let out = merge(scrapes);
+    agent_merge_invariants(&out, &given, &offered);
+}
+
+fn agent_merge_invariants(
+    out: &[Family],
+    given: &[(String, bool)],
+    offered: &BTreeMap<(String, String), usize>,
+) {
+    let (ok, rest) = out.split_first().expect("the scrape_ok family");
+    assert_eq!(ok.name, "wg_link_agent_scrape_ok");
+    assert_eq!(ok.metric.len(), given.len());
+    for (m, (id, read)) in ok.metric.iter().zip(given) {
+        assert_eq!(m.label.len(), 1);
+        assert_eq!(
+            (m.label[0].name.as_str(), m.label[0].value.as_str()),
+            ("server", id.as_str())
+        );
+        let want = if *read { 1.0 } else { 0.0 };
+        assert!(
+            matches!(m.value, wg::goport::prom::Value::Gauge { value: Some(v) } if v == want),
+            "scrape_ok of {id}"
+        );
+    }
+    let read_ids: Vec<&str> = given
+        .iter()
+        .filter(|(_, r)| *r)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let mut last: Option<&str> = None;
+    for f in rest {
+        assert!(f.name.starts_with(AGENT_PREFIX), "{:?} exposed", f.name);
+        assert!(
+            last.is_none_or(|l| l < f.name.as_str()),
+            "families out of order at {:?}",
+            f.name
+        );
+        last = Some(&f.name);
+        assert!(!f.metric.is_empty(), "{:?} empty", f.name);
+        let mut per_agent: BTreeMap<&str, usize> = BTreeMap::new();
+        for m in &f.metric {
+            let servers: Vec<&str> = m
+                .label
+                .iter()
+                .filter(|l| l.name == "server")
+                .map(|l| l.value.as_str())
+                .collect();
+            assert_eq!(servers.len(), 1, "{:?}: server labels {servers:?}", f.name);
+            assert!(
+                read_ids.contains(&servers[0]),
+                "{:?}: server {:?} not read",
+                f.name,
+                servers[0]
+            );
+            assert!(
+                m.label.windows(2).all(|w| w[0].name <= w[1].name),
+                "{:?}: labels unsorted",
+                f.name
+            );
+            *per_agent.entry(servers[0]).or_default() += 1;
+        }
+        for (id, n) in per_agent {
+            let may = offered
+                .get(&(f.name.clone(), id.to_string()))
+                .copied()
+                .unwrap_or(0);
+            assert!(
+                n <= may,
+                "{:?}: {n} series of {id}, it gave {may} without another server label",
+                f.name
+            );
+        }
+        reach(|r| r.agent_merged += f.metric.len());
+    }
 }

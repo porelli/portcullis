@@ -15,3 +15,13 @@ answers pinned here. These files are written by hand, never by the oracle
 | `cli_qr_too_long.json` | `qr-too-long`: `wg qr` input no QR code holds → "wg qr: the text is too long for a QR code", exit 2 (Go panics, exit 2) | `tests/cli.rs` (`cli_vectors`) |
 | `linkcsr_rsa_text.json` | `linkcsr-rsa-text`: an rsaEncryption PKCS#8 envelope with a PKCS#1 key Go refuses → "the TLS key isn't a P-256 key" (Go: "… holds no PKCS#8 key …"), exit 1 both | `tests/cli.rs` (`linkcsr_key_vectors`) |
 | `env_non_utf8.json` | `env-non-utf8`: a non-UTF-8 WG_* value with an env-reading subcommand → "wg: <name> must be valid UTF-8", exit 2 (Go uses the bytes; recorded outcomes per case) | `tests/cli.rs` (`env_non_utf8_pinned`) |
+| `expfmt_help_not_utf8.json` | `expfmt-help-not-utf8`: a text with a non-UTF-8 HELP → "expfmt: a HELP text is not UTF-8" (Go keeps the bytes) | `tests/agent.rs` (`expfmt_parse_vectors`) |
+| `agent_body_help_not_utf8.json` | `agent-body-help-not-utf8`: an agent body with a non-UTF-8 HELP → that agent's scrape refused, scrape_ok 0 (Go re-exposes the bytes) | `tests/agent.rs` (`agent_forgery_vectors`) |
+| `agent_body_http_head_1mib.json` | `agent-http-head-1mib`: an agent response head over 1 MiB → scrape refused (Go: 10 MiB) | `tests/agent.rs` (`agent_gather_vectors`) |
+| `agent_tls_eku_any.json` | `agent-tls-eku-any`: a server path whose only EKU is any → handshake fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
+| `agent_tls_leaf_is_ca.json` | `agent-tls-leaf-is-ca`: a CA certificate as the server leaf → fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
+| `agent_tls_chain_extra.json` | `agent-tls-chain-extra`: a sent certificate off the verified path → fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
+| `agent_tls_algorithms.json` | `agent-tls-algorithms`: P-521, RSA < 2048, ECDSA-SHA512 → fails, or no config for such a root (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
+| `agent_tls_kx_groups.json` | `agent-tls-kx-groups`: a server with only P-521 or ML-KEM key exchange → fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
+| `agent_tls_name_constraints.json` | `agent-tls-name-constraints`: a CA with nameConstraints → no config (Go: ok or fail by the name) | `tests/agent.rs` (`agent_tls_vectors`) |
+| `agent_tls_client_key.json` | `agent-tls-client-key`: an RSA or P-521 link client key → no config (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |

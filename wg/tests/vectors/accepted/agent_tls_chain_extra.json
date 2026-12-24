@@ -1,0 +1,7 @@
+{
+  "class": "agent-tls-chain-extra",
+  "why": "Go ignores extra certificates the server sends that are not on the verified path. Rust requires every sent certificate to be on the one path (agent/x509.rs chain), so an unrelated extra certificate fails the handshake.",
+  "cases": [
+    {"name": "chain_unrelated_extra", "go": "ok", "rust": "fail"}
+  ]
+}

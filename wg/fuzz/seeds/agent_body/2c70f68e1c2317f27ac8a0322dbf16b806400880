@@ -1,0 +1,6 @@
+@HTTP/1.1 200 OK
+Content-Length: 89
+
+# TYPE portcullis_agent_up gauge
+portcullis_agent_up 1
+portcullis_agent_up{server="b"} 5
