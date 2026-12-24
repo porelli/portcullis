@@ -227,9 +227,11 @@ pub async fn fake_traefik() -> FakeTraefik {
 }
 
 /// recheck_test.go `echoTraefik`: after the PROXY header, echoes until
-/// EOF, then half-closes.
+/// EOF, then half-closes. `conns` counts the connections it accepted
+/// (as [`RecTraefik`] does).
 pub struct EchoTraefik {
     pub addr: SocketAddrV4,
+    pub conns: Arc<Mutex<usize>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -270,8 +272,11 @@ async fn echo(delay: Duration, small: bool) -> EchoTraefik {
         // Accepted sockets inherit it (the window is set at the SYN).
         small_buffers(&ln);
     }
+    let conns = Arc::new(Mutex::new(0usize));
+    let n = conns.clone();
     let task = tokio::spawn(async move {
         while let Ok((c, _)) = ln.accept().await {
+            *n.lock().unwrap() += 1;
             if small {
                 small_buffers(&c);
             }
@@ -289,7 +294,7 @@ async fn echo(delay: Duration, small: bool) -> EchoTraefik {
             });
         }
     });
-    EchoTraefik { addr, task }
+    EchoTraefik { addr, conns, task }
 }
 
 /// The vectors' Traefik: reads everything to EOF, answers "pong\n" and

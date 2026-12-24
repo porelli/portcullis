@@ -20,7 +20,7 @@
 mod support;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use support::*;
@@ -51,6 +51,8 @@ struct Three {
     hs: SocketAddr,
     tm: SocketAddr,
     yy: SocketAddr,
+    /// The echo Traefik's accepted connections (as `rec_traefik` counts).
+    traefik: Arc<Mutex<usize>>,
 }
 
 impl Three {
@@ -62,14 +64,41 @@ impl Three {
             _ => panic!("{p}"),
         }
     }
+
+    fn traefik_conns(&self) -> usize {
+        *self.traefik.lock().unwrap()
+    }
+
+    /// A refused connection at provider `p` from `ip`: (reply, close).
+    /// It must never reach Traefik: Traefik's connection count is the
+    /// same before and a while after the refusal.
+    async fn refused_unseen(&self, p: &str, ip: &str) -> (Vec<u8>, String) {
+        let before = self.traefik_conns();
+        let got = refused_at(self.at(p), ip).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            self.traefik_conns(),
+            before,
+            "the refused connection from {ip} on {p} reached Traefik"
+        );
+        got
+    }
 }
 
 async fn three(set: impl FnOnce(&mut Limits)) -> Three {
-    let mut f = Fixture::new(&doc(), set).await;
+    let tr = echo_traefik().await;
+    let traefik = tr.conns.clone();
+    let mut f = Fixture::with_traefik(&doc(), tr, set).await;
     let hs = f.addr;
     let tm = f.serve_also("tm", 9002).await;
     let yy = f.serve_also("yy", 9004).await;
-    Three { f, hs, tm, yy }
+    Three {
+        f,
+        hs,
+        tm,
+        yy,
+        traefik,
+    }
 }
 
 /// An admitted connection at `addr` from `ip`, proven to work.
@@ -164,7 +193,8 @@ async fn one_provider_takes_at_most_its_share_of_a_user() {
     let mut held = open_n(t.hs, "100.64.1.1", 32).await;
     held.extend(open_n(t.hs, "100.64.1.2", 32).await);
     assert_eq!(e.provider_user_count("hs", "xavier"), 64);
-    let (reply, close) = refused_at(t.hs, "100.64.1.3").await;
+    assert_eq!(t.traefik_conns(), 64, "every admitted one reached Traefik");
+    let (reply, close) = t.refused_unseen("hs", "100.64.1.3").await;
     assert!(reply.is_empty());
     assert_eq!(close, "fin", "Go's user-cap close: a plain close");
     assert_eq!(rejected_count(&e, "hs", "busy"), 1.0);
@@ -198,7 +228,7 @@ async fn the_global_cap_still_holds_across_providers() {
     ] {
         held.extend(open_n(t.at(p), ip, 32).await);
     }
-    let (reply, close) = refused_at(t.yy, "10.52.0.11").await;
+    let (reply, close) = t.refused_unseen("yy", "10.52.0.11").await;
     assert!(reply.is_empty());
     assert_eq!(close, "fin");
     assert_eq!(rejected_count(&e, "yy", "busy"), 1.0);
@@ -222,7 +252,7 @@ async fn the_global_cap_still_holds_across_providers() {
     let mut held = Vec::new();
     held.extend(open_n(t.hs, "100.64.1.1", 2).await);
     held.extend(open_n(t.hs, "100.64.1.2", 2).await);
-    let (_, close) = refused_at(t.hs, "100.64.1.3").await;
+    let (_, close) = t.refused_unseen("hs", "100.64.1.3").await;
     assert_eq!(close, "fin");
     assert_eq!(
         rejected_count(&e, "hs", "busy"),
@@ -231,7 +261,7 @@ async fn the_global_cap_still_holds_across_providers() {
     );
     held.extend(open_n(t.tm, "10.50.0.11", 2).await);
     held.extend(open_n(t.tm, "10.50.0.12", 2).await);
-    refused_at(t.yy, "10.52.0.11").await;
+    t.refused_unseen("yy", "10.52.0.11").await;
     assert_eq!(rejected_count(&e, "yy", "busy"), 1.0, "Go's cap of 8");
     drop(held);
     all_returned(&e).await;
@@ -252,7 +282,7 @@ async fn the_provider_user_count_returns_on_every_path() {
     let a = open_at(t.hs, "100.64.1.1", 40000).await;
     let b = open_at(t.hs, "100.64.1.2", 40001).await;
     assert_eq!(e.provider_user_count("hs", "xavier"), 2);
-    refused_at(t.hs, "100.64.1.3").await;
+    t.refused_unseen("hs", "100.64.1.3").await;
     assert_eq!(rejected_count(&e, "hs", "busy"), 1.0);
     assert_eq!(e.provider_user_count("hs", "xavier"), 2);
     assert_eq!(e.provider_user_entries(), 1);
@@ -269,7 +299,7 @@ async fn the_provider_user_count_returns_on_every_path() {
     // Refused after the share (no buffer slot): the place goes back.
     let t = three(|l| l.splice_budget = 1).await;
     let e = t.f.edge.clone();
-    let (_, close) = refused_at(t.hs, "100.64.1.1").await;
+    let (_, close) = t.refused_unseen("hs", "100.64.1.1").await;
     assert_eq!(close, "fin");
     assert_eq!(rejected_count(&e, "hs", "busy"), 1.0);
     all_returned(&e).await;
@@ -373,7 +403,7 @@ async fn deny_side_user_cap_per_provider_pinned() {
         assert_eq!(w["outcome"], "reject", "{name}");
         let who = c["connect"].as_str().unwrap();
         let ip = c["header"].as_str().unwrap().split(':').next().unwrap();
-        let (got, close) = refused_at(t.at(who), ip).await;
+        let (got, close) = t.refused_unseen(who, ip).await;
         assert_eq!(
             String::from_utf8_lossy(&got),
             w["reply"].as_str().unwrap(),

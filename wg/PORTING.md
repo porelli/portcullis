@@ -957,7 +957,12 @@ Task 10 (the edge):
     provider is refused; at the defaults that is a person with more than
     64 connections through one VPN provider, against any single hostile
     provider X keeps at least 64 through the others, and with one
-    provider X sees exactly Go's behaviour up to 64.
+    provider X sees exactly Go's behaviour up to 64. The share applies
+    to the built-in people path too: `handle()` goes through `forward`
+    with provider "builtin", which counts as a provider like any other,
+    so at the defaults a person who uses only the built-in stack gets 64
+    connections where Go gives 128 (part of this deny-side class: Rust
+    refuses `busy` where Go admits, nothing reaches Traefik).
   - *Residual:* under a small configured cap one provider can still take
     `min(client, user)` of a user's connections (all of it when the client
     cap equals the user cap); two or more hostile providers that each hold
@@ -1961,9 +1966,9 @@ listed here. Each delivers or answers no more than Go.
       session entry, the caps, the splice task, no buffer while idle).
       Kernel socket memory isn't in these numbers (under cgroup v2 it is
       charged to wg's cgroup: at least a few KiB a socket while idle).
-      Task 10S's per-(provider, user) cap table adds at most one small
-      entry per admitted session (bounded by the sessions, D12), inside
-      the session's "caps" share of the 3277 B.
+      Task 10S's per-(provider, user) cap table adds about one small
+      entry per admitted session (bounded by the sessions, D12), on top
+      of the 3277 B measured before Task 10S (not re-measured).
     - *The sum:* people netstack 40 MiB (`PEOPLE_BUFFER_BUDGET`) + link
       netstack 48 MiB (`LINK_BUFFER_BUDGET`, 3072 sockets) + the edge's
       session buffers 22 MiB (2816 × 8 KiB) + the header readers 4 MiB
