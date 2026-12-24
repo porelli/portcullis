@@ -34,7 +34,9 @@ Every mention of them below is history. What they proved stays pinned in Rust:
 - `tests/diff_fixed_answers.rs` replays the first export too (`tests/vectors/diff_fixed_answers_50886212472.json`,
   CI run 50886212472: 7153 answers in 14761 requests, 37 gate starts), answers only (it records no log, opened log
   or secret scan): it is `tests/diff_fixed.rs` as it was at commit 3b1ebc2, unchanged but for its header, file name,
-  exact counts and its lint allow list (`clippy::as_conversions`, added with the hardening lints: `SECURITY.md`). Its requests were proven against the 3.15.2 oracle and can't be proven again, so it is kept
+  exact counts, its lint allow list (`clippy::as_conversions`, added with the hardening lints: `SECURITY.md`) and,
+  since the plan-10a restyle, the HTML comparison (`view_diff`: a recorded HTML answer by its `tests/common/html_view.rs`
+  projection, every other answer byte for byte). Its requests were proven against the 3.15.2 oracle and can't be proven again, so it is kept
   beside the newer export, never replaced.
 - Python's `ARCH_SVG` / `GATE_SVG` and test `test_arch_and_gate_are_the_theme_copies`: dropped in plan-10 restyle (the pages draw the art from the shared sheet).
 - The pages are restyled (plan 10a): one `pages::PAGE_CSS` (the Hub's shared sheets in `assets/`, pinned by `scripts/shared-css.sha256`) replaces `PORTAL_CSS` / `SIGNIN_CSS` / `SIGNED_OUT_CSS` below, every CSP hashes it, and the replays compare HTML answers by projection (`tests/common/html_view.rs`: what a page shows, the CSP by its recorded bytes with the style hash swapped).
@@ -180,19 +182,19 @@ fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_
 | `stepup_url(host, method, extra, path)` (3512) | `session::stepup_url(domain, host, method, extra, path) -> Result<String, NotStepupMethod>` (`urlencode` = `quote_plus` of UTF-8 bytes; `Display` = the ValueError text) | same (2080 incl. 520 refused methods) |
 | `SIGNOUT_PATH` … `signout_refusal` (814–885), `signin_page_url` (3586) | `session::` same names (`signout_origins` → `BTreeSet<String>`, `header_values` = `get_all`) | `signout_vectors` (6 domains, 4480 refusal cases) |
 | `html.escape(s, quote=True)` (= `html.escape(s)`) | `pages::html_escape` | `pages_escape_hostile_input` (`pages.json` corpus: `<script>`, quotes, `&`, RTL / bidi, emoji, 4 KiB) |
-| `MARK_SVG`, `FAVICON_SVG`, `FAVICON_LINK`, `MARK_HTML`, `PORTAL_CSS` (723–787), `SIGNED_OUT_CSS` (3786–3827), `SIGNIN_CSS` (3558); `ARCH_SVG`, `GATE_SVG`, `_svg_url` dropped in plan-10 restyle | `pages::` same names (`*_CSS` / `FAVICON_LINK` / `MARK_HTML` `LazyLock<String>` where Python computes them), own `b64encode` | `constants_and_csp_match_python` (byte compare of each sheet and SVG) |
+| `MARK_SVG`, `FAVICON_SVG`, `FAVICON_LINK`, `MARK_HTML`; `PORTAL_CSS` (723–787), `SIGNED_OUT_CSS` (3786–3827), `SIGNIN_CSS` (3558) replaced by one `PAGE_CSS` (one style hash in every CSP) and `ARCH_SVG`, `GATE_SVG`, `_svg_url` dropped in plan-10 restyle | `pages::` same names (`FAVICON_LINK` / `MARK_HTML` `LazyLock<String>` where Python computes them), `pages::PAGE_CSS` (the Hub's shared sheets, `page_style_hash()`), own `b64encode` | `constants_and_csp_match_python` (the favicon link, the mark's paths, `form_action`), `one_style_hash_for_every_page`, `csp_form_actions_unchanged` |
 | `_form_action`, `PORTAL_CSP` (790–800), `SIGNIN_CSP`, `SIGNOUT_CSP` (3567–3572), `SIGNED_OUT_CSP` (3829) | `pages::form_action(domain)`, `portal_csp(domain)`, `signin_csp()`, `signout_csp(domain)`, `signed_out_csp()` (sha256 via `ring::digest` over the same bytes the pages inline) | same, 5 domains (3 invalid: `form-action 'none'`) |
 | `urllib.parse.urlsplit` (`.scheme`, `.netloc`, `.username`, `.hostname`, its ValueErrors) | `pyurl::urlsplit(&str) -> Result<SplitUrl, UrlValueError>`, `SplitUrl::{username, hostname}`, `NFKC_NETLOC` | `urlsplit_ipv6_and_nfkc_match_python` (701 URLs, 78 ValueErrors; the NFKC table vs `unicodedata` 17.0.0) |
 | `ipaddress.IPv6Address(text)` (validity only) | `pyipaddress::is_ipv6_address` | same (46 texts) |
 | `SAFE_URL_AUTHORITY_RE`, `_safe_url(u, domains)` (719–758, PR #166) | `pages::safe_url(Option<&PyValue>, domain, &[String]) -> String` (`DOMAIN` = `domain`; Python's order: `\` / C0 / DEL / `py_isspace` → `urlsplit` ValueError = "" → scheme `https` → private `safe_authority` = the regex's fullmatch + port ≤ 65535 → `valid_hostname` of the ASCII-lowercased host → domain match; never raises) | `safe_url_matches_python` (8525 calls: 1705 per domain = 251 URLs × 3 `domains` lists, 475 `SAFE_URL_HOSTILE` × 2, 2 non-strings), `safe_url_refused_chars_match_python` (every code point after a kept URL, whole range), the five `safe_url_*` SafeUrlTest ports; differential fuzz 2,782,208 URLs (PR #166's 1,086,682-URL corpus + Task 11 review's + 400k random authorities), 0 mismatches |
-| `impersonation_stop_url`, `render_banner(rec, now, domain)` (2491–2512) | `pages::impersonation_stop_url`, `render_banner(&ImpSession, now, domain) -> String` | `pages_byte_identical` (banner: 14 records × 14 clocks, minutes up to a 299-digit int) |
-| `render_vpn_page(text)` (2253) | `pages::render_vpn_page(&str) -> String` | `pages_byte_identical` |
-| `signout_form`, `render_site_bar`, `render_portal` (890–985) | `pages::signout_form(domain, label, el_id, cls)`, `render_site_bar(user, domain, admin, impersonated, current)`, `render_portal(user, &BTreeSet<String>, Option<&[PyMap]>, domain, &[String], banner, impersonated) -> Result<String, PageError>` | `pages_byte_identical` (portal: 386 on example.com + 96 on the other domains: BrandingTest / SignOutTest / ImpersonationTest inputs, 140 seeded documents with every JSON type in every field; 5 Python exceptions, all TypeError — the 39 ValueErrors before PR #166 now render) |
-| `METHOD_WORDS`, `_canonical`, `_methods_html` (3553–3583) | `pages::method_words(&str) -> Option<&str>`, `methods_html(&[Method], bold)` (`MethodSet` iterates in canonical order) | `pages_byte_identical` |
+| `impersonation_stop_url`, `render_banner(rec, now, domain)` (2491–2512) | `pages::impersonation_stop_url`, `render_banner(&ImpSession, now, domain) -> String` | `pages_show_the_same` (banner: 14 records × 14 clocks, minutes up to a 299-digit int) |
+| `render_vpn_page(text)` (2253) | `pages::render_vpn_page(text, domain) -> String` | `pages_show_the_same`, `deny_and_vpn_show_the_same` |
+| `signout_form`, `render_site_bar`, `render_portal` (890–985) | `pages::signout_form(domain, label, el_id, cls)`, `render_site_bar(user, domain, admin, impersonated, current)`, `render_portal(user, &BTreeSet<String>, Option<&[PyMap]>, domain, &[String], banner, impersonated) -> Result<String, PageError>` | `pages_show_the_same`, `portal_and_site_bar_show_the_same` (portal: 386 on example.com + 96 on the other domains: BrandingTest / SignOutTest / ImpersonationTest inputs, 140 seeded documents with every JSON type in every field; 5 Python exceptions, all TypeError — the 39 ValueErrors before PR #166 now render) |
+| `METHOD_WORDS`, `_canonical`, `_methods_html` (3553–3583) | `pages::method_words(&str) -> Option<&str>`, `methods_html(&[Method], bold)` (`MethodSet` iterates in canonical order) | `pages_show_the_same` (byte compare) |
 | `app_name(host)` (3592) | `pages::app_name(Option<&[PyMap]>, host) -> Result<String, PageError>` (the caller passes `load_portal_apps`'s apps) | `app_name_matches_python` (49 portal files × 12 hosts through `policy::load_portal_apps`, 24 TypeErrors) |
-| `_signin_page`, `render_stepup_page`, `CERTIFICATE_PAGE`, `render_certificate_page`, `render_needs_page`, `render_ended_page`, `render_signout_page` (3611–3783) | private `signin_page`; `pages::render_stepup_page(…) -> Result<String, PageError>`, `render_certificate_page(…) -> Result<…>` (KeyError for a method without words), `render_needs_page(app, MethodSet, &Rule, Option<MethodSet>, add_stronger, domain, Option<&ImpSession>, now) -> String`, `render_ended_page`, `render_signout_page` | `pages_byte_identical` (needs: SigninPart2Test / ImpersonationTest rules + seeded rules, sessions, set-up sets; stepup / certificate over every method and bogus ones) |
-| `SIGNIN_UNAVAILABLE_*`, `render_signin_unavailable_page`, `render_signed_out_page` (3842–3877) | `pages::` same names | `pages_byte_identical` |
-| `_deny`'s body (3945) | `pages::render_deny_page(title, body_html, banner)` | `pages_byte_identical` |
+| `_signin_page`, `render_stepup_page`, `CERTIFICATE_PAGE`, `render_certificate_page`, `render_needs_page`, `render_ended_page`, `render_signout_page` (3611–3783) | private `signin_page`; `pages::render_stepup_page(…) -> Result<String, PageError>`, `render_certificate_page(…) -> Result<…>` (KeyError for a method without words), `render_needs_page(app, MethodSet, &Rule, Option<MethodSet>, add_stronger, domain, Option<&ImpSession>, now) -> String`, `render_ended_page`, `render_signout_page` | `pages_show_the_same` (needs: SigninPart2Test / ImpersonationTest rules + seeded rules, sessions, set-up sets; stepup / certificate over every method and bogus ones) |
+| `SIGNIN_UNAVAILABLE_*`, `render_signin_unavailable_page`, `render_signed_out_page` (3842–3877) | `pages::` same names | `pages_show_the_same` |
+| `_deny`'s body (3945) | `pages::render_deny_page(title, body_html, banner, domain, reason)` | `pages_show_the_same`, `deny_and_vpn_show_the_same` |
 | `_log_field(value, limit)` (2518) | `opened_log::log_field(&str, limit)` | `dumps_and_fields_match_python` |
 | `OpenedLog` constants, `__init__` (2524–2576) | `opened_log::{DAY_FILE_MAX, FIELD_MAX, QUEUE_MAX, LOG_EVERY}`, `OpenedLog::start(dir, gid, prune_days, generation, metrics, log)` / `start_with(OpenedLogOptions, …)` | `constants_match_python` |
 | `seen`, `record` (2577, 2674) | `OpenedLog::seen`, `record(&OpenedEntry)` (line built by `entry_line`; LRU `Lru`) | `lines_match_python_byte_for_byte` (206 entries), `lru_matches_python`, `opened_log_first_request_per_session_host` |
@@ -719,8 +721,9 @@ fixes changed no behaviour: every vector, `tests/diff_fixed.rs` and `tests/diff_
 
 - Every `render_*` returns the `str` Python builds; the handler sends `page.encode()` = the String's UTF-8 bytes
   (no surrogate can be in a Rust `str`; Python's pages hold none either: every input is a header's latin-1 str, a
-  constant, or a pyjson-held value). `pages.json` stores the bytes (base64) and `pages_byte_identical` compares them,
-  printing the first differing bytes.
+  constant, or a pyjson-held value). `pages.json` stores the bytes (base64); since the plan-10a restyle
+  `pages_show_the_same` compares them by projection (`tests/common/html_view.rs`: what a page shows), printing the
+  first difference in what the page shows.
 - One escaper: `html.escape(v, quote=True)`; Python's `html.escape(text)` defaults to `quote=True`, so every escape
   site is the same function (hrefs included: no `urllib.parse.quote` anywhere in the pages; no script blocks, no
   JSON in pages). Unescaped interpolations are exactly Python's: constants, `{k}` / `{t}` of the fixed nav and
@@ -1252,12 +1255,12 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_stepup_one_method` | SigninV6Test | `tests/handler.rs` `stepup_one_method`; `tests/replay.rs` (1 request) | ported |
 | `test_people_and_add_stronger_never_decide_access` | SigninV6Test | `tests/handler.rs` `people_and_add_stronger_never_decide_access`; `tests/replay.rs` (12 requests) | ported |
 | `test_needs_page_escapes` | SigninV6Test | `tests/replay.rs` (2 requests) | ported |
-| `test_needs_page_matches_the_extension` | SigninV6Test | `tests/pages.rs` `pages_byte_identical`, `constants_and_csp_match_python` | ported |
+| `test_needs_page_matches_the_extension` | SigninV6Test | `tests/pages.rs` `pages_show_the_same`, `constants_and_csp_match_python` | ported |
 | `test_alpha_pc_method_allowlist` | SigninV6Test | `tests/rules.rs` `stepup_methods_match_oauth2_proxy_allowlist` | ported |
 | `test_totp_amr_and_tenths` | SigninV6Test | `tests/rules.rs` `tables_match_python`, `amr_vectors` | ported |
 | `test_validate_rule_code_only` | SigninV6Test | `tests/replay.rs` (9 requests) | ported |
 | `test_stepup_totp` | SigninV6Test | `tests/replay.rs` (1 request) | ported |
-| `test_needs_page_authenticator_link` | SigninV6Test | `tests/pages.rs` `pages_byte_identical` (oracle `pages`: SigninPart2Test's rules / set-up sets) | ported |
+| `test_needs_page_authenticator_link` | SigninV6Test | `tests/pages.rs` `pages_show_the_same` (oracle `pages`: SigninPart2Test's rules / set-up sets) | ported |
 | `test_normalisation` | PathGroupsTest | `tests/paths.rs` `normalisation` | ported |
 | `test_prefix_segment_boundary_and_longest_wins` | PathGroupsTest | `tests/paths.rs` `prefix_segment_boundary_and_longest_wins` | ported |
 | `test_group_required_in_addition_to_subdomain_group` | PathGroupsTest | `tests/replay.rs` (8 requests) | ported |
@@ -1389,7 +1392,7 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_opened_log_never_blocks_on_a_hung_volume` | SigninPart2Test | `tests/log_port.rs` `opened_log_never_blocks_on_a_hung_volume` | ported |
 | `test_opened_log_failure_logs_are_rate_limited` | SigninPart2Test | `tests/log_port.rs` `opened_log_failure_logs_are_rate_limited` | ported |
 | `test_pages_link_to_signin_page` | SigninPart2Test | `tests/replay.rs` (1 request) | ported |
-| `test_no_enroll_links` | SigninPart2Test | `tests/pages.rs` `pages_byte_identical` (oracle `pages`: `render_portal`, BrandingTest's inputs) | ported |
+| `test_no_enroll_links` | SigninPart2Test | `tests/pages.rs` `pages_show_the_same`, `portal_and_site_bar_show_the_same` (oracle `pages`: `render_portal`, BrandingTest's inputs) | ported |
 | `test_imp_claims_parse` | ImpersonationTest | `tests/impersonation.rs` `impersonation_vectors` (oracle `impersonation`) | ported |
 | `test_imp_malformed_claims_denied` | ImpersonationTest | `tests/replay.rs` (5 requests) | ported |
 | `test_imp_live_allows_with_headers` | ImpersonationTest | `tests/replay.rs` (2 requests) | ported |
@@ -1400,7 +1403,7 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_imp_file_shape_validated` | ImpersonationTest | `tests/replay.rs` (51 requests) | ported |
 | `test_imp_file_cached_and_failure_logged_once` | ImpersonationTest | `tests/impersonation.rs` `impersonation_file_vectors` (file scenarios with every log line) | ported |
 | `test_imp_file_too_deep_cached_and_logged_once` | ImpersonationTest | `tests/replay.rs` (2 requests) | ported |
-| `test_imp_needs_page_without_missing_methods` | ImpersonationTest | `tests/pages.rs` `pages_byte_identical` (oracle `pages`: ImpersonationTest's inputs) | ported |
+| `test_imp_needs_page_without_missing_methods` | ImpersonationTest | `tests/pages.rs` `pages_show_the_same` (oracle `pages`: ImpersonationTest's inputs) | ported |
 | `test_imp_claims_from_access_token_only` | ImpersonationTest | `tests/replay.rs` (2 requests) | ported |
 | `test_imp_until_claim_wins` | ImpersonationTest | `tests/replay.rs` (2 requests) | ported |
 | `test_imp_stale_file_denies` | ImpersonationTest | `tests/replay.rs` (10 requests) | ported |
@@ -1423,8 +1426,8 @@ A name inherited by several classes counts the requests of every class that ran 
 | `test_refusal_unit` | SignOutTest | `tests/session.rs` `signout_vectors` (oracle `session`: `signout_refusal` over header lists, duplicates included) | ported |
 | `test_signed_out_page` | SignOutTest | `tests/replay.rs` (1 request) | ported |
 | `test_signin_unavailable_page` | SignOutTest | `tests/replay.rs` (1 request); its optional Keycloak-message check is not ported (local only; see the top of this file) | ported |
-| `test_arch_and_gate_are_the_theme_copies` | SignOutTest | dropped in plan-10 restyle (the pages draw the art from the shared sheet) | ported |
-| `test_portal_site_bar` | SignOutTest | `tests/pages.rs` `pages_byte_identical` (oracle `pages`: `render_site_bar` / `render_portal`) | ported |
+| `test_arch_and_gate_are_the_theme_copies` | SignOutTest | the pages draw the art from the shared sheet | dropped (plan-10 restyle) |
+| `test_portal_site_bar` | SignOutTest | `tests/pages.rs` `pages_show_the_same`, `portal_and_site_bar_show_the_same` (oracle `pages`: `render_site_bar` / `render_portal`) | ported |
 | `test_claims_without_verification` | JwtClaimsTest | `tests/session.rs` `session_vectors` (oracle `session`) | ported |
 | `test_malformed_gives_no_claims` | JwtClaimsTest | `tests/session.rs` `session_vectors`, `unreadable_json_is_err_under_every_encoding` (Rust: Err, denied) | ported |
 | `test_vectors_vpn_json` | VpnTest | `tests/vpn.rs` `vpn_json_vectors_shared` | ported |
