@@ -2,6 +2,8 @@
 name = "enroll"
 version = "0.1.0"
 edition = "2021"
+# Ours, never published (deny.toml: [licenses.private] ignores its license).
+publish = false
 
 [[bin]]
 name = "enroll"
