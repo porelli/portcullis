@@ -890,16 +890,7 @@ fn pages_escape_hostile_input() {
         ),
         (
             "render_portal",
-            render_portal(
-                "alice",
-                &admin,
-                Some(&[]),
-                hostile,
-                &[],
-                "",
-                false,
-            )
-            .unwrap(),
+            render_portal("alice", &admin, Some(&[]), hostile, &[], "", false).unwrap(),
         ),
         (
             "render_site_bar",
