@@ -2551,10 +2551,6 @@ jobs:
           /tmp/e2e-venv/bin/python tests/e2e/e2e_invite.py "$(./portcullis invite e2e-lost --json | jq -r .url)" https://portcullis.local/ \
             --reinvite-cmd "./portcullis invite e2e-lost --replace-keys --json" --replaced --expect-amr hwk
 
-      - name: Gate page matrix (Chromium + WebKit)
-        if: success() || failure()
-        run: bash .github/ci/e2e-gate-pages.sh
-
       - name: Monitoring (targets up, probes, rules, alerts, Grafana behind forward-auth)
         run: |
           ./portcullis backup >/dev/null
@@ -2611,6 +2607,11 @@ jobs:
           code=$(docker run --rm --network portcullis-proxy "$CURL_IMG" -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-User: admin' http://grafana:3000/api/user)
           [ "$code" != 200 ] || { echo "FAIL: Grafana accepted X-Forwarded-User from a non-Traefik peer"; exit 1; }
           echo "PASS: monitoring: targets up, probes, metrics, rules, no Vault/CRL alert, Grafana gated"
+
+      - name: Gate page matrix (Chromium + WebKit)
+        if: success() || failure()
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-gate-pages.sh
 
       - name: Collect logs
         if: failure()
