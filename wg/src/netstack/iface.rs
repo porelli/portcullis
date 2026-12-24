@@ -123,8 +123,10 @@ pub(crate) fn admit(p: &[u8], own: Ipv4Addr) -> bool {
     // `processIPOptions`), dropping a malformed one or answering a
     // parameter problem; smoltcp ignores them. So no packet with options
     // reaches smoltcp, fragments included (`ip_options_to`: the caller
-    // poisons such a fragment's key, `reasm::Reassembly::refuse`).
-    if v & 0x0f > 5 {
+    // poisons such a fragment's key, `reasm::Reassembly::refuse`). An IHL
+    // below 5 is malformed: gVisor drops it (header/ipv4.go `IsValid`,
+    // ipv4.go:665), smoltcp would too; it never reaches smoltcp.
+    if v & 0x0f != 5 {
         return false;
     }
     // gVisor handles IGMP (2) and ICMPv6 (58, its icmp.NewProtocol6 is a
@@ -346,6 +348,24 @@ mod tests {
         p[20] = 3;
         p[21] = 3;
         p
+    }
+
+    // A header length below 20 bytes (IHL < 5): gVisor drops it as
+    // malformed (header/ipv4.go `IsValid`, ipv4.go:665), so it never
+    // reaches smoltcp either; only IHL 5 passes (fuzz crash-913e2f4b).
+    #[test]
+    fn admit_drops_short_ihl() {
+        let own = Ipv4Addr::new(10, 213, 0, 1);
+        let mut p = vec![0u8; 32];
+        p[0] = 0x45;
+        p[3] = 32;
+        p[9] = 17;
+        p[16..20].copy_from_slice(&own.octets());
+        assert!(admit(&p, own));
+        for v in [0x40u8, 0x44, 0x46, 0x4f] {
+            p[0] = v;
+            assert!(!admit(&p, own), "IHL {}", v & 0x0f);
+        }
     }
 
     // R9: the bucket on a fixed clock: the burst at once, then one per ms.
