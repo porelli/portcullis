@@ -478,14 +478,15 @@ fn people_responses(mut out: &[u8]) -> Vec<Response> {
                 None => {
                     let rest = std::mem::take(&mut out).to_vec();
                     // A closing answer without a length runs to the end:
-                    // nothing in it may be a second response.
+                    // nothing in it may be a second response. Go's closing
+                    // bodies are fixed texts without a trailing CRLF and
+                    // none holds `HTTP/1.`, so it may appear nowhere.
                     let closes = hs
                         .iter()
                         .any(|(k, v)| k == b"Connection" && v.as_slice() == b"close");
                     if closes {
                         assert!(
-                            !rest.starts_with(b"HTTP/1.")
-                                && !rest.windows(9).any(|w| w == b"\r\nHTTP/1."),
+                            !rest.windows(7).any(|w| w == b"HTTP/1."),
                             "a response inside a closing answer's body: {rest:?}"
                         );
                     }
@@ -509,7 +510,7 @@ fn people_responses(mut out: &[u8]) -> Vec<Response> {
 /// `@`, `\`, space or a control byte, no body and `Content-Length: 0`;
 /// the handler's 400 says `no host\n` as text/plain with nosniff; no
 /// answer follows one that closes the connection, and a closing answer
-/// without a length holds no `HTTP/1.` status line in its body.
+/// without a length holds no `HTTP/1.` anywhere in its body.
 pub fn people_http(data: &[u8]) {
     let mut r = In(data);
     let Some(sel) = r.u8() else {
