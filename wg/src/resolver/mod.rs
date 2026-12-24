@@ -1,11 +1,32 @@
-//! internal/resolver: the Rewriter, the Forwarder, the server addresses
-//! and the DNS servers (on goport::dns). Ported in Task 13; `upstreams`
-//! (resolver.go `Upstreams`) is here for the config (Task 7).
+//! internal/resolver: the people VPN's forwarding resolver (contract §16,
+//! spec §11) on goport::dns: every query goes to the upstream resolvers;
+//! for names under the Portcullis domains, answers that point at this
+//! server are rewritten (A → the tunnel's own address, AAAA removed).
+//!
+//! - [`Rewriter`] (`rewrite`), [`Forwarder`] (`forward`), [`ServerAddrs`]
+//!   (`server_addrs`): resolver.go;
+//! - `client`: the `dns.Client` exchange the Forwarder and ServerAddrs use
+//!   (miekg client.go), toward the upstreams on the host network;
+//! - [`dns_server`] (`server`): the people role's :53 servers (people.go's
+//!   `dns.Server`s, miekg server.go), on the tunnel's netstack;
+//! - [`upstreams`]: resolver.go `Upstreams`, for the config (Task 7).
+
+pub mod client;
+mod forward;
+mod rewrite;
+pub mod server;
+mod server_addrs;
+
+pub use forward::{udp_size, Forwarder, RewriterFn, BUDGET, DEFAULT_TIMEOUT};
+pub use rewrite::Rewriter;
+pub use server as dns_server;
+pub use server_addrs::{ServerAddrs, EVERY, RETRY};
 
 use gocompat::netip::{self, AddrPort};
 
 /// Go `Upstreams(list)`: comma-separated, each trimmed; an `ip:port` as
-/// netip's `String()`, a bare IP with port 53; empty items skipped.
+/// netip's `String()`, a bare IP with port 53; empty items skipped. The
+/// entries stay Go's `host:port` strings (`client` dials them).
 pub fn upstreams(list: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for s in list.split(',') {

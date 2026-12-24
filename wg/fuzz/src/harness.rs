@@ -96,6 +96,22 @@
 //! parsing every emitted message is checked by `tests/fuzz_regressions.rs`
 //! on the seeds and regressions ([`dns_codec_outputs`]; the fuzz lock has
 //! no hickory).
+//!
+//! **resolver_inbound**: `flags` u8, `qlen` u16, a request of `qlen`
+//! bytes, then the upstream's reply (the rest, only with `flags` bit 1;
+//! else no upstream answered) through the people resolver's request path
+//! (`resolver::dns_server::request`, Task 13) and the Rewriter (domains
+//! example.org and team-b.test, server 203.0.113.10 / 2001:db8::10).
+//! `flags` bit 0: over TCP (no truncation). Checked: only a message
+//! without a header or with QR set gets no answer; a refusal carries the
+//! request's id, FORMERR or NOTIMP, and no records; a served request had
+//! an accepted header (one question, ≤ 1 answer, ≤ 1 authority, ≤ 2
+//! additional); the answer carries the request's id, is SERVFAIL without
+//! an upstream, is the upstream's unchanged for a name outside the
+//! domains, and inside them has no AD, no RRSIG, no answer record at the
+//! server's addresses and no duplicate in any section; over UDP it fits
+//! `max(512, EDNS size)` unless only the question and OPT are left or it
+//! is TSIG-signed.
 
 #![allow(
     clippy::unwrap_used,
@@ -133,6 +149,7 @@ pub const TARGETS: &[Target] = &[
     ("netstack_inbound", netstack_inbound),
     ("tunnel_inbound", tunnel_inbound),
     ("dns_codec", dns_codec),
+    ("resolver_inbound", resolver_inbound),
 ];
 
 /// The bounds the netstack claims (netstack/reasm.rs, mod.rs), written
@@ -182,6 +199,12 @@ pub struct Reached {
     pub dns_repacked: usize,
     /// DNS truncations that dropped a record.
     pub dns_truncated: usize,
+    /// Resolver requests refused (FORMERR / NOTIMP).
+    pub resolver_refused: usize,
+    /// Resolver requests answered.
+    pub resolver_served: usize,
+    /// Answers with an A record rewritten to the tunnel's address.
+    pub resolver_rewritten: usize,
 }
 
 thread_local! {
@@ -1228,4 +1251,149 @@ pub fn dns_codec(data: &[u8]) {
             size.max(512)
         );
     }
+}
+
+// ------------------------------------------------------ resolver_inbound
+
+use std::net::{IpAddr, Ipv6Addr};
+
+use wg::goport::dns::raw_header;
+use wg::resolver::{dns_server, udp_size, Rewriter};
+
+/// The Rewriter every resolver_inbound input runs with.
+fn resolver_rewriter() -> Rewriter {
+    Rewriter {
+        domains: vec!["example.org".into(), "team-b.test".into()],
+        server: vec![
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)),
+            IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10)),
+        ],
+        self_addr: Ipv4Addr::new(10, 213, 0, 1),
+    }
+}
+
+pub fn resolver_inbound(data: &[u8]) {
+    let mut r = In(data);
+    let Some(flags) = r.u8() else {
+        return;
+    };
+    let Some(qlen) = r.u16() else {
+        return;
+    };
+    let Some(query) = r.take(usize::from(qlen)) else {
+        return;
+    };
+    let tcp = flags & 1 != 0;
+    let header = raw_header(query);
+    let req = match dns_server::request(query) {
+        dns_server::Request::Silent => {
+            // Only a message without a header or a response.
+            assert!(
+                header.is_none_or(|h| h.bits & 0x8000 != 0),
+                "a query left unanswered"
+            );
+            return;
+        }
+        dns_server::Request::Reply(m) => {
+            let h = header.expect("a refusal without a header");
+            assert_eq!(m.hdr.id, h.id, "refusal id");
+            assert!(m.hdr.response, "refusal not a response");
+            assert!(
+                m.hdr.rcode == 1 || m.hdr.rcode == 4,
+                "refusal rcode {}",
+                m.hdr.rcode
+            );
+            assert!(!m.hdr.authoritative && !m.hdr.zero);
+            assert!(m.answer.is_empty() && m.ns.is_empty() && m.extra.is_empty());
+            let _ = dns_server::reply_bytes(&m, tcp);
+            reach(|r| r.resolver_refused += 1);
+            return;
+        }
+        dns_server::Request::Serve(req) => req,
+    };
+    let h = header.expect("served without a header");
+    assert_eq!(
+        dns_server::accept(&h),
+        dns_server::Action::Accept,
+        "served a refused header"
+    );
+    assert!(req.answer.len() <= 1 && req.ns.len() <= 1 && req.extra.len() <= 2);
+    // A question that ends at the message's end is miekg's "Qdcount is a
+    // lie": no question, no error. The Forwarder answers that FORMERR.
+    assert!(
+        req.question.len() <= 1,
+        "served with {} questions",
+        req.question.len()
+    );
+    if req.question.is_empty() {
+        assert_eq!(query.len(), 12, "a question lost before the end");
+        reach(|r| r.resolver_served += 1);
+        return;
+    }
+
+    // The upstream's reply: the rest, when flags bit 1 says there is one
+    // (else none answered: SERVFAIL).
+    let upstream = if flags & 2 != 0 {
+        match Msg::unpack(r.0) {
+            Ok(m) => Some(m),
+            Err(_) => return,
+        }
+    } else {
+        None
+    };
+    let rw = resolver_rewriter();
+    let mut m = rw.rewrite(&req, upstream.as_ref());
+    assert_eq!(m.hdr.id, req.hdr.id, "answer id");
+    match &upstream {
+        None => assert_eq!(m.hdr.rcode, 2, "no upstream, not SERVFAIL"),
+        Some(up) if !rw.in_scope(&req.question[0].name) => {
+            let mut want = up.copy();
+            want.hdr.id = req.hdr.id;
+            assert_eq!(m, want, "an out-of-scope answer changed");
+        }
+        Some(_) => {
+            assert!(!m.hdr.authenticated_data, "AD kept");
+            for x in dns_records(&m) {
+                assert!(x.spec().is_none_or(|s| s.code != 46), "RRSIG kept");
+            }
+            for x in &m.answer {
+                let ip = x.a().or_else(|| x.aaaa());
+                let server = ip.and_then(|b| match b.len() {
+                    4 => Some(IpAddr::from(<[u8; 4]>::try_from(b).unwrap())),
+                    16 => Some(IpAddr::from(<[u8; 16]>::try_from(b).unwrap()).to_canonical()),
+                    _ => None,
+                });
+                assert!(
+                    server.is_none_or(|a| !rw.server.contains(&a)),
+                    "an answer still points at the server"
+                );
+                if x.a() == Some(&[10, 213, 0, 1]) {
+                    reach(|r| r.resolver_rewritten += 1);
+                }
+            }
+            for s in [&m.answer, &m.ns, &m.extra] {
+                let mut seen = std::collections::HashSet::new();
+                assert!(
+                    s.iter().all(|x| seen.insert(x.string_bytes())),
+                    "a duplicate kept"
+                );
+            }
+        }
+    }
+    if !tcp {
+        let size = udp_size(&req);
+        let tsig = m.is_tsig();
+        m.truncate(size);
+        if let Ok(p) = m.pack() {
+            let only_q =
+                m.answer.is_empty() && m.ns.is_empty() && m.extra.iter().all(|r| r.rrtype() == 41);
+            assert!(
+                p.len() <= size || only_q || tsig,
+                "UDP answer of {} > {size}",
+                p.len()
+            );
+        }
+    }
+    let _ = dns_server::reply_bytes(&m, tcp);
+    reach(|r| r.resolver_served += 1);
 }

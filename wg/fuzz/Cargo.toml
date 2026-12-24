@@ -66,3 +66,10 @@ path = "fuzz_targets/dns_codec.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "resolver_inbound"
+path = "fuzz_targets/resolver_inbound.rs"
+test = false
+doc = false
+bench = false

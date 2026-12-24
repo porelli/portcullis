@@ -84,6 +84,9 @@ fn seeds_reach_every_path() {
         sent_data,
         dns_repacked,
         dns_truncated,
+        resolver_refused,
+        resolver_served,
+        resolver_rewritten,
     } = got;
     for (what, n) in [
         ("fragments_fed", fragments_fed),
@@ -97,6 +100,9 @@ fn seeds_reach_every_path() {
         ("sent_data", sent_data),
         ("dns_repacked", dns_repacked),
         ("dns_truncated", dns_truncated),
+        ("resolver_refused", resolver_refused),
+        ("resolver_served", resolver_served),
+        ("resolver_rewritten", resolver_rewritten),
     ] {
         assert!(n > 0, "no seed reaches {what}: {got:?}");
     }

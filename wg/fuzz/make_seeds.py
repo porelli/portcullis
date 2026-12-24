@@ -12,7 +12,9 @@ reversed, overlapping, past the 65515-byte bound, tombstone and block
 floods, expiry), and on the tunnel a real client's handshake, data,
 roaming, replay, cookies under load and malformed shapes, and DNS
 messages (compressed or not, truncated to 512 / 1232 / 600, EDNS options,
-TSIG, many record types, partial records, malformed). At most
+TSIG, many record types, partial records, malformed), and resolver
+requests with upstream replies (rewritten, out of scope, no upstream,
+truncated, refused from the header or after unpacking, ignored). At most
 MAX_FILES per target, each at most MAX_BYTES: libFuzzer grows its own
 corpus from them in CI's scratch directory, never here.
 tests/fuzz_regressions.rs replays every seed on each `cargo test` and
@@ -416,10 +418,84 @@ def dns_programs():
     return progs
 
 
+# ------------------------------------------------------- resolver_inbound
+
+def res_input(query, upstream=None, tcp=False):
+    flags = (1 if tcp else 0) | (2 if upstream is not None else 0)
+    return u8(flags) + u16(len(query)) + query + (upstream or b"")
+
+
+def resolver_programs():
+    srv_a = bytes([203, 0, 113, 10])
+    srv_aaaa = bytes.fromhex("20010db8000000000000000000000010")
+    mapped = bytes(10) + b"\xff\xff" + srv_a
+    rrsig = (u16(1) + u8(13) + u8(2) + u32(300) + u32(1798070400)
+             + u32(1766534400) + u16(12345) + dname("example.org.") + bytes(64))
+
+    def query(name="www.example.org.", ty=1, ar=(), flags=0x0100, ident=0x1234):
+        return dmsg([dq(name, ty)], ar=ar, ident=ident, flags=flags)
+
+    def answer(name="www.example.org.", ty=1, an=(), ns=(), ar=(), flags=0x81a0):
+        return dmsg([dq(name, ty)], an, ns, ar, ident=0x9999, flags=flags)
+
+    a = lambda ip: drr("", 1, ip, owner=PTR)
+    aaaa = lambda ip: drr("", 28, ip, owner=PTR)
+    progs = [
+        # In scope: A at the server rewritten (twice: deduplicated), AD
+        # and RRSIGs dropped; over UDP and TCP.
+        res_input(query(), answer(an=[a(srv_a), a(srv_a), drr("", 46, rrsig, owner=PTR)])),
+        res_input(query(), answer(an=[a(srv_a), a(bytes([192, 0, 2, 1]))]), tcp=True),
+        # AAAA at the server (plain and v4-mapped) dropped, others kept.
+        res_input(query(ty=28), answer(ty=28, an=[aaaa(srv_aaaa), aaaa(bytes(15) + b"\x01")])),
+        res_input(query(ty=28), answer(ty=28, an=[aaaa(mapped)])),
+        # An enrolled domain, mixed case, trailing dot.
+        res_input(query("WWW.Team-B.Test."), answer("WWW.Team-B.Test.", an=[a(srv_a)])),
+        # Authority / additional: never rewritten, still deduplicated.
+        res_input(query(), answer(
+            ns=[drr("example.org.", 2, dname("ns1.example.org.")) for _ in range(3)],
+            ar=[drr("ns1.example.org.", 1, srv_a), drr("ns1.example.org.", 1, srv_a)])),
+        # Out of scope: passed unchanged (AD and RRSIG kept).
+        res_input(query("www.example.com."), answer("www.example.com.",
+                  an=[a(srv_a), drr("", 46, rrsig, owner=PTR)])),
+        # No upstream answered: SERVFAIL.
+        res_input(query()),
+        # Many answers: truncated to 512, and to an EDNS size of 1232.
+        res_input(query(), answer(an=[a(bytes([192, 0, 2, i])) for i in range(60)])),
+        res_input(query(ar=[dopt(1232)]),
+                  answer(an=[a(bytes([192, 0, 2, i])) for i in range(120)], ar=[dopt(1232)])),
+        res_input(query(ar=[dopt(1232)]),
+                  answer(an=[a(bytes([192, 0, 2, i])) for i in range(120)]), tcp=True),
+        # A NOTIFY is accepted; a response is ignored.
+        res_input(query(flags=0x2000), answer()),
+        res_input(query(flags=0x8180), answer()),
+        # Refused from the header: other opcodes, counts, the header alone.
+        res_input(query(flags=0x1100)),
+        res_input(query(flags=0x7800)),
+        res_input(dhdr(qd=0, flags=0x0100)),
+        res_input(dhdr(qd=2, flags=0x0100) + dq() + dq()),
+        res_input(dhdr(an=2, flags=0x0100) + dq()),
+        res_input(dhdr(ar=3, flags=0x0100) + dq()),
+        res_input(dhdr(flags=0x0140)),
+        # Refused after unpacking: a cut question, a pointer loop, a bad
+        # answer record; the header cut short gets nothing.
+        res_input(dhdr(flags=0x0100) + dq()[:-2]),
+        res_input(dhdr(flags=0x0100) + b"\xc0\x0c\x00\x01\x00\x01"),
+        res_input(dhdr(an=1, flags=0x0100) + dq() + drr("", 1, b"\x01\x02", owner=PTR)[:-1]),
+        res_input(dhdr(flags=0x0100)[:11]),
+        res_input(b""),
+        # Extended rcode on the query; a query with an answer and EDNS.
+        res_input(query(ar=[dopt(ext=1)]), answer(an=[a(srv_a)])),
+        res_input(dmsg([dq()], [a(bytes([192, 0, 2, 9]))], [], [dopt()], flags=0x0100),
+                  answer(an=[a(srv_a)], ar=[dopt(4096)])),
+    ]
+    return progs
+
+
 TARGETS = {
     "netstack_inbound": netstack_programs,
     "tunnel_inbound": tunnel_programs,
     "dns_codec": dns_programs,
+    "resolver_inbound": resolver_programs,
 }
 
 
