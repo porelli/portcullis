@@ -10,12 +10,21 @@
 //! when it ended and whether a log line named the client must be Go's.
 //!
 //! When it ended: Go's vector holds whole seconds (`secs`, the floor of
-//! Go's elapsed time). Rust's elapsed time, on the monotonic clock, must be
-//! at least `secs` (a timeout that fires early fails: the server's timer
-//! starts after the client's clock) and under `secs + 1 + LATE_SLACK` (one
-//! that fires late by more than the slack, or never, fails; never also
-//! ends "open"). The slack absorbs a loaded host's scheduling delay, which
-//! made the rounded seconds come out one high (11 for Go's 10).
+//! Go's elapsed time; -1 = still open at the client's read deadline).
+//! The vectors run on one current-thread runtime with tokio's paused clock
+//! (`test-util`), which the server's deadlines (`tokio::time::Instant`,
+//! `timeout_at`, `sleep`) and the client's step delays and read deadline
+//! all read (`run_cases`): auto-advance is held off for the whole run and
+//! a ticker moves the clock `TICK` at a time, after `SETTLE` of real time
+//! and `QUIET_ROUNDS` scheduler rounds, so loopback I/O lands at the same
+//! virtual instant. Real elapsed time (a loaded host, QEMU) only slows the
+//! run down; the virtual time a connection ended at is the server's own
+//! deadline (exactly, as measured: 10 s, 5 s, 1.5 s; 2 s and 10.5 s with
+//! closeWriteAndWait's 500 ms), so the floor of the virtual seconds must
+//! equal Go's `secs` exactly: a timeout firing early (by a tick or more),
+//! late by a second or more, of the wrong kind (5 s header vs 10 s read vs
+//! 1.5 s per-connection) or never (then "open") fails, with the vector,
+//! the measured and expected value and the window named.
 //!
 //! Plus: a hijack hands over the bytes the server read past the request;
 //! keep-alive off answers one request and closes; 16 KiB of headers plus
@@ -35,7 +44,7 @@ mod common;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{load_obj, unhex, Mismatches};
 use gocompat::http::server::{
@@ -172,17 +181,21 @@ fn options(server: &str) -> ServerOptions {
     }
 }
 
-/// Starts the named server with `h` on a fresh loopback listener; people
-/// :80 goes through `serve_conn` (an accept loop of its own).
+/// Starts the named server with `h` on a fresh loopback listener, on the
+/// shared real-clock runtime.
 fn start(server: &str, h: Arc<dyn Handler>) -> String {
-    let rt = runtime();
-    let l = rt
-        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .unwrap();
+    runtime().block_on(listen(server, h))
+}
+
+/// Starts the named server with `h` on a fresh loopback listener, on the
+/// current runtime; people :80 goes through `serve_conn` (an accept loop
+/// of its own).
+async fn listen(server: &str, h: Arc<dyn Handler>) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap().to_string();
     let opts = options(server);
     if server == "people80" {
-        rt.spawn(async move {
+        tokio::spawn(async move {
             loop {
                 let Ok((s, remote)) = l.accept().await else {
                     return;
@@ -196,7 +209,7 @@ fn start(server: &str, h: Arc<dyn Handler>) -> String {
             }
         });
     } else {
-        rt.spawn(async move {
+        tokio::spawn(async move {
             let _ = server::serve(l, h, opts).await;
         });
     }
@@ -217,59 +230,147 @@ fn date_normalize(out: &[u8]) -> Vec<u8> {
     re.replace_all(out, &b"Date: *\r\n"[..]).into_owned()
 }
 
-/// How much later than Go's whole-second window a connection may end.
-const LATE_SLACK: Duration = Duration::from_secs(1);
+/// How far one tick moves the paused test clock: the resolution of every
+/// time measured here (a deadline 10 ms early on a whole second fails, one
+/// 1 ms early rounds up to the tick). Every step delay and deadline in the
+/// vector is a multiple of 10 ms, so each lands exactly on a tick; the
+/// nearest window edge is 400 ms past any deadline. The clock doesn't jump
+/// to the next timer (tokio's auto-advance) because, under load, Linux may
+/// hand loopback delivery to ksoftirqd: an idle-looking runtime can still
+/// have bytes in flight.
+const TICK: Duration = Duration::from_millis(10);
+/// The real time between ticks: lets a loopback write reach its reader
+/// (synchronous on Linux, maybe not on macOS) before the clock moves on.
+/// A slower host only makes the run take longer.
+const SETTLE: Duration = Duration::from_millis(1);
+/// Scheduler rounds before each tick: a `yield_now` on the current-thread
+/// runtime resumes only after every task queued before it ran and the I/O
+/// driver was polled, so each round carries every pending exchange one I/O
+/// hop further. Counted, not timed: load slows them down, never skips them.
+const QUIET_ROUNDS: usize = 32;
 
-/// The oracle's wgHTTPRun: (out, end, the elapsed time unless the
-/// connection stayed open, the client's address).
-fn run_client(
-    addr: &str,
-    steps: Vec<Step>,
-    wait: u64,
-) -> (Vec<u8>, String, Option<Duration>, String) {
-    let start = Instant::now();
-    let c = TcpStream::connect(addr).unwrap();
+/// Every vector on one current-thread runtime with the paused clock: the
+/// servers (a fresh listener each) and the clients all run on it, so each
+/// server's deadlines and its client's delays and read deadline are on the
+/// same virtual clock. Auto-advance (which would jump to the next timer
+/// whenever the runtime looks idle, also while loopback I/O is in flight)
+/// is held off by the pacer, a blocking task for the whole run; the clock
+/// moves only by the ticker's `advance(TICK)`, once per pacer beat and
+/// after `QUIET_ROUNDS` rounds. One runtime and one pacer thread for all
+/// cases: per-case runtimes ticking in parallel cost about 15 s of CPU
+/// under amd64 emulation and starved the real-clock tests beside them.
+fn run_cases(cases: Vec<(String, Vec<Step>, u64)>) -> Vec<Ran> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let beat = Arc::new(tokio::sync::Notify::new());
+        // A running spawn_blocking task inhibits auto-advance.
+        let pacer = tokio::task::spawn_blocking({
+            let (stop, beat) = (stop.clone(), beat.clone());
+            move || {
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(SETTLE);
+                    beat.notify_one();
+                }
+            }
+        });
+        let ticker = tokio::spawn(async move {
+            loop {
+                beat.notified().await;
+                for _ in 0..QUIET_ROUNDS {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::advance(TICK).await;
+            }
+        });
+        let runs: Vec<_> = cases
+            .into_iter()
+            .map(|(server, steps, wait)| {
+                tokio::spawn(async move {
+                    let addr = listen(&server, Arc::new(Probe)).await;
+                    run_client(&addr, steps, wait).await
+                })
+            })
+            .collect();
+        let mut ran = Vec::new();
+        for r in runs {
+            ran.push(r.await.unwrap());
+        }
+        ticker.abort();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        pacer.await.unwrap();
+        ran
+    })
+}
+
+/// What one case's client saw: out, end, the elapsed test-clock time
+/// unless the connection stayed open, the client's address.
+type Ran = (Vec<u8>, String, Option<Duration>, String);
+
+async fn write_all(s: &tokio::net::TcpStream, mut b: &[u8]) -> std::io::Result<()> {
+    while !b.is_empty() {
+        s.writable().await?;
+        match s.try_write(b) {
+            Ok(n) => b = &b[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// The oracle's wgHTTPRun on the test clock: the steps from their own
+/// task (the delays on the test clock), the reads until EOF / reset or the
+/// read deadline (start + the steps' delays + wait).
+async fn run_client(addr: &str, steps: Vec<Step>, wait: u64) -> Ran {
+    let start = tokio::time::Instant::now();
+    // Bound before the connect (port 0, no SO_REUSEADDR): a port no other
+    // socket holds, so the client's address names this one connection in
+    // the shared log ("logged"). A bare connect() only keeps the 4-tuple
+    // unique: two clients of different servers can share a local port (seen
+    // on Linux, 1 run in 102: another case's panic line read as logged).
+    let sock = tokio::net::TcpSocket::new_v4().unwrap();
+    sock.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let c = Arc::new(sock.connect(addr.parse().unwrap()).await.unwrap());
     let local = c.local_addr().unwrap().to_string();
     let total: u64 = steps.iter().map(|s| s.delay).sum();
     let deadline = start + Duration::from_millis(total + wait);
-    let mut w = c.try_clone().unwrap();
-    std::thread::spawn(move || {
+    let w = c.clone();
+    let writer = tokio::spawn(async move {
         for s in steps {
-            std::thread::sleep(Duration::from_millis(s.delay));
-            if !s.data.is_empty() && w.write_all(&s.data).is_err() {
+            tokio::time::sleep(Duration::from_millis(s.delay)).await;
+            if !s.data.is_empty() && write_all(&w, &s.data).await.is_err() {
                 return;
             }
             if s.shut {
-                let _ = w.shutdown(Shutdown::Write);
+                let _ = socket2::SockRef::from(&*w).shutdown(Shutdown::Write);
             }
         }
     });
-    let mut r = c;
     let mut out = Vec::new();
     let mut buf = vec![0u8; 32 << 10];
     let end = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break "open";
+        match tokio::time::timeout_at(deadline, c.readable()).await {
+            Err(_) => break "open",
+            Ok(Err(e)) => panic!("readable: {e}"),
+            Ok(Ok(())) => {}
         }
-        // macOS refuses SO_RCVTIMEO on a connection the peer already
-        // closed (EINVAL); the read then ends at once anyway.
-        let _ = r.set_read_timeout(Some(left));
-        match r.read(&mut buf) {
+        match c.try_read(&mut buf) {
             Ok(0) => break "eof",
             Ok(n) => out.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break "reset",
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                break "open"
-            }
+                    || e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break "reset",
             Err(e) => panic!("read: {e}"),
         }
     };
     let took = (end != "open").then(|| start.elapsed());
+    writer.abort();
     (date_normalize(&out), end.to_string(), took, local)
 }
 
@@ -292,32 +393,40 @@ fn http_server_wg_vectors() {
     let cases = v["cases"].as_array().unwrap().clone();
     let sink = Sink::default();
     gocompat::log::set_output(Some(Box::new(sink.clone())));
-    let handles: Vec<_> = cases
-        .into_iter()
+    let inputs = cases
+        .iter()
         .map(|c| {
-            std::thread::spawn(move || {
-                let server = c["server"].as_str().unwrap().to_string();
-                let addr = start(&server, Arc::new(Probe));
-                let steps = c["steps"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|s| Step {
-                        delay: s["delay_ms"].as_u64().unwrap(),
-                        data: unhex(s["data"].as_str().unwrap()),
-                        shut: s["shut"].as_bool().unwrap(),
-                    })
-                    .collect();
-                let got = run_client(&addr, steps, c["wait_ms"].as_u64().unwrap());
-                (c, got)
-            })
+            let steps = c["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| Step {
+                    delay: s["delay_ms"].as_u64().unwrap(),
+                    data: unhex(s["data"].as_str().unwrap()),
+                    shut: s["shut"].as_bool().unwrap(),
+                })
+                .collect();
+            (
+                c["server"].as_str().unwrap().to_string(),
+                steps,
+                c["wait_ms"].as_u64().unwrap(),
+            )
         })
         .collect();
-    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let results: Vec<_> = cases.into_iter().zip(run_cases(inputs)).collect();
     // The panic lines are written as the server recovers, before the
     // connection closes (which the client saw).
     let logs = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
     gocompat::log::set_output(None);
+    // "logged" below finds a client by its address: each must be unique.
+    let mut seen = std::collections::HashSet::new();
+    for (c, (_, _, _, local)) in &results {
+        assert!(
+            seen.insert(local.clone()),
+            "{}: client address {local} shared with another case",
+            c["name"]
+        );
+    }
     let mut m = Mismatches::default();
     for (c, (out, end, took, local)) in results {
         m.checked();
@@ -333,19 +442,34 @@ fn http_server_wg_vectors() {
         if end != c["end"].as_str().unwrap() {
             m.add(format!("{name}: end {end}, Go {}", c["end"]));
         }
+        // When it ended, on the test clock: the floor of its seconds is
+        // Go's `secs`, i.e. it ended within [secs, secs + 1) s; -1 = Go's
+        // connection was still open at the read deadline.
         let go = c["secs"].as_i64().unwrap();
         let ok = match (go, took) {
             (-1, None) => true,
-            (s, Some(d)) if s >= 0 => {
-                let from = Duration::from_secs(s as u64);
-                d >= from && d < from + Duration::from_secs(1) + LATE_SLACK
-            }
+            (s, Some(d)) => s >= 0 && d.as_secs() == s as u64,
             _ => false,
         };
         if !ok {
+            let read_deadline_ms = c["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["delay_ms"].as_u64().unwrap())
+                .sum::<u64>()
+                + c["wait_ms"].as_u64().unwrap();
+            let got = match took {
+                Some(d) => format!("ended ({end}) after {d:?}"),
+                None => format!("still open at the {read_deadline_ms} ms read deadline"),
+            };
+            let want = if go < 0 {
+                format!("still open at the {read_deadline_ms} ms read deadline (secs -1)")
+            } else {
+                format!("ended within [{go} s, {} s) (secs {go})", go + 1)
+            };
             m.add(format!(
-                "{name}: ended after {took:?}, Go {go} s (allowed [{go}, {} s))",
-                go + 1 + LATE_SLACK.as_secs() as i64
+                "{name}: timing on the test clock: {got}; Go: {want}"
             ));
         }
         let logged = logs.contains(&format!(" {local}:")) || logs.contains(&format!(" {local}\n"));
