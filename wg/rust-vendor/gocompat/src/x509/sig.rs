@@ -1,12 +1,12 @@
 //! Signatures: x509.go's `signatureAlgorithmDetails` (x509.go:376),
 //! `getSignatureAlgorithmFromAI` (x509.go:433) and `checkSignature`
 //! (x509.go:1055), with crypto/rsa's PKCS #1 v1.5 and PSS verification
-//! (crypto/rsa/fips.go, fips140/rsa) written out over `rsa::BigUint` so its
+//! (crypto/rsa/fips.go, fips140/rsa) written out over `rsa::BoxedUint` so its
 //! checks are Go's, ECDSA on the RustCrypto curves with Go's hash
 //! truncation, and Ed25519 on ed25519-dalek's non-strict verify (Go's
 //! rules: canonical S, non-canonical A and R bytes as given).
 
-use rsa::BigUint;
+use rsa::BoxedUint;
 use sha2::Digest;
 
 use super::asn1::{self, Got, Params};
@@ -380,9 +380,9 @@ const ERR_RSA_VERIFY: &str = "crypto/rsa: verification error";
 
 /// `crypto/rsa`'s public-key checks before a verification (fips.go:383 /
 /// 137 and fips140/rsa `checkPublicKey`); returns (n, e, k).
-fn rsa_key(n: &[u8], e: i64) -> Result<(BigUint, u32, usize), String> {
-    let nn = BigUint::from_bytes_be(n);
-    let bits = nn.bits();
+fn rsa_key(n: &[u8], e: i64) -> Result<(BoxedUint, u32, usize), String> {
+    let nn = BoxedUint::from_be_slice_vartime(n);
+    let bits = bit_len(&nn);
     if bits < 1024 {
         return Err(format!(
             "crypto/rsa: {bits}-bit keys are insecure (see https://go.dev/pkg/crypto/rsa#hdr-Minimum_key_size)"
@@ -406,13 +406,22 @@ fn rsa_key(n: &[u8], e: i64) -> Result<(BigUint, u32, usize), String> {
     Ok((nn, e32, bits.div_ceil(8)))
 }
 
-/// `encrypt`: sig^e mod n as k bytes; `None` when sig ≥ n.
-fn rsa_encrypt(n: &BigUint, e: u32, k: usize, sig: &[u8]) -> Option<Vec<u8>> {
-    let m = BigUint::from_bytes_be(sig);
-    if &m >= n {
+/// n's length in bits (Go's `BitLen`; n is public).
+fn bit_len(n: &BoxedUint) -> usize {
+    usize::try_from(n.bit_width_vartime()).unwrap_or(usize::MAX)
+}
+
+/// `encrypt`: sig^e mod n as k bytes; `None` when sig ≥ n. `n` is odd
+/// (`rsa_key`); every operand has n's precision.
+fn rsa_encrypt(n: &BoxedUint, e: u32, k: usize, sig: &[u8]) -> Option<Vec<u8>> {
+    let prec = n.bits_precision();
+    let m = BoxedUint::from_be_slice(sig, prec).ok()?;
+    if m >= *n {
         return None;
     }
-    let c = m.modpow(&BigUint::from(e), n).to_bytes_be();
+    let odd = n.as_odd_vartime()?;
+    let ee = BoxedUint::from_be_slice(&e.to_be_bytes(), prec).ok()?;
+    let c = m.pow_mod(&ee, odd).to_be_bytes_trimmed_vartime();
     let pad = k.checked_sub(c.len())?;
     let mut out = vec![0u8; pad];
     out.extend(c);
@@ -478,7 +487,7 @@ fn verify_pss(n: &[u8], e: i64, hash: Hash, digest: &[u8], sig: &[u8]) -> Result
     if sig.len() != k {
         return Err(ERR_RSA_VERIFY.into());
     }
-    let em_bits = nn.bits().saturating_sub(1);
+    let em_bits = bit_len(&nn).saturating_sub(1);
     let em_len = em_bits.div_ceil(8);
     let mut em = rsa_encrypt(&nn, e, k, sig).ok_or_else(|| ERR_RSA_VERIFY.to_owned())?;
     while em.len() > em_len && !em.is_empty() {
@@ -561,14 +570,10 @@ fn verify_ecdsa(curve: Curve, point: &[u8], hash: &[u8], sig: &[u8]) -> bool {
         dst.copy_from_slice(s);
     }
     // hashToNat: a hash shorter than the order's byte size is the integer
-    // itself; RustCrypto's bits2field refuses one under half the field
-    // size, so pad it on the left (the same integer).
-    let mut prehash = hash.to_vec();
-    if prehash.len() < size {
-        let mut p = vec![0u8; size.saturating_sub(prehash.len())];
-        p.extend_from_slice(hash);
-        prehash = p;
-    }
+    // itself, a longer one its leftmost bits; ecdsa 0.17's bits2scalar
+    // does the same with the hash as given (no left padding: on P-521 a
+    // 66-byte input would be shifted right by 7 bits).
+    let prehash = hash;
     match curve {
         Curve::P256 => {
             let (Ok(vk), Ok(sg)) = (
@@ -577,7 +582,7 @@ fn verify_ecdsa(curve: Curve, point: &[u8], hash: &[u8], sig: &[u8]) -> bool {
             ) else {
                 return false;
             };
-            vk.verify_prehash(&prehash, &sg).is_ok()
+            vk.verify_prehash(prehash, &sg).is_ok()
         }
         Curve::P384 => {
             let (Ok(vk), Ok(sg)) = (
@@ -586,7 +591,7 @@ fn verify_ecdsa(curve: Curve, point: &[u8], hash: &[u8], sig: &[u8]) -> bool {
             ) else {
                 return false;
             };
-            vk.verify_prehash(&prehash, &sg).is_ok()
+            vk.verify_prehash(prehash, &sg).is_ok()
         }
         Curve::P521 => {
             let (Ok(vk), Ok(sg)) = (
@@ -595,7 +600,7 @@ fn verify_ecdsa(curve: Curve, point: &[u8], hash: &[u8], sig: &[u8]) -> bool {
             ) else {
                 return false;
             };
-            vk.verify_prehash(&prehash, &sg).is_ok()
+            vk.verify_prehash(prehash, &sg).is_ok()
         }
         // Recorded deny-side class: no P-224 verifier (see the module docs).
         Curve::P224 => false,
