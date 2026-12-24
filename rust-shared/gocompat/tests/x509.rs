@@ -416,6 +416,16 @@ fn signature_table_exactly_go() {
         check_signature(S::Sha256WithRsa, b"x", b"", Some(&small), true),
         Err("crypto/rsa: 512-bit keys are insecure (see https://go.dev/pkg/crypto/rsa#hdr-Minimum_key_size)".into())
     );
+    // An empty modulus (public API only; parsing refuses n <= 0): Go's
+    // BitLen is 0, so the floor refuses it; never a panic.
+    let empty = PublicKey::Rsa {
+        n: Vec::new(),
+        e: 65537,
+    };
+    assert_eq!(
+        check_signature(S::Sha256WithRsa, b"x", b"", Some(&empty), true),
+        Err("crypto/rsa: 0-bit keys are insecure (see https://go.dev/pkg/crypto/rsa#hdr-Minimum_key_size)".into())
+    );
     let even = PublicKey::Rsa {
         n: vec![0xc4; 256],
         e: 65537,
