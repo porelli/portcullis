@@ -277,12 +277,10 @@ pub fn signout_csp(domain: &str) -> String {
     )
 }
 
-/// SIGNED_OUT_CSP.
+/// SIGNED_OUT_CSP: since the restyle (one sheet, one hash) the same
+/// string as SIGNIN_CSP.
 pub fn signed_out_csp() -> String {
-    format!(
-        "default-src 'none'; style-src 'sha256-{}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        *PAGE_STYLE_HASH
-    )
+    signin_csp()
 }
 
 // ── portal ───────────────────────────────────────────────────────────
@@ -978,13 +976,17 @@ pub fn render_needs_page(
         } else {
             words
         };
-        let stop = html_escape(&impersonation_stop_url(domain));
+        let stop = format!(
+            "<a class=\"pc-btn pc-btn--primary\" id=\"pc-imp-needs-stop\" href=\"{}\">Stop</a>",
+            html_escape(&impersonation_stop_url(domain))
+        );
         return signin_page(
             &format!("{app} needs a stronger sign-in"),
             &format!(
-                "<div id=\"needs-stronger\" data-impersonated=\"true\"><p>{e_app} needs {words}. {}&#x27;s sign-in {didnt}, and a session as {} can&#x27;t add one: Stop, sign in with them, and start again.</p><div class=\"pc-actions\"><a class=\"pc-btn pc-btn--primary\" id=\"pc-imp-needs-stop\" href=\"{stop}\">Stop</a></div></div>",
+                "<div id=\"needs-stronger\" data-impersonated=\"true\"><p>{e_app} needs {words}. {}&#x27;s sign-in {didnt}, and a session as {} can&#x27;t add one: Stop, sign in with them, and start again.</p>{}</div>",
                 html_escape(&rec.admin),
-                html_escape(&rec.target)
+                html_escape(&rec.target),
+                actions(&[stop])
             ),
             &render_banner(rec, now, domain),
             domain,
@@ -1094,13 +1096,17 @@ pub fn render_needs_page(
 
 /// `render_ended_page(person, domain)`.
 pub fn render_ended_page(person: &str, domain: &str) -> String {
+    let out = format!(
+        "<a class=\"pc-btn pc-btn--primary\" id=\"pc-imp-sign-out\" href=\"{}\">{}Sign out</a>",
+        html_escape(&sign_out_url(domain)),
+        small_icon(icons::LOGOUT)
+    );
     signin_page(
         "Signed in as someone else: ended",
         &format!(
-            "<div id=\"impersonation-ended\"><p>Your session as {} has ended.</p><div class=\"pc-actions\"><a class=\"pc-btn pc-btn--primary\" id=\"pc-imp-sign-out\" href=\"{}\">{}Sign out</a></div></div>",
+            "<div id=\"impersonation-ended\"><p>Your session as {} has ended.</p>{}</div>",
             html_escape(person),
-            html_escape(&sign_out_url(domain)),
-            small_icon(icons::LOGOUT)
+            actions(&[out])
         ),
         "",
         domain,
@@ -1151,7 +1157,7 @@ pub fn render_signin_unavailable_page(domain: &str) -> String {
         )
     );
     document(
-        &format!("Sign-in unavailable · {domain}"),
+        &titled("Sign-in unavailable", domain),
         "",
         &slim_bar(domain),
         &card("Sign-in unavailable", &body),
@@ -1162,14 +1168,18 @@ pub fn render_signin_unavailable_page(domain: &str) -> String {
 
 /// `render_signed_out_page(domain)`: the gate art behind the card.
 pub fn render_signed_out_page(domain: &str) -> String {
-    let body = format!(
-        "<div id=\"pc-signed-out\"><p>You're signed out of {} in this browser.</p><p class=\"pc-sub\">Apps that keep their own sign-in may stay signed in until their own session ends.</p><div class=\"pc-actions\"><a class=\"pc-btn pc-btn--primary\" id=\"pc-sign-in-again\" href=\"{}\">{}Sign in again</a></div></div>",
-        html_escape(domain),
+    let again = format!(
+        "<a class=\"pc-btn pc-btn--primary\" id=\"pc-sign-in-again\" href=\"{}\">{}Sign in again</a>",
         html_escape(&format!("https://{domain}/")),
         small_icon(icons::LOGIN)
     );
+    let body = format!(
+        "<div id=\"pc-signed-out\"><p>You're signed out of {} in this browser.</p><p class=\"pc-sub\">Apps that keep their own sign-in may stay signed in until their own session ends.</p>{}</div>",
+        html_escape(domain),
+        actions(&[again])
+    );
     document(
-        &format!("Signed out · {domain}"),
+        &titled("Signed out", domain),
         "",
         &slim_bar(domain),
         &card("Signed out", &body),
