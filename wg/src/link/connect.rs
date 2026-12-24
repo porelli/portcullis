@@ -26,7 +26,7 @@ use std::time::Duration;
 use gocompat::http::server::{Body, Handler, HandlerFuture, Hijacked, Io, Reply, Request};
 use gocompat::http::Header;
 use sha2::{Digest, Sha256};
-use tokio::io::ReadBuf;
+use tokio::io::{AsyncWrite, ReadBuf};
 
 use crate::linkdoc;
 use crate::netstack::DialError;
@@ -47,22 +47,26 @@ pub(crate) struct ConnectHandler {
     pub path: Path,
 }
 
-impl ConnectHandler {
-    fn task(&self) -> &'static str {
-        match self.path {
-            Path::Control => "link_control",
-            Path::Data => "link_data",
-        }
+/// D24's `wg_panics_total` task of a path's handler.
+fn task(path: Path) -> &'static str {
+    match path {
+        Path::Control => "link_control",
+        Path::Data => "link_data",
     }
 }
 
-/// D24's answer, line and count.
-fn panicked(inner: &Inner, path: Path, task: &str) -> Reply {
+/// D24's line and count (the handler's or its hijacked part's panic).
+fn note_panic(inner: &Inner, path: Path) {
     gocompat::log::printf(&format!(
         "wg: ERROR: request handler panicked (link {})",
         path.as_str()
     ));
-    inner.panicked(task);
+    inner.panicked(task(path));
+}
+
+/// D24's answer, line and count.
+fn panicked(inner: &Inner, path: Path) -> Reply {
+    note_panic(inner, path);
     let mut h = Header::new();
     h.set(b"Connection", b"close");
     gocompat::http::error(h, b"internal error", 500).into()
@@ -85,11 +89,10 @@ impl Handler for ConnectHandler {
     fn serve<'a, 'c: 'a>(&'a self, req: &'a Request, body: &'a mut Body<'c>) -> HandlerFuture<'a> {
         let inner = self.inner.clone();
         let path = self.path;
-        let task = self.task();
         Box::pin(async move {
             match unwind_safe(handle(inner.clone(), path, req, body)).await {
                 Some(r) => r,
-                None => panicked(&inner, path, task),
+                None => panicked(&inner, path),
             }
         })
     }
@@ -264,50 +267,61 @@ fn closed() -> io::Error {
     io::Error::new(io::ErrorKind::NotConnected, "link: stream closed")
 }
 
-/// Writes all of `data` to the stream's dial (an error once it's closed).
-async fn write_up(s: &Stream, data: &[u8]) -> io::Result<()> {
+/// Which of a stream's two connections a write goes to.
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    /// The dial into the tunnel.
+    Up,
+    /// The hijacked client connection.
+    Down,
+}
+
+/// Writes `data[*at..]` to `w`, moving `at`.
+fn poll_write_rest<W: AsyncWrite + Unpin + ?Sized>(
+    cx: &mut Context<'_>,
+    w: &mut W,
+    data: &[u8],
+    at: &mut usize,
+) -> Poll<io::Result<()>> {
+    while *at < data.len() {
+        let rest = data.get(*at..).unwrap_or_default();
+        match Pin::new(&mut *w).poll_write(cx, rest) {
+            Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+            Poll::Ready(Ok(n)) => *at = at.saturating_add(n),
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => return Poll::Pending,
+        }
+    }
+    Poll::Ready(Ok(()))
+}
+
+/// Writes all of `data` to the stream's `slot` connection (an error once
+/// the stream is closed). Callers race it against the stream's context:
+/// a close drops the connection without waking a pending write.
+async fn write_all(s: &Stream, slot: Slot, data: &[u8]) -> io::Result<()> {
     let mut at = 0usize;
     poll_fn(|cx| {
-        s.with_conns(|c| {
-            let Some(up) = c.up.as_mut() else {
-                return Poll::Ready(Err(closed()));
-            };
-            while at < data.len() {
-                let rest = data.get(at..).unwrap_or_default();
-                match Pin::new(up.as_mut()).poll_write(cx, rest) {
-                    Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-                    Poll::Ready(Ok(n)) => at = at.saturating_add(n),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-            Poll::Ready(Ok(()))
+        s.with_conns(|c| match slot {
+            Slot::Up => match c.up.as_mut() {
+                Some(up) => poll_write_rest(cx, up.as_mut(), data, &mut at),
+                None => Poll::Ready(Err(closed())),
+            },
+            Slot::Down => match c.down.as_mut() {
+                Some(down) => poll_write_rest(cx, down.as_mut(), data, &mut at),
+                None => Poll::Ready(Err(closed())),
+            },
         })
     })
     .await
 }
 
-/// Writes all of `data` to the stream's client connection.
-async fn write_down(s: &Stream, data: &[u8]) -> io::Result<()> {
-    let mut at = 0usize;
-    poll_fn(|cx| {
-        s.with_conns(|c| {
-            let Some(down) = c.down.as_mut() else {
-                return Poll::Ready(Err(closed()));
-            };
-            while at < data.len() {
-                let rest = data.get(at..).unwrap_or_default();
-                match Pin::new(down.as_mut()).poll_write(cx, rest) {
-                    Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-                    Poll::Ready(Ok(n)) => at = at.saturating_add(n),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-            Poll::Ready(Ok(()))
-        })
-    })
-    .await
+/// [`write_all`] until the stream's context ends (then an error).
+async fn write_unless_closed(s: &Stream, slot: Slot, data: &[u8]) -> io::Result<()> {
+    tokio::select! {
+        biased;
+        () = s.ctx.done() => Err(closed()),
+        r = write_all(s, slot, data) => r,
+    }
 }
 
 /// Go `splice` up to `Hijack()`: the dial (bounded by `DialTimeout` and
@@ -341,7 +355,11 @@ async fn splice(inner: Arc<Inner>, a: Admitted, body: &mut Body<'_>) -> Reply {
         return reject(&inner, path, "revoked", 403);
     }
     if let Some(line) = preamble {
-        let w = tokio::time::timeout(PREAMBLE_WRITE_TIMEOUT, write_up(&s, &line)).await;
+        let w = tokio::time::timeout(
+            PREAMBLE_WRITE_TIMEOUT,
+            write_unless_closed(&s, Slot::Up, &line),
+        )
+        .await;
         if !matches!(w, Ok(Ok(()))) {
             return reject(&inner, path, "dial", 502);
         }
@@ -351,15 +369,7 @@ async fn splice(inner: Arc<Inner>, a: Admitted, body: &mut Body<'_>) -> Reply {
         let fut: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
             let inner = guard.inner.clone();
             if unwind_safe(hijacked(&guard, h, drain)).await.is_none() {
-                let task = match path {
-                    Path::Control => "link_control",
-                    Path::Data => "link_data",
-                };
-                gocompat::log::printf(&format!(
-                    "wg: ERROR: request handler panicked (link {})",
-                    path.as_str()
-                ));
-                inner.panicked(task);
+                note_panic(&inner, path);
             }
             drop(guard);
         });
@@ -377,7 +387,10 @@ async fn hijacked(guard: &Guard, h: Hijacked, drain: Duration) {
     if !s.attach_down(stream) {
         return;
     }
-    if write_down(s, ESTABLISHED).await.is_err() {
+    if write_unless_closed(s, Slot::Down, ESTABLISHED)
+        .await
+        .is_err()
+    {
         return;
     }
     let mut cp = Copier::new(buffered);

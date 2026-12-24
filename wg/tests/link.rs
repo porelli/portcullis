@@ -1405,71 +1405,69 @@ async fn link_connect_vectors() {
 
 // --- Rust-side pins ---
 
-/// A data stream's preamble write has Go's 10 s deadline: a tunnel side
-/// that never takes it ends the CONNECT with 502 `dial` at 10 s.
-#[tokio::test(start_paused = true)]
-async fn preamble_write_deadline_10s() {
-    struct Stuck;
-    impl tokio::io::AsyncRead for Stuck {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-            _: &mut tokio::io::ReadBuf<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::task::Poll::Pending
-        }
+/// A tunnel side that never takes a byte (every poll Pending).
+struct Stuck;
+impl tokio::io::AsyncRead for Stuck {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Pending
     }
-    impl tokio::io::AsyncWrite for Stuck {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-            _: &[u8],
-        ) -> std::task::Poll<std::io::Result<usize>> {
-            std::task::Poll::Pending
-        }
-        fn poll_flush(
-            self: Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
-        }
-        fn poll_shutdown(
-            self: Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
-        }
+}
+impl tokio::io::AsyncWrite for Stuck {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Pending
     }
-    impl UpStream for Stuck {
-        fn poll_peek(
-            &mut self,
-            _: &mut std::task::Context<'_>,
-            _: &mut [u8],
-        ) -> std::task::Poll<std::io::Result<usize>> {
-            std::task::Poll::Pending
-        }
-        fn consume(&mut self, _: usize) {}
-        fn poll_send_space(
-            &mut self,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<std::io::Result<usize>> {
-            std::task::Poll::Pending
-        }
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
     }
-    let stack = FakeStack::new(Box::new(|_, _| {
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+impl UpStream for Stuck {
+    fn poll_peek(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+        _: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Pending
+    }
+    fn consume(&mut self, _: usize) {}
+    fn poll_send_space(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Pending
+    }
+}
+
+fn stuck_dial() -> support::DialFn {
+    Box::new(|_, _| {
         Box::pin(async {
             let up: Box<dyn UpStream> = Box::new(Stuck);
             Ok(up)
         })
-    }));
-    let doc = one_peer_doc(&[("tok-a", "gitea", "w1")]);
-    let d2 = doc.clone();
-    let l = Link::new(stack.clone(), Arc::new(move || Some(d2.clone())));
-    l.reload(Some(doc));
-    let (mut client, server) = tokio::io::duplex(64 * 1024);
-    let h = l.handler(Path::Data);
+    })
+}
+
+/// `serve_conn` of `path` on `server` (it returns once the hijack ends).
+fn serve_one(l: &Link, path: Path, server: tokio::io::DuplexStream) -> tokio::task::JoinHandle<()> {
+    let h = l.handler(path);
     let opts = link::server_options();
-    let srv = tokio::spawn(async move {
+    tokio::spawn(async move {
         wg::gocompat::http::server::serve_conn(
             server,
             "127.0.0.1:5000".parse().unwrap(),
@@ -1479,19 +1477,25 @@ async fn preamble_write_deadline_10s() {
             wg::gocompat::http::server::Ctx::new(),
         )
         .await;
-    });
+    })
+}
+
+const DATA_REQ: &[u8] = b"CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n";
+
+/// A data stream's preamble write has Go's 10 s deadline: a tunnel side
+/// that never takes it ends the CONNECT with 502 `dial` at 10 s.
+#[tokio::test(start_paused = true)]
+async fn preamble_write_deadline_10s() {
+    let stack = FakeStack::new(stuck_dial());
+    let doc = one_peer_doc(&[("tok-a", "gitea", "w1")]);
+    let d2 = doc.clone();
+    let l = Link::new(stack.clone(), Arc::new(move || Some(d2.clone())));
+    l.reload(Some(doc));
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let srv = serve_one(&l, Path::Data, server);
     let t0 = tokio::time::Instant::now();
-    client
-        .write_all(b"CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n")
-        .await
-        .unwrap();
-    let mut out = Vec::new();
-    let mut b = [0u8; 1024];
-    while !out.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = client.read(&mut b).await.unwrap();
-        assert!(n > 0, "closed without an answer");
-        out.extend_from_slice(&b[..n]);
-    }
+    client.write_all(DATA_REQ).await.unwrap();
+    let out = read_answer(&mut client).await;
     let took = t0.elapsed();
     assert!(
         out.starts_with(b"HTTP/1.1 502 Bad Gateway\r\n"),
@@ -1510,6 +1514,126 @@ async fn preamble_write_deadline_10s() {
     drop(client);
     let _ = srv.await;
     assert_eq!(l.open_streams(), 0);
+}
+
+/// Up to the end of an answer's head.
+async fn read_answer(client: &mut tokio::io::DuplexStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut b = [0u8; 1024];
+    while !out.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = client.read(&mut b).await.unwrap();
+        assert!(n > 0, "closed without an answer");
+        out.extend_from_slice(&b[..n]);
+    }
+    out
+}
+
+/// A revoking reload during a stuck preamble write ends it at once (the
+/// write races the stream's close), not at the 10 s deadline: 502 `dial`,
+/// as Go's write on the closed connection fails.
+#[tokio::test(start_paused = true)]
+async fn revoke_during_preamble_write_ends_it() {
+    let stack = FakeStack::new(stuck_dial());
+    let live = LiveDoc::default();
+    let l = Link::new(stack.clone(), live.source());
+    let allow = one_peer_doc(&[("tok-a", "gitea", "w1")]);
+    live.store(Some(allow.clone()));
+    l.reload(Some(allow));
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let srv = serve_one(&l, Path::Data, server);
+    let t0 = tokio::time::Instant::now();
+    client.write_all(DATA_REQ).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(l.open_streams(), 1, "the stream never opened");
+    let revoke = parse(&doc_json(&[], &[]));
+    live.store(Some(revoke.clone()));
+    l.reload(Some(revoke));
+    let out = read_answer(&mut client).await;
+    let took = t0.elapsed();
+    assert!(
+        out.starts_with(b"HTTP/1.1 502 Bad Gateway\r\n"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+    assert!(took < Duration::from_secs(2), "answered after {took:?}");
+    assert_eq!(rejected(&l, "data", "dial"), 1.0);
+    drop(client);
+    let _ = srv.await;
+    assert_eq!(l.open_streams(), 0);
+}
+
+/// A revoking reload while the 200 line can't be written (the client
+/// reads nothing, the connection takes 16 bytes) ends the hijack: the
+/// write races the stream's close, so `serve_conn` returns.
+#[tokio::test(start_paused = true)]
+async fn revoke_during_established_write_ends_it() {
+    let log = Arc::new(AgentLog::default());
+    let stack = FakeStack::new(echo_dial(log.clone()));
+    let live = LiveDoc::default();
+    let l = Link::new(stack.clone(), live.source());
+    let allow = one_peer_doc(&[]);
+    live.store(Some(allow.clone()));
+    l.reload(Some(allow));
+    let (mut client, server) = tokio::io::duplex(16);
+    let srv = serve_one(&l, Path::Control, server);
+    client
+        .write_all(b"CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(l.open_streams(), 1, "the stream never opened");
+    assert!(!srv.is_finished(), "the hijack ended on its own");
+    let revoke = parse(&doc_json(&[], &[]));
+    live.store(Some(revoke.clone()));
+    l.reload(Some(revoke));
+    tokio::time::timeout(Duration::from_secs(60), srv)
+        .await
+        .expect("serve_conn still blocked in the 200 line's write")
+        .unwrap();
+    assert_eq!(l.open_streams(), 0);
+    drop(client);
+}
+
+/// Dropping the role without `close()` ends every open stream too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn link_role_drop_closes_streams() {
+    let dir = TempDir::new("drop");
+    let key_path = dir.0.join("link.key");
+    let k = tunnel::generate_key().unwrap();
+    std::fs::write(&key_path, format!("{}\n", key_b64(&k))).unwrap();
+    let doc_path = dir.0.join("link.json");
+    std::fs::write(
+        &doc_path,
+        doc_json(&[("w1", [1; 32], "10.214.0.10", "ready")], &[]),
+    )
+    .unwrap();
+    let lc = LinkConfig {
+        key: key_path,
+        file: doc_path,
+        port: 0,
+        control: "127.0.0.1:0".parse().unwrap(),
+        data: "127.0.0.1:0".parse().unwrap(),
+        tls_key: dir.0.join("tls.key"),
+        tls_cert: dir.0.join("tls.crt"),
+        ca_file: dir.0.join("ca.crt"),
+    };
+    let r = link_role::start_with(&lc, &Arc::new(Metrics::new()));
+    let l = r.link().expect("no link").clone();
+    let mut streams = None;
+    for _ in 0..100 {
+        if let (Some(a), Some(b)) = (
+            l.open_test_stream(Path::Control, "w1"),
+            l.open_test_stream(Path::Data, "w1"),
+        ) {
+            streams = Some((a, b));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _streams = streams.expect("the document never applied");
+    assert_eq!(l.open_streams(), 2);
+    drop(r);
+    assert_eq!(l.open_streams(), 0, "a stream outlived the role");
 }
 
 /// The bytes a client sends with its CONNECT (read by the server past the

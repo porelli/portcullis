@@ -136,7 +136,7 @@ pub fn format_float(v: f64) -> String {
 
 /// Go `float64(u)`.
 #[allow(clippy::as_conversions, clippy::cast_precision_loss)]
-fn u64_to_f64(u: u64) -> f64 {
+pub(crate) fn u64_to_f64(u: u64) -> f64 {
     u as f64
 }
 

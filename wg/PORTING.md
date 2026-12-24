@@ -490,8 +490,14 @@ discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
 - **Zero persistent buffers.** The splice copies through an 8 KiB stack
   buffer per poll (peek the tunnel side, write the client, consume; read
   the client up to the tunnel's free send space), 16 rounds then a yield;
-  only a short write's remainder (≤ 4 KiB, the hijack's buffered bytes
-  at most its reader) is held. Go's `io.Copy` keeps 32 KiB a direction.
+  only what a write didn't take is held until it is written: the
+  hijack's buffered bytes (at most the server's 4 KiB reader), then a
+  short or pending write's rest of one read (≤ 8 KiB, `CHUNK`; the read
+  is bounded by the tunnel's free send space, so the tunnel takes less
+  only when its space shrank meanwhile). So at most 8 KiB a
+  stream, client → tunnel only (review fix round 1: the text said 4 KiB;
+  the code is kept and the text corrected). Go's `io.Copy` keeps 32 KiB a
+  direction.
 - **D3 (listener errors).** link_role keeps the listeners' errors in a
   map; `status` names the smallest key's (`control` before `data`), Go's
   map iteration names either (`link_role_listen_errors`; mutation

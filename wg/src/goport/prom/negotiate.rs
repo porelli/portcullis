@@ -331,7 +331,7 @@ fn expect_quality(s: &[u8]) -> (f64, &[u8]) {
 
 /// Go `float64(int)`.
 #[allow(clippy::as_conversions)]
-fn i64_to_f64(v: i64) -> f64 {
+pub(crate) fn i64_to_f64(v: i64) -> f64 {
     v as f64
 }
 

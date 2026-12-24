@@ -391,5 +391,10 @@ impl Drop for LinkRole {
         {
             t.abort();
         }
+        // The spliced streams run in their connections' own tasks: end
+        // them too, so none outlives the role (Go: the context's cancel).
+        if let Some(l) = &self.inner.link {
+            l.close_all();
+        }
     }
 }

@@ -35,8 +35,8 @@
 //! [`UpStream::consume`]); client → tunnel reads at most the tunnel
 //! socket's free send space ([`UpStream::poll_send_space`]), so a read is
 //! always written whole. The bytes the server read past the request (the
-//! hijack's buffered bytes, at most its 4 KiB reader) are held until they
-//! are written.
+//! hijack's buffered bytes, at most its 4 KiB reader) and a short write's
+//! remainder of one read (at most 8 KiB) are held until they are written.
 
 pub mod agent;
 mod connect;
@@ -53,9 +53,13 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use gocompat::gotime::Time;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+#[cfg(feature = "test-hooks")]
+use tokio::io::ReadBuf;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 
+use crate::goport::prom::expose::u64_to_f64;
+use crate::goport::prom::negotiate::i64_to_f64;
 use crate::goport::prom::{Collector, ConstMetric, Desc, ValueType};
 use crate::linkdoc::{self, Doc, Peer};
 use crate::metrics::{LinkMetrics, Metrics};
@@ -554,22 +558,11 @@ impl agent::AgentLink for Link {
     }
 }
 
-/// Go `float64(i)` for a nanosecond count's parts (exact below 2^53).
-#[allow(clippy::as_conversions, clippy::cast_precision_loss)]
-fn i64_to_f64(v: i64) -> f64 {
-    v as f64
-}
-
 /// Go `Duration.Seconds()` of a nanosecond count.
 fn duration_seconds(ns: i64) -> f64 {
     let sec = ns.checked_div(1_000_000_000).unwrap_or(0);
     let nsec = ns.checked_rem(1_000_000_000).unwrap_or(0);
     i64_to_f64(sec) + i64_to_f64(nsec) / 1e9
-}
-
-#[allow(clippy::as_conversions, clippy::cast_precision_loss)]
-fn u64_to_f64(v: u64) -> f64 {
-    v as f64
 }
 
 /// Go `peerCollector`.
@@ -620,6 +613,8 @@ impl Collector for PeerCollector {
 /// harness): the peek reads into a buffer of up to `cap` bytes, and the
 /// free send space is `cap` while nothing waits to be written (a write
 /// the inner stream doesn't take at once is kept and written first).
+/// test-hooks only: never in a production build.
+#[cfg(feature = "test-hooks")]
 pub struct BufferedUp<T> {
     io: T,
     cap: usize,
@@ -628,6 +623,7 @@ pub struct BufferedUp<T> {
     tx: Vec<u8>,
 }
 
+#[cfg(feature = "test-hooks")]
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> BufferedUp<T> {
     pub fn new(io: T, cap: usize) -> BufferedUp<T> {
         BufferedUp {
@@ -680,6 +676,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> BufferedUp<T> {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> UpStream for BufferedUp<T> {
     fn poll_peek(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         match self.poll_fill(cx) {
@@ -707,6 +704,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> UpStream for BufferedUp
     }
 }
 
+#[cfg(feature = "test-hooks")]
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for BufferedUp<T> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -729,6 +727,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for BufferedU
     }
 }
 
+#[cfg(feature = "test-hooks")]
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncWrite for BufferedUp<T> {
     fn poll_write(
         self: Pin<&mut Self>,
