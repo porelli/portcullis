@@ -1410,7 +1410,7 @@ expect_eq "theme: login-config-totp.ftl prefills a unique label and names the ap
   "$(grep -cF 'value="${msg("portcullisTotpDeviceDefault")} ${.now?string("yyyy-MM-dd HH:mm:ss")}"' "$TOTP_FTL"):$(grep -c '"Google Authenticator", "Microsoft Authenticator", "Authy", "1Password", "Bitwarden", "FreeOTP", "Aegis"]' "$TOTP_FTL"):$(grep -cx 'portcullisTotpDeviceDefault=Authenticator' "$HERE/../keycloak/themes/portcullis/login/messages/messages_en.properties")" "1:1:1"
 # shellcheck disable=SC2016  # literal FreeMarker
 expect_eq "theme: login-config-totp.ftl keeps the stock QR / key ids, the hidden totpSecret and mode, totp / userLabel inputs" \
-  "$(for n in 'id="kc-totp-secret-qr-code"' 'id="kc-totp-secret-key"' 'id="mode-manual"' 'name="totpSecret" value="${totp.totpSecret}"' 'name="mode" value="${mode}"' 'name="totp"' 'name="userLabel"' 'logoutOtherSessions'; do grep -cF -- "$n" "$TOTP_FTL"; done | tr '\n' ' ')" "1 1 1 1 1 1 1 1 "
+  "$(for n in 'id="kc-totp-secret-qr-code"' 'id="kc-totp-secret-key"' 'id="mode-manual"' 'name="totpSecret" value="${totp.totpSecret}"' 'name="mode" value="${mode}"' 'name="totp"' 'name="userLabel"' '<@passwordCommons.logoutOtherSessions/>' '<#if portcullisTotpReplace!false>'; do grep -cF -- "$n" "$TOTP_FTL"; done | tr '\n' ' ')" "1 1 1 1 1 1 1 1 1 "
 expect_eq "theme: webauthnRegister.js asks for direct attestation and sets hints" \
   "$(grep -cE 'attestation = "direct"|publicKey\.hints = ' "$HERE/../keycloak/themes/portcullis/login/resources/js/webauthnRegister.js")" 2
 

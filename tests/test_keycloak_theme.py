@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test that the Keycloak login theme uses the shared Portcullis classes."""
 import os
+import re
 import unittest
 from pathlib import Path
 
@@ -162,6 +163,7 @@ class TestKeycloakTheme(unittest.TestCase):
 
 LOGIN = Path(__file__).parent.parent / 'keycloak' / 'themes' / 'portcullis' / 'login'
 FIXTURE = Path(__file__).parent / 'fixtures' / 'keycloak-v2-26.8.1' / 'template.ftl'
+PASSWORD_COMMONS = Path(__file__).parent / 'fixtures' / 'keycloak-v2-26.8.1' / 'password-commons.ftl'
 SYNC_HEADER = '<#-- Copy of Keycloak 26.8.1 themes/keycloak.v2/login/'
 
 # keycloak.v2 26.8.1 theme.properties keys not named kc*Class whose values are PF / Font Awesome
@@ -297,7 +299,9 @@ class TestKeycloakTemplates(unittest.TestCase):
     def test_input_defaults_kept(self):
         """The overrides keep the stock input defaults (keycloak.v2 26.8.1): the
         setup page's "sign out other devices" box is password-commons' own
-        macro (field.checkbox value=false: unchecked, as stock), field.ftl's
+        macro on an add (field.checkbox value=false: unchecked, as stock) and
+        that macro's markup with value=true on a replace (the extension's
+        portcullisTotpReplace; fixture password-commons.ftl), field.ftl's
         macros keep checked / readonly / autofocus / autocomplete /
         aria-invalid / inputmode, the code inputs required + one-time-code."""
         totp = read(LOGIN / 'login-config-totp.ftl')
@@ -308,7 +312,18 @@ class TestKeycloakTemplates(unittest.TestCase):
                      '<#if mode??><input type="hidden" id="mode" name="mode" value="${mode}"/></#if>'):
             with self.subTest(want=want):
                 self.assertIn(want, totp)
-        self.assertNotIn('name="logout-sessions"', totp)  # never inlined: the macro decides its default
+        # "Sign out other sessions": an add (no portcullisTotpReplace) is the stock macro, unticked;
+        # a replace is the macro's own markup with value=true (the user ruling of 2026-12-24).
+        self.assertEqual(totp.count('name="logout-sessions"'), 1)
+        self.assertEqual(totp.count('<@passwordCommons.logoutOtherSessions/>'), 1)
+        m = re.search(r'<#if portcullisTotpReplace!false>(.*?)<#else>\s*<@passwordCommons\.logoutOtherSessions/>\s*</#if>',
+                      totp, re.S)
+        self.assertIsNotNone(m, 'the replace branch first, the stock macro in the else')
+        replace = re.sub(r'<#--.*?-->', '', m.group(1), flags=re.S)
+        stock = re.search(r'<#macro logoutOtherSessions>(.*?)</#macro>', read(PASSWORD_COMMONS), re.S).group(1)
+        self.assertIn('value=false', stock)
+        self.assertEqual(' '.join(replace.split()), ' '.join(stock.replace('value=false', 'value=true').split()),
+                         'the replace branch is password-commons markup with the box ticked')
         field = read(LOGIN / 'field.ftl')
         for want in ('<#macro checkbox name label value=false required=false>', '<#if value>checked</#if>',
                      '<#if readonly>readonly</#if>', 'autocomplete="${autocomplete}" <#if autofocus>autofocus</#if>',

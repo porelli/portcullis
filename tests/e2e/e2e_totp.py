@@ -44,8 +44,9 @@ Cases (in this order):
                                 (LOGIN pc_methods password,totp) → pc_fresh=totp with pwd
                                 in amr; the proof sets pat's password; a password-only
                                 fresh proof → 403
-  add_replace_rename_remove     the Sign-in page's popups: + Add, Replace
-                                (CONFIGURE_TOTP:<id>: new code works, old refused),
+  add_replace_rename_remove     the Sign-in page's popups: + Add ("Sign out other
+                                sessions" unticked), Replace (ticked, submitted so;
+                                CONFIGURE_TOTP:<id>: new code works, old refused),
                                 rename (404 for a passkey id), Remove (delete_credential:
                                 <id>, its re-authentication never code-only)
   fourth_refused                at 3 the page offers no "+ Add"; a 4th by hand refused
@@ -360,15 +361,31 @@ def setup_page(page: Page) -> bool:
     return page.locator("#kc-totp-settings-form").count() > 0
 
 
-def configure(page: Page) -> tuple[str, str]:
+def sign_out_box(page: Page) -> dict | None:
+    """The setup page's "Sign out other sessions" checkbox (read only)."""
+    return page.evaluate("""() => { const b = document.querySelector('#kc-totp-settings-form input[name="logout-sessions"]');
+        return b ? {type: b.type, checked: b.checked} : null; }""")
+
+
+def configure(page: Page, sign_out: bool | None = None) -> tuple[str, str]:
     """Keycloak's authenticator-app setup page (CONFIGURE_TOTP, the
     override): the secret from the manual-key element (hidden by
     HIDE_SECRET, masked at once), the prefilled label, then a code from it
-    submitted. Returns (label, secret)."""
+    submitted. sign_out: the "Sign out other sessions" default expected on
+    the page and after the manual-key re-render (unticked on + Add, ticked
+    on Replace; None: not checked); the box is submitted as found. Returns
+    (label, secret)."""
     page.wait_for_selector("#kc-totp-settings-form")
+    want = None if sign_out is None else {"type": "checkbox", "checked": sign_out}
+    if want is not None:
+        box = sign_out_box(page)
+        assert box == want, f"the sign-out box {box}, want {want}"
     page.wait_for_selector("#mode-manual")
     with page.expect_navigation(wait_until="domcontentloaded"):
         page.click("#mode-manual")
+    if want is not None:
+        box = sign_out_box(page)
+        assert box == want, f"the sign-out box after the manual-key page {box}, want {want}"
     key = page.locator("#kc-totp-secret-key")
     key.wait_for(state="attached")
     assert not key.is_visible(), "the manual key is visible (the hiding CSS didn't apply)"
@@ -919,7 +936,7 @@ def main() -> int:
                 assert page.locator("[data-msi-act=totp-add]").count() == 1, "no + Add for pat (a security key set up)"
                 pop = popup_action(page, "[data-msi-act=totp-add]", "configure")
                 assert setup_page(pop), f"+ Add: no setup page ({body(pop)[:200]!r})"
-                label2, _ = configure(pop)
+                label2, _ = configure(pop, sign_out=False)  # an add: the stock box, unticked
                 wait_status(page, "Authenticator app added.")
                 labels = [a["label"] for a in my_authenticators("pat")]
                 assert labels == [state["pat_first"], label2], labels
@@ -935,7 +952,11 @@ def main() -> int:
                 old_secret = SECRETS[label2]
                 pop = popup_action(page, f"[data-msi-act=totp-replace][data-cred='{id2}']", "configure")
                 assert setup_page(pop), f"Replace: no setup page ({body(pop)[:200]!r})"
-                label3, new_secret = configure(pop)
+                # A replace ticks "Sign out other sessions" (a lost or compromised device),
+                # submitted ticked as a person would: pat's other Keycloak sessions end; the
+                # popup's and this page's own session (the same browser) stay, and every later
+                # step signs in afresh.
+                label3, new_secret = configure(pop, sign_out=True)
                 wait_status(page, "Authenticator app replaced.")
                 ids = otp_ids("pat")
                 assert id2 not in [c["id"] for c in ids] and label3 in [c["userLabel"] for c in ids], ids
