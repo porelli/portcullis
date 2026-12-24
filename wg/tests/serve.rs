@@ -419,6 +419,86 @@ async fn netstack_panic_restarts_role() {
     run.stop().await;
 }
 
+/// Security fix (coordinator finding): a document that arrives while the
+/// people role is being rebuilt reaches the rebuilt role. The hook runs
+/// between the rebuild's document read and the role's install and hands
+/// serve a newer document in which device d1 has a new key (the old one
+/// revoked); the rebuilt role must end with the new key, never the old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rebuild_takes_the_newest_document() {
+    log();
+    let dir = TempDir::new();
+    let (srv_key, old_cli, new_cli) = (new_key(), new_key(), new_key());
+    std::fs::write(
+        dir.path("people.key"),
+        format!("{}\n", tunnel::key_string(&srv_key)),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path("vpn.json"),
+        e2e_doc(&pub_of(&srv_key), &pub_of(&old_cli)),
+    )
+    .unwrap();
+    let port = free_udp();
+    let mut env = base_env(&dir);
+    env.insert("WG_PEOPLE".into(), "on".into());
+    env.insert("WG_PORT".into(), port.to_string());
+    let run = start(&env, hooks(None, Duration::from_millis(200)), None);
+    let peer_keys = |s: &tunnel::Stack| -> Vec<String> {
+        s.peers().into_iter().map(|p| p.public_key).collect()
+    };
+    let old_pub = pub_of(&old_cli);
+    let new_pub = pub_of(&new_cli);
+    wait_for("the old device admitted", 10, || {
+        run.state
+            .people_stack()
+            .is_some_and(|s| peer_keys(&s) == vec![old_pub.clone()])
+    })
+    .await;
+    // The newer document, handed to serve from another thread while the
+    // rebuild is between its read and its install (not written to the
+    // file: the watcher must not deliver it again).
+    let newer = wg::vpndoc::parse_at(
+        e2e_doc(&pub_of(&srv_key), &new_pub).as_bytes(),
+        SystemTime::now(),
+        run.state.reserved(),
+    )
+    .unwrap();
+    let slot = Arc::new(std::sync::Mutex::new(Some(newer)));
+    let st = run.state.clone();
+    run.state.set_rebuild_hook(Some(Arc::new(move || {
+        let Some(d) = slot.lock().unwrap().take() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let st = st.clone();
+        std::thread::spawn(move || {
+            st.on_doc(Ok(d));
+            let _ = tx.send(());
+        });
+        // on_doc waits for the people lock (held here) with the fix; it
+        // would finish at once without it.
+        let _ = rx.recv_timeout(Duration::from_millis(500));
+    })));
+    let old = run.state.people_stack().unwrap();
+    old.panic_netstack_next();
+    wait_for("a new people stack", 10, || {
+        run.state
+            .people_stack()
+            .is_some_and(|s| !Arc::ptr_eq(&s, &old))
+    })
+    .await;
+    drop(old);
+    wait_for("the rebuilt role on the newest document", 5, || {
+        run.state
+            .people_stack()
+            .is_some_and(|s| peer_keys(&s) == vec![new_pub.clone()])
+    })
+    .await;
+    run.state.set_rebuild_hook(None);
+    run.stop().await;
+}
+
 /// The link role's twin: a panic in its netstack restarts the role on
 /// the same key, port and registered metrics (`link_netstack`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -125,12 +125,25 @@ struct Inner {
     edge: Arc<Edge>,
     listeners: EdgeListeners,
     /// Go's `doc` / `docErr` (the edge's source reads it too).
+    ///
+    /// Lock order: `people` before `doc`. A new document is stored and
+    /// handed to the people role under `people` ([`State::on_doc`]), and
+    /// a rebuilt role reads the document and is installed under it
+    /// (`people_unit`), so a rebuilt role never misses a newer document.
     doc: Arc<Mutex<(Option<Arc<Doc>>, String)>>,
     people_on: bool,
     people: Mutex<People>,
+    /// test-hooks: run by `people_unit` between reading the document for
+    /// a rebuilt role and installing it.
+    #[cfg(feature = "test-hooks")]
+    rebuild_hook: Mutex<Option<RebuildHook>>,
     link: Mutex<Option<Arc<LinkRole>>>,
     ctx: Ctx,
 }
+
+/// test-hooks: see [`State::set_rebuild_hook`].
+#[cfg(feature = "test-hooks")]
+pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Go `serve`'s state: what `build` reads.
 #[derive(Clone)]
@@ -259,6 +272,8 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
         doc,
         people_on,
         people: Mutex::new(p),
+        #[cfg(feature = "test-hooks")]
+        rebuild_hook: Mutex::new(None),
         link: Mutex::new(link),
         ctx: Ctx::new(),
     })))
@@ -290,8 +305,9 @@ impl State {
         lock(&self.0.doc).0.clone()
     }
 
-    /// Go's `onDoc`: a new document or its error.
-    fn on_doc(&self, r: Result<Doc, String>) {
+    /// Go's `onDoc`: a new document or its error. Stored and handed to the
+    /// people role under the `people` lock (see `Inner::doc`).
+    pub fn on_doc(&self, r: Result<Doc, String>) {
         let i = &self.0;
         let (d, err) = match r {
             Err(e) => {
@@ -300,13 +316,27 @@ impl State {
             }
             Ok(d) => (Some(Arc::new(d)), None),
         };
-        *lock(&i.doc) = (d.clone(), err.clone().unwrap_or_default());
-        i.listeners.sync(d.as_deref());
-        let role = lock(&i.people).role.clone();
-        if let Some(role) = role {
-            role.set_doc(d, err);
+        {
+            let p = lock(&i.people);
+            *lock(&i.doc) = (d.clone(), err.clone().unwrap_or_default());
+            if let Some(role) = &p.role {
+                role.set_doc(d.clone(), err);
+            }
         }
+        i.listeners.sync(d.as_deref());
         i.edge.revalidate();
+    }
+
+    /// test-hooks: `f` runs in each people rebuild between reading the
+    /// document and installing the role (the people lock held).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_rebuild_hook(&self, f: Option<RebuildHook>) {
+        *lock(&self.0.rebuild_hook) = f;
+    }
+
+    /// The reserved ranges (for a test's `vpndoc::parse_at`).
+    pub fn reserved(&self) -> &Reserved {
+        &self.0.reserved
     }
 
     /// Go's `build`: the status document now (and the gauges it sets).
@@ -488,10 +518,20 @@ async fn people_unit(st: State, fw: Arc<Forwarder>) {
         };
         match people_stack(&i.cfg, &key, i.hooks.now.clone()) {
             Ok((s, r)) => {
+                // Under the people lock (see `Inner::doc`): a document
+                // that on_doc stores meanwhile waits for this lock and then
+                // reaches the installed role.
+                let mut p = lock(&i.people);
                 let (d, err) = lock(&i.doc).clone();
                 let err = if d.is_none() { Some(err) } else { None };
                 r.set_doc(d, err);
-                let mut p = lock(&i.people);
+                #[cfg(feature = "test-hooks")]
+                {
+                    let hook = lock(&i.rebuild_hook).clone();
+                    if let Some(h) = hook {
+                        h();
+                    }
+                }
                 p.stack = Some(s);
                 p.role = Some(r);
                 p.err.clear();
