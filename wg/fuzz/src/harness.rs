@@ -118,21 +118,24 @@
 //! is TSIG-signed.
 //!
 //! **agent_body**: `flags` u8, then the raw bytes an agent answers after
-//! the scrape's request (status line, headers, body: identity, chunked,
-//! close-delimited or gzip) through the link role's read and merge
-//! (`link::agent::gather::{read_agent, merge}`, Task 16: Go's
-//! `http.ReadResponse` + the transparent gzip reader + `expfmt`'s text
-//! parser and the caps). `flags` bits 0–5: the source's read size (0 =
+//! the scrape's request (status line, headers, body: identity, chunked or
+//! close-delimited; a Content-Encoding is refused) through the link
+//! role's read and merge (`link::agent::gather::{read_agent, merge}`,
+//! Task 16: Go's `http.ReadResponse` + `expfmt`'s text parser within the
+//! caps). `flags` bits 0–5: the source's read size (0 =
 //! 4096); bit 6: a second agent `b` reads the same response (merging,
 //! type conflicts); bit 7: a third agent `c` failed. Checked: a read
-//! that succeeds holds ≤ 2000 families and ≤ 20000 series; the merge
+//! that succeeds holds ≤ 2000 families, ≤ 20000 series and ≤ 128 labels
+//! a series; the merge
 //! starts with `wg_link_agent_scrape_ok`, one series per agent in order,
 //! 1 exactly for the agents read; every other family is named
 //! `portcullis_agent_*`, not empty, sorted and unique by name; every
 //! series carries exactly one `server` label, an agent that was read, and
 //! its labels sorted by name; and no agent has more series in a family
 //! than it gave there without a `server` label naming another agent (a
-//! forged series never passes).
+//! forged series never passes); every series' other labels are exactly
+//! those of a series its agent gave in that family; a family's type is
+//! the first agent's (in order) that gave it an exposable series.
 
 #![allow(
     clippy::unwrap_used,
@@ -1481,14 +1484,15 @@ pub fn resolver_inbound(data: &[u8]) {
 
 // ------------------------------------------------------------ agent_body
 
-use wg::goport::flate::run_ready;
-use wg::goport::http1::{BufReader, SliceSource};
-use wg::goport::prom::Family;
+use std::collections::BTreeSet;
+use wg::goport::http1::{run_ready, BufReader, SliceSource};
+use wg::goport::prom::{Family, MetricType};
 use wg::link::agent::gather::{merge, read_agent};
 
 /// The harness's own copies of the caps (link/agent/mod.rs).
 const AGENT_FAMILIES: usize = 2000;
 const AGENT_SERIES: usize = 20000;
+const AGENT_LABELS: usize = 128;
 const AGENT_PREFIX: &str = "portcullis_agent_";
 
 pub fn agent_body(data: &[u8]) {
@@ -1525,28 +1529,75 @@ pub fn agent_body(data: &[u8]) {
         .iter()
         .map(|(id, f)| (id.clone(), f.is_some()))
         .collect();
-    // (family, agent) → that agent's series of the family that may be
-    // exposed: no `server` label, or its own id.
-    let mut offered: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut offered = Offered::default();
     for (id, f) in &scrapes {
         for (name, fam) in f.iter().flatten() {
-            let own = fam
+            let own: Vec<_> = fam
                 .metric
                 .iter()
                 .filter(|m| m.label.iter().all(|l| l.name != "server" || l.value == *id))
-                .count();
-            *offered.entry((name.clone(), id.clone())).or_default() += own;
+                .collect();
+            for m in &f_labels_check(name, &own) {
+                offered
+                    .labels
+                    .entry((name.clone(), id.clone()))
+                    .or_default()
+                    .insert(m.clone());
+            }
+            *offered
+                .counts
+                .entry((name.clone(), id.clone()))
+                .or_default() += own.len();
+            if !own.is_empty() && name.starts_with(AGENT_PREFIX) {
+                offered.first_type.entry(name.clone()).or_insert(fam.typ);
+            }
         }
     }
     let out = merge(scrapes);
     agent_merge_invariants(&out, &given, &offered);
 }
 
-fn agent_merge_invariants(
-    out: &[Family],
-    given: &[(String, bool)],
-    offered: &BTreeMap<(String, String), usize>,
-) {
+/// What the agents gave, per (family, agent): the series that may be
+/// exposed (no `server` label, or the agent's own), their labels other
+/// than `server`, and each family's type as the first agent (in order)
+/// with such a series gave it.
+/// One series' labels other than `server`, sorted.
+type LabelSet = Vec<(String, String)>;
+
+#[derive(Default)]
+struct Offered {
+    counts: BTreeMap<(String, String), usize>,
+    labels: BTreeMap<(String, String), BTreeSet<LabelSet>>,
+    first_type: BTreeMap<String, MetricType>,
+}
+
+/// The series' labels other than `server`, sorted, each read within the
+/// label cap.
+fn f_labels_check(name: &str, ms: &[&wg::goport::prom::Metric]) -> Vec<Vec<(String, String)>> {
+    ms.iter()
+        .map(|m| {
+            assert!(
+                m.label.len() <= AGENT_LABELS,
+                "{name}: {} labels read",
+                m.label.len()
+            );
+            other_labels(m)
+        })
+        .collect()
+}
+
+fn other_labels(m: &wg::goport::prom::Metric) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = m
+        .label
+        .iter()
+        .filter(|l| l.name != "server")
+        .map(|l| (l.name.clone(), l.value.clone()))
+        .collect();
+    v.sort();
+    v
+}
+
+fn agent_merge_invariants(out: &[Family], given: &[(String, bool)], offered: &Offered) {
     let (ok, rest) = out.split_first().expect("the scrape_ok family");
     assert_eq!(ok.name, "wg_link_agent_scrape_ok");
     assert_eq!(ok.metric.len(), given.len());
@@ -1598,9 +1649,27 @@ fn agent_merge_invariants(
                 f.name
             );
             *per_agent.entry(servers[0]).or_default() += 1;
+            // Labels other than `server` pass through unchanged.
+            let given = offered
+                .labels
+                .get(&(f.name.clone(), servers[0].to_string()));
+            assert!(
+                given.is_some_and(|s| s.contains(&other_labels(m))),
+                "{:?}: a series of {} with labels it never gave",
+                f.name,
+                servers[0]
+            );
         }
+        // The first agent's type wins a conflict.
+        assert_eq!(
+            offered.first_type.get(&f.name),
+            Some(&f.typ),
+            "{:?}: not the first agent's type",
+            f.name
+        );
         for (id, n) in per_agent {
             let may = offered
+                .counts
                 .get(&(f.name.clone(), id.to_string()))
                 .copied()
                 .unwrap_or(0);

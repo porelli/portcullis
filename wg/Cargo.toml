@@ -42,7 +42,8 @@ hex = "=0.4.3"
 # The agent scrape client (W10): TLS 1.3 only, ring provider, no tls12,
 # no aws-lc-rs.
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
-# promhttp's gzip and the agent's gzip (pure Rust miniz_oxide backend).
+# promhttp's gzip (pure Rust miniz_oxide backend). The agent scrape asks
+# for no compression and decodes none.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 # `wg qr` (D17), no image rendering.
 qrcode = { version = "=0.15.0", default-features = false }

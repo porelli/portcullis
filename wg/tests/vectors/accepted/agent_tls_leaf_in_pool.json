@@ -1,0 +1,8 @@
+{
+  "class": "agent-tls-leaf-in-pool",
+  "why": "Go's x509 verifier accepts a server leaf that is itself one of the CA file's certificates (a pool member is a trust anchor, so the chain is the leaf alone). The Rust port of Go's chain building picks that same one-certificate chain (the leaf as its own anchor) first, and webpki never verifies a leaf as its own anchor: refused, also when the CA file holds the real CA as well. The link CA file holds only the node CA, never a server's certificate.",
+  "cases": [
+    {"name": "files_ca_with_leaf", "go": "ok", "rust": "fail"},
+    {"name": "files_ca_leaf_only", "go": "ok", "rust": "fail"}
+  ]
+}

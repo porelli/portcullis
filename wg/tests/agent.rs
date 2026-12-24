@@ -1,5 +1,5 @@
 //! The agent metrics (Task 16): `goport::expfmt` (common's TextParser),
-//! `goport::http1` (Go Transport's response reading, gzip) and
+//! `goport::http1` (Go Transport's response reading, identity bodies only) and
 //! `link::agent` (AgentGatherer, its TLS client), against the Go oracle
 //! vectors `expfmt_parse.json`, `agent_tls.json` and `agent_gather.json`
 //! (wg/internal/link/oracle_test.go).
@@ -205,7 +205,7 @@ fn expfmt_parse_vectors() {
     assert_eq!(seen, pinned.len(), "a pinned expfmt case is stale");
 }
 
-// --------------------------------------------------- framing, gzip, deflate
+// ---------------------------------------------------------------- framing
 
 async fn agent_body(resp: &[u8], chunk: usize) -> Result<Vec<u8>, String> {
     let mut br = BufReader::new(SliceSource::new(resp.to_vec(), chunk));
@@ -252,31 +252,195 @@ async fn agent_response_framing_vectors() {
     );
 }
 
-#[test]
-fn agent_gzip_vectors() {
-    let v = vectors("agent_gather");
-    for (i, c) in v["gzip"].as_array().unwrap().iter().enumerate() {
-        let got = match http1::gunzip_all(&input_of(c), agent::MAX_AGENT_BODY) {
-            Ok(b) => format!("ok {}", base64::std_encode(&b)),
-            Err(_) => "fail".to_string(),
-        };
-        assert_eq!(got, c["out"].as_str().unwrap(), "gzip {i}");
-    }
+// ------------------------------------------- linear time on big inputs
+
+/// A generous wall bound for a debug build on a loaded runner; the
+/// quadratic paths these replace took minutes to hours on such inputs.
+const LINEAR_BOUND: Duration = Duration::from_secs(2);
+
+fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let v = f();
+    let took = t.elapsed();
+    assert!(took < LINEAR_BOUND, "{what}: {took:?}");
+    v
 }
 
+/// One series holding as many labels as a 4 MiB body fits: the parse is
+/// linear (Go's duplicate check is quadratic), with and without the
+/// agent's label cap.
 #[test]
-fn agent_deflate_vectors() {
-    let v = vectors("agent_gather");
-    for (i, c) in v["deflate"].as_array().unwrap().iter().enumerate() {
-        let got = match http1::inflate_all(&input_of(c), agent::MAX_AGENT_BODY) {
-            Ok(b) => format!("ok {}", base64::std_encode(&b)),
-            Err(_) => "fail".to_string(),
-        };
-        assert_eq!(
-            got,
-            c["out"].as_str().unwrap(),
-            "deflate {i}: {}",
-            c["in_b64"]
+fn many_labels_parse_in_linear_time() {
+    let mut body = b"portcullis_agent_x{".to_vec();
+    let mut i = 0usize;
+    while body.len() < agent::MAX_AGENT_BODY - 64 {
+        body.extend_from_slice(format!("l{i}=\"\",").as_bytes());
+        i += 1;
+    }
+    body.extend_from_slice(b"z=\"\"} 1\n");
+    assert!(body.len() <= agent::MAX_AGENT_BODY);
+    let fams = timed("unlimited parse", || expfmt::parse_text(&body)).unwrap();
+    assert_eq!(fams["portcullis_agent_x"].metric[0].label.len(), i + 1);
+    let err = timed("agent parse", || agent::gather::parse_agent(&body)).unwrap_err();
+    assert_eq!(err, expfmt::TOO_MANY_LABELS);
+    // A repeated name late in the list is found at once.
+    let mut dup = body[..body.len() - 8].to_vec();
+    dup.extend_from_slice(b"l7=\"\"} 1\n");
+    let err = timed("duplicate", || expfmt::parse_text(&dup)).unwrap_err();
+    assert!(err.contains("duplicate label names"), "{err}");
+}
+
+/// The label cap: 128 pairs pass, 129 are refused (`quantile` / `le`
+/// aren't counted).
+#[test]
+fn agent_label_cap_128() {
+    let line = |n: usize, extra: &str| {
+        let ls: Vec<String> = (0..n).map(|i| format!("l{i}=\"v\"")).collect();
+        format!("portcullis_agent_l{{{}{extra}}} 1\n", ls.join(","))
+    };
+    assert_eq!(agent::MAX_AGENT_LABELS, 128);
+    assert!(agent::gather::parse_agent(line(128, "").as_bytes()).is_ok());
+    assert_eq!(
+        agent::gather::parse_agent(line(129, "").as_bytes()).unwrap_err(),
+        expfmt::TOO_MANY_LABELS
+    );
+    let s = format!(
+        "# TYPE portcullis_agent_l summary\n{}",
+        line(128, ",quantile=\"0.5\"")
+    );
+    assert!(agent::gather::parse_agent(s.as_bytes()).is_ok());
+    // Go has no cap: the unlimited parse reads 129.
+    assert!(expfmt::parse_text(line(129, "").as_bytes()).is_ok());
+}
+
+/// The caps stop the parse as soon as they are passed, with Go's
+/// outcome: within them the answer is the unlimited parse's.
+#[test]
+fn caps_checked_while_parsing() {
+    let series = |n: usize| {
+        (0..n)
+            .map(|i| format!("portcullis_agent_s{{i=\"{i}\"}} 1\n"))
+            .collect::<String>()
+    };
+    assert!(agent::gather::parse_agent(series(20000).as_bytes()).is_ok());
+    assert_eq!(
+        agent::gather::parse_agent(series(20001).as_bytes()).unwrap_err(),
+        expfmt::TOO_MANY_METRICS
+    );
+    let fams = |n: usize| {
+        (0..n)
+            .map(|i| format!("portcullis_agent_f{i} 1\n"))
+            .collect::<String>()
+    };
+    assert!(agent::gather::parse_agent(fams(2000).as_bytes()).is_ok());
+    assert_eq!(
+        agent::gather::parse_agent(fams(2001).as_bytes()).unwrap_err(),
+        expfmt::TOO_MANY_METRICS
+    );
+    // Families without a series don't count (Go drops them).
+    let mut empty: String = (0..5000)
+        .map(|i| format!("# TYPE portcullis_agent_e{i} gauge\n"))
+        .collect();
+    empty.push_str(&fams(2000));
+    let got = agent::gather::parse_agent(empty.as_bytes()).unwrap();
+    assert_eq!(got.len(), 2000);
+    // Summary lines that reuse a series' labels aren't new series.
+    let mut s = "# TYPE portcullis_agent_q summary\n".to_string();
+    for _ in 0..30000 {
+        s.push_str(
+            "portcullis_agent_q{k=\"1\",quantile=\"0.5\"} 1\nportcullis_agent_q_count{k=\"1\"} 3\n",
+        );
+    }
+    let got = agent::gather::parse_agent(s.as_bytes()).unwrap();
+    assert_eq!(got["portcullis_agent_q"].metric.len(), 1);
+    assert_eq!(expfmt::parse_text(s.as_bytes()).unwrap(), got);
+    // A 4 MiB body of one-series lines is refused at series 20001, quickly.
+    let mut big = Vec::new();
+    while big.len() < agent::MAX_AGENT_BODY - 4 {
+        big.extend_from_slice(b"a 1\n");
+    }
+    let err = timed("4 MiB of series", || agent::gather::parse_agent(&big)).unwrap_err();
+    assert_eq!(err, expfmt::TOO_MANY_METRICS);
+}
+
+/// A 1 MiB response head of distinct header fields reads in linear time
+/// (the fields are indexed by key; a linear search was quadratic).
+#[tokio::test]
+async fn big_head_reads_in_linear_time() {
+    let mut resp = b"HTTP/1.1 200 OK\r\n".to_vec();
+    let mut i = 0usize;
+    while resp.len() < (1 << 20) - 64 {
+        resp.extend_from_slice(format!("X-{i}: v\r\n").as_bytes());
+        i += 1;
+    }
+    resp.extend_from_slice(b"Content-Length: 22\r\n\r\nportcullis_agent_up 1\n");
+    assert!(i > 50_000);
+    let t = std::time::Instant::now();
+    let body = agent_body(&resp, 4096).await.unwrap();
+    assert!(t.elapsed() < LINEAR_BOUND, "{:?}", t.elapsed());
+    assert_eq!(body, b"portcullis_agent_up 1\n");
+    // The same key many times: one entry, every value kept.
+    let mut same = b"HTTP/1.1 200 OK\r\n".to_vec();
+    while same.len() < (1 << 20) - 64 {
+        same.extend_from_slice(b"X-A: v\r\n");
+    }
+    same.extend_from_slice(b"Content-Length: 0\r\n\r\n");
+    let t = std::time::Instant::now();
+    assert_eq!(agent_body(&same, 4096).await.unwrap(), b"");
+    assert!(t.elapsed() < LINEAR_BOUND, "{:?}", t.elapsed());
+}
+
+/// The indexed header keeps Go's view: canonical keys in arrival order,
+/// repeats appended to the first key's values, a deleted key gone with the
+/// index still right for the keys after it.
+#[tokio::test]
+async fn header_index_keeps_arrival_order() {
+    let head = b"HTTP/1.1 200 OK\r\nx-b: 1\r\nX-A: 2\r\nTransfer-Encoding: chunked\r\nX-B: 3\r\nx-c: 4\r\nx-a: 5\r\n\r\n0\r\n\r\n";
+    let mut br = BufReader::new(SliceSource::new(head.to_vec(), 3));
+    let resp = http1::read_response(&mut br, "GET").await.unwrap();
+    let keys: Vec<&[u8]> = resp.header.keys().collect();
+    assert_eq!(keys, [&b"X-B"[..], b"X-A", b"X-C"]);
+    assert_eq!(
+        resp.header.values(b"X-B").unwrap(),
+        &[b"1".to_vec(), b"3".to_vec()]
+    );
+    assert_eq!(
+        resp.header.values(b"X-A").unwrap(),
+        &[b"2".to_vec(), b"5".to_vec()]
+    );
+    assert_eq!(resp.header.get(b"X-C"), Some(&b"4"[..]));
+    assert_eq!(resp.header.get(b"Transfer-Encoding"), None);
+    assert_eq!(
+        resp.header.get(b"x-b"),
+        None,
+        "lookups take the canonical key"
+    );
+}
+
+/// Only an identity body is read (the scrape asks for no compression).
+#[tokio::test]
+async fn content_encoding_refused() {
+    let r = |h: &str| {
+        format!("HTTP/1.1 200 OK\r\n{h}Content-Length: 22\r\n\r\nportcullis_agent_up 1\n")
+    };
+    for ok in [
+        "",
+        "Content-Encoding: identity\r\n",
+        "Content-Encoding:  IDENTITY \r\n",
+    ] {
+        assert!(agent_body(r(ok).as_bytes(), 4096).await.is_ok(), "{ok:?}");
+    }
+    for bad in [
+        "Content-Encoding: gzip\r\n",
+        "Content-Encoding: br\r\n",
+        "Content-Encoding: \r\n",
+        "Content-Encoding: identity, gzip\r\n",
+        "Content-Encoding: identity\r\nContent-Encoding: gzip\r\n",
+        "content-encoding: zstd\r\n",
+    ] {
+        assert!(
+            agent_body(r(bad).as_bytes(), 4096).await.is_err(),
+            "{bad:?}"
         );
     }
 }
@@ -825,16 +989,24 @@ async fn request_bytes_match_go_transport() {
         .unwrap();
     let (out, seen) = run_tls_case(&v, c).await;
     assert_eq!(out, "ok");
-    let s = seen.lock().unwrap();
+    // Go's request less exactly its Accept-Encoding line: the scrape asks
+    // for no compression (fix round 1; Go with DisableCompression).
+    let go = v["request"].as_str().unwrap();
+    let line = "Accept-Encoding: gzip\r\n";
     assert_eq!(
-        String::from_utf8_lossy(&s.request),
-        v["request"].as_str().unwrap()
+        go.matches(line).count(),
+        1,
+        "Go's request has its gzip line"
     );
+    let want = go.replacen(line, "", 1);
+    assert!(!want.contains("Accept-Encoding"));
+    let s = seen.lock().unwrap();
+    assert_eq!(String::from_utf8_lossy(&s.request), want);
     assert_eq!(s.sni.as_deref(), v["sni"].as_str());
     assert_eq!(s.alpn.len(), v["alpn"].as_array().unwrap().len());
     assert_eq!(
         agent::gather::request_bytes("a.node.portcullis.internal"),
-        v["request"].as_str().unwrap().as_bytes()
+        want.as_bytes()
     );
 }
 
@@ -843,11 +1015,7 @@ async fn request_bytes_match_go_transport() {
 fn expand(segs: &Value) -> Vec<u8> {
     let mut b = Vec::new();
     for s in segs.as_array().unwrap() {
-        if let Some(g) = s.get("gzip") {
-            let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            z.write_all(&expand(g)).unwrap();
-            b.extend_from_slice(&z.finish().unwrap());
-        } else if let Some(x) = s.get("b64") {
+        if let Some(x) = s.get("b64") {
             b.extend_from_slice(&b64(x.as_str().unwrap()));
         } else if let Some(r) = s.get("rep") {
             b.extend_from_slice(

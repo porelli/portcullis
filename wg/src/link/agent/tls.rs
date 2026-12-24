@@ -105,11 +105,16 @@ fn load_key_pair(cert_file: &Path, key_file: &Path) -> Option<(Arc<CertifiedKey>
         .collect();
     let leaf_der = chain.first()?;
     let leaf = x509::parse(leaf_der)?;
-    let key_block = pem_blocks(&key_pem)
-        .into_iter()
-        .find(|b| b.type_ == b"PRIVATE KEY" || b.type_.ends_with(b" PRIVATE KEY"))?;
-    let key_der = Zeroizing::new(key_block.bytes);
-    let key = load_key(&key_der)?;
+    // Every block's bytes are zeroed when dropped, the chosen key's and
+    // the others' (a key file may hold more than one key).
+    let mut key_der: Option<Zeroizing<Vec<u8>>> = None;
+    for b in pem_blocks(&key_pem) {
+        let bytes = Zeroizing::new(b.bytes);
+        if key_der.is_none() && (b.type_ == b"PRIVATE KEY" || b.type_.ends_with(b" PRIVATE KEY")) {
+            key_der = Some(bytes);
+        }
+    }
+    let key = load_key(&key_der?)?;
     // The public keys match (Go compares N/E, X/Y or the Ed25519 bytes).
     let spki = key.public_key()?;
     let (kind, public) = x509::spki_key(spki.as_ref())?;

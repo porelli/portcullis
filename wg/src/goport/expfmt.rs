@@ -24,7 +24,7 @@
 //! (`go_f64_to_u64`); arm64 saturates instead. Only NaN, ±Inf, f ≤ -1 and
 //! f ≥ 2^64 differ.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gocompat::strconv::{parse_int, quote_bytes, quote_rune};
 
@@ -228,6 +228,15 @@ struct Parser<'a> {
     /// (name, value, whether it was appended to current_label_pairs).
     current_label_pair: Option<(String, String, bool)>,
     current_label_pairs: Option<Vec<LabelPair>>,
+    /// The names in `current_label_pairs`, kept with it so the duplicate
+    /// check is linear (Go rebuilds a map over every pair at each label:
+    /// quadratic). Every reset of the pairs empties them, so a length that
+    /// differs from the pairs' means the set is stale.
+    label_names: HashSet<String>,
+    limits: Limits,
+    /// Families with a series so far (Go keeps only those) and series.
+    n_families: usize,
+    n_series: usize,
     current_labels: Option<BTreeMap<String, String>>,
     summaries: HashMap<u64, usize>,
     current_quantile: f64,
@@ -241,10 +250,48 @@ struct Parser<'a> {
     inside_braces_present: bool,
 }
 
+/// Bounds checked while parsing (the agent scrape's caps). Go checks the
+/// family and series caps only after the whole parse and has no label
+/// cap.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Families holding a series (Go drops the empty ones).
+    pub families: usize,
+    /// Series in all (a summary / histogram line that reuses a series'
+    /// labels isn't a new one).
+    pub series: usize,
+    /// Label pairs of one series (`quantile` / `le` not counted).
+    pub labels: usize,
+}
+
+impl Limits {
+    pub const NONE: Limits = Limits {
+        families: usize::MAX,
+        series: usize::MAX,
+        labels: usize::MAX,
+    };
+}
+
+/// The error past [`Limits::families`] or [`Limits::series`].
+pub const TOO_MANY_METRICS: &str = "expfmt: too many metrics";
+/// The error past [`Limits::labels`].
+pub const TOO_MANY_LABELS: &str = "expfmt: too many labels on one series";
+
 /// `TextToMetricFamilies` on `input`: the families by name, or Go's error
 /// text (`text format parsing error in line N: …`), [`PANIC`] or
 /// [`HELP_NOT_UTF8`].
 pub fn parse_text(input: &[u8]) -> Result<BTreeMap<String, Family>, String> {
+    parse_text_limited(input, Limits::NONE)
+}
+
+/// [`parse_text`] that fails as soon as a [`Limits`] bound is passed
+/// ([`TOO_MANY_METRICS`], [`TOO_MANY_LABELS`]). Within the family and
+/// series bounds the answer is `parse_text`'s; past them Go's scrape
+/// refuses too (its counts only grow), so only the refusal comes sooner.
+pub fn parse_text_limited(
+    input: &[u8],
+    limits: Limits,
+) -> Result<BTreeMap<String, Family>, String> {
     let mut p = Parser {
         input,
         pos: 0,
@@ -259,6 +306,10 @@ pub fn parse_text(input: &[u8]) -> Result<BTreeMap<String, Family>, String> {
         current_metric: None,
         current_label_pair: None,
         current_label_pairs: None,
+        label_names: HashSet::new(),
+        limits,
+        n_families: 0,
+        n_series: 0,
         current_labels: None,
         summaries: HashMap::new(),
         current_quantile: f64::NAN,
@@ -519,6 +570,24 @@ impl Parser<'_> {
 
     fn metric_mut(&mut self) -> Option<&mut MetricB> {
         self.current_metric.and_then(|i| self.metrics.get_mut(i))
+    }
+
+    /// `p.currentMF.Metric = append(p.currentMF.Metric, p.currentMetric)`,
+    /// counted against the limits: false (and the error set) past one.
+    fn push_series(&mut self, cm: usize) -> bool {
+        let Some(f) = self.current_mf.and_then(|i| self.fams.get_mut(i)) else {
+            return true;
+        };
+        if f.metric.is_empty() {
+            self.n_families = self.n_families.saturating_add(1);
+        }
+        f.metric.push(cm);
+        self.n_series = self.n_series.saturating_add(1);
+        if self.n_families > self.limits.families || self.n_series > self.limits.series {
+            self.err = Some(Fail::Parse(TOO_MANY_METRICS.to_string()));
+            return false;
+        }
+        true
     }
 
     fn new_metric(&mut self) {
@@ -784,21 +853,26 @@ impl Parser<'_> {
         let typ = self.mf_type();
         let appended = (typ != MetricType::Summary || name != "quantile")
             && (!matches!(typ, MetricType::Histogram | MetricType::GaugeHistogram) || name != "le");
+        // Go appends, then looks for a name twice among all the pairs; only
+        // the appended name can repeat one (an earlier repeat stopped the
+        // parse), so one set lookup is the same check.
+        let mut dup = false;
         if appended {
-            self.current_label_pairs
-                .get_or_insert_with(Vec::new)
-                .push(LabelPair {
-                    name: name.clone(),
-                    value: String::new(),
-                });
+            let pairs = self.current_label_pairs.get_or_insert_with(Vec::new);
+            if self.label_names.len() != pairs.len() {
+                self.label_names = pairs.iter().map(|l| l.name.clone()).collect();
+            }
+            if pairs.len() >= self.limits.labels {
+                self.err = Some(Fail::Parse(TOO_MANY_LABELS.to_string()));
+                return None;
+            }
+            dup = !self.label_names.insert(name.clone());
+            pairs.push(LabelPair {
+                name: name.clone(),
+                value: String::new(),
+            });
         }
         self.current_label_pair = Some((name, String::new(), appended));
-        let mut seen = std::collections::HashSet::new();
-        let dup = self
-            .current_label_pairs
-            .iter()
-            .flatten()
-            .any(|l| !seen.insert(l.name.as_str()));
         if dup {
             let msg = format!(
                 "duplicate label names for metric {}",
@@ -945,6 +1019,14 @@ impl Parser<'_> {
                     &mut self.histograms
                 };
                 if let Some(&i) = map.get(&sig) {
+                    // The line's fresh metric is dropped (Go leaves it to
+                    // the GC): it is the last one made and nothing lists it.
+                    if self
+                        .current_metric
+                        .is_some_and(|cm| cm != i && cm.checked_add(1) == Some(self.metrics.len()))
+                    {
+                        self.metrics.pop();
+                    }
                     self.current_metric = Some(i);
                 } else {
                     // currentMetric is set on every path into readingValue.
@@ -953,8 +1035,8 @@ impl Parser<'_> {
                         return None;
                     };
                     map.insert(sig, cm);
-                    if let Some(f) = self.mf_mut() {
-                        f.metric.push(cm);
+                    if !self.push_series(cm) {
+                        return None;
                     }
                 }
             }
@@ -963,8 +1045,8 @@ impl Parser<'_> {
                     self.err = Some(Fail::Panic);
                     return None;
                 };
-                if let Some(f) = self.mf_mut() {
-                    f.metric.push(cm);
+                if !self.push_series(cm) {
+                    return None;
                 }
             }
         }

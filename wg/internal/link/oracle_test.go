@@ -33,12 +33,15 @@ package link
 //     promhttp.HandlerFor(prometheus.Gatherers{reg, g}, ContinueOnError)
 //     (main.go) for link.json states and agent responses (raw HTTP/1
 //     response bytes: status lines, headers, Content-Length / chunked /
-//     close-delimited bodies, gzip, 1xx, caps; Review Focus 5's forged
-//     agents) → status, Content-Type and body for three Accept headers.
-//     Plus three lists without TLS: "framing" (a raw response through
-//     http.ReadResponse + the scrape's body read → "ok" + the body (or
-//     its sha256) or the error), "gzip" (gzip.Reader over bytes) and
-//     "deflate" (flate.NewReader over bytes), mutated from valid streams.
+//     close-delimited bodies, Content-Encoding, 1xx, caps; Review Focus
+//     5's forged agents) → status, Content-Type and body for three Accept
+//     headers. Plus "framing", without TLS: a raw response through Go's
+//     Transport and the scrape's body read → "ok" + the body's sha256 or
+//     "fail", mutated from valid responses. Fix round 1 (coordinator
+//     ruling: no hand-rolled decompressor in the Rust scrape) removed the
+//     gzip_* / forgery_gzip_* cases, the "gzip" and "deflate" lists and
+//     every framing case naming a Content-Encoding; every other case is
+//     byte-identical to the earlier file's.
 //
 // Certificates are made from a fixed seed (testing/cryptotest) with fixed
 // validity dates, so the committed files are stable.
@@ -46,7 +49,6 @@ package link
 import (
 	"bufio"
 	"bytes"
-	"compress/flate"
 	"compress/gzip"
 	"context"
 	"crypto"
@@ -896,6 +898,9 @@ func generateAgentTLS(t *testing.T, ctx *oracle.Context, p *oraclePKI) {
 	})
 	file("files_ca_other_then_node", func(c *tlsCase) { c.CA = ps(p.other.pem() + p.root.pem()) })
 	file("files_ca_other_only", func(c *tlsCase) { c.CA = ps(p.other.pem()) })
+	// The server's leaf itself in the CA file (fix round 1).
+	file("files_ca_with_leaf", func(c *tlsCase) { c.CA = ps(p.root.pem() + p.ok.pem()) })
+	file("files_ca_leaf_only", func(c *tlsCase) { c.CA = ps(p.ok.pem()) })
 	file("files_key_mismatch", func(c *tlsCase) { c.ClientKey = ps(p.okKeyPEM) })
 	file("files_key_sec1", func(c *tlsCase) { c.ClientKey = ps(keyPEM(t, p.clientCert.key, "sec1")) })
 	file("files_key_ec_params_first", func(c *tlsCase) {
@@ -1231,11 +1236,8 @@ func gatherCases() []gatherCase {
 	}
 	add(one("forgery_body_4mib", resp(append(ok200(), pad(4<<20)...)...)))
 	add(one("forgery_body_4mib_plus_1", resp(append(ok200(), pad(4<<20+1)...)...)))
-	gz := func(total int) gatherAgent {
-		return resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n"}, seg{Gzip: append([]seg{up}, pad(total-len(agentOKBody))...)})
-	}
-	add(one("forgery_gzip_4mib", gz(4<<20)), one("forgery_gzip_4mib_plus_1", gz(4<<20+1)))
-	add(one("forgery_gzip_bomb", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: "}, seg{S: "@@"}, seg{S: "\r\n\r\n"}, seg{Gzip: []seg{{Rep: "#", N: 64 << 20}}})))
+	// No gzip cases (fix round 1): the Rust scrape asks for no compression
+	// and refuses a Content-Encoding (wg/PORTING.md "Agent metrics").
 	// HTTP framing.
 	add(one("http_ok_chunked", resp(seg{S: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"}, seg{S: fmt.Sprintf("%x;ext=1\r\n%s\r\n0\r\n\r\n", len(agentOKBody), agentOKBody)})))
 	add(one("http_chunked_trailer", resp(seg{S: "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\nTrailer: X-T\r\n\r\n"}, seg{S: fmt.Sprintf("%X\r\n%s\r\n0\r\nX-T: 1\r\n\r\n", len(agentOKBody), agentOKBody)})))
@@ -1302,50 +1304,15 @@ func gatherCases() []gatherCase {
 	add(one("http_headers_11mib", resp(seg{S: "HTTP/1.1 200 OK\r\nX-Big: "}, seg{Rep: "v", N: 11 << 20}, seg{S: "\r\n\r\n"}, up)))
 	add(one("http_line_1mib", resp(seg{S: "HTTP/1.1 200 "}, seg{Rep: "O", N: 1 << 20}, seg{S: "\r\n\r\n"}, up)))
 	add(one("http_pragma", resp(seg{S: "HTTP/1.1 200 OK\r\nPragma: no-cache\r\n\r\n"}, up)))
-	// Gzip framing (transparent: Go added Accept-Encoding itself).
-	gzBody := expand([]seg{{Gzip: []seg{up}}})
+	// Content-Encoding (fix round 1): the gzip_* cases are gone (the Rust
+	// scrape asks for no compression). Go's scrape asks for gzip and
+	// decodes it, and passes other encodings raw; Rust reads identity
+	// only (accepted/agent_body_content_encoding.json pins the rest).
 	gzb64 := func(b []byte) seg { return seg{B64: base64.StdEncoding.EncodeToString(b)} }
 	gzHdr := seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n"}
-	add(one("gzip_ok", resp(gzHdr, gzb64(gzBody))))
-	add(one("gzip_upper_case", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: GZip\r\n\r\n"}, gzb64(gzBody))))
-	add(one("gzip_second_value_ignored", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\n\r\n"}, up)))
-	add(one("gzip_list_not_decoded", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip, identity\r\n\r\n"}, gzb64(gzBody))))
-	add(one("gzip_x_gzip", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: x-gzip\r\n\r\n"}, gzb64(gzBody))))
-	add(one("gzip_cl", resp(seg{S: fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n", len(gzBody))}, gzb64(gzBody))))
-	add(one("gzip_cl_zero", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n"})))
-	add(one("gzip_empty_close_delimited", resp(gzHdr)))
-	add(one("gzip_chunked", resp(seg{S: fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n", len(gzBody))}, gzb64(gzBody), seg{S: "\r\n0\r\n\r\n"})))
-	add(one("gzip_two_members", resp(gzHdr, gzb64(gzBody), gzb64(expand([]seg{{Gzip: []seg{{S: "portcullis_agent_two 2\n"}}}})))))
-	add(one("gzip_trailing_garbage", resp(gzHdr, gzb64(gzBody), seg{S: "x"})))
-	add(one("gzip_trailing_zeros", resp(gzHdr, gzb64(gzBody), seg{B64: base64.StdEncoding.EncodeToString(make([]byte, 10))})))
-	add(one("gzip_truncated", resp(gzHdr, gzb64(gzBody[:len(gzBody)-3]))))
-	add(one("gzip_header_only", resp(gzHdr, gzb64(gzBody[:10]))))
-	add(one("gzip_partial_header", resp(gzHdr, gzb64(gzBody[:5]))))
-	bad := append([]byte(nil), gzBody...)
-	bad[len(bad)-5] ^= 1 // the CRC
-	add(one("gzip_bad_crc", resp(gzHdr, gzb64(bad))))
-	bad = append([]byte(nil), gzBody...)
-	bad[len(bad)-1] ^= 1 // ISIZE
-	add(one("gzip_bad_size", resp(gzHdr, gzb64(bad))))
-	bad = append([]byte(nil), gzBody...)
-	bad[2] = 7
-	add(one("gzip_bad_method", resp(gzHdr, gzb64(bad))))
-	// Header flags: FEXTRA, FNAME, FCOMMENT, FHCRC, reserved bits.
-	deflated := gzBody[10:]
-	hdr := func(flg byte, extra ...byte) []byte {
-		return append([]byte{0x1f, 0x8b, 8, flg, 0, 0, 0, 0, 0, 255}, extra...)
-	}
-	withHdr := func(h []byte) seg { return gzb64(append(append([]byte(nil), h...), deflated...)) }
-	add(one("gzip_fextra", resp(gzHdr, withHdr(hdr(4, 3, 0, 'a', 'b', 'c')))))
-	add(one("gzip_fname", resp(gzHdr, withHdr(hdr(8, 'n', '\xe9', 0)))))
-	add(one("gzip_fname_unterminated_long", resp(gzHdr, withHdr(append(hdr(8), bytes.Repeat([]byte{'n'}, 600)...)))))
-	add(one("gzip_fcomment", resp(gzHdr, withHdr(hdr(16, 'c', 0)))))
-	add(one("gzip_reserved_flags", resp(gzHdr, withHdr(hdr(0xe0)))))
-	h := hdr(2)
-	sum := crc32IEEE(h)
-	add(one("gzip_fhcrc_ok", resp(gzHdr, withHdr(append(h, byte(sum), byte(sum>>8))))))
-	add(one("gzip_fhcrc_bad", resp(gzHdr, withHdr(append(h, byte(sum)^1, byte(sum>>8))))))
-	add(one("gzip_bad_deflate", resp(gzHdr, gzb64(append(hdr(0), 0xff, 0xff, 0xff, 0xff)))))
+	add(one("encoding_identity", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\n\r\n"}, up)))
+	add(one("encoding_br", resp(seg{S: "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\n\r\n"}, up)))
+	add(one("encoding_gzip", resp(gzHdr, gzb64(expand([]seg{{Gzip: []seg{up}}})))))
 	// Connections.
 	add(one("conn_refused", gatherAgent{Mode: "refuse"}))
 	add(one("conn_closed_before_tls", gatherAgent{Mode: "close"}))
@@ -1363,6 +1330,13 @@ func gatherCases() []gatherCase {
 		"b": resp(gzHdr, gzb64(expand([]seg{{Gzip: []seg{{S: "# HELP portcullis_agent_up Up.\n# TYPE portcullis_agent_up gauge\nportcullis_agent_up 0\n# TYPE portcullis_agent_disk_free_ratio gauge\nportcullis_agent_disk_free_ratio{mount=\"/\"} 0.5\n"}}}}))),
 		"c": {Mode: "refuse"},
 	}})
+	// agents_merge with b's body uncompressed (fix round 1: agents_merge's
+	// gzip agent is refused by the Rust scrape).
+	add(gatherCase{Name: "agents_merge_identity", Doc: linkDoc("c:ready", "a:ready", "b:ready"), Agents: map[string]gatherAgent{
+		"a": cl("# HELP portcullis_agent_up Up.\n# TYPE portcullis_agent_up gauge\nportcullis_agent_up{k=\"2\"} 1\nportcullis_agent_up{k=\"1\"} 1\n"),
+		"b": cl("# HELP portcullis_agent_up Up.\n# TYPE portcullis_agent_up gauge\nportcullis_agent_up 0\n# TYPE portcullis_agent_disk_free_ratio gauge\nportcullis_agent_disk_free_ratio{mount=\"/\"} 0.5\n"),
+		"c": {Mode: "refuse"},
+	}})
 	for i := range cs {
 		if cs[i].TimeoutMs == 0 {
 			cs[i].TimeoutMs = 10000
@@ -1372,22 +1346,6 @@ func gatherCases() []gatherCase {
 		}
 	}
 	return cs
-}
-
-// crc32IEEE without importing hash/crc32 twice.
-func crc32IEEE(b []byte) uint32 {
-	var c uint32 = 0xffffffff
-	for _, x := range b {
-		c ^= uint32(x)
-		for range 8 {
-			if c&1 != 0 {
-				c = c>>1 ^ 0xedb88320
-			} else {
-				c >>= 1
-			}
-		}
-	}
-	return ^c
 }
 
 // fixCL fills the "@@" Content-Length placeholder with the gzip length.
@@ -1417,8 +1375,6 @@ func generateAgentGather(t *testing.T, ctx *oracle.Context, p *oraclePKI) {
 		"agents":      agents,
 		"cases":       cases,
 		"framing":     framingCases(t, ctx),
-		"gzip":        gzipCases(ctx),
-		"deflate":     deflateCases(ctx),
 	})
 }
 
@@ -1532,113 +1488,17 @@ func framingCases(t *testing.T, ctx *oracle.Context) []framingCase {
 	for i := 0; len(out) < len(bases)+framingMutations && i < 20*framingMutations; i++ {
 		add(mutateBytes(r, bases[r.IntN(len(bases))], alphabet))
 	}
-	return out
-}
-
-// gzipCase: a body through Go's gzip reader as the Transport reads it
-// (multistream, the 4 MiB cap): "ok <base64 of the output>" or "fail".
-type gzipCase struct {
-	In  string `json:"in_b64"`
-	Out string `json:"out"`
-}
-
-func gzipOutcome(in []byte) string {
-	zr, err := gzip.NewReader(bytes.NewReader(in))
-	if errors.Is(err, io.EOF) {
-		return "ok "
-	}
-	if err != nil {
-		return "fail"
-	}
-	b, err := io.ReadAll(io.LimitReader(zr, maxAgentBody+1))
-	if err != nil || len(b) > maxAgentBody {
-		return "fail"
-	}
-	return "ok " + base64.StdEncoding.EncodeToString(b)
-}
-
-const gzipMutations = 800
-
-func gzipCases(ctx *oracle.Context) []gzipCase {
-	r := ctx.Rand("agent_gzip")
-	text := []byte(strings.Repeat("portcullis_agent_up{k=\"abcabc\"} 1\n", 6) + "# tail\n")
-	var bases [][]byte
-	for _, lvl := range []int{gzip.NoCompression, gzip.BestSpeed, gzip.DefaultCompression, gzip.HuffmanOnly} {
-		var z bytes.Buffer
-		w, _ := gzip.NewWriterLevel(&z, lvl)
-		w.Write(text)
-		w.Close()
-		bases = append(bases, z.Bytes())
-	}
-	var two bytes.Buffer
-	two.Write(bases[1])
-	two.Write(bases[2])
-	bases = append(bases, two.Bytes(), []byte{})
-	var out []gzipCase
-	seen := map[string]bool{}
-	add := func(b []byte) {
-		if seen[string(b)] {
-			return
+	// Fix round 1: drop every case naming a Content-Encoding (any case),
+	// after generating the same sequence as before, so every case kept
+	// is byte-identical to the earlier file's.
+	kept := out[:0]
+	for _, c := range out {
+		b, _ := base64.StdEncoding.DecodeString(c.In)
+		if !bytes.Contains(bytes.ToLower(b), []byte("content-encoding")) {
+			kept = append(kept, c)
 		}
-		seen[string(b)] = true
-		out = append(out, gzipCase{In: base64.StdEncoding.EncodeToString(b), Out: gzipOutcome(b)})
 	}
-	for _, b := range bases {
-		add(b)
-	}
-	alphabet := []byte{0, 1, 2, 3, 4, 5, 0x1f, 0x8b, 8, 0xff, 0x7f, 0x80, 0xfe}
-	for i := 0; len(out) < len(bases)+gzipMutations && i < 20*gzipMutations; i++ {
-		add(mutateBytes(r, bases[r.IntN(len(bases))], alphabet))
-	}
-	return out
-}
-
-// deflateCase: raw DEFLATE data through Go's compress/flate reader (what
-// the gzip reader runs between header and trailer; no CRC hides a
-// decoder difference here): "ok <base64 of the output>" or "fail".
-type deflateCase struct {
-	In  string `json:"in_b64"`
-	Out string `json:"out"`
-}
-
-const deflateMutations = 1500
-
-func deflateCases(ctx *oracle.Context) []deflateCase {
-	r := ctx.Rand("agent_deflate")
-	text := []byte(strings.Repeat("portcullis_agent_up{k=\"abcabc\"} 1\n", 6) + "# tail \x00\xff\n")
-	var bases [][]byte
-	for _, lvl := range []int{flate.NoCompression, flate.BestSpeed, flate.DefaultCompression, flate.HuffmanOnly} {
-		var z bytes.Buffer
-		w, _ := flate.NewWriter(&z, lvl)
-		w.Write(text)
-		w.Close()
-		bases = append(bases, z.Bytes())
-	}
-	// Hand-made blocks: an empty fixed block, an empty stored block, a
-	// dynamic block with a single distance code.
-	bases = append(bases, []byte{0x03, 0x00}, []byte{0x01, 0x00, 0x00, 0xff, 0xff})
-	var out []deflateCase
-	seen := map[string]bool{}
-	add := func(b []byte) {
-		if seen[string(b)] {
-			return
-		}
-		seen[string(b)] = true
-		o := "fail"
-		got, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(b)), maxAgentBody+1))
-		if err == nil && len(got) <= maxAgentBody {
-			o = "ok " + base64.StdEncoding.EncodeToString(got)
-		}
-		out = append(out, deflateCase{In: base64.StdEncoding.EncodeToString(b), Out: o})
-	}
-	for _, b := range bases {
-		add(b)
-	}
-	alphabet := []byte{0, 1, 2, 3, 4, 5, 0x0f, 0x10, 0x7f, 0x80, 0xfe, 0xff}
-	for i := 0; len(out) < len(bases)+deflateMutations && i < 20*deflateMutations; i++ {
-		add(mutateBytes(r, bases[r.IntN(len(bases))], alphabet))
-	}
-	return out
+	return kept
 }
 
 func runGatherCase(t *testing.T, p *oraclePKI, c *gatherCase) []gatherOut {

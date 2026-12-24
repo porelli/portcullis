@@ -1,0 +1,21 @@
+{
+  "class": "agent-content-encoding",
+  "why": "Go's Transport asks for gzip, decodes a gzip answer and passes any other Content-Encoding through as if it were plain text. The Rust scrape asks for no compression (no Accept-Encoding: no decompressor on a remote-input path) and refuses an agent whose answer carries a Content-Encoding other than identity: that agent's scrape_ok is 0. The Hub's agent (promhttp) compresses only when asked, so a real agent never answers this way.",
+  "cases": [
+    {
+      "name": "encoding_br",
+      "go_body_sha256": "3b8cc5acf1370eedaecdc6516c9cd15fcf8183bffc87c9ec8fe0e91f014b80a0",
+      "rust_body": "# HELP wg_link_agent_scrape_ok 1 when the server's agent metrics were read.\n# TYPE wg_link_agent_scrape_ok gauge\nwg_link_agent_scrape_ok{server=\"a\"} 0\n# HELP wg_role_up 1 while the role is up.\n# TYPE wg_role_up gauge\nwg_role_up{role=\"link\"} 1\n"
+    },
+    {
+      "name": "encoding_gzip",
+      "go_body_sha256": "3b8cc5acf1370eedaecdc6516c9cd15fcf8183bffc87c9ec8fe0e91f014b80a0",
+      "rust_body": "# HELP wg_link_agent_scrape_ok 1 when the server's agent metrics were read.\n# TYPE wg_link_agent_scrape_ok gauge\nwg_link_agent_scrape_ok{server=\"a\"} 0\n# HELP wg_role_up 1 while the role is up.\n# TYPE wg_role_up gauge\nwg_role_up{role=\"link\"} 1\n"
+    },
+    {
+      "name": "agents_merge",
+      "go_body_sha256": "e0c7f4c0f3c6df1d57fd46427d01dfce51b74815a3e3ffea0b9dad2c8b4a1d5b",
+      "rust_body": "# HELP portcullis_agent_up Up.\n# TYPE portcullis_agent_up gauge\nportcullis_agent_up{k=\"1\",server=\"a\"} 1\nportcullis_agent_up{k=\"2\",server=\"a\"} 1\n# HELP wg_link_agent_scrape_ok 1 when the server's agent metrics were read.\n# TYPE wg_link_agent_scrape_ok gauge\nwg_link_agent_scrape_ok{server=\"a\"} 1\nwg_link_agent_scrape_ok{server=\"b\"} 0\nwg_link_agent_scrape_ok{server=\"c\"} 0\n# HELP wg_role_up 1 while the role is up.\n# TYPE wg_role_up gauge\nwg_role_up{role=\"link\"} 1\n"
+    }
+  ]
+}

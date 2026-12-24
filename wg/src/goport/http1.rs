@@ -1,12 +1,15 @@
 //! Go 1.27.4's HTTP/1 client response path as the agent scrape runs it
-//! (`http.Transport` with `DisableKeepAlives`, a GET, Go's own
-//! `Accept-Encoding: gzip`): `persistConn.readLoop`'s header limit and
-//! `Peek(1)`, `readResponse`'s 1xx loop, `http.ReadResponse` (status
-//! line, `textproto.ReadMIMEHeader`), `readTransfer` (Transfer-Encoding,
-//! Content-Length, trailers, close-delimited bodies), `body.readLocked`,
-//! `internal.chunkedReader` and the transparent `gzipReader` (compress/
-//! gzip with its framing ported here and DEFLATE by flate2's raw inflater:
-//! vector `agent_gather.json`'s `framing`, `gzip` and `deflate` lists).
+//! (`http.Transport` with `DisableKeepAlives`, a GET): `persistConn.
+//! readLoop`'s header limit and `Peek(1)`, `readResponse`'s 1xx loop,
+//! `http.ReadResponse` (status line, `textproto.ReadMIMEHeader`),
+//! `readTransfer` (Transfer-Encoding, Content-Length, trailers,
+//! close-delimited bodies), `body.readLocked` and `internal.chunkedReader`
+//! (vector `agent_gather.json`'s `framing` list). The scrape asks for no
+//! compression (no `Accept-Encoding`, as a Transport with
+//! `DisableCompression`), so there is no decompressor here: a response
+//! with a Content-Encoding other than identity is refused (coordinator
+//! ruling, fix round 1: no hand-rolled decompressor on a remote-input
+//! path; deny-side class `agent-content-encoding`).
 //!
 //! Only the outcome is Go's (a body, or a failure); error texts are this
 //! module's (no Go error text of this path reaches a log or a metric: the
@@ -19,16 +22,16 @@
 //! - response head(s): [`MAX_HEAD`] = 1 MiB through the end of the final
 //!   head's blank line (Go: 10 MiB, `maxHeaderResponseSize`); a head
 //!   between the two is a deny-side class;
-//! - body after gzip: the caller's cap (4 MiB, Go's `maxAgentBody`),
-//!   checked while decoding;
+//! - body: the caller's cap (4 MiB, Go's `maxAgentBody`), checked while
+//!   reading;
 //! - a chunk line: 4096 bytes and 16 hex digits; chunk overhead: Go's
 //!   `excess` with its int64 wrapping;
-//! - a gzip header's name / comment: 512 bytes, as Go.
+//! - header fields: indexed by key, so a head of many fields is read in
+//!   linear time.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-
-use super::flate::{self, ByteIn, CapSink, SliceIn};
 
 /// Go `bufio.defaultBufSize`, the Transport's read buffer.
 pub const BUF_SIZE: usize = 4096;
@@ -298,9 +301,13 @@ impl<S: Source> BufReader<S> {
     }
 }
 
-/// A response's header: (canonical key, values) in arrival order.
+/// A response's header: (canonical key, values) in arrival order, indexed
+/// by key (a 1 MiB head of distinct keys stays linear).
 #[derive(Debug, Default, Clone)]
-pub struct Header(Vec<(Vec<u8>, Vec<Vec<u8>>)>);
+pub struct Header {
+    fields: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    index: HashMap<Vec<u8>, usize>,
+}
 
 impl Header {
     /// `Header.Get`: the first value.
@@ -309,22 +316,35 @@ impl Header {
     }
 
     pub fn values(&self, key: &[u8]) -> Option<&Vec<Vec<u8>>> {
-        self.0
-            .iter()
-            .find(|(k, _)| k.as_slice() == key)
-            .map(|(_, v)| v)
+        let i = *self.index.get(key)?;
+        self.fields.get(i).map(|(_, v)| v)
+    }
+
+    /// The keys in arrival order.
+    pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
+        self.fields.iter().map(|(k, _)| k.as_slice())
     }
 
     fn add(&mut self, key: Vec<u8>, value: Vec<u8>) {
-        if let Some((_, vs)) = self.0.iter_mut().find(|(k, _)| *k == key) {
-            vs.push(value);
-        } else {
-            self.0.push((key, vec![value]));
+        if let Some(vs) = self.index.get(&key).and_then(|&i| self.fields.get_mut(i)) {
+            vs.1.push(value);
+            return;
         }
+        self.index.insert(key.clone(), self.fields.len());
+        self.fields.push((key, vec![value]));
     }
 
     fn del(&mut self, key: &[u8]) {
-        self.0.retain(|(k, _)| k.as_slice() != key);
+        if self.index.remove(key).is_none() {
+            return;
+        }
+        self.fields.retain(|(k, _)| k.as_slice() != key);
+        self.index = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, (k, _))| (k.clone(), i))
+            .collect();
     }
 }
 
@@ -911,55 +931,35 @@ async fn read_trailer<S: Source>(r: &mut BufReader<S>) -> Result<(), String> {
     })
 }
 
-/// A response body as the byte source of Go's `gzipReader`.
-struct BodyBytes<'a, S> {
-    body: &'a mut Body,
-    r: &'a mut BufReader<S>,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl<S: Source> ByteIn for BodyBytes<'_, S> {
-    async fn byte(&mut self) -> Result<Option<u8>, String> {
-        if self.pos >= self.buf.len() {
-            self.buf = self.body.next(self.r, BUF_SIZE).await?;
-            self.pos = 0;
-        }
-        let c = self.buf.get(self.pos).copied();
-        if c.is_some() {
-            self.pos = self.pos.saturating_add(1);
-        }
-        Ok(c)
+/// Polls a future that never waits (a [`SliceSource`] read) to its end:
+/// None if it waited.
+pub fn run_ready<F: Future>(f: F) -> Option<F::Output> {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(v) => Some(v),
+        std::task::Poll::Pending => None,
     }
 }
 
-/// Raw DEFLATE (`flate.NewReader` read to EOF, vector `deflate` list):
-/// the output, or an error; bytes after the final block are left.
-pub fn inflate_all(input: &[u8], max: usize) -> Result<Vec<u8>, String> {
-    let mut sink = CapSink {
-        out: Vec::new(),
-        max,
-    };
-    flate::run_ready(flate::inflate(&mut SliceIn(input), &mut sink))
-        .unwrap_or_else(|| Err("inflate: pending".to_string()))?;
-    Ok(sink.out)
+/// Whether a response's Content-Encoding lets the scrape read the body
+/// as it is: no Content-Encoding field, or every value `identity`
+/// (case-insensitive, surrounding blanks ignored). The scrape asks for
+/// no compression, so anything else is refused (deny-side class
+/// `agent-content-encoding`: Go hands a body it didn't ask to have
+/// compressed to the parser undecoded).
+pub fn identity_encoding(h: &Header) -> bool {
+    h.values(b"Content-Encoding").is_none_or(|vs| {
+        vs.iter()
+            .all(|v| v.trim_ascii().eq_ignore_ascii_case(b"identity"))
+    })
 }
 
-/// A whole gzip body as the Transport's `gzipReader` reads it (vector
-/// `gzip` list).
-pub fn gunzip_all(input: &[u8], max: usize) -> Result<Vec<u8>, String> {
-    let mut sink = CapSink {
-        out: Vec::new(),
-        max,
-    };
-    flate::run_ready(flate::gunzip(&mut SliceIn(input), &mut sink))
-        .unwrap_or_else(|| Err("gunzip: pending".to_string()))?;
-    Ok(sink.out)
-}
-
-/// What the agent scrape reads after its request (`cl.Do` with Go's
-/// Transport, status 200, `io.ReadAll(io.LimitReader(body, max+1))`): the
-/// body, or why not.
+/// What the agent scrape reads after its request (`cl.Do` with a Go
+/// Transport that asks for no compression, status 200,
+/// `io.ReadAll(io.LimitReader(body, max+1))`): the body, or why not. A
+/// Content-Encoding other than identity is refused
+/// ([`identity_encoding`]).
 pub async fn read_agent_body<S: Source>(
     r: &mut BufReader<S>,
     max: usize,
@@ -980,35 +980,20 @@ pub async fn read_agent_body<S: Source>(
     if resp.status != 200 {
         return Err(format!("status {}", resp.status));
     }
+    if !identity_encoding(&resp.header) {
+        return Err("a Content-Encoding the scrape didn't ask for".to_string());
+    }
     let mut body = Body::new(resp.framing);
-    let has_body = resp.content_length != 0;
-    let gz = has_body
-        && resp
-            .header
-            .get(b"Content-Encoding")
-            .is_some_and(|v| v.eq_ignore_ascii_case(b"gzip"));
     let mut out = Vec::new();
-    if gz {
-        let mut src = BodyBytes {
-            body: &mut body,
-            r,
-            buf: Vec::new(),
-            pos: 0,
-        };
-        let mut sink = CapSink { out, max };
-        flate::gunzip(&mut src, &mut sink).await?;
-        out = sink.out;
-    } else {
-        loop {
-            let chunk = body.next(r, BUF_SIZE).await?;
-            if chunk.is_empty() {
-                break;
-            }
-            if out.len().saturating_add(chunk.len()) > max {
-                return Err("body too large".to_string());
-            }
-            out.extend_from_slice(&chunk);
+    loop {
+        let chunk = body.next(r, BUF_SIZE).await?;
+        if chunk.is_empty() {
+            break;
         }
+        if out.len().saturating_add(chunk.len()) > max {
+            return Err("body too large".to_string());
+        }
+        out.extend_from_slice(&chunk);
     }
     Ok(out)
 }

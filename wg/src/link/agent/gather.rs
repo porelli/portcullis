@@ -25,7 +25,7 @@ use rustls::ClientConfig;
 use super::tls::{self, Conn, TlsStream};
 use super::{
     AGENT_METRIC_PREFIX, AGENT_TIMEOUT, CONTROL_PORT, MAX_AGENT_BODY, MAX_AGENT_FAMILIES,
-    MAX_AGENT_METRICS, NODE_DOMAIN,
+    MAX_AGENT_LABELS, MAX_AGENT_METRICS, NODE_DOMAIN,
 };
 use crate::goport::expfmt;
 use crate::goport::http1::{read_agent_body, BufReader, Source};
@@ -53,11 +53,14 @@ pub struct AgentGatherer {
     pub timeout: Duration,
 }
 
-/// Go Transport's request bytes for `GET /v1/metrics` with the scrape's
-/// Accept header (the order and text of Go 1.27.4's `Request.write`).
+/// The request bytes for `GET /v1/metrics`: Go 1.27.4's Transport's
+/// (`Request.write`'s order and text, the scrape's Accept header) as a
+/// Transport with `DisableCompression` writes them: no
+/// `Accept-Encoding: gzip` line (fix round 1: the scrape asks for no
+/// compression; the agent's promhttp handler then answers uncompressed).
 pub fn request_bytes(host: &str) -> Vec<u8> {
     format!(
-        "GET /v1/metrics HTTP/1.1\r\nHost: {host}:{CONTROL_PORT}\r\nUser-Agent: Go-http-client/1.1\r\nAccept: text/plain; version=0.0.4; charset=utf-8\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+        "GET /v1/metrics HTTP/1.1\r\nHost: {host}:{CONTROL_PORT}\r\nUser-Agent: Go-http-client/1.1\r\nAccept: text/plain; version=0.0.4; charset=utf-8\r\nConnection: close\r\n\r\n"
     )
     .into_bytes()
 }
@@ -72,21 +75,37 @@ async fn scrape_inner(
     let conn = link.dial(SocketAddrV4::new(addr, CONTROL_PORT)).await?;
     let mut tls = TlsStream::connect(conn, cfg, &name).await?;
     tls.write_all(&request_bytes(&name)).await?;
-    read_agent(&mut BufReader::new(tls)).await
+    let body = read_agent_body(&mut BufReader::new(tls), MAX_AGENT_BODY).await?;
+    // The parse is CPU only (linear, bounded by the body and the caps):
+    // off the runtime's threads, so it never stalls the other scrapes. A
+    // timeout drops this future and the parse's result with it.
+    tokio::task::spawn_blocking(move || parse_agent(&body))
+        .await
+        .map_err(|_| "the parse task failed".to_string())?
 }
 
-/// The scrape after its request: the response read
-/// ([`read_agent_body`]), parsed and held to the family / series caps.
+/// The parse limits of an agent's body: Go's family and series caps
+/// (Go checks them after the parse; checking during it only refuses
+/// sooner) and [`MAX_AGENT_LABELS`] (a deny-side class: Go has none).
+pub const AGENT_LIMITS: expfmt::Limits = expfmt::Limits {
+    families: MAX_AGENT_FAMILIES,
+    series: MAX_AGENT_METRICS,
+    labels: MAX_AGENT_LABELS,
+};
+
+/// An agent's body parsed within [`AGENT_LIMITS`].
+pub fn parse_agent(body: &[u8]) -> Result<BTreeMap<String, Family>, String> {
+    expfmt::parse_text_limited(body, AGENT_LIMITS)
+}
+
+/// The scrape after its request on any source: the response read
+/// ([`read_agent_body`]) and parsed ([`parse_agent`]) in place (the fuzz
+/// harness; [`scrape`] parses on a blocking thread).
 pub async fn read_agent<S: Source>(
     br: &mut BufReader<S>,
 ) -> Result<BTreeMap<String, Family>, String> {
     let body = read_agent_body(br, MAX_AGENT_BODY).await?;
-    let fams = expfmt::parse_text(&body)?;
-    let n: usize = fams.values().map(|f| f.metric.len()).sum();
-    if fams.len() > MAX_AGENT_FAMILIES || n > MAX_AGENT_METRICS {
-        return Err("too many metrics".to_string());
-    }
-    Ok(fams)
+    parse_agent(&body)
 }
 
 /// Go `scrape`: one agent's families, or why not.
@@ -122,19 +141,22 @@ impl AgentGatherer {
     /// Go `Gather` (the families; Go's error is always nil).
     pub async fn gather_families(&self) -> Vec<Family> {
         let (live, cur) = self.link.docs();
-        let mut targets: Vec<(String, Ipv4Addr)> = Vec::new();
+        // Every ready peer is a target, as Go's. linkdoc::parse accepts only
+        // an unzoned IPv4 worker address, so `None` (no such address) can't
+        // happen; if it did, the peer's scrape fails (scrape_ok 0), as Go's
+        // dial of an unusable address would.
+        let mut targets: Vec<(String, Option<Ipv4Addr>)> = Vec::new();
         if let (Some(live), Some(cur)) = (&live, &cur) {
             if Arc::ptr_eq(live, cur) {
                 for p in &cur.peers {
                     if p.state != STATE_READY {
                         continue;
                     }
-                    // Every peer of an accepted document has a link address.
-                    if let Some(a) = p.addr() {
-                        if let (IpAddr::V4(v4), None) = (a.ip, &a.zone) {
-                            targets.push((p.id.clone(), v4));
-                        }
-                    }
+                    let v4 = p.addr().and_then(|a| match (a.ip, &a.zone) {
+                        (IpAddr::V4(v4), None) => Some(v4),
+                        _ => None,
+                    });
+                    targets.push((p.id.clone(), v4));
                 }
             }
         }
@@ -150,9 +172,15 @@ impl AgentGatherer {
             self.timeout
         };
         let link = &*self.link;
-        let scrapes = targets
-            .iter()
-            .map(|(id, addr)| scrape(cfg.clone(), link, id, *addr, timeout));
+        let scrapes = targets.iter().map(|(id, addr)| {
+            let cfg = cfg.clone();
+            async move {
+                match addr {
+                    Some(a) => scrape(cfg, link, id, *a, timeout).await,
+                    None => Err("no IPv4 link address".to_string()),
+                }
+            }
+        });
         let results = join_all(scrapes.collect()).await;
         merge(
             targets

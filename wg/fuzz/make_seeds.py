@@ -15,8 +15,9 @@ messages (compressed or not, truncated to 512 / 1232 / 600, EDNS options,
 TSIG, many record types, partial records, malformed), and resolver
 requests with upstream replies (rewritten, out of scope, no upstream,
 truncated, refused from the header or after unpacking, ignored), and agent
-responses (identity, chunked, gzip, 1xx, forged server labels, type
-conflicts, a body Go's parser panics on, caps, refusals). At most
+responses (identity, chunked, a refused Content-Encoding, 1xx, forged
+server labels, type conflicts, a body Go's parser panics on, caps,
+refusals). At most
 MAX_FILES per target, each at most MAX_BYTES: libFuzzer grows its own
 corpus from them in CI's scratch directory, never here.
 tests/fuzz_regressions.rs replays every seed on each `cargo test` and
@@ -28,7 +29,6 @@ import pathlib
 import shutil
 import struct
 import sys
-import zlib
 
 OUT = pathlib.Path(__file__).resolve().parent / "seeds"
 MAX_FILES = 40
@@ -508,15 +508,6 @@ def agent_programs():
                          for i in range(0, len(body), n))
         return b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + parts + b"0\r\nX-T: 1\r\n\r\n"
 
-    def gz(body):
-        # One gzip member holding one stored deflate block.
-        crc = zlib.crc32(body) & 0xFFFFFFFF
-        member = (b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
-                  + b"\x01" + struct.pack("<HH", len(body), len(body) ^ 0xFFFF) + body
-                  + struct.pack("<II", crc, len(body) & 0xFFFFFFFF))
-        return (b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n"
-                % len(member) + member)
-
     up = b"# TYPE portcullis_agent_up gauge\nportcullis_agent_up 1\n"
     forged = (b"portcullis_agent_x{server=\"a\",k=\"1\"} 1\n"
               b"portcullis_agent_x{server=\"evil\"} 2\n"
@@ -531,8 +522,10 @@ def agent_programs():
         u8(1) + ok(up + forged),
         u8(0x40 | 7) + ok(forged),
         u8(0xC0) + chunked(up + forged),
-        u8(3) + gz(up),
-        u8(0x40) + gz(forged),
+        u8(3) + ok(up, b"Content-Encoding: identity\r\n"),
+        u8(0x40) + ok(forged, b"Content-Encoding: gzip\r\n"),
+        u8(0) + ok(b"portcullis_agent_l{" + b",".join(b"l%d=\"v\"" % i for i in range(129)) + b"} 1\n"),
+        u8(0) + ok(b"portcullis_agent_l{" + b",".join(b"l%d=\"v\"" % i for i in range(128)) + b"} 1\n"),
         u8(0) + b"HTTP/1.1 100 Continue\r\n\r\n" + ok(up),
         u8(0) + b"HTTP/1.0 200 OK\r\n\r\n" + up,
         u8(0) + ok(many),

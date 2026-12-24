@@ -18,6 +18,8 @@ answers pinned here. These files are written by hand, never by the oracle
 | `expfmt_help_not_utf8.json` | `expfmt-help-not-utf8`: a text with a non-UTF-8 HELP → "expfmt: a HELP text is not UTF-8" (Go keeps the bytes) | `tests/agent.rs` (`expfmt_parse_vectors`) |
 | `agent_body_help_not_utf8.json` | `agent-body-help-not-utf8`: an agent body with a non-UTF-8 HELP → that agent's scrape refused, scrape_ok 0 (Go re-exposes the bytes) | `tests/agent.rs` (`agent_forgery_vectors`) |
 | `agent_body_http_head_1mib.json` | `agent-http-head-1mib`: an agent response head over 1 MiB → scrape refused (Go: 10 MiB) | `tests/agent.rs` (`agent_gather_vectors`) |
+| `agent_body_content_encoding.json` | `agent-content-encoding`: an agent answer with a Content-Encoding other than identity → that agent's scrape refused, scrape_ok 0 (Go decodes gzip, passes others as text) | `tests/agent.rs` (`agent_gather_vectors`, `content_encoding_refused`) |
+| `agent_tls_leaf_in_pool.json` | `agent-tls-leaf-in-pool`: the server's own leaf in the CA file → handshake fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
 | `agent_tls_eku_any.json` | `agent-tls-eku-any`: a server path whose only EKU is any → handshake fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
 | `agent_tls_leaf_is_ca.json` | `agent-tls-leaf-is-ca`: a CA certificate as the server leaf → fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |
 | `agent_tls_chain_extra.json` | `agent-tls-chain-extra`: a sent certificate off the verified path → fails (Go: ok) | `tests/agent.rs` (`agent_tls_vectors`) |

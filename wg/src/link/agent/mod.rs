@@ -23,11 +23,17 @@ pub const AGENT_METRIC_PREFIX: &str = "portcullis_agent_";
 pub const NODE_DOMAIN: &str = "node.portcullis.internal";
 /// Go `ControlPort`: the agent's port on its tunnel address.
 pub const CONTROL_PORT: u16 = 7443;
-/// Go `maxAgentBody`: 4 MiB, after gzip.
+/// Go `maxAgentBody`: 4 MiB (the scrape asks for no compression).
 pub const MAX_AGENT_BODY: usize = 4 << 20;
 /// Go `maxAgentFamilies`.
 pub const MAX_AGENT_FAMILIES: usize = 2000;
 /// Go `maxAgentMetrics`.
 pub const MAX_AGENT_METRICS: usize = 20000;
+/// Label pairs on one agent series (no Go cap: deny-side class
+/// `agent-labels-128`). The Hub's agent (internal/agent/metrics.go) puts
+/// at most two on a series (`portcullis_agent_info{version,runtime}`,
+/// `portcullis_agent_container_unhealthy{app,service}`); 128 leaves 64
+/// times that and keeps a series' label work small.
+pub const MAX_AGENT_LABELS: usize = 128;
 /// Go `agentTimeout`: one scrape's whole time (Client.Timeout).
 pub const AGENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
