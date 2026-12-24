@@ -1178,11 +1178,19 @@ def switch_to(inst: str) -> dict:
         return {}
     page = state["page_root"]
     phrase = state.get("empty_phrase", "0 mailboxes start empty")
-    for _ in range(2):
+    # The Hub's 5-minute void retry (RunMailVoidRetry) may hold the old
+    # provider's lock for a few seconds: its plain 409 "is in progress"
+    # is retried for up to 120 s, apart from the two typed-phrase tries.
+    tries, busy_until = 0, time.monotonic() + 120
+    while tries < 2:
         v = provider_view(inst)
         body = {"to": inst, "confirm": inst, "confirm_empty": phrase, **fresh_proof(page, v["fresh_auth"], f"switch-{inst}")}
         code, ans = hub("POST", "/api/mail/provider/switch", body, actor="root")
         txt = ans if isinstance(ans, str) else json.dumps(ans)
+        if code == 409 and "is in progress" in txt and time.monotonic() < busy_until:
+            time.sleep(3)
+            continue
+        tries += 1
         m = re.search(r'(\d+) mailboxes start empty', txt)
         if code == 400 and m:
             phrase = state["empty_phrase"] = m.group(1) + " mailboxes start empty"
