@@ -16,13 +16,21 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 `rust-shared/gocompat/tests/http_server_wg.rs` (`http_server_wg_vectors`,
 the vector from `gocompat_http_oracle_test.go`, not regenerated) compares
 when a connection ended against Go's whole seconds (`secs`, the floor of
-Go's elapsed time) as a window, not equality (fix round 3 F7: under load,
-amd64 under QEMU, the rounded seconds came out one high, 11 for Go's 10,
-2 runs in 7): Rust's monotonic elapsed time must be at least `secs` (a
-timeout firing early fails; the server's timer starts after the client's
-clock) and under `secs + 1 + LATE_SLACK` (1 s: firing later than that
-fails; never firing ends "open", which `end` and the `secs` = −1 rule
-catch).
+Go's elapsed time) exactly, on tokio's paused test clock (fix F7b; wall
+time flaked under load, amd64 under QEMU: 11 for Go's 10, then 3 runs in
+33 with a 2 s window): every vector runs on one current-thread runtime
+started paused (tokio `test-util`, a dev-dependency feature, no new
+crate), with each server's deadlines and its client's step delays and
+read deadline on that clock. A blocking pacer holds auto-advance off for
+the whole run; a ticker advances 10 ms per pacer beat (1 ms real) after 32
+scheduler rounds (`yield_now`: counted, not timed). So a deadline ends the
+connection at its configured instant (measured exactly: 10 s, 5 s, 1.5 s,
+2 s, 10.5 s) whatever the host's load. The floor of those virtual seconds
+must equal `secs`: a timeout firing early (by 10 ms or more), late, of the
+wrong kind or never ("open", `secs` = −1) fails, naming the vector, the
+measured and the expected window. One runtime for all the vectors, not one
+each: 115 ticking runtimes burned about 15 s of CPU under amd64 emulation
+and starved the real-clock tests in the same file.
 
 ## Go → Rust mapping
 
