@@ -4,7 +4,9 @@ package resolver
 // Rust port hand-ports (wg/src/goport/dns, ruling D19 / W8). It writes
 // wg/tests/vectors/dns_codec.json and dns_string.json (oracle.InPackage;
 // the frame in wg/oracle_test.go lists both in oracleInPackage), replayed
-// by wg/tests/dns_codec.rs.
+// by wg/tests/dns_codec.rs. TestOracle also writes the resolver's own
+// vectors, resolver_rewrite.json and resolver_server.json
+// (resolver_oracle_test.go, Task 13), replayed by wg/tests/resolver.rs.
 //
 // The corpus is wire messages built here byte by byte (deterministic, the
 // generator's own PCG stream):
@@ -64,8 +66,15 @@ func TestOracle(t *testing.T) {
 	cs := buildCorpus(ctx.Rand("dns_codec"))
 	t.Run("dns_codec", func(t *testing.T) { ctx.WriteVectors(t, "dns_codec", codecVectors(cs)) })
 	t.Run("dns_string", func(t *testing.T) { ctx.WriteVectors(t, "dns_string", stringVectors(cs)) })
-	if len(ctx.Written) != 2 {
-		t.Fatalf("oracle: wrote %d vector files, want 2", len(ctx.Written))
+	// The resolver itself (resolver_oracle_test.go).
+	t.Run("resolver_rewrite", func(t *testing.T) {
+		ctx.WriteVectors(t, "resolver_rewrite", rewriteVectors(ctx.Rand("resolver_rewrite")))
+	})
+	t.Run("resolver_server", func(t *testing.T) {
+		ctx.WriteVectors(t, "resolver_server", serverVectors(ctx.Rand("resolver_server")))
+	})
+	if len(ctx.Written) != 4 {
+		t.Fatalf("oracle: wrote %d vector files, want 4", len(ctx.Written))
 	}
 }
 

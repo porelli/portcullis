@@ -63,6 +63,8 @@ var oracleInPackage = map[string]string{
 	"reachability_surface": "internal/tunnel",
 	"dns_codec":            "internal/resolver",
 	"dns_string":           "internal/resolver",
+	"resolver_rewrite":     "internal/resolver",
+	"resolver_server":      "internal/resolver",
 }
 
 // committedGocompat is the shared crate's vector directory, from wg/
