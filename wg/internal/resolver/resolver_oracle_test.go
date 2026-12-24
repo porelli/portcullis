@@ -496,7 +496,7 @@ func inScopeVectors() [][]any {
 }
 
 func rewriteVectors(r *rand.Rand) map[string]any {
-	return map[string]any{"configs": configsJSON(), "in_scope": inScopeVectors(), "cases": rewriteCases(r)}
+	return map[string]any{"configs": configsJSON(), "in_scope": inScopeVectors(), "cases": append(rewriteCases(r), tsigRRSIGCases()...)}
 }
 
 // ------------------------------------------------------------ server cases
@@ -1292,17 +1292,87 @@ func serverCases(r *rand.Rand) []sCase {
 			tcp(name, [][]byte{tcpFrame(b)}, ups)
 		}
 	}
+
+	// After every random draw (the cases above stay as they were): an
+	// in-scope TCP answer whose additional section ends [TSIG, RRSIG].
+	// The client takes it (the last record isn't a TSIG), the Rewriter
+	// drops the RRSIG, the TSIG is then last and Truncate leaves the
+	// message alone: a 3000-byte UDP answer to a query without EDNS.
+	qt := q1("app.example.org.", dns.TypeA, 0x7a02, 0)
+	udp("tsig_rrsig/udp_untruncated", pk(qt), upScript{udpDef: actReply(bigAns(qt, 0, true)), tcpDef: actReply(tsigRRSIGAns(qt, 3000))})
 	return cs
+}
+
+// tsigRRSIG: a TSIG then an RRSIG (the additional section's tail).
+func tsigRRSIG(name string, id uint16) []dns.RR {
+	return []dns.RR{
+		tsigRR(0, 300, id, ""),
+		&dns.RRSIG{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 300}, TypeCovered: dns.TypeA,
+			Algorithm: 13, Labels: 3, OrigTtl: 300, Expiration: 1798070400, Inception: 1766534400, KeyTag: 12345,
+			SignerName: "example.org.", Signature: "AAAA"},
+	}
+}
+
+// tsigRRSIGAns: an A record and TXT padding to about n bytes, then
+// tsigRRSIG in the additional section.
+func tsigRRSIGAns(q *dns.Msg, n int) []byte {
+	m := new(dns.Msg)
+	m.SetReply(q)
+	name := q.Question[0].Name
+	m.Answer = append(m.Answer, mustRR(name+" 300 IN A 203.0.113.10"))
+	for i := 0; m.Len() < n; i++ {
+		// Distinct records: the Rewriter deduplicates equal ones.
+		m.Answer = append(m.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 300},
+			Txt: []string{fmt.Sprintf("%03d", i) + strings.Repeat("s", 197)}})
+	}
+	m.Extra = tsigRRSIG(name, q.Id)
+	return tmpl(m, false)
+}
+
+// tsigRRSIGCases: Rewrite of answers ending [TSIG, RRSIG] (after every
+// random draw): in scope the RRSIG goes, the TSIG is last and Truncate
+// skips the message (no "udp" view: the same bytes); out of scope the
+// RRSIG stays last and the answer is truncated.
+func tsigRRSIGCases() []map[string]any {
+	var cases []map[string]any
+	for _, c := range []struct{ name, qname string }{
+		{"tsig_rrsig/in_scope", "app.example.org."},
+		{"tsig_rrsig/out_of_scope", "www.example.com."},
+	} {
+		q := new(dns.Msg)
+		q.SetQuestion(c.qname, dns.TypeA)
+		q.Id = 0x7a01
+		up := new(dns.Msg)
+		up.SetReply(q)
+		up.Answer = append(up.Answer, mustRR(c.qname+" 300 IN A 203.0.113.10"))
+		for i := 0; i < 8; i++ {
+			up.Answer = append(up.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: c.qname, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 300},
+				Txt: []string{strings.Repeat(string(rune('p'+i)), 200)}})
+		}
+		up.Extra = tsigRRSIG(c.qname, q.Id)
+		o, ok := rewriteOutcome(0, packed(q, false), packed(up, true))
+		if !ok {
+			panic("oracle: " + c.name)
+		}
+		o["name"] = c.name
+		cases = append(cases, o)
+	}
+	return cases
 }
 
 func serverVectors(r *rand.Rand) []map[string]any {
 	cs := serverCases(r)
 	out := make([]map[string]any, len(cs))
 	var wg sync.WaitGroup
+	// At most 16 cases at once: each exchange has 200 ms, which hundreds
+	// of concurrent cases on a loaded machine could miss.
+	sem := make(chan struct{}, 16)
 	for i, c := range cs {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
+			defer func() { <-sem }()
 			m := c.json()
 			for k, v := range runServerCase(c) {
 				m[k] = v

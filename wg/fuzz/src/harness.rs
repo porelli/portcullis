@@ -102,11 +102,15 @@
 //! else no upstream answered) through the people resolver's request path
 //! (`resolver::dns_server::request`, Task 13) and the Rewriter (domains
 //! example.org and team-b.test, server 203.0.113.10 / 2001:db8::10).
-//! `flags` bit 0: over TCP (no truncation). Checked: only a message
-//! without a header or with QR set gets no answer; a refusal carries the
-//! request's id, FORMERR or NOTIMP, and no records; a served request had
-//! an accepted header (one question, ≤ 1 answer, ≤ 1 authority, ≤ 2
-//! additional); the answer carries the request's id, is SERVFAIL without
+//! `flags` bit 0: over TCP (no truncation). The accept rules, the scope
+//! match and the UDP size are written in the harness from Go's code, not
+//! called from the port. Checked: only a message without a header or
+//! with QR set gets no answer; an opcode other than QUERY / NOTIFY gets
+//! NOTIMP, counts other than qd = 1, an ≤ 1, ns ≤ 1, ar ≤ 2 get FORMERR
+//! (both built from the header alone: no question, no records), and only
+//! an accepted header is served or, when the rest doesn't unpack, gets
+//! FORMERR; every refusal carries the request's id; the answer carries
+//! the request's id, is SERVFAIL without
 //! an upstream, is the upstream's unchanged for a name outside the
 //! domains, and inside them has no AD, no RRSIG, no answer record at the
 //! server's addresses and no duplicate in any section; over UDP it fits
@@ -1257,19 +1261,76 @@ pub fn dns_codec(data: &[u8]) {
 
 use std::net::{IpAddr, Ipv6Addr};
 
-use wg::goport::dns::raw_header;
-use wg::resolver::{dns_server, udp_size, Rewriter};
+use wg::resolver::{dns_server, Rewriter};
+
+/// The resolver_inbound Rewriter's domains.
+const RES_DOMAINS: [&str; 2] = ["example.org", "team-b.test"];
 
 /// The Rewriter every resolver_inbound input runs with.
 fn resolver_rewriter() -> Rewriter {
     Rewriter {
-        domains: vec!["example.org".into(), "team-b.test".into()],
+        domains: RES_DOMAINS.iter().map(|d| d.to_string()).collect(),
         server: vec![
             IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)),
             IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10)),
         ],
         self_addr: Ipv4Addr::new(10, 213, 0, 1),
     }
+}
+
+/// What miekg's `defaultMsgAcceptFunc` decides for a header, read here
+/// from the bytes (independently of `dns_server::accept`).
+#[derive(Debug, PartialEq, Eq)]
+enum Want {
+    /// Under 12 bytes, or QR set: nothing written.
+    Silent,
+    /// Opcode not QUERY (0) / NOTIFY (4): NOTIMP.
+    NotImp,
+    /// qd ≠ 1, an > 1, ns > 1 or ar > 2: FORMERR.
+    FormErr,
+    /// Unpacked and served (or FORMERR if it doesn't unpack).
+    Accept,
+}
+
+fn want_of(m: &[u8]) -> Want {
+    if m.len() < 12 {
+        return Want::Silent;
+    }
+    let w = |i: usize| u16::from_be_bytes([m[i], m[i + 1]]);
+    let bits = w(2);
+    if bits & 0x8000 != 0 {
+        return Want::Silent;
+    }
+    let opcode = (bits >> 11) & 0xF;
+    if opcode != 0 && opcode != 4 {
+        return Want::NotImp;
+    }
+    if w(4) != 1 || w(6) > 1 || w(8) > 1 || w(10) > 2 {
+        return Want::FormErr;
+    }
+    Want::Accept
+}
+
+/// Go's `InScope` for [`RES_DOMAINS`], written here: lower case (miekg's
+/// names are ASCII: other bytes are escaped), one trailing dot dropped,
+/// the domain itself or a name ending in "." + it.
+fn res_in_scope(name: &str) -> bool {
+    let fold = |s: &str| {
+        let l = s.to_ascii_lowercase();
+        l.strip_suffix('.').map(str::to_string).unwrap_or(l)
+    };
+    let n = fold(name);
+    RES_DOMAINS.iter().any(|d| {
+        let d = fold(d);
+        n == d || n.ends_with(&format!(".{d}"))
+    })
+}
+
+/// `ServeDNS`'s UDP size, written here: 512, or the last OPT record's
+/// class (its UDP size) when larger (`IsEdns0` looks from the end).
+fn res_udp_size(m: &Msg) -> usize {
+    let opt = m.extra.iter().rev().find(|r| r.rrtype() == 41);
+    usize::from(opt.map_or(512, |o| o.header().class.max(512)))
 }
 
 pub fn resolver_inbound(data: &[u8]) {
@@ -1284,25 +1345,28 @@ pub fn resolver_inbound(data: &[u8]) {
         return;
     };
     let tcp = flags & 1 != 0;
-    let header = raw_header(query);
+    let want = want_of(query);
     let req = match dns_server::request(query) {
         dns_server::Request::Silent => {
-            // Only a message without a header or a response.
-            assert!(
-                header.is_none_or(|h| h.bits & 0x8000 != 0),
-                "a query left unanswered"
-            );
+            assert_eq!(want, Want::Silent, "a query left unanswered");
             return;
         }
         dns_server::Request::Reply(m) => {
-            let h = header.expect("a refusal without a header");
-            assert_eq!(m.hdr.id, h.id, "refusal id");
-            assert!(m.hdr.response, "refusal not a response");
-            assert!(
-                m.hdr.rcode == 1 || m.hdr.rcode == 4,
-                "refusal rcode {}",
-                m.hdr.rcode
+            match want {
+                Want::NotImp => assert_eq!(m.hdr.rcode, 4, "not NOTIMP"),
+                Want::FormErr | Want::Accept => assert_eq!(m.hdr.rcode, 1, "not FORMERR"),
+                Want::Silent => panic!("answered a message Go ignores"),
+            }
+            if want != Want::Accept {
+                // Built from the header alone: no question either.
+                assert!(m.question.is_empty(), "a header refusal with a question");
+            }
+            assert_eq!(
+                m.hdr.id,
+                u16::from_be_bytes([query[0], query[1]]),
+                "refusal id"
             );
+            assert!(m.hdr.response, "refusal not a response");
             assert!(!m.hdr.authoritative && !m.hdr.zero);
             assert!(m.answer.is_empty() && m.ns.is_empty() && m.extra.is_empty());
             let _ = dns_server::reply_bytes(&m, tcp);
@@ -1311,12 +1375,7 @@ pub fn resolver_inbound(data: &[u8]) {
         }
         dns_server::Request::Serve(req) => req,
     };
-    let h = header.expect("served without a header");
-    assert_eq!(
-        dns_server::accept(&h),
-        dns_server::Action::Accept,
-        "served a refused header"
-    );
+    assert_eq!(want, Want::Accept, "served a refused header");
     assert!(req.answer.len() <= 1 && req.ns.len() <= 1 && req.extra.len() <= 2);
     // A question that ends at the message's end is miekg's "Qdcount is a
     // lie": no question, no error. The Forwarder answers that FORMERR.
@@ -1346,7 +1405,7 @@ pub fn resolver_inbound(data: &[u8]) {
     assert_eq!(m.hdr.id, req.hdr.id, "answer id");
     match &upstream {
         None => assert_eq!(m.hdr.rcode, 2, "no upstream, not SERVFAIL"),
-        Some(up) if !rw.in_scope(&req.question[0].name) => {
+        Some(up) if !res_in_scope(&req.question[0].name) => {
             let mut want = up.copy();
             want.hdr.id = req.hdr.id;
             assert_eq!(m, want, "an out-of-scope answer changed");
@@ -1381,7 +1440,7 @@ pub fn resolver_inbound(data: &[u8]) {
         }
     }
     if !tcp {
-        let size = udp_size(&req);
+        let size = res_udp_size(&req);
         let tsig = m.is_tsig();
         m.truncate(size);
         if let Ok(p) = m.pack() {

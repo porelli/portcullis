@@ -926,7 +926,12 @@ const OUTCOME_KEYS: &[&str] = &[
     "t_got",
 ];
 
-/// Runs the selected cases concurrently and compares each with Go's.
+/// At most 16 server cases at once in this binary (every test's cases
+/// share it): each exchange has 200 ms, which hundreds of concurrent cases
+/// on a loaded machine could miss. The Go oracle runs 16 at a time too.
+static CASES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+
+/// Runs the selected cases, 16 at a time, and compares each with Go's.
 async fn run_server_cases(filter: impl Fn(&Value) -> bool) -> usize {
     let v = vectors("resolver_server");
     let cfgs = Arc::new(configs());
@@ -938,6 +943,7 @@ async fn run_server_cases(filter: impl Fn(&Value) -> bool) -> usize {
         let c = c.clone();
         let cfgs = cfgs.clone();
         jobs.push(tokio::spawn(async move {
+            let _permit = CASES.acquire().await.unwrap();
             let got = run_server_case(c.clone(), cfgs).await;
             (c, got)
         }));
@@ -1020,6 +1026,103 @@ async fn tcp_read_and_idle_timeouts() {
     })
     .await;
     assert_eq!(n, 5);
+}
+
+/// A port that yields the queued datagrams, then fails closed.
+struct ChanConn {
+    rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl dns_server::PacketConn for ChanConn {
+    async fn recv_from(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        match self.rx.lock().await.recv().await {
+            Some(d) => {
+                let n = d.len().min(buf.len());
+                buf[..n].copy_from_slice(&d[..n]);
+                Ok((n, "127.0.0.1:5353".parse().unwrap()))
+            }
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "closed",
+            )),
+        }
+    }
+
+    async fn send_to(&self, data: &[u8], _: SocketAddr) -> std::io::Result<usize> {
+        self.sent.lock().unwrap().push(data.to_vec());
+        Ok(data.len())
+    }
+}
+
+/// Answers every request after 300 ms.
+struct Slow;
+
+impl dns_server::Handler for Slow {
+    async fn serve_dns(&self, req: Msg, _: bool) -> Msg {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut m = req;
+        m.hdr.response = true;
+        m
+    }
+}
+
+// Go's serveUDP returns only after `wg.Wait()`: a datagram in flight when
+// the port fails is still answered before serve_udp returns.
+#[tokio::test]
+async fn serve_udp_waits_for_in_flight_answers() {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let conn = ChanConn {
+        rx: tokio::sync::Mutex::new(rx),
+        sent: sent.clone(),
+    };
+    tx.send(query("app.example.org.", 1).pack().unwrap())
+        .unwrap();
+    drop(tx);
+    let t = Instant::now();
+    let e = dns_server::serve_udp(conn, Arc::new(Slow)).await;
+    assert_eq!(e.kind(), std::io::ErrorKind::NotConnected);
+    assert!(
+        t.elapsed() >= Duration::from_millis(300),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(sent.lock().unwrap().len(), 1);
+}
+
+// An in-scope answer whose additional section ends [TSIG, RRSIG]: the
+// RRSIG is dropped, the TSIG is then last and Truncate skips the message,
+// so a query without EDNS gets the whole answer over UDP (Go's parity,
+// PORTING "People resolver"): 3082 bytes, no TC. Out of scope the RRSIG
+// stays last and the answer is truncated.
+#[tokio::test(flavor = "multi_thread")]
+async fn tsig_then_rrsig_skips_truncation() {
+    assert_eq!(check_rewrite_cases(|n| n.starts_with("tsig_rrsig/")), 2);
+    let v = vectors("resolver_rewrite");
+    let cases = v["cases"].as_array().unwrap();
+    let case = |n: &str| cases.iter().find(|c| c["name"] == n).unwrap();
+    assert!(case("tsig_rrsig/in_scope").get("udp").is_none());
+    assert!(case("tsig_rrsig/out_of_scope").get("udp").is_some());
+
+    let n = run_server_cases(|c| c["name"] == "tsig_rrsig/udp_untruncated").await;
+    assert_eq!(n, 1);
+    let s = vectors("resolver_server");
+    let c = s
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "tsig_rrsig/udp_untruncated")
+        .unwrap();
+    let q = b64d(c["send"][0].as_str().unwrap());
+    let r = b64d(c["replies"][0].as_str().unwrap());
+    assert!(Msg::unpack(&q).unwrap().is_edns0().is_none());
+    let m = Msg::unpack(&r).unwrap();
+    assert!(
+        r.len() > 512 && !m.hdr.truncated && m.is_tsig(),
+        "{}",
+        r.len()
+    );
 }
 
 // The accept check runs on the raw header before any unpacking (Go's

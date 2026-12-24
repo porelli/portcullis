@@ -51,7 +51,7 @@ and starved the real-clock tests in the same file.
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
 | miekg/dns v1.1.74, the subset internal/resolver uses (D19, hand port, section "DNS codec" below): `Msg` (`Unpack`, `Pack` / `PackBuffer` with and without compression, `Len`, `Copy`, `SetQuestion`, `SetReply`, `SetRcode`, `IsEdns0`, `IsTsig`, `Truncate`), `MsgHdr`, `Question`, `RR_Header`, every `TypeToRR` type (80, generated unpack / pack / len), RFC 3597 unknown types, `OPT` + every EDNS0 option, SVCB / HTTPS values, APL, NSEC bitmaps, `RR.String()` / `OPT`'s pseudosection, `Fqdn` / `IsFqdn` | `goport::dns` (`Msg`, `MsgHdr`, `Question`, `Rr` = `Typed { spec, fields }` / `Unknown`, `RrHeader`, `TypeSpec` + `TYPES`, `Kind`, `Val`, `Opt`, `EdnsOpt`, `SvcbKv`, `AplPrefix`, `fqdn`, `is_fqdn`); files `src/goport/dns/{mod,msg,rr,rdata,compress,string,truncate,edns}.rs` | `tests/dns_codec.rs` (`dns_codec_vectors`, `dns_string_vectors`, `hickory_parses_every_emitted_message`); vectors `dns_codec.json` (4819 messages: unpack, header, sections, EDNS, Len, pack, Copy, compressed pack, repack, Truncate at 0 / 511 / 512 / 513 / 1232 / 4096 and random sizes; + 34 SetQuestion and 279 SetRcode rows), `dns_string.json` (1942 messages' `String()`) from `internal/resolver/oracle_test.go`; fuzz target `dns_codec` |
-| internal/resolver (`Rewriter`, `InScope`, `Rewrite`, `rewriteSection`, `Forwarder`, `Exchange`, `ServeDNS`, `ServerAddrs` with `Get` / `Refresh` / `Run`); miekg/dns v1.1.74's server (`ServeUDP` / `ServeTCP` loops, `serveDNS`, `DefaultMsgAcceptFunc`, `SetRcodeFormatError`, `WriteMsg`) and client (`Client.ExchangeContext` with `Timeout`, UDP / TCP, id matching, TSIG without secrets) as the resolver runs them | `resolver` (`Rewriter`, `Forwarder`, `RewriterFn`, `udp_size`, `ServerAddrs`, `EVERY`, `RETRY`, `BUDGET`, `DEFAULT_TIMEOUT`; `dns_server` = `resolver::server`: `serve_udp`, `serve_tcp`, `Handler`, `PacketConn` / `Listener` (tunnel and tokio sockets), `accept`, `request`, `reply_bytes`, `handle`; `resolver::client::exchange`), `goport::dns::{raw_header, RawHeader, write_msg_no_secret}`; files `src/resolver/{mod,rewrite,forward,client,server,server_addrs}.rs`, `src/goport/dns/tsig.rs` (section "People resolver" below) | `tests/resolver.rs` (`resolver_rewrite_vectors`, `truncate_at_boundary_vectors`, `resolver_server_vectors`, `budget_10s_3s_per_exchange`, `tcp_query_cap_128`, `tcp_read_and_idle_timeouts`, `accept_before_unpack_and_formerr_from_partial`, `dns_over_the_tunnel`); vectors `resolver_rewrite.json` (513 rewrites over 6 configurations, 110 at truncation boundaries, 120 `InScope` names), `resolver_server.json` (193 server cases on real sockets) from `internal/resolver/resolver_oracle_test.go`; fuzz target `resolver_inbound` |
+| internal/resolver (`Rewriter`, `InScope`, `Rewrite`, `rewriteSection`, `Forwarder`, `Exchange`, `ServeDNS`, `ServerAddrs` with `Get` / `Refresh` / `Run`); miekg/dns v1.1.74's server (`ServeUDP` / `ServeTCP` loops, `serveDNS`, `DefaultMsgAcceptFunc`, `SetRcodeFormatError`, `WriteMsg`) and client (`Client.ExchangeContext` with `Timeout`, UDP / TCP, id matching, TSIG without secrets) as the resolver runs them | `resolver` (`Rewriter`, `Forwarder`, `RewriterFn`, `udp_size`, `ServerAddrs`, `EVERY`, `RETRY`, `BUDGET`, `DEFAULT_TIMEOUT`; `dns_server` = `resolver::server`: `serve_udp`, `serve_tcp`, `Handler`, `PacketConn` / `Listener` (tunnel and tokio sockets), `accept`, `request`, `reply_bytes`, `handle`; `resolver::client::exchange`), `goport::dns::{raw_header, RawHeader, write_msg_no_secret}`; files `src/resolver/{mod,rewrite,forward,client,server,server_addrs}.rs`, `src/goport/dns/tsig.rs` (section "People resolver" below) | `tests/resolver.rs` (`resolver_rewrite_vectors`, `truncate_at_boundary_vectors`, `resolver_server_vectors`, `budget_10s_3s_per_exchange`, `tcp_query_cap_128`, `tcp_read_and_idle_timeouts`, `accept_before_unpack_and_formerr_from_partial`, `dns_over_the_tunnel`, `tsig_then_rrsig_skips_truncation`, `serve_udp_waits_for_in_flight_answers`); vectors `resolver_rewrite.json` (515 rewrites over 6 configurations, 110 at truncation boundaries, 120 `InScope` names), `resolver_server.json` (194 server cases on real sockets, 16 at a time) from `internal/resolver/resolver_oracle_test.go`; fuzz target `resolver_inbound` |
 | metrics (main.go:593-602, 701-727, `serveMetrics` main.go:752; edge.New's and link.New's vectors, internal/link/metrics.go's descriptors); client_golang v1.25.0 `Registry` (`Register`, `Gather`, `processMetric`, `checkSuffixCollisions`, `checkMetricConsistency`, `NormalizeMetricFamilies`, `safeCollect`, `MultiError`), `Gatherers`, `CounterVec` / `GaugeVec` / `Gauge` / `NewConstMetric` / `NewDesc`; promhttp `HandlerFor(…, ContinueOnError)`; common v0.74.0 expfmt (`NegotiateAccept`, `FormatType`, `ToEscapingScheme`, `NewEncoder`, `MetricFamilyToText`, `EscapeMetricFamily`); goautoneg `ParseAccept` (Go's `sort.Sort`, `ParseFloat(q, 32)`); gddo `NegotiateContentEncoding`; protobuf-go binary / prototext / compact text of client_model | `metrics` (`Metrics`, `LinkMetrics`, `ServeHooks`, `serve`, `serve_with`, `serve_listener`, `METRICS_TRIES`, `METRICS_RETRY`), `goport::prom` (`Registry`, `Collector`, `Gatherer`, `Gatherers`, `CounterVec`, `GaugeVec`, `Gauge`, `ConstMetric`, `Desc`, `Family`, `handler`; `negotiate`, `expose`, `proto`, `gzip`, `sort` = Go's pdqsort) | `tests/metrics.rs` (`prom_expose_vectors`: 2488 answers — 17 cases' requests with status, header map, write sizes and body, 1500 negotiated Content-Types, 800 Content-Encodings —, `no_go_or_process_series`, `metrics_off_line_after_30_tries`, `metrics_route_only_get_metrics`, `collector_panic_is_an_error_not_a_crash`, `register_refuses_duplicates`); unit tests `negotiate::parse_float32_go_grammar`, `expose::format_float_is_go_g`, `expose::bufio_write_sizes`; vector `prom_expose.json` (`prom_oracle_test.go`) |
 | internal/link, link_role.go | `link` — TODO (Tasks 15, 16) | |
 | statusport.go | `statusport` — TODO (Task 17) | |
@@ -249,14 +249,15 @@ is byte equality with Go on two in-package oracle vector files:
 - **`resolver_rewrite.json`** (`Rewrite` / `InScope`, no network): 6
   Rewriter configurations (several domains, mixed case and trailing dots,
   "." and "" as domains, v4-mapped and IPv6 server addresses, none), 120
-  `InScope` names, 513 (query, upstream) pairs (random records of every
+  `InScope` names, 515 (query, upstream) pairs (random records of every
   section, RRSIG / SIG, A / AAAA at the server, duplicates, empty rdata,
   extended rcodes, TSIG, nil upstream) with Go's packed answer (or its
   sha256 above 1300 bytes, or the pack error) and, where it differs, the
   answer truncated to the query's UDP size; 110 of them are sized to
   land on the truncation boundary (EDNS 0 / 1232 / 4096, the length ± 1).
 - **`resolver_server.json`** (the Forwarder behind miekg's server, on
-  loopback sockets): 193 cases, each a list of client sends (UDP / TCP
+  loopback sockets, 16 cases at a time on both sides: each exchange has
+  200 ms): 194 cases, each a list of client sends (UDP / TCP
   frames, cut and pipelined frames, gaps, FIN) against fake upstreams
   scripted per query (raw bytes, a reply with the question spliced in,
   silence, a dead port, TC then a TCP answer): what every upstream got,
@@ -297,8 +298,13 @@ Go behaviours kept:
   bytes dropped, one task each; TCP: one task per connection, 2 s for the
   first frame then 8 s, 128 frames then close, a 0-length frame read (and
   counted) but unanswered, a write error ignored; `Pack` errors and TCP
-  answers over 65535 bytes write nothing; read / accept errors that Go
-  calls `Temporary()` are skipped, others end the server.
+  answers over 65535 bytes write nothing; a read error that Go 1.27 calls
+  `Temporary()` (`syscall.Errno`: EINTR, EMFILE, ENFILE, EAGAIN,
+  ETIMEDOUT) is skipped, any other ends the server; an accept error also
+  skips ECONNRESET / ECONNABORTED (`net.OpError`, accept only). A server
+  that returns first waits for its datagrams / connections in flight
+  (Go's `wg.Wait()`; a `JoinSet`, `serve_udp_waits_for_in_flight_answers`);
+  dropping the serve future aborts them instead.
 - **Forwarder.** The Rewriter is taken per query, a query without exactly
   one question gets FORMERR (`SetRcode`), each upstream over UDP then TCP
   on TC, SERVFAIL / REFUSED go on to the next upstream, none left =
@@ -329,10 +335,26 @@ Differences: an IPv6 upstream's zone is looked up in
 and `resolver::upstreams` keeps Go's `[]string` (the brief's
 `Vec<SocketAddr>` would drop zones). Over the tunnel, a UDP answer
 longer than `UDP_MAX_PAYLOAD` (8164 bytes: an EDNS size above that and an
-upstream answer that big) is not sent, where Go's gVisor sends up to
+upstream answer that big, or the TSIG shape below) is not sent, where
+Go's gVisor sends up to
 65507: class `netstack-udp-max-payload` (section "Transport class"), on
 the deny side (no answer at all, never a different one). No resolver-level
 deny-side class was needed.
+
+**Amplification shape, kept as Go (review M4).** An upstream answer whose
+additional section ends [TSIG, RRSIG] for a name in scope: the client
+takes it (its last record isn't a TSIG), the Rewriter drops the RRSIG,
+the TSIG is then last and `Truncate` leaves a TSIG-signed message alone.
+So a query without EDNS can get a UDP answer as large as the upstream's
+TCP answer after a TC: 3082 bytes for a 29-byte query in
+`tsig_rrsig/udp_untruncated` (resolver_server.json), and the
+`tsig_rrsig/in_scope` / `out_of_scope` rewrites (out of scope the RRSIG
+stays last and the answer is truncated); `tsig_then_rrsig_skips_truncation`.
+It needs the upstream (the configured resolver, or whoever answers its
+TCP) to send that shape. Over the tunnel Rust sends at most 8164 bytes
+(above: nothing past that), Go up to 65507. Parity is kept; a fix (drop
+TSIG records too, or truncate regardless) is a behaviour change for Go
+and Rust together, for after the port.
 
 ## Deny-side classes
 
@@ -1218,7 +1240,9 @@ harness needs is refused in an optimised build without them).
   has one question failed on a seed (miekg's "Qdcount is a lie": a
   12-byte message with qdcount 1 unpacks with no question and no error,
   and Go serves it — the Forwarder answers FORMERR), so the invariant
-  follows Go.
+  follows Go. Its accept rules, scope match and UDP size are the
+  harness's own (from Go's code, review M1), not calls into the port:
+  `accept` admitting qd = 2 → "served a refused header" on a seed.
   Mutation checks made while writing it (each reverted): the egress RST
   filter removed → "egress RST … never aborted"; the 65515 bound loosened
   → "fed a fragment ending at 65528"; the inbound source check removed →

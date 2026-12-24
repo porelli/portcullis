@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::task::JoinSet;
 
 use crate::goport::dns::{raw_header, Msg, RawHeader};
 use crate::netstack::{TunnelListener, TunnelStream, TunnelUdp};
@@ -222,7 +223,7 @@ impl Listener for tokio::net::TcpListener {
     async fn accept(&self) -> Result<tokio::net::TcpStream, AcceptError> {
         match tokio::net::TcpListener::accept(self).await {
             Ok((s, _)) => Ok(s),
-            Err(e) if temporary(&e) => {
+            Err(e) if accept_temporary(&e) => {
                 tokio::task::yield_now().await;
                 Err(AcceptError::Temporary)
             }
@@ -231,33 +232,57 @@ impl Listener for tokio::net::TcpListener {
     }
 }
 
-/// Go's `Temporary()` of a read error (syscall.Errno's: EINTR, EMFILE,
-/// ENFILE, ECONNRESET, ECONNABORTED, EAGAIN, ETIMEDOUT); the tunnel's
-/// port only ever fails closed (`NotConnected`), which ends the server.
-fn temporary(e: &io::Error) -> bool {
+/// Go 1.27's `Temporary()` of a read error: `syscall.Errno.Temporary` is
+/// EINTR, EMFILE, ENFILE or a timeout (EAGAIN / EWOULDBLOCK, ETIMEDOUT);
+/// anything else ends the server. The tunnel's port only ever fails
+/// closed (`NotConnected`).
+fn read_temporary(e: &io::Error) -> bool {
     use io::ErrorKind as K;
-    matches!(
-        e.kind(),
-        K::Interrupted | K::WouldBlock | K::TimedOut | K::ConnectionReset | K::ConnectionAborted
-    ) || matches!(e.raw_os_error(), Some(23 | 24))
+    matches!(e.kind(), K::Interrupted | K::WouldBlock | K::TimedOut)
+        || matches!(e.raw_os_error(), Some(23 | 24))
 }
 
-/// `serveUDP` until the port is closed (its error).
+/// `net.OpError.Temporary` of an accept error: a read's, plus
+/// ECONNRESET and ECONNABORTED (only for accept, Go issue 6163).
+fn accept_temporary(e: &io::Error) -> bool {
+    use io::ErrorKind as K;
+    read_temporary(e) || matches!(e.kind(), K::ConnectionReset | K::ConnectionAborted)
+}
+
+/// Reaps the tasks that are done (keeps the set small; their results are
+/// nothing).
+fn reap(set: &mut JoinSet<()>) {
+    while set.try_join_next().is_some() {}
+}
+
+/// Waits for every task (Go's `defer wg.Wait()`).
+async fn drain(mut set: JoinSet<()>) {
+    while set.join_next().await.is_some() {}
+}
+
+/// `serveUDP` until the port fails (its error), after the datagrams in
+/// flight are answered (Go's `wg.Wait()`). Dropping the future aborts
+/// them instead.
 pub async fn serve_udp<P: PacketConn, H: Handler>(conn: P, handler: Arc<H>) -> io::Error {
     let conn = Arc::new(conn);
     let mut buf = vec![0u8; UDP_SIZE];
+    let mut tasks = JoinSet::new();
     loop {
+        reap(&mut tasks);
         let (n, from) = match conn.recv_from(&mut buf).await {
             Ok(x) => x,
-            Err(e) if temporary(&e) => continue,
-            Err(e) => return e,
+            Err(e) if read_temporary(&e) => continue,
+            Err(e) => {
+                drain(tasks).await;
+                return e;
+            }
         };
         let Some(m) = buf.get(..n).filter(|m| m.len() >= HEADER_SIZE) else {
             continue;
         };
         let m = m.to_vec();
         let (c, h) = (conn.clone(), handler.clone());
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             if let Some(b) = handle(&m, &*h, true).await {
                 let _ = c.send_to(&b, from).await;
             }
@@ -265,14 +290,20 @@ pub async fn serve_udp<P: PacketConn, H: Handler>(conn: P, handler: Arc<H>) -> i
     }
 }
 
-/// `serveTCP` until the listener is closed (its error).
+/// `serveTCP` until the listener fails (its error), after its connections
+/// end (Go's `wg.Wait()`). Dropping the future aborts them instead.
 pub async fn serve_tcp<L: Listener, H: Handler>(listener: L, handler: Arc<H>) -> io::Error {
+    let mut tasks = JoinSet::new();
     loop {
+        reap(&mut tasks);
         match listener.accept().await {
             Ok(s) => {
-                tokio::spawn(serve_tcp_conn(s, handler.clone()));
+                tasks.spawn(serve_tcp_conn(s, handler.clone()));
             }
-            Err(AcceptError::Closed(e)) => return e,
+            Err(AcceptError::Closed(e)) => {
+                drain(tasks).await;
+                return e;
+            }
             Err(AcceptError::Temporary) => {}
         }
     }
