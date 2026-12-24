@@ -86,11 +86,13 @@ impl Device for Dev {
 }
 
 /// The role's interface: `Medium::Ip`, the address as a `/32`, no route,
-/// no `any_ip` (smoltcp's default), checksums verified on input.
+/// no `any_ip` (smoltcp's default), checksums verified on input, the
+/// reassembly timeout `REASSEMBLY_TIMEOUT` (smoltcp's default is 60 s).
 pub(crate) fn interface(dev: &mut Dev, addr: Ipv4Addr, seed: u64) -> Interface {
     let mut cfg = Config::new(HardwareAddress::Ip);
     cfg.random_seed = seed;
     let mut iface = Interface::new(cfg, dev, Instant::now());
+    iface.set_reassembly_timeout(super::reasm::REASSEMBLY_TIMEOUT);
     iface.update_ip_addrs(|a| {
         // One address in a fresh list: the capacity (2) can't be exceeded.
         let _ = a.push(IpCidr::new(IpAddress::Ipv4(addr), 32));
@@ -130,14 +132,15 @@ pub(crate) fn admit(p: &[u8], own: Ipv4Addr) -> bool {
     if tcp_flags(p).is_some_and(|f| f & 0x16 == 0) {
         return false;
     }
-    // The checks above and the SYN admission (`tcp_syn`) read the TCP
-    // header of a first fragment; reassembly must not change what they
-    // read (RFC 1858). So a TCP first fragment too short to hold the flags
-    // is dropped (it would skip both), and so is a TCP fragment at offset
-    // 1 (byte 8): smoltcp's reassembly lets later bytes overwrite earlier
-    // ones, so it could rewrite the flags (byte 13). Offsets of 2 and more
-    // start at byte 16, past the ports, sequence number and flags.
-    if tcp_split_header(p) {
+    // No TCP segment arrives fragmented (fix rounds 1 and 2, R3): the
+    // checks above and the SYN admission (`tcp_syn`: duplicate 4-tuple,
+    // half-open limits, the cap) read an unfragmented header, which is
+    // what smoltcp processes. A fragmented one could split the header (a
+    // first fragment without the flags, RFC 1858), rewrite it (smoltcp's
+    // reassembly lets a later fragment overwrite earlier bytes) or reach a
+    // socket at reassembly, after the admission ran. Every peer's TCP has
+    // the stack's MSS (MTU − 40), so a legitimate segment never needs it.
+    if tcp_fragment(p) {
         return false;
     }
     match p.get(16..20) {
@@ -146,28 +149,12 @@ pub(crate) fn admit(p: &[u8], own: Ipv4Addr) -> bool {
     }
 }
 
-/// A TCP fragment that splits or overlaps the part of the header the
-/// filter reads: a first fragment (more fragments set) with fewer than 14
-/// TCP bytes, or a fragment at offset 1.
-fn tcp_split_header(p: &[u8]) -> bool {
-    let (Some(&h), Some(&proto), Some(&f0), Some(&f1)) = (p.first(), p.get(9), p.get(6), p.get(7))
-    else {
+/// A TCP packet that is a fragment (more fragments set or an offset).
+fn tcp_fragment(p: &[u8]) -> bool {
+    let (Some(&proto), Some(&f0), Some(&f1)) = (p.get(9), p.get(6), p.get(7)) else {
         return false;
     };
-    if proto != 6 {
-        return false;
-    }
-    let word = u16::from_be_bytes([f0, f1]);
-    let offset = word & 0x1fff;
-    let more = word & 0x2000 != 0;
-    if offset == 1 {
-        return true;
-    }
-    if offset != 0 || !more {
-        return false;
-    }
-    let ihl = usize::from(h & 0x0f).saturating_mul(4);
-    p.len().saturating_sub(ihl) < 14
+    proto == 6 && u16::from_be_bytes([f0, f1]) & 0x3fff != 0
 }
 
 /// An inbound ICMP destination unreachable (any code but 4, fragmentation
@@ -320,5 +307,51 @@ fn limited(p: &[u8]) -> bool {
         3 => code != 4,
         4 | 11 | 12 => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use super::*;
+    use std::time::Duration;
+
+    /// An ICMP port unreachable (type 3 code 3) as smoltcp sends it.
+    fn unreachable() -> Vec<u8> {
+        let mut p = vec![0u8; 28];
+        p[0] = 0x45;
+        p[9] = 1;
+        p[20] = 3;
+        p[21] = 3;
+        p
+    }
+
+    // R9: the bucket on a fixed clock: the burst at once, then one per ms.
+    #[test]
+    fn icmp_limiter_burst_then_rate() {
+        let p = unreachable();
+        let mut l = IcmpLimiter::new();
+        let t0 = l.last;
+        let burst = (0..200).filter(|_| l.allow(&p, t0)).count();
+        assert_eq!(burst, 50);
+        let t1 = t0 + Duration::from_millis(10);
+        let more = (0..200).filter(|_| l.allow(&p, t1)).count();
+        assert_eq!(more, 10);
+        let t2 = t1 + Duration::from_secs(1);
+        let refilled = (0..200).filter(|_| l.allow(&p, t2)).count();
+        assert_eq!(refilled, 50, "never more than the burst");
+        // Echo replies and frag-needed are never limited.
+        let mut echo = p.clone();
+        echo[20] = 0;
+        echo[21] = 0;
+        assert!((0..100).all(|_| l.allow(&echo, t2)));
+        let mut needed = p;
+        needed[21] = 4;
+        assert!((0..100).all(|_| l.allow(&needed, t2)));
     }
 }

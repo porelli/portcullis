@@ -12,8 +12,10 @@
 //! from an application call. Applications reach the sockets through
 //! `TunnelStream`, `TunnelListener` and `TunnelUdp` under the same lock.
 
+mod closing;
 mod iface;
 mod pool;
+mod reasm;
 mod tcp;
 mod udp;
 
@@ -36,7 +38,8 @@ pub use tcp::{DialError, TunnelListener, TunnelStream};
 pub use udp::{TunnelUdp, UDP_MAX_PAYLOAD};
 
 use iface::{admit, icmp_unreachable_tcp, outbound_syn, tcp_rst, tcp_syn, Dev, IcmpLimiter};
-use pool::{Pool, POOL, POOL_SOCKET_BYTES};
+use pool::{Pool, HALF_OPEN_PER_PORT, HALF_OPEN_PER_SOURCE, POOL, POOL_SOCKET_BYTES};
+use reasm::Reassembly;
 
 /// Packets taken from the tunnel per poll round.
 const BATCH: usize = 64;
@@ -106,6 +109,33 @@ pub enum NetError {
     Closed,
     /// The D12 socket cap is reached.
     Cap,
+    /// The system gave no random bytes for the TCP sequence numbers (and
+    /// the ephemeral ports): the netstack refuses to start rather than
+    /// run with predictable ones.
+    NoRandomness,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static FAIL_RANDOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes this thread's next netstack attaches fail as if the system had no
+/// randomness (`false` = normal again). Test-only.
+#[cfg(feature = "test-hooks")]
+pub fn fail_randomness(fail: bool) {
+    FAIL_RANDOM.with(|c| c.set(fail));
+}
+
+/// The interface's seed (smoltcp derives every ISN from it).
+fn random_seed() -> Result<u64, NetError> {
+    #[cfg(feature = "test-hooks")]
+    if FAIL_RANDOM.with(std::cell::Cell::get) {
+        return Err(NetError::NoRandomness);
+    }
+    let mut seed = [0u8; 8];
+    getrandom::getrandom(&mut seed).map_err(|_| NetError::NoRandomness)?;
+    Ok(u64::from_le_bytes(seed))
 }
 
 impl fmt::Display for NetError {
@@ -116,6 +146,9 @@ impl fmt::Display for NetError {
             NetError::InUse => "netstack: port is in use",
             NetError::Closed => "netstack: closed",
             NetError::Cap => "netstack: socket limit reached",
+            NetError::NoRandomness => {
+                "netstack: no randomness for TCP sequence numbers (getrandom failed); not starting"
+            }
         })
     }
 }
@@ -162,6 +195,11 @@ pub(crate) struct Inner {
     pub(crate) closed: bool,
     pub(crate) addr: Ipv4Addr,
     limiter: IcmpLimiter,
+    /// Incomplete reassemblies per source (R1).
+    reasm: Reassembly,
+    /// Sockets we closed with a FIN, for gVisor's reset of data after a
+    /// full close (R7).
+    closing: closing::Tracker,
     next_port: u16,
 }
 
@@ -189,6 +227,13 @@ fn socket_bytes(s: &stcp::Socket<'_>) -> usize {
     s.recv_capacity().saturating_add(s.send_capacity())
 }
 
+/// A connected socket's (our port, remote address, remote port).
+fn socket_key(s: &stcp::Socket<'_>) -> Option<DialKey> {
+    let (l, r) = (s.local_endpoint()?, s.remote_endpoint()?);
+    let smoltcp::wire::IpAddress::Ipv4(a) = r.addr;
+    Some((l.port, a, r.port))
+}
+
 impl Inner {
     /// A TCP socket counted against the cap and charged to the budget
     /// (None when either would be exceeded).
@@ -207,6 +252,7 @@ impl Inner {
     /// refunds its cap slot and bytes.
     pub(crate) fn remove_tcp(&mut self, h: SocketHandle) {
         let bytes = socket_bytes(self.sockets.get::<stcp::Socket>(h));
+        self.closing.forget(h);
         self.sockets.remove(h);
         self.tcp_count = self.tcp_count.saturating_sub(1);
         self.buf_bytes = self.buf_bytes.saturating_sub(bytes);
@@ -220,14 +266,17 @@ impl Inner {
     /// linger.
     pub(crate) fn orphan(&mut self, h: SocketHandle, abort: bool) {
         let s = self.sockets.get_mut::<stcp::Socket>(h);
+        let key = socket_key(s);
         if abort {
-            if let (Some(l), Some(r)) = (s.local_endpoint(), s.remote_endpoint()) {
-                let smoltcp::wire::IpAddress::Ipv4(a) = r.addr;
-                self.aborting.insert((l.port, a, r.port));
+            if let Some(key) = key {
+                self.aborting.insert(key);
             }
             s.abort();
         } else {
             s.close();
+            if let Some(key) = key {
+                self.closing.track(key, h);
+            }
         }
         self.wakers.remove(&h);
         let until = std::time::Instant::now()
@@ -268,14 +317,21 @@ impl Inner {
     /// Whether a SYN may reach the interface: to a closed port always
     /// (smoltcp answers the RST); to an open port only when no socket
     /// already holds that connection (a retransmitted SYN would otherwise
-    /// open a second one), the source and the port are below their
-    /// half-open limits, and a listening socket is free (made here when
-    /// within the limits; otherwise the SYN is dropped, never refused).
+    /// open a second one), the port is below its half-open limit, the
+    /// source is below its limit over every listening port together, and
+    /// a listening socket is free (made here when within the limits;
+    /// otherwise the SYN is dropped, never refused).
     fn syn_room(&mut self, src: Ipv4Addr, sport: u16, dport: u16) -> bool {
         let Some(pool) = self.pools.get(&dport) else {
             return true;
         };
-        if !pool.half_open_room(&self.sockets, src) {
+        let (port_n, _) = pool.half_open(&self.sockets, src);
+        let src_n = self
+            .pools
+            .values()
+            .map(|p| p.half_open(&self.sockets, src).1)
+            .fold(0usize, usize::saturating_add);
+        if port_n >= HALF_OPEN_PER_PORT || src_n >= HALF_OPEN_PER_SOURCE {
             return false;
         }
         let held = self.sockets.iter().any(|(_, s)| match s {
@@ -342,6 +398,7 @@ impl Inner {
     fn flush(&mut self, tx: &mpsc::Sender<Vec<u8>>, egress: bool) {
         let now = std::time::Instant::now();
         while let Some(p) = self.dev.tx.pop_front() {
+            self.closing.sent(&p);
             if let Some((sport, dst, dport, seq)) = outbound_syn(&p) {
                 if let Some(d) = self.dials.get_mut(&(sport, dst, dport)) {
                     d.seq = Some(seq);
@@ -382,18 +439,43 @@ impl Inner {
         }
     }
 
+    /// Whether an inbound segment may reach smoltcp after gVisor's checks
+    /// for a socket we closed (`closing`); data past what it received
+    /// resets it instead (its RST+ACK goes out at the egress poll).
+    fn after_close(&mut self, p: &[u8]) -> bool {
+        let sockets = &self.sockets;
+        let (verdict, hit) = self
+            .closing
+            .inbound(p, |h| sockets.get::<stcp::Socket>(h).state());
+        match verdict {
+            closing::Verdict::Feed => true,
+            closing::Verdict::Drop => false,
+            closing::Verdict::Abort => {
+                if let Some((key, h)) = hit {
+                    self.closing.forget(h);
+                    self.aborting.insert(key);
+                    self.sockets.get_mut::<stcp::Socket>(h).abort();
+                }
+                false
+            }
+        }
+    }
+
     /// One poll round; returns how long until smoltcp needs the next one.
     fn step(&mut self, batch: &mut Vec<Vec<u8>>, tx: &mpsc::Sender<Vec<u8>>) -> Option<Duration> {
         let now = Instant::now();
         self.iface.poll_maintenance(now);
         for p in batch.drain(..) {
-            if !admit(&p, self.addr) {
+            if !admit(&p, self.addr) || !self.reasm.admit(&p, now) {
                 continue;
             }
             if let Some((src, sport, dport)) = tcp_syn(&p) {
                 if !self.syn_room(src, sport, dport) {
                     continue;
                 }
+            }
+            if !self.after_close(&p) {
+                continue;
             }
             self.icmp_to_dial(&p);
             self.dev.rx = Some(p);
@@ -463,13 +545,21 @@ impl fmt::Debug for Net {
 impl Net {
     /// Attaches a netstack with the address `addr` and the MTU `mtu` to a
     /// packet channel pair (a stack's `packets()`, or a test's). Must run
-    /// inside a tokio runtime.
-    pub fn attach_packets(packets: Packets, addr: Ipv4Addr, mtu: u16, cfg: NetConfig) -> Net {
+    /// inside a tokio runtime. Refused (`NoRandomness`) when the system
+    /// gives no random seed: predictable sequence numbers would let an
+    /// off-path peer inject into or reset connections.
+    pub fn attach_packets(
+        packets: Packets,
+        addr: Ipv4Addr,
+        mtu: u16,
+        cfg: NetConfig,
+    ) -> Result<Net, NetError> {
+        let seed = random_seed()?;
+        Ok(Net::with_seed(packets, addr, mtu, cfg, seed))
+    }
+
+    fn with_seed(packets: Packets, addr: Ipv4Addr, mtu: u16, cfg: NetConfig, seed: u64) -> Net {
         let mut dev = Dev::new(mtu);
-        let mut seed = [0u8; 8];
-        // A fixed seed only weakens ISN randomness, never access.
-        let _ = getrandom::getrandom(&mut seed);
-        let seed = u64::from_le_bytes(seed);
         let iface = iface::interface(&mut dev, addr, seed);
         let span = u16::MAX.saturating_sub(EPHEMERAL_FIRST);
         let start = seed
@@ -500,6 +590,8 @@ impl Net {
             closed: false,
             addr,
             limiter: IcmpLimiter::new(),
+            reasm: Reassembly::new(),
+            closing: closing::Tracker::default(),
             next_port: EPHEMERAL_FIRST.saturating_add(start),
         };
         let shared = Arc::new(Shared {
@@ -598,8 +690,10 @@ impl Stack {
     /// Attaches the role's netstack to the stack's packets (once), with the
     /// stack's address and MTU.
     pub fn attach_netstack(&self, cfg: NetConfig) -> Result<(), NetError> {
+        // Before the packets are taken: a refusal leaves the stack as it was.
+        let seed = random_seed()?;
         let packets = self.packets().ok_or(NetError::AlreadyAttached)?;
-        let net = Net::attach_packets(packets, self.address(), self.mtu(), cfg);
+        let net = Net::with_seed(packets, self.address(), self.mtu(), cfg, seed);
         self.set_net(net).map_err(|_| NetError::AlreadyAttached)
     }
 

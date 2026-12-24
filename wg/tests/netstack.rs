@@ -205,7 +205,7 @@ struct Raw {
 fn raw(addr: &str, mtu: u16, cfg: NetConfig) -> Raw {
     let (to_net, rx) = mpsc::channel(1024);
     let (tx, from_net) = mpsc::channel(1024);
-    let net = Arc::new(Net::attach_packets(Packets { rx, tx }, ip(addr), mtu, cfg));
+    let net = Arc::new(Net::attach_packets(Packets { rx, tx }, ip(addr), mtu, cfg).unwrap());
     Raw {
         net,
         to_net,
@@ -823,18 +823,29 @@ async fn tcp_split_header_fragments_dropped() {
         "answered a split header: {:?}",
         got.iter().map(|p| pk::classify(p)).collect::<Vec<_>>()
     );
-    // The control: a first fragment with the whole fixed header (16 bytes
-    // hold the flags) still opens.
-    for f in pk::frags(
-        src,
-        own,
-        6,
-        0x604,
-        &pk::tcp_segment(src, own, 40010, 443, pk::SYN, 1000, 0, true),
-        &[16],
-    ) {
-        r.send(f).await;
+    // R3: every fragmented TCP segment is dropped, a first fragment with
+    // the whole header included (Go answers syn_fragments_443); the same
+    // SYN unfragmented opens.
+    for (cut, id) in [(16usize, 0x604u16), (24, 0x605)] {
+        for f in pk::frags(
+            src,
+            own,
+            6,
+            id,
+            &pk::tcp_segment(src, own, 40010, 443, pk::SYN, 1000, 0, true),
+            &[cut],
+        ) {
+            r.send(f).await;
+        }
     }
+    let got = r.drain(Duration::from_millis(500)).await;
+    assert!(
+        got.is_empty(),
+        "answered a fragmented SYN: {:?}",
+        got.iter().map(|p| pk::classify(p)).collect::<Vec<_>>()
+    );
+    r.send(pk::tcp(src, own, 40010, 443, pk::SYN, 1000, 0, true))
+        .await;
     assert!(r
         .expect(
             &pk::tcp_key(own, 443, 40010),
@@ -1048,29 +1059,343 @@ async fn netstack_stops_when_device_goes() {
 }
 
 // M5: the ICMP error limiter (gVisor's 1000/s, burst 50) limits: 200
-// datagrams to a closed port at once get at most the burst plus the rate.
+// datagrams to a closed port get at most the burst plus the rate over the
+// time the limiter could have refilled (R9: from before the first
+// datagram was sent to the last answer, so a slow, loaded run — the full
+// suite in parallel — only widens the bound, never fails it). The bucket
+// itself is checked exactly in iface.rs's unit test.
 #[tokio::test]
 async fn icmp_limiter_limits() {
     let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
     let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let start = Instant::now();
     for i in 0..200u16 {
         r.send(pk::udp(src, own, 30000 + i, 9, b"probe")).await;
     }
-    let mut times = Vec::new();
+    let mut n = 0usize;
+    let mut last = start;
     let end = tokio::time::Instant::now() + Duration::from_millis(500);
     while let Ok(Some(p)) = tokio::time::timeout_at(end, r.from_net.recv()).await {
         if pk::classify(&p).1 == "icmp 3/3" {
-            times.push(Instant::now());
+            n += 1;
+            last = Instant::now();
         }
     }
-    let n = times.len();
-    let span = times.last().unwrap().duration_since(times[0]).as_secs_f64();
+    let span = last.duration_since(start).as_secs_f64();
     let allowed = 50.0 + 1000.0 * span + 1.0;
     assert!(n >= 50, "{n} answers: under the burst");
-    assert!(n < 200, "{n} answers: not limited");
     assert!(
         n as f64 <= allowed,
         "{n} answers in {span:.4} s, at most {allowed:.1}"
+    );
+    if allowed < 200.0 {
+        assert!(n < 200, "{n} answers in {span:.4} s: not limited");
+    }
+}
+
+// --- fix round 2 ---
+
+/// Sends `src`'s fragmented 2000-byte datagram to port 53 (`complete`:
+/// both fragments, else the first only).
+async fn udp_frags(r: &Raw, src: Ipv4Addr, id: u16, complete: bool) {
+    let own = r.net.address();
+    let d = pk::udp_datagram(src, own, 40000, 53, &[id as u8; 2000]);
+    let fs = pk::frags(src, own, 17, id, &d, &[1000]);
+    let n = if complete { fs.len() } else { 1 };
+    for f in fs.into_iter().take(n) {
+        r.send(f).await;
+    }
+}
+
+async fn reassembled(u: &wg::netstack::TunnelUdp) -> Option<(usize, SocketAddrV4)> {
+    let mut buf = vec![0u8; 4096];
+    tokio::time::timeout(Duration::from_secs(2), u.recv_from(&mut buf))
+        .await
+        .ok()
+        .map(|r| r.unwrap())
+}
+
+// R1: one peer flooding never-completed first fragments with new IP ids
+// holds one reassembly at a time (smoltcp's 4 slots are shared): another
+// peer's datagram is reassembled during the flood, and the flooder's own
+// keys expire after the 4 s reassembly timeout.
+#[tokio::test]
+async fn reassembly_flood_one_per_source() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let u = r.net.listen_udp(53).unwrap();
+    let (a, b) = (ip("10.213.0.30"), ip("10.213.0.5"));
+    for id in 0x7000..0x7010u16 {
+        udp_frags(&r, a, id, false).await;
+    }
+    // A's second datagram, complete, is refused while its first is held.
+    udp_frags(&r, a, 0x7100, true).await;
+    udp_frags(&r, b, 0x5100, true).await;
+    let (n, from) = reassembled(&u)
+        .await
+        .expect("B not reassembled during A's flood");
+    assert_eq!((n, from), (2000, sa("10.213.0.5:40000")));
+    assert!(
+        reassembled(&u).await.is_none(),
+        "A's second datagram reassembled while its first was held"
+    );
+    // Three more sources fill the other slots; a fifth is refused.
+    for i in 0..3u8 {
+        udp_frags(&r, Ipv4Addr::new(10, 213, 0, 40 + i), 0x7200, false).await;
+    }
+    udp_frags(&r, ip("10.213.0.6"), 0x5200, true).await;
+    assert!(
+        reassembled(&u).await.is_none(),
+        "more than 4 reassemblies held"
+    );
+    // After the timeout every key is gone: A and B are reassembled again.
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    udp_frags(&r, a, 0x7300, true).await;
+    udp_frags(&r, b, 0x5300, true).await;
+    let mut got = BTreeSet::new();
+    for _ in 0..2 {
+        let (n, from) = reassembled(&u)
+            .await
+            .expect("not reassembled after the timeout");
+        assert_eq!(n, 2000);
+        got.insert(from);
+    }
+    assert_eq!(
+        got,
+        BTreeSet::from([sa("10.213.0.30:40000"), sa("10.213.0.5:40000")])
+    );
+    let _ = r.drain(Duration::from_millis(50)).await;
+}
+
+// Reassembly isn't capped at the 8192-byte initial buffer (smoltcp's
+// alloc buffers grow): a 12000-byte datagram is delivered whole.
+#[tokio::test]
+async fn reassembly_beyond_8192() {
+    let r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let u = r.net.listen_udp(53).unwrap();
+    let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let data: Vec<u8> = (0..12000u32).map(|i| (i * 7 + 3) as u8).collect();
+    let d = pk::udp_datagram(src, own, 40000, 53, &data);
+    let cuts: Vec<usize> = (1..10).map(|i| i * 1200).collect();
+    for f in pk::frags(src, own, 17, 0x6100, &d, &cuts) {
+        r.send(f).await;
+    }
+    let mut buf = vec![0u8; 16384];
+    let (n, _) = tokio::time::timeout(Duration::from_secs(2), u.recv_from(&mut buf))
+        .await
+        .expect("12000-byte datagram not reassembled")
+        .unwrap();
+    assert!(buf[..n] == data[..], "{n} bytes, differ");
+}
+
+// R2: the per-source half-open limit counts every listening port.
+#[tokio::test]
+async fn half_open_per_source_all_ports() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _l1 = r.net.listen_tcp(443).unwrap();
+    let _l2 = r.net.listen_tcp(80).unwrap();
+    let src = ip("10.213.0.5");
+    let a: Vec<(Ipv4Addr, u16)> = (0..12).map(|i| (src, 24000 + i)).collect();
+    let b: Vec<(Ipv4Addr, u16)> = (0..12).map(|i| (src, 24100 + i)).collect();
+    let (g1, o1) = r.syn_burst(&a, 443, Duration::from_millis(300)).await;
+    let (g2, o2) = r.syn_burst(&b, 80, Duration::from_millis(300)).await;
+    assert_eq!(g1.len(), 12, "{o1:?}");
+    assert_eq!(g1.len() + g2.len(), 16, "{o2:?}");
+    assert!(
+        o2.iter().all(|c| c.starts_with("tcp SA")),
+        "a refusal instead of a drop: {o2:?}"
+    );
+    // Another source still gets the second port.
+    assert!(r.connect(ip("10.213.0.6"), 24200, 80).await.is_some());
+}
+
+// R4: no randomness, no netstack (and the stack's packets stay untaken).
+#[tokio::test]
+async fn no_randomness_refuses_to_start() {
+    use wg::netstack::NetError;
+    wg::netstack::fail_randomness(true);
+    let (_to_net, rx) = mpsc::channel(8);
+    let (tx, _from_net) = mpsc::channel(8);
+    let e =
+        Net::attach_packets(Packets { rx, tx }, ip("10.213.0.1"), 1280, cap_only(8)).unwrap_err();
+    assert_eq!(e, NetError::NoRandomness);
+    assert!(e.to_string().contains("no randomness"), "{e}");
+    let key = tunnel::generate_key().unwrap();
+    let s = Stack::new(StackConfig {
+        private_key: key,
+        listen_port: 0,
+        address: ip("10.213.0.1"),
+        mtu: 1280,
+    })
+    .unwrap();
+    assert_eq!(s.attach_netstack(cap_only(8)), Err(NetError::NoRandomness));
+    assert_eq!(s.listen_tcp(443).unwrap_err(), NetError::NotAttached);
+    wg::netstack::fail_randomness(false);
+    s.attach_netstack(cap_only(8)).unwrap();
+    assert!(s.listen_tcp(443).is_ok());
+}
+
+// R5: closing a listener resets its unaccepted connection (RST+ACK,
+// netstack-rst-on-listener-close) through the egress RST filter.
+#[tokio::test]
+async fn listener_close_resets_queue_through_filter() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let ln = r.net.listen_tcp(443).unwrap();
+    let own = ip("10.213.0.1");
+    r.connect(ip("10.213.0.5"), 42000, 443)
+        .await
+        .expect("handshake");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(ln);
+    let key = pk::tcp_key(own, 443, 42000);
+    let got: Vec<String> = r
+        .drain(Duration::from_millis(500))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert_eq!(got, vec!["tcp RA".to_string()], "{got:?}");
+}
+
+/// A closed stream (FIN sent) after the peer's "hello" was read: (raw,
+/// the FIN's sequence number).
+async fn closed_after_hello(sport: u16) -> (Raw, TunnelListener, u32) {
+    let (mut r, mut c, ln, _) = accepted_with_data(sport).await;
+    let mut b = [0u8; 5];
+    c.read_exact(&mut b).await.unwrap();
+    c.close();
+    let key = pk::tcp_key(ip("10.213.0.1"), 443, sport);
+    let fin = r
+        .expect(&key, "tcp FA", Duration::from_secs(2))
+        .await
+        .expect("no FIN");
+    (r, ln, seq_of(&fin))
+}
+
+fn ack_of(p: &[u8]) -> u32 {
+    let t = th(p);
+    u32::from_be_bytes([t[8], t[9], t[10], t[11]])
+}
+
+// R7: data past what was received, after our full close, resets the
+// connection as gVisor does (rcv.go handleRcvdSegmentClosing: RST+ACK at
+// RcvNxt); an old retransmission is only acknowledged.
+#[tokio::test]
+async fn data_after_close_resets() {
+    let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let sport = 42100;
+    let (mut r, _ln, fin) = closed_after_hello(sport).await;
+    let key = pk::tcp_key(own, 443, sport);
+    // The old "hello" again: an ACK, nothing else.
+    r.send(pk::tcp_data(
+        src,
+        own,
+        sport,
+        443,
+        pk::PSH | pk::ACK,
+        1001,
+        fin,
+        b"hello",
+    ))
+    .await;
+    let got: Vec<String> = r
+        .drain(Duration::from_millis(300))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(
+        got.iter().all(|c| !c.contains('R')),
+        "an old retransmission reset: {got:?}"
+    );
+    // New data with a bad TCP checksum: ignored (smoltcp drops it).
+    let mut bad = pk::tcp_data(src, own, sport, 443, pk::PSH | pk::ACK, 1006, fin, b"bad");
+    bad[36] ^= 0xff;
+    r.send(bad).await;
+    let got: Vec<String> = r
+        .drain(Duration::from_millis(300))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(got.is_empty(), "answered a bad checksum: {got:?}");
+    // New data: RST+ACK at RcvNxt (1006), nothing more.
+    r.send(pk::tcp_data(
+        src,
+        own,
+        sport,
+        443,
+        pk::PSH | pk::ACK,
+        1006,
+        fin,
+        b"more",
+    ))
+    .await;
+    let got: Vec<Vec<u8>> = r
+        .drain(Duration::from_millis(500))
+        .await
+        .into_iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .collect();
+    let classes: Vec<String> = got.iter().map(|p| pk::classify(p).1).collect();
+    assert_eq!(classes, vec!["tcp RA".to_string()], "{classes:?}");
+    assert_eq!(ack_of(&got[0]), 1006);
+    // The connection is gone: more data gets smoltcp's closed-port RST.
+    r.send(pk::tcp_data(
+        src,
+        own,
+        sport,
+        443,
+        pk::PSH | pk::ACK,
+        1010,
+        fin + 1,
+        b"x",
+    ))
+    .await;
+    let after: Vec<String> = r
+        .drain(Duration::from_millis(300))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(
+        after.iter().all(|c| c.starts_with("tcp R")),
+        "the reset connection answered: {after:?}"
+    );
+}
+
+// R7: an out-of-window segment after the close is acknowledged, not reset
+// (gVisor's acceptability check comes first).
+#[tokio::test]
+async fn out_of_window_after_close_is_acked() {
+    let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let sport = 42101;
+    let (mut r, _ln, fin) = closed_after_hello(sport).await;
+    let key = pk::tcp_key(own, 443, sport);
+    r.send(pk::tcp_data(
+        src,
+        own,
+        sport,
+        443,
+        pk::PSH | pk::ACK,
+        1006 + 1_000_000,
+        fin,
+        b"far",
+    ))
+    .await;
+    let got: Vec<String> = r
+        .drain(Duration::from_millis(300))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(
+        got.iter().all(|c| !c.contains('R')),
+        "an out-of-window segment reset: {got:?}"
     );
 }
 
@@ -1147,6 +1472,25 @@ const FEWER: &[(&str, &str, &str)] = &[
         "*",
         "fin_tiny_first_fragment_9",
         "a TCP first fragment without the flags is dropped",
+    ),
+    // reachability-tcp-fragments (deny side, fix round 2 R3)
+    (
+        "*",
+        "syn_fragments_443",
+        "every fragmented TCP segment is dropped",
+    ),
+    (
+        "*",
+        "syn_fragments_9",
+        "every fragmented TCP segment is dropped",
+    ),
+    // reachability-reassembly-per-source (deny side, fix round 2 R1): the
+    // probe source's earlier never-completed echo_first_fragment_only
+    // still holds its one reassembly (4 s timeout).
+    (
+        "*",
+        "echo_fragment_duplicated",
+        "one incomplete reassembly per source at a time",
     ),
 ];
 

@@ -10,8 +10,9 @@
 //!
 //! Half-open sockets are bounded (gVisor answers with SYN cookies once its
 //! backlog fills, so no peer can hold another's handshakes there): at most
-//! `HALF_OPEN_PER_SOURCE` per source address and `HALF_OPEN_PER_PORT` per
-//! port, each forgotten silently after `HALF_OPEN_TIMEOUT`, and every
+//! `HALF_OPEN_PER_SOURCE` per source address over all the ports (counted
+//! on the stack, `Inner::syn_room`) and `HALF_OPEN_PER_PORT` per port,
+//! each forgotten silently after `HALF_OPEN_TIMEOUT`, and every
 //! pool's sockets together within the stack's pending limit (a quarter of
 //! the cap and of the buffer budget), so the rest stays for established
 //! connections and dials.
@@ -36,7 +37,8 @@ pub(crate) const TX_BUFFER: usize = 16 * 1024;
 /// A socket whose retransmissions get no answer for this long is reset
 /// (smoltcp's timeout; gVisor gives up after its retries, minutes).
 pub(crate) const TCP_TIMEOUT: Duration = Duration::from_secs(120);
-/// Half-open (SynReceived) sockets one source address may hold per port.
+/// Half-open (SynReceived) sockets one source address may hold on the
+/// stack, all its ports together.
 pub(crate) const HALF_OPEN_PER_SOURCE: usize = 16;
 /// Half-open sockets per port.
 pub(crate) const HALF_OPEN_PER_PORT: usize = 64;
@@ -86,8 +88,8 @@ impl Pool {
             .any(|(h, _)| sockets.get::<tcp::Socket>(*h).state() == State::Listen)
     }
 
-    /// Whether a SYN from `src` may take one more half-open socket here.
-    pub(crate) fn half_open_room(&self, sockets: &SocketSet<'_>, src: Ipv4Addr) -> bool {
+    /// This port's half-open sockets: (all, those from `src`).
+    pub(crate) fn half_open(&self, sockets: &SocketSet<'_>, src: Ipv4Addr) -> (usize, usize) {
         let mut port = 0usize;
         let mut source = 0usize;
         for (h, _) in &self.pending {
@@ -100,7 +102,7 @@ impl Pool {
                 source = source.saturating_add(1);
             }
         }
-        port < HALF_OPEN_PER_PORT && source < HALF_OPEN_PER_SOURCE
+        (port, source)
     }
 
     /// Moves completed handshakes to the accept queue, forgets half-open
