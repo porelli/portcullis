@@ -17,7 +17,7 @@
 mod common;
 
 use common::b64decode;
-use common::html_view::{compare_csp, project, projection_diff};
+use common::html_view::{compare_csp, project, projection_diff, BRAND};
 use group_gate::impersonation::ImpSession;
 use group_gate::pages::{
     app_name, b64encode, deny_tone, form_action, html_escape, impersonation_stop_url, methods_html,
@@ -379,6 +379,10 @@ fn every_page_is_a_full_document() {
     let scheme = Selector::parse("head meta[name=color-scheme]").unwrap();
     let title = Selector::parse("head title").unwrap();
     let bar = Selector::parse("body header.pc-top").unwrap();
+    // The projection skips the bar's brand (html_view's BRAND): exactly
+    // one, the bar's, and no `.pc-brand` anywhere else.
+    let bar_brand = Selector::parse(BRAND[0]).unwrap();
+    let any_brand = Selector::parse(".pc-brand").unwrap();
     let mut kinds: BTreeSet<&str> = BTreeSet::new();
     for p in vector_pages() {
         if !RESTYLED.contains(&p.kind) {
@@ -402,6 +406,8 @@ fn every_page_is_a_full_document() {
         assert!(!titles[0].trim().is_empty(), "{what}: an empty title");
         assert_eq!(p.page.matches("<style").count(), 1, "{what}: <style>");
         assert_eq!(doc.select(&bar).count(), 1, "{what}: header.pc-top");
+        assert_eq!(doc.select(&bar_brand).count(), 1, "{what}: the bar's brand");
+        assert_eq!(doc.select(&any_brand).count(), 1, "{what}: .pc-brand");
         kinds.insert(p.kind);
     }
     let want: BTreeSet<&str> = RESTYLED.iter().copied().collect();

@@ -51,8 +51,12 @@ pub struct FormView {
     pub controls: Vec<(String, String, String, String, String)>,
 }
 
-/// The restyle's brand: new `.pc-brand`, old portal `main.container > header > h1`.
-pub const BRAND: &[&str] = &[".pc-brand", "main.container > header > h1"];
+/// The restyle's brand: the bar's own `.pc-brand` (the site bar's
+/// `<a class="pc-brand">` and the sign-in pages' slim bar's
+/// `<span class="pc-brand">`, both children of `header.pc-top`), old portal
+/// `main.container > header > h1`. Only the bar's: a `.pc-brand` anywhere
+/// else is projected like any other element.
+pub const BRAND: &[&str] = &["header.pc-top > .pc-brand", "main.container > header > h1"];
 
 /// Ids the restyle adds (gate.html: the nav).
 pub const NEW_IDS: &[&str] = &["site-nav"];

@@ -193,6 +193,14 @@ fn projection_skips_brand_and_svg() {
         plain,
         p("<main class=\"container\"><h1>example.com</h1><p>x</p></main>")
     );
+    // Only the bar's brand is skipped: a `.pc-brand` elsewhere still counts.
+    assert_ne!(
+        plain,
+        p(concat!(
+            "<main class=\"container\"><a class=\"pc-brand\" href=\"https://example.com/\">",
+            "Portcullis</a><p>x</p></main>"
+        ))
+    );
 }
 
 #[test]
