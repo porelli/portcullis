@@ -65,6 +65,9 @@ var oracleInPackage = map[string]string{
 	"dns_string":           "internal/resolver",
 	"resolver_rewrite":     "internal/resolver",
 	"resolver_server":      "internal/resolver",
+	"expfmt_parse":         "internal/link",
+	"agent_tls":            "internal/link",
+	"agent_gather":         "internal/link",
 }
 
 // committedGocompat is the shared crate's vector directory, from wg/
