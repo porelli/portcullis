@@ -1,22 +1,67 @@
-# golang:1.27.4-alpine3.24
-FROM docker.io/library/golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
-WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
-COPY *.go ./
-COPY web/ ./web/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /enroll .
+# Rust builder with pinned digest (a multi-arch index). It runs on the BUILD
+# platform and cross-compiles for the target: a linux/arm64 image is built
+# natively on an amd64 runner (and the other way round), never under QEMU.
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-alpine3.25@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS build
 
-# alpine:3.24.4
-FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk add --no-cache ca-certificates \
- && addgroup -S -g 10002 enroll \
- && adduser -S -D -H -u 10002 -G enroll enroll
-COPY --from=builder /enroll /usr/local/bin/enroll
+WORKDIR /build
+
+# Map TARGETARCH to Rust target triple. A native target (the build host's
+# own) installs nothing and keeps the image's gcc (musl-dev, binutils and
+# gcc come with the image). Only a cross target (the other triple) gets
+# rust-lld (shipped with the toolchain) to link against Rust's self-contained
+# musl — never the host's, whose proc-macros and build scripts link as host
+# dylibs. No clang here: `cargo tree` shows no C-compiling crates.
+# TARGETARCH is set by BuildKit and buildah; a builder without platform ARGs
+# (the legacy builder, DOCKER_BUILDKIT=0) leaves it empty and builds for its
+# own machine, so `uname -m` (x86_64 / aarch64) names the target there.
+ARG TARGETARCH
+RUN ARCH="${TARGETARCH:-$(uname -m)}" && \
+    case "$ARCH" in \
+      amd64|x86_64) TARGET="x86_64-unknown-linux-musl" ;; \
+      arm64|aarch64) TARGET="aarch64-unknown-linux-musl" ;; \
+      *) echo "Unsupported architecture: $ARCH" && exit 1 ;; \
+    esac && \
+    echo "$TARGET" > /build/target-triple && \
+    HOST="$(rustc -vV | sed -n 's/^host: //p')" && \
+    if [ "$TARGET" != "$HOST" ]; then \
+      rustup target add "$TARGET" && \
+      mkdir -p .cargo && \
+      printf '[target.%s]\nlinker = "rust-lld"\n' "$TARGET" > .cargo/config.toml; \
+    fi
+
+# Copy dependency manifests
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# The vendored gocompat.
+COPY rust-vendor/ rust-vendor/
+
+# The dependencies alone first, against an empty crate: a layer keyed on
+# the manifests, Cargo.lock and the vendored crate (CI's buildx cache
+# scope is keyed on Cargo.lock), so a change in src/ rebuilds only enroll.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && : > src/lib.rs && \
+    cargo build --locked --release --target "$(cat /build/target-triple)" && \
+    rm -rf src
+
+COPY src/ src/
+# pages.rs embeds web/invite.html (include_bytes!).
+COPY web/ web/
+# touch: COPY keeps the context's mtimes, which can be older than the
+# empty crate's build above; cargo must rebuild enroll from the real src.
+RUN TARGET="$(cat /build/target-triple)" && \
+    touch src/main.rs src/lib.rs && \
+    cargo build --locked --release --target "$TARGET" && \
+    cp "target/$TARGET/release/enroll" /usr/local/bin/enroll
+
+# Final minimal image, one per TARGETPLATFORM: the static binary alone
+# (no shell, no libs; .github/ci/enroll-image.sh checks it).
+FROM scratch
+
+COPY --from=build /usr/local/bin/enroll /usr/local/bin/enroll
+
+# `docker compose exec enroll enroll invite …` finds the binary by name.
+ENV PATH=/usr/local/bin
 # Non-root. Reads only /run/secrets/portcullis-enroll/{role-id,secret-id},
 # which ./portcullis vault init makes group 10002, mode 0640 (dir 0750).
 USER 10002:10002
 EXPOSE 8443
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
-  CMD wget -q -O /dev/null http://127.0.0.1:8443/healthz || exit 1
+# No HEALTHCHECK: compose and the chart run `enroll healthcheck` (D11).
 ENTRYPOINT ["enroll"]

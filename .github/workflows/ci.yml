@@ -128,7 +128,7 @@ env:
   COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
   VAULT_ADDR: http://127.0.0.1:8200
   TRAEFIK_IP: 172.31.250.2
-  # Go toolchain for the enroll, domains and mcp-gate unit tests (same as their Dockerfiles' golang image).
+  # Go toolchain for the enroll (the Go oracle), domains and mcp-gate unit tests (domains / mcp-gate: their Dockerfiles' golang image).
   GO_VERSION: 1.27.4
   # The domains service's records point here in CI: no public-IP detection
   # on the runners (./portcullis up uses these instead).
@@ -904,7 +904,7 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # The Rust enroll beside the Go one until the cut-over (plan 2026-12-22-rust-enroll).
+  # The Rust enroll (plan 2026-12-22-rust-enroll; the image compose builds since the cut-over).
   enroll-rust:
     needs: jobs-input
     if: >-
@@ -1005,9 +1005,8 @@ jobs:
             || { echo "::error::tests/live_ssh_vault.rs didn't run against the Vault"; exit 1; }
       - name: rust-toolchains-match.sh, gocompat-copies.sh, porting-go-tests.sh enroll
         run: bash .github/ci/rust-toolchains-match.sh && bash .github/ci/gocompat-copies.sh && bash .github/ci/porting-go-tests.sh enroll
-      # enroll/ is also the Go image's context: Dockerfile.rust.dockerignore.
-      - name: Build Docker image (Dockerfile.rust)
-        run: docker build -f enroll/Dockerfile.rust -t portcullis-enroll:rust-test enroll
+      - name: Build Docker image
+        run: docker build -t portcullis-enroll:rust-test enroll
       - name: The image has User 10002:10002, Entrypoint ["enroll"], PATH, 8443, no HEALTHCHECK, only /usr/local/bin/enroll
         run: bash .github/ci/enroll-image.sh portcullis-enroll:rust-test
       - name: enroll-image.sh refuses a binary carrying a test-hook name (tests/test_enroll_image.sh)
@@ -1254,8 +1253,10 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=enroll,mode=max' || '' }}
+          # The Rust enroll (enroll/Dockerfile): scope keyed on Cargo.lock
+          # like group-gate's, written by push runs on main only.
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,scope=enroll-rust-{0},mode=max', hashFiles('enroll/Cargo.lock')) || '' }}
       # The Rust gate (group-gate/Dockerfile): its layer cache scope is keyed
       # on Cargo.lock (the dependency layer is reused until the lock moves),
       # written by push runs on main only; every other job reads it.
@@ -2474,7 +2475,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           # build-and-test writes the (identical) cache on main.
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
@@ -2801,7 +2802,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -3171,7 +3172,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -3541,7 +3542,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -3916,7 +3917,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -4221,7 +4222,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -4547,7 +4548,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -4842,7 +4843,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -5124,7 +5125,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -5963,7 +5964,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -6210,7 +6211,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=enroll
+          cache-from: type=gha,scope=enroll-rust-${{ hashFiles('enroll/Cargo.lock') }}
           cache-to: ""
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15

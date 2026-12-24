@@ -1777,37 +1777,48 @@ expect_eq "the python3-in-the-gate-image guard catches multi-line forms (shell, 
 # argv lists — over the CLI, CI, the chart, kube/, monitoring/, compose and
 # every test but this file and test_shell_libs.sh (their fixtures). The
 # admission probe pod is named like the gate on purpose (it tests the exec
-# guard with the Hub's own binary): reviewed, the only exception.
-gg_exec_cmds() {
-  python3 - "$1" <<'PY'
+# guard with the Hub's own binary): reviewed, the only exception. The same
+# guard holds enroll (svc_exec_cmds <root> enroll): its image is the Rust
+# binary alone in scratch too, so only `enroll …` (by name: ENV PATH) or
+# /usr/local/bin/enroll is ever exec'd into it — never wget, cat or sh.
+gg_exec_cmds() { svc_exec_cmds "$1" group-gate; }
+svc_exec_cmds() {
+  python3 - "$1" "$2" <<'PY'
 import os, re, subprocess, sys
-root = sys.argv[1]
+root, svc = sys.argv[1], sys.argv[2]
+# Per service: the commands allowed, the names after "<svc>-" that are
+# something else (files, other services), the exec-API pod name exempted.
+CFG = {
+    "group-gate": ({"/usr/local/bin/group-gate"}, r'-map|-data|-policy', r'group-gate-portcullis-admission-probe/'),
+    "enroll": ({"enroll", "/usr/local/bin/enroll"}, r'-go\b', None),
+}
+ALLOWED, NOTAFTER, APISKIP = CFG[svc]
+S = re.escape(svc)
 dirs = ["scripts", "portcullis", ".github", "charts", "tests", "kube", "monitoring", "docker-compose.yml",
         "docker-compose.podman.yml", "docker-compose.podman-selinux.yml", "docker-compose.test.yml", "docker-compose.apps.yml"]
 SKIP = {"tests/test_cli.sh", "tests/test_shell_libs.sh", "tests/admission_vectors.json"}
-GATE = "/usr/local/bin/group-gate"
 # The gate as an exec target: group-gate, quoted or not, inside a container
 # / pod name (portcullis-group-gate-1, group-gate-0, component=group-gate)
 # or a kubectl <kind>/ reference (deploy/, deployment/, statefulset/, sts/,
 # pod/, po/, pods/group-gate…); never another path (/usr/local/bin/group-gate,
 # /group-gate-data) or another file (group-gate-map.conf).
 KIND = r'(?:(?<=\bdeploy/)|(?<=\bdeployment/)|(?<=\bstatefulset/)|(?<=\bsts/)|(?<=\bpod/)|(?<=\bpo/)|(?<=\bpods/))'
-GG = r'(?:(?<![\w/.])|' + KIND + r')group-gate(?![\w.]|-map|-data|-policy)'
+GG = r'(?:(?<![\w/.])|' + KIND + r')' + S + r'(?![\w.]|' + NOTAFTER + r')'
 TGT = r'["\']?[\w.${}:/=-]*' + GG + r'[\w.${}-]*["\']?'
 OPT = r'\s+-[\w-]+(?:=\S+|\s+(?!-)["\']?[^\s"\']+["\']?)?'
 ROPT = r'(?:\s+-i|\s+-T|\s+-e\s+\S+)*'
 PATS = [
     # rt_exec [-i] [-e NAME] <svc> [-e NAME] -- argv, and its two branches.
-    re.compile(r'\b(?:rt_exec|_rt[dk]_exec)\b' + ROPT + r'\s+["\']?group-gate["\']?' + ROPT + r'(?:\s+--)?\s+(\S+)'),
+    re.compile(r'\b(?:rt_exec|_rt[dk]_exec)\b' + ROPT + r'\s+["\']?' + S + r'["\']?' + ROPT + r'(?:\s+--)?\s+(\S+)'),
     # docker / podman / compose exec [options, with values] <container> argv.
     re.compile(r'\b(?:docker|podman|dc|compose)\s+(?:[^\n|;&]*?\s)?exec\b(?:' + OPT + r')*?\s+' + TGT + r'\s+(?!-)(\S+)'),
     # kubectl-style: exec … any group-gate reference (pod name, a <kind>/
     # reference, -c, a label selector) … -- argv.
     re.compile(r'\bexec\b(?:(?!\s--\s)[^\n|;&])*?' + GG + r'(?:(?!\s--\s)[^\n|;&])*?\s--\s+(\S+)'),
-    re.compile(r'pods/(?!group-gate-portcullis-admission-probe/)group-gate[^/\s]*/exec\?command=([^&"\s]+)'),
+    re.compile(r'pods/' + (r'(?!' + APISKIP + r')' if APISKIP else '') + S + r'[^/\s]*/exec\?command=([^&"\s]+)'),
     # argv lists: [..., "exec", ..., "group-gate…", ..., "--", "cmd"] and the
     # docker style ["exec", "-u", "0", "portcullis-group-gate-1", "cmd"].
-    re.compile(r'"exec"[^\n]*?"(?:deploy/)?group-gate[^"]*"[^\n]*?"--",\s*"([^"]+)"'),
+    re.compile(r'"exec"[^\n]*?"(?:deploy/)?' + S + r'[^"]*"[^\n]*?"--",\s*"([^"]+)"'),
     re.compile(r'"exec",\s*(?:"-[^"]*",\s*(?:"[^"-][^"]*",\s*)?)*"[^"]*' + GG + r'[^"]*",\s*"(?!-)([^"]+)"'),
 ]
 def logical(text, py):
@@ -1869,7 +1880,7 @@ for f in sorted(set(files)):
         for pat in PATS:
             for m in pat.finditer(line):
                 cmd = m.group(1).strip("'\"")
-                if cmd != GATE and cmd not in seen:
+                if cmd not in ALLOWED and cmd not in seen:
                     seen.append(cmd)
                     print(f"{f}:{n}: {cmd}")
 PY
@@ -1916,15 +1927,18 @@ expect_eq "the gate-exec guard catches kubectl <kind>/group-gate targets (deploy
 # R2: the gate's healthcheck is the binary's own probe, in compose and the
 # chart alike (k8s_parity holds the chart to compose's probe); no python3
 # or shell probe for group-gate in any compose file or the chart template.
-gg_health() {
-  python3 - "$1" <<'PY'
+# enroll likewise (svc_health <root> enroll, D11): its scratch image has no
+# wget, so compose and the chart run `/usr/local/bin/enroll healthcheck`.
+gg_health() { svc_health "$1" group-gate; }
+svc_health() {
+  python3 - "$1" "$2" <<'PY'
 import glob, os, re, sys
-root = sys.argv[1]
+root, svc = sys.argv[1], sys.argv[2]
 out = []
-want = 'test: ["CMD", "/usr/local/bin/group-gate", "healthcheck"]'
+want = f'test: ["CMD", "/usr/local/bin/{svc}", "healthcheck"]'
 for f in sorted(glob.glob(os.path.join(root, "docker-compose*.yml"))):
     text = open(f, encoding="utf-8").read()
-    m = re.search(r'^  group-gate:\n(.*?)(?=^  \S|\Z)', text, re.S | re.M)
+    m = re.search(r'^  ' + re.escape(svc) + r':\n(.*?)(?=^  \S|\Z)', text, re.S | re.M)
     if not m:
         continue
     block, name = m.group(1), os.path.basename(f)
@@ -1937,17 +1951,17 @@ for f in sorted(glob.glob(os.path.join(root, "docker-compose*.yml"))):
     for l in block.split("\n"):
         if l.lstrip().startswith("#"):
             continue
-        # A shell / python3 probe, or the check switched off (disable: true,
+        # A shell / python3 / wget probe, or the check switched off (disable: true,
         # test: ["NONE"]) in any file, overlays included.
-        if re.search(r'python3|CMD-SHELL|\bdisable\s*:|["\']?NONE["\']?\s*[\]},]', l):
+        if re.search(r'python3|\bwget\b|CMD-SHELL|\bdisable\s*:|["\']?NONE["\']?\s*[\]},]', l):
             out.append(f"{name}: {l.strip()}")
-chart = os.path.join(root, "charts/portcullis/templates/group-gate.yaml")
+chart = os.path.join(root, f"charts/portcullis/templates/{svc}.yaml")
 text = open(chart, encoding="utf-8").read() if os.path.isfile(chart) else ""
-if '"health" (dict "test" (list "/usr/local/bin/group-gate" "healthcheck")' not in text:
-    out.append("group-gate.yaml: no binary health probe")
+if f'"health" (dict "test" (list "/usr/local/bin/{svc}" "healthcheck")' not in text:
+    out.append(f"{svc}.yaml: no binary health probe")
 for l in text.split("\n"):
-    if "python3" in l and not l.lstrip().startswith("#"):
-        out.append(f"group-gate.yaml: {l.strip()}")
+    if re.search(r'python3|\bwget\b', l) and not l.lstrip().startswith("#"):
+        out.append(f"{svc}.yaml: {l.strip()}")
 print("\n".join(out))
 PY
 }
@@ -1961,6 +1975,29 @@ printf '  group-gate:\n    healthcheck:\n      disable: true\n' > "$GGH/docker-c
 printf '  group-gate:\n    healthcheck: {test: ["NONE"]}\n' > "$GGH/docker-compose.test.yml"
 expect_eq "the healthcheck check bites: a shell / python3 probe in compose, overlay overrides, disable: true, test NONE, the chart" \
   "$(gg_health "$GGH" | cut -d: -f1 | paste -sd' ' -)" "docker-compose.podman-selinux.yml docker-compose.podman.yml docker-compose.podman.yml docker-compose.test.yml docker-compose.test.yml docker-compose.yml docker-compose.yml group-gate.yaml group-gate.yaml"
+# enroll (Rust stage 2): the scratch image runs nothing but its binary —
+# `enroll invite …` (ENTRYPOINT ["enroll"], PATH=/usr/local/bin) or
+# `enroll healthcheck`; reads that used `exec enroll wget` go through a
+# pinned curl container on the portcullis network instead.
+expect_eq "only enroll / /usr/local/bin/enroll is ever exec'd into enroll (scratch image: no shell, wget, cat)" \
+  "$(svc_exec_cmds "$ROOT_DIR" enroll)" ""
+ENE="$WORK/enexec"; mkdir -p "$ENE/scripts" "$ENE/.github/ci" "$ENE/tests/e2e"
+{
+  printf '%s\n' 'docker compose exec -T enroll wget -q -O - http://127.0.0.1:8445/oidc/jwks' 'rt_exec enroll -- cat /etc/group-gate/map.conf'
+  printf '%s\n' 'rt_exec enroll -- enroll invite alice' 'dc exec -T enroll /usr/local/bin/enroll healthcheck' 'docker exec portcullis-enroll-1 sh -c x'
+  printf '%s\n' 'kube_ctl -n "$ns" exec deploy/enroll -c enroll -- wget -q x' 'kubectl exec deploy/enroll -- enroll invite bob'
+  printf '%s\n' 'exec python3 -I .github/ci/enroll-diff-merge.py --out enroll-diff-export.json.gz' 'docker compose exec -T enroll-go wget -q x' 'dc exec -T hub cat /run/secrets/portcullis-enroll/x'
+} > "$ENE/.github/ci/a.sh"
+printf 'K("-n", NS, "exec", "deploy/enroll", "-c", "enroll", "--", "cat", "/x")\ndexec("web-1", "portcullis", "host", "enroll", "--service", "none")\n' > "$ENE/tests/e2e/b.py"
+expect_eq "the enroll-exec guard catches wget / cat / sh in compose, docker, rt_exec, kubectl and argv lists (not enroll …, enroll-go, enroll-diff, the portcullis CLI's enroll verb)" \
+  "$(svc_exec_cmds "$ENE" enroll | paste -sd' ' -)" ".github/ci/a.sh:1: wget .github/ci/a.sh:2: cat .github/ci/a.sh:5: sh .github/ci/a.sh:6: wget tests/e2e/b.py:1: cat"
+expect_eq "enroll's healthcheck is exactly [CMD, /usr/local/bin/enroll, healthcheck] in compose and the chart, no wget / shell probe" \
+  "$(svc_health "$ROOT_DIR" enroll)" ""
+ENH="$WORK/enhealth"; mkdir -p "$ENH/charts/portcullis/templates"
+printf '  enroll:\n    healthcheck:\n      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8443/healthz"]\n  hub:\n    image: x\n' > "$ENH/docker-compose.yml"
+printf '{{- "health" (dict "test" (list "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:8443/healthz")) }}\n' > "$ENH/charts/portcullis/templates/enroll.yaml"
+expect_eq "the enroll healthcheck check bites: a wget probe in compose and the chart" \
+  "$(svc_health "$ENH" enroll | cut -d: -f1 | paste -sd' ' -)" "docker-compose.yml docker-compose.yml enroll.yaml enroll.yaml"
 expect_eq "the python helpers' images: _py_image names the pyhelper service, every helper pod's python3 is _kube_image_of pyhelper" \
   "$(sed -n '/^_py_image() {/,/^}/p' "$ROOT_DIR/scripts/lib/backup.sh" | grep -c '_svc_image pyhelper'):$(cat "$ROOT_DIR"/scripts/lib/*.sh | grep -o '_kube_image_of pyhelper' | wc -l | tr -d ' ')" "1:5"
 expect_eq "CORE_SERVICE_NAMES has pyhelper" \

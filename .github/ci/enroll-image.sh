@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # enroll-image.sh <image> — the built Rust enroll image (enroll/
-# Dockerfile.rust) has Config.User = 10002:10002, Config.Entrypoint =
+# Dockerfile) has Config.User = 10002:10002, Config.Entrypoint =
 # ["enroll"], Config.Env = exactly ["PATH=/usr/local/bin"], port 8443
 # exposed, no HEALTHCHECK (compose and the chart run `enroll healthcheck`,
 # D11), and its layers hold exactly one file, /usr/local/bin/enroll (a
