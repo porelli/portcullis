@@ -60,7 +60,8 @@ pub mod test_hooks {
                     h.update(&self.key[..]);
                     h.update(self.counter.to_be_bytes());
                     self.counter = self.counter.wrapping_add(1);
-                    let block: [u8; 32] = h.finalize().into();
+                    // Wiped on drop, as the key and `left` are.
+                    let block: Zeroizing<[u8; 32]> = Zeroizing::new(h.finalize().into());
                     self.left = Zeroizing::new(block.iter().rev().copied().collect());
                 }
                 *b = self.left.pop().unwrap_or(0);

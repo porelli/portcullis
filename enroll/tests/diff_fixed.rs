@@ -33,14 +33,22 @@
 //! bytes and the recorded clock). Secret scan: no RDSECRET marker (raw,
 //! hex, base64 / base64url) in any log line or answer.
 //!
-//! `tests/vectors/diff_fixed.json` is the export of the last green CI run
-//! of the harness against Go; Task 22 commits it and pins its run id and
-//! counts in `PINNED`. Until then the replay SKIPS (printing why). A local
-//! or fresh export: `ENROLL_DIFF_FIXED=<file> cargo test --features
-//! diffharness --test diff_fixed` (PINNED not checked; CI's enroll-diff
-//! job replays its own run's export that way).
+//! Also exactly: each id_token's sha256 per occurrence (the export's
+//! `id_tokens`), each verifying ES256 against the replayed JWKS; in proxy
+//! scenarios the framing digits and every Content-Length as sent (the
+//! export's `exact`; the bound transcript has `N` / `${LEN}`). The recorded
+//! `rust` keys must be exactly the known set (an unknown one fails).
+//!
+//! `tests/vectors/diff_fixed.json.gz` is the (merged) export of the last
+//! green CI run of the harness against Go; Task 22 commits it and pins its
+//! run id, counts and the sha256 of the .gz and of its JSON in `PINNED`.
+//! Until then the replay SKIPS (printing why) — in the default suite too:
+//! this file needs only `test-hooks`, which the tests always get. A local
+//! or fresh export (plain or gzipped): `ENROLL_DIFF_FIXED=<file> cargo test
+//! --test diff_fixed` (PINNED not checked; each CI enroll-diff leg replays
+//! its own partial export that way).
 
-#![cfg(feature = "diffharness")]
+#![cfg(feature = "test-hooks")]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -73,12 +81,53 @@ use replay::ldap::{directory_of, ReplayLdap};
 use replay::vault::{fill, stand_in, Planned, ReplayVault};
 use replay::{latin1, latin1_bytes, py_json_compact, py_json_sorted};
 
-/// The committed export.
-const EXPORT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/diff_fixed.json");
+/// The committed export (gzip -9 of the merged JSON).
+const EXPORT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vectors/diff_fixed.json.gz"
+);
 
-/// TODO(Task 22): the committed export's (CI run id, scenario count, step
-/// count), set with the file. `None` = no export committed yet.
-const PINNED: Option<(&str, usize, usize)> = None;
+/// What `PINNED` pins of the committed export.
+struct Pinned {
+    run_id: &'static str,
+    scenarios: usize,
+    steps: usize,
+    /// sha256 of the committed .gz file's bytes.
+    gz_sha256: &'static str,
+    /// sha256 of its decompressed JSON.
+    json_sha256: &'static str,
+}
+
+/// TODO(Task 22): the committed export's pin, set with the file. `None` =
+/// no export committed yet.
+const PINNED: Option<Pinned> = None;
+
+/// The decompressed export's cap (main's ruling for Task 22): past it the
+/// replay fails, naming the cap.
+const EXPORT_CAP: u64 = 512 * 1024 * 1024;
+
+/// The recorded `rust` keys of a step (run.py `export_step`): exactly
+/// these, an unknown or missing one is a difference.
+const RUST_KEYS: [&str; 18] = [
+    "status",
+    "heads",
+    "headers",
+    "body",
+    "framing",
+    "end",
+    "extra",
+    "shapes",
+    "transcript",
+    "logs",
+    "exit",
+    "state",
+    "vtimes",
+    "cli",
+    "captured",
+    "id_tokens",
+    "checks",
+    "exact",
+];
 
 const EXPORT_VERSION: u64 = 1;
 
@@ -120,6 +169,7 @@ const FIX: [(&str, &str); 10] = [
     ),
 ];
 const KC_TOKEN: &str = "kc-access-RDSECRET6";
+const KC_SECRET: &str = "0123456789abcdef0123456789abcdef-kc-RDSECRET4";
 const DOMAIN: &str = "example.org";
 const BASE_DN: &str = "dc=portcullis,dc=local";
 const BIND_DN: &str = "uid=admin,ou=people,dc=portcullis,dc=local";
@@ -142,11 +192,67 @@ fn fix(name: &str) -> &'static str {
         .unwrap()
 }
 
+/// run.py `fix_refs` undone: a set-up's `${FIX:NAME}` (a secret file's
+/// content, an env value) as the fixture secret.
+fn fill_fix(s: &str) -> String {
+    let mut out = s.to_string();
+    for (name, value) in FIX {
+        out = out.replace(&format!("${{FIX:{name}}}"), value);
+    }
+    out
+}
+
 fn sha_hex(s: &str) -> String {
-    Sha256::digest(s.as_bytes())
+    sha_bytes(s.as_bytes())
+}
+
+fn sha_bytes(b: &[u8]) -> String {
+    Sha256::digest(b)
         .iter()
-        .map(|b| format!("{b:02x}"))
+        .map(|x| format!("{x:02x}"))
         .collect()
+}
+
+/// An ES256 compact JWS verified against a JWKS document (run.py
+/// `jwks_verify`: the one key of the token's kid, EC / P-256 / ES256).
+fn es256_verify(jwks: &Value, token: &str) -> Result<(), String> {
+    use p256::ecdsa::signature::Verifier;
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 {
+        return Err(format!("{} segments", parts.len()));
+    }
+    let d = |s: &str| {
+        enroll::gocompat::base64::raw_url_decode(s.as_bytes())
+            .map_err(|_| "not base64url".to_string())
+    };
+    let hdr: Value = serde_json::from_slice(&d(parts[0])?).map_err(|e| e.to_string())?;
+    let kid = hdr["kid"].as_str().ok_or("no kid")?;
+    let keys: Vec<&Value> = jwks["keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|k| k["kid"].as_str() == Some(kid))
+        .collect();
+    let [k] = keys[..] else {
+        return Err(format!("{} keys with the token's kid", keys.len()));
+    };
+    if (k["kty"].as_str(), k["crv"].as_str(), k["alg"].as_str())
+        != (Some("EC"), Some("P-256"), Some("ES256"))
+    {
+        return Err("not an ES256 key".into());
+    }
+    let (x, y) = (
+        d(k["x"].as_str().unwrap_or(""))?,
+        d(k["y"].as_str().unwrap_or(""))?,
+    );
+    if x.len() != 32 || y.len() != 32 {
+        return Err("key coordinates".into());
+    }
+    let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(&[&[4u8][..], &x, &y].concat())
+        .map_err(|e| e.to_string())?;
+    let sig = p256::ecdsa::Signature::from_slice(&d(parts[2])?).map_err(|e| e.to_string())?;
+    vk.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
+        .map_err(|_| "the signature doesn't verify".to_string())
 }
 
 // ── fixtures.py's HTTP client ──────────────────────────────────────────
@@ -685,10 +791,7 @@ fn env_for(work: &Path, extra: &Value) -> HashMap<String, Vec<u8>> {
                     env.remove(k);
                 }
                 v => {
-                    env.insert(
-                        k.clone(),
-                        text_of(v).chars().collect::<String>().into_bytes(),
-                    );
+                    env.insert(k.clone(), fill_fix(&text_of(v)).into_bytes());
                 }
             }
         }
@@ -732,7 +835,7 @@ fn write_files(work: &Path, role_id: &str, secret_id: &str, files: &Value) {
                     base.remove(k);
                 }
                 Value::String(s) => {
-                    base.insert(k.clone(), s.clone().into_bytes());
+                    base.insert(k.clone(), fill_fix(s).into_bytes());
                 }
                 o => {
                     base.insert(k.clone(), hex::decode(o["hex"].as_str().unwrap()).unwrap());
@@ -781,6 +884,11 @@ struct Run<'a> {
     forms: &'a [Vec<u8>],
     problems: Vec<String>,
     raw_answers: Vec<Vec<u8>>,
+    /// The Vault requests' Content-Length values as sent, since the last
+    /// `take_vcl` (run.py `transcripts`' exact).
+    vcl: Vec<Value>,
+    /// This server's JWKS (GET /oidc/jwks out of band, once).
+    jwks: Option<Value>,
 }
 
 impl Run<'_> {
@@ -853,6 +961,13 @@ impl Run<'_> {
     fn transcripts(&mut self) -> Value {
         let mut vault = Vec::new();
         for e in self.fakes.vault.http.take() {
+            self.vcl.push(json!(e
+                .req
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()));
             let (heads, _) = if e.resp.is_empty() {
                 (Vec::new(), Vec::new())
             } else {
@@ -904,7 +1019,7 @@ impl Run<'_> {
         }
         let mut kcs = Vec::new();
         for e in self.fakes.kc.http.take() {
-            let mut r = kc::record(&e, KC_TOKEN);
+            let mut r = kc::record(&e, KC_TOKEN, KC_SECRET);
             r.insert("conn", json!(self.conns[2].id(e.conn)));
             let t = self.binder.text(r["target"].as_str().unwrap());
             r.insert("target", json!(t));
@@ -962,8 +1077,116 @@ impl Run<'_> {
         }
     }
 
+    /// run.py's `exact` of a step: a proxy scenario's framing digits and
+    /// Content-Lengths as sent (`framing` / `content_length` per head of
+    /// the answer, None for the start, the stop and a CLI step), every
+    /// Vault request's; None in a script scenario.
+    fn exact(&mut self, answer: Option<&[u8]>, head: bool) -> Value {
+        let vcl = std::mem::take(&mut self.vcl);
+        if !self.binder.vault_times {
+            return Value::Null;
+        }
+        let (framing, cl) = match answer {
+            None => (Value::Null, Value::Null),
+            Some(raw) => {
+                let parsed = if raw.is_empty() {
+                    Vec::new()
+                } else {
+                    parse_answers(raw, head).0
+                };
+                (
+                    json!(parsed.iter().map(|h| h.framing.clone()).collect::<Vec<_>>()),
+                    json!(parsed
+                        .iter()
+                        .map(|h| h
+                            .headers
+                            .iter()
+                            .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                            .map(|(_, v)| v.clone())
+                            .collect::<Vec<_>>())
+                        .collect::<Vec<_>>()),
+                )
+            }
+        };
+        json!({"framing": framing, "content_length": cl, "vault_content_length": vcl})
+    }
+
+    /// This server's JWKS, fetched once per scenario (run.py: no side
+    /// effect, no log line).
+    fn jwks(&mut self) -> Value {
+        if self.jwks.is_none() {
+            let (raw, _) = exchange(
+                8445,
+                b"GET /oidc/jwks HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n\r\n",
+                10.0,
+                false,
+            );
+            let body = parse_answers(&raw, false)
+                .0
+                .last()
+                .map(|h| h.body.clone())
+                .unwrap_or_default();
+            self.jwks = Some(serde_json::from_slice(&body).unwrap_or(Value::Null));
+        }
+        self.jwks.clone().unwrap()
+    }
+
+    /// The answer's raw id_tokens (run.py: JSON_FIELD_RE over the latin-1
+    /// answer, in order): each must verify ES256 against this replay's own
+    /// JWKS; their sha256s in order (compared with the export's).
+    fn id_tokens(&mut self, step: &str, raw: &[u8]) -> Value {
+        let toks: Vec<String> =
+            replay::binder::json_fields(&latin1(raw).chars().collect::<Vec<_>>())
+                .into_iter()
+                .filter(|(n, v)| n == "id_token" && !v.is_empty())
+                .map(|(_, v)| v)
+                .collect();
+        if !toks.is_empty() {
+            let jwks = self.jwks();
+            for (i, t) in toks.iter().enumerate() {
+                if let Err(e) = es256_verify(&jwks, t) {
+                    self.problems.push(format!(
+                        "{}/{step}: id_token {} doesn't verify with the replayed JWKS: {e}",
+                        self.name,
+                        i + 1
+                    ));
+                }
+            }
+        }
+        json!(toks.iter().map(|t| sha_hex(t)).collect::<Vec<_>>())
+    }
+
     /// One recorded step's comparison.
     fn compare(&mut self, step: &str, want: &Value, got: &Value) {
+        if let Err((known, keys)) = rust_keys(want) {
+            self.fail(
+                step,
+                "the recorded keys (an unknown or missing one)",
+                &known,
+                &keys,
+            );
+        }
+        // The checks: a recorded id_token check must have verified (the
+        // replay verifies its own tokens itself: id_tokens); a .p12's bytes
+        // are its ${P12<n>} binding's sha256.
+        if let Some(t) = want["checks"].get("id_token") {
+            if t.get("verifies") != Some(&Value::Bool(true)) {
+                self.fail(
+                    step,
+                    "the recorded id_token check",
+                    &json!({"verifies": true}),
+                    t,
+                );
+            }
+            if want["id_tokens"].as_array().is_none_or(Vec::is_empty) {
+                self.fail(
+                    step,
+                    "id_tokens (a checked id_token)",
+                    &json!(["…"]),
+                    &want["id_tokens"],
+                );
+            }
+        }
         for k in [
             "status",
             "heads",
@@ -979,6 +1202,8 @@ impl Run<'_> {
             "cli",
             "captured",
             "vtimes",
+            "id_tokens",
+            "exact",
         ] {
             let (w, g) = (
                 want.get(k).unwrap_or(&Value::Null),
@@ -1019,6 +1244,30 @@ impl Run<'_> {
             self.fail(step, "the new PEM placeholders", &json!(ws), &json!(gs));
         }
     }
+}
+
+/// The recorded `rust` object's keys are exactly RUST_KEYS: Err((known,
+/// recorded)) otherwise.
+fn rust_keys(want: &Value) -> Result<(), (Value, Value)> {
+    let keys: BTreeSet<&str> = want
+        .as_object()
+        .map(|m| m.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let known: BTreeSet<&str> = RUST_KEYS.into_iter().collect();
+    if keys == known {
+        Ok(())
+    } else {
+        Err((json!(known), json!(keys)))
+    }
+}
+
+/// A scenario's work dir: its name hashed (a name with "/" would nest).
+fn work_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "enroll-replay-{}-{}",
+        std::process::id(),
+        &sha_hex(name)[..16]
+    ))
 }
 
 /// run.py's `ldap_by_conn`: an LDAP transcript as [[conn, [its records]]]
@@ -1198,7 +1447,9 @@ fn run_cli(args: Vec<Vec<u8>>, timeout: f64) -> (Value, Vec<u8>, Vec<u8>) {
 fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<String> {
     let name = scen["name"].as_str().unwrap().to_string();
     let setup = &scen["setup"];
-    let work = std::env::temp_dir().join(format!("enroll-replay-{}-{name}", std::process::id()));
+    // The name hashed: a name with "/" (cert_api_sweep:/internal/...) would
+    // make nested dirs remove_dir_all leaves behind.
+    let work = work_dir(&name);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
     // A proxy run's AppRole ids were its dev Vault's (never exported):
@@ -1227,6 +1478,11 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         .collect();
     fixed.push(("ROLE_ID".into(), role_id.clone()));
     fixed.push(("SECRET_ID".into(), secret_id.clone()));
+    // run.py `prebound`: a proxy scenario's own UUIDs and SSH keys, bound
+    // by value up front.
+    for (k, v) in scen["prebound"].as_object().into_iter().flatten() {
+        fixed.push((k.clone(), v.as_str().unwrap().to_string()));
+    }
     let fakes = Fakes {
         vault: ReplayVault::start(VAULT_PORT),
         ldap: ReplayLdap::start(
@@ -1235,7 +1491,7 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
             fix("LDAP_PW").as_bytes(),
             BASE_DN.as_bytes(),
         ),
-        kc: ReplayKeycloak::start(KC_PORT, KC_TOKEN),
+        kc: ReplayKeycloak::start(KC_PORT, KC_TOKEN, KC_SECRET),
     };
     configure(&fakes, setup, false);
     let logs = Sink(Arc::new(Mutex::new(Vec::new())));
@@ -1256,6 +1512,8 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         forms,
         problems: Vec::new(),
         raw_answers: Vec::new(),
+        vcl: Vec::new(),
+        jwks: None,
     };
     let lens = scen["lens"].clone();
     let env = env_for(&work, &setup["env"]);
@@ -1314,9 +1572,10 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
     let t = run.transcripts();
     let raw = run.new_logs();
     let l = norm_logs(&raw, &mut run.binder);
+    let exact = run.exact(None, false);
     let got = json!({"status": 0, "heads": [], "headers": null, "body": null, "framing": null, "end": null,
         "extra": null, "transcript": t, "logs": l, "exit": null, "state": state, "shapes": run.binder.take_shapes(),
-        "vtimes": run.binder.take_vtimes(), "cli": null, "captured": null});
+        "vtimes": run.binder.take_vtimes(), "cli": null, "captured": null, "id_tokens": null, "exact": exact});
     run.compare("start", &start["rust"], &got);
 
     for rec in &steps[1..steps.len() - 1] {
@@ -1327,7 +1586,7 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
             let got = json!({"status": 0, "heads": [], "headers": null, "body": null, "framing": null,
                 "end": null, "extra": null, "transcript": {"vault": [], "ldap": [], "keycloak": []},
                 "logs": [], "exit": null, "state": null, "shapes": [], "vtimes": null, "cli": null,
-                "captured": null});
+                "captured": null, "id_tokens": null, "exact": null});
             run.compare(sname, &rec["rust"], &got);
             continue;
         }
@@ -1358,10 +1617,11 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
             let shapes = run.binder.take_shapes();
             let vtimes = run.binder.take_vtimes();
             let captured = run.binder.capture(since, &rec["capture"]);
+            let exact = run.exact(None, false);
             let got = json!({"status": null, "heads": [], "headers": null, "body": null, "framing": null,
                 "end": null, "extra": null, "transcript": t, "logs": logs, "exit": null, "state": null,
                 "shapes": shapes, "vtimes": vtimes, "captured": captured,
-                "cli": {"exit": code, "stdout": stdout, "stderr": stderr}});
+                "cli": {"exit": code, "stdout": stdout, "stderr": stderr}, "id_tokens": null, "exact": exact});
             run.compare(sname, &rec["rust"], &got);
             run.vault_left(sname, rec);
             continue;
@@ -1389,6 +1649,8 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         got["vtimes"] = json!(run.binder.take_vtimes());
         got["cli"] = Value::Null;
         got["captured"] = json!(run.binder.capture(since, &rec["capture"]));
+        got["exact"] = run.exact(Some(&raw), head);
+        got["id_tokens"] = run.id_tokens(sname, &raw);
         run.compare(sname, &rec["rust"], &got);
         run.vault_left(sname, rec);
     }
@@ -1404,13 +1666,14 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         b[run.mark.min(b.len())..].to_vec()
     };
     let l = norm_logs(&tail, &mut run.binder);
+    let exact = run.exact(None, false);
     // The exit status is the process's (SIGTERM's default action: -15; a
     // refused start: 1). In process there is no exit to observe: the
     // recorded one must be the one this start implies.
     let exit = if state == "ready" { -15 } else { 1 };
     let got = json!({"status": 0, "heads": [], "headers": null, "body": null, "framing": null, "end": null,
         "extra": null, "transcript": t, "logs": l, "exit": exit, "state": null, "shapes": run.binder.take_shapes(),
-        "vtimes": run.binder.take_vtimes(), "cli": null, "captured": null});
+        "vtimes": run.binder.take_vtimes(), "cli": null, "captured": null, "id_tokens": null, "exact": exact});
     run.compare("stop", &stop["rust"], &got);
 
     // Every bound value: sha256 equal; the opaque ones are this replay's
@@ -1477,15 +1740,44 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
     problems
 }
 
+/// An export file's (bytes, JSON text): a gzipped one (the committed
+/// diff_fixed.json.gz, a CI leg's) decompressed through `take(cap + 1)`,
+/// refused past `cap` bytes; a plain one as is (a local run's).
+fn load_export(path: &Path, cap: u64) -> Result<(Vec<u8>, String), String> {
+    let file = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !file.starts_with(&[0x1f, 0x8b]) {
+        let text =
+            String::from_utf8(file.clone()).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok((file, text));
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&file[..])
+        .take(cap + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("{}: gzip: {e}", path.display()))?;
+    if out.len() as u64 > cap {
+        return Err(format!(
+            "{}: decompresses past the {cap}-byte cap",
+            path.display()
+        ));
+    }
+    let text = String::from_utf8(out).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((file, text))
+}
+
 /// Replays a whole export: (scenarios, steps) replayed.
 fn replay(path: &Path) -> (usize, usize) {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let (_, text) = load_export(path, EXPORT_CAP).unwrap_or_else(|e| panic!("{e}"));
+    replay_text(&text)
+}
+
+fn replay_text(text: &str) -> (usize, usize) {
     let forms = marker_forms();
     assert!(
         !leaks(text.as_bytes(), &forms),
         "the export carries a secret marker"
     );
-    let doc: Value = serde_json::from_str(&text).unwrap();
+    let doc: Value = serde_json::from_str(text).unwrap();
     assert_eq!(
         doc["version"].as_u64(),
         Some(EXPORT_VERSION),
@@ -1632,6 +1924,146 @@ fn id_tokens_bind_per_occurrence() {
 }
 
 #[test]
+fn recorded_keys_are_exactly_the_known_set() {
+    let mut want: serde_json::Map<String, Value> = RUST_KEYS
+        .iter()
+        .map(|k| (k.to_string(), Value::Null))
+        .collect();
+    assert!(rust_keys(&Value::Object(want.clone())).is_ok());
+    want.insert("future_field".into(), json!(1));
+    assert!(
+        rust_keys(&Value::Object(want.clone())).is_err(),
+        "an unknown key"
+    );
+    want.remove("future_field");
+    want.remove("exact");
+    assert!(rust_keys(&Value::Object(want)).is_err(), "a missing key");
+}
+
+#[test]
+fn work_dirs_are_flat_whatever_the_name() {
+    let w = work_dir("cert_api_sweep:/internal/certificates/../x");
+    assert_eq!(w.parent(), Some(std::env::temp_dir().as_path()));
+    assert_ne!(w, work_dir("cert_api_sweep:/internal/certificates/../y"));
+}
+
+#[test]
+fn setup_fixture_references_are_filled() {
+    assert_eq!(
+        fill_fix("${FIX:API_SECRET}\n"),
+        format!("{}\n", fix("API_SECRET"))
+    );
+    assert_eq!(fill_fix("${FIX:API_SECRET_CUT}"), fix("API_SECRET_CUT"));
+    assert_eq!(fill_fix("plain"), "plain");
+}
+
+#[test]
+fn export_loader_decodes_gzip_within_the_cap_only() {
+    use std::io::Write as _;
+    let dir = std::env::temp_dir().join(format!("enroll-replay-loader-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = "{\"version\":1}".repeat(100);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    gz.write_all(json.as_bytes()).unwrap();
+    let gz = gz.finish().unwrap();
+    let (pg, pj) = (dir.join("e.json.gz"), dir.join("e.json"));
+    std::fs::write(&pg, &gz).unwrap();
+    std::fs::write(&pj, &json).unwrap();
+    let (bytes, text) = load_export(&pg, json.len() as u64).unwrap();
+    assert_eq!((bytes, text.as_str()), (gz.clone(), json.as_str()));
+    assert_eq!(load_export(&pj, 1).unwrap().1, json, "a plain file: as is");
+    let err = load_export(&pg, json.len() as u64 - 1).unwrap_err();
+    assert!(err.contains("past the") && err.contains("cap"), "{err}");
+    std::fs::write(&pg, &gz[..gz.len() / 2]).unwrap();
+    assert!(load_export(&pg, EXPORT_CAP).unwrap_err().contains("gzip"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn id_tokens_verify_against_the_jwks() {
+    use p256::ecdsa::signature::Signer;
+    let b64 = |b: &[u8]| enroll::gocompat::base64::url_nopad_encode(b);
+    let sk = p256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap();
+    let pt = sk.verifying_key().to_encoded_point(false);
+    let jwks = json!({"keys": [{"kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "k1", "use": "sig",
+        "x": b64(pt.x().unwrap()), "y": b64(pt.y().unwrap())}]});
+    let si = format!(
+        "{}.{}",
+        b64(br#"{"alg":"ES256","kid":"k1"}"#),
+        b64(br#"{"sub":"alice"}"#)
+    );
+    let sig: p256::ecdsa::Signature = sk.sign(si.as_bytes());
+    let tok = format!("{si}.{}", b64(&sig.to_bytes()));
+    assert_eq!(es256_verify(&jwks, &tok), Ok(()));
+    let other = format!(
+        "{}.{}.{}",
+        b64(br#"{"alg":"ES256","kid":"k1"}"#),
+        b64(br#"{"sub":"bob"}"#),
+        b64(&sig.to_bytes())
+    );
+    assert!(es256_verify(&jwks, &other).is_err(), "other claims");
+    let wrong_kid = format!(
+        "{}.{}.{}",
+        b64(br#"{"alg":"ES256","kid":"k2"}"#),
+        b64(br#"{"sub":"alice"}"#),
+        b64(&sig.to_bytes())
+    );
+    assert!(es256_verify(&jwks, &wrong_kid).is_err(), "another kid");
+    assert!(es256_verify(&json!({"keys": []}), &tok).is_err());
+}
+
+#[test]
+fn replay_keycloak_checks_the_client_credentials() {
+    use replay::http::RawReq;
+    let basic = |c: &str, s: &str| {
+        format!(
+            "Basic {}",
+            enroll::gocompat::base64::std_encode(format!("{c}:{s}").as_bytes())
+        )
+    };
+    let req = |auth: Option<String>, body: &str| RawReq {
+        method: "POST".into(),
+        target: kc::TOKEN.into(),
+        headers: auth
+            .map(|a| ("Authorization".to_string(), a))
+            .into_iter()
+            .chain([(
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            )])
+            .collect(),
+        body: body.as_bytes().to_vec(),
+    };
+    assert_eq!(
+        kc::credentials(
+            &req(Some(basic("portcullis-enroll", KC_SECRET)), ""),
+            KC_SECRET
+        ),
+        (Some(true), None)
+    );
+    assert_eq!(
+        kc::credentials(&req(Some(basic("portcullis-enroll", "x")), ""), KC_SECRET),
+        (Some(false), None)
+    );
+    assert_eq!(
+        kc::credentials(&req(Some(basic("other", KC_SECRET)), ""), KC_SECRET),
+        (Some(false), None)
+    );
+    assert_eq!(
+        kc::credentials(&req(None, &format!("client_secret={KC_SECRET}")), KC_SECRET),
+        (None, Some(true))
+    );
+    assert_eq!(
+        kc::credentials(&req(None, "client_secret=no"), KC_SECRET),
+        (None, Some(false))
+    );
+    assert_eq!(
+        kc::credentials(&req(None, "grant_type=x"), KC_SECRET),
+        (None, None)
+    );
+}
+
+#[test]
 fn replay_diff_fixed() {
     let _g = serial();
     if let Some(p) = std::env::var_os("ENROLL_DIFF_FIXED").filter(|p| !p.is_empty()) {
@@ -1643,14 +2075,28 @@ fn replay_diff_fixed() {
         println!("diff_fixed: SKIP: {EXPORT} is absent until Task 22 commits the harness's last green CI export (a local one: ENROLL_DIFF_FIXED=<file>)");
         return;
     }
-    let (run_id, scens, steps) = PINNED.expect(
-        "tests/vectors/diff_fixed.json exists: set PINNED to its run id and counts (Task 22)",
+    let pin = PINNED.as_ref().expect(
+        "tests/vectors/diff_fixed.json.gz exists: set PINNED to its run id, counts and sha256s (Task 22)",
     );
-    let doc: Value = serde_json::from_str(&std::fs::read_to_string(EXPORT).unwrap()).unwrap();
-    assert_eq!(doc["run_id"].as_str(), Some(run_id), "the export's run id");
-    let (s, n) = replay(Path::new(EXPORT));
-    assert_eq!((s, n), (scens, steps), "the pinned counts");
-    println!("diff_fixed: PASS, CI run {run_id}: {s} scenarios, {n} steps");
+    let (gz, text) = load_export(Path::new(EXPORT), EXPORT_CAP).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(sha_bytes(&gz), pin.gz_sha256, "the committed .gz's sha256");
+    assert_eq!(
+        sha_bytes(text.as_bytes()),
+        pin.json_sha256,
+        "its JSON's sha256"
+    );
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        doc["run_id"].as_str(),
+        Some(pin.run_id),
+        "the export's run id"
+    );
+    let (s, n) = replay_text(&text);
+    assert_eq!((s, n), (pin.scenarios, pin.steps), "the pinned counts");
+    println!(
+        "diff_fixed: PASS, CI run {}: {s} scenarios, {n} steps",
+        pin.run_id
+    );
 }
 
 /// PINNED and the file go together.

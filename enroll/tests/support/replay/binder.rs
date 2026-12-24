@@ -568,7 +568,7 @@ fn uuid_matches(s: &[char]) -> Vec<String> {
 }
 
 /// JSON_FIELD_RE's finditer: (name, value) pairs.
-fn json_fields(s: &[char]) -> Vec<(String, String)> {
+pub fn json_fields(s: &[char]) -> Vec<(String, String)> {
     json_field_spans(s)
         .into_iter()
         .map(|(n, v, _, _)| (n, v))

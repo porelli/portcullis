@@ -12,6 +12,53 @@ use super::{latin1, parse_qsl, py_json_compact};
 
 pub const REALM: &str = "/admin/realms/portcullis/users";
 pub const TOKEN: &str = "/realms/portcullis/protocol/openid-connect/token";
+pub const CLIENT_ID: &str = "portcullis-enroll";
+
+/// `urllib.parse.unquote_plus` (through `parse_qsl`'s own decoding).
+fn unquote_plus(s: &str) -> String {
+    parse_qsl(&format!("x={s}"))
+        .pop()
+        .map(|(_, v)| v)
+        .unwrap_or_default()
+}
+
+/// `credentials(req)`: (basic_auth_ok, client_secret_ok), whether the
+/// Basic auth / the form client_secret was the client's fixture
+/// credential; None when not sent.
+pub fn credentials(req: &RawReq, kc_secret: &str) -> (Option<bool>, Option<bool>) {
+    let auth = req.header("Authorization");
+    let basic = auth
+        .filter(|a| a.split(' ').next() == Some("Basic"))
+        .map(|a| {
+            let b64 = a.split_once(' ').map_or("", |(_, r)| r);
+            match enroll::gocompat::base64::std_decode(b64.as_bytes()) {
+                Ok(raw) => {
+                    let raw = latin1(&raw);
+                    match raw.split_once(':') {
+                        Some((cid, sec)) => {
+                            unquote_plus(cid) == CLIENT_ID && unquote_plus(sec) == kc_secret
+                        }
+                        None => false,
+                    }
+                }
+                Err(_) => false,
+            }
+        });
+    let form = if req
+        .header("Content-Type")
+        .is_some_and(|c| c.starts_with("application/x-www-form-urlencoded"))
+    {
+        let got: Vec<String> = parse_qsl(&latin1(&req.body))
+            .into_iter()
+            .filter(|(k, _)| k == "client_secret")
+            .map(|(_, v)| v)
+            .collect();
+        (!got.is_empty()).then(|| got.len() == 1 && got[0] == kc_secret)
+    } else {
+        None
+    };
+    (basic, form)
+}
 
 #[derive(Debug, Clone)]
 pub struct User {
@@ -61,7 +108,7 @@ fn answer(status: u16, reason: &str, body: &str) -> Out {
     }
 }
 
-fn handle(realm: &Mutex<Realm>, req: &RawReq, kc_token: &str) -> Out {
+fn handle(realm: &Mutex<Realm>, req: &RawReq, kc_token: &str, kc_secret: &str) -> Out {
     let mode = realm.lock().unwrap().mode.clone();
     if mode == "down" {
         return Out {
@@ -74,6 +121,16 @@ fn handle(realm: &Mutex<Realm>, req: &RawReq, kc_token: &str) -> Out {
     }
     let (path, q) = req.target.split_once('?').unwrap_or((&req.target, ""));
     if req.method == "POST" && path == TOKEN {
+        let (basic, form) = credentials(req, kc_secret);
+        if !basic.or(form).unwrap_or(false) {
+            // Keycloak 26's answer to a wrong or missing client credential.
+            return answer(
+                401,
+                "Unauthorized",
+                &py_json_compact(&json!({"error": "unauthorized_client",
+                    "error_description": "Invalid client or Invalid client credentials"})),
+            );
+        }
         if mode == "token_401" {
             return answer(
                 401,
@@ -212,14 +269,14 @@ fn handle(realm: &Mutex<Realm>, req: &RawReq, kc_token: &str) -> Out {
 }
 
 impl ReplayKeycloak {
-    pub fn start(port: u16, kc_token: &'static str) -> ReplayKeycloak {
+    pub fn start(port: u16, kc_token: &'static str, kc_secret: &'static str) -> ReplayKeycloak {
         let realm = Arc::new(Mutex::new(Realm {
             mode: "ok".into(),
             users: default_users(),
             expires_in: json!(300),
         }));
         let r = realm.clone();
-        let h: Handler = Arc::new(move |req| handle(&r, req, kc_token));
+        let h: Handler = Arc::new(move |req| handle(&r, req, kc_token, kc_secret));
         ReplayKeycloak {
             http: HttpFake::start(port, h),
             realm,
@@ -265,8 +322,9 @@ impl ReplayKeycloak {
 }
 
 /// `record(entry)` (before run.py binds its target and body).
-pub fn record(e: &Entry, kc_token: &str) -> BTreeMap<&'static str, Value> {
+pub fn record(e: &Entry, kc_token: &str, kc_secret: &str) -> BTreeMap<&'static str, Value> {
     let req = &e.req;
+    let (basic, form) = credentials(req, kc_secret);
     let auth = req.header("Authorization");
     let scheme = auth.map(|a| a.split(' ').next().unwrap_or("").to_string());
     let ct = req.header("Content-Type");
@@ -299,8 +357,10 @@ pub fn record(e: &Entry, kc_token: &str) -> BTreeMap<&'static str, Value> {
         ("auth", json!(scheme)),
         (
             "auth_ok",
-            json!(auth.is_some_and(|a| a.contains(kc_token) || scheme.as_deref() == Some("Basic"))),
+            json!(auth == Some(format!("Bearer {kc_token}").as_str()) || basic == Some(true)),
         ),
+        ("basic_auth_ok", json!(basic)),
+        ("client_secret_ok", json!(form)),
         (
             "headers",
             json!(req
