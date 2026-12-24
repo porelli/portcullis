@@ -61,13 +61,16 @@ pub const RECHECK_EVERY: Duration = Duration::from_secs(2);
 /// The people role's tick (Go `role.Run(ctx, time.Second)`).
 pub const TICK_EVERY: Duration = Duration::from_secs(1);
 
-/// The run's seams: Go's `clockNow`, `status.Interval` and the watcher's
-/// poll.
+/// The run's seams: Go's `clockNow`, `status.Interval`, the watcher's
+/// poll and the vpn.json parser's clock (Go's `vpndoc.clock`: `time.Now`,
+/// diffharness.go's file clock; the replay of tests/diff_fixed.rs gives
+/// it the recorded clock).
 #[derive(Clone)]
 pub struct Hooks {
     pub now: Clock,
     pub status_every: Duration,
     pub watch_every: Duration,
+    pub watch_now: Clock,
 }
 
 impl std::fmt::Debug for Hooks {
@@ -80,12 +83,13 @@ impl std::fmt::Debug for Hooks {
 }
 
 impl Hooks {
-    /// Go's: `clockNow`, 10 s, 2 s.
+    /// Go's: `clockNow`, 10 s, 2 s, `vpndoc.clock`.
     pub fn production() -> Hooks {
         Hooks {
             now: Arc::new(crate::clock::now),
             status_every: status::INTERVAL,
             watch_every: WATCH_EVERY,
+            watch_now: Arc::new(watch_now),
         }
     }
 }
@@ -153,6 +157,20 @@ impl std::fmt::Debug for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("State").finish_non_exhaustive()
     }
+}
+
+/// The vpn.json watcher's clock: Go's `vpndoc.clock`, `time.Now` in
+/// production and the file clock under `-tags diffharness`
+/// (diffharness.go's `vpndoc.SetClock(diffClock)`).
+#[cfg(not(feature = "diffharness"))]
+fn watch_now() -> SystemTime {
+    SystemTime::now()
+}
+
+/// The vpn.json watcher's clock under `diffharness`: the file clock.
+#[cfg(feature = "diffharness")]
+fn watch_now() -> SystemTime {
+    crate::clock::now()
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -656,9 +674,11 @@ async fn run(st: State, l: Listeners) {
                         path: PathBuf::from(&st.0.cfg.vpn_file),
                         every: st.0.hooks.watch_every,
                     };
-                    // Go's vpndoc.Load reads time.Now, not clockNow.
-                    w.run(SystemTime::now, &st.0.reserved, |r| st.on_doc(r))
-                        .await;
+                    // Go's vpndoc.Load reads time.Now, not clockNow;
+                    // diffharness.go points it at the file clock too
+                    // (vpndoc.SetClock), and so does Rust's diffharness.
+                    let now = st.0.hooks.watch_now.clone();
+                    w.run(move || now(), &st.0.reserved, |r| st.on_doc(r)).await;
                 }
             }));
     }

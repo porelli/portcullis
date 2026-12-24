@@ -72,7 +72,8 @@ updates:
 
   # Every Go module. mcp-gate and the e2e-ai job's MCP client
   # (tests/e2e/mcpclient) pin the same go-sdk; wg and the e2e-vpn job's
-  # client (tests/e2e/vpn-client) the same wireguard-go /
+  # client (tests/e2e/vpn-client) and the wg-diff harness's peer
+  # (tests/wg_diff/peer) the same wireguard-go /
   # gVisor netstack (pseudo-versions that can break on a new Go release: the
   # wg unit tests and e2e-vpn gate the merge): one group moves them together.
   - package-ecosystem: gomod
@@ -83,6 +84,7 @@ updates:
       - /tests/e2e/mcpclient
       - /wg
       - /tests/e2e/vpn-client
+      - /tests/wg_diff/peer
       - /mailctl
       - /nodeadm
       - /tests/e2e/mail-fake

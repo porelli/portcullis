@@ -2749,3 +2749,79 @@ harness needs is refused in an optimised build without them).
   would drop (class `netstack-udp-max-payload`).
 
 - The arm64 image (`aarch64-unknown-linux-musl`) is a static non-PIE executable (no code ASLR: rustc's target lacks static-pie, which `x86_64-unknown-linux-musl` has). The same holds for group-gate and the forwarder; it is scheduled as a shared hardening item after the port (an arm64 image check in CI, then a static-pie fix). wg's arm64 build stays as group-gate's.
+
+## Differential harness (Task 19)
+
+`tests/wg_diff/` (CI job `wg-diff`, `.github/ci/wg-diff.sh`): proof bar B
+while the Go wg exists. The Go wg (`-tags diffharness`) and the Rust wg
+(`--features diffharness`, debug) run one after the other on the same
+scripted scenarios, each in its own work dir with the file clock
+`WG_DIFF_CLOCK_FILE` and every key / bearer marked `RDSECRET<n>`.
+
+- **Networks.** `net.py up` (sudo) puts every compose address on `lo` as
+  a /32 (portcullis-vpn wg .3, gateways .16–.18, a non-gateway .40;
+  vpn-edge Traefik .66 / wg .67; link Hub .82 / wg .83:3128; link-data wg
+  .130:3129, a relay .161; wg-egress 172.30.99.2 with the DNS fake .53;
+  metrics 172.30.98.2:9100). Sources are bound per role, so wg's own
+  source checks (the gateway, the edge address Traefik sees) are the real
+  ones; no Docker network is needed. Fakes: Traefik (records the PROXY
+  header and bytes, answers `pong:`), the DNS upstream (UDP + TCP, a fixed
+  zone), the WireGuard peers (`tests/wg_diff/peer`: wireguard-go + gVisor
+  netstack, the people clients and the workers, whose :7443 is a TLS 1.3
+  agent and :7000 the data port).
+- **Scenarios** (`scenarios.py`): edge_admission's generator (one
+  scenario per document; PROXY corpora, caps, close timing), the PROXY
+  corpus, gateways, caps, pressure, rechecks (immediate / within the 2 s
+  recheck / at 5 s), documents written mid-flight, the slow header, the
+  people role (DNS by bytes over UDP and TCP, :80, the built-in edge
+  path, an expired and an unknown peer), link.control / link.data
+  CONNECT corpora with a worker removed under an open stream, agent
+  forgery (`fake_agent.agent_corpus`), the status port's bounds (pod
+  mode). `/metrics` after every step; `status.json` on the `status`
+  steps (it is written every 10 s).
+- **Comparison** (`run.py`, D4 per component, D3 by shape): outcome,
+  Traefik's bytes, worker preambles and agent requests, the DNS upstream's
+  bytes (id masked), the /metrics change (numeric, so an earlier pinned
+  count doesn't carry; HELP / TYPE only in the start step's full set; the
+  status build's gauges `wg_role_up`, `wg_provider_stale`,
+  `wg_people_peers` only on `status` steps, since they change at the
+  10 s build), `status.json` (times by shape, peers sorted, D18), log
+  lines (stamp off; the start lines as a set). D3 shapes: the `Date`
+  header, the tunnel client's source port in the PROXY header, handshake
+  times / byte counters. Rust allowing what Go denies, or a held
+  connection closing later than Go's, is CRITICAL. A deny-side difference
+  passes only through a pin of `tests/vectors/accepted/harness.json`
+  whose class is a **bold** entry of this file, for that scenario and
+  step, those components and the pinned Rust answer; a pinned step that
+  allows, or a pin a full run never uses, fails. `go_normalisations` are
+  recorded differences that are no allow or deny (`device-log-lines`:
+  wireguard-go's own `ERROR: wireguard:` lines; `agent-content-encoding`:
+  Go's `Accept-Encoding: gzip` on the agent scrape), applied to Go's side.
+  Pinned today: `edge-user-cap-per-provider` (edge_caps a4_second_device),
+  `edge-stale-ingress` (edge_doc_writes rest_of_header, watch_half),
+  `vpndoc-trailing-close` (trailing_close, trailing_close_doc,
+  status_trailing), `agent-content-encoding` (link_agents_gzip gzip),
+  `agent-body-help-not-utf8` (link_agents_help_not_utf8 help_not_utf8).
+  A pinned class's aftermath is kept out of later steps by the scenario
+  (the case closed at once, last in its scenario, or its own scenario).
+- **Secrets.** Every form (raw, hex, base64 / base64url at each
+  alignment, the marker alone) of every key and bearer, and each line of
+  the TLS keys, is searched in both sides' logs, /metrics, status.json,
+  the report, the export and run.py's output; a hit fails the run and
+  writes no export. The export replaces secret bytes in actions with
+  `${SECRET<k>}`.
+- **Export** `{version, run_id, seed, scenarios, steps:[{scenario,
+  profile, step, clock, action, rust:{outcome, traefik_bytes, preamble,
+  agent, dns_bytes, metrics_delta, status_json, logs, allow}}], counts}`
+  (CI artifact `wg-diff`, gzipped). `tests/diff_fixed.rs` replays it
+  in-process (`serve::start_state` + `serve_with`, the recorded clock as
+  `Hooks::now` and `Hooks::watch_now`, production intervals) on the same
+  addresses with its own Traefik fake and clients, and requires every
+  recorded component back; the `people` / `link` profiles need the
+  WireGuard peers and are named, not replayed (Task 20's tunnel replay).
+  Without `WG_DIFF_FIXED` or `tests/vectors/diff_fixed.json` it skips.
+- **`Hooks::watch_now`** (test hook, Task 19): the vpn.json watcher's
+  clock as its own hook (Go's `vpndoc.SetClock`: `time.Now` in
+  production, the file clock under `diffharness`), so the in-process
+  replay gives the watcher the recorded clock. Production is unchanged
+  (`SystemTime::now`).

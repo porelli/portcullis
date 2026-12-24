@@ -1005,6 +1005,48 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
+  # The wg differential harness (proof bar B, tests/wg_diff/): the Go and
+  # the Rust wg on the same scenarios, then diff_fixed.rs replays the
+  # export. Logic in .github/ci/wg-diff.sh; the artifact has no secret.
+  wg-diff:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',wg-diff,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-diff ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-diff,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-diff ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Rust toolchain
+        run: bash .github/ci/rust-toolchain.sh wg
+      - name: Restore Cargo cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('wg/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      - name: Differential harness + replay
+        timeout-minutes: 30
+        env:
+          WG_DIFF_SEED: ${{ github.run_id }}
+        run: bash .github/ci/wg-diff.sh
+      - name: Upload the report and export
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wg-diff
+          path: |
+            wg-diff-report.json
+            wg-diff-export.json.gz
+          if-no-files-found: warn
+
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):

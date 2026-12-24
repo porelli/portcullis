@@ -124,6 +124,9 @@ pub fn hooks(now: Option<SystemTime>, status_every: Duration) -> Hooks {
         },
         status_every,
         watch_every: Duration::from_millis(250),
+        // Go's vpndoc.Load reads time.Now (serve_test.go's documents are
+        // written against it).
+        watch_now: Arc::new(SystemTime::now),
     }
 }
 

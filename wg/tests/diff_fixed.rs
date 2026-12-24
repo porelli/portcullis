@@ -1,0 +1,1160 @@
+//! The differential harness's export replayed (plan 2026-12-23-rust-wg
+//! Task 19; design "After Go is deleted: fixed-vector replay"). The
+//! harness (`tests/wg_diff/run.py --export`, deleted with the Go wg) wrote
+//! every scenario it ran (profile, env overrides, starting clock and
+//! files) and every step's action with what the Rust binary did. This test
+//! starts the Rust wg in-process per scenario (`serve::start_state` +
+//! `serve::serve_with`, Hooks = the recorded clock for `clockNow` and for
+//! vpn.json's parser, production intervals) on the harness's real
+//! addresses (`tests/wg_diff/net.py up`: /32 addresses on lo), drives the
+//! recorded steps with its own fake Traefik and clients (run.py's step
+//! language, ported here) and requires every recorded component back:
+//! the outcome (bytes, how each connection ended, the close classes, HTTP
+//! answers), the bytes the edge sent Traefik, the /metrics delta, the
+//! status.json snapshots and the log lines (normalised as run.py does).
+//! Secret scan: no RDSECRET marker in the log, /metrics or status.json.
+//!
+//! Replayed: the profiles `edge` and `pod` (the edge, documents, caps,
+//! pressure, rechecks, the status port). The `people` and `link` profiles
+//! need the harness's WireGuard peers (tests/wg_diff/peer: wireguard-go):
+//! they are counted and named, not replayed here; the tunnel's own replay
+//! is tests/replay_tunnel.rs (wg-replay, Task 20).
+//!
+//! The export: `WG_DIFF_FIXED` (CI wg-diff: this run's, set only by
+//! .github/ci/wg-diff.sh), else `tests/vectors/diff_fixed.json` (Task 22
+//! commits a green run's, then pinned here by run id, counts and sha256).
+//! Neither present: the test says so and passes (skip).
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::as_conversions,
+    clippy::arithmetic_side_effects,
+    clippy::too_many_lines
+)]
+
+/// The committed export (Task 22).
+const EXPORT: &str = "tests/vectors/diff_fixed.json";
+
+#[test]
+fn replay_diff_fixed() {
+    let path = match std::env::var("WG_DIFF_FIXED") {
+        Ok(p) if !p.is_empty() => (std::path::PathBuf::from(p), "WG_DIFF_FIXED"),
+        _ => {
+            let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EXPORT);
+            if !p.exists() {
+                println!("diff_fixed: SKIP, no export ({EXPORT} is committed by Task 22; CI wg-diff sets WG_DIFF_FIXED)");
+                return;
+            }
+            (p, EXPORT)
+        }
+    };
+    #[cfg(target_os = "linux")]
+    linux::replay(&path.0, path.1);
+    #[cfg(not(target_os = "linux"))]
+    panic!(
+        "diff_fixed: {} is set but the replay needs Linux (the harness's addresses)",
+        path.1
+    );
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::collections::BTreeMap;
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime};
+
+    use serde_json::{json, Map, Value};
+    use socket2::{Domain, Socket, Type};
+    use wg::serve::{self, Hooks, Listeners};
+
+    // --- net.py -------------------------------------------------------
+
+    fn addr(name: &str) -> Ipv4Addr {
+        let a = match name {
+            "wg_vpn" => "172.31.254.3",
+            "gw1" => "172.31.254.16",
+            "gw2" => "172.31.254.17",
+            "gw3" => "172.31.254.18",
+            "nongw" => "172.31.254.40",
+            "traefik" => "172.31.254.66",
+            "wg_edge" => "172.31.254.67",
+            "hub" => "172.31.254.82",
+            "wg_link" => "172.31.254.83",
+            "wg_data" => "172.31.254.130",
+            "relay" => "172.31.254.161",
+            "wg_egress" => "172.30.99.2",
+            "dns" => "172.30.99.53",
+            "wg_metrics" => "172.30.98.2",
+            _ => panic!("unknown address {name}"),
+        };
+        a.parse().unwrap()
+    }
+
+    const ALL: [&str; 14] = [
+        "wg_vpn",
+        "gw1",
+        "gw2",
+        "gw3",
+        "nongw",
+        "traefik",
+        "wg_edge",
+        "hub",
+        "wg_link",
+        "wg_data",
+        "relay",
+        "wg_egress",
+        "dns",
+        "wg_metrics",
+    ];
+    const TRAEFIK_PORT: u16 = 8443;
+    const METRICS_PORT: u16 = 9100;
+    const STATUS_PORT: u16 = 9200;
+    const CORE_SUBNETS: &str = "172.31.250.0/24 172.31.251.0/28 172.31.252.0/28 172.31.253.0/28 172.31.254.0/26 172.31.254.64/28 172.31.255.16/28 172.31.254.80/29 172.31.254.128/26";
+    const WATCH_SETTLE: Duration = Duration::from_millis(2700);
+
+    // --- the export -----------------------------------------------------
+
+    fn load(path: &Path) -> Value {
+        let raw = std::fs::read(path).unwrap();
+        let text = if raw.starts_with(&[0x1f, 0x8b]) {
+            let mut s = String::new();
+            flate2::read::GzDecoder::new(&raw[..])
+                .read_to_string(&mut s)
+                .unwrap();
+            s
+        } else {
+            String::from_utf8(raw).unwrap()
+        };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// generators.secret(n, size): RDSECRET<n> padded with '-'.
+    fn secret(n: usize, size: usize) -> Vec<u8> {
+        let mut v = format!("RDSECRET{n}").into_bytes();
+        v.resize(size.max(v.len()), b'-');
+        v.truncate(size);
+        v
+    }
+
+    /// run.py's Secrets.raw order: the seven keys, then the bearers 1-3
+    /// and 9 (the data corpus's wrong token).
+    fn secrets() -> Vec<Vec<u8>> {
+        let mut v: Vec<Vec<u8>> = (1..=7).map(|n| secret(n, 32)).collect();
+        for i in [1, 2, 3, 9] {
+            v.push(secret(20 + i, 40));
+        }
+        v
+    }
+
+    /// An action field: `hex`, or `hex_tmpl` with ${SECRET<k>} put back.
+    fn bytes_of(o: &Value, key: &str) -> Option<Vec<u8>> {
+        if let Some(h) = o.get(key).and_then(Value::as_str) {
+            return Some(hex::decode(h).unwrap());
+        }
+        let t = o.get(format!("{key}_tmpl"))?.as_str()?;
+        let mut b: Vec<u8> = t.chars().map(|c| c as u32 as u8).collect();
+        for (i, s) in secrets().iter().enumerate() {
+            let pat = format!("${{SECRET{i}}}").into_bytes();
+            b = replace(&b, &pat, s);
+        }
+        Some(b)
+    }
+
+    fn replace(b: &[u8], pat: &[u8], with: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i..].starts_with(pat) {
+                out.extend_from_slice(with);
+                i += pat.len();
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// A document in the export: {"raw": hex} (or raw_tmpl), the bytes
+    /// run.py wrote; null: none.
+    fn doc_bytes(spec: &Value) -> Option<Vec<u8>> {
+        if spec.is_null() {
+            return None;
+        }
+        Some(bytes_of(spec, "raw").expect("an exported document is raw bytes"))
+    }
+
+    fn at(s: &str) -> SystemTime {
+        wg::clock::to_system_time(gocompat::gotime::parse_rfc3339_nano(s.as_bytes()).unwrap())
+    }
+
+    // --- the fake Traefik (fake_traefik.py) -----------------------------
+
+    #[derive(Default)]
+    struct Rec {
+        source: String,
+        header: String,
+        payload: Vec<u8>,
+        end: String,
+    }
+
+    struct Traefik {
+        recs: Arc<Mutex<Vec<Arc<Mutex<Rec>>>>>,
+    }
+
+    impl Traefik {
+        fn start() -> Traefik {
+            let ln = bind_reuse(SocketAddrV4::new(addr("traefik"), TRAEFIK_PORT));
+            let recs: Arc<Mutex<Vec<Arc<Mutex<Rec>>>>> = Arc::default();
+            let r2 = recs.clone();
+            thread::spawn(move || {
+                for c in ln.incoming() {
+                    let Ok(c) = c else { return };
+                    let rec = Arc::new(Mutex::new(Rec::default()));
+                    r2.lock().unwrap().push(rec.clone());
+                    thread::spawn(move || serve_traefik(c, &rec));
+                }
+            });
+            Traefik { recs }
+        }
+
+        fn take(&self, settle: Duration) -> Value {
+            thread::sleep(settle);
+            let v: Vec<_> = std::mem::take(&mut *self.recs.lock().unwrap());
+            Value::Array(
+                v.iter()
+                    .map(|r| {
+                        let r = r.lock().unwrap();
+                        json!({"source": r.source, "header": r.header, "payload": hex::encode(&r.payload), "end": r.end})
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    fn bind_reuse(a: SocketAddrV4) -> TcpListener {
+        let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        s.set_reuse_address(true).unwrap();
+        s.bind(&SocketAddr::V4(a).into()).unwrap();
+        s.listen(256).unwrap();
+        s.into()
+    }
+
+    fn serve_traefik(mut c: TcpStream, rec: &Mutex<Rec>) {
+        const SIG: &[u8] = b"\r\n\r\n\x00\r\nQUIT\n";
+        rec.lock().unwrap().source = c.peer_addr().unwrap().ip().to_string();
+        c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let mut buf = Vec::new();
+        let mut header_done = false;
+        let mut pending = Vec::new();
+        let mut b = [0u8; 65536];
+        loop {
+            let n = match c.read(&mut b) {
+                Ok(0) => {
+                    rec.lock().unwrap().end = "fin".into();
+                    break;
+                }
+                Ok(n) => n,
+                Err(_) => {
+                    rec.lock().unwrap().end = "rst".into();
+                    break;
+                }
+            };
+            buf.extend_from_slice(&b[..n]);
+            if !header_done {
+                if buf.len() < 16 {
+                    continue;
+                }
+                if &buf[..12] != SIG {
+                    header_done = true;
+                    rec.lock().unwrap().header = "not-proxy-v2".into();
+                } else {
+                    let need = 16 + u16::from_be_bytes([buf[14], buf[15]]) as usize;
+                    if buf.len() < need {
+                        continue;
+                    }
+                    rec.lock().unwrap().header = hex::encode(&buf[..need]);
+                    buf.drain(..need);
+                    header_done = true;
+                }
+            }
+            rec.lock().unwrap().payload.extend_from_slice(&buf);
+            pending.append(&mut buf);
+            while let Some(i) = pending.iter().position(|&x| x == b'\n') {
+                let line: Vec<u8> = pending.drain(..=i).collect();
+                let mut out = b"pong:".to_vec();
+                out.extend_from_slice(&line);
+                let _ = c.write_all(&out);
+            }
+        }
+        let _ = c.shutdown(Shutdown::Write);
+    }
+
+    // --- clients (run.py) -----------------------------------------------
+
+    fn tcp_from(src: Ipv4Addr, dst: Ipv4Addr, port: u16) -> (Option<TcpStream>, &'static str) {
+        // No SO_REUSEADDR (run.py tcp_from: no TIME_WAIT source port).
+        let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        s.bind(&SocketAddr::V4(SocketAddrV4::new(src, 0)).into())
+            .unwrap();
+        match s.connect_timeout(
+            &SocketAddr::V4(SocketAddrV4::new(dst, port)).into(),
+            Duration::from_secs(3),
+        ) {
+            Ok(()) => (Some(s.into()), "connected"),
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => (None, "refused"),
+            Err(_) => (None, "no_answer"),
+        }
+    }
+
+    /// run.py read_until_end: (bytes, fin | rst | open).
+    fn read_until_end(s: &mut TcpStream, wait: Duration) -> (Vec<u8>, &'static str) {
+        let mut got = Vec::new();
+        let deadline = Instant::now() + wait;
+        let mut b = [0u8; 65536];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return (got, "open");
+            }
+            s.set_read_timeout(Some(left)).unwrap();
+            match s.read(&mut b) {
+                Ok(0) => return (got, "fin"),
+                Ok(n) => got.extend_from_slice(&b[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    return (got, "open")
+                }
+                Err(_) => return (got, "rst"),
+            }
+        }
+    }
+
+    struct Held {
+        s: TcpStream,
+        got: Vec<u8>,
+        end: &'static str,
+        closed_at: Option<Instant>,
+        cls: Option<&'static str>,
+    }
+
+    impl Held {
+        fn new(s: TcpStream, got: Vec<u8>, end: &'static str) -> Held {
+            let closed_at = (end != "open").then(Instant::now);
+            Held {
+                s,
+                got,
+                end,
+                closed_at,
+                cls: None,
+            }
+        }
+
+        fn poll(&mut self, wait: Duration) {
+            if self.end != "open" {
+                return;
+            }
+            let (got, end) = read_until_end(&mut self.s, wait);
+            self.got.extend_from_slice(&got);
+            if end != "open" {
+                self.end = end;
+                self.closed_at = Some(Instant::now());
+            }
+        }
+    }
+
+    fn http_status(b: &[u8]) -> Value {
+        let s = String::from_utf8_lossy(b);
+        for p in ["HTTP/1.1 ", "HTTP/1.0 "] {
+            if let Some(rest) = s.strip_prefix(p) {
+                if let Ok(n) = rest.get(..3).unwrap_or("").parse::<u16>() {
+                    if rest.as_bytes()[..3].iter().all(u8::is_ascii_digit) {
+                        return json!(n);
+                    }
+                }
+            }
+        }
+        Value::Null
+    }
+
+    /// run.py norm_http: the Date header's value as <date>.
+    fn norm_http(b: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut line_start = true;
+        let mut i = 0;
+        while i < b.len() {
+            if line_start && b[i..].len() >= 6 && b[i..i + 6].eq_ignore_ascii_case(b"Date: ") {
+                out.extend_from_slice(&b[i..i + 6]);
+                out.extend_from_slice(b"<date>");
+                i += 6;
+                while i < b.len() && b[i] != b'\r' && b[i] != b'\n' {
+                    i += 1;
+                }
+                line_start = false;
+                continue;
+            }
+            line_start = b[i] == b'\n';
+            out.push(b[i]);
+            i += 1;
+        }
+        out
+    }
+
+    // --- /metrics and status.json (run.py) ------------------------------
+
+    fn shape_metric(name: &str) -> bool {
+        [
+            "handshake",
+            "_seconds",
+            "timestamp",
+            "_bytes",
+            "bytes_",
+            "packets",
+            "rx_",
+            "tx_",
+            "_age",
+        ]
+        .iter()
+        .any(|p| name.contains(p))
+    }
+
+    fn metrics_get() -> Option<Vec<u8>> {
+        let mut c = TcpStream::connect_timeout(
+            &SocketAddr::V4(SocketAddrV4::new(addr("wg_metrics"), METRICS_PORT)),
+            Duration::from_secs(5),
+        )
+        .ok()?;
+        c.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
+        c.write_all(b"GET /metrics HTTP/1.1\r\nHost: wg\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
+            .ok()?;
+        let mut out = Vec::new();
+        c.read_to_end(&mut out).ok()?;
+        let i = out.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&out[..i]).to_lowercase();
+        let body = out[i + 4..].to_vec();
+        if head.contains("transfer-encoding: chunked") {
+            return Some(dechunk(&body));
+        }
+        Some(body)
+    }
+
+    fn dechunk(mut b: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Some(i) = b.windows(2).position(|w| w == b"\r\n") {
+            let n =
+                usize::from_str_radix(std::str::from_utf8(&b[..i]).unwrap().trim(), 16).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&b[i + 2..i + 2 + n]);
+            b = &b[i + 2 + n + 2..];
+        }
+        out
+    }
+
+    fn parse_metrics(raw: Option<&[u8]>) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let Some(raw) = raw else {
+            out.insert("(unreachable)".into(), "1".into());
+            return out;
+        };
+        for line in String::from_utf8_lossy(raw).lines() {
+            if line.starts_with("# HELP ") || line.starts_with("# TYPE ") {
+                let parts: Vec<&str> = line.splitn(4, ' ').collect();
+                if parts.len() == 4 {
+                    out.insert(format!("#{} {}", parts[1], parts[2]), parts[3].to_string());
+                }
+                continue;
+            }
+            if line.starts_with('#') || line.is_empty() {
+                continue;
+            }
+            let Some(sp) = line.rfind(' ') else { continue };
+            let (k, v) = (&line[..sp], &line[sp + 1..]);
+            if v.contains(' ') || k.is_empty() {
+                continue;
+            }
+            let name = k.split('{').next().unwrap();
+            let v = if shape_metric(name) {
+                "<n>".to_string()
+            } else {
+                v.to_string()
+            };
+            out.insert(k.to_string(), v);
+        }
+        out
+    }
+
+    /// run.py TICK_GAUGES: set by the status build (main.go `build`).
+    fn is_tick_gauge(k: &str) -> bool {
+        let name = k.split('{').next().unwrap_or("");
+        ["wg_role_up", "wg_provider_stale", "wg_people_peers"].contains(&name)
+    }
+
+    fn ticks(m: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        m.iter()
+            .filter(|(k, _)| is_tick_gauge(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// run.py metrics_delta: changes ("+1", "gone", "new"), no HELP / TYPE.
+    fn metrics_delta(prev: &BTreeMap<String, String>, cur: &BTreeMap<String, String>) -> Value {
+        let mut d = Map::new();
+        for k in prev.keys().chain(cur.keys()) {
+            if k.starts_with('#') {
+                continue;
+            }
+            let (a, b) = (prev.get(k), cur.get(k));
+            if a == b {
+                continue;
+            }
+            let v = match b {
+                None => "gone".to_string(),
+                Some(b) if b == "<n>" => "new".to_string(),
+                Some(b) => {
+                    let base = a.filter(|a| *a != "<n>").map_or("0", String::as_str);
+                    match (b.parse::<f64>(), base.parse::<f64>()) {
+                        (Ok(x), Ok(y)) => go_g(x - y),
+                        _ => b.clone(),
+                    }
+                }
+            };
+            d.insert(k.clone(), json!(v));
+        }
+        Value::Object(d)
+    }
+
+    /// run.py's change format: "%+d" when whole, else the float signed.
+    fn go_g(x: f64) -> String {
+        if x.fract() == 0.0 && x.abs() < 1e15 {
+            format!("{:+}", x as i64)
+        } else {
+            format!("{x:+}")
+        }
+    }
+
+    fn is_time(s: &str) -> bool {
+        let b = s.as_bytes();
+        b.len() >= 19
+            && b[..4].iter().all(u8::is_ascii_digit)
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b[10] == b'T'
+            && b[13] == b':'
+            && b[16] == b':'
+    }
+
+    /// run.py norm_status.
+    fn norm_status(v: &Value, key: &str) -> Value {
+        match v {
+            Value::Object(m) => Value::Object(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), norm_status(x, k)))
+                    .collect(),
+            ),
+            Value::Array(a) => {
+                let mut items: Vec<Value> = a.iter().map(|x| norm_status(x, "")).collect();
+                if !items.is_empty() && items.iter().all(|x| x.get("public_key").is_some()) {
+                    items.sort_by_key(|x| x["public_key"].to_string());
+                }
+                Value::Array(items)
+            }
+            Value::String(s) if is_time(s) && key != "written" => json!("<time>"),
+            Value::Number(_) if shape_metric(key) => json!("<n>"),
+            x => x.clone(),
+        }
+    }
+
+    // --- the log --------------------------------------------------------
+
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for LogBuf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn log() -> &'static LogBuf {
+        static L: OnceLock<LogBuf> = OnceLock::new();
+        L.get_or_init(|| {
+            let l = LogBuf::default();
+            wg::gocompat::log::set_output(Some(Box::new(l.clone())));
+            l
+        })
+    }
+
+    /// run.py norm_logs: Go's stamp off, the work dir as <work>.
+    fn strip_stamp(l: &str) -> String {
+        let b = l.as_bytes();
+        let stamp = b.len() >= 20
+            && b[4] == b'/'
+            && b[7] == b'/'
+            && b[10] == b' '
+            && b[13] == b':'
+            && b[16] == b':'
+            && b[..4].iter().all(u8::is_ascii_digit);
+        if !stamp {
+            return l.to_string();
+        }
+        let mut i = 19;
+        if b.get(i) == Some(&b'.') {
+            i += 1;
+            while b.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+        }
+        if b.get(i) == Some(&b' ') {
+            l[i + 1..].to_string()
+        } else {
+            l.to_string()
+        }
+    }
+
+    // --- one scenario ---------------------------------------------------
+
+    struct Side {
+        work: PathBuf,
+        clock: Arc<Mutex<SystemTime>>,
+        held: BTreeMap<String, Held>,
+        prev: BTreeMap<String, String>,
+        ticked_base: BTreeMap<String, String>,
+        log_seen: usize,
+        traefik: Arc<Traefik>,
+        raw_scan: Vec<u8>,
+    }
+
+    impl Side {
+        fn new_lines(&mut self) -> Value {
+            let all = log().0.lock().unwrap().clone();
+            let text = String::from_utf8_lossy(&all[self.log_seen..]).into_owned();
+            self.log_seen = all.len();
+            self.raw_scan.extend_from_slice(text.as_bytes());
+            let w = self.work.display().to_string();
+            Value::Array(
+                text.lines()
+                    .map(|l| json!(strip_stamp(l).replace(&w, "<work>")))
+                    .collect(),
+            )
+        }
+
+        fn held_state(&mut self, wait: Duration) -> Value {
+            let mut out = Map::new();
+            for (n, h) in &mut self.held {
+                let was = h.end;
+                h.poll(wait);
+                let imm = was == "open" && h.end != "open";
+                if imm {
+                    h.cls = Some("immediate");
+                }
+                out.insert(n.clone(), json!({"end": h.end, "class": if imm { json!("immediate") } else { Value::Null }}));
+            }
+            Value::Object(out)
+        }
+
+        fn status_file(&self) -> PathBuf {
+            self.work.join("data/status.json")
+        }
+
+        fn write_doc(&self, rel: &str, data: Option<Vec<u8>>) {
+            let p = self.work.join(rel);
+            match data {
+                None => {
+                    let _ = std::fs::remove_file(&p);
+                }
+                Some(b) => {
+                    let tmp = p.with_file_name(format!(
+                        ".{}.tmp",
+                        p.file_name().unwrap().to_string_lossy()
+                    ));
+                    std::fs::write(&tmp, b).unwrap();
+                    std::fs::rename(&tmp, &p).unwrap();
+                }
+            }
+        }
+
+        /// run.py Side.watch: the held connections' close classes, timed
+        /// from now (tick: a re-check after a clock change, immediate
+        /// counts as within_2s).
+        fn watch(&mut self, names: &Value, max_s: f64, tick: bool) -> Value {
+            let names: Vec<String> = names
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_str().unwrap().to_string())
+                .collect();
+            let mut out = Map::new();
+            for n in &names {
+                if !self.held.contains_key(n) {
+                    out.insert(n.clone(), json!({"end": "missing", "class": "missing"}));
+                }
+            }
+            let present: Vec<&String> = names
+                .iter()
+                .filter(|n| self.held.contains_key(*n))
+                .collect();
+            let t0 = Instant::now();
+            let deadline = t0 + Duration::from_secs_f64(max_s);
+            while Instant::now() < deadline && present.iter().any(|n| self.held[*n].end == "open") {
+                for n in &present {
+                    self.held
+                        .get_mut(*n)
+                        .unwrap()
+                        .poll(Duration::from_millis(50));
+                }
+            }
+            for n in present {
+                let h = self.held.get_mut(n).unwrap();
+                let cls = if h.end == "open" {
+                    "open"
+                } else if let Some(c) = h.cls {
+                    c
+                } else {
+                    let since = h
+                        .closed_at
+                        .unwrap()
+                        .saturating_duration_since(t0)
+                        .as_secs_f64();
+                    let mut c = if since < 0.1 {
+                        "immediate"
+                    } else if since < 3.2 {
+                        "within_2s"
+                    } else {
+                        "at_5s"
+                    };
+                    if tick && c == "immediate" {
+                        c = "within_2s";
+                    }
+                    h.cls = Some(c);
+                    c
+                };
+                out.insert(
+                    n.clone(),
+                    json!({"end": h.end, "class": cls, "recv": hex::encode(&h.got)}),
+                );
+            }
+            json!({"held": out})
+        }
+
+        fn act(&mut self, st: &Value) -> Value {
+            let get = |k: &str| st.get(k).cloned().unwrap_or(Value::Null);
+            match st["do"].as_str().unwrap() {
+                "clock" => {
+                    let mut out = json!({"clock": st_clock(st)});
+                    if st.get("watch").is_some() {
+                        let w = self.watch(&st["watch"], st["max_s"].as_f64().unwrap(), true);
+                        out["held"] = w["held"].clone();
+                    }
+                    out
+                }
+                "vpn_doc" => {
+                    let data = if get("doc_none") == json!(true) {
+                        None
+                    } else {
+                        Some(bytes_of(st, "raw").expect("vpn_doc: raw bytes"))
+                    };
+                    self.write_doc("vpn-doc/vpn.json", data);
+                    thread::sleep(WATCH_SETTLE);
+                    json!({"held": self.held_state(Duration::from_millis(50))})
+                }
+                "edge" => {
+                    let (s, how) = tcp_from(
+                        addr(st["src"].as_str().unwrap()),
+                        addr("wg_vpn"),
+                        st["port"].as_u64().unwrap() as u16,
+                    );
+                    let Some(mut s) = s else {
+                        return json!({"connect": how, "recv": "", "end": how});
+                    };
+                    for ch in st["chunks"].as_array().unwrap() {
+                        let pause = ch[1].as_u64().unwrap();
+                        if pause > 0 {
+                            thread::sleep(Duration::from_millis(pause));
+                        }
+                        let _ = s.write_all(&hex::decode(ch[0].as_str().unwrap()).unwrap());
+                    }
+                    if st["close_write"].as_bool() == Some(true) {
+                        let _ = s.shutdown(Shutdown::Write);
+                    }
+                    let (got, end) = read_until_end(
+                        &mut s,
+                        Duration::from_millis(st["wait_ms"].as_u64().unwrap()),
+                    );
+                    let out = json!({"connect": how, "recv": hex::encode(&got), "end": end});
+                    if let Some(name) = st["hold"].as_str() {
+                        self.held.insert(name.to_string(), Held::new(s, got, end));
+                    }
+                    out
+                }
+                "held_send" => {
+                    let h = self.held.get_mut(st["hold"].as_str().unwrap()).unwrap();
+                    if h.end == "open" {
+                        let _ = h.s.write_all(&bytes_of(st, "hex").unwrap());
+                    }
+                    let before = h.got.len();
+                    h.poll(Duration::from_millis(
+                        st.get("wait_ms").and_then(Value::as_u64).unwrap_or(800),
+                    ));
+                    json!({"recv": hex::encode(&h.got[before..]), "end": h.end})
+                }
+                "held_watch" => self.watch(&st["names"], st["max_s"].as_f64().unwrap(), false),
+                "held_close" => {
+                    for n in st["names"].as_array().unwrap() {
+                        self.held.remove(n.as_str().unwrap());
+                    }
+                    thread::sleep(Duration::from_millis(300));
+                    json!({})
+                }
+                "status_port" => {
+                    let (s, how) = tcp_from(addr("nongw"), addr("wg_vpn"), STATUS_PORT);
+                    let Some(mut s) = s else {
+                        return json!({"connect": how});
+                    };
+                    let req = bytes_of(st, "hex").unwrap();
+                    if !req.is_empty() {
+                        let _ = s.write_all(&req);
+                    }
+                    let (got, end) = read_until_end(
+                        &mut s,
+                        Duration::from_millis(
+                            st.get("wait_ms").and_then(Value::as_u64).unwrap_or(2000),
+                        ),
+                    );
+                    let out = json!({"connect": how, "status": http_status(&got), "recv": hex::encode(norm_http(&got)), "end": end});
+                    if let Some(name) = st["hold"].as_str() {
+                        self.held.insert(name.to_string(), Held::new(s, got, end));
+                    }
+                    out
+                }
+                "sleep" => {
+                    thread::sleep(Duration::from_secs_f64(st["s"].as_f64().unwrap()));
+                    json!({})
+                }
+                "status" => {
+                    let f = self.status_file();
+                    let mtime = |f: &Path| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+                    let before = mtime(&f);
+                    let deadline = Instant::now() + Duration::from_secs(12);
+                    while Instant::now() < deadline && mtime(&f) == before {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                    json!({})
+                }
+                other => panic!("diff_fixed: action {other} isn't replayed"),
+            }
+        }
+
+        fn collect(&mut self, st: &Value, outcome: Value, families: bool) -> Value {
+            let settle = match st["do"].as_str().unwrap() {
+                "edge" | "held_send" => Duration::from_millis(300),
+                _ => Duration::from_millis(50),
+            };
+            let traefik = self.traefik.take(settle);
+            let raw = metrics_get();
+            if let Some(r) = &raw {
+                self.raw_scan.extend_from_slice(r);
+            }
+            let cur = parse_metrics(raw.as_deref());
+            let is_status = st["do"] == "status";
+            let delta = if families {
+                Value::Object(cur.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+            } else {
+                // run.py: the status build's gauges only on status steps,
+                // against the last one.
+                let mut d = metrics_delta(&self.prev, &cur);
+                let m = d.as_object_mut().unwrap();
+                m.retain(|k, _| !is_tick_gauge(k));
+                if is_status {
+                    let ticked = ticks(&cur);
+                    if let Value::Object(t) = metrics_delta(&self.ticked_base, &ticked) {
+                        m.extend(t);
+                    }
+                }
+                d
+            };
+            if families || is_status {
+                self.ticked_base = ticks(&cur);
+            }
+            self.prev = cur;
+            let mut logs = self.new_lines();
+            if families {
+                // run.py: the start lines compared as a set (D3).
+                let mut v = logs.as_array().unwrap().clone();
+                v.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                logs = Value::Array(v);
+            }
+            let status = if st["do"] == "status" {
+                let b = std::fs::read(self.status_file()).unwrap_or_default();
+                self.raw_scan.extend_from_slice(&b);
+                match serde_json::from_slice::<Value>(&b) {
+                    Ok(v) => norm_status(&v, ""),
+                    Err(_) => json!({"unreadable": "JSONDecodeError"}),
+                }
+            } else {
+                Value::Null
+            };
+            json!({"outcome": outcome, "traefik_bytes": traefik, "preamble": [], "agent": [], "dns_bytes": [],
+                   "metrics_delta": delta, "status_json": status, "logs": logs})
+        }
+    }
+
+    fn st_clock(st: &Value) -> String {
+        st["_clock"].as_str().unwrap().to_string()
+    }
+
+    fn env_for(profile: &str, work: &Path, extra: &Value) -> BTreeMap<String, String> {
+        let p = |r: &str| work.join(r).display().to_string();
+        let mut e: BTreeMap<String, String> = [
+            ("WG_VPN_FILE", p("vpn-doc/vpn.json")),
+            ("WG_STATUS_FILE", p("data/status.json")),
+            ("WG_PEOPLE_KEY", p("keys/people.key")),
+            ("WG_PEOPLE", "off".into()),
+            ("WG_PORT", "51820".into()),
+            ("WG_SUBNET", "10.213.0.0/22".into()),
+            ("WG_VPN_ADDR", addr("wg_vpn").to_string()),
+            ("WG_EDGE_ADDR", addr("wg_edge").to_string()),
+            ("WG_TRAEFIK", format!("{}:{TRAEFIK_PORT}", addr("traefik"))),
+            ("WG_DNS_UPSTREAM", addr("dns").to_string()),
+            ("WG_DOMAIN", "portcullis.test".into()),
+            ("WG_MODE", "apps".into()),
+            (
+                "WG_METRICS",
+                format!("{}:{METRICS_PORT}", addr("wg_metrics")),
+            ),
+            ("WG_CORE_SUBNETS", CORE_SUBNETS.into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        if profile == "pod" {
+            e.insert("WG_ADDR_MODE".into(), "pod".into());
+            e.insert("WG_EDGE_ADDR".into(), addr("wg_vpn").to_string());
+            e.insert(
+                "WG_STATUS_LISTEN".into(),
+                format!("{}:{STATUS_PORT}", addr("wg_vpn")),
+            );
+        }
+        if let Some(m) = extra.as_object() {
+            for (k, v) in m {
+                e.insert(k.clone(), v.as_str().unwrap().to_string());
+            }
+        }
+        e
+    }
+
+    fn compare(scen: &str, step: &str, want: &Value, got: &Value, fails: &mut Vec<String>) {
+        for c in [
+            "outcome",
+            "traefik_bytes",
+            "preamble",
+            "agent",
+            "dns_bytes",
+            "metrics_delta",
+            "status_json",
+            "logs",
+        ] {
+            if want[c] != got[c] {
+                fails.push(format!(
+                    "{scen} / {step}: {c}: recorded {} replayed {}",
+                    want[c], got[c]
+                ));
+            }
+        }
+    }
+
+    fn replay_scenario(
+        meta: &Value,
+        steps: &[&Value],
+        traefik: &Arc<Traefik>,
+        fails: &mut Vec<String>,
+    ) {
+        let name = meta["name"].as_str().unwrap();
+        let profile = meta["profile"].as_str().unwrap();
+        let work =
+            std::env::temp_dir().join(format!("wg-diff-fixed-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        for d in ["vpn-doc", "link-doc", "data", "keys"] {
+            std::fs::create_dir_all(work.join(d)).unwrap();
+        }
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(work.join("data"), std::fs::Permissions::from_mode(0o750))
+                .unwrap();
+        }
+        std::fs::write(
+            work.join("keys/people.key"),
+            gocompat_b64(&secret(1, 32)) + "\n",
+        )
+        .unwrap();
+        if let Some(v) = doc_bytes(&meta["vpn"]) {
+            std::fs::write(work.join("vpn-doc/vpn.json"), v).unwrap();
+        }
+        let start_clock = steps[0]["clock"].as_str().unwrap();
+        let clock = Arc::new(Mutex::new(at(start_clock)));
+        let (c1, c2) = (clock.clone(), clock.clone());
+        let hooks = Hooks {
+            now: Arc::new(move || *c1.lock().unwrap()),
+            status_every: wg::status::INTERVAL,
+            watch_every: serve::WATCH_EVERY,
+            watch_now: Arc::new(move || *c2.lock().unwrap()),
+        };
+        let env = env_for(profile, &work, &meta["env"]);
+        let cfg = wg::config::load(&|k: &str| env.get(k).cloned()).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _ = log();
+        let mut side = Side {
+            work: work.clone(),
+            clock: clock.clone(),
+            held: BTreeMap::new(),
+            prev: BTreeMap::new(),
+            ticked_base: BTreeMap::new(),
+            log_seen: log().0.lock().unwrap().len(),
+            traefik: traefik.clone(),
+            raw_scan: Vec::new(),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        // cli.rs serve_until_signal's shape: both inside the runtime.
+        let handle = {
+            let _in_rt = rt.enter();
+            let state = serve::start_state(cfg, hooks).unwrap();
+            serve::serve_with(
+                state,
+                Listeners {
+                    shutdown: Box::pin(async move {
+                        let _ = rx.await;
+                    }),
+                    metrics: None,
+                },
+            )
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !side.status_file().exists() {
+            assert!(
+                Instant::now() < deadline,
+                "{name}: no status.json within 30 s"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        thread::sleep(Duration::from_secs(1));
+        if metrics_get().is_none() {
+            thread::sleep(Duration::from_secs(2));
+        }
+        side.prev = parse_metrics(metrics_get().as_deref());
+        for rec in steps {
+            let step = rec["step"].as_str().unwrap();
+            let act = &rec["action"];
+            *side.clock.lock().unwrap() = at(rec["clock"].as_str().unwrap());
+            let got = match act["do"].as_str().unwrap() {
+                "start" => side.collect(act, json!({"peers": {}}), true),
+                "stop" => break,
+                _ => {
+                    let mut a = act.clone();
+                    a["_clock"] = rec["clock"].clone();
+                    let outcome = side.act(&a);
+                    side.collect(act, outcome, false)
+                }
+            };
+            compare(name, step, &rec["rust"], &got, fails);
+        }
+        let _ = tx.send(());
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), handle)
+                .await
+                .expect("serve ends")
+                .unwrap();
+        });
+        thread::sleep(Duration::from_millis(200));
+        let last = steps.last().unwrap();
+        if last["action"]["do"] == "stop" {
+            let traefik_rest = side.traefik.take(Duration::from_millis(100));
+            let got = json!({"outcome": {"exit": 0}, "traefik_bytes": traefik_rest, "preamble": [], "agent": [],
+                             "dns_bytes": [], "metrics_delta": {}, "status_json": null, "logs": side.new_lines()});
+            compare(name, "stop", &last["rust"], &got, fails);
+        }
+        if let Ok(b) = std::fs::read(side.status_file()) {
+            side.raw_scan.extend_from_slice(&b);
+        }
+        assert!(
+            !side.raw_scan.windows(8).any(|w| w == b"RDSECRET"),
+            "{name}: an RDSECRET marker in the log, /metrics or status.json"
+        );
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    fn gocompat_b64(b: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for ch in b.chunks(3) {
+            let n = (u32::from(ch[0]) << 16)
+                | (u32::from(*ch.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*ch.get(2).unwrap_or(&0));
+            for i in 0..4 {
+                if i <= ch.len() {
+                    out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    pub fn replay(path: &Path, from: &str) {
+        for a in ALL {
+            assert!(
+                std::net::TcpListener::bind((addr(a), 0)).is_ok(),
+                "diff_fixed: {a} ({}) isn't a local address: run `sudo python3 tests/wg_diff/net.py up` first",
+                addr(a)
+            );
+        }
+        let export = load(path);
+        assert_eq!(export["version"], 1, "export version");
+        let traefik = Arc::new(Traefik::start());
+        let steps = export["steps"].as_array().unwrap();
+        let mut fails = Vec::new();
+        let (mut replayed, mut skipped, mut nsteps) = (0, Vec::new(), 0);
+        for meta in export["scenarios"].as_array().unwrap() {
+            let name = meta["name"].as_str().unwrap();
+            let mine: Vec<&Value> = steps.iter().filter(|s| s["scenario"] == name).collect();
+            match meta["profile"].as_str().unwrap() {
+                "edge" | "pod" => {
+                    replay_scenario(meta, &mine, &traefik, &mut fails);
+                    replayed += 1;
+                    nsteps += mine.len();
+                }
+                p => skipped.push(format!("{name} ({p}: tunnel peers)")),
+            }
+        }
+        for f in &fails {
+            println!("diff_fixed: FAIL {f}");
+        }
+        assert!(
+            fails.is_empty(),
+            "diff_fixed: {} differences from the export",
+            fails.len()
+        );
+        println!(
+            "diff_fixed: PASS, {replayed} scenarios / {nsteps} steps replayed from {from} (run {}); not replayed: {}",
+            export["run_id"].as_str().unwrap_or("?"),
+            if skipped.is_empty() { "none".to_string() } else { skipped.join(", ") }
+        );
+    }
+}

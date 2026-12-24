@@ -1,0 +1,105 @@
+{
+  "about": "The differential harness's accepted differences (tests/wg_diff/run.py, plan 2026-12-23-rust-wg Task 19). pins: a step where Rust refuses what Go admits (a deny-side class of PORTING.md \"Deny-side classes\"), accepted only for the named scenario and step, only in the listed components and only with the pinned Rust answer (and Go's, when given); a pinned step where Rust allows fails the run, as a pin no full run uses does. go_normalisations: recorded differences that are no allow or deny (a line or a header Go writes besides), applied to Go's result before every comparison. Written by hand, never by the harness.",
+  "pins": [
+    {
+      "class": "edge-user-cap-per-provider",
+      "scenario": "edge_caps",
+      "step": "a4_second_device",
+      "why": "alice's third connection through hs from her second device: Go's user cap (4) admits it, Rust's per-provider share max(4 / 2, min(2, 4)) = 2 refuses it busy.",
+      "components": ["outcome", "traefik_bytes", "metrics_delta"],
+      "go": {"outcome": {"end": "open"}},
+      "rust": {
+        "outcome": {"connect": "connected", "end": "fin", "recv": ""},
+        "traefik_bytes": [],
+        "metrics_delta": {"wg_edge_rejected_total{provider=\"hs\",reason=\"busy\"}": "+1"}
+      }
+    },
+    {
+      "class": "edge-stale-ingress",
+      "scenario": "edge_doc_writes",
+      "step": "rest_of_header",
+      "why": "the provider re-slotted to port 9005 between the header's two halves: Go admits on the old port and closes it at the next re-check (rebound), Rust re-checks the ingress after the header: wrong_port, nothing to Traefik.",
+      "components": ["outcome", "traefik_bytes", "metrics_delta"],
+      "go": {"outcome": {"end": "open"}},
+      "rust": {
+        "outcome": {"end": "fin", "recv": ""},
+        "traefik_bytes": [],
+        "metrics_delta": {"wg_edge_rejected_total{provider=\"hs\",reason=\"wrong_port\"}": "+1"}
+      }
+    },
+    {
+      "class": "edge-stale-ingress",
+      "scenario": "edge_doc_writes",
+      "step": "watch_half",
+      "why": "the same connection watched: both closed, Go after Traefik's answer reached the client, Rust with nothing sent.",
+      "components": ["outcome"],
+      "rust": {"outcome": {"held": {"half": {"class": "immediate", "end": "fin", "recv": ""}}}}
+    },
+    {
+      "class": "vpndoc-trailing-close",
+      "scenario": "edge_doc_writes",
+      "step": "trailing_close",
+      "why": "vpn.json followed by \"}\": Go's decoder stops after the first value and takes it, Rust refuses the document whole.",
+      "components": ["logs", "metrics_delta"],
+      "go": {"logs": []},
+      "rust": {"logs": ["wg: vpn.json: trailing data: every VPN connection is refused"]}
+    },
+    {
+      "class": "vpndoc-trailing-close",
+      "scenario": "edge_doc_writes",
+      "step": "trailing_close_doc",
+      "why": "a connection under that document: Go admits it, Rust has no document (no_doc).",
+      "components": ["outcome", "traefik_bytes", "metrics_delta"],
+      "go": {"outcome": {"end": "fin"}},
+      "rust": {
+        "outcome": {"connect": "connected", "end": "rst", "recv": ""},
+        "traefik_bytes": [],
+        "metrics_delta": {"wg_edge_rejected_total{provider=\"hs\",reason=\"no_doc\"}": "+1"}
+      }
+    },
+    {
+      "class": "vpndoc-trailing-close",
+      "scenario": "edge_doc_writes",
+      "step": "status_trailing",
+      "why": "status.json and /metrics after it: Go's edge ok, Rust's \"vpn.json: trailing data\" and no provider series.",
+      "components": ["metrics_delta", "status_json"],
+      "rust": {
+        "metrics_delta": {"wg_provider_stale{provider=\"builtin\"}": "gone", "wg_provider_stale{provider=\"hs\"}": "gone"},
+        "status_json": {"edge": {"error": "vpn.json: trailing data", "ok": false}, "link": null, "mode": "apps", "people": null, "version": 1, "written": "2031-03-04T05:06:07Z"}
+      }
+    },
+    {
+      "class": "agent-content-encoding",
+      "scenario": "link_agents_gzip",
+      "step": "gzip",
+      "why": "the agent answers gzip (Content-Encoding: gzip): Go decodes it and keeps re-exposing the worker's series, Rust refuses the answer (that agent's series gone).",
+      "components": ["metrics_delta"],
+      "go": {"metrics_delta": {}},
+      "rust": {"metrics_delta": {"portcullis_agent_disk_free_ratio{path=\"/\",server=\"w1\"}": "gone", "portcullis_agent_up{server=\"w1\"}": "gone"}}
+    },
+    {
+      "class": "agent-body-help-not-utf8",
+      "scenario": "link_agents_help_not_utf8",
+      "step": "help_not_utf8",
+      "why": "an agent body with a non-UTF-8 HELP: Go re-exposes it, Rust refuses that agent's scrape (its series gone).",
+      "components": ["metrics_delta"],
+      "go": {"metrics_delta": {"portcullis_agent_disk_free_ratio{path=\"/\",server=\"w1\"}": "gone"}},
+      "rust": {"metrics_delta": {"portcullis_agent_disk_free_ratio{path=\"/\",server=\"w1\"}": "gone", "portcullis_agent_up{server=\"w1\"}": "gone"}}
+    }
+  ],
+  "go_normalisations": [
+    {
+      "class": "device-log-lines",
+      "component": "logs",
+      "drop_line_prefix": "ERROR: wireguard: ",
+      "timing": true,
+      "why": "wireguard-go's own logger (e.g. \"Failed to send handshake initiation: no known endpoint for peer\" while a worker hasn't handshaken yet); the Rust device writes no log line."
+    },
+    {
+      "class": "agent-content-encoding",
+      "component": "agent",
+      "strip": "Accept-Encoding: gzip\r\n",
+      "why": "Go's Transport asks the agent for gzip; the Rust scrape asks for no compression (no Accept-Encoding)."
+    }
+  ]
+}
