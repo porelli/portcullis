@@ -182,3 +182,13 @@ fn proxyproto_read_vectors() {
     );
     m.finish("proxyproto_read");
 }
+
+/// `read`'s future is `Send` for a `Send` reader, so a header can be read
+/// in a spawned task (the wg edge does).
+#[test]
+fn read_future_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let mut r = BufReader::new(&b""[..]);
+    let f = read(&mut r);
+    assert_send(&f);
+}
