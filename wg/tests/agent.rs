@@ -255,8 +255,9 @@ async fn agent_response_framing_vectors() {
 // ------------------------------------------- linear time on big inputs
 
 /// A generous wall bound for a debug build on a loaded runner; the
-/// quadratic paths these replace took minutes to hours on such inputs.
-const LINEAR_BOUND: Duration = Duration::from_secs(2);
+/// quadratic paths these replace took minutes to hours on such inputs,
+/// so 20 s still catches them while parallel tests load the runner.
+const LINEAR_BOUND: Duration = Duration::from_secs(20);
 
 fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
     let t = std::time::Instant::now();

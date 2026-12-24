@@ -78,7 +78,8 @@ async fn scrape_inner(
     let body = read_agent_body(&mut BufReader::new(tls), MAX_AGENT_BODY).await?;
     // The parse is CPU only (linear, bounded by the body and the caps):
     // off the runtime's threads, so it never stalls the other scrapes. A
-    // timeout drops this future and the parse's result with it.
+    // timeout drops this future and the parse's result with it; the
+    // blocking parse itself runs on to its bounded end.
     tokio::task::spawn_blocking(move || parse_agent(&body))
         .await
         .map_err(|_| "the parse task failed".to_string())?
