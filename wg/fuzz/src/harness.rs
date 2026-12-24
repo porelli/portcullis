@@ -78,6 +78,24 @@
 //! every delivered packet is IPv4, cut to its total length, from the
 //! client peer's own address (cryptokey routing); a netstack packet goes
 //! only to the endpoint of the peer whose address is its destination.
+//!
+//! **dns_codec**: `flags` u8, `size` u16, then a DNS message (the rest)
+//! through the miekg/dns port (`wg::goport::dns`, Task 12). `flags` bit 0:
+//! pack compressed; the truncation size is `size` (the resolver's
+//! `max(512, UDPSize)` is one of these). Checked: unpack never panics and
+//! every record prints (`String`); a message that unpacks packs without
+//! panicking into at most its `Len()` + 1 bytes (Go's buffer); unless a
+//! record ended early (`is_partial`: Go packs its zero fields, which can
+//! read back differently) or holds an octet string with a backslash
+//! (`packOctetString` decodes escapes the raw unpack kept, so each round
+//! shortens it, in Go too), the packed message unpacks again and packs to
+//! the same bytes; `Truncate(size)` keeps records only by dropping (never
+//! adds or reorders one, OPT moved last), sets TC when it drops one, and
+//! the packed result fits `max(size, 512)` unless only the question and
+//! OPT are left or the message is TSIG-signed (left alone). hickory-proto
+//! parsing every emitted message is checked by `tests/fuzz_regressions.rs`
+//! on the seeds and regressions ([`dns_codec_outputs`]; the fuzz lock has
+//! no hickory).
 
 #![allow(
     clippy::unwrap_used,
@@ -114,6 +132,7 @@ pub type Target = (&'static str, fn(&[u8]));
 pub const TARGETS: &[Target] = &[
     ("netstack_inbound", netstack_inbound),
     ("tunnel_inbound", tunnel_inbound),
+    ("dns_codec", dns_codec),
 ];
 
 /// The bounds the netstack claims (netstack/reasm.rs, mod.rs), written
@@ -159,6 +178,10 @@ pub struct Reached {
     pub delivered: usize,
     /// Transport messages the device sent (a netstack packet out).
     pub sent_data: usize,
+    /// DNS messages packed, unpacked again and packed to the same bytes.
+    pub dns_repacked: usize,
+    /// DNS truncations that dropped a record.
+    pub dns_truncated: usize,
 }
 
 thread_local! {
@@ -1072,5 +1095,137 @@ pub fn tunnel_inbound(data: &[u8]) {
         if t.op(&mut r).is_none() {
             break;
         }
+    }
+}
+
+// ------------------------------------------------------------ dns_codec
+
+use wg::goport::dns::{Kind, Msg, Rr, Val};
+
+/// A record whose pack → unpack → pack Go doesn't keep stable: one that
+/// ended early, or an octet string holding a backslash.
+fn dns_unstable(r: &Rr) -> bool {
+    if r.is_partial() {
+        return true;
+    }
+    let Some(spec) = r.spec() else {
+        return false;
+    };
+    spec.fields
+        .iter()
+        .zip(r.fields())
+        .any(|((_, k), v)| *k == Kind::Octet && matches!(v, Val::B(b) if b.contains(&b'\\')))
+}
+
+fn dns_records(m: &Msg) -> impl Iterator<Item = &Rr> {
+    m.answer.iter().chain(&m.ns).chain(&m.extra)
+}
+
+/// The input's parts: compress, truncation size, message.
+fn dns_input(data: &[u8]) -> Option<(bool, usize, &[u8])> {
+    let mut r = In(data);
+    let flags = r.u8()?;
+    let size = r.u16()?;
+    Some((flags & 1 != 0, usize::from(size), r.0))
+}
+
+/// Every message the target packs from `data`, with the message it was
+/// packed from (tests/fuzz_regressions.rs has hickory parse them).
+pub fn dns_codec_outputs(data: &[u8]) -> Vec<(Msg, Vec<u8>)> {
+    let Some((compress, size, wire)) = dns_input(data) else {
+        return Vec::new();
+    };
+    let Ok(mut m) = Msg::unpack(wire) else {
+        return Vec::new();
+    };
+    m.compress = compress;
+    let mut out = Vec::new();
+    if let Ok(p) = m.pack() {
+        out.push((m.clone(), p));
+    }
+    let mut t = m.clone();
+    t.truncate(size);
+    if let Ok(p) = t.pack() {
+        out.push((t, p));
+    }
+    out
+}
+
+pub fn dns_codec(data: &[u8]) {
+    let Some((compress, size, wire)) = dns_input(data) else {
+        return;
+    };
+    let (mut m, err) = Msg::unpack_partial(wire);
+    for r in dns_records(&m) {
+        let _ = r.string_bytes();
+    }
+    if let Some(e) = err {
+        assert!(!e.is_empty());
+        // What Go leaves in the message on an error still packs (or
+        // refuses to) without panicking.
+        let _ = m.pack();
+        return;
+    }
+    m.compress = compress;
+    let _ = m.is_edns0().map(|o| o.udp_size());
+    assert_eq!(m.copy(), m);
+
+    if let Ok(p) = m.pack() {
+        let len = m.len();
+        assert!(p.len() <= len + 1, "packed {} > Len {len} + 1", p.len());
+        if !dns_records(&m).any(dns_unstable) {
+            let mut m2 =
+                Msg::unpack(&p).unwrap_or_else(|e| panic!("packed message doesn't unpack: {e}"));
+            m2.compress = compress;
+            let p2 = m2.pack().unwrap_or_else(|e| panic!("repack fails: {e}"));
+            assert_eq!(p2, p, "pack → unpack → pack changed the bytes");
+            reach(|r| r.dns_repacked += 1);
+        }
+    }
+
+    let mut t = m.clone();
+    t.truncate(size);
+    if m.is_tsig() {
+        assert_eq!(t, m, "a TSIG-signed message was truncated");
+        return;
+    }
+    if !t.compress {
+        // It fit uncompressed: left as it was, uncompressed.
+        let mut same = m.clone();
+        same.compress = false;
+        assert_eq!(t, same, "a message that fits was changed");
+    } else {
+        // Only drops: each section a prefix of the original, the OPT
+        // record (the last one) moved last.
+        let mut extra = m.extra.clone();
+        let opt = m.is_edns0_index().map(|i| extra.remove(i));
+        let t_extra: &[Rr] = match &opt {
+            Some(o) => {
+                let (last, rest) = t.extra.split_last().expect("OPT dropped");
+                assert_eq!(last, o, "OPT not kept last");
+                rest
+            }
+            None => &t.extra,
+        };
+        let prefix = |a: &[Rr], b: &[Rr]| a.len() <= b.len() && a == &b[..a.len()];
+        assert!(prefix(&t.answer, &m.answer), "answer not a prefix");
+        assert!(prefix(&t.ns, &m.ns), "ns not a prefix");
+        assert!(prefix(t_extra, &extra), "extra not a prefix");
+    }
+    let dropped =
+        t.answer.len() < m.answer.len() || t.ns.len() < m.ns.len() || t.extra.len() < m.extra.len();
+    if dropped {
+        assert!(t.hdr.truncated, "records dropped without TC");
+        reach(|r| r.dns_truncated += 1);
+    }
+    if let Ok(p) = t.pack() {
+        let only_q =
+            t.answer.is_empty() && t.ns.is_empty() && t.extra.iter().all(|r| r.rrtype() == 41);
+        assert!(
+            p.len() <= size.max(512) || only_q,
+            "truncated to {} bytes, more than {}",
+            p.len(),
+            size.max(512)
+        );
     }
 }

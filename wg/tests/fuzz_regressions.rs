@@ -17,6 +17,9 @@
 #[path = "../fuzz/src/harness.rs"]
 mod harness;
 
+#[path = "support/dns_hickory.rs"]
+mod dns_hickory;
+
 use std::path::Path;
 
 fn inputs(kind: &str, target: &str) -> Vec<(String, Vec<u8>)> {
@@ -79,6 +82,8 @@ fn seeds_reach_every_path() {
         cookies,
         delivered,
         sent_data,
+        dns_repacked,
+        dns_truncated,
     } = got;
     for (what, n) in [
         ("fragments_fed", fragments_fed),
@@ -90,9 +95,31 @@ fn seeds_reach_every_path() {
         ("cookies", cookies),
         ("delivered", delivered),
         ("sent_data", sent_data),
+        ("dns_repacked", dns_repacked),
+        ("dns_truncated", dns_truncated),
     ] {
         assert!(n > 0, "no seed reaches {what}: {got:?}");
     }
+}
+
+/// hickory-proto parses every message `dns_codec` emits from a seed or a
+/// regression (packed and truncated), except the reasons
+/// `support/dns_hickory.rs` lists. Here, not in the harness: the fuzz
+/// crate's lock has no hickory.
+#[test]
+fn dns_codec_outputs_parse_with_hickory() {
+    let mut checked = 0usize;
+    for kind in ["seeds", "regressions"] {
+        for (name, data) in inputs(kind, "dns_codec") {
+            for (m, out) in harness::dns_codec_outputs(&data) {
+                if let Err(e) = dns_hickory::check(&m, &out) {
+                    panic!("{name}: {e}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "no dns_codec seed packs a message");
 }
 
 /// `cargo fuzz list` (fuzz/Cargo.toml's `[[bin]]` names) = `harness::TARGETS`,

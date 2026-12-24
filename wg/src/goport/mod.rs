@@ -6,6 +6,7 @@
 
 pub mod asn1;
 pub mod csr;
+pub mod dns;
 pub mod pkcs8;
 pub mod prom;
 pub mod qr;

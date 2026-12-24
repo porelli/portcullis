@@ -59,3 +59,10 @@ path = "fuzz_targets/tunnel_inbound.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dns_codec"
+path = "fuzz_targets/dns_codec.rs"
+test = false
+doc = false
+bench = false

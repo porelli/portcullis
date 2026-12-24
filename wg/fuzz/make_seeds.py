@@ -10,7 +10,9 @@ Each seed is a small program in the encoding fuzz/src/harness.rs reads
 aborts, dials answered and refused, fragment sequences (in order,
 reversed, overlapping, past the 65515-byte bound, tombstone and block
 floods, expiry), and on the tunnel a real client's handshake, data,
-roaming, replay, cookies under load and malformed shapes. At most
+roaming, replay, cookies under load and malformed shapes, and DNS
+messages (compressed or not, truncated to 512 / 1232 / 600, EDNS options,
+TSIG, many record types, partial records, malformed). At most
 MAX_FILES per target, each at most MAX_BYTES: libFuzzer grows its own
 corpus from them in CI's scratch directory, never here.
 tests/fuzz_regressions.rs replays every seed on each `cargo test` and
@@ -293,9 +295,131 @@ def tunnel_programs():
     return progs
 
 
+# -------------------------------------------------------------- dns_codec
+
+def dname(name):
+    """A domain name in wire form, uncompressed ("." = the root)."""
+    out = b""
+    for label in name.rstrip(".").split("."):
+        if label:
+            out += u8(len(label)) + label.encode()
+    return out + b"\x00"
+
+
+def dhdr(ident=0x1234, flags=0x8180, qd=1, an=0, ns=0, ar=0):
+    return u16(ident) + u16(flags) + u16(qd) + u16(an) + u16(ns) + u16(ar)
+
+
+def dq(name="www.example.org.", ty=1, cl=1):
+    return dname(name) + u16(ty) + u16(cl)
+
+
+def drr(name, ty, rdata, cl=1, ttl=300, owner=None):
+    """A record; `owner` is the owner name's wire form (e.g. a pointer)."""
+    own = owner if owner is not None else dname(name)
+    return own + u16(ty) + u16(cl) + u32(ttl) + u16(len(rdata)) + rdata
+
+
+def dopt(udp=1232, ext=0, ver=0, do=True, opts=b""):
+    ttl = (ext << 24) | (ver << 16) | (0x8000 if do else 0)
+    return drr(".", 41, opts, cl=udp, ttl=ttl)
+
+
+def dmsg(questions=(), an=(), ns=(), ar=(), ident=0x1234, flags=0x8180):
+    return (
+        dhdr(ident, flags, len(questions), len(an), len(ns), len(ar))
+        + b"".join(questions)
+        + b"".join(an)
+        + b"".join(ns)
+        + b"".join(ar)
+    )
+
+
+def dns_input(msg, compress=1, size=512):
+    return u8(compress) + u16(size) + msg
+
+
+PTR = b"\xc0\x0c"  # the question's name
+
+
+def dns_programs():
+    q = dq()
+    a = lambda i: drr("", 1, bytes([192, 0, 2, i & 0xFF]), owner=PTR)
+    txt = lambda n, fill: drr("", 16, u8(n) + bytes([fill]) * n, owner=PTR)
+    soa = (
+        dname("ns1.example.org.") + dname("hostmaster.example.org.")
+        + u32(2026122401) + u32(7200) + u32(3600) + u32(1209600) + u32(300)
+    )
+    cookie = u16(10) + u16(16) + bytes(range(16))
+    subnet = u16(8) + u16(7) + u16(1) + u8(24) + u8(0) + bytes([198, 51, 100])
+    padding = u16(12) + u16(8) + bytes(8)
+    ede = u16(15) + u16(6) + u16(18) + b"oops"
+    svcb = (
+        u16(1) + dname(".") + u16(1) + u16(6) + b"\x02h2\x02h3"
+        + u16(3) + u16(2) + u16(443) + u16(4) + u16(4) + bytes([192, 0, 2, 1])
+    )
+    tsig = (
+        dname("hmac-sha256.") + u16(0) + u32(1766534400) + u16(300)
+        + u16(32) + bytes(32) + u16(0x1234) + u16(0) + u16(0)
+    )
+    nsec = dname("z.example.org.") + b"\x00\x06\x40\x01\x00\x00\x00\x03"
+    progs = [
+        # A query, and its answer, uncompressed and compressed.
+        dns_input(dmsg([q], flags=0x0100), compress=0),
+        dns_input(dmsg([q], [a(1)])),
+        dns_input(dmsg([q], [drr("www.example.org.", 1, bytes([192, 0, 2, 7]))]), compress=0),
+        # Many answers: truncated to 512, to 1232 with an OPT record.
+        dns_input(dmsg([q], [a(i) for i in range(60)])),
+        dns_input(dmsg([q], [a(i) for i in range(60)]), compress=0),
+        dns_input(dmsg([q], [a(i) for i in range(120)], ar=[dopt()]), size=1232),
+        dns_input(dmsg([q], [txt(200, 0x61 + i) for i in range(8)], ar=[dopt(4096)]), size=600),
+        # Answer, authority and additional all filled; one fits, one doesn't.
+        dns_input(dmsg(
+            [q],
+            [drr("", 5, dname("web.example.org."), owner=PTR),
+             drr("web.example.org.", 28, bytes(15) + b"\x01")],
+            [drr("example.org.", 2, dname("ns1.example.org.")) for _ in range(20)],
+            [drr("ns1.example.org.", 1, bytes([192, 0, 2, 53])) for _ in range(20)]
+            + [dopt(opts=cookie + subnet + padding + ede)],
+        )),
+        # Many record types; SOA in the authority section.
+        dns_input(dmsg(
+            [dq("example.org.", 255)],
+            [drr("", 15, u16(10) + dname("mail.example.org."), owner=PTR),
+             drr("", 16, b"\x05hello\x00\x08wor\\ld\"!", owner=PTR),
+             drr("", 257, b"\x00\x05issueletsencrypt.org", owner=PTR),
+             drr("", 33, u16(1) + u16(2) + u16(5060) + dname("sip.example.org."), owner=PTR),
+             drr("", 64, svcb, owner=PTR),
+             drr("", 65, svcb, owner=PTR),
+             drr("", 47, nsec, owner=PTR),
+             drr("", 43, u16(12345) + u8(13) + u8(2) + bytes(range(32)), owner=PTR),
+             drr("", 48, u16(257) + u8(3) + u8(13) + bytes(range(64)), owner=PTR),
+             drr("", 65280, b"\xde\xad\xbe\xef", owner=PTR)],
+            [drr("example.org.", 6, soa)],
+            [dopt(do=False)],
+        ), compress=1, size=1232),
+        # TSIG-signed: Truncate leaves it alone.
+        dns_input(dmsg([q], [a(i) for i in range(60)], ar=[drr("key.", 250, tsig, cl=255, ttl=0)])),
+        # Records that end early or are empty (zero-valued in Go).
+        dns_input(dmsg([q], [drr("", 6, b"", owner=PTR), drr("", 15, u16(5), owner=PTR)])),
+        # Malformed: short header, a pointer loop, rdlength past the end,
+        # a label over 63 bytes, extended rcode and an EDNS version.
+        dns_input(dhdr()[:7]),
+        dns_input(dhdr(an=1) + b"\xc0\x0c\x00\x01\x00\x01"),
+        dns_input(dmsg([q], [a(1)])[:-2]),
+        dns_input(dhdr() + b"\x40" + b"a" * 64 + b"\x00\x00\x01\x00\x01"),
+        dns_input(dmsg([q], [a(1)], ar=[dopt(ext=1, ver=1)], flags=0x8183)),
+        dns_input(dmsg([q], ar=[dopt(), dopt()])),
+        # UPDATE with an empty-rdata ANY record (delete an RRset).
+        dns_input(dmsg([dq("example.org.", 6)], ns=[drr("www.example.org.", 255, b"", cl=255, ttl=0)], flags=0x2800)),
+    ]
+    return progs
+
+
 TARGETS = {
     "netstack_inbound": netstack_programs,
     "tunnel_inbound": tunnel_programs,
+    "dns_codec": dns_programs,
 }
 
 

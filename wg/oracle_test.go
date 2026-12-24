@@ -61,6 +61,8 @@ var oracleInPackage = map[string]string{
 	"linkdoc_parse":        "internal/linkdoc",
 	"linkdoc_patterns":     "internal/linkdoc",
 	"reachability_surface": "internal/tunnel",
+	"dns_codec":            "internal/resolver",
+	"dns_string":           "internal/resolver",
 }
 
 // committedGocompat is the shared crate's vector directory, from wg/

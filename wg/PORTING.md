@@ -50,7 +50,8 @@ and starved the real-clock tests in the same file.
 | internal/tunnel: `ListenTCP`, `ListenUDP`, `DialTCP`, `Net` (tunnel.go:277-294) on wireguard-go's `tun/netstack` (`CreateNetTUN`, tun.go:55-109: gVisor with IPv4 + IPv6, TCP / UDP / ICMPv4 / ICMPv6, the address as a full-length prefix, a default route, SACK on; `ListenTCPAddrPort` / `DialContextTCPAddrPort` / `ListenUDPAddrPort`, tun.go:208-263) and gVisor's gonet (`TCPConn`, `TCPListener` with backlog 4096, gonet.go:73/:94; `CloseWrite` = `Shutdown(ShutdownWrite)`, gonet.go:437; no `SetLinger`, gonet.go:346-462) | `netstack::{Net, NetConfig, NetError, TunnelListener, TunnelStream, TunnelUdp, DialError}`, `Stack::{attach_netstack, listen_tcp, listen_udp, dial_tcp, mtu}` (W6, W7); files `src/netstack/{mod,iface,tcp,udp,pool,reasm,closing}.rs`: one smoltcp `Interface` per role (`Medium::Ip`, the `/32`, no route, no `any_ip`), the inbound filter (IPv4 to the own address only, no IGMP / ICMPv6, no SYN/ACK/RST-less TCP segment), gVisor's ICMP error limiter (stack/icmp_rate_limit.go:25-29, ipv4.go:1847-1860 / :1966), the listening pool (8 per port, topped up after every packet, half-open limits, the D12 cap and buffer budget), 16 KiB buffers (link dials 8 KiB), IP fragmentation up to 8192 bytes and reassembly (one incomplete datagram per source, four in all, 4 s, poisoned keys 30 s, bounded per peer), every packet with IP options dropped, every TCP fragment dropped, the close-with-unread reset, the reset of data after a full close, dial failure on ICMP unreachable, no start without randomness. Go's `Net()` (the clients' DNS / HTTP) is `dial_tcp` / `listen_udp` | `tests/netstack.rs` (`test_tunnel_round_trip`, `test_two_stacks_isolated`, `surface_matches_go_people`, `surface_matches_go_link`, `mss_is_mtu_minus_40`, `ipv6_dropped`, `listen_pool_absorbs_syn_burst_64`, `close_write_sends_fin`, `one_mib_round_trip_each_role`, `socket_cap_d12`, and fix round 1's 17: budget, close reset / FIN, timeout without RST, UDP 4096 both ways, reassembly slots, split header, half-open flood / per port / expiry, each `DialError`, device gone, ICMP limiter; fix round 2's 8: reassembly flood, reassembly beyond 8192 bytes, half-open per source over ports, no randomness, listener-close reset through the filter, data after close, out of window after close, and the ICMP limiter's fixed-clock unit test; fix round 3: `fragment_validity_follows_gvisor`, `reassembly_past_65515_never_panics`, `reasm::tests::{holes_follow_gvisor, ranges_counts_separate_data}`, the surface test's canary re-probe of answers Go gave and Rust didn't and its canary after the named probes (failing as "transport lost" when the tunnel or the netstack is gone); fix round 4: `fragment_past_bound_poisons_key`, `fourth_range_poisons_key`, `source_limit_poisons_key`, `timed_out_key_is_tombstoned`, `ip_options_dropped`, `fragment_with_ip_options_poisons_key`, `poison_flood_never_blocks_other_peers`, `reasm::tests::{poison_lasts_30s_and_renews, expired_slot_becomes_tombstone, full_source_is_blocked, one_peer_flood_never_fills_table, full_table_blocks_only_the_new_source, blocks_past_the_exact_table_use_buckets, refuse_poisons}`, and the surface test failing on any answer it can't credit to a probe); vector `reachability_surface.json` from `internal/tunnel/oracle_test.go` (wireguard-go client on a channel TUN against a Go `Stack` per role: every TCP / UDP port, every IP protocol and ICMP type, 156 named probes) |
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
-| internal/resolver (miekg/dns) | `resolver`, `goport` — TODO (Tasks 12, 13) | |
+| miekg/dns v1.1.74, the subset internal/resolver uses (D19, hand port, section "DNS codec" below): `Msg` (`Unpack`, `Pack` / `PackBuffer` with and without compression, `Len`, `Copy`, `SetQuestion`, `SetReply`, `SetRcode`, `IsEdns0`, `IsTsig`, `Truncate`), `MsgHdr`, `Question`, `RR_Header`, every `TypeToRR` type (80, generated unpack / pack / len), RFC 3597 unknown types, `OPT` + every EDNS0 option, SVCB / HTTPS values, APL, NSEC bitmaps, `RR.String()` / `OPT`'s pseudosection, `Fqdn` / `IsFqdn` | `goport::dns` (`Msg`, `MsgHdr`, `Question`, `Rr` = `Typed { spec, fields }` / `Unknown`, `RrHeader`, `TypeSpec` + `TYPES`, `Kind`, `Val`, `Opt`, `EdnsOpt`, `SvcbKv`, `AplPrefix`, `fqdn`, `is_fqdn`); files `src/goport/dns/{mod,msg,rr,rdata,compress,string,truncate,edns}.rs` | `tests/dns_codec.rs` (`dns_codec_vectors`, `dns_string_vectors`, `hickory_parses_every_emitted_message`); vectors `dns_codec.json` (4819 messages: unpack, header, sections, EDNS, Len, pack, Copy, compressed pack, repack, Truncate at 0 / 511 / 512 / 513 / 1232 / 4096 and random sizes; + 34 SetQuestion and 279 SetRcode rows), `dns_string.json` (1942 messages' `String()`) from `internal/resolver/oracle_test.go`; fuzz target `dns_codec` |
+| internal/resolver | `resolver` — TODO (Task 13) | |
 | metrics (main.go:593-602, 701-727, `serveMetrics` main.go:752; edge.New's and link.New's vectors, internal/link/metrics.go's descriptors); client_golang v1.25.0 `Registry` (`Register`, `Gather`, `processMetric`, `checkSuffixCollisions`, `checkMetricConsistency`, `NormalizeMetricFamilies`, `safeCollect`, `MultiError`), `Gatherers`, `CounterVec` / `GaugeVec` / `Gauge` / `NewConstMetric` / `NewDesc`; promhttp `HandlerFor(…, ContinueOnError)`; common v0.74.0 expfmt (`NegotiateAccept`, `FormatType`, `ToEscapingScheme`, `NewEncoder`, `MetricFamilyToText`, `EscapeMetricFamily`); goautoneg `ParseAccept` (Go's `sort.Sort`, `ParseFloat(q, 32)`); gddo `NegotiateContentEncoding`; protobuf-go binary / prototext / compact text of client_model | `metrics` (`Metrics`, `LinkMetrics`, `ServeHooks`, `serve`, `serve_with`, `serve_listener`, `METRICS_TRIES`, `METRICS_RETRY`), `goport::prom` (`Registry`, `Collector`, `Gatherer`, `Gatherers`, `CounterVec`, `GaugeVec`, `Gauge`, `ConstMetric`, `Desc`, `Family`, `handler`; `negotiate`, `expose`, `proto`, `gzip`, `sort` = Go's pdqsort) | `tests/metrics.rs` (`prom_expose_vectors`: 2488 answers — 17 cases' requests with status, header map, write sizes and body, 1500 negotiated Content-Types, 800 Content-Encodings —, `no_go_or_process_series`, `metrics_off_line_after_30_tries`, `metrics_route_only_get_metrics`, `collector_panic_is_an_error_not_a_crash`, `register_refuses_duplicates`); unit tests `negotiate::parse_float32_go_grammar`, `expose::format_float_is_go_g`, `expose::bufio_write_sizes`; vector `prom_expose.json` (`prom_oracle_test.go`) |
 | internal/link, link_role.go | `link` — TODO (Tasks 15, 16) | |
 | statusport.go | `statusport` — TODO (Task 17) | |
@@ -192,6 +193,52 @@ wireguard-go `v0.0.0-20261024220952-b3bc704ef0ee` (wg/go.mod).
 | Timers every 250 ms (rekey, keepalives, retransmits, expiry), the rate limiters' counts reset, stale indices dropped | timers.go (per-peer timers) | `timer_loop` → `Tunn::update_timers`, `try_reset_count` (both limiters), `by_idx.retain(in_use)` | `handshake_time_truncated_wall` |
 | The keepalive a peer reports is the one in effect: a sync with keepalive 0 writes no line, so the old interval stays (and `peers()` shows it) | uapi.go:258-270; tunnel.go:121-175 | `Stack::peers` (`Tunn::persistent_keepalive`) | `peers_report_keepalive_in_effect` |
 | Close closes the bind: when `close` returns, the UDP port is free (the loops are stopped and awaited, the sockets dropped); dropping the stack aborts the loops and drops the sockets as they unwind | device.go:370-395 (`Close` → `downLocked` → `closeBindLocked`, :425-435, which waits for the receive loops); conn/bind_std.go:301 (`Close`) | `Stack::close` (async), `Drop for Stack` | `close_releases_port` |
+
+## DNS codec (miekg/dns subset, Task 12)
+
+Ruling D19: the resolver keeps miekg/dns v1.1.74's wire behaviour, so
+`goport::dns` is a hand port of the subset it uses, not hickory. The
+proof is byte equality with miekg on the in-package oracle's vectors,
+error texts included (`tests/dns_codec.rs`); no deny-side class was
+needed (none recorded below).
+
+- **Shape.** Every `TypeToRR` type is `Rr::Typed`: a `&'static TypeSpec`
+  (code, name, field list of `Kind`s, `rr::TYPES` — zmsg.go / ztypes.go's
+  generated unpack / pack / len driven by one table) and its field values
+  (`Val`); any other type is `Rr::Unknown` (RFC 3597 rdata). Embedded Go
+  types (SIG = RRSIG, KEY / CDNSKEY = DNSKEY, CDS / DLV = DS, NXT = NSEC,
+  HTTPS = SVCB) share the parent's `String()` / length and keep their own
+  name in errors.
+- **Go behaviours kept.** The generated unpackers' `OUTER.Field: %w`
+  error wrapping (none on size-* fields) and their early return when the
+  rdata ends after a non-slice field (`Rr::is_partial`: the rest stay
+  zero; an empty rdata is a zero-valued record), `Msg.Unpack`'s partial
+  result (a failing section is nil and later sections are skipped), the
+  pack buffer of uncompressed `Len()` + 1 bytes, the compression map only
+  with `Compress` and compressible types, the OPT extended rcode,
+  `Truncate`'s TSIG skip, 512 floor, OPT popped and re-added last, and its
+  signed size arithmetic (`size - Len(OPT)` can go below the header),
+  `String()` of every type (TimeToString's `mod` is 0 for every uint32
+  at any clock past 1970, so it is the plain conversion, no clock read;
+  base32hex without padding, `net.IP.String`, LOC, APL, SVCB values,
+  every EDNS0 option and OPT's pseudosection).
+- **Differences, none on the wire.** `Msg::pack` takes `&self`: Go's `Pack`
+  also writes the extended rcode into the OPT TTL; the port computes it
+  while packing (`set_extended_rcode` is Go's side effect when wanted).
+  Go strings of arbitrary bytes are `Vec<u8>`; `Rr::string_bytes` is Go's
+  `String()` byte for byte, `Rr::string` its lossy UTF-8 form.
+  `SetQuestion`'s random id comes from getrandom (the vectors fix it).
+- **hickory cross-check.** hickory-proto =0.26.4 (dev-dependency only)
+  parses every message the port packs from the vectors (pack, compressed,
+  truncated to 512 / 1232; `hickory_parses_every_emitted_message`) and
+  from the fuzz seeds / regressions (`fuzz_regressions.rs`), except the
+  reasons `tests/support/dns_hickory.rs` lists, where hickory is stricter
+  than miekg. Counts on the vectors (refused, parsed anyway), 19212
+  messages: partial rdata (852, 1848), empty rdata outside UPDATE
+  (244, 0), meta type 0 / 251–254 as a record (64, 44), rdata hickory
+  validates — NAPTR flags, CSYNC reserved bits, SVCB / HTTPS values, CAA
+  grammar — (120, 292), SIG / TSIG placement (60, 0), OPT placement
+  (48, 0). Every one of these is Go's own output byte for byte.
 
 ## Deny-side classes
 
@@ -1037,7 +1084,7 @@ SECURITY.md of its own until the port ends):
 
 | Defence | What it stops | Where | Checked by |
 |---|---|---|---|
-| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
+| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets, DNS messages) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
 
 `fuzz/` is group-gate's shape: a cargo-fuzz crate with its own workspace
 and Cargo.lock, thin targets around `fuzz/src/harness.rs` (its module docs
@@ -1052,6 +1099,7 @@ harness needs is refused in an optimised build without them).
 |---|---|---|
 | `netstack_inbound` | a program of IPv4 packets (raw, built, fragment sequences of one datagram, TCP segments that track the connection, ICMP quoting a dial's SYN) fed through `Inner::step` — `iface::admit` → `reasm` → smoltcp ingress → the egress poll — on a people (1280, cap 128) or link (1380, cap 2032) stack, with accepts, reads, writes, closes, half-closes, dials, UDP reads and echoes, listener closes, and the clock moved by the input (`netstack::hooks`: `Net::manual`, `manual_step`, `manual_advance`, `manual_counts`) | reassembly: ≤ 4 slots, ≤ 1 incomplete datagram per source, ≤ 256 tombstones and ≤ 16 per source, ≤ 1024 exact blocks, 0 or 1024 buckets; ≤ the D12 socket cap and buffer budget; whatever reaches smoltcp is IPv4 without options to the stack's own address, never a TCP fragment, IGMP or ICMPv6, and never a datagram past 65515 bytes of payload (F6); everything sent is from the stack's address; an egress RST only for a connection the stack aborted, one each; a UDP datagram read is within the bound |
 | `tunnel_inbound` | a program of UDP datagrams at the WireGuard socket (raw, valid shapes with junk, a gotatun client's initiations and data messages with byte patches, replays, floods that put the device under load) through the device's receive path (`tunnel::DeviceProbe`: `Shared::incoming` without a socket), plus netstack packets out, timers, aged sessions and peer re-syncs; the client answers what the device sends it | answers go only to the datagram's sender and are well-formed WireGuard messages; a datagram failing receive.go's shape check gets nothing, delivers nothing, moves no endpoint; only the client peer's endpoint moves, by an initiation, a response or a transport message, to the sender; every delivered packet is IPv4, cut to its total length, from the client peer's own address (cryptokey routing); a netstack packet goes only to the endpoint of the peer whose address is its destination; `sync_peers` refuses exactly the duplicate |
+| `dns_codec` | `flags` u8 (bit 0: compress), `size` u16, then a DNS message through `goport::dns` (Task 12): unpack (with Go's partial result on an error), every record's `String()`, pack, `Copy`, unpack of the packed bytes, `Truncate(size)` | an unpack error leaves a message that packs or refuses without panicking; `Copy` equals the message; the packed message is ≤ `Len()` + 1 bytes (Go's buffer); unless a record ended early (`is_partial`) or holds an octet string with a backslash (both unstable in Go too), the packed message unpacks and packs to the same bytes; `Truncate` leaves a TSIG-signed message alone, a message that fits unchanged and uncompressed, and otherwise only drops records (each section a prefix, the OPT record moved last), sets TC when it drops one, and packs to ≤ `max(size, 512)` bytes unless only the question and OPT are left. On stable, `tests/fuzz_regressions.rs` `dns_codec_outputs_parse_with_hickory` also has hickory-proto parse every message it packs from the seeds and regressions (the fuzz lock has no hickory) |
 
 - **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
   usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,
@@ -1066,17 +1114,30 @@ harness needs is refused in an optimised build without them).
 - **Reach.** `tests/fuzz_regressions.rs` `seeds_reach_every_path` requires
   the seeds together to reach fragments fed to smoltcp, UDP reads,
   accepts, dials, aborted-connection RSTs, handshake responses, cookie
-  replies under load, delivered packets and data sent, so a format change
-  can't leave the corpus stopping at the first checks. Mutation checks
-  made while writing it (each reverted): the egress RST filter removed →
-  "egress RST … never aborted"; the 65515 bound loosened → "fed a fragment
-  ending at 65528"; the inbound source check removed → "delivered from a
-  spoofed source".
+  replies under load, delivered packets and data sent, DNS messages
+  repacked to the same bytes and truncations that dropped a record, so a
+  format change can't leave the corpus stopping at the first checks.
+  Mutation checks made while writing it (each reverted): the egress RST
+  filter removed → "egress RST … never aborted"; the 65515 bound loosened
+  → "fed a fragment ending at 65528"; the inbound source check removed →
+  "delivered from a spoofed source". `dns_codec` (Task 12): Truncate's TC
+  for dropped answers removed → "records dropped without TC" (and
+  `dns_codec_vectors`); the OPT record put back first → "OPT not kept
+  last"; Truncate's loop allowed 64 bytes over → "truncated to 1292 bytes,
+  more than 1232"; compression pointers 4 bytes off → "packed message
+  doesn't unpack", `dns_codec_outputs_parse_with_hickory`,
+  `hickory_parses_every_emitted_message` (805 refusals) and
+  `dns_codec_vectors`. Before CI's cargo-fuzz runs, 4,000,000 random
+  mutations (byte sets, bit flips, cuts, inserts, deletions, splices) of
+  the seeds and the 4819 vector messages through `harness::dns_codec` on
+  stable (a throwaway test, removed) found no invariant break and no
+  hickory refusal outside the exemptions.
 - **Not reached.** Wall-clock timers (the ICMP limiter, the half-open
   8 s and orphan 60 s timeouts) don't follow the moved clock; dials never
   time out (their timer runtime is never driven). Other remote readers
-  are not fuzz targets yet: the edge's PROXY / HTTP paths and the DNS
-  codec are ported later (Tasks 10, 13); their tasks add targets.
+  are not fuzz targets yet: the edge's PROXY / HTTP paths and the
+  resolver around the codec are ported later (Tasks 10, 13); their tasks
+  add targets.
 - **Locks.** `fuzz/Cargo.lock` was resolved offline from wg's lock
   (`cargo metadata --offline` on a copy of ../Cargo.lock): it adds only
   libfuzzer-sys 0.4.13, arbitrary 1.5.0 and jobserver 0.1.36 (group-gate's
