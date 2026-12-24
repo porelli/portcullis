@@ -38,9 +38,7 @@ yanked = "deny"
 # No exceptions. Add one only as `{ id = "RUSTSEC-YYYY-NNNN", reason = "…" }`
 # with the reason the advisory can't reach this code.
 ignore = [
-  { id = "RUSTSEC-2026-0387", reason = "enroll and rust-shared/gocompat only: crypto-bigint 0.5 via p256 0.13 / elliptic-curve 0.13. Temporary: removed by the p256 0.14 task (19b) before this branch merges." },
-  { id = "RUSTSEC-2023-0071", reason = "enroll and rust-shared/gocompat only: rsa 0.9 (Marvin) is used for rsa::BigUint public-key signature verification only, never a private-key decrypt or sign. Temporary: removed by the p256 0.14 task (19b, rsa 0.10) before this branch merges." },
-  { id = "RUSTSEC-2026-0620", reason = "enroll and rust-shared/gocompat only: curve25519-dalek 4.1.3 via ed25519-dalek 2; its AVX-512 backend needs the nightly-only unstable_avx512 cfg, which no build sets. Temporary: removed by 19b (ed25519-dalek 3 / curve25519-dalek 5.1) before this branch merges." },
+  { id = "RUSTSEC-2026-0620", reason = "enroll and rust-shared/gocompat only: curve25519-dalek 4.1.3 via ed25519-dalek 2; its AVX-512 backend needs the nightly-only unstable_avx512 cfg, which no build sets. Temporary: the ed25519-dalek 3 / curve25519-dalek 5.1 commit pair (branch feat/rust-enroll-19b-dalek, awaiting the user) removes it." },
 ]
 
 [licenses]
