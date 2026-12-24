@@ -71,16 +71,41 @@ pub async fn catch<F: Future>(fut: F) -> Result<F::Output, Box<dyn Any + Send>> 
 }
 
 /// A connection's (or request's) future: a panic is logged and counted
-/// once (unless it is [`Counted`]) and the future ends.
-pub async fn guard<F>(task: &'static str, metrics: Option<Arc<Metrics>>, fut: F)
+/// once (unless it is [`Counted`]) and the future ends (dropped first,
+/// as [`catch`] drops it).
+///
+/// Task M trim: `fut` is boxed once and polled in place. As an `async
+/// fn` over [`catch`] the task kept it up to three times over (`guard`'s
+/// argument, `catch`'s argument and its pinned copy: an admitted edge
+/// session's task was 3 224 bytes for a 1 000-byte splice).
+pub fn guard<F>(
+    task: &'static str,
+    metrics: Option<Arc<Metrics>>,
+    fut: F,
+) -> impl Future<Output = ()>
 where
     F: Future<Output = ()>,
 {
-    if let Err(p) = catch(fut).await {
-        if !is_counted(&*p) {
-            note(task, metrics.as_deref());
+    let mut fut = Some(Box::pin(fut));
+    poll_fn(move |cx| {
+        let Some(f) = fut.as_mut() else {
+            return Poll::Ready(());
+        };
+        match catch_unwind(AssertUnwindSafe(|| f.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(())) => {
+                fut = None;
+                Poll::Ready(())
+            }
+            Err(p) => {
+                fut = None;
+                if !is_counted(&*p) {
+                    note(task, metrics.as_deref());
+                }
+                Poll::Ready(())
+            }
         }
-    }
+    })
 }
 
 /// Spawns the long-lived task `f()`: restarted [`RESTART_DELAY`] after

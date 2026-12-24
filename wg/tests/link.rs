@@ -1567,7 +1567,9 @@ async fn revoke_during_preamble_write_ends_it() {
 
 /// A revoking reload while the 200 line can't be written (the client
 /// reads nothing, the connection takes 16 bytes) ends the hijack: the
-/// write races the stream's close, so `serve_conn` returns.
+/// write races the stream's close, so the spliced part ends (Task M: it
+/// runs in its own task; `serve_conn` returns at the hijack) and the
+/// client's connection is closed.
 #[tokio::test(start_paused = true)]
 async fn revoke_during_established_write_ends_it() {
     let log = Arc::new(AgentLog::default());
@@ -1585,16 +1587,26 @@ async fn revoke_during_established_write_ends_it() {
         .unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(l.open_streams(), 1, "the stream never opened");
-    assert!(!srv.is_finished(), "the hijack ended on its own");
+    // The server's connection task ends at the hijack (Task M trim); the
+    // stream lives on in its own task, blocked in the 200 line's write.
+    tokio::time::timeout(Duration::from_secs(1), srv)
+        .await
+        .expect("serve_conn kept running past the hijack")
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(l.open_streams(), 1, "the hijack ended on its own");
     let revoke = parse(&doc_json(&[], &[]));
     live.store(Some(revoke.clone()));
     l.reload(Some(revoke));
-    tokio::time::timeout(Duration::from_secs(60), srv)
-        .await
-        .expect("serve_conn still blocked in the 200 line's write")
-        .unwrap();
     assert_eq!(l.open_streams(), 0);
-    drop(client);
+    // The blocked write ended: the client reads what fit (16 bytes of the
+    // 200 line), then the end of the stream.
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(60), client.read_to_end(&mut got))
+        .await
+        .expect("the spliced part still blocked in the 200 line's write")
+        .unwrap();
+    assert!(got.len() <= 16, "{got:?}");
 }
 
 /// Dropping the role without `close()` ends every open stream too.

@@ -381,8 +381,9 @@ impl HeaderStage {
     /// An entry for a connection of `provider` now: its reserve while it
     /// has one left, else a shared one, never past the cap; None: refuse
     /// it (`busy`).
-    pub(crate) fn try_enter(&self, provider: &str) -> Option<Entry> {
-        let provider: Arc<str> = Arc::from(provider);
+    /// Task M trim: the listener's own `Arc<str>` is shared, not copied.
+    pub(crate) fn try_enter(&self, provider: impl Into<Arc<str>>) -> Option<Entry> {
+        let provider: Arc<str> = provider.into();
         let mut c = self.inner.lock();
         let kind = c.can_take(&provider)?;
         c.charge(&provider, kind);
@@ -477,8 +478,8 @@ impl HeaderPool {
 
     /// A permit for a connection of `provider` now, or a place in the
     /// queue (left when the error is dropped).
-    pub(crate) fn try_take(&self, provider: &str) -> Result<Permit, Wait> {
-        let provider: Arc<str> = Arc::from(provider);
+    pub(crate) fn try_take(&self, provider: impl Into<Arc<str>>) -> Result<Permit, Wait> {
+        let provider: Arc<str> = provider.into();
         let mut st = self.inner.lock();
         if let Some(k) = st.can_take(&provider) {
             st.charge(&provider, k);
@@ -514,7 +515,7 @@ impl HeaderPool {
     /// deadline passed first.
     pub(crate) async fn acquire(
         &self,
-        provider: &str,
+        provider: impl Into<Arc<str>>,
         deadline: Option<tokio::time::Instant>,
     ) -> Option<Permit> {
         let mut wait = match self.try_take(provider) {
@@ -538,7 +539,7 @@ impl HeaderPool {
         stage: Entry,
         deadline: Option<tokio::time::Instant>,
     ) -> Option<Permit> {
-        let mut p = self.acquire(&stage.provider, deadline).await?;
+        let mut p = self.acquire(stage.provider.clone(), deadline).await?;
         p._stage = Some(stage);
         Some(p)
     }
@@ -648,7 +649,7 @@ mod tests {
         for i in 0..200 {
             let p = p.clone();
             let v = format!("v{}", i % 7);
-            futs.push(Box::pin(async move { p.acquire(&v, None).await }));
+            futs.push(Box::pin(async move { p.acquire(v.as_str(), None).await }));
         }
         for f in &mut futs {
             assert!(f.as_mut().poll(&mut cx).is_pending());
@@ -812,7 +813,7 @@ mod tests {
             let id = format!("p{v}");
             let mut got = 0;
             for _ in 0..20 {
-                if let Some(e) = s.try_enter(&id) {
+                if let Some(e) = s.try_enter(id.as_str()) {
                     held.push(e);
                     got += 1;
                 }

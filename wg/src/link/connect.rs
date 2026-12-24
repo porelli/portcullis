@@ -366,13 +366,19 @@ async fn splice(inner: Arc<Inner>, a: Admitted, body: &mut Body<'_>) -> Reply {
     }
     let drain = lim.drain_timeout;
     body.hijack(Box::new(move |h: Hijacked| {
-        let fut: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+        // Task M trim: the spliced part runs in its own task and the
+        // hijack returns at once, so the server's connection task (its
+        // whole `serve_io` frame, the request, the connection's reader
+        // state) ends here instead of living as long as the stream. Only
+        // the splice's own state stays (PORTING "Task M").
+        tokio::spawn(async move {
             let inner = guard.inner.clone();
             if unwind_safe(hijacked(&guard, h, drain)).await.is_none() {
                 note_panic(&inner, path);
             }
             drop(guard);
         });
+        let fut: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(std::future::ready(()));
         fut
     }));
     Reply::default()

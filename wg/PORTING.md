@@ -2489,6 +2489,57 @@ listed here. Each delivers or answers no more than Go.
         reserved providers or a smaller reserve, cutting per-connection
         state such as the ~8 KiB a spliced link stream keeps outside
         the netstack, or the limit).
+    - *Task M trims (no behaviour change; the ruling: the limit stays,
+      a process-wide governor, section "Memory governor (Task M)").*
+      Three cuts of per-connection state, then (b) and (c) re-measured
+      the same way (the same image, release + debug assertions, alone
+      under `--memory 128m`; before = Task M's re-run of the Task 18
+      tests at f279699b, beside Task 18's own figures):
+      1. *A spliced link stream's task.* The CONNECT handler's hijack
+         used to await the whole splice, so the server's connection task
+         (its `serve_io` frame, the request, the connection's reader
+         state) lived as long as the stream. The hijack now spawns the
+         splice as its own task and returns at once; the connection task
+         ends there (`link::connect::splice`; the stream, its guard and
+         its counts are as before — `revoke_during_established_write_ends_it`
+         now also requires the connection task to end at the hijack).
+      2. *`supervise::guard` boxes its future once.* As an `async fn`
+         over `catch` it kept the guarded future up to three times over
+         in the task (its argument, `catch`'s argument and `catch`'s
+         pinned copy): an accepted edge session's task measured 3 224 B
+         in the release build. It is now a plain fn: the future boxed
+         once, polled in place under `catch_unwind` (a panic still logged
+         and counted once, the future dropped first). Every guarded task
+         gains (the edge's connections, the people edge and per-listener
+         connections).
+      3. *An accepted edge session runs in its own task* on the gateway
+         path (`Spliced::run`, `edge_conn`-guarded: the session's
+         streams, its leftover and its guards — table entry, slot, caps,
+         dropped in the old order), so the connection's task with its
+         `serve_gateway` frame (528 B) and the boxed `read_header` one
+         (1 472 B) ends at the accept; the built-in path (`handle`)
+         still awaits it. The header stage and pool share the
+         listener's `Arc<str>` instead of copying the provider's name per
+         connection. `hooks::frame_sizes` adds `spliced` (32 B, the task)
+         and `spliced_run` (1 048 B, its boxed future), pinned by
+         `frame_sizes_are_pinned`.
+
+      | Measured (per item) | before: current / anon | after: current / anon | production after (wg's own sockets only) |
+      |---|---|---|---|
+      | (b) link stream, 2 sockets | 16 732 / 8 626 B (Task 18: 16 699) | 10 392 / 2 560 B | 6 592 B (− the client's 3 800 B socket; was 12 899) |
+      | (c) header-stage connection, 2 sockets | 10 666 / 3 038 B (Task 18: 10 755) | 9 397 / 1 712 B | 5 597 B (was 6 955) |
+      | (c) idle edge session, 4 sockets + 4 096 B sock | 24 838 / 5 022 B (Task 18: 23 929) | 22 266 / 2 904 B | 10 570 B (− 2 × 3 800 and the queued header; was 12 233) |
+      | (a) idle, all three roles (in-process) | 8.07 MiB | 7.35 MiB | |
+      | (d) idle TCP socket | 3 799 B | 3 865 B | |
+
+      (An intermediate step, the session's splice working on its
+      struct in place instead of moving the fields out, measured 828 B
+      more a session — musl's size classes — and was dropped.) The
+      worst case of the list above with these figures: link streams
+      3 072 × 6 592 B = 19.3 MiB (was 37.8), edge sessions 2 816 ×
+      10 570 B = 28.4 MiB (was 32.9), the header stage 2 048 × 5 597 B
+      = 10.9 MiB (was 13.6): still past 128 MiB with every byte budget
+      full at once, which is what the governor refuses.
     - Tests: `tests/edge_budget.rs`
       (`without_pressure_a_person_and_a_provider_go_past_their_shares`,
       `a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full`,

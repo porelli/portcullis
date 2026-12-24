@@ -234,7 +234,7 @@ pub struct Edge {
     now: Clock,
     limits: Limits,
     counters: EdgeCounters,
-    sessions: Mutex<BTreeMap<u64, Arc<Session>>>,
+    sessions: Table,
     next_id: AtomicU64,
     caps: caps::Caps,
     budget: budget::Budget,
@@ -281,16 +281,81 @@ impl std::fmt::Debug for Edge {
     }
 }
 
+/// The sessions table (shared with each session's [`Registered`], so a
+/// splice can run in its own task).
+type Table = Arc<Mutex<BTreeMap<u64, Arc<Session>>>>;
+
 /// Removes an admitted session from the table when its splice ends (or
 /// its task unwinds).
-struct Registered<'a> {
-    edge: &'a Edge,
+struct Registered {
+    table: Table,
     id: u64,
 }
 
-impl Drop for Registered<'_> {
+impl Drop for Registered {
     fn drop(&mut self) {
-        self.edge.table().remove(&self.id);
+        self.table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
+/// What an accepted session holds until it ends, dropped in field order
+/// (as `forward`'s locals were): the table entry, the slot, the caps.
+struct Guards {
+    _registered: Registered,
+    _slot: budget::Slot,
+    _provider_user: caps::Held,
+    _user: caps::Held,
+    _client: caps::Held,
+    _provider: caps::Held,
+}
+
+/// An accepted session: its two streams, what the header reader buffered
+/// past the header, and its guards. Task M trim: on the gateway path it
+/// runs in its own task, so the connection's task (its `serve_gateway`
+/// frame and the boxed `read_header` one) ends at the accept.
+struct Spliced<C> {
+    c: C,
+    up: TcpStream,
+    pending: Vec<u8>,
+    s: Arc<Session>,
+    now: Clock,
+    _guards: Guards,
+}
+
+impl<C> Spliced<C>
+where
+    C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    /// The splice until either side ends or the session is closed; then
+    /// both streams close and the guards go back (field order). (Task M:
+    /// working on `self` in place measured 828 B more a session than
+    /// moving its fields out, musl's size classes.)
+    async fn run(self) {
+        let Spliced {
+            mut c,
+            mut up,
+            pending,
+            s,
+            now,
+            _guards: guards,
+        } = self;
+        let touch_s = s.clone();
+        let touch = move || touch_s.touch(admit::unix_ns(now()));
+        if !s.is_closed() {
+            let splice = splice::Splice::new(&mut c, &mut up, pending, &touch);
+            tokio::select! {
+                biased;
+                () = s.closed() => {}
+                () = splice => {}
+            }
+        }
+        s.finish();
+        drop(c);
+        drop(up);
+        drop(guards);
     }
 }
 
@@ -314,7 +379,7 @@ impl Edge {
             now,
             limits,
             counters: EdgeCounters::new(),
-            sessions: Mutex::new(BTreeMap::new()),
+            sessions: Arc::new(Mutex::new(BTreeMap::new())),
             next_id: AtomicU64::new(0),
             caps: caps::Caps::default(),
             budget: budget::Budget::new(limits.splice_budget),
@@ -645,7 +710,7 @@ impl Edge {
     /// Go `serveGateway`. Only the part before the header permit runs in
     /// the task's own frame; the rest ([`Edge::read_header`] and the
     /// session) is boxed once the permit is there.
-    async fn serve_gateway(&self, c: TcpStream, provider: &str, port_override: Option<u16>) {
+    async fn serve_gateway(&self, c: TcpStream, provider: &Arc<str>, port_override: Option<u16>) {
         // Go's net package sets TCP_NODELAY and (Go 1.23+) the keepalive
         // on every accepted TCPConn (errors ignored, as Go's).
         let _ = c.set_nodelay(true);
@@ -654,14 +719,14 @@ impl Edge {
         self.socket_hook_run(Leg::Gateway, &c);
         self.relieve(provider);
         let limit = cap_or(self.limits.max_per_provider, DEFAULT_MAX_PER_PROVIDER);
-        let Some(_held) = self.caps.take_provider(provider, limit) else {
+        let Some(held) = self.caps.take_provider(provider, limit) else {
             return self.reject_reset(c, provider, Reason::Busy);
         };
         // Rust only (deny side, PORTING.md `edge-header-stage-cap`): a
         // place at the header stage, tried without waiting; none is Go's
         // accept-stage busy (a reset). Held until the header permit goes
         // back (it moves into the permit), or the connection ends.
-        let Some(stage) = self.stage.try_enter(provider) else {
+        let Some(stage) = self.stage.try_enter(provider.clone()) else {
             return self.reject_reset(c, provider, Reason::Busy);
         };
         let local_port = port_override.or_else(|| c.local_addr().ok().map(|a| a.port()));
@@ -688,22 +753,30 @@ impl Edge {
         let Some(permit) = self.headers.acquire_entered(stage, deadline).await else {
             return self.reject_reset(c, provider, Reason::SlowHeader);
         };
-        let rest = self.read_header(c, permit, deadline, provider, local_port, peer);
-        Box::pin(rest).await;
+        let rest = self.read_header(c, held, permit, deadline, provider, local_port, peer);
+        let Some(spliced) = Box::pin(rest).await else {
+            return;
+        };
+        // Task M trim: the session's splice in its own task (counted as
+        // this one's panics are); this task, with its frames, ends here.
+        let m = self.panics.get().cloned();
+        tokio::spawn(crate::supervise::guard("edge_conn", m, spliced.run()));
     }
 
     /// serveGateway from the header on: the 4096-byte reader (its permit
     /// held until the session has its slot), the header within the
     /// deadline, then `forward`.
+    #[allow(clippy::too_many_arguments)]
     async fn read_header(
         &self,
         c: TcpStream,
+        held: caps::Held,
         permit: headers::Permit,
         deadline: Option<tokio::time::Instant>,
         provider: &str,
         local_port: Option<u16>,
         peer: Option<Ipv4Addr>,
-    ) {
+    ) -> Option<Spliced<TcpStream>> {
         let mut br = BufReader::with_capacity(HEADER_BUFFER, c);
         let read = proxyproto_read::read(&mut br);
         let read = match deadline {
@@ -714,7 +787,10 @@ impl Edge {
         };
         let client = match header_stage(read) {
             Ok(c) => c,
-            Err(r) => return self.reject_reset(br.into_inner(), provider, r),
+            Err(r) => {
+                self.reject_reset(br.into_inner(), provider, r);
+                return None;
+            }
         };
         #[cfg(feature = "test-hooks")]
         {
@@ -734,8 +810,17 @@ impl Edge {
         let ingress = ingress_of(local_port, peer);
         // The document may have changed while the header was read.
         let d = (self.doc)();
-        self.forward(c, pending, d, provider, client, Some(ingress), Some(permit))
-            .await;
+        self.forward(
+            c,
+            held,
+            pending,
+            d,
+            provider,
+            client,
+            Some(ingress),
+            Some(permit),
+        )
+        .await
     }
 
     /// Go `Handle`: checks and forwards a connection whose client address
@@ -744,42 +829,50 @@ impl Edge {
     pub async fn handle(&self, stream: TunnelStream, id: &str, client: Ipv4Addr) {
         self.relieve(id);
         let limit = cap_or(self.limits.max_per_provider, DEFAULT_MAX_PER_PROVIDER);
-        let Some(_held) = self.caps.take_provider(id, limit) else {
+        let Some(held) = self.caps.take_provider(id, limit) else {
             return self.reject_reset(stream, id, Reason::Busy);
         };
         let port = stream.peer_addr().port();
         let d = (self.doc)();
-        self.forward(
+        let admitted = self.forward(
             stream,
+            held,
             Vec::new(),
             d,
             id,
             SocketAddrV4::new(client, port),
             None,
             None,
-        )
-        .await;
+        );
+        if let Some(spliced) = admitted.await {
+            spliced.run().await;
+        }
     }
 
     /// Go `forward`. Its rejects are plain closes (Go's bufConn and gonet
     /// have no SetLinger). `header` is the gateway's header permit, given
-    /// back once the session has its slot (or at a reject).
+    /// back once the session has its slot (or at a reject). Returns the
+    /// accepted session, its splice not run yet ([`Spliced::run`]); None
+    /// when it ended before.
     #[allow(clippy::too_many_arguments)]
     async fn forward<C>(
         &self,
-        mut c: C,
+        c: C,
+        held: caps::Held,
         pending: Vec<u8>,
         d: Option<Arc<Doc>>,
         provider: &str,
         client: SocketAddrV4,
         ingress: Option<Ingress>,
         header: Option<headers::Permit>,
-    ) where
+    ) -> Option<Spliced<C>>
+    where
         C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + EdgeConn,
     {
         let reject = |c: C, r: Reason| {
             self.reject_count(provider, r);
             drop(c);
+            None
         };
         let now = (self.now)();
         let facts = match admit(d.as_deref(), provider, client, ingress, now) {
@@ -788,11 +881,11 @@ impl Edge {
         };
         drop(d);
         let climit = cap_or(self.limits.max_per_client, DEFAULT_MAX_PER_CLIENT);
-        let Some(_client_held) = self.caps.take_client(provider, *client.ip(), climit) else {
+        let Some(client_held) = self.caps.take_client(provider, *client.ip(), climit) else {
             return reject(c, Reason::Busy);
         };
         let ulimit = cap_or(self.limits.max_per_user, DEFAULT_MAX_PER_USER);
-        let Some(_user_held) = self.caps.take_user(facts.user(), ulimit) else {
+        let Some(user_held) = self.caps.take_user(facts.user(), ulimit) else {
             return reject(c, Reason::Busy);
         };
         // Rust only (deny side `edge-user-cap-per-provider`, PORTING.md):
@@ -800,14 +893,13 @@ impl Edge {
         // gateway can't take all of it. Refused as Go's user cap is (busy,
         // a plain close); released with the user cap's guard.
         let plimit = per_provider_user_cap(ulimit, climit);
-        let Some(_provider_user_held) =
-            self.caps.take_provider_user(provider, facts.user(), plimit)
+        let Some(provider_user_held) = self.caps.take_provider_user(provider, facts.user(), plimit)
         else {
             return reject(c, Reason::Busy);
         };
         // Rust only (deny side, PORTING.md "Edge memory"): the session's
         // buffers, held until it ends. Go has no bound to refuse at.
-        let Some(_slot) = self
+        let Some(slot) = self
             .budget
             .admit(&budget::Tenant::new(facts.user(), provider))
         else {
@@ -820,7 +912,8 @@ impl Edge {
             splice::dial_traefik(&facts, self.traefik, self.local, self.limits.dial_timeout).await
         else {
             // Go: c.Close() (and up.Close()), nothing counted.
-            return drop(c);
+            drop(c);
+            return None;
         };
         #[cfg(feature = "test-hooks")]
         self.socket_hook_run(Leg::Traefik, &up);
@@ -831,7 +924,10 @@ impl Edge {
         ));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.table().insert(id, s.clone());
-        let _registered = Registered { edge: self, id };
+        let registered = Registered {
+            table: self.sessions.clone(),
+            id,
+        };
         // Stricter than Go: the session's recheck once more against the
         // current document, so a change that landed while Traefik was
         // dialled closes it before Traefik gets the PROXY header or any
@@ -855,27 +951,29 @@ impl Edge {
             let wrote = wrote && self.header_hook_ok();
             if !wrote {
                 // Go: the header write failed, c.Close(), nothing counted.
-                return drop(c);
+                drop(c);
+                return None;
             }
         }
         self.counters.accepted.inc(&[provider]);
         if let Some(r) = s.accept() {
             self.counters.closed.inc(&[provider, r.as_str()]);
         }
-        let now = self.now.clone();
-        let touch_s = s.clone();
-        let touch = move || touch_s.touch(admit::unix_ns(now()));
-        if !s.is_closed() {
-            let splice = splice::Splice::new(&mut c, &mut up, pending, &touch);
-            tokio::select! {
-                biased;
-                () = s.closed() => {}
-                () = splice => {}
-            }
-        }
-        s.finish();
-        drop(c);
-        drop(up);
+        Some(Spliced {
+            c,
+            up,
+            pending,
+            s,
+            now: self.now.clone(),
+            _guards: Guards {
+                _registered: registered,
+                _slot: slot,
+                _provider_user: provider_user_held,
+                _user: user_held,
+                _client: client_held,
+                _provider: held,
+            },
+        })
     }
 }
 
@@ -979,6 +1077,16 @@ pub mod hooks {
         pub cap_held: usize,
         pub slot: usize,
         pub permit: usize,
+        /// An accepted gateway session's own task future (Task M: the
+        /// `edge_conn` guard, which boxes the splice's future) ...
+        pub spliced: usize,
+        /// ... and that boxed future (the splice and its guards).
+        pub spliced_run: usize,
+    }
+
+    /// The size of what `f` returns.
+    fn ret_size<A, R, F: Fn(A) -> R>(_: &F) -> usize {
+        std::mem::size_of::<R>()
     }
 
     /// [`FrameSizes`] measured on `e` with real streams (dropped unused).
@@ -988,9 +1096,11 @@ pub mod hooks {
         gw2: tokio::net::TcpStream,
         tun: crate::netstack::TunnelStream,
     ) -> Option<FrameSizes> {
-        let sg = std::mem::size_of_val(&e.serve_gateway(gw, "hs", None));
+        let hs: std::sync::Arc<str> = std::sync::Arc::from("hs");
+        let sg = std::mem::size_of_val(&e.serve_gateway(gw, &hs, None));
         let permit = e.headers.try_take("hs").ok()?;
-        let rh = std::mem::size_of_val(&e.read_header(gw2, permit, None, "hs", None, None));
+        let held = e.caps.take_provider("hs", i64::MAX)?;
+        let rh = std::mem::size_of_val(&e.read_header(gw2, held, permit, None, "hs", None, None));
         let h = std::mem::size_of_val(&e.handle(tun, "builtin", Ipv4Addr::LOCALHOST));
         Some(FrameSizes {
             serve_gateway: sg,
@@ -1001,6 +1111,10 @@ pub mod hooks {
             cap_held: std::mem::size_of::<super::caps::Held>(),
             slot: std::mem::size_of::<super::budget::Slot>(),
             permit: std::mem::size_of::<super::headers::Permit>(),
+            spliced: ret_size(&|s: super::Spliced<tokio::net::TcpStream>| {
+                crate::supervise::guard("edge_conn", None, s.run())
+            }),
+            spliced_run: ret_size(&|s: super::Spliced<tokio::net::TcpStream>| s.run()),
         })
     }
 }

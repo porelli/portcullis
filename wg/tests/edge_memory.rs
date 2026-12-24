@@ -60,6 +60,15 @@ async fn frame_sizes_are_pinned() {
         s.serve_gateway * 2 < s.read_header,
         "the boxed rest is the larger part"
     );
+    // Task M: an accepted session's task holds the guard alone (the
+    // splice's future is boxed once, never copied into the guard's frame:
+    // 3 224 bytes before) and the gateway's frames are gone by then.
+    assert!(s.spliced <= 64, "the session's task: {}", s.spliced);
+    assert!(
+        s.spliced_run <= 1536,
+        "the splice's future: {}",
+        s.spliced_run
+    );
     assert_eq!(e.header_permits_in_use(), 0);
 }
 
