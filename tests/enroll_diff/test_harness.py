@@ -824,7 +824,6 @@ class RunUnitTest(unittest.TestCase):
         lbody = b'{"role_id":"rid","secret_id":"sid-0123456789-abcdef"}'
         sid = "sid-0123456789-abcdef"
         ok = [("keycloak", self.req("POST", tok, [("Authorization", basic)], b"grant_type=client_credentials")),
-              ("keycloak", self.req("POST", tok, [], b"grant_type=x&client_secret=" + fx.KC_SECRET.encode())),
               ("keycloak", self.req("GET", users, [("Authorization", bearer)])),
               ("keycloak", self.req("PUT", "/admin/realms/portcullis/users/u1", [("Authorization", bearer)], b"{}")),
               ("vault", self.req("PUT", login, [("Content-Length", "51")], lbody))]
@@ -836,6 +835,9 @@ class RunUnitTest(unittest.TestCase):
         self.assertTrue(all(c["parsed"] >= 1 and c["wire"] == 0 for c in r.credentials_removed().values()),
                         r.credentials_removed())
         bad = [
+            # the form client_secret on the token POST: no exception (both
+            # binaries send only Basic there)
+            ("keycloak", self.req("POST", tok, [], b"grant_type=x&client_secret=" + fx.KC_SECRET.encode())),
             # (b) the same credential elsewhere in that request
             ("keycloak", self.req("POST", tok, [("Authorization", basic), ("X-Copy", basic)], b"")),
             ("keycloak", self.req("POST", tok + "?s=" + fx.KC_SECRET, [("Authorization", basic)], b"")),

@@ -104,7 +104,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -197,10 +196,8 @@ EXPECTED_CREDENTIALS = (
     # Basic auth (QueryEscape(id):QueryEscape(secret)) on the token POST.
     ("keycloak", "POST", re.compile(r"^%s$" % re.escape(KC_TOKEN_PATH)), "header:Authorization",
      lambda sid: "Basic " + base64.b64encode(("%s:%s" % (KC_CLIENT_ID, fx.KC_SECRET)).encode()).decode()),
-    # The same secret as a form client_secret (Keycloak's other client
-    # authentication; enroll doesn't send it today) on the token POST only.
-    ("keycloak", "POST", re.compile(r"^%s$" % re.escape(KC_TOKEN_PATH)), "form:client_secret",
-     lambda sid: fx.KC_SECRET),
+    # No form client_secret entry: both binaries send only Basic on the
+    # token POST (the smoke run's count was 0/0), so a form secret fails.
     # The admin API calls carry the token the fake's token endpoint issued.
     ("keycloak", None, re.compile(r"^/admin/realms/portcullis/users(?:[/?]|$)"), "header:Authorization",
      lambda sid: "Bearer " + fx.KC_TOKEN),
@@ -251,13 +248,6 @@ def scan_request(fake, req, sid, forms):
             if len(hits) == 1 and headers[hits[0]][1] == want:
                 del headers[hits[0]]
                 cred_count(entry, "parsed")
-        elif kind == "form":
-            pairs = body.split("&")
-            hits = [i for i, p in enumerate(pairs) if p.split("=", 1)[0] == name]
-            if len(hits) == 1 and urllib.parse.unquote_plus(pairs[hits[0]].split("=", 1)[-1]) == want:
-                del pairs[hits[0]]
-                body = "&".join(pairs)
-                cred_count(entry, "parsed")
         elif kind == "json":
             try:
                 doc = json.loads(body)
@@ -275,7 +265,7 @@ def expected_literals(fake, req, sid):
     """The exact wire bytes of each EXPECTED_CREDENTIALS entry at its one
     place in req (what scan_request removes), when the request carries it
     there exactly: the header line `Name: value` (one space, nothing
-    else), the form pair as sent, the JSON member as sent."""
+    else), the JSON member as sent."""
     out = []
     path = req.target.split("?", 1)[0]
     for entry in EXPECTED_CREDENTIALS:
@@ -291,10 +281,6 @@ def expected_literals(fake, req, sid):
             lines = [l for l in head if l.split(b":", 1)[0].lower() == name.lower().encode()]
             if len(lines) == 1 and lines[0].split(b":", 1)[1] == b" " + want.encode("latin-1"):
                 out.append((entry, b"\r\n" + lines[0] + b"\r\n"))
-        elif kind == "form":
-            pairs = [x for x in req.body.decode("latin-1").split("&") if x.split("=", 1)[0] == name]
-            if len(pairs) == 1 and urllib.parse.unquote_plus(pairs[0].split("=", 1)[-1]) == want:
-                out.append((entry, pairs[0].encode("latin-1")))
         elif kind == "json":
             lit = ('"%s":%s' % (name, json.dumps(want))).encode()
             try:
