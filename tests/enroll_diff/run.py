@@ -212,6 +212,26 @@ EXPECTED_CREDENTIALS = (
 # The LDAP fake keeps records, not bytes: its bind records the password as
 # booleans only, so LDAP_PW (sent in every bind) is never in what is scanned.
 
+# How often each entry was removed, from the parsed request and from the
+# wire bytes (the report's expected_credentials_removed: the evidence that
+# no entry is dead code).
+CRED_REMOVED = {}
+
+
+def cred_label(entry):
+    f, method, rx, place, _ = entry
+    return "%s %s %s %s" % (f, method or "*", rx.pattern, place)
+
+
+def cred_count(entry, where):
+    c = CRED_REMOVED.setdefault(cred_label(entry), {"parsed": 0, "wire": 0})
+    c[where] += 1
+
+
+def credentials_removed():
+    return {cred_label(e): dict(CRED_REMOVED.get(cred_label(e), {"parsed": 0, "wire": 0}))
+            for e in EXPECTED_CREDENTIALS}
+
 
 def scan_request(fake, req, sid, forms):
     """The secret forms found in one raw request a fake received (method,
@@ -220,7 +240,8 @@ def scan_request(fake, req, sid, forms):
     headers = list(req.headers)
     body = req.body.decode("latin-1")
     path = req.target.split("?", 1)[0]
-    for f, method, rx, place, value in EXPECTED_CREDENTIALS:
+    for entry in EXPECTED_CREDENTIALS:
+        f, method, rx, place, value = entry
         if f != fake or (method and req.method != method) or not rx.match(path):
             continue
         want = value(sid)
@@ -229,12 +250,14 @@ def scan_request(fake, req, sid, forms):
             hits = [i for i, (k, v) in enumerate(headers) if k.lower() == name.lower()]
             if len(hits) == 1 and headers[hits[0]][1] == want:
                 del headers[hits[0]]
+                cred_count(entry, "parsed")
         elif kind == "form":
             pairs = body.split("&")
             hits = [i for i, p in enumerate(pairs) if p.split("=", 1)[0] == name]
             if len(hits) == 1 and urllib.parse.unquote_plus(pairs[hits[0]].split("=", 1)[-1]) == want:
                 del pairs[hits[0]]
                 body = "&".join(pairs)
+                cred_count(entry, "parsed")
         elif kind == "json":
             try:
                 doc = json.loads(body)
@@ -243,6 +266,7 @@ def scan_request(fake, req, sid, forms):
             lit = '"%s":%s' % (name, json.dumps(want))
             if isinstance(doc, dict) and doc.get(name) == want and body.count(lit) == 1:
                 body = body.replace(lit, '"%s":""' % name, 1)
+                cred_count(entry, "parsed")
     text = "%s %s\r\n%s\r\n\r\n%s" % (req.method, req.target, "".join("%s: %s\r\n" % kv for kv in headers), body)
     return fx.scan(text.encode("latin-1", "replace"), forms)
 
@@ -254,7 +278,8 @@ def expected_literals(fake, req, sid):
     else), the form pair as sent, the JSON member as sent."""
     out = []
     path = req.target.split("?", 1)[0]
-    for f, method, rx, place, value in EXPECTED_CREDENTIALS:
+    for entry in EXPECTED_CREDENTIALS:
+        f, method, rx, place, value = entry
         if f != fake or (method and req.method != method) or not rx.match(path):
             continue
         want = value(sid)
@@ -265,11 +290,11 @@ def expected_literals(fake, req, sid):
             head = req.wire.split(b"\r\n\r\n", 1)[0].split(b"\r\n")[1:]
             lines = [l for l in head if l.split(b":", 1)[0].lower() == name.lower().encode()]
             if len(lines) == 1 and lines[0].split(b":", 1)[1] == b" " + want.encode("latin-1"):
-                out.append(b"\r\n" + lines[0] + b"\r\n")
+                out.append((entry, b"\r\n" + lines[0] + b"\r\n"))
         elif kind == "form":
             pairs = [x for x in req.body.decode("latin-1").split("&") if x.split("=", 1)[0] == name]
             if len(pairs) == 1 and urllib.parse.unquote_plus(pairs[0].split("=", 1)[-1]) == want:
-                out.append(pairs[0].encode("latin-1"))
+                out.append((entry, pairs[0].encode("latin-1")))
         elif kind == "json":
             lit = ('"%s":%s' % (name, json.dumps(want))).encode()
             try:
@@ -277,7 +302,7 @@ def expected_literals(fake, req, sid):
             except ValueError:
                 doc = None
             if isinstance(doc, dict) and doc.get(name) == want and req.body.count(lit) == 1:
-                out.append(lit)
+                out.append((entry, lit))
     return out
 
 
@@ -288,9 +313,10 @@ def scan_wire(fake, conn, sid, forms):
     they occur once in that request."""
     for req in conn["requests"]:
         w = req.wire
-        for lit in expected_literals(fake, req, sid):
+        for entry, lit in expected_literals(fake, req, sid):
             if w.count(lit) == 1:
                 w = w.replace(lit, b"\r\n" if lit.startswith(b"\r\n") else b"", 1)
+                cred_count(entry, "wire")
         if fx.scan(w, forms):
             return True
     return bool(fx.scan(conn["leftover"], forms))
@@ -1897,6 +1923,9 @@ def main():
             say("note: pin %s matched no step this run" % p["id"])
     counts["failed_scenarios"] = len(failed)
     report["counts"] = export["counts"] = counts
+    report["expected_credentials_removed"] = credentials_removed()
+    say("note: expected credentials removed (parsed/wire): %s" % ", ".join(
+        "%s %d/%d" % (k, v["parsed"], v["wire"]) for k, v in sorted(report["expected_credentials_removed"].items())))
     forms = set(_forms)
     if a.report and not write_scanned(a.report, report, "report", forms, secrets):
         failed.append("<report>")

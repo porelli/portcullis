@@ -567,6 +567,8 @@ class HarnessSelfTest(unittest.TestCase):
         doc = json.loads(gzip.decompress(Path(out).read_bytes()))
         self.assertEqual(sorted(s["name"] for s in doc["scenarios"]), ["cli", "deny", "health", "sign"])
         self.assertEqual((doc["counts"]["steps"], len(doc["steps"])), (steps, steps))
+        rep = json.loads(Path(d, "r.json").read_text())
+        self.assertEqual(len(rep["expected_credentials_removed"]), len(load_run().EXPECTED_CREDENTIALS))
 
     def test_u_the_export_carries_the_exact_replay_checks(self):
         """id_tokens (each raw token's sha256, in order) and the checks;
@@ -826,8 +828,13 @@ class RunUnitTest(unittest.TestCase):
               ("keycloak", self.req("GET", users, [("Authorization", bearer)])),
               ("keycloak", self.req("PUT", "/admin/realms/portcullis/users/u1", [("Authorization", bearer)], b"{}")),
               ("vault", self.req("PUT", login, [("Content-Length", "51")], lbody))]
+        r.CRED_REMOVED.clear()
         for fake, q in ok:  # (a) the credential at its place
             self.assertEqual(r.scan_request(fake, q, sid, forms), [], (fake, q.target, q.headers, q.body))
+        # Each entry removed at least once (the report's evidence).
+        self.assertEqual(sorted(r.credentials_removed()), sorted(r.cred_label(e) for e in r.EXPECTED_CREDENTIALS))
+        self.assertTrue(all(c["parsed"] >= 1 and c["wire"] == 0 for c in r.credentials_removed().values()),
+                        r.credentials_removed())
         bad = [
             # (b) the same credential elsewhere in that request
             ("keycloak", self.req("POST", tok, [("Authorization", basic), ("X-Copy", basic)], b"")),
@@ -855,6 +862,7 @@ class RunUnitTest(unittest.TestCase):
         # The same on the wire bytes (HttpFake.take_wire's connections).
         for fake, q in ok:
             self.assertFalse(r.scan_wire(fake, {"requests": [q], "leftover": b""}, sid, forms), q.wire)
+        self.assertTrue(all(c["wire"] >= 1 for c in r.credentials_removed().values()), r.credentials_removed())
         for fake, q in bad:
             self.assertTrue(r.scan_wire(fake, {"requests": [q], "leftover": b""}, sid, forms), q.wire)
         head = "POST %s HTTP/1.1\r\nAuthorization: %s\r\n" % (tok, basic)

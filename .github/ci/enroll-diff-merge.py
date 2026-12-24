@@ -182,9 +182,18 @@ def merge_reports(reports, doc, legs=None):
         seen[sh["index"]] = r
     need(sorted(seen) == list(range(1, (n or 0) + 1)),
          "the reports are of legs %s, not exactly 1..%s" % (sorted(seen), n))
-    out = {"run_id": doc["run_id"], "seed": doc["seed"], "coverage": None, "scenarios": [], "legs": []}
+    out = {"run_id": doc["run_id"], "seed": doc["seed"], "coverage": None, "scenarios": [], "legs": [],
+           "expected_credentials_removed": {}}
     for i in sorted(seen):
         r = seen[i]
+        removed = r.get("expected_credentials_removed") or {}
+        need(isinstance(removed, dict), "report of leg %d: expected_credentials_removed is not an object" % i)
+        for label, c in removed.items():
+            need(isinstance(c, dict) and all(is_int(c.get(k)) for k in ("parsed", "wire")),
+                 "report of leg %d: expected_credentials_removed[%s]" % (i, label))
+            t = out["expected_credentials_removed"].setdefault(label, {"parsed": 0, "wire": 0})
+            t["parsed"] += c["parsed"]
+            t["wire"] += c["wire"]
         for k in ("coverage", "go", "rust"):
             out[k] = out.get(k) or r.get(k)
         out["scenarios"] += r.get("scenarios") or []
