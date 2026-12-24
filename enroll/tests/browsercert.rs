@@ -41,7 +41,7 @@ use enroll::gocompat::x509::{parse_certificate, Cert};
 use enroll::ldap::{BoxFut, LdapError, User, UserLookup};
 use enroll::server::{bind, ListenerHandler, Routes, ServeOpts};
 use enroll::vault_auth::{system_clock, VaultAuth};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::EncodePrivateKey;
 use serde_json::Value;
 use support::p12;
@@ -429,7 +429,7 @@ fn hub_password(s: &str) -> bool {
 fn p256_public(k: &p256::SecretKey) -> enroll::gocompat::x509::PublicKey {
     enroll::gocompat::x509::PublicKey::Ecdsa {
         curve: enroll::gocompat::x509::Curve::P256,
-        point: k.public_key().to_encoded_point(false).as_bytes().to_vec(),
+        point: k.public_key().to_sec1_point(false).as_bytes().to_vec(),
     }
 }
 

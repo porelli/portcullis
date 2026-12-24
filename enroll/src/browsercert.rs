@@ -411,7 +411,7 @@ pub async fn sign_on(
 
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 
 use crate::certapi::{existing, mount_certs_with, CertConfig, CertOps};
 use crate::invite::crypto::RngError;
@@ -536,7 +536,7 @@ fn der(tag: u8, content: &[u8]) -> Vec<u8> {
 /// the DER signature. Returns the CSR's DER. The signature's nonce is
 /// RFC 6979's (Go's is hedged random; D3: never compared by value).
 pub fn browser_csr_der(user: &str, key: &p256::SecretKey) -> Result<Vec<u8>, String> {
-    let point = key.public_key().to_encoded_point(false);
+    let point = key.public_key().to_sec1_point(false);
     let spki = gocompat::x509::marshal_pkix_public_key(Some(&gocompat::x509::PublicKey::Ecdsa {
         curve: gocompat::x509::Curve::P256,
         point: point.as_bytes().to_vec(),
@@ -723,7 +723,7 @@ pub async fn issue_browser_cert(
     let [chain_ca, chain_root] = browser_chain(&signed.leaf, &signed.chain)?;
     let ours = gocompat::x509::PublicKey::Ecdsa {
         curve: gocompat::x509::Curve::P256,
-        point: key.public_key().to_encoded_point(false).as_bytes().to_vec(),
+        point: key.public_key().to_sec1_point(false).as_bytes().to_vec(),
     };
     if signed.leaf.public_key.as_ref() != Some(&ours) {
         return Err(OpError::failed("pki_file signed a different key"));

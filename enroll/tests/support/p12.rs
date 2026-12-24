@@ -4,7 +4,7 @@
 //! decrypted with `pkcs5`'s PBES2 and the key read with p256's PKCS#8,
 //! and a DER tree (`tree`) the oracle's `p12Tree` builds the same way.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use p256::pkcs8::DecodePrivateKey;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -195,8 +195,9 @@ fn pbes2_decrypt(alg: &[u8], ct: &[u8], password: &str) -> Result<Vec<u8>, Strin
     let kdfp = items(kdf[1].1);
     let enc = items(params[1].1);
     let iv: [u8; 16] = enc[1].1.try_into().map_err(|_| "IV length")?;
-    let p = pkcs5::pbes2::Parameters::pbkdf2_sha256_aes256cbc(int(kdfp[1].1), kdfp[0].1, &iv)
-        .map_err(|e| e.to_string())?;
+    let p =
+        pkcs5::pbes2::Parameters::generate_pbkdf2_sha256_aes256cbc(int(kdfp[1].1), kdfp[0].1, iv)
+            .map_err(|e| e.to_string())?;
     p.decrypt(password, ct).map_err(|e| e.to_string())
 }
 
@@ -250,7 +251,7 @@ pub fn decode(p12: &[u8], password: &str) -> Result<Decoded, String> {
     let digest = items(mac[0].1)[1].1;
     let iterations = int(mac[2].1);
     let k = mac_key(mac[1].1, &bmp(password), iterations);
-    let mut h = <Hmac<Sha256> as Mac>::new_from_slice(&k).unwrap();
+    let mut h = <Hmac<Sha256> as KeyInit>::new_from_slice(&k).unwrap();
     h.update(auth_safe);
     h.verify_slice(digest).map_err(|_| "MAC: wrong password")?;
 

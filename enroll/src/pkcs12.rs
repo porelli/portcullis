@@ -36,7 +36,7 @@
 //! on would add a dependency edge to Cargo.lock), and the HMAC state
 //! built from the MAC key (`hmac` has no zeroizing state).
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use p256::pkcs8::EncodePrivateKey;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -279,7 +279,7 @@ fn pbes2_encrypt(
     password: &[u8],
     plaintext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, Pkcs12Error> {
-    use cbc::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+    use cbc::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
     let mut key = Zeroizing::new([0u8; 32]);
     pbkdf2::pbkdf2_hmac::<Sha256>(password, salt, ITERATIONS, &mut key[..]);
     let pad = 16usize.saturating_sub(plaintext.len() % 16);
@@ -287,9 +287,10 @@ fn pbes2_encrypt(
     let mut buf = Zeroizing::new(Vec::with_capacity(total));
     buf.extend_from_slice(plaintext);
     buf.resize(total, 0);
-    let enc = cbc::Encryptor::<aes::Aes256>::new(key.as_ref().into(), iv.into());
+    let enc = cbc::Encryptor::<aes::Aes256>::new_from_slices(&key[..], &iv[..])
+        .map_err(|_| Pkcs12Error)?;
     let n = enc
-        .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
+        .encrypt_padded::<Pkcs7>(&mut buf, plaintext.len())
         .map_err(|_| Pkcs12Error)?
         .len();
     if n != total {
@@ -392,7 +393,7 @@ pub fn encode_modern2023_with(
     let mut mac_salt = [0u8; SALT_LEN];
     fill(&mut mac_salt[..])?;
     let k = mac_key(&mac_salt, &bmp, ITERATIONS);
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&k[..]).map_err(|_| Pkcs12Error)?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&k[..]).map_err(|_| Pkcs12Error)?;
     mac.update(&auth_safe);
     let digest = mac.finalize().into_bytes();
 
