@@ -83,7 +83,8 @@ func InPackage(t *testing.T, wgDir string) *Context {
 // WriteVectors writes v as stable JSON to the vector file for name (a wg
 // vector over GzipOver bytes as <name>.json.gz, GzipVector's bytes, the
 // other form removed); in CHECK mode it compares the JSON byte for byte
-// with the committed one (decompressed), whose form must match the size.
+// with the committed one's content (decompressed; the compressed bytes are
+// never compared), whose form must match the size.
 func (c *Context) WriteVectors(t *testing.T, name string, v any) {
 	t.Helper()
 	if name == "" || strings.Contains(name, "..") || strings.HasSuffix(name, ".json") || filepath.IsAbs(name) {
@@ -164,9 +165,10 @@ func GzipVector(raw []byte) ([]byte, error) {
 }
 
 // ReadVector reads the vector file base+".json", or base+".json.gz"
-// decompressed (gz true). Both present is an error, and a .gz must be
-// exactly GzipVector of its content (one member, the fixed header): the
-// committed .gz is what write mode would write.
+// decompressed (gz true): one gzip member, nothing after it. Both present
+// is an error. Only the content counts, never the compressed bytes: a Go
+// toolchain whose compress/flate encodes differently must not fail CHECK
+// (MANIFEST.json and the Rust vectors_manifest test prove the content).
 func ReadVector(base string) (raw []byte, gz bool, err error) {
 	plain, gzPath := base+".json", base+".json.gz"
 	_, errP := os.Stat(plain)
@@ -185,7 +187,8 @@ func ReadVector(base string) (raw []byte, gz bool, err error) {
 	if err != nil {
 		return nil, true, fmt.Errorf("cannot read %s: %v", gzPath, err)
 	}
-	r, err := gzip.NewReader(bytes.NewReader(stored))
+	br := bytes.NewReader(stored)
+	r, err := gzip.NewReader(br)
 	if err != nil {
 		return nil, true, fmt.Errorf("%s: %v", gzPath, err)
 	}
@@ -194,12 +197,8 @@ func ReadVector(base string) (raw []byte, gz bool, err error) {
 	if err != nil {
 		return nil, true, fmt.Errorf("%s: %v", gzPath, err)
 	}
-	again, err := GzipVector(raw)
-	if err != nil {
-		return nil, true, err
-	}
-	if !bytes.Equal(again, stored) {
-		return nil, true, fmt.Errorf("%s is not GzipVector of its content (another gzip, header or trailing bytes)", gzPath)
+	if br.Len() != 0 {
+		return nil, true, fmt.Errorf("%s: %d bytes after the gzip member", gzPath, br.Len())
 	}
 	return raw, true, nil
 }

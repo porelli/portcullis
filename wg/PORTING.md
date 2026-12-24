@@ -36,8 +36,11 @@ and starved the real-clock tests in the same file.
 
 Spec D21 caps a crate's vectors at 25 MiB (26 214 400 bytes). At
 `4e4bad70` `wg/tests/vectors` held **39 720 754 bytes** (43 files); now it
-holds **7 035 575 bytes** (44 files, about 6.8 MiB). Compression is a
-storage change only: no vector was regenerated.
+holds **7 035 575 bytes** (44 files, about 6.8 MiB). Rebased onto
+`f1137575` (Task 11's three people vectors, all under 1 MiB, plain):
+39 817 948 bytes (46 files) before compression, **7 132 780 bytes** (47
+files) after. Compression is a storage change only: no vector was
+regenerated.
 
 - Every vector over 1 MiB (`oracle.GzipOver`) is stored as
   `<name>.json.gz` instead of `<name>.json` (never both): `config`,
@@ -53,8 +56,14 @@ storage change only: no vector was regenerated.
   `git show 4e4bad70:wg/tests/vectors/<name>.json`.
 - The oracle frame: OUT writes a wg vector over 1 MiB as that `.gz` and
   removes the plain copy (and the other way round); CHECK compares the
-  decompressed bytes and fails on the wrong form for the size, on both
-  forms, or on a `.gz` that isn't `GzipVector` of its own content.
+  decompressed content only and fails on the wrong form for the size, on
+  both forms, or on a `.gz` that isn't one gzip member with nothing after
+  it. It never compares the compressed bytes (controller ruling
+  2026-12-24): a Go toolchain bump whose `compress/flate` encodes
+  differently must not fail CHECK while the content is unchanged; the
+  content is proven by the decompressed comparison, MANIFEST.json and
+  `vectors_manifest`. A re-encoding (e.g. `gzip -n -9`) of the same
+  content passes CHECK; altered content fails it.
 - The Rust side: every vector test loads through
   `tests/support/vectors.rs` (`bytes(name)`: `.json` or `.json.gz`
   decompressed with flate2, a strict single member with the oracle's
@@ -63,11 +72,9 @@ storage change only: no vector was regenerated.
   length; an entry without a file, a `.gz` without an entry, a `.json`
   beside its `.json.gz`, a `.gz` under `accepted/` or a plain vector over
   1 MiB fails) and `vectors_budget` (the directory, recursive, ≤ 25 MiB).
-- Known limit: CHECK's "`.gz` is `GzipVector` of its content" rule pins
-  Go's `compress/flate` output at level 9. A Go release that changed it
-  would fail CHECK with that message while MANIFEST still proves the
-  content; the fix is re-gzipping with the new toolchain (storage only),
-  never regenerating.
+- Write mode stays deterministic for a given toolchain (level 9, mtime 0,
+  no name); a regeneration under a newer Go may produce other `.gz` bytes
+  for the same content, which is a storage-only diff.
 
 ## Go → Rust mapping
 

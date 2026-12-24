@@ -30,10 +30,11 @@
 // Spec D21 (≤ 25 MiB of vectors): a wg vector over 1 MiB
 // (oracle.GzipOver) is stored as <name>.json.gz, oracle.GzipVector's
 // deterministic gzip, and never also as <name>.json. OUT writes that form;
-// CHECK compares the decompressed bytes, and fails on the wrong form for
-// the size, on both forms, or on a .gz that isn't GzipVector of its own
-// content. tests/vectors/MANIFEST.json (TestOracleGzipCommitted) holds the
-// sha256 and length of each .gz's original bytes.
+// CHECK compares the decompressed content only (never the gzip bytes: a Go
+// toolchain bump must not fail it), and fails on the wrong form for the
+// size or on both forms. tests/vectors/MANIFEST.json
+// (TestOracleGzipCommitted) holds the sha256 and length of each .gz's
+// original bytes.
 //
 // The test is skipped when neither WG_ORACLE_OUT nor WG_ORACLE_CHECK
 // is set.
@@ -416,7 +417,7 @@ func TestOracleGzipCommitted(t *testing.T) {
 	} else if !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	manifest.About = "Spec D21: every NAME.json.gz here is oracle.GzipVector of the committed NAME.json it replaced; sha256 and length are of those uncompressed bytes (tests/vectors_manifest.rs checks them)."
+	manifest.About = "Spec D21: every NAME.json.gz here was made by oracle.GzipVector from the committed NAME.json it replaced; sha256 and length are of those uncompressed bytes (tests/vectors_manifest.rs checks them)."
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)

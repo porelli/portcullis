@@ -1,5 +1,5 @@
 {
-  "about": "Spec D21: every NAME.json.gz here is oracle.GzipVector of the committed NAME.json it replaced; sha256 and length are of those uncompressed bytes (tests/vectors_manifest.rs checks them).",
+  "about": "Spec D21: every NAME.json.gz here was made by oracle.GzipVector from the committed NAME.json it replaced; sha256 and length are of those uncompressed bytes (tests/vectors_manifest.rs checks them).",
   "files": {
     "config.json.gz": {
       "sha256": "6ff058f727a19428382aecfb38973a08942662e579bc9bfab4a453e038ab3485",
