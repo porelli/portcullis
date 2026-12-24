@@ -514,11 +514,13 @@ pub async fn wait_sessions(e: &Edge, n: usize) {
 }
 
 /// Waits until the edge holds no cap count, no session, no buffer slot
-/// and no header permit or waiter.
+/// and no header permit or waiter (the per-(provider, user) table, Task
+/// 10S, by name too).
 pub async fn wait_idle(e: &Edge) {
     let end = tokio::time::Instant::now() + Duration::from_secs(10);
     let idle = || {
         e.cap_entries() == 0
+            && e.provider_user_entries() == 0
             && e.sessions() == 0
             && e.splice_slots_in_use() == 0
             && e.header_permits_in_use() == 0
@@ -533,8 +535,9 @@ pub async fn wait_idle(e: &Edge) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     panic!(
-        "the edge kept the connection (caps {}, sessions {}, slots {}, header permits {}, waiting {}, header stage {} / {} entries)",
+        "the edge kept the connection (caps {}, provider-user {}, sessions {}, slots {}, header permits {}, waiting {}, header stage {} / {} entries)",
         e.cap_entries(),
+        e.provider_user_entries(),
         e.sessions(),
         e.splice_slots_in_use(),
         e.header_permits_in_use(),

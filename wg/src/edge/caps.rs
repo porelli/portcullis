@@ -2,6 +2,12 @@
 //! provider from accept to close, per user and per client address for
 //! admitted connections. A count is held by a guard, released on drop (a
 //! panicking connection task releases it too).
+//!
+//! Rust only (Task 10S, deny-side class `edge-user-cap-per-provider`):
+//! a fourth table counts a user's admitted connections per provider, so
+//! one provider can take at most [`per_provider_user_cap`] of the user's
+//! Go-wide cap. Its entries are bounded by the sessions (one per admitted
+//! connection at most), which the provider caps already bound.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -12,6 +18,7 @@ struct Counts {
     per_prov: HashMap<String, i64>,
     per_client: HashMap<(String, Ipv4Addr), i64>,
     per_user: HashMap<String, i64>,
+    per_prov_user: HashMap<(String, String), i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -19,9 +26,21 @@ enum Key {
     Provider(String),
     Client(String, Ipv4Addr),
     User(String),
+    ProviderUser(String, String),
 }
 
-/// The three cap tables under one lock (Go's `capMu`).
+/// The per-(provider, user) share of the user cap (Rust only, Task 10S):
+/// `max(user / 2, min(client, user))` of the effective caps (after
+/// `capOr`'s defaults). 64 at the defaults (128 / 32). It is never below
+/// one client address's own cap, so it never refuses before a single
+/// device could, and never above the user cap; at least 1 for caps of at
+/// least 1.
+pub fn per_provider_user_cap(user_cap: i64, client_cap: i64) -> i64 {
+    let half = user_cap.checked_div(2).unwrap_or(0);
+    half.max(client_cap.min(user_cap))
+}
+
+/// The cap tables under one lock (Go's `capMu`).
 #[derive(Debug, Default)]
 pub(crate) struct Caps {
     counts: Arc<Mutex<Counts>>,
@@ -44,6 +63,7 @@ fn table<'a>(c: &'a mut Counts, k: &Key) -> (&'a mut i64, bool) {
         Key::Provider(p) => entry(&mut c.per_prov, p.clone()),
         Key::Client(p, a) => entry(&mut c.per_client, (p.clone(), *a)),
         Key::User(u) => entry(&mut c.per_user, u.clone()),
+        Key::ProviderUser(p, u) => entry(&mut c.per_prov_user, (p.clone(), u.clone())),
     }
 }
 
@@ -62,6 +82,9 @@ fn remove(c: &mut Counts, k: &Key) {
         }
         Key::User(u) => {
             c.per_user.remove(u);
+        }
+        Key::ProviderUser(p, u) => {
+            c.per_prov_user.remove(&(p.clone(), u.clone()));
         }
     }
 }
@@ -98,6 +121,34 @@ impl Caps {
         self.take(Key::User(user.to_string()), limit)
     }
 
+    /// Rust only (Task 10S): one more of `user`'s connections through
+    /// `provider` unless that pair is at `limit`.
+    pub(crate) fn take_provider_user(
+        &self,
+        provider: &str,
+        user: &str,
+        limit: i64,
+    ) -> Option<Held> {
+        self.take(
+            Key::ProviderUser(provider.to_string(), user.to_string()),
+            limit,
+        )
+    }
+
+    /// A (provider, user) pair's count now.
+    pub(crate) fn provider_user(&self, provider: &str, user: &str) -> i64 {
+        lock(&self.counts)
+            .per_prov_user
+            .get(&(provider.to_string(), user.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The per-(provider, user) table's entries.
+    pub(crate) fn provider_user_entries(&self) -> usize {
+        lock(&self.counts).per_prov_user.len()
+    }
+
     /// A provider's count now (Go's `perProv[provider]`).
     pub(crate) fn provider(&self, provider: &str) -> i64 {
         lock(&self.counts)
@@ -107,13 +158,14 @@ impl Caps {
             .unwrap_or(0)
     }
 
-    /// The entries of the three tables.
+    /// The entries of the four tables.
     pub(crate) fn entries(&self) -> usize {
         let g = lock(&self.counts);
         g.per_prov
             .len()
             .saturating_add(g.per_client.len())
             .saturating_add(g.per_user.len())
+            .saturating_add(g.per_prov_user.len())
     }
 }
 
@@ -174,6 +226,35 @@ mod tests {
         drop(b);
         assert_eq!(c.entries(), 0);
         assert!(c.take_user("u", 0).is_none());
+        assert_eq!(c.entries(), 0, "a refused take leaves no entry");
+    }
+
+    // Task 10S: the per-(provider, user) table counts each pair on its
+    // own (never the user alone), refuses at its limit without an entry
+    // and is empty again once every guard is dropped.
+    #[test]
+    fn provider_user_counts_per_pair() {
+        let c = Caps::default();
+        let a1 = c.take_provider_user("a", "x", 2).unwrap();
+        let a2 = c.take_provider_user("a", "x", 2).unwrap();
+        assert!(
+            c.take_provider_user("a", "x", 2).is_none(),
+            "a at x's share"
+        );
+        let b1 = c.take_provider_user("b", "x", 2).unwrap();
+        let ay = c.take_provider_user("a", "y", 2).unwrap();
+        assert_eq!(c.provider_user("a", "x"), 2);
+        assert_eq!(c.provider_user("b", "x"), 1);
+        assert_eq!(c.provider_user_entries(), 3);
+        // Not keyed by the user's name alone, nor the provider's.
+        assert!(c.take_user("x", 1).is_some());
+        drop(a1);
+        assert_eq!(c.provider_user("a", "x"), 1);
+        assert!(c.take_provider_user("a", "x", 2).is_some());
+        drop((a2, b1, ay));
+        assert_eq!(c.provider_user_entries(), 0);
+        assert_eq!(c.entries(), 0);
+        assert!(c.take_provider_user("z", "q", 0).is_none());
         assert_eq!(c.entries(), 0, "a refused take leaves no entry");
     }
 }

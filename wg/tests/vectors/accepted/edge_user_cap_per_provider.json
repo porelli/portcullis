@@ -1,0 +1,63 @@
+{
+  "class": "edge-user-cap-per-provider",
+  "rule": "a connection that passed Go's checks, Go's user cap (takeUser, MaxPerUser across every provider) included, when its user already holds the per-(provider, user) sub-cap of admitted connections through this provider. The sub-cap is max(floor(user_cap / 2), min(client_cap, user_cap)) of the effective caps (after capOr's defaults): 64 at the defaults (128 / 32); with configured caps it is never below one client address's own cap, so it never refuses before a single device could. Go has no such cap: it admits it (the user is below MaxPerUser and the device below MaxPerClient). Rust refuses it right after takeUser, before the buffer slot and the dial: reject busy (the label and close Go uses for its user cap: a plain close after the header, counted rejected{provider,busy}), nothing sent to Traefik. Each case sets max_per_user / max_per_client (0 = Go's default), holds admitted connections (held: [provider, device address, count], each sent its header and pinged through), then connects once more on connect from header. sub_cap is the case's sub-cap; the replay requires it to be the edge's (a stale pin fails), Go's outcome to follow from Go's caps (every held count below the user cap and each device's below the client cap), and every answer exactly. The fixture is tests/edge_user_cap.rs's doc(): providers hs (9001, 100.64.0.0/10), tm (9002, 10.50.0.0/24), yy (9004, 10.52.0.0/24); xavier's devices hs 100.64.1.1-3, tm 10.50.0.11-12, yy 10.52.0.11. not_refused: the boundary, where Rust admits as Go does.",
+  "cases": [
+    {
+      "name": "defaults_one_provider_past_half_the_user_cap",
+      "max_per_user": 0,
+      "max_per_client": 0,
+      "sub_cap": 64,
+      "held": [["hs", "100.64.1.1", 32], ["hs", "100.64.1.2", 32]],
+      "connect": "hs",
+      "header": "100.64.1.3:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "busy", "close": "fin", "reply": ""}
+    },
+    {
+      "name": "configured_caps_past_the_share",
+      "max_per_user": 8,
+      "max_per_client": 2,
+      "sub_cap": 4,
+      "held": [["hs", "100.64.1.1", 2], ["hs", "100.64.1.2", 2], ["tm", "10.50.0.11", 1]],
+      "connect": "hs",
+      "header": "100.64.1.3:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "busy", "close": "fin", "reply": ""}
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "defaults_another_provider_after_one_took_its_share",
+      "max_per_user": 0,
+      "max_per_client": 0,
+      "sub_cap": 64,
+      "held": [["hs", "100.64.1.1", 32], ["hs", "100.64.1.2", 32]],
+      "connect": "tm",
+      "header": "10.50.0.11:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    },
+    {
+      "name": "configured_caps_up_to_the_share",
+      "max_per_user": 8,
+      "max_per_client": 2,
+      "sub_cap": 4,
+      "held": [["hs", "100.64.1.1", 2], ["hs", "100.64.1.2", 1]],
+      "connect": "hs",
+      "header": "100.64.1.3:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    },
+    {
+      "name": "go_test_edge_user_cap_shape_no_sub_cap",
+      "max_per_user": 2,
+      "max_per_client": 0,
+      "sub_cap": 2,
+      "held": [["hs", "100.64.1.1", 1]],
+      "connect": "hs",
+      "header": "100.64.1.2:40000",
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    }
+  ]
+}

@@ -62,6 +62,7 @@ pub use budget::{
     EDGE_SPLICE_BUDGET, PERSON_SHARE, PROVIDER_RESERVE, PROVIDER_SHARE, RESERVE_PROVIDERS,
     SLOT_BYTES,
 };
+pub use caps::per_provider_user_cap;
 pub use headers::{
     HEADER_BUFFER, HEADER_POOL, HEADER_RESERVE, HEADER_RESERVE_PROVIDERS, HEADER_STAGE_CAP,
     HEADER_STAGE_RESERVE,
@@ -463,6 +464,20 @@ impl Edge {
         self.caps.entries()
     }
 
+    /// A user's admitted connections through a provider (the Rust-only
+    /// per-(provider, user) share, Task 10S). Test-only.
+    #[cfg(feature = "test-hooks")]
+    pub fn provider_user_count(&self, provider: &str, user: &str) -> i64 {
+        self.caps.provider_user(provider, user)
+    }
+
+    /// The per-(provider, user) table's entries (0 once every connection
+    /// ended). Test-only.
+    #[cfg(feature = "test-hooks")]
+    pub fn provider_user_entries(&self) -> usize {
+        self.caps.provider_user_entries()
+    }
+
     fn reject_count(&self, provider: &str, r: Reason) {
         self.counters.rejected.inc(&[provider, r.as_str()]);
     }
@@ -740,6 +755,16 @@ impl Edge {
         };
         let ulimit = cap_or(self.limits.max_per_user, DEFAULT_MAX_PER_USER);
         let Some(_user_held) = self.caps.take_user(facts.user(), ulimit) else {
+            return reject(c, Reason::Busy);
+        };
+        // Rust only (deny side `edge-user-cap-per-provider`, PORTING.md):
+        // one provider's share of the user's Go-wide cap, so a hostile
+        // gateway can't take all of it. Refused as Go's user cap is (busy,
+        // a plain close); released with the user cap's guard.
+        let plimit = per_provider_user_cap(ulimit, climit);
+        let Some(_provider_user_held) =
+            self.caps.take_provider_user(provider, facts.user(), plimit)
+        else {
             return reject(c, Reason::Busy);
         };
         // Rust only (deny side, PORTING.md "Edge memory"): the session's
