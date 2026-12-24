@@ -11,9 +11,11 @@
 //! and favicon and every word are constants; banners are
 //! `render_banner`'s HTML (already escaped), like Python.
 //!
-//! The style sheets are the CSP's hashed bytes: `portal_csp`,
-//! `signin_csp`, `signout_csp`, `signed_out_csp` hash the same bytes the
-//! pages inline.
+//! Every page (Access Denied and VPN only included, since plan 10a Task 5)
+//! is a whole document that inlines the one `PAGE_CSS` (the Hub's
+//! shared tokens + base sheets, `assets/`): `portal_csp`, `signin_csp`,
+//! `signout_csp` and `signed_out_csp` all hash those bytes
+//! (`page_style_hash`), and differ only in `form-action`.
 //!
 //! Where Python raises (a `KeyError` for a method without words, a
 //! `TypeError` iterating a JSON number as a URL list; `_safe_url` catches
@@ -24,6 +26,7 @@
 //! bounds are finite) is `""` here, which the caller denies.
 
 use crate::hosts::{valid_hostname, DENY_GROUP};
+use crate::icons;
 use crate::impersonation::{valid_reason, valid_username, ImpSession};
 use crate::pyfmt::py_repr_value;
 use crate::pyjson::{PyMap, PyValue};
@@ -31,6 +34,7 @@ use crate::pyunicode::{py_isspace, py_lower, py_strip};
 use crate::pyurl::urlsplit;
 use crate::rules::{alternatives, Method, MethodSet, Rule, PASSKEY_KINDS};
 use crate::session::{sign_out_url, signin_page_url};
+use crate::vpn::VPN_REQUIRED_TEXT;
 use num_traits::ToPrimitive;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -175,11 +179,13 @@ fn py_int_text(f: f64) -> String {
 
 // ── constants ────────────────────────────────────────────────────────
 
-/// MARK_SVG (branding concept-1-mark-dark.svg).
-pub const MARK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <title>Portcullis:  (for dark backgrounds)</title>
-    <path fill="#e3ac52" d="M5 11h22v2H5z M5 17h22v2H5z M9 7h2v14l-1 2.5-1-2.5z M15 4h2v17l-1 2.5-1-2.5z M21 7h2v14l-1 2.5-1-2.5z"/>
-    <path fill="#e8edf5" d="M2 30V16a14 14 0 0 1 28 0v14h-3V16a11 11 0 0 0-22 0v14z"/>
+/// MARK_SVG: branding concept-1's drawing (concept-1-mark-dark.svg's
+/// paths), coloured by `PAGE_CSS` (`.pc-mark-bars`, `.pc-mark-arch`: the
+/// arch follows the colour scheme) and sized by `.pc-brand .mark`.
+pub const MARK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" class="mark" viewBox="0 0 32 32" width="32" height="32">
+  <title>Portcullis</title>
+    <path class="pc-mark-bars" d="M5 11h22v2H5z M5 17h22v2H5z M9 7h2v14l-1 2.5-1-2.5z M15 4h2v17l-1 2.5-1-2.5z M21 7h2v14l-1 2.5-1-2.5z"/>
+    <path class="pc-mark-arch" d="M2 30V16a14 14 0 0 1 28 0v14h-3V16a11 11 0 0 0-22 0v14z"/>
 </svg>
 "##;
 
@@ -201,27 +207,6 @@ pub const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 </svg>
 "##;
 
-/// ARCH_SVG (the login theme's portcullis-arch.svg).
-pub const ARCH_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 34" width="32" height="34">
-  <title>Portcullis: the stone arch (sign-in pages, behind the card)</title>
-  <!-- Mockup gate-styles-v2 option A: the logo's arch (concept-1-mark-dark.svg) run down to the page's foot. -->
-  <path fill="#e8edf5" opacity=".9" d="M2 34V16a14 14 0 0 1 28 0v18h-2V16a12 12 0 0 0-24 0v18z"/>
-</svg>
-"##;
-
-/// GATE_SVG (the login theme's portcullis-gate.svg).
-pub const GATE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 68" width="32" height="68">
-  <title>Portcullis: the gate (sign-in pages, behind the card)</title>
-  <!-- Mockup gate-styles-v2 option A (A-bars): the logo's brass bars, three rails and five spikes,
-       in the top 34 units, sized to the arch's opening (x 4-28): the rails run into the stone, the
-       five bars are evenly spaced about the centre, and down (-4) the spikes touch the ground; the bottom 34 are empty on purpose: every offset the drop and rise use
-       (down -4, up -38 units) then stays within one image height. Chromium paints a no-repeat SVG
-       background whose offset is past one image height as if it wrapped: with a 34-unit image the
-       "up" gate (-38) showed closed. -->
-  <path fill="#e3ac52" opacity=".6" d="M4 9h24v1.4H4z M4 17h24v1.4H4z M4 25h24v1.4H4z M5.7 0h1.4v32l-.7 2-.7-2z M10.5 0h1.4v32l-.7 2-.7-2z M15.3 0h1.4v32l-.7 2-.7-2z M20.1 0h1.4v32l-.7 2-.7-2z M24.9 0h1.4v32l-.7 2-.7-2z"/>
-</svg>
-"##;
-
 /// FAVICON_LINK.
 pub static FAVICON_LINK: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -238,89 +223,24 @@ pub static MARK_HTML: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// PORTAL_CSS.
-pub const PORTAL_CSS: &str = concat!(
-    "*{box-sizing:border-box;margin:0;padding:0}",
-    "body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;background:#0f172a;color:#e2e8f0;line-height:1.6}",
-    ".container{max-width:60rem;margin:0 auto;padding:2rem}",
-    "header{display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between;align-items:center;margin-bottom:2rem;padding-bottom:1rem;border-bottom:1px solid #1e293b}",
-    "h1{font-size:1.5rem;color:#f1f5f9}h2{font-size:1.15rem;color:#f1f5f9;margin:0 0 .75rem}h3{font-size:1rem;color:#f1f5f9;margin-bottom:.25rem}",
-    "section{margin-bottom:2rem}.user-badge{background:#1e293b;padding:.5rem 1rem;border-radius:.5rem;font-size:.875rem}",
-    ".user-badge strong{color:#60a5fa}.muted{color:#94a3b8}",
-    ".grid{list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(16rem,1fr));gap:1rem}",
-    ".card{background:#1e293b;border-radius:.75rem;padding:1.25rem}.card p{color:#94a3b8;font-size:.875rem;margin:.25rem 0}",
-    ".card .links{margin-top:.5rem;font-size:.9rem}.panel{background:#1e293b;border-radius:.75rem;padding:1.25rem 1.5rem}",
-    ".plain{list-style:none}.plain li{padding:.3rem 0;border-bottom:1px solid #0f172a}.plain li:last-child{border-bottom:none}",
-    "a{color:#60a5fa;text-decoration:none}a:hover{text-decoration:underline}",
-    "a:focus-visible{outline:3px solid #f59e0b;outline-offset:2px;border-radius:.2rem}",
-    "#pc-imp-banner{background:#78350f;color:#fef3c7;padding:.6rem 1rem;text-align:center;font-size:.9rem}",
-    "#pc-imp-banner a{color:#fff;font-weight:600;margin-left:.75rem}",
-    ".pc-mark{display:inline-block;width:1.75rem;height:1.75rem;vertical-align:-.3rem;margin-right:.5rem}",
-    ".pc-mark svg{width:100%;height:100%}",
-    ".pn-bar{display:flex;flex-wrap:wrap;gap:.5rem 1rem;justify-content:space-between;align-items:center;margin:-1rem 0 1rem}",
-    ".pn-nav{display:flex;gap:.25rem;flex-wrap:wrap;font-size:.8125rem}",
-    ".pn-link{color:#94a3b8;padding:.25rem .75rem;border-radius:9999px;border:1px solid transparent}",
-    ".pn-link:hover{color:#e2e8f0;background:#1e293b;text-decoration:none}",
-    ".pn-link.pn-current{color:#f1f5f9;background:#3b82f622;border-color:#3b82f655;font-weight:600}",
-    ".pn-account{display:flex;align-items:center;gap:.75rem;font-size:.8125rem;color:#94a3b8}",
-    ".pn-account strong{color:#60a5fa}.pn-signout{display:inline;margin:0}",
-    ".pn-signout-btn{font:inherit;color:#e2e8f0;background:#1e293b;border:1px solid #334155;border-radius:9999px;",
-    "padding:.25rem .85rem;cursor:pointer;line-height:1.6}",
-    ".pn-signout-btn:hover{background:#334155;text-decoration:none}",
-    ".pn-signout-btn:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}",
+/// The one style sheet every page inlines: the Hub 10.0 shared tokens and
+/// base sheets (`assets/`, byte copies pinned in
+/// `scripts/shared-css.sha256`), in that order. Every page's CSP hashes
+/// these bytes; the gate adds no CSS of its own.
+pub const PAGE_CSS: &str = concat!(
+    include_str!("../assets/portcullis-tokens.css"),
+    include_str!("../assets/portcullis-base.css"),
 );
 
-/// SIGNIN_CSS.
-pub static SIGNIN_CSS: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "{PORTAL_CSS}{}",
-        concat!(
-            "h1{margin-bottom:1rem}p{margin:.75rem 0}ul{margin:.5rem 0 .75rem 1.5rem}",
-            ".btn{display:inline-block;background:#2563eb;color:#fff;padding:.5rem 1.1rem;border-radius:.4rem;",
-            "font-weight:600;margin-right:.5rem}.btn:hover{text-decoration:none;background:#1d4ed8}",
-            ".portcullis-sub{color:#94a3b8}",
-            "button.btn{border:0;font:inherit;font-weight:600;cursor:pointer}",
-        )
-    )
-});
+/// `sha256_b64(PAGE_CSS)`, computed once: the style hash of every CSP.
+static PAGE_STYLE_HASH: LazyLock<String> = LazyLock::new(|| sha256_b64(PAGE_CSS));
 
-/// `_svg_url(svg)`: a CSS `url("data:image/svg+xml;base64,…")`.
-pub fn svg_url(svg: &str) -> String {
-    format!(
-        "url(\"data:image/svg+xml;base64,{}\")",
-        b64encode(svg.as_bytes())
-    )
+/// The base64 SHA-256 of `PAGE_CSS` (without the `sha256-` prefix), the
+/// one `style-src` source of `portal_csp`, `signin_csp`, `signout_csp` and
+/// `signed_out_csp`.
+pub fn page_style_hash() -> String {
+    PAGE_STYLE_HASH.clone()
 }
-
-/// SIGNED_OUT_CSS.
-pub static SIGNED_OUT_CSS: LazyLock<String> = LazyLock::new(|| {
-    let mut css = String::from(PORTAL_CSS);
-    css.push_str(":root{--pc-u:min(calc(100vh / 35),calc(100vw / 33))}");
-    css.push_str("body{min-height:100vh}");
-    css.push_str(".pc-arch,.pc-gate{position:fixed;bottom:0;z-index:0;pointer-events:none}");
-    css.push_str(".pc-arch{left:calc(50% - 16 * var(--pc-u));width:calc(32 * var(--pc-u));height:calc(34 * var(--pc-u));");
-    css.push_str(&format!(
-        "background:{} 0 0/100% 100% no-repeat}}",
-        svg_url(ARCH_SVG)
-    ));
-    css.push_str(".pc-gate{left:calc(50% - 12 * var(--pc-u));width:calc(24 * var(--pc-u));height:calc(30 * var(--pc-u));");
-    css.push_str(&format!(
-        "border-radius:50% 50% 0 0/40% 40% 0 0;background:{} no-repeat;",
-        svg_url(GATE_SVG)
-    ));
-    css.push_str(concat!(
-        "background-size:calc(32 * var(--pc-u)) calc(68 * var(--pc-u));",
-        "background-position:calc(-4 * var(--pc-u)) calc(-4 * var(--pc-u))}",
-        ".pc-card{position:relative;z-index:1;max-width:26rem;margin:16vh auto 0;background:#1e293bf2;",
-        "border:1px solid #334155;border-radius:.75rem;padding:1.75rem 2rem;text-align:center;",
-        "box-shadow:0 10px 30px #0008}",
-        ".pc-card h1{margin-bottom:.75rem}.pc-card p{margin:.6rem 0;color:#cbd5e1}",
-        ".pc-card .pc-small{font-size:.85rem;color:#94a3b8}",
-        ".btn{display:inline-block;background:#2563eb;color:#fff;padding:.5rem 1.1rem;border-radius:.4rem;",
-        "font-weight:600;margin-top:.5rem}.btn:hover{text-decoration:none;background:#1d4ed8}",
-    ));
-    css
-});
 
 /// `_form_action(domain)`.
 pub fn form_action(domain: &str) -> String {
@@ -335,7 +255,7 @@ pub fn form_action(domain: &str) -> String {
 pub fn portal_csp(domain: &str) -> String {
     format!(
         "default-src 'none'; style-src 'sha256-{}'; img-src data:; base-uri 'none'; form-action {}; frame-ancestors 'none'",
-        sha256_b64(PORTAL_CSS),
+        *PAGE_STYLE_HASH,
         form_action(domain)
     )
 }
@@ -344,7 +264,7 @@ pub fn portal_csp(domain: &str) -> String {
 pub fn signin_csp() -> String {
     format!(
         "default-src 'none'; style-src 'sha256-{}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        sha256_b64(&SIGNIN_CSS)
+        *PAGE_STYLE_HASH
     )
 }
 
@@ -357,12 +277,10 @@ pub fn signout_csp(domain: &str) -> String {
     )
 }
 
-/// SIGNED_OUT_CSP.
+/// SIGNED_OUT_CSP: since the restyle (one sheet, one hash) the same
+/// string as SIGNIN_CSP.
 pub fn signed_out_csp() -> String {
-    format!(
-        "default-src 'none'; style-src 'sha256-{}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        sha256_b64(&SIGNED_OUT_CSS)
-    )
+    signin_csp()
 }
 
 // ── portal ───────────────────────────────────────────────────────────
@@ -443,18 +361,26 @@ pub fn impersonation_stop_url(domain: &str) -> String {
 }
 
 /// `signout_form(domain, label, el_id, cls)` (Python's defaults: "Sign
-/// out", "pn-sign-out", "pn-signout-btn").
+/// out", "pn-sign-out", "pn-signout-btn"): a `.pc-inline-form` (10.0's
+/// rule: the form adds no box, its button sits in the row) whose button
+/// carries the logout icon.
 pub fn signout_form(domain: &str, label: &str, el_id: &str, cls: &str) -> String {
     format!(
-        "<form class=\"pn-signout\" method=\"post\" action=\"{}\" enctype=\"text/plain\"><button type=\"submit\" class=\"{}\" id=\"{}\">{}</button></form>",
+        "<form class=\"pc-inline-form\" method=\"post\" action=\"{}\" enctype=\"text/plain\"><button type=\"submit\" class=\"{}\" id=\"{}\">{}{}</button></form>",
         html_escape(&sign_out_url(domain)),
         html_escape(cls),
         html_escape(el_id),
+        small_icon(icons::LOGOUT),
         html_escape(label)
     )
 }
 
-/// `render_site_bar(user, domain, admin, impersonated, current)`.
+/// `render_site_bar(user, domain, admin, impersonated, current)`, drawn
+/// as gate.html's site bar (`b10.py`'s `site_bar()`): `header.pc-top` with
+/// the brand (the mark and the domain, a link to the portal), the sites
+/// (`nav.pc-nav#site-nav`; the current one `aria-current="page"`) and
+/// `div.pc-who`: who is signed in and Sign out (`#pn-sign-out`: the POST
+/// form, or the Stop link while impersonated).
 pub fn render_site_bar(
     user: &str,
     domain: &str,
@@ -473,22 +399,25 @@ pub fn render_site_bar(
     for (k, t, u) in &links {
         let here = *k == current;
         nav.push_str(&format!(
-            "<a class=\"pn-link{}\" data-site=\"{k}\" href=\"{}\"{}>{t}</a>",
-            if here { " pn-current" } else { "" },
+            "<a data-site=\"{k}\" href=\"{}\"{}>{t}</a>",
             html_escape(u),
             if here { " aria-current=\"page\"" } else { "" }
         ));
     }
     let out = if impersonated {
         format!(
-            "<a class=\"pn-signout-btn\" id=\"pn-sign-out\" href=\"{}\">Sign out</a>",
-            html_escape(&impersonation_stop_url(domain))
+            "<a class=\"pc-btn pc-btn--sm\" id=\"pn-sign-out\" href=\"{}\">{}Sign out</a>",
+            html_escape(&impersonation_stop_url(domain)),
+            small_icon(icons::LOGOUT)
         )
     } else {
-        signout_form(domain, "Sign out", "pn-sign-out", "pn-signout-btn")
+        signout_form(domain, "Sign out", "pn-sign-out", "pc-btn pc-btn--sm")
     };
     format!(
-        "<div class=\"pn-bar\"><nav class=\"pn-nav\" aria-label=\"Portcullis sites\">{nav}</nav><div class=\"pn-account\"><span class=\"pn-user\">Signed in as <strong>{}</strong></span>{out}</div></div>",
+        "<header class=\"pc-top\"><a class=\"pc-brand\" href=\"{}\">{}{}</a><nav class=\"pc-nav\" id=\"site-nav\" aria-label=\"Portcullis sites\">{nav}</nav><div class=\"pc-who\"><span class=\"pc-who-l\">Signed in as <b>{}</b></span>{out}</div></header>",
+        html_escape(&format!("https://{domain}/")),
+        *MARK_HTML,
+        html_escape(domain),
         html_escape(user)
     )
 }
@@ -550,19 +479,35 @@ fn portal_card(
         _ => str_or(a.get("id"), ""),
     };
     Ok(Some(format!(
-        "<li class=\"card\"><h3><span aria-hidden=\"true\">{}</span> {}</h3>{content}</li>",
+        "<li class=\"pc-tile\"><h3><span class=\"em\" aria-hidden=\"true\">{}</span> {}</h3>{content}</li>",
         html_escape(&icon),
         html_escape(&name)
     )))
 }
 
-fn plain_list(items: &[(&str, String)]) -> String {
-    let mut out = String::from("<ul class=\"plain\">");
-    for (t, u) in items {
-        out.push_str(&format!("<li><a href=\"{}\">{t}</a></li>", html_escape(u)));
+/// A portal panel's links (`ul.pc-links`): each `(icon, label, url)` an
+/// icon (a constant from `icons`), the escaped label and the `ext` icon.
+fn plain_list(items: &[(&str, &str, String)]) -> String {
+    let mut out = String::from("<ul class=\"pc-links\">");
+    for (icon, t, u) in items {
+        out.push_str(&format!(
+            "<li><a href=\"{}\">{icon}{}{}</a></li>",
+            html_escape(u),
+            html_escape(t),
+            small_icon(icons::EXT)
+        ));
     }
     out.push_str("</ul>");
     out
+}
+
+/// A portal panel: `section.pc-card` with an `h2.pc-h2` and its links.
+fn portal_panel(title: &str, items: &[(&str, &str, String)]) -> String {
+    format!(
+        "<section class=\"pc-card\"><h2 class=\"pc-h2\">{}</h2>{}</section>",
+        html_escape(title),
+        plain_list(items)
+    )
 }
 
 /// `render_portal(user, groups, apps, domain, domains, banner,
@@ -583,55 +528,60 @@ pub fn render_portal(
         }
     }
     let app_html = if apps.is_none() {
-        "<p class=\"muted\">The app list is not available yet.</p>".to_string()
+        format!(
+            "<div class=\"pc-empty\">{}The app list is not available yet.</div>",
+            icons::HOURGLASS
+        )
     } else if !cards.is_empty() {
-        format!("<ul class=\"grid\">{}</ul>", cards.concat())
+        format!("<ul class=\"pc-tiles\">{}</ul>", cards.concat())
     } else {
-        "<p class=\"muted\">No apps are available to you yet.</p>".to_string()
+        format!(
+            "<div class=\"pc-empty\">{}No apps are available to you yet.</div>",
+            icons::BOXES
+        )
     };
     let own = [
-        ("People", format!("https://people.{domain}/")),
-        ("Sign-in methods", format!("https://people.{domain}/signin")),
+        (icons::USERS, "People", format!("https://people.{domain}/")),
+        (
+            icons::FINGERPRINT,
+            "Sign-in methods",
+            format!("https://people.{domain}/signin"),
+        ),
     ];
     let is_admin = groups.contains("lldap_admin");
-    let e_domain = html_escape(domain);
-    let mut page = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>{e_domain}</title>{}<style>{PORTAL_CSS}</style></head><body>{banner}<main class=\"container\">",
-        *FAVICON_LINK
-    );
-    page.push_str(&render_site_bar(
-        user,
-        domain,
-        is_admin,
-        impersonated,
-        "portal",
-    ));
-    page.push_str(&format!(
-        "<header><h1>{}{e_domain}</h1></header><section><h2>Apps</h2>{app_html}</section>",
-        *MARK_HTML
-    ));
+    let mut main =
+        format!("<div class=\"pc-head\"><h1>Apps</h1></div>{app_html}<div class=\"pc-panels\">");
     if is_admin {
         let admin = [
             (
-                "Hub (apps, users &amp; marketplace)",
+                icons::SHIELD,
+                "Hub (apps, users & marketplace)",
                 format!("https://hub.{domain}/"),
             ),
             (
+                icons::KEY,
                 "Keycloak (realm console)",
                 format!("https://auth.{domain}/admin/portcullis/console/"),
             ),
-            ("Traefik", format!("https://traefik.{domain}/")),
+            (
+                icons::SERVER,
+                "Traefik",
+                format!("https://traefik.{domain}/"),
+            ),
         ];
-        page.push_str(&format!(
-            "<section class=\"panel\"><h2>Administration</h2>{}</section>",
-            plain_list(&admin)
-        ));
+        main.push_str(&portal_panel("Administration", &admin));
     }
-    page.push_str(&format!(
-        "<section class=\"panel\"><h2>Your account</h2>{}</section></main></body></html>",
-        plain_list(&own)
-    ));
-    Ok(page)
+    main.push_str(&portal_panel("Your account", &own));
+    main.push_str("</div>");
+    let bar = render_site_bar(user, domain, is_admin, impersonated, "portal");
+    // The title is never empty: "Apps", then the domain when there is one
+    // (`document` escapes it).
+    let title = if domain.is_empty() {
+        "Apps".to_string()
+    } else {
+        format!("Apps · {domain}")
+    };
+    Ok(document(&title, banner, &bar, &main, true, false))
 }
 
 /// `app_name(host)` over `load_portal_apps()`'s apps: the name of the
@@ -678,13 +628,33 @@ pub fn app_name_failure(apps: Option<&[PyMap]>) -> Option<String> {
 
 // ── VPN page, impersonation banner, deny body ───────────────────────
 
-/// `render_vpn_page(text)`.
-pub fn render_vpn_page(text: &str) -> String {
-    format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Portcullis VPN</title>{}<h1>{}VPN only</h1><p>{}</p>",
-        *FAVICON_LINK,
-        *MARK_HTML,
-        html_escape(text)
+/// A page's title: `name`, then the domain when there is one (`document`
+/// escapes it). Never empty while `name` isn't.
+fn titled(name: &str, domain: &str) -> String {
+    if domain.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} · {domain}")
+    }
+}
+
+/// `render_vpn_page(text)` on `domain` (the slim bar's), drawn as
+/// gate.html's VPN only card: one alert with the wifi icon, info for
+/// VPN_REQUIRED_TEXT, a warning for every other text (not yours, stale).
+pub fn render_vpn_page(text: &str, domain: &str) -> String {
+    let tone = if text == VPN_REQUIRED_TEXT {
+        Tone::Info
+    } else {
+        Tone::Warn
+    };
+    let body = alert(tone, icons::WIFI, &format!("<p>{}</p>", html_escape(text)));
+    document(
+        &titled("VPN only", domain),
+        "",
+        &slim_bar(domain),
+        &card("VPN only", &body),
+        false,
+        false,
     )
 }
 
@@ -701,7 +671,8 @@ pub fn render_banner(rec: &ImpSession, now: f64, domain: &str) -> String {
     }
     let n = if minutes < 1.0 { 1.0 } else { minutes };
     format!(
-        "<div id=\"pc-imp-banner\" role=\"alert\"><span>You are signed in as {} (by {}) · reason “{}” · {} min left</span> <a id=\"pc-imp-stop\" class=\"btn\" href=\"{}\">Stop</a></div>",
+        "<div class=\"pc-imp\" id=\"pc-imp-banner\" role=\"alert\">{}<span class=\"sp\">You are signed in as {} (by {}) · reason “{}” · {} min left</span><a id=\"pc-imp-stop\" class=\"pc-btn pc-btn--sm\" href=\"{}\">Stop</a></div>",
+        icons::EYE,
         html_escape(&rec.target),
         html_escape(&rec.admin),
         html_escape(&rec.reason),
@@ -710,14 +681,54 @@ pub fn render_banner(rec: &ImpSession, now: f64, domain: &str) -> String {
     )
 }
 
-/// `_deny`'s body: `f"{FAVICON_LINK}{banner}<h1>{MARK_HTML}{html.escape(title)}</h1>{body_html}"`
-/// (`body_html` is the caller's HTML).
-pub fn render_deny_page(title: &str, body_html: &str, banner: &str) -> String {
-    format!(
-        "{}{banner}<h1>{}{}</h1>{body_html}",
-        *FAVICON_LINK,
-        *MARK_HTML,
-        html_escape(title)
+/// The tone and icon name (`icons::ALL`'s) of an Access Denied page, by
+/// the deny's metric reason (handler.rs): a group or a revoked certificate
+/// is a danger, everything else (not signed in, a public link, the
+/// configuration, a transient failure) a warning.
+pub fn deny_tone(reason: &str) -> (Tone, &'static str) {
+    match reason {
+        "group" | "path_group" | "reserved_group" => (Tone::Danger, "ban"),
+        "revoked_cert" => (Tone::Danger, "xc"),
+        "public_guard" => (Tone::Warn, "link"),
+        "unauthenticated" | "no_user" | "service_account" | "claims_unreadable" => {
+            (Tone::Warn, "user")
+        }
+        _ => (Tone::Warn, "alert"),
+    }
+}
+
+/// The icon `icons::ALL` names `name` (the alert icon when none).
+fn icon_named(name: &str) -> &'static str {
+    icons::ALL
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(icons::ALERT, |(_, svg)| *svg)
+}
+
+/// `_deny`'s page on `domain` (the slim bar's), drawn as gate.html's
+/// Access Denied card: the banner first, the slim bar, then the escaped
+/// title and one alert (`deny_tone(reason)`) holding `body_html`, the
+/// caller's HTML (constants and escaped values), unchanged.
+pub fn render_deny_page(
+    title: &str,
+    body_html: &str,
+    banner: &str,
+    domain: &str,
+    reason: &str,
+) -> String {
+    let (tone, icon) = deny_tone(reason);
+    let name = if title.is_empty() {
+        "Access Denied"
+    } else {
+        title
+    };
+    document(
+        &titled(name, domain),
+        banner,
+        &slim_bar(domain),
+        &card(title, &alert(tone, icon_named(icon), body_html)),
+        false,
+        false,
     )
 }
 
@@ -759,31 +770,125 @@ pub fn methods_html(methods: &[Method], bold: bool) -> String {
         .join(" and ")
 }
 
-/// `_signin_page(title, body, banner)`.
-fn signin_page(title: &str, body: &str, banner: &str) -> String {
-    let t = html_escape(title);
+// ── page chrome (plan 10a, gate.html) ────────────────────────────────
+//
+// Every class comes from PAGE_CSS (10.0's shared sheet): the gate adds no
+// CSS of its own, no `style=` attribute and no script.
+
+/// The gate art behind the card (`.pc-arch`, `.pc-gate`: the shared
+/// sheet's data: images, drawn while the body is `.pc-art-on`).
+const ART: &str = concat!(
+    "<div class=\"pc-arch\" aria-hidden=\"true\"></div>",
+    "<div class=\"pc-gate\" aria-hidden=\"true\"></div>",
+);
+
+/// `icon` at the size buttons use (`.ic.sm`).
+fn small_icon(icon: &str) -> String {
+    icon.replacen("class=\"ic\"", "class=\"ic sm\"", 1)
+}
+
+/// A whole page: the head (charset, viewport, both colour schemes, the
+/// escaped title, the favicon, `PAGE_CSS`), then the body: the art when
+/// `art`, the banner and the bar (both HTML), and `main` (HTML) in
+/// `main.pc-main` (`.pc-main--wide` when `wide`).
+fn document(title: &str, banner: &str, bar: &str, main: &str, wide: bool, art: bool) -> String {
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>{t}</title>{}<style>{}</style></head><body>{banner}<main class=\"container\"><h1>{}{t}</h1>{body}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark light\"><title>{}</title>{}<style>{PAGE_CSS}</style></head><body class=\"pc-page{}\">{}{banner}{bar}<main class=\"pc-main{}\">{main}</main></body></html>",
+        html_escape(title),
         *FAVICON_LINK,
-        *SIGNIN_CSS,
-        *MARK_HTML
+        if art { " pc-art-on" } else { "" },
+        if art { ART } else { "" },
+        if wide { " pc-main--wide" } else { "" }
     )
 }
 
-/// `render_stepup_page(app, method, url, banner, after_setup)`. Err =
-/// Python's KeyError (`method` has no words; read only without
-/// `after_setup`).
+/// The slim brand bar of the sign-in pages: the mark and the domain.
+fn slim_bar(domain: &str) -> String {
+    format!(
+        "<header class=\"pc-top\"><span class=\"pc-brand\">{}{}</span></header>",
+        *MARK_HTML,
+        html_escape(domain)
+    )
+}
+
+/// One card: the escaped title, then `body` (HTML).
+fn card(title: &str, body: &str) -> String {
+    format!(
+        "<section class=\"pc-card\"><h1 class=\"pc-title\">{}</h1>{body}</section>",
+        html_escape(title)
+    )
+}
+
+/// An alert's tone (`.pc-alert--info|warn|danger`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Warn,
+    Danger,
+}
+
+/// An alert: `icon` (a constant from `icons`), then `body_html` (HTML). A
+/// danger alert is `role="alert"`, the others `role="status"`.
+fn alert(tone: Tone, icon: &str, body_html: &str) -> String {
+    let (kind, role) = match tone {
+        Tone::Info => ("info", "status"),
+        Tone::Warn => ("warn", "status"),
+        Tone::Danger => ("danger", "alert"),
+    };
+    format!(
+        "<div class=\"pc-alert pc-alert--{kind}\" role=\"{role}\">{icon}<div>{body_html}</div></div>"
+    )
+}
+
+/// A row of buttons (HTML items).
+fn actions(items: &[String]) -> String {
+    format!("<div class=\"pc-actions\">{}</div>", items.concat())
+}
+
+/// A ways-in line's icon: a certificate, else a security key, else a
+/// passkey, else a password or code (gate.html's choice).
+fn way_icon(alt: MethodSet) -> &'static str {
+    if alt.contains(Method::YubikeyCert) || alt.contains(Method::BrowserCert) {
+        icons::CERT
+    } else if alt.contains(Method::SecurityKey) {
+        icons::USB
+    } else if alt.contains(Method::PasskeySynced) || alt.contains(Method::PasskeyDevice) {
+        icons::FINGERPRINT
+    } else {
+        icons::KEY
+    }
+}
+
+/// `_signin_page(title, body, banner)` on `domain`: the banner, the slim
+/// bar, one card with the title and `body`.
+fn signin_page(title: &str, body: &str, banner: &str, domain: &str) -> String {
+    document(
+        title,
+        banner,
+        &slim_bar(domain),
+        &card(title, body),
+        false,
+        false,
+    )
+}
+
+/// `render_stepup_page(app, method, url, banner, after_setup)` on
+/// `domain` (the slim bar's). Err = Python's KeyError (`method` has no
+/// words; read only without `after_setup`).
 pub fn render_stepup_page(
     app: &str,
     method: &str,
     url: &str,
     banner: &str,
     after_setup: bool,
+    domain: &str,
 ) -> Result<String, PageError> {
-    let button = format!(
-        "<p><a id=\"stepup-continue\" class=\"btn\" href=\"{}\" autofocus>Continue</a></p>",
-        html_escape(url)
+    let cont = format!(
+        "<a class=\"pc-btn pc-btn--primary\" id=\"stepup-continue\" href=\"{}\" autofocus>{}Continue</a>",
+        html_escape(url),
+        small_icon(icons::LOGIN)
     );
+    let button = actions(&[cont]);
     if after_setup {
         return Ok(signin_page(
             "You're set up",
@@ -792,30 +897,48 @@ pub fn render_stepup_page(
                 html_escape(app)
             ),
             banner,
+            domain,
         ));
     }
     let w = method_words(method).ok_or(PageError::KeyError)?;
-    Ok(signin_page(&format!("{app} needs a {w}"), &button, banner))
+    Ok(signin_page(
+        &format!("{app} needs a {w}"),
+        &button,
+        banner,
+        domain,
+    ))
 }
 
-/// `render_certificate_page(app, method, banner)`. Err = Python's
-/// KeyError (`method` isn't yubikey_cert or browser_cert).
-pub fn render_certificate_page(app: &str, method: &str, banner: &str) -> Result<String, PageError> {
-    let (kind, ask) = match method {
-        "yubikey_cert" => ("YubiKey", "Insert your YubiKey and reload this page."),
+/// `render_certificate_page(app, method, banner)` on `domain` (the slim
+/// bar's). Err = Python's KeyError (`method` isn't yubikey_cert or
+/// browser_cert).
+pub fn render_certificate_page(
+    app: &str,
+    method: &str,
+    banner: &str,
+    domain: &str,
+) -> Result<String, PageError> {
+    let (kind, ask, icon) = match method {
+        "yubikey_cert" => (
+            "YubiKey",
+            "Insert your YubiKey and reload this page.",
+            icons::USB,
+        ),
         "browser_cert" => (
             "browser",
             "Use the browser it is installed in and reload this page.",
+            icons::CERT,
         ),
         _ => return Err(PageError::KeyError),
     };
     Ok(signin_page(
         &format!("{app} needs your {kind} certificate"),
         &format!(
-            "<div id=\"present-certificate\"><p>{}</p><p class=\"portcullis-sub\">A revoked certificate, or another person&#x27;s, doesn&#x27;t count.</p></div>",
+            "<div id=\"present-certificate\"><ul class=\"pc-list\"><li>{icon}<span>{}</span></li></ul><p class=\"pc-sub\">A revoked certificate, or another person&#x27;s, doesn&#x27;t count.</p></div>",
             html_escape(ask)
         ),
         banner,
+        domain,
     ))
 }
 
@@ -853,15 +976,20 @@ pub fn render_needs_page(
         } else {
             words
         };
-        let stop = html_escape(&impersonation_stop_url(domain));
+        let stop = format!(
+            "<a class=\"pc-btn pc-btn--primary\" id=\"pc-imp-needs-stop\" href=\"{}\">Stop</a>",
+            html_escape(&impersonation_stop_url(domain))
+        );
         return signin_page(
             &format!("{app} needs a stronger sign-in"),
             &format!(
-                "<div id=\"needs-stronger\" data-impersonated=\"true\"><p>{e_app} needs {words}. {}&#x27;s sign-in {didnt}, and a session as {} can&#x27;t add one: Stop, sign in with them, and start again.</p><p><a id=\"pc-imp-needs-stop\" class=\"btn\" href=\"{stop}\">Stop</a></p></div>",
+                "<div id=\"needs-stronger\" data-impersonated=\"true\"><p>{e_app} needs {words}. {}&#x27;s sign-in {didnt}, and a session as {} can&#x27;t add one: Stop, sign in with them, and start again.</p>{}</div>",
                 html_escape(&rec.admin),
-                html_escape(&rec.target)
+                html_escape(&rec.target),
+                actions(&[stop])
             ),
             &render_banner(rec, now, domain),
+            domain,
         );
     }
     let strongest = have.iter().map(Method::strength_tenths).max().unwrap_or(0);
@@ -887,15 +1015,16 @@ pub fn render_needs_page(
             }
         }
         let sub = if not_set_up {
-            " <span class=\"portcullis-sub\">— you don&#x27;t have one yet</span>"
+            " <span class=\"pc-sub\">— you don&#x27;t have one yet</span>"
         } else if no_code {
-            " <span class=\"portcullis-sub\">— you don&#x27;t have an authenticator app yet</span>"
+            " <span class=\"pc-sub\">— you don&#x27;t have an authenticator app yet</span>"
         } else {
             ""
         };
         let alt_methods: Vec<Method> = alt.iter().collect();
         lines.push_str(&format!(
-            "<li>{}{sub}</li>",
+            "<li>{}<span>{}{sub}</span></li>",
+            way_icon(alt),
             methods_html(&alt_methods, false)
         ));
     }
@@ -924,66 +1053,92 @@ pub fn render_needs_page(
     };
     let acct = html_escape(&signin_page_url(domain));
     let mut links = Vec::new();
-    if passkey {
+    let set_ups = [
+        (passkey, "portcullis-set-up-passkey", "Set up a passkey"),
+        (
+            security_key,
+            "portcullis-set-up-security-key",
+            "Set up a security key",
+        ),
+        (
+            authenticator,
+            "portcullis-set-up-authenticator",
+            "Set up an authenticator app",
+        ),
+    ];
+    for (_, id, text) in set_ups.iter().filter(|(on, _, _)| *on) {
+        // The first set-up link is the page's primary button.
+        let kind = if links.is_empty() {
+            " pc-btn--primary"
+        } else {
+            ""
+        };
         links.push(format!(
-            "<a id=\"portcullis-set-up-passkey\" class=\"btn\" href=\"{acct}\">Set up a passkey</a>"
-        ));
-    }
-    if security_key {
-        links.push(format!(
-            "<a id=\"portcullis-set-up-security-key\" class=\"btn\" href=\"{acct}\">Set up a security key</a>"
-        ));
-    }
-    if authenticator {
-        links.push(format!(
-            "<a id=\"portcullis-set-up-authenticator\" class=\"btn\" href=\"{acct}\">Set up an authenticator app</a>"
+            "<a class=\"pc-btn{kind}\" id=\"{id}\" href=\"{acct}\">{text}</a>"
         ));
     }
     links.push(format!(
-        "<a id=\"portcullis-sign-in-methods\" href=\"{acct}\">Sign-in methods</a>"
+        "<a class=\"pc-btn pc-btn--ghost\" id=\"portcullis-sign-in-methods\" href=\"{acct}\">Sign-in methods</a>"
     ));
     if ask_admin {
-        links.push("<span class=\"portcullis-sub\">or ask your admin</span>".to_string());
+        links.push("<span class=\"pc-sub\">or ask your admin</span>".to_string());
     }
     signin_page(
         &format!("{app} needs a stronger sign-in"),
         &format!(
-            "<div id=\"needs-stronger\"><p>{signed_in} {e_app} accepts any one of:</p><ul>{lines}</ul><p>{}</p></div>",
-            links.join(" ")
+            "<div id=\"needs-stronger\"><p>{signed_in} {e_app} accepts any one of:</p><ul class=\"pc-list\">{lines}</ul>{}</div>",
+            actions(&links)
         ),
         "",
+        domain,
     )
 }
 
 /// `render_ended_page(person, domain)`.
 pub fn render_ended_page(person: &str, domain: &str) -> String {
+    let out = format!(
+        "<a class=\"pc-btn pc-btn--primary\" id=\"pc-imp-sign-out\" href=\"{}\">{}Sign out</a>",
+        html_escape(&sign_out_url(domain)),
+        small_icon(icons::LOGOUT)
+    );
     signin_page(
         "Signed in as someone else: ended",
         &format!(
-            "<div id=\"impersonation-ended\"><p>Your session as {} has ended.</p><p><a id=\"pc-imp-sign-out\" class=\"btn\" href=\"{}\">Sign out</a></p></div>",
+            "<div id=\"impersonation-ended\"><p>Your session as {} has ended.</p>{}</div>",
             html_escape(person),
-            html_escape(&sign_out_url(domain))
+            actions(&[out])
         ),
         "",
+        domain,
     )
 }
 
 /// `render_signout_page(domain, refused)`.
 pub fn render_signout_page(domain: &str, refused: bool) -> String {
     let note = if refused {
-        "<p class=\"portcullis-sub\">That sign-out request didn't come from a Portcullis page, so nothing was changed.</p>"
+        alert(
+            Tone::Warn,
+            icons::ALERT,
+            "That sign-out request didn't come from a Portcullis page, so nothing was changed.",
+        )
     } else {
-        ""
+        String::new()
     };
+    let buttons = actions(&[
+        signout_form(domain, "Sign out", "pc-sign-out", "pc-btn pc-btn--primary"),
+        format!(
+            "<a class=\"pc-btn pc-btn--ghost\" href=\"{}\">Cancel</a>",
+            html_escape(&format!("https://{domain}/"))
+        ),
+    ]);
     signin_page(
         "Sign out",
         &format!(
-            "<div id=\"pc-sign-out-confirm\">{note}<p>Sign out of {} in this browser?</p><div>{} <a href=\"{}\">Cancel</a></div></div>",
-            html_escape(domain),
-            signout_form(domain, "Sign out", "pc-sign-out", "btn"),
-            html_escape(&format!("https://{domain}/"))
+            "<div id=\"pc-sign-out-confirm\">{note}<p>Sign out of {} in this browser?</p>{buttons}</div>",
+            html_escape(domain)
         ),
         "",
+        domain,
     )
 }
 
@@ -993,24 +1148,43 @@ pub const SIGNIN_UNAVAILABLE_TEXT: &str = "Sign-in is temporarily unavailable: t
 
 /// `render_signin_unavailable_page(domain)`.
 pub fn render_signin_unavailable_page(domain: &str) -> String {
-    format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Sign-in unavailable · {}</title>{}</head><body><main id=\"pc-signin-unavailable\"><h1>{}Sign-in unavailable</h1><p>{}</p></main></body></html>",
-        html_escape(domain),
-        *FAVICON_LINK,
-        *MARK_HTML,
-        html_escape(SIGNIN_UNAVAILABLE_TEXT)
+    let body = format!(
+        "<div id=\"pc-signin-unavailable\">{}</div>",
+        alert(
+            Tone::Warn,
+            icons::ALERT,
+            &html_escape(SIGNIN_UNAVAILABLE_TEXT),
+        )
+    );
+    document(
+        &titled("Sign-in unavailable", domain),
+        "",
+        &slim_bar(domain),
+        &card("Sign-in unavailable", &body),
+        false,
+        false,
     )
 }
 
-/// `render_signed_out_page(domain)`.
+/// `render_signed_out_page(domain)`: the gate art behind the card.
 pub fn render_signed_out_page(domain: &str) -> String {
-    let e_domain = html_escape(domain);
-    format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark\"><title>Signed out · {e_domain}</title>{}<style>{}</style></head><body><div class=\"pc-arch\" aria-hidden=\"true\"></div><div class=\"pc-gate\" aria-hidden=\"true\"></div><main class=\"pc-card\" id=\"pc-signed-out\"><h1>{}Signed out</h1><p>You're signed out of {e_domain} in this browser.</p><p class=\"pc-small\">Apps that keep their own sign-in may stay signed in until their own session ends.</p><p><a class=\"btn\" id=\"pc-sign-in-again\" href=\"{}\">Sign in again</a></p></main></body></html>",
-        *FAVICON_LINK,
-        *SIGNED_OUT_CSS,
-        *MARK_HTML,
-        html_escape(&format!("https://{domain}/"))
+    let again = format!(
+        "<a class=\"pc-btn pc-btn--primary\" id=\"pc-sign-in-again\" href=\"{}\">{}Sign in again</a>",
+        html_escape(&format!("https://{domain}/")),
+        small_icon(icons::LOGIN)
+    );
+    let body = format!(
+        "<div id=\"pc-signed-out\"><p>You're signed out of {} in this browser.</p><p class=\"pc-sub\">Apps that keep their own sign-in may stay signed in until their own session ends.</p>{}</div>",
+        html_escape(domain),
+        actions(&[again])
+    );
+    document(
+        &titled("Signed out", domain),
+        "",
+        &slim_bar(domain),
+        &card("Signed out", &body),
+        false,
+        true,
     )
 }
 
@@ -1037,5 +1211,74 @@ mod tests {
         assert_eq!(py_int_text(1.0), "1");
         assert_eq!(py_int_text(1e16), "10000000000000000");
         assert_eq!(py_int_text(2f64.powi(70)), "1180591620717411303424");
+    }
+
+    #[test]
+    fn chrome_helpers_draw_gate_html() {
+        assert_eq!(
+            card("a<b", "<p>x</p>"),
+            "<section class=\"pc-card\"><h1 class=\"pc-title\">a&lt;b</h1><p>x</p></section>"
+        );
+        assert_eq!(
+            alert(Tone::Danger, "I", "B"),
+            "<div class=\"pc-alert pc-alert--danger\" role=\"alert\">I<div>B</div></div>"
+        );
+        assert_eq!(
+            alert(Tone::Warn, "I", "B"),
+            "<div class=\"pc-alert pc-alert--warn\" role=\"status\">I<div>B</div></div>"
+        );
+        assert_eq!(
+            alert(Tone::Info, "I", "B"),
+            "<div class=\"pc-alert pc-alert--info\" role=\"status\">I<div>B</div></div>"
+        );
+        assert_eq!(
+            actions(&["a".to_string(), "b".to_string()]),
+            "<div class=\"pc-actions\">ab</div>"
+        );
+        let bar = slim_bar("x\"y");
+        assert!(bar.starts_with("<header class=\"pc-top\"><span class=\"pc-brand\">"));
+        assert!(bar.ends_with("x&quot;y</span></header>"));
+        let page = document("T&", "BANNER", "BAR", "MAIN", true, true);
+        assert!(page.starts_with("<!doctype html><html lang=\"en\"><head>"));
+        assert!(page.contains("<meta name=\"color-scheme\" content=\"dark light\">"));
+        assert!(page.contains("<title>T&amp;</title>"));
+        let body = format!(
+            "<body class=\"pc-page pc-art-on\">{ART}BANNERBAR<main class=\"pc-main pc-main--wide\">MAIN</main></body></html>"
+        );
+        assert!(page.contains(&body), "{page}");
+        let page = document("T", "", "", "", false, false);
+        assert!(page.contains("<body class=\"pc-page\"><main class=\"pc-main\"></main>"));
+        assert!(!page.contains("<div class=\"pc-arch\""));
+    }
+
+    #[test]
+    fn mark_and_icons_take_their_colours_from_the_sheet() {
+        assert!(!MARK_SVG.contains("fill="), "{MARK_SVG}");
+        assert!(MARK_SVG.contains("<path class=\"pc-mark-bars\" d=\""));
+        assert!(MARK_SVG.contains("<path class=\"pc-mark-arch\" d=\""));
+        assert!(MARK_HTML.starts_with("<span class=\"pc-mark\" aria-hidden=\"true\"><svg "));
+        for class in ["pc-mark-bars", "pc-mark-arch", ".mark", ".ic"] {
+            assert!(PAGE_CSS.contains(class), "{class} isn't in PAGE_CSS");
+        }
+        let head = "<svg class=\"ic\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\">";
+        for (name, svg) in icons::ALL {
+            assert!(svg.starts_with(head), "{name}");
+            assert!(svg.ends_with("</svg>"), "{name}");
+            assert_eq!(svg.matches("<svg").count(), 1, "{name}");
+            assert!(!svg.contains("style"), "{name}");
+        }
+        assert!(small_icon(icons::LOGIN).starts_with("<svg class=\"ic sm\" "));
+    }
+
+    #[test]
+    fn ways_in_icons_follow_gate_html() {
+        let set = |ms: &[Method]| ms.iter().copied().collect::<MethodSet>();
+        assert_eq!(way_icon(set(&[Method::PasskeySynced])), icons::FINGERPRINT);
+        assert_eq!(way_icon(set(&[Method::PasskeyDevice])), icons::FINGERPRINT);
+        assert_eq!(way_icon(set(&[Method::Password, Method::Totp])), icons::KEY);
+        assert_eq!(way_icon(set(&[Method::Password])), icons::KEY);
+        assert_eq!(way_icon(set(&[Method::YubikeyCert])), icons::CERT);
+        assert_eq!(way_icon(set(&[Method::BrowserCert])), icons::CERT);
+        assert_eq!(way_icon(set(&[Method::SecurityKey])), icons::USB);
     }
 }

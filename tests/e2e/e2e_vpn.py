@@ -74,6 +74,7 @@ from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_login as base  # noqa: E402  (passkey_flow, Authenticator, shot)
+import pagecheck  # noqa: E402  (check_page: the VPN only page)
 import scenarios  # noqa: E402  (E2E_SCENARIOS: single-scenario reruns)
 
 DOMAIN = os.environ["E2E_DOMAIN"]
@@ -470,6 +471,19 @@ def main() -> int:
             until("echo-vpn on websecure → /vpn-required", lambda: (lambda c, b: c == 403 and REQUIRED in b)(*web(ECHO)), 120)
             code, body = web(ECHO, cookie_file=state.get("alice_cookie"))
             assert code == 403 and REQUIRED in body, f"with alice's session: {code} {body[:200]}"
+            # The page in alice's browser (her existing session, a new tab):
+            # the gate's static page rules (pagecheck, gate=True), the
+            # listener on before the load so its console is all recorded.
+            if "alice" in sessions:
+                page = sessions["alice"][0].new_page()
+                try:
+                    pagecheck._install_console_listener(page)
+                    resp = page.goto(f"https://{ECHO}/", wait_until="domcontentloaded")
+                    assert resp and resp.status == 403 and REQUIRED in page.inner_text("body"), \
+                        f"echo-vpn in alice's browser: HTTP {resp and resp.status}"
+                    pagecheck.check_page(page, "gate-vpn-required", gate=True, expect_status=403)
+                finally:
+                    page.close()
             state["vpn_only"] = True
         check("websecure_vpn_required: echo-vpn on websecure answers only /vpn-required", websecure_vpn_required)
 

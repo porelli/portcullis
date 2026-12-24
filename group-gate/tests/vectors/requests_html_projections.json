@@ -1,0 +1,2463 @@
+{
+  "080d047d15eace13156e9ae0eff054a44e727f1b6f3787ccb32a48af33d4e859": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "G",
+      "b",
+      "·",
+      "a",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://grafana.team-b.example.org/",
+      "https://grafana-a.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "0a7d309d5d1dfb63c4e434ab14a56c53de96a7db99df4cac94df97cb65294b06": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "grafana.example.com",
+      ".",
+      "Required group:",
+      "users_grafana"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "0b8568b93dd65680b9f72e2b5bbec4ad47b424a7e117c0c59d1f737727181fac": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "grafana.team-b.example.org",
+      ".",
+      "Required group:",
+      "users_b"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "0e612500a9e714b66f14b64fdfa60a090588d4a9e7c9441e615f5f40dc4c00f7": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "vw.example.com",
+      ".",
+      "Required group:",
+      "super_vw"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "10f3fe2f5009d7148265a66aca2be7e8ac3757e9125e4995821842b93cdafd67": {
+    "text": [
+      "Access Denied",
+      "Your certificate has been",
+      "revoked",
+      ". Remove it from this browser (or use another YubiKey) and sign in another way."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "11d32872994c7cd58acabf7e0c326a9e16b7d51745223269f48878c837ff1be0": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "grafana-a.team-a.com",
+      ".",
+      "Required group:",
+      "users_a"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "12d45dd7586ea89a05889fbbf5289d073627c867cacf4e4183a44c17cc7a1051": {
+    "text": [
+      "Access Denied",
+      "This public link can't be opened with these request details. If you are signed in to the app in this browser, open the link in a private window."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "134c1e70e9fbe48124d23c1db89f1c1d91e3853199815ab53896995168f50508": {
+    "text": [
+      "people.example.com needs your YubiKey certificate",
+      "Insert your YubiKey and reload this page.",
+      "A revoked certificate, or another person's, doesn't count."
+    ],
+    "ids": [
+      "present-certificate"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "13533a34d26399c016caccf2e1ff184e8499e6e8ad98141685f91adee0d19cf3": {
+    "text": [
+      "Access Denied",
+      "Unrecognised host."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "17dc45f843c482ce7469a85a4d68f15b70c3ee6172c7523fa186d8210a1ef70e": {
+    "text": [
+      "Signed out",
+      "You're signed out of example.com in this browser.",
+      "Apps that keep their own sign-in may stay signed in until their own session ends.",
+      "Sign in again"
+    ],
+    "ids": [
+      "pc-signed-out",
+      "pc-sign-in-again"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "19905c0c27cf50d60f36601f8a789116297619f3c840d35505a1fca829929467": {
+    "text": [
+      "<b> needs a stronger sign-in",
+      "You signed in with a",
+      "passkey",
+      ". <b> accepts any one of:",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "1a67ef48efead5d38f45220220640be3df1331d928389dbdf8910040e7d2bf35": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "passwords.example.com",
+      ".",
+      "Required group:",
+      "admin_vaultwarden"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "2097ba13d468ad7852b44379a6391791e9e4a097942a466ad6d1b358c8090513": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "grafana-a.team-a.com",
+      ".",
+      "Required group:",
+      "admin_a"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "21978d264e198dfda01473d23084e6bc08b2569d9c398186599ff64338cf66e7": {
+    "text": [
+      "Access Denied",
+      "The request path is not acceptable."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "2947ae2b32d6d41abddf3c3995c0347969c026cd1330381dcc284c20fe2ce783": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "alice",
+      "Sign out",
+      "Apps",
+      "No apps are available to you yet.",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "2ba681fcc68235bfd3f87566ded322b557b5e3713191e47ce4f00bc36073ca98": {
+    "text": [
+      "VPN only",
+      "this device isn't yours; sign in on your own device"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "2d524c4e4feae937b73092205890aad594d38ea8a5e636b8bb655d5689fa03a2": {
+    "text": [
+      "Access Denied",
+      "This account is a service account and cannot sign in."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "2e73e8bf6d462499647f663c6760c53b2b4b1c4a5fa9c2c15638a1099fc7860d": {
+    "text": [
+      "Sign out",
+      "That sign-out request didn't come from a Portcullis page, so nothing was changed.",
+      "Sign out of example.com in this browser?",
+      "Sign out",
+      "Cancel"
+    ],
+    "ids": [
+      "pc-sign-out-confirm",
+      "pc-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pc-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": []
+  },
+  "2edc9e136f0c5336bdbee4c396c22609788211fac21ee983cd56f0e24fc0b68a": {
+    "text": [
+      "Sign-in unavailable",
+      "Sign-in is temporarily unavailable: the user directory can't be reached. You are still signed in: try again in a minute."
+    ],
+    "ids": [
+      "pc-signin-unavailable"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "2f7ad2a1c5c971e6b9245b0bbf92944b8d4c486e6c56602d61b6ff9d899b42d8": {
+    "text": [
+      "You are signed in as alice (by root) · reason “checking quota” · 25 min left",
+      "Stop",
+      "grafana.example.com needs a stronger sign-in",
+      "grafana.example.com needs a security key or a YubiKey certificate. root's sign-in didn't use them, and a session as alice can't add one: Stop, sign in with them, and start again.",
+      "Stop"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop",
+      "needs-stronger",
+      "pc-imp-needs-stop"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop",
+      "https://people.example.com/impersonation/stop"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": [
+      [
+        "needs-stronger",
+        "data-impersonated",
+        "true"
+      ]
+    ]
+  },
+  "31221718f65ee9f32075214cc06b930c6b61c6a8d2f98f4f163e4a318e317611": {
+    "text": [
+      "people.example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=security_key&rd=https%3A%2F%2Fpeople.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "350bb5d0eb5c9c826f1ec2ffcecb148d7ea79a5ead546e62a9882a4fc349154a": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "cloud.example.com",
+      ".",
+      "Required group:",
+      "admin_x"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "36c340cbd7258472ca691cde61a234e9c0c6a1b7ba9191eb4c9276877d491e3f": {
+    "text": [
+      "grafana.example.com needs a browser certificate",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=browser_cert&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "3771fc21bbc5dc273c6896004d94ee1443d3c6fb6b0fceed2d48e654c68d49ca": {
+    "text": [
+      "Portal",
+      "Hub",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "Open app",
+      "Go",
+      "Administration",
+      "Hub (apps, users & marketplace)",
+      "Keycloak (realm console)",
+      "Traefik",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://hub.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://open.example.com/",
+      "https://hub.example.com/",
+      "https://auth.example.com/admin/portcullis/console/",
+      "https://traefik.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "hub"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "3b7dffb0def2285dbc75a9146ace654782c5fc53f7ec7654fc9474c4bb584bc1": {
+    "text": [
+      "Portal",
+      "Hub",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "The app list is not available yet.",
+      "Administration",
+      "Hub (apps, users & marketplace)",
+      "Keycloak (realm console)",
+      "Traefik",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://hub.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://hub.example.com/",
+      "https://auth.example.com/admin/portcullis/console/",
+      "https://traefik.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "hub"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "3cee8727df54bfc56721c5c144e02e2ebe1d7954b419c4dd37db5a0245e37b0e": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "Bob",
+      "Sign out",
+      "Apps",
+      "Grafana",
+      "x",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://grafana.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "3d077470f665b806b663300a626b787dcdf69548b0fc6897f1022a56e88013aa": {
+    "text": [
+      "grafana.example.com needs a YubiKey certificate",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=yubikey_cert&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "3dd9660c77c031edc71bfd19cfd4165c3d2e1e3094e674cea2ddd9b660d51071": {
+    "text": [
+      "people.example.com needs a stronger sign-in",
+      "You signed in with a",
+      "passkey",
+      ". people.example.com accepts any one of:",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "3f4e9a45e86f4053beb9091497da7b048122dbc306c667d5ccf7aa6e410c5170": {
+    "text": [
+      "Portal",
+      "Hub",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "Open app",
+      "Go",
+      "Secret",
+      "S",
+      "Administration",
+      "Hub (apps, users & marketplace)",
+      "Keycloak (realm console)",
+      "Traefik",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://hub.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://open.example.com/",
+      "https://secret.example.com/",
+      "https://hub.example.com/",
+      "https://auth.example.com/admin/portcullis/console/",
+      "https://traefik.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "hub"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "42374035e1e2f83aa8d4a4e835b61b33778f101f20521203449891a87a43a2d3": {
+    "text": [
+      "You are signed in as alice (by root) · reason “checking quota” · 25 min left",
+      "Stop",
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "alice",
+      "Sign out",
+      "Apps",
+      "The app list is not available yet.",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop",
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://people.example.com/impersonation/stop",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "43b477c05921a9259a36c00d2ded5207b4190c719eeedcdb49a7e99e040ff550": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "vw.example.com",
+      ".",
+      "Required group:",
+      "users_vw"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "4d4355bc8d3c95c40f0dd8e4ea7d6cc4c7542e53da56686c66c1a6fe10b07079": {
+    "text": [
+      "You are signed in as alice (by root) · reason “checking quota” · 25 min left",
+      "Stop",
+      "people.example.com needs a stronger sign-in",
+      "people.example.com needs a security key or a YubiKey certificate. root's sign-in didn't use them, and a session as alice can't add one: Stop, sign in with them, and start again.",
+      "Stop"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop",
+      "needs-stronger",
+      "pc-imp-needs-stop"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop",
+      "https://people.example.com/impersonation/stop"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": [
+      [
+        "needs-stronger",
+        "data-impersonated",
+        "true"
+      ]
+    ]
+  },
+  "4dc9ac8d519d7a77f6b2c22dafe611dbf6218dbca150d6e1397716fa8175976c": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "vw.example.com",
+      ".",
+      "Required group:",
+      "admin_vw"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "4e1caef7e1988c6cca5756daa4ad9d6eefe3bfc081f2c58e055fa02543394e90": {
+    "text": [
+      "grafana.team-b.example.org needs a YubiKey certificate",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://grafana.team-b.example.org/oauth2/start?pc_method=yubikey_cert&rd=%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "62a451d2fe5e0269c57427c780223c94b9ea34aaecfc747f0ade64acd62d7c9a": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "metrics.example.com",
+      ".",
+      "Required group:",
+      "lldap_admin"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "62e1c1f94793b7f8a21170e8d2d16052c9d97a33254647df07207bc71d1de6ca": {
+    "text": [
+      "Signed in as someone else: ended",
+      "Your session as alice has ended.",
+      "Sign out"
+    ],
+    "ids": [
+      "impersonation-ended",
+      "pc-imp-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/sign_out"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "6460c9527018d4c535eba889304be269b6f4d80d4ff9925e05daa024424fd7b6": {
+    "text": [
+      "grafana.team-b.example.org needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://grafana.team-b.example.org/oauth2/start?pc_method=security_key&rd=%2Fd%2Fabc%3ForgId%3D1%26x%3D%2520y"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "687b6c43e21665e1fee3ecc6b9070367788bdfbfdbdeb4158a1b6193d42da14f": {
+    "text": [
+      "Access Denied",
+      "The configuration of",
+      "ghost.example.com",
+      "is unavailable, so access is denied. Ask an administrator to check the app in the Hub."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "68a4c2b540a9358b804ee80ce5c26a84e10e8ab14edc076196ab2eaf4080acde": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "enroll.example.com",
+      ".",
+      "Required group:",
+      "lldap_admin"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "68a79896b22fa42731d8b49a719aee342444c174c0400915e8f13e4d624b9efa": {
+    "text": [
+      "You are signed in as alice (by root) · reason “checking quota” · 25 min left",
+      "Stop",
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "alice",
+      "Sign out",
+      "Apps",
+      "No apps are available to you yet.",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop",
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://people.example.com/impersonation/stop",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "6baaabc3e4c566575bbb7fc4815390bfd0227f8e32c7cd4ce6c285906cbba2e9": {
+    "text": [
+      "VPN only",
+      "your VPN's device list is out of date; try again in a minute"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "6cc9ac1bf2e9a13dc2433ce792afa8c6d0550a213ea6748f5847f397a7b42f4c": {
+    "text": [
+      "Access Denied",
+      "Your account carries a reserved group name. Ask an administrator to remove it."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "6f9074771e917e19b2b61393da724e0de62a57323c228f44497b2ef7dd35f2e0": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "⏰",
+      "Scanned Letters",
+      "Scans",
+      "No web page.",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "6feaf35d4cb1467c5ef097b5802e29fc44c9889e02eccd5c3b3170acbc271649": {
+    "text": [
+      "hub.example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=security_key&rd=https%3A%2F%2Fhub.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "706cace4fa2372d21678a16e182d51c4b10e9c5bfa4f665b59e2cc3c886c1e10": {
+    "text": [
+      "grafana.example.com needs a stronger sign-in",
+      "You signed in with a",
+      "passkey",
+      ". grafana.example.com accepts any one of:",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "732d08b440e4963ec3ea31095460ce2a7158bd2b7c1fd31403a0460df91cd6c7": {
+    "text": [
+      "auth.example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=security_key&rd=https%3A%2F%2Fauth.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "760a0dde2a673e606f3109679dcba40d062caa4632db1dc80317b4302644e947": {
+    "text": [
+      "You are signed in as alice (by root) · reason “checking quota” · 25 min left",
+      "Stop",
+      "example.com needs a stronger sign-in",
+      "example.com needs a YubiKey certificate. root's sign-in didn't use them, and a session as alice can't add one: Stop, sign in with them, and start again.",
+      "Stop"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop",
+      "needs-stronger",
+      "pc-imp-needs-stop"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop",
+      "https://people.example.com/impersonation/stop"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": [
+      [
+        "needs-stronger",
+        "data-impersonated",
+        "true"
+      ]
+    ]
+  },
+  "790d47402378a1ce77d096c7f0afd25793eb870717a1d9011bbb181c4b110646": {
+    "text": [
+      "You are signed in as alice (by root) · reason “<b>x</b> “y”” · 25 min left",
+      "Stop",
+      "Access Denied",
+      "User",
+      "alice",
+      "is not authorized to access",
+      "grafana.example.com",
+      ".",
+      "Required group:",
+      "users_grafana"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "7d4d00f1f19eaa13e2d5c25fad37cc7f725171fdcb300d4c73a71aa2ba1415f7": {
+    "text": [
+      "x.team-a.example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://x.team-a.example.com/oauth2/start?pc_method=security_key&rd=%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "7dd12d06f37b24c8b47d36b14293d6623eb620a9228b3733a63972aa58ba157e": {
+    "text": [
+      "example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=security_key&rd=https%3A%2F%2Fexample.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "7e4edf180473d0da691aced50a66d4be6d2880aebf90c8bd1efcb9cc8ed44b13": {
+    "text": [
+      "You are signed in as alice (by root) · reason “<b>x</b> “y”” · 25 min left",
+      "Stop",
+      "grafana.example.com needs a stronger sign-in",
+      "grafana.example.com needs a YubiKey certificate. root's sign-in didn't use them, and a session as alice can't add one: Stop, sign in with them, and start again.",
+      "Stop"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop",
+      "needs-stronger",
+      "pc-imp-needs-stop"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop",
+      "https://people.example.com/impersonation/stop"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": [
+      [
+        "needs-stronger",
+        "data-impersonated",
+        "true"
+      ]
+    ]
+  },
+  "8071edc5feca2a8bbe915a14e5f41d348f3292a210d17911cd4511c5bdb69807": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "grafana.example.com",
+      ".",
+      "Required group:",
+      "users_g2"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "8247ffd55ea37029ff080aa202acd0ed01a70b4f9eec60f61eeaa1d21ee87d8a": {
+    "text": [
+      "grafana.team-b.example.org needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://grafana.team-b.example.org/oauth2/start?pc_method=security_key&rd=%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "83bbb9529a9bf21d532f73b2cdccf97ffda283beb43ae04422a70b93459cac9e": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "G",
+      "a",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://grafana-a.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "86eebfe0c95a1e3dd74df4239578865e1cf2674e42ba7542e40df9669d3864d4": {
+    "text": [
+      "You are signed in as alice (by root) · reason “checking quota” · 25 min left",
+      "Stop",
+      "grafana.example.com needs a stronger sign-in",
+      "grafana.example.com needs a YubiKey certificate. root's sign-in didn't use them, and a session as alice can't add one: Stop, sign in with them, and start again.",
+      "Stop"
+    ],
+    "ids": [
+      "pc-imp-banner",
+      "pc-imp-stop",
+      "needs-stronger",
+      "pc-imp-needs-stop"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/impersonation/stop",
+      "https://people.example.com/impersonation/stop"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": [
+      [
+        "needs-stronger",
+        "data-impersonated",
+        "true"
+      ]
+    ]
+  },
+  "8ac769d09bb2588eacc7b1f725c0a00d00710d811a3f867cd3b138c052e73d84": {
+    "text": [
+      "team-a.example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://team-a.example.com/oauth2/start?pc_method=security_key&rd=%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "997ce34db414697801155deab73c5b23023fa42ccf8970d4a5c748616d2d6720": {
+    "text": [
+      "grafana.example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=security_key&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "a97af49ddf6c1fb23780955bd63d3ffde6076f8794439ca86e997ab71bebc1f9": {
+    "text": [
+      "grafana.example.com needs your browser certificate",
+      "Use the browser it is installed in and reload this page.",
+      "A revoked certificate, or another person's, doesn't count."
+    ],
+    "ids": [
+      "present-certificate"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "b1c5d41676ec740aa58f94501bf8ffe9a93e6ab075a05972a07cd08c10c89bd9": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "grafana.example.com",
+      ".",
+      "Required group:",
+      "__portcullis_deny__"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "b227c19c555b24bca8f7b6fa7df74d776765b05ad2f3ecce1e9b13bf70a2c9bd": {
+    "text": [
+      "Access Denied",
+      "Not signed in."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "b70957b61574c2d70caf85fc772e1f9fa45212dfeebb5de50eed5a836abee189": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "W",
+      "Wiki <b>",
+      "<script>x</script>",
+      "Open",
+      "Open app",
+      "Go",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://wiki.example.com/",
+      "https://open.example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "b74682eee6b74ae0ce4a0c0771a93476b434a8a4e17ca8b573d9f37b35eac0a8": {
+    "text": [
+      "Sign out",
+      "Sign out of example.com in this browser?",
+      "Sign out",
+      "Cancel"
+    ],
+    "ids": [
+      "pc-sign-out-confirm",
+      "pc-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pc-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": []
+  },
+  "b9351f32b53dbd244185cea80e36aa13545cceb611273541558f5f8a4d25a6c6": {
+    "text": [
+      "grafana.example.com needs a stronger sign-in",
+      "Your sign-in doesn't count for grafana.example.com yet. grafana.example.com accepts any one of:",
+      "a security key and a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "bbd9570ed4fab208dd92c4e46855f5f579c5f9a5e4b03a1b0df03c6a84fe0377": {
+    "text": [
+      "people.example.com needs a stronger sign-in",
+      "Your sign-in doesn't count for people.example.com yet. people.example.com accepts any one of:",
+      "a passkey",
+      "— you don't have one yet",
+      "a device-bound passkey",
+      "— you don't have one yet",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "bbfb31b425bd2f5ec818abff322dfb0f4d06744f4d25ec568461d415d60efa7c": {
+    "text": [
+      "Access Denied",
+      "User",
+      "alice",
+      "is not authorized to access",
+      "grafana.example.com",
+      ".",
+      "Required group:",
+      "users_grafana"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "bcb0b23cc8232051606e58f3be6628aa027ced8adeb651ff67858c9b1e076848": {
+    "text": [
+      "grafana.example.com needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=security_key&rd=https%3A%2F%2Fgrafana.example.com%2Fd%2Fabc%3ForgId%3D1%26x%3D%2520y"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "bfc02ee6ecf0110ef4d2453395c7d0c326f5390ba9936af4a906a4e03ef4483c": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "newapp.example.com",
+      ".",
+      "Required group:",
+      "users_newapp"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "c19baab037f3eb497f3abde886d4764b28b332bcfea5ed99241f4a769a8b51b3": {
+    "text": [
+      "VPN only",
+      "This app is only reachable over a Portcullis VPN. Connect your device and reload."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "c3b4a53bc4ddaed80432df7c8e7896cbafa6344e7ffeb253aee07cdef44f0bd5": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "The app list is not available yet.",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "c54a7bb899e04228acbf7994fb47bc2a6a0c8a02830490f5888de8bca2b5d6d4": {
+    "text": [
+      "grafana.example.com needs a code from an authenticator app",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=totp&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "ca4711c694cc7e2b81dbea9acf2df652e28723ba9ba2357049b49675e36dcea1": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "grafana.example.com",
+      ".",
+      "Required group:",
+      "admin_g"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "ca5facffbe644229fb1adaa0a5575617385e937c3f31592fb8739565eb48c872": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "📁",
+      "File Sharing",
+      "Shared folders",
+      "No web page: file sharing over SMB",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "cbb29792b61f75c0bfea9cf16ddb2eb61b04c0b1033aaa3d24280f123a4806dd": {
+    "text": [
+      "You're set up",
+      "Now sign in with it once to open grafana.example.com.",
+      "Continue"
+    ],
+    "ids": [
+      "setup-done",
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=security_key&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "ce15e54776deefc20d74cf262f8d4d544c217f9c261898127e29d1a13c85d61e": {
+    "text": [
+      "grafana.example.com needs a passkey",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=passkey&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "d049664ea8e224c0d30ecba16e43b790b5c3eae1f8d791f3fa61f23d67c30a74": {
+    "text": [
+      "grafana.example.com needs a password",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=password&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "d15fa94d489e111bf8ef58bd333c26d6b69947a5e58619aa8b98346365db893b": {
+    "text": [
+      "grafana.example.com needs a stronger sign-in",
+      "You signed in with a",
+      "passkey",
+      ". grafana.example.com accepts any one of:",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Set up a security key",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-set-up-security-key",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "db5ba8e5f641e9cb80b4559f9463b22feb6d8a41e6a7a9f855219a306a82697d": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "grafana.team-b.example.org",
+      ".",
+      "Required group:",
+      "users_grafana-team-b"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "dfc86214981a91525913af74444fbe8c0dce7df08f2bb549077eab162abf9ae8": {
+    "text": [
+      "Access Denied",
+      "The access policy for this app is misconfigured, so access is denied. Ask an administrator to fix it in the Hub."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "e21632692844679593f6178c5a291463f32b5515aa4e8f4b297f1d327576c78c": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "example.com",
+      ".",
+      "Required group:",
+      "lldap_admin"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "e29f9bc4fdb7827e91c4855095f11f0c782137cd1b8578e1489ebdc0cf769e31": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access this part of",
+      "app.example.com",
+      ".",
+      "Required group:",
+      "admin_app"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "e9433a9a8395a2311244ca73939e72f4a77933063e9c0040278115ecbc028b9c": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "grafana-team-a.example.com",
+      ".",
+      "Required group:",
+      "users_grafana-team-a"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "e9d71044688ffa9b45603bc24abf90239059b80094fc8f921bf6108146bff39b": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "app.example.com",
+      ".",
+      "Required group:",
+      "b"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "ebea56f6097bdfab66a1a1a87bc76299f635a770f6a8d6fa80fddf32821baf44": {
+    "text": [
+      "You're set up",
+      "Now sign in with it once to open grafana.example.com.",
+      "Continue"
+    ],
+    "ids": [
+      "setup-done",
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://auth.example.com/oauth2/start?pc_method=passkey&rd=https%3A%2F%2Fgrafana.example.com%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "eea02f41b5baf1d7385e26b2c211b2b86d1e4fd6949c9c7dadded1faf5410de4": {
+    "text": [
+      "Portal",
+      "People",
+      "Sign-in",
+      "Signed in as",
+      "bob",
+      "Sign out",
+      "Apps",
+      "Test",
+      "<script>alert(1)</script>",
+      "Your account",
+      "People",
+      "Sign-in methods"
+    ],
+    "ids": [
+      "pn-sign-out"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://example.com/",
+      "https://people.example.com/",
+      "https://people.example.com/signin",
+      "https://people.example.com/",
+      "https://people.example.com/signin"
+    ],
+    "forms": [
+      {
+        "action": "https://auth.example.com/oauth2/sign_out",
+        "method": "post",
+        "enctype": "text/plain",
+        "controls": [
+          [
+            "button",
+            "submit",
+            "",
+            "",
+            "pn-sign-out"
+          ]
+        ]
+      }
+    ],
+    "autofocus": [],
+    "hooks": [
+      [
+        "a",
+        "aria-current",
+        "page"
+      ],
+      [
+        "a",
+        "data-site",
+        "portal"
+      ],
+      [
+        "a",
+        "data-site",
+        "people"
+      ],
+      [
+        "a",
+        "data-site",
+        "signin"
+      ]
+    ]
+  },
+  "ef8f0832f37efe554e7d2bbc6f22584fd20454c6430ff505afe4946fb631f4d0": {
+    "text": [
+      "people.example.com needs a stronger sign-in",
+      "You signed in with a",
+      "password",
+      ". people.example.com accepts any one of:",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "f0c60111be72ab4cab967ecf6a823053fc74d8c976c3470a00344fb0f6915c52": {
+    "text": [
+      "grafana.example.com needs your YubiKey certificate",
+      "Insert your YubiKey and reload this page.",
+      "A revoked certificate, or another person's, doesn't count."
+    ],
+    "ids": [
+      "present-certificate"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "f116c8537c715d5592efb69b51b94f97e10d22cf72b0c49e7fde8e9451be9e65": {
+    "text": [
+      "Access Denied",
+      "The certificate revocation list is unavailable, so certificates cannot be accepted right now."
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "f57daa5f234d1d50c2cf5c9840ab5807aa48cc8690e0028b0d24d7d2eb14065c": {
+    "text": [
+      "G needs a security key",
+      "Continue"
+    ],
+    "ids": [
+      "stepup-continue"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://grafana.team-b.example.org/oauth2/start?pc_method=security_key&rd=%2F"
+    ],
+    "forms": [],
+    "autofocus": [
+      "stepup-continue"
+    ],
+    "hooks": []
+  },
+  "f9615eff6244dc6f54b2b33f426c77b8b2efda80bc0c2fbc2fff06a37ead7467": {
+    "text": [
+      "Access Denied",
+      "User",
+      "bob",
+      "is not authorized to access",
+      "hub.example.com",
+      ".",
+      "Required group:",
+      "lldap_admin"
+    ],
+    "ids": [],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "f9efea6f45eb15402fd958938da6e5ef06c5dd9fa645bd426f8df1ba71bf5794": {
+    "text": [
+      "hub.example.com needs a stronger sign-in",
+      "You signed in with a",
+      "password",
+      ". hub.example.com accepts any one of:",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  },
+  "fee4b3eadc5c42765022f95353111e64a82baab8e3708d7e0d1cfcd058071996": {
+    "text": [
+      "grafana.example.com needs a stronger sign-in",
+      "You signed in with a",
+      "password",
+      ". grafana.example.com accepts any one of:",
+      "a passkey",
+      "— you don't have one yet",
+      "a device-bound passkey",
+      "— you don't have one yet",
+      "a security key",
+      "— you don't have one yet",
+      "a YubiKey certificate",
+      "Sign-in methods",
+      "or ask your admin"
+    ],
+    "ids": [
+      "needs-stronger",
+      "portcullis-sign-in-methods"
+    ],
+    "links": [
+      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIj4KICA8dGl0bGU+UG9ydGN1bGxpczwvdGl0bGU+CiAgPCEtLSBDb25jZXB0IDEsIHJlZHJhd24gb24gYSAxNiBweCBncmlkIHNvIHRhYiBpY29ucyBzdGF5IGNyaXNwIGF0IDF4IGFuZCAyeC4KICAgICAgIExpZ2h0IHRhYnM6IGlyb24gYXJjaCwgYnJhc3MgZ2F0ZS4gRGFyayB0YWJzOiBtaXN0IGFyY2gsIGxhbnRlcm4gZ2F0ZS4gLS0+CiAgPHN0eWxlPgogICAgLmFyY2ggeyBmaWxsOiAjMWMyNzM4OyB9CiAgICAuZ2F0ZSB7IGZpbGw6ICNjNDhhMmM7IH0KICAgIEBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6IGRhcmspIHsKICAgICAgLmFyY2ggeyBmaWxsOiAjZThlZGY1OyB9CiAgICAgIC5nYXRlIHsgZmlsbDogI2UzYWM1MjsgfQogICAgfQogIDwvc3R5bGU+CiAgPHBhdGggY2xhc3M9ImdhdGUiIGQ9Ik0zIDZoMTB2MUgzeiBNMyA5aDEwdjFIM3ogTTUgM2gxdjhINXogTTcgMmgydjlIN3ogTTEwIDNoMXY4aC0xeiIvPgogIDxwYXRoIGNsYXNzPSJhcmNoIiBkPSJNMSAxNVY4YTcgNyAwIDAgMSAxNCAwdjdoLTJWOGE1IDUgMCAwIDAtMTAgMHY3eiIvPgo8L3N2Zz4K",
+      "https://people.example.com/signin"
+    ],
+    "forms": [],
+    "autofocus": [],
+    "hooks": []
+  }
+}

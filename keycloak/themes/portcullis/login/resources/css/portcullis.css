@@ -1,40 +1,35 @@
-/* Portcullis: the Raised-gate mark (img/portcullis-mark.svg, the dark
-   variant: Keycloak's login header is dark) above the login card. Loaded
-   after keycloak.v2's css/styles.css (theme.properties `styles`). */
-#kc-header-wrapper::before{content:"";display:block;width:64px;height:64px;margin:0 auto 12px;background:url("../img/portcullis-mark.svg") center/contain no-repeat}
+/* Portcullis login theme: what the shared sheets (portcullis-tokens.css,
+   portcullis-base.css, loaded before this) don't draw — the gate's motion,
+   the spacing the mockup (plan 10 keycloak.html) drew inline, icons the
+   stock scripts re-class, and aliases for classes stock Keycloak templates
+   still write literally. No URL but data: ones, no font faces, no imports.
 
-/* The gate (mockup gate-styles-v2 option A, "the page is the gateway"): a
-   large stone arch (img/portcullis-arch.svg, the logo's arch run down to the
-   page's foot) frames the page and a brass portcullis
-   (img/portcullis-gate.svg, the logo's bars at 60%) sits inside it, behind
-   the sign-in card. Both art files use the mockup's 32-unit-wide viewBox;
-   one unit is --pc-u. The arch (body::after) never moves. The gate (body::before)
-   is a box the size of the arch's opening (24 x 30 units, a semicircle on
-   top: border-radius clips its background to the opening) whose background
-   moves: background-position-y -38 units = up, out of the opening, -4 = down.
-   The gate's image is 68 units tall (the bars in its top 34): every offset
-   stays within one image height, which Chromium needs — past it, it paints
-   a no-repeat SVG background as if it wrapped (the up gate showed closed).
+   The gate (mockup gate-styles-v2 option A, "the page is the gateway"):
+   template.ftl renders div.pc-arch (the stone arch, never moves) and
+   div.pc-gate (a box the size of the arch's opening whose background — the
+   brass bars — moves: background-position-y -38 units = up, -4 = down);
+   their geometry and art are portcullis-base.css's, one unit is --pc-u. The
+   gate's image is 68 units tall (the bars in its top 34): every offset stays
+   within one image height, which Chromium needs — past it, it paints a
+   no-repeat SVG background as if it wrapped (the up gate showed closed).
    - every sign-in page: the drop (460 ms, the mockup's cubic-bezier(.55,0,.9,.4)
      over the whole drop with the 0.8-unit overshoot at 82% of its progress:
      split at that point into two exact sub-curves, 96.09% of the time);
    - pages after the first of a sign-in (js/portcullis-gate.js:
      html.pc-gate-still; never after a reload, which replays the drop) and
-     every page with an error: down, still — refused, the gate stays down;
+     every page with an error (a danger alert, a field error, a Keycloak
+     message, the error page's #kc-error-message): down, still — refused, the
+     gate stays down;
    - the "Let through" page (the extension's portcullis-let-through.ftl,
-     LT below): the rise (560 ms, cubic-bezier(.2,.7,.3,1)). Its resting
-     state is UP (the gate's own background-position, not only the
-     animation's fill), so the gate stays up after the rise until the page
-     leaves, whatever else happens (the auto-post at about 1 s, the
-     <noscript> Continue page, an engine dropping the fill); the still and
-     error rules never apply to it;
+     LT below; template.ftl also gives its gate .up): the rise (560 ms,
+     cubic-bezier(.2,.7,.3,1)). Its resting state is UP (the gate's own
+     background-position, not only the animation's fill), so the gate stays
+     up after the rise until the page leaves, whatever else happens (the
+     auto-post at about 1 s, the <noscript> Continue page, an engine dropping
+     the fill); the still and error rules never apply to it;
    - prefers-reduced-motion: reduce: down and still everywhere, LT included
      (the extension's script then continues at once). */
-:root{--pc-u:min(calc(100vh / 35),calc(100vw / 33))}
-#keycloak-bg::before,#keycloak-bg::after{content:"";position:fixed;bottom:0;z-index:0;pointer-events:none}
-#keycloak-bg::after{left:calc(50% - 16 * var(--pc-u));width:calc(32 * var(--pc-u));height:calc(34 * var(--pc-u));background:url("../img/portcullis-arch.svg") 0 0/100% 100% no-repeat}
-#keycloak-bg::before{left:calc(50% - 12 * var(--pc-u));width:calc(24 * var(--pc-u));height:calc(30 * var(--pc-u));border-radius:50% 50% 0 0/40% 40% 0 0;background:url("../img/portcullis-gate.svg") no-repeat;background-size:calc(32 * var(--pc-u)) calc(68 * var(--pc-u));background-position:calc(-4 * var(--pc-u)) calc(-4 * var(--pc-u));animation:pc-gate-drop 460ms .15s both}
-#keycloak-bg>.pf-v5-c-login{position:relative;z-index:1}
+.pc-gate{animation:pc-gate-drop 460ms .15s both}
 @keyframes pc-gate-drop{
   0%{background-position-y:calc(-38 * var(--pc-u));animation-timing-function:cubic-bezier(.513,0,.859,.392)}
   96.09%{background-position-y:calc(-3.2 * var(--pc-u));animation-timing-function:cubic-bezier(.401,.321,.735,.654)}
@@ -44,8 +39,88 @@
   0%{background-position-y:calc(-4 * var(--pc-u))}
   100%{background-position-y:calc(-38 * var(--pc-u))}
 }
-.pc-gate-still #keycloak-bg:not([data-page-id="login-portcullis-let-through"])::before,#keycloak-bg:not([data-page-id="login-portcullis-let-through"]):has(.pf-v5-c-alert.pf-m-danger,#input-error,.kc-feedback-text)::before{animation:none}
-#keycloak-bg[data-page-id="login-portcullis-let-through"]::before{background-position-y:calc(-38 * var(--pc-u));animation:pc-gate-rise 560ms cubic-bezier(.2,.7,.3,1) .08s both}
-@media (prefers-reduced-motion:reduce){#keycloak-bg::before{animation:none}#keycloak-bg[data-page-id="login-portcullis-let-through"]::before{animation:none;background-position-y:calc(-4 * var(--pc-u))}}
-.portcullis-let-through-text{margin:0;font-size:1.05rem;color:var(--pf-v5-global--success-color--100,#3e8635)}
-.portcullis-let-through-tick{margin-right:.35em;font-weight:700}
+.pc-gate-still #keycloak-bg:not([data-page-id="login-portcullis-let-through"]) .pc-gate,
+#keycloak-bg:not([data-page-id="login-portcullis-let-through"]):has(.pc-alert--danger, #input-error, .kc-feedback-text) .pc-gate,
+#keycloak-bg:not([data-page-id="login-portcullis-let-through"]):has(#kc-error-message) .pc-gate{animation:none}
+#keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{background-position-y:calc(-38 * var(--pc-u));animation:pc-gate-rise 560ms cubic-bezier(.2,.7,.3,1) .08s both}
+@media (prefers-reduced-motion:reduce){.pc-gate{animation:none}#keycloak-bg[data-page-id="login-portcullis-let-through"] .pc-gate{animation:none;background-position-y:calc(-4 * var(--pc-u))}}
+
+/* The card: the attempted user, "Try another way", the info band, the foot */
+#kc-header-wrapper{overflow-wrap:anywhere;text-align:center}
+.pc-who-line .pc-who-name{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+#kc-attempted-username{overflow-wrap:anywhere;min-width:0}
+#reset-login{display:inline-flex;align-items:center;gap:4px;min-height:var(--pc-touch);margin-block:-6px;margin-left:auto}
+.pc-another{margin:16px 0 0;text-align:center}
+.pc-another .pc-btn{white-space:normal}
+#kc-info{margin-top:16px;text-align:center}
+#kc-container>.pc-foot{padding:0}
+.pc-locale{margin-bottom:12px}
+.pc-required-note{margin:-4px 0 12px}
+.pc-card .instruction:last-child{margin-bottom:0}
+#kc-error-message{padding:10px 12px;border-left:3px solid var(--pc-warn);border-radius:var(--pc-radius);background:var(--pc-surface-2);overflow-wrap:anywhere}
+.pc-alert .kc-feedback-text{min-width:0;overflow-wrap:anywhere}
+
+/* Fields (field.ftl): the empty error slot and helper row take no gap */
+.pc-ferr-slot:not(:has(*)),.pc-field-extra:not(:has(*)){display:none}
+.pc-ferr{overflow-wrap:anywhere}
+.pc-field-extra{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;font-size:13px}
+.pc-field-extra .pc-check{padding:0}
+/* A check box is a full touch target itself (the page checks measure the
+   input, not its label): its box 44 px tall, the drawn square still 18 px
+   (browsers draw the largest square that fits, centred), the same place */
+.pc-check input[type=checkbox]{height:var(--pc-touch);margin:-12px 0 0;flex:none}
+.pc-pw .pc-input{flex:1;min-width:0}
+#kc-form-login .pc-actions{margin-top:4px}
+.pc-actions.pc-actions--row .pc-btn--block{width:auto;flex:1 1 auto}
+#kc-webauthn-settings-form{display:contents}
+/* The password toggle's icon: keycloak.v2's passwordVisibility.js sets the
+   span's class to kcFormPasswordVisibilityIconShow / Hide (theme.properties) */
+.pc-eye{display:inline-block;width:16px;height:16px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0%22/%3E%3Ccircle cx=%2212%22 cy=%2212%22 r=%223%22/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0%22/%3E%3Ccircle cx=%2212%22 cy=%2212%22 r=%223%22/%3E%3C/svg%3E") center/contain no-repeat}
+.pc-eye.pc-eye--off{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49%22/%3E%3Cpath d=%22M14.084 14.158a3 3 0 0 1-4.242-4.242%22/%3E%3Cpath d=%22M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143%22/%3E%3Cpath d=%22m2 2 20 20%22/%3E%3C/svg%3E");mask-image:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49%22/%3E%3Cpath d=%22M14.084 14.158a3 3 0 0 1-4.242-4.242%22/%3E%3Cpath d=%22M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143%22/%3E%3Cpath d=%22m2 2 20 20%22/%3E%3C/svg%3E")}
+@media (forced-colors:active){.pc-eye{background:ButtonText}}
+
+/* Nested inputs: user-profile-commons.ftl writes span.pc-input > input.pc-input on pages not reached today */
+.pc-page span.pc-input:has(> input){border:0;padding:0;background:none}
+
+/* Option rows: select-authenticator.ftl's buttons; webauthn-authenticate.ftl
+   lists the person's passkeys with the same row (kcSelectAuthListItemClass),
+   not clickable there */
+.pc-options{margin:0 0 4px}
+.pc-option>svg.ic:last-child{color:var(--pc-text-muted)}
+#kc-form-webauthn>p{margin:0 0 8px;color:var(--pc-text-muted);font-size:13px}
+#kc-form-webauthn .pc-option{cursor:default}
+#kc-form-webauthn .pc-option:hover{border-color:var(--pc-border)}
+#kc-form-webauthn .pc-option>div:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}
+.pc-webauthn-icon{display:flex;color:var(--pc-accent)}
+.pc-webauthn-icon svg,.pc-webauthn-icon img{width:24px;height:24px}
+
+/* login-otp.ftl's apps: the legend and 44 px radio hit boxes (the drawn radio stays 16 px, centred) */
+.pc-choices legend{padding:0 0 6px;font-weight:500;font-size:13px}
+.pc-choice input{height:var(--pc-touch);margin:-14px 0 0;flex:none}
+.pc-choice span{min-width:0;overflow-wrap:anywhere}
+
+/* Steps (login-config-totp.ftl): the apps as chips, the key, the QR code */
+.pc-steps li>span:last-child{flex:1;min-width:0}
+.pc-step-text{display:block;font-weight:500}
+.pc-chips{list-style:none;padding:0;margin:6px 0 0;display:flex;flex-wrap:wrap;gap:6px}
+.pc-totp-key{display:inline-block;margin:6px 0;font-size:13px;letter-spacing:.06em;overflow-wrap:anywhere}
+.pc-steps .pc-totp-key+a{display:block}
+.pc-totp-policy{margin:6px 0 0;padding-left:18px;font-size:13px}
+.pc-steps .pc-totp-policy li{display:list-item;padding:0}
+.pc-qr{margin:8px 0}
+.pc-qr img{display:block;width:168px;height:168px;padding:6px;border-radius:6px;background:#fff;image-rendering:pixelated}
+.pc-qr a{display:inline-block;margin-top:8px}
+
+/* Aliases: PatternFly classes Keycloak 26.8.1's stock login templates still
+   write literally (not through theme.properties), on pages this realm
+   doesn't reach today (registration, recovery codes, account deletion,
+   OID4VC offers, user-profile selects) */
+.pc-page .pf-v5-c-list{margin:0 0 16px;padding-left:20px}
+.pc-page .pf-v5-u-mb-md{margin-bottom:16px}
+.pc-page .pf-v5-u-mt-md{margin-top:16px}
+.pc-page .pf-v5-svg{width:1em;height:1em}
+.pc-page .pf-v5-c-login__main-footer-band{margin-top:16px;text-align:center;font-size:13px}
+.pc-page .pf-v5-c-login__main-footer-band-item{display:block}
+.pc-page .pf-m-link{background:transparent;border-color:transparent;color:var(--pc-accent)}
+.pc-page .pc-alert.pf-m-warning{border-left-color:var(--pc-warn)}
+.pc-page .pf-screen-reader{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
