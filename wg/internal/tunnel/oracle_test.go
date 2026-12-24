@@ -918,6 +918,26 @@ func namedProbes(r surfaceRole) []surfaceCase {
 		f := fragments(src, own, 1, 0x10b, icmpMessage(8, 0, 7, 19, pattern(1400)), 1000)
 		add("echo_fragment_duplicated", f[0], f[0], f[1])
 	}
+	// A TCP header split across fragments (RFC 1858): a first fragment of
+	// 8 bytes (no flags in it), and a fragment at offset 1 (byte 8) that
+	// rewrites the flags of an ACK first fragment into a SYN / a FIN.
+	add("syn_tiny_first_fragment_443", fragments(src, own, 6, 0x10c, tcpSegment(src, own, 40008, 443, tcpSYN, surfaceSeq, 0, true), 8)...)
+	add("fin_tiny_first_fragment_9", fragments(src, own, 6, 0x10d, tcpSegment(src, own, 40008, 9, tcpFIN, surfaceSeq, 0, false), 8)...)
+	for _, o := range []struct {
+		name  string
+		port  uint16
+		flags uint8
+		id    uint16
+	}{
+		{"syn_overlap_flags_443", 443, tcpSYN, 0x10e},
+		{"fin_overlap_flags_9", 9, tcpFIN, 0x10f},
+	} {
+		ack := tcpSegment(src, own, 40009, o.port, tcpACK, surfaceSeq, 1, true)
+		seg := tcpSegment(src, own, 40009, o.port, o.flags, surfaceSeq, 0, true)
+		add(o.name,
+			ipv4Packet(src, own, 6, o.id, 0x2000, 64, nil, ack[:16]),
+			ipv4Packet(src, own, 6, o.id, 1, 64, nil, seg[8:]))
+	}
 
 	// Other protocols with a valid message: an IGMPv2 query, to the stack
 	// and to all-systems.

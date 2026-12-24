@@ -2,11 +2,14 @@
 //! `TunnelStream` (gonet's `TCPConn`: tokio `AsyncRead + AsyncWrite`,
 //! `close_write` = `CloseWrite`, a FIN) and the dial.
 //!
-//! A stream's close is a plain close (FIN after what is queued), as
-//! gonet's `TCPConn.Close`; gonet has no `SetLinger`, so the edge's
-//! `reject` on a tunnel connection is a FIN too (W7). Dropping a stream
+//! A stream's close is gonet's `TCPConn.Close`: a FIN after what is
+//! queued, or, when received data is still unread, a reset (RST+ACK, the
+//! unsent data discarded) as gVisor's endpoint.go:2550-2551 /
+//! connect.go:1070-1093. gonet has no `SetLinger`. Dropping a stream
 //! closes it; the netstack keeps the socket until the close completes or
-//! the orphan linger passes.
+//! the orphan linger passes. A dial that fails (timeout, ICMP error,
+//! cancel) forgets its socket silently: gVisor sends nothing for a
+//! connecting endpoint it closes (endpoint.go:1138 `handshakeFailed`).
 
 use std::fmt;
 use std::future::poll_fn;
@@ -24,7 +27,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::Notify;
 
 use super::pool::{new_socket, Pool};
-use super::{lock, NetError, Shared};
+use super::{lock, Dial, DialKey, NetError, Shared};
 
 /// Why a dial failed (Go: the context's deadline, a refusal, or the stack
 /// going away).
@@ -69,7 +72,8 @@ pub(crate) fn listen(sh: &Arc<Shared>, port: u16) -> Result<TunnelListener, NetE
             return Err(NetError::InUse);
         }
         let mut p = Pool::new();
-        p.upkeep(&mut g, port);
+        let others = g.pending_sockets();
+        p.upkeep(&mut g, port, others);
         let n = p.notify.clone();
         g.pools.insert(port, p);
         n
@@ -201,7 +205,8 @@ impl TunnelStream {
         }
     }
 
-    /// Go `Close`: a plain close (FIN), the stream is gone.
+    /// Go `Close`: a FIN, or a reset when received data is unread; the
+    /// stream is gone.
     pub fn close(mut self) {
         self.release();
     }
@@ -212,10 +217,27 @@ impl TunnelStream {
             if g.closed {
                 g.remove_tcp(h);
             } else {
-                g.orphan(h, false);
+                let s = g.sockets.get::<tcp::Socket>(h);
+                let connected = !matches!(
+                    s.state(),
+                    State::Closed | State::Listen | State::SynSent | State::SynReceived
+                );
+                let unread = connected && s.recv_queue() > 0;
+                g.orphan(h, unread);
             }
             drop(g);
             self.shared.kick();
+        }
+    }
+}
+
+/// Keeps a stream's waker (read = 0, write = 1) for the netstack's stop.
+fn keep_waker(g: &mut super::Inner, h: SocketHandle, i: usize, w: &std::task::Waker) {
+    let slots = g.wakers.entry(h).or_default();
+    if let Some(slot) = slots.get_mut(i) {
+        match slot {
+            Some(old) if old.will_wake(w) => {}
+            _ => *slot = Some(w.clone()),
         }
     }
 }
@@ -250,6 +272,7 @@ impl AsyncRead for TunnelStream {
         match s.recv_slice(buf.initialize_unfilled()) {
             Ok(0) => {
                 s.register_recv_waker(cx.waker());
+                keep_waker(&mut g, h, 0, cx.waker());
                 Poll::Pending
             }
             Ok(n) => {
@@ -299,6 +322,7 @@ impl AsyncWrite for TunnelStream {
         match s.send_slice(data) {
             Ok(0) => {
                 s.register_send_waker(cx.waker());
+                keep_waker(&mut g, h, 1, cx.waker());
                 Poll::Pending
             }
             Ok(n) => {
@@ -321,20 +345,21 @@ impl AsyncWrite for TunnelStream {
     }
 }
 
-/// Removes a dial's socket unless the dial handed it to a stream.
+/// Ends a dial's bookkeeping; removes its socket silently (no RST: a
+/// connecting endpoint gVisor closes sends nothing) unless the dial handed
+/// it to a stream.
 struct DialGuard<'a> {
     shared: &'a Arc<Shared>,
+    key: DialKey,
     handle: Option<SocketHandle>,
 }
 
 impl Drop for DialGuard<'_> {
     fn drop(&mut self) {
+        let mut g = lock(&self.shared.inner);
+        g.dials.remove(&self.key);
         if let Some(h) = self.handle.take() {
-            let mut g = lock(&self.shared.inner);
-            g.sockets.get_mut::<tcp::Socket>(h).abort();
-            g.orphans.push((h, std::time::Instant::now()));
-            drop(g);
-            self.shared.kick();
+            g.remove_tcp(h);
         }
     }
 }
@@ -351,7 +376,10 @@ pub(crate) async fn dial(
             return Err(DialError::Cancelled);
         }
         let port = g.ephemeral_port().ok_or(DialError::Refused)?;
-        let h = g.add_tcp(new_socket()).ok_or(DialError::Refused)?;
+        let size = g.dial_buffer;
+        let h = g
+            .add_tcp(new_socket(size, size))
+            .ok_or(DialError::Refused)?;
         let remote = IpEndpoint::new((*to.ip()).into(), to.port());
         let local = IpListenEndpoint {
             addr: Some(sh.addr.into()),
@@ -367,17 +395,34 @@ pub(crate) async fn dial(
             g.remove_tcp(h);
             return Err(DialError::Refused);
         }
+        g.dials.insert(
+            (port, *to.ip(), to.port()),
+            Dial {
+                handle: h,
+                seq: None,
+                waker: None,
+                failed: None,
+            },
+        );
         (h, SocketAddrV4::new(sh.addr, port))
     };
     sh.kick();
+    let key: DialKey = (local.port(), *to.ip(), to.port());
     let mut guard = DialGuard {
         shared: sh,
+        key,
         handle: Some(h),
     };
     let wait = poll_fn(|cx| {
         let mut g = lock(&sh.inner);
         if g.closed {
             return Poll::Ready(Err(DialError::Cancelled));
+        }
+        if let Some(d) = g.dials.get_mut(&key) {
+            if let Some(e) = d.failed {
+                return Poll::Ready(Err(e));
+            }
+            d.waker = Some(cx.waker().clone());
         }
         let s = g.sockets.get_mut::<tcp::Socket>(h);
         match s.state() {

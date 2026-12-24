@@ -7,10 +7,19 @@
 //! makes one more when a SYN finds none free), always within the D12 cap.
 //! gonet's `ListenTCP` backlog is 4096 (gonet.go:73 `maxListenBacklog`);
 //! the cap is below it, so the queue never holds more than Go's.
+//!
+//! Half-open sockets are bounded (gVisor answers with SYN cookies once its
+//! backlog fills, so no peer can hold another's handshakes there): at most
+//! `HALF_OPEN_PER_SOURCE` per source address and `HALF_OPEN_PER_PORT` per
+//! port, each forgotten silently after `HALF_OPEN_TIMEOUT`, and every
+//! pool's sockets together within the stack's pending limit (a quarter of
+//! the cap and of the buffer budget), so the rest stays for established
+//! connections and dials.
 
 use std::collections::VecDeque;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smoltcp::iface::{SocketHandle, SocketSet};
 use smoltcp::socket::tcp::{self, State};
@@ -21,18 +30,24 @@ use super::Inner;
 
 /// Pre-created listening sockets per open port (W6).
 pub(crate) const POOL: usize = 8;
-/// Per-socket buffers (W6: 16 KiB each way to start, the 128 MiB budget).
+/// Per-socket buffers of accepted connections (W6: 16 KiB each way).
 pub(crate) const RX_BUFFER: usize = 16 * 1024;
 pub(crate) const TX_BUFFER: usize = 16 * 1024;
 /// A socket whose retransmissions get no answer for this long is reset
 /// (smoltcp's timeout; gVisor gives up after its retries, minutes).
 pub(crate) const TCP_TIMEOUT: Duration = Duration::from_secs(120);
+/// Half-open (SynReceived) sockets one source address may hold per port.
+pub(crate) const HALF_OPEN_PER_SOURCE: usize = 16;
+/// Half-open sockets per port.
+pub(crate) const HALF_OPEN_PER_PORT: usize = 64;
+/// A handshake not completed within this is forgotten (no RST).
+pub(crate) const HALF_OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// A new TCP socket with the role's buffers and timeout.
-pub(crate) fn new_socket() -> tcp::Socket<'static> {
+/// A new TCP socket with `rx` / `tx` byte buffers and the role's timeout.
+pub(crate) fn new_socket(rx: usize, tx: usize) -> tcp::Socket<'static> {
     let mut s = tcp::Socket::new(
-        tcp::SocketBuffer::new(vec![0u8; RX_BUFFER]),
-        tcp::SocketBuffer::new(vec![0u8; TX_BUFFER]),
+        tcp::SocketBuffer::new(vec![0u8; rx]),
+        tcp::SocketBuffer::new(vec![0u8; tx]),
     );
     s.set_timeout(Some(smoltcp::time::Duration::from_secs(
         TCP_TIMEOUT.as_secs(),
@@ -40,9 +55,12 @@ pub(crate) fn new_socket() -> tcp::Socket<'static> {
     s
 }
 
+/// The bytes one pool socket holds.
+pub(crate) const POOL_SOCKET_BYTES: usize = RX_BUFFER + TX_BUFFER;
+
 pub(crate) struct Pool {
-    /// Listen or SynReceived sockets.
-    pending: Vec<SocketHandle>,
+    /// Listen or SynReceived sockets (with the time the handshake began).
+    pending: Vec<(SocketHandle, Option<Instant>)>,
     /// Connections whose handshake completed, oldest first.
     pub(crate) ready: VecDeque<SocketHandle>,
     pub(crate) notify: Arc<Notify>,
@@ -57,34 +75,67 @@ impl Pool {
         }
     }
 
+    /// Sockets this pool holds back from the cap (listening + half-open).
+    pub(crate) fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
     pub(crate) fn has_listener(&self, sockets: &SocketSet<'_>) -> bool {
         self.pending
             .iter()
-            .any(|h| sockets.get::<tcp::Socket>(*h).state() == State::Listen)
+            .any(|(h, _)| sockets.get::<tcp::Socket>(*h).state() == State::Listen)
     }
 
-    /// Moves completed handshakes to the accept queue, puts timed-out
-    /// half-open sockets back to listening and tops the pool up to `POOL`
-    /// listeners (within the cap).
-    pub(crate) fn upkeep(&mut self, inner: &mut Inner, port: u16) {
+    /// Whether a SYN from `src` may take one more half-open socket here.
+    pub(crate) fn half_open_room(&self, sockets: &SocketSet<'_>, src: Ipv4Addr) -> bool {
+        let mut port = 0usize;
+        let mut source = 0usize;
+        for (h, _) in &self.pending {
+            let s = sockets.get::<tcp::Socket>(*h);
+            if s.state() != State::SynReceived {
+                continue;
+            }
+            port = port.saturating_add(1);
+            if s.remote_endpoint().is_some_and(|r| r.addr == src.into()) {
+                source = source.saturating_add(1);
+            }
+        }
+        port < HALF_OPEN_PER_PORT && source < HALF_OPEN_PER_SOURCE
+    }
+
+    /// Moves completed handshakes to the accept queue, forgets half-open
+    /// sockets past `HALF_OPEN_TIMEOUT`, puts reset ones back to listening
+    /// and tops the pool up to `POOL` listeners while `others` (the other
+    /// pools' pending sockets) plus this pool's stay within the stack's
+    /// pending limit and the cap.
+    pub(crate) fn upkeep(&mut self, inner: &mut Inner, port: u16, others: usize) {
         let ep = IpListenEndpoint {
             addr: Some(inner.addr.into()),
             port,
         };
+        let now = Instant::now();
         let mut keep = Vec::with_capacity(self.pending.len());
         let mut listening = 0usize;
-        for h in std::mem::take(&mut self.pending) {
+        for (h, since) in std::mem::take(&mut self.pending) {
             let s = inner.sockets.get_mut::<tcp::Socket>(h);
             match s.state() {
                 State::Listen => {
                     listening = listening.saturating_add(1);
-                    keep.push(h);
+                    keep.push((h, None));
                 }
-                State::SynReceived => keep.push(h),
+                State::SynReceived => {
+                    let began = since.unwrap_or(now);
+                    if now.saturating_duration_since(began) >= HALF_OPEN_TIMEOUT {
+                        // Silent, as a handshake gVisor gives up on.
+                        inner.remove_tcp(h);
+                    } else {
+                        keep.push((h, Some(began)));
+                    }
+                }
                 State::Closed => {
                     if s.listen(ep).is_ok() {
                         listening = listening.saturating_add(1);
-                        keep.push(h);
+                        keep.push((h, None));
                     } else {
                         inner.remove_tcp(h);
                     }
@@ -96,15 +147,15 @@ impl Pool {
             }
         }
         self.pending = keep;
-        while listening < POOL {
-            let mut s = new_socket();
+        while listening < POOL && others.saturating_add(self.pending.len()) < inner.pending_limit {
+            let mut s = new_socket(RX_BUFFER, TX_BUFFER);
             if s.listen(ep).is_err() {
                 break;
             }
             let Some(h) = inner.add_tcp(s) else {
                 break;
             };
-            self.pending.push(h);
+            self.pending.push((h, None));
             listening = listening.saturating_add(1);
         }
     }
@@ -113,7 +164,7 @@ impl Pool {
     /// connections are reset (gVisor resets an unaccepted connection when
     /// its listener closes).
     pub(crate) fn shut(self, inner: &mut Inner) {
-        for h in self.pending {
+        for (h, _) in self.pending {
             inner.remove_tcp(h);
         }
         for h in self.ready {

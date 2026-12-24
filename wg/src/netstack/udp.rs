@@ -19,6 +19,13 @@ use super::{lock, NetError, Shared};
 /// Datagrams and bytes each way (W6's 16 KiB).
 const UDP_PACKETS: usize = 64;
 const UDP_BYTES: usize = 16 * 1024;
+/// smoltcp's fragmentation buffer (the `fragmentation-buffer-size-8192`
+/// feature): the largest IP packet the stack sends.
+const FRAGMENTATION_BUFFER: usize = 8192;
+/// The largest datagram `send_to` takes: what fits in the fragmentation
+/// buffer with a 20-byte IP and an 8-byte UDP header. smoltcp would drop
+/// anything larger after accepting it.
+pub const UDP_MAX_PAYLOAD: usize = FRAGMENTATION_BUFFER - 28;
 
 pub(crate) fn listen(sh: &Arc<Shared>, port: u16) -> Result<TunnelUdp, NetError> {
     let mut g = lock(&sh.inner);
@@ -104,7 +111,7 @@ impl TunnelUdp {
 
     /// Sends one datagram to `to` (waits for room in the send buffer).
     pub async fn send_to(&self, data: &[u8], to: SocketAddrV4) -> io::Result<usize> {
-        if data.len() > UDP_BYTES {
+        if data.len() > UDP_MAX_PAYLOAD {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "netstack: datagram too large",

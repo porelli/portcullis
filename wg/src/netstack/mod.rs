@@ -2,8 +2,8 @@
 //! wireguard-go's `tun/netstack` (gVisor) was for Go: one `Interface` per
 //! role on the tunnel's `Packets`, `/32` only, MTU − 40 as the MSS, a
 //! pool of pre-created listening sockets per open port, 16 KiB socket
-//! buffers, the D12 socket cap, and the answers (RST, ICMP unreachable,
-//! echo reply) of Task 9's reachability vector.
+//! buffers, the D12 socket cap and buffer budget, and the answers (RST,
+//! ICMP unreachable, echo reply) of Task 9's reachability vector.
 //!
 //! One task per role polls the interface: it feeds the inbound packets one
 //! at a time (filtered, `iface::admit`), refills the listening pools, sends
@@ -19,8 +19,9 @@ mod udp;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Waker;
 use std::time::Duration;
 
 use smoltcp::iface::{Interface, PollResult, SocketHandle, SocketSet};
@@ -32,10 +33,10 @@ use tokio::task::JoinHandle;
 use crate::tunnel::{Packets, Stack};
 
 pub use tcp::{DialError, TunnelListener, TunnelStream};
-pub use udp::TunnelUdp;
+pub use udp::{TunnelUdp, UDP_MAX_PAYLOAD};
 
-use iface::{admit, tcp_syn, Dev, IcmpLimiter};
-use pool::Pool;
+use iface::{admit, icmp_unreachable_tcp, outbound_syn, tcp_rst, tcp_syn, Dev, IcmpLimiter};
+use pool::{Pool, POOL, POOL_SOCKET_BYTES};
 
 /// Packets taken from the tunnel per poll round.
 const BATCH: usize = 64;
@@ -47,11 +48,27 @@ const EGRESS_ROUNDS: usize = 4096;
 /// (gVisor's orphan linger, tcp `DefaultTCPLingerTimeout`, 60 s).
 const ORPHAN_LINGER: Duration = Duration::from_secs(60);
 
-/// The role's netstack settings: the TCP socket cap (D12), counting every
-/// TCP socket of the stack (listening pools, accepted, dialled, closing).
+const MIB: usize = 1024 * 1024;
+/// The people role's TCP buffer budget (W6's 128 MiB per process: the
+/// cap of `MaxPerProvider` + 64 sockets × 32 KiB is 34 MiB at 1024).
+pub const PEOPLE_BUFFER_BUDGET: usize = 40 * MIB;
+/// The link role's concurrent tunnel TCP sockets within its budget (D12,
+/// user-approved 2026-12-23): 3072 dials × 8 KiB each way = 48 MiB.
+pub const LINK_TUNNEL_SOCKETS: usize = 3072;
+/// The link role's dial buffer, each way.
+pub const LINK_DIAL_BUFFER: usize = 8 * 1024;
+/// The link role's TCP buffer budget.
+pub const LINK_BUFFER_BUDGET: usize = LINK_TUNNEL_SOCKETS * 2 * LINK_DIAL_BUFFER;
+
+/// The role's netstack settings: the TCP socket cap (D12, counting every
+/// TCP socket of the stack: listening pools, accepted, dialled, closing),
+/// the bytes all TCP socket buffers may take together, and a dial's
+/// buffer size each way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetConfig {
     pub tcp_sockets: usize,
+    pub buffer_budget: usize,
+    pub dial_buffer: usize,
 }
 
 impl NetConfig {
@@ -59,13 +76,19 @@ impl NetConfig {
     pub fn people(max_per_provider: usize) -> NetConfig {
         NetConfig {
             tcp_sockets: max_per_provider.saturating_add(64),
+            buffer_budget: PEOPLE_BUFFER_BUDGET,
+            dial_buffer: pool::RX_BUFFER,
         }
     }
 
-    /// link: `MaxControlStreams + MaxDataStreams + 2000` (the agent scrapes).
+    /// link: `MaxControlStreams + MaxDataStreams + 2000` (the agent
+    /// scrapes), within `LINK_BUFFER_BUDGET` (so `LINK_TUNNEL_SOCKETS`
+    /// dials at once).
     pub fn link(max_control: usize, max_data: usize) -> NetConfig {
         NetConfig {
             tcp_sockets: max_control.saturating_add(max_data).saturating_add(2000),
+            buffer_budget: LINK_BUFFER_BUDGET,
+            dial_buffer: LINK_DIAL_BUFFER,
         }
     }
 }
@@ -99,6 +122,18 @@ impl fmt::Display for NetError {
 
 impl std::error::Error for NetError {}
 
+/// A dial in SynSent: its SYN's sequence number once sent, the dial's
+/// waker, and the failure an ICMP error decided.
+pub(crate) struct Dial {
+    pub(crate) handle: SocketHandle,
+    pub(crate) seq: Option<u32>,
+    pub(crate) waker: Option<Waker>,
+    pub(crate) failed: Option<DialError>,
+}
+
+/// A dial's key: (our port, remote address, remote port).
+pub(crate) type DialKey = (u16, Ipv4Addr, u16);
+
 /// The state behind the lock: the interface, its device and sockets, the
 /// listening pools and the bookkeeping.
 pub(crate) struct Inner {
@@ -109,6 +144,20 @@ pub(crate) struct Inner {
     pub(crate) udp_ports: BTreeSet<u16>,
     pub(crate) tcp_count: usize,
     pub(crate) cap: usize,
+    /// Bytes of every TCP socket's buffers, within `budget`.
+    pub(crate) buf_bytes: usize,
+    pub(crate) budget: usize,
+    /// The pools' sockets together (listening + half-open) stay below this.
+    pub(crate) pending_limit: usize,
+    pub(crate) dial_buffer: usize,
+    pub(crate) dials: BTreeMap<DialKey, Dial>,
+    /// Each stream's read and write wakers, woken when the netstack stops.
+    pub(crate) wakers: BTreeMap<SocketHandle, [Option<Waker>; 2]>,
+    /// Connections we reset ourselves (an unread close, a listener's
+    /// queue): their one RST may go out; any other RST a socket sends
+    /// (smoltcp's 120 s timeout) is dropped, as gVisor sends none on
+    /// `ErrTimeout` (connect.go:1076-1077).
+    pub(crate) aborting: BTreeSet<DialKey>,
     pub(crate) orphans: Vec<(SocketHandle, std::time::Instant)>,
     pub(crate) closed: bool,
     pub(crate) addr: Ipv4Addr,
@@ -136,30 +185,51 @@ impl Shared {
 /// The ephemeral port range (IANA, as gVisor's `ports` package).
 const EPHEMERAL_FIRST: u16 = 49152;
 
+fn socket_bytes(s: &stcp::Socket<'_>) -> usize {
+    s.recv_capacity().saturating_add(s.send_capacity())
+}
+
 impl Inner {
-    /// A TCP socket counted against the cap (None at the cap).
+    /// A TCP socket counted against the cap and charged to the budget
+    /// (None when either would be exceeded).
     pub(crate) fn add_tcp(&mut self, s: stcp::Socket<'static>) -> Option<SocketHandle> {
-        if self.tcp_count >= self.cap {
+        let bytes = socket_bytes(&s);
+        let total = self.buf_bytes.checked_add(bytes)?;
+        if self.tcp_count >= self.cap || total > self.budget {
             return None;
         }
         self.tcp_count = self.tcp_count.saturating_add(1);
+        self.buf_bytes = total;
         Some(self.sockets.add(s))
     }
 
+    /// Removes a TCP socket silently (nothing more is sent for it) and
+    /// refunds its cap slot and bytes.
     pub(crate) fn remove_tcp(&mut self, h: SocketHandle) {
+        let bytes = socket_bytes(self.sockets.get::<stcp::Socket>(h));
         self.sockets.remove(h);
         self.tcp_count = self.tcp_count.saturating_sub(1);
+        self.buf_bytes = self.buf_bytes.saturating_sub(bytes);
+        if let Some([r, w]) = self.wakers.remove(&h) {
+            r.into_iter().chain(w).for_each(Waker::wake);
+        }
     }
 
-    /// Hands a TCP socket to the orphan list: closed (FIN) or aborted (RST)
-    /// and dropped once smoltcp is done with it or after the linger.
+    /// Hands a TCP socket to the orphan list: closed (FIN) or aborted
+    /// (RST+ACK) and dropped once smoltcp is done with it or after the
+    /// linger.
     pub(crate) fn orphan(&mut self, h: SocketHandle, abort: bool) {
         let s = self.sockets.get_mut::<stcp::Socket>(h);
         if abort {
+            if let (Some(l), Some(r)) = (s.local_endpoint(), s.remote_endpoint()) {
+                let smoltcp::wire::IpAddress::Ipv4(a) = r.addr;
+                self.aborting.insert((l.port, a, r.port));
+            }
             s.abort();
         } else {
             s.close();
         }
+        self.wakers.remove(&h);
         let until = std::time::Instant::now()
             .checked_add(ORPHAN_LINGER)
             .unwrap_or_else(std::time::Instant::now);
@@ -198,11 +268,15 @@ impl Inner {
     /// Whether a SYN may reach the interface: to a closed port always
     /// (smoltcp answers the RST); to an open port only when no socket
     /// already holds that connection (a retransmitted SYN would otherwise
-    /// open a second one) and a listening socket is free (made here when
-    /// under the cap; at the cap the SYN is dropped, never refused).
+    /// open a second one), the source and the port are below their
+    /// half-open limits, and a listening socket is free (made here when
+    /// within the limits; otherwise the SYN is dropped, never refused).
     fn syn_room(&mut self, src: Ipv4Addr, sport: u16, dport: u16) -> bool {
-        if !self.pools.contains_key(&dport) {
+        let Some(pool) = self.pools.get(&dport) else {
             return true;
+        };
+        if !pool.half_open_room(&self.sockets, src) {
+            return false;
         }
         let held = self.sockets.iter().any(|(_, s)| match s {
             smoltcp::socket::Socket::Tcp(t) => {
@@ -215,11 +289,7 @@ impl Inner {
         if held {
             return false;
         }
-        let free = self
-            .pools
-            .get(&dport)
-            .is_some_and(|p| p.has_listener(&self.sockets));
-        if free {
+        if pool.has_listener(&self.sockets) {
             return true;
         }
         self.refill(dport);
@@ -232,8 +302,17 @@ impl Inner {
         let Some(mut p) = self.pools.remove(&port) else {
             return;
         };
-        p.upkeep(self, port);
+        let others = self.pending_sockets();
+        p.upkeep(self, port, others);
         self.pools.insert(port, p);
+    }
+
+    /// The pools' sockets (listening + half-open) in the map.
+    pub(crate) fn pending_sockets(&self) -> usize {
+        self.pools
+            .values()
+            .map(Pool::pending_len)
+            .fold(0usize, usize::saturating_add)
     }
 
     fn upkeep(&mut self) {
@@ -257,12 +336,48 @@ impl Inner {
         self.orphans = keep;
     }
 
-    fn flush(&mut self, tx: &mpsc::Sender<Vec<u8>>) {
+    /// Sends what smoltcp queued. `egress`: the packets come from the
+    /// sockets' own dispatch (not answers to an inbound packet), where an
+    /// RST is either one of ours (`aborting`) or a timeout's, dropped.
+    fn flush(&mut self, tx: &mpsc::Sender<Vec<u8>>, egress: bool) {
         let now = std::time::Instant::now();
         while let Some(p) = self.dev.tx.pop_front() {
+            if let Some((sport, dst, dport, seq)) = outbound_syn(&p) {
+                if let Some(d) = self.dials.get_mut(&(sport, dst, dport)) {
+                    d.seq = Some(seq);
+                }
+            }
+            if egress {
+                if let Some(key) = tcp_rst(&p) {
+                    if !self.aborting.remove(&key) {
+                        continue;
+                    }
+                }
+            }
             if self.limiter.allow(&p, now) {
                 // Full = dropped, as a full TUN queue (Task 8's contract).
                 let _ = tx.try_send(p);
+            }
+        }
+    }
+
+    /// gVisor fails a connecting endpoint on an ICMP destination
+    /// unreachable (any code but fragmentation needed); smoltcp ignores
+    /// ICMP for TCP. The quote must name a dial in SynSent by its 4-tuple
+    /// and its SYN's sequence number, so only someone who saw the SYN can
+    /// end the dial.
+    fn icmp_to_dial(&mut self, p: &[u8]) {
+        let Some((sport, dst, dport, seq)) = icmp_unreachable_tcp(p, self.addr) else {
+            return;
+        };
+        let Some(d) = self.dials.get_mut(&(sport, dst, dport)) else {
+            return;
+        };
+        let syn_sent = self.sockets.get::<stcp::Socket>(d.handle).state() == stcp::State::SynSent;
+        if d.seq == Some(seq) && syn_sent && d.failed.is_none() {
+            d.failed = Some(DialError::Refused);
+            if let Some(w) = d.waker.take() {
+                w.wake();
             }
         }
     }
@@ -280,28 +395,54 @@ impl Inner {
                     continue;
                 }
             }
+            self.icmp_to_dial(&p);
             self.dev.rx = Some(p);
             self.iface
                 .poll_ingress_single(now, &mut self.dev, &mut self.sockets);
             self.dev.rx = None;
             self.upkeep();
-            self.flush(tx);
+            // Answers to the packet (an RST to a closed port among them).
+            self.flush(tx, false);
         }
         for _ in 0..EGRESS_ROUNDS {
             let r = self
                 .iface
                 .poll_egress(now, &mut self.dev, &mut self.sockets);
-            self.flush(tx);
+            self.flush(tx, true);
             if r == PollResult::None {
                 break;
             }
         }
         self.upkeep();
         self.sweep_orphans();
-        self.flush(tx);
+        self.flush(tx, true);
         self.iface
             .poll_delay(Instant::now(), &self.sockets)
             .map(|d| Duration::from_micros(d.total_micros()))
+    }
+
+    /// The netstack stops: every call fails from now on, and every waiting
+    /// accept, dial, read and write returns. Nothing more is sent.
+    fn shutdown(&mut self) {
+        self.closed = true;
+        let handles: Vec<SocketHandle> = self.sockets.iter().map(|(h, _)| h).collect();
+        for h in handles {
+            match self.sockets.get_mut::<smoltcp::socket::Socket>(h) {
+                smoltcp::socket::Socket::Tcp(t) => t.abort(),
+                smoltcp::socket::Socket::Udp(u) => u.close(),
+            }
+        }
+        for p in self.pools.values() {
+            p.notify.notify_waiters();
+        }
+        for d in self.dials.values_mut() {
+            if let Some(w) = d.waker.take() {
+                w.wake();
+            }
+        }
+        for [r, w] in std::mem::take(&mut self.wakers).into_values() {
+            r.into_iter().chain(w).for_each(Waker::wake);
+        }
     }
 }
 
@@ -335,6 +476,11 @@ impl Net {
             .checked_rem(u64::from(span))
             .and_then(|o| u16::try_from(o).ok())
             .unwrap_or(0);
+        // A quarter of the cap and of the budget for the pools' listening
+        // and half-open sockets: the rest is for established connections
+        // and dials.
+        let by_bytes = (cfg.buffer_budget / 4) / POOL_SOCKET_BYTES;
+        let pending_limit = (cfg.tcp_sockets / 4).min(by_bytes).max(POOL);
         let inner = Inner {
             iface,
             dev,
@@ -343,6 +489,13 @@ impl Net {
             udp_ports: BTreeSet::new(),
             tcp_count: 0,
             cap: cfg.tcp_sockets,
+            buf_bytes: 0,
+            budget: cfg.buffer_budget,
+            pending_limit,
+            dial_buffer: cfg.dial_buffer,
+            dials: BTreeMap::new(),
+            wakers: BTreeMap::new(),
+            aborting: BTreeSet::new(),
             orphans: Vec::new(),
             closed: false,
             addr,
@@ -379,29 +532,16 @@ impl Net {
     /// Go `DialTCP` with a context deadline of `timeout`.
     pub async fn dial_tcp(
         &self,
-        to: std::net::SocketAddrV4,
+        to: SocketAddrV4,
         timeout: Duration,
     ) -> Result<TunnelStream, DialError> {
         tcp::dial(&self.shared, to, timeout).await
     }
 
-    /// Stops the netstack: every socket is reset, every call afterwards
-    /// fails, accepts and reads return.
+    /// Stops the netstack: every call afterwards fails, accepts, dials,
+    /// reads and writes return.
     pub fn close(&self) {
-        {
-            let mut g = lock(&self.shared.inner);
-            g.closed = true;
-            let handles: Vec<SocketHandle> = g.sockets.iter().map(|(h, _)| h).collect();
-            for h in handles {
-                match g.sockets.get_mut::<smoltcp::socket::Socket>(h) {
-                    smoltcp::socket::Socket::Tcp(t) => t.abort(),
-                    smoltcp::socket::Socket::Udp(u) => u.close(),
-                }
-            }
-            for p in g.pools.values() {
-                p.notify.notify_waiters();
-            }
-        }
+        lock(&self.shared.inner).shutdown();
         if let Some(t) = self
             .task
             .lock()
@@ -423,7 +563,13 @@ async fn run(sh: Arc<Shared>, packets: Packets) {
     let Packets { mut rx, tx } = packets;
     let mut batch: Vec<Vec<u8>> = Vec::with_capacity(BATCH);
     loop {
-        let delay = lock(&sh.inner).step(&mut batch, &tx);
+        let delay = {
+            let mut g = lock(&sh.inner);
+            if g.closed {
+                return;
+            }
+            g.step(&mut batch, &tx)
+        };
         let wait = delay.unwrap_or(IDLE).min(IDLE);
         tokio::select! {
             got = rx.recv() => match got {
@@ -436,7 +582,11 @@ async fn run(sh: Arc<Shared>, packets: Packets) {
                         }
                     }
                 }
-                None => return,
+                None => {
+                    // The device is gone: so is the netstack.
+                    lock(&sh.inner).shutdown();
+                    return;
+                }
             },
             () = sh.kick.notified() => {}
             () = tokio::time::sleep(wait) => {}
@@ -470,7 +620,7 @@ impl Stack {
     /// Go `DialTCP` (clients, tests and the link role's dials).
     pub async fn dial_tcp(
         &self,
-        to: std::net::SocketAddrV4,
+        to: SocketAddrV4,
         timeout: Duration,
     ) -> Result<TunnelStream, DialError> {
         match self.net() {

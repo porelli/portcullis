@@ -24,8 +24,11 @@ socket2 = { version = "=0.6.7", features = ["all"] }
 # `noise::Tunn` state machine; no device / tun / UAPI module (feature
 # `device` off), ring as its crypto backend (no aws-lc-rs).
 gotatun = { version = "=0.11.0", default-features = false, features = ["ring"] }
-# One userspace TCP/IP interface per role (W6).
-smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv4-fragmentation", "socket-tcp", "socket-udp", "auto-icmp-echo-reply", "async"] }
+# One userspace TCP/IP interface per role (W6). The buffer sizes: an IP
+# packet of up to 8192 bytes is fragmented and reassembled (a 4096-byte
+# EDNS answer is 4124), four datagrams reassembled at once (one peer's
+# unfinished fragments can't hold the only slot).
+smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv4-fragmentation", "socket-tcp", "socket-udp", "auto-icmp-echo-reply", "async", "fragmentation-buffer-size-8192", "reassembly-buffer-size-8192", "reassembly-buffer-count-4"] }
 # genkey / keypair / the public key (gotatun's version).
 x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
 getrandom = "=0.2.17"

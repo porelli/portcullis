@@ -27,7 +27,10 @@ use client::{Client, Got};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
-use wg::netstack::{DialError, Net, NetConfig, TunnelListener};
+use wg::netstack::{
+    DialError, Net, NetConfig, TunnelListener, LINK_BUFFER_BUDGET, LINK_DIAL_BUFFER,
+    LINK_TUNNEL_SOCKETS, PEOPLE_BUFFER_BUDGET, UDP_MAX_PAYLOAD,
+};
 use wg::tunnel::{self, Packets, PeerConfig, Stack, StackConfig};
 
 fn ip(s: &str) -> Ipv4Addr {
@@ -38,7 +41,21 @@ fn sa(s: &str) -> SocketAddrV4 {
     s.parse().unwrap()
 }
 
-const CLIENT_CAP: NetConfig = NetConfig { tcp_sockets: 256 };
+const KIB: usize = 1024;
+const CLIENT_CAP: NetConfig = NetConfig {
+    tcp_sockets: 256,
+    buffer_budget: 256 * 32 * KIB,
+    dial_buffer: 16 * KIB,
+};
+
+/// A test config: `n` sockets, a budget of `n` × 32 KiB, 16 KiB dials.
+fn cap_only(n: usize) -> NetConfig {
+    NetConfig {
+        tcp_sockets: n,
+        buffer_budget: n * 32 * KIB,
+        dial_buffer: 16 * KIB,
+    }
+}
 
 /// A stack with its netstack attached: (stack, public key, UDP endpoint).
 fn stack(addr: &str, mtu: u16, cfg: NetConfig) -> (Arc<Stack>, [u8; 32], SocketAddr) {
@@ -180,7 +197,7 @@ async fn test_two_stacks_isolated() {
 // --- raw packets on a netstack (no tunnel) ---
 
 struct Raw {
-    net: Net,
+    net: Arc<Net>,
     to_net: mpsc::Sender<Vec<u8>>,
     from_net: mpsc::Receiver<Vec<u8>>,
 }
@@ -188,12 +205,27 @@ struct Raw {
 fn raw(addr: &str, mtu: u16, cfg: NetConfig) -> Raw {
     let (to_net, rx) = mpsc::channel(1024);
     let (tx, from_net) = mpsc::channel(1024);
-    let net = Net::attach_packets(Packets { rx, tx }, ip(addr), mtu, cfg);
+    let net = Arc::new(Net::attach_packets(Packets { rx, tx }, ip(addr), mtu, cfg));
     Raw {
         net,
         to_net,
         from_net,
     }
+}
+
+/// The TCP header of a packet (no IP options in what smoltcp sends).
+fn th(p: &[u8]) -> &[u8] {
+    &p[usize::from(p[0] & 0x0f) * 4..]
+}
+
+fn seq_of(p: &[u8]) -> u32 {
+    let t = th(p);
+    u32::from_be_bytes([t[4], t[5], t[6], t[7]])
+}
+
+fn sport_of(p: &[u8]) -> u16 {
+    let t = th(p);
+    u16::from_be_bytes([t[0], t[1]])
 }
 
 impl Raw {
@@ -216,6 +248,68 @@ impl Raw {
             out.push(p);
         }
         out
+    }
+
+    /// The first packet within `wait` whose classifier key is `key` and
+    /// class starts with `class` (others are skipped).
+    async fn expect(&mut self, key: &str, class: &str, wait: Duration) -> Option<Vec<u8>> {
+        let end = tokio::time::Instant::now() + wait;
+        while let Ok(Some(p)) = tokio::time::timeout_at(end, self.from_net.recv()).await {
+            let (k, c) = pk::classify(&p);
+            if k == key && c.starts_with(class) {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// A full handshake from `src:sport` (SYN seq 1000) to the stack's
+    /// `dport`: Some(the stack's next sequence number) once it answered
+    /// the SYN-ACK and got the ACK.
+    async fn connect(&mut self, src: Ipv4Addr, sport: u16, dport: u16) -> Option<u32> {
+        let own = self.net.address();
+        self.send(pk::tcp(src, own, sport, dport, pk::SYN, 1000, 0, true))
+            .await;
+        let sa = self
+            .expect(
+                &pk::tcp_key(own, dport, sport),
+                "tcp SA",
+                Duration::from_secs(2),
+            )
+            .await?;
+        let next = seq_of(&sa).wrapping_add(1);
+        self.send(pk::tcp(src, own, sport, dport, pk::ACK, 1001, next, false))
+            .await;
+        Some(next)
+    }
+
+    /// Sends one SYN from each `(src, sport)` to `dport`, then returns the
+    /// distinct 4-tuples (client port) that got a SYN-ACK within `wait`
+    /// and every other class seen.
+    async fn syn_burst(
+        &mut self,
+        syns: &[(Ipv4Addr, u16)],
+        dport: u16,
+        wait: Duration,
+    ) -> (BTreeSet<(Ipv4Addr, u16)>, Vec<String>) {
+        let own = self.net.address();
+        for &(src, sport) in syns {
+            self.send(pk::tcp(src, own, sport, dport, pk::SYN, 1000, 0, true))
+                .await;
+        }
+        let mut got = BTreeSet::new();
+        let mut other = Vec::new();
+        for p in self.drain(wait).await {
+            let (_, c) = pk::classify(&p);
+            if c.starts_with("tcp SA") {
+                let to = Ipv4Addr::new(p[16], p[17], p[18], p[19]);
+                let t = th(&p);
+                got.insert((to, u16::from_be_bytes([t[2], t[3]])));
+            } else {
+                other.push(c);
+            }
+        }
+        (got, other)
     }
 }
 
@@ -284,36 +378,36 @@ async fn ipv6_dropped() {
 }
 
 // D12: the people cap is MaxPerProvider + 64, link's the stream caps +
-// 2000; at the cap a SYN to an open port is dropped (never an RST) and a
-// dial is refused.
+// 2000; `cap` connections complete, and at the cap a SYN to an open port
+// is dropped (never an RST) and a dial is refused.
 #[tokio::test]
 async fn socket_cap_d12() {
     assert_eq!(NetConfig::people(1024).tcp_sockets, 1088);
     assert_eq!(NetConfig::link(256, 8192).tcp_sockets, 10448);
-    let cap = 20usize;
-    let mut r = raw("10.213.0.1", 1280, NetConfig { tcp_sockets: cap });
+    let cap = 40usize;
+    let mut r = raw("10.213.0.1", 1280, cap_only(cap));
     let _ln = r.net.listen_tcp(443).unwrap();
-    let src = ip("10.213.0.5");
-    for i in 0..(cap as u16 + 10) {
-        r.send(pk::tcp(
-            src,
-            ip("10.213.0.1"),
-            30000 + i,
-            443,
-            pk::SYN,
-            1000,
-            0,
-            true,
-        ))
-        .await;
+    for i in 0..cap {
+        let src = Ipv4Addr::new(10, 213, 0, 5 + (i / 10) as u8);
+        assert!(
+            r.connect(src, 30000 + i as u16, 443).await.is_some(),
+            "connection {i} of {cap} not answered"
+        );
     }
-    let got = r.drain(Duration::from_millis(800)).await;
-    let classes: Vec<String> = got.iter().map(|p| pk::classify(p).1).collect();
-    let synacks = classes.iter().filter(|c| c.starts_with("tcp SA")).count();
-    assert_eq!(synacks, cap, "{classes:?}");
+    // One more, from a fresh address and port: no SYN-ACK, no RST.
+    let (got, other) = r
+        .syn_burst(
+            &[(ip("10.213.0.99"), 31000)],
+            443,
+            Duration::from_millis(500),
+        )
+        .await;
+    assert!(got.is_empty(), "a SYN-ACK past the cap");
     assert!(
-        classes.iter().all(|c| c.starts_with("tcp SA")),
-        "something but SYN-ACKs at the cap: {classes:?}"
+        other
+            .iter()
+            .all(|c| c == "tcp A" || c.starts_with("tcp SA")),
+        "something but ACKs / retransmits at the cap: {other:?}"
     );
     // A dial at the cap is refused at once.
     let t = Instant::now();
@@ -326,8 +420,78 @@ async fn socket_cap_d12() {
     assert!(t.elapsed() < Duration::from_secs(1));
 }
 
-// 64 concurrent connections to one port all complete (the pool of 8
-// refills as SYNs take its sockets), each a working echo.
+// I4: every TCP socket's buffers are charged to the role's budget. The
+// people cap × 32 KiB fits its budget (the cap binds first); the link
+// budget allows LINK_TUNNEL_SOCKETS dials of 8 KiB each way (user-approved
+// 2026-12-23, D12), well below the link cap; at the budget a dial is
+// refused at once.
+#[tokio::test]
+async fn buffer_budget_refuses_dials() {
+    let people = NetConfig::people(1024);
+    assert_eq!(people.buffer_budget, PEOPLE_BUFFER_BUDGET);
+    assert!(people.tcp_sockets * 32 * KIB <= people.buffer_budget);
+    let link = NetConfig::link(256, 8192);
+    assert_eq!(link.buffer_budget, LINK_BUFFER_BUDGET);
+    assert_eq!(link.dial_buffer, LINK_DIAL_BUFFER);
+    assert_eq!(LINK_TUNNEL_SOCKETS, 3072);
+    assert_eq!(
+        LINK_BUFFER_BUDGET,
+        LINK_TUNNEL_SOCKETS * 2 * LINK_DIAL_BUFFER
+    );
+    assert_eq!(LINK_BUFFER_BUDGET, 48 << 20);
+    // Both budgets within W6's 128 MiB, the edge's buffers aside.
+    const { assert!(PEOPLE_BUFFER_BUDGET + LINK_BUFFER_BUDGET < 128 << 20) };
+
+    // A budget of 4 dials of 16 KiB each way, a cap far above it.
+    let r = raw(
+        "10.214.0.1",
+        1380,
+        NetConfig {
+            tcp_sockets: 1000,
+            buffer_budget: 4 * 32 * KIB,
+            dial_buffer: 16 * KIB,
+        },
+    );
+    let mut held = Vec::new();
+    for i in 0..4u16 {
+        let n = r.net.clone();
+        held.push(tokio::spawn(async move {
+            n.dial_tcp(
+                SocketAddrV4::new(ip("10.214.0.5"), 9000 + i),
+                Duration::from_secs(5),
+            )
+            .await
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let t = Instant::now();
+    let e = r
+        .net
+        .dial_tcp(sa("10.214.0.5:9"), Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert_eq!(e, DialError::Refused);
+    assert!(t.elapsed() < Duration::from_secs(1));
+    // The budget comes back when a dial ends.
+    held.remove(0).abort();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let e = r
+        .net
+        .dial_tcp(sa("10.214.0.5:9"), Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        DialError::Timeout,
+        "the refunded budget was not reusable"
+    );
+}
+
+// 64 concurrent connections from one client to one port all complete (the
+// pool of 8 refills as SYNs take its sockets), each a working echo. One
+// source holds at most 16 half-open sockets per port (I5), so SYNs past
+// the 16th in flight wait for the client's retransmission: completion is
+// asserted within the round trips' 10 s, not a timing.
 #[tokio::test(flavor = "multi_thread")]
 async fn listen_pool_absorbs_syn_burst_64() {
     let (srv, srv_pub, srv_ep) = stack("10.213.0.1", 1280, NetConfig::people(1024));
@@ -353,8 +517,20 @@ async fn listen_pool_absorbs_syn_burst_64() {
         }
     }
     assert_eq!(failed, 0, "{failed} of 64 failed");
-    // No SYN waited for a retransmission (1 s): the pool absorbed them.
-    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    eprintln!("64 connections in {:?}", t.elapsed());
+}
+
+// The 16 SYNs one source may have half-open at once all get their SYN-ACK
+// at once: no SYN waits for a retransmission there (pool refills between
+// two SYNs).
+#[tokio::test]
+async fn listen_pool_absorbs_16_without_retransmission() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _ln = r.net.listen_tcp(443).unwrap();
+    let syns: Vec<(Ipv4Addr, u16)> = (0..16).map(|i| (ip("10.213.0.5"), 32000 + i)).collect();
+    let (got, other) = r.syn_burst(&syns, 443, Duration::from_millis(300)).await;
+    assert_eq!(got.len(), 16, "{other:?}");
+    assert!(other.is_empty(), "{other:?}");
 }
 
 // close_write sends a FIN (gonet's CloseWrite): the other side reads EOF
@@ -434,6 +610,470 @@ async fn one_mib_round_trip_each_role() {
     }
 }
 
+// --- fix round 1: close, fragments, half-open limits, dial errors ---
+
+/// An accepted connection on the people stack from 10.213.0.5:`sport`
+/// that sent "hello" (acknowledged by the stack): (raw, stream, stack's
+/// next sequence number).
+async fn accepted_with_data(sport: u16) -> (Raw, wg::netstack::TunnelStream, TunnelListener, u32) {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let ln = r.net.listen_tcp(443).unwrap();
+    let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let next = r.connect(src, sport, 443).await.expect("handshake");
+    let c = tokio::time::timeout(Duration::from_secs(2), ln.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    r.send(pk::tcp_data(
+        src,
+        own,
+        sport,
+        443,
+        pk::PSH | pk::ACK,
+        1001,
+        next,
+        b"hello",
+    ))
+    .await;
+    // The stack's ACK of the 5 bytes.
+    let key = pk::tcp_key(own, 443, sport);
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let p = r
+            .expect(&key, "tcp A", end - Instant::now())
+            .await
+            .expect("no ACK of the data");
+        let t = th(&p);
+        if u32::from_be_bytes([t[8], t[9], t[10], t[11]]) == 1006 {
+            break;
+        }
+    }
+    (r, c, ln, next)
+}
+
+// I1: closing a stream whose received data is unread resets it (RST+ACK,
+// gVisor endpoint.go:2550-2551), no FIN.
+#[tokio::test]
+async fn close_with_unread_data_resets() {
+    let (mut r, c, _ln, _) = accepted_with_data(41000).await;
+    c.close();
+    let key = pk::tcp_key(ip("10.213.0.1"), 443, 41000);
+    let got: Vec<String> = r
+        .drain(Duration::from_millis(500))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .filter(|c| c != "tcp A")
+        .collect();
+    assert_eq!(got, vec!["tcp RA".to_string()], "{got:?}");
+}
+
+// I1: once everything received was read, close is a FIN.
+#[tokio::test]
+async fn close_after_reading_sends_fin() {
+    let (mut r, mut c, _ln, _) = accepted_with_data(41001).await;
+    let mut b = [0u8; 5];
+    c.read_exact(&mut b).await.unwrap();
+    assert_eq!(&b, b"hello");
+    c.close();
+    let key = pk::tcp_key(ip("10.213.0.1"), 443, 41001);
+    let got: Vec<String> = r
+        .drain(Duration::from_millis(500))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .filter(|c| c != "tcp A")
+        .collect();
+    assert_eq!(got, vec!["tcp FA".to_string()], "{got:?}");
+}
+
+// A connection whose peer stops acknowledging is given up after smoltcp's
+// 120 s without a packet: gVisor sends no RST on its retransmission
+// timeout (connect.go:1076-1077, ErrTimeout), smoltcp would. The stream
+// then reads a reset. (Runs ~2 min, alongside the surface tests.)
+#[tokio::test]
+async fn tcp_timeout_sends_no_rst() {
+    let (mut r, mut c, _ln, _) = accepted_with_data(41002).await;
+    let mut b = [0u8; 5];
+    c.read_exact(&mut b).await.unwrap();
+    c.write_all(b"never acknowledged").await.unwrap();
+    let key = pk::tcp_key(ip("10.213.0.1"), 443, 41002);
+    let got: Vec<String> = r
+        .drain(Duration::from_secs(126))
+        .await
+        .iter()
+        .filter(|p| pk::classify(p).0 == key)
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(!got.is_empty(), "no retransmission seen");
+    assert!(
+        got.iter().all(|c| !c.contains('R')),
+        "an RST at the timeout: {got:?}"
+    );
+    let e = tokio::time::timeout(Duration::from_secs(2), c.read(&mut b))
+        .await
+        .expect("the stream did not end at the timeout")
+        .unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset);
+}
+
+// I2: a 4096-byte datagram (a large EDNS answer) is reassembled inbound
+// and fragmented outbound at the role's MTU; send_to refuses what the
+// fragmentation buffer can't hold instead of dropping it after Ok.
+#[tokio::test]
+async fn udp_4096_fragmented_both_ways() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let u = r.net.listen_udp(53).unwrap();
+    let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let data: Vec<u8> = (0..4096u32).map(|i| (i * 13 + 7) as u8).collect();
+    let dgram = pk::udp_datagram(src, own, 40000, 53, &data);
+    for f in pk::frags(src, own, 17, 0x4242, &dgram, &[1200, 2400, 3600]) {
+        r.send(f).await;
+    }
+    let mut buf = vec![0u8; 8192];
+    let (n, from) = tokio::time::timeout(Duration::from_secs(2), u.recv_from(&mut buf))
+        .await
+        .expect("4096-byte datagram not reassembled")
+        .unwrap();
+    assert_eq!(from, sa("10.213.0.5:40000"));
+    assert!(buf[..n] == data[..], "{n} bytes, differ");
+
+    u.send_to(&data, from).await.unwrap();
+    let got = r.drain(Duration::from_millis(500)).await;
+    assert!(got.len() >= 4, "{} packets", got.len());
+    let mut whole = vec![0u8; 0];
+    for p in &got {
+        assert!(p.len() <= 1280, "a fragment over the MTU: {}", p.len());
+        let off = usize::from(u16::from_be_bytes([p[6], p[7]]) & 0x1fff) * 8;
+        let body = &p[usize::from(p[0] & 0x0f) * 4..];
+        if whole.len() < off + body.len() {
+            whole.resize(off + body.len(), 0);
+        }
+        whole[off..off + body.len()].copy_from_slice(body);
+    }
+    assert_eq!(whole.len(), 8 + 4096);
+    assert!(whole[8..] == data[..], "the reassembled answer differs");
+
+    let big = vec![0u8; UDP_MAX_PAYLOAD + 1];
+    let e = u.send_to(&big, from).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        u.send_to(&big[..UDP_MAX_PAYLOAD], from).await.unwrap(),
+        UDP_MAX_PAYLOAD
+    );
+}
+
+// I2: four datagrams are reassembled at once: a peer's never-completed
+// fragments don't hold the only slot.
+#[tokio::test]
+async fn reassembly_not_held_by_one_peer() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let u = r.net.listen_udp(53).unwrap();
+    let own = ip("10.213.0.1");
+    // Three first fragments that never complete.
+    for i in 0..3u8 {
+        let src = Ipv4Addr::new(10, 213, 0, 20 + i);
+        let d = pk::udp_datagram(src, own, 40000, 53, &[i; 2000]);
+        r.send(pk::frags(src, own, 17, 0x5000 + u16::from(i), &d, &[1000]).remove(0))
+            .await;
+    }
+    let src = ip("10.213.0.5");
+    let d = pk::udp_datagram(src, own, 40000, 53, &[9u8; 2000]);
+    for f in pk::frags(src, own, 17, 0x5100, &d, &[1000]) {
+        r.send(f).await;
+    }
+    let mut buf = vec![0u8; 4096];
+    let (n, _) = tokio::time::timeout(Duration::from_secs(2), u.recv_from(&mut buf))
+        .await
+        .expect("a complete datagram was not reassembled")
+        .unwrap();
+    assert_eq!(n, 2000);
+    let _ = r.drain(Duration::from_millis(50)).await;
+}
+
+// I3: a TCP header split across fragments never reaches the interface: a
+// first fragment without the flags, a fragment at offset 1 rewriting
+// them; a first fragment holding the flags still works.
+#[tokio::test]
+async fn tcp_split_header_fragments_dropped() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _ln = r.net.listen_tcp(443).unwrap();
+    let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let syn = pk::tcp_segment(src, own, 40008, 443, pk::SYN, 1000, 0, true);
+    for f in pk::frags(src, own, 6, 0x600, &syn, &[8]) {
+        r.send(f).await;
+    }
+    let fin9 = pk::tcp_segment(src, own, 40008, 9, pk::FIN, 1000, 0, false);
+    for f in pk::frags(src, own, 6, 0x601, &fin9, &[8]) {
+        r.send(f).await;
+    }
+    for (port, flags, id) in [(443u16, pk::SYN, 0x602u16), (9, pk::FIN, 0x603)] {
+        let ack = pk::tcp_segment(src, own, 40009, port, pk::ACK, 1000, 1, true);
+        let seg = pk::tcp_segment(src, own, 40009, port, flags, 1000, 0, true);
+        r.send(pk::ipv4(src, own, 6, id, 0x2000, 64, &[], &ack[..16]))
+            .await;
+        r.send(pk::ipv4(src, own, 6, id, 1, 64, &[], &seg[8..]))
+            .await;
+    }
+    let got = r.drain(Duration::from_millis(500)).await;
+    assert!(
+        got.is_empty(),
+        "answered a split header: {:?}",
+        got.iter().map(|p| pk::classify(p)).collect::<Vec<_>>()
+    );
+    // The control: a first fragment with the whole fixed header (16 bytes
+    // hold the flags) still opens.
+    for f in pk::frags(
+        src,
+        own,
+        6,
+        0x604,
+        &pk::tcp_segment(src, own, 40010, 443, pk::SYN, 1000, 0, true),
+        &[16],
+    ) {
+        r.send(f).await;
+    }
+    assert!(r
+        .expect(
+            &pk::tcp_key(own, 443, 40010),
+            "tcp SA",
+            Duration::from_secs(2)
+        )
+        .await
+        .is_some());
+}
+
+// I5: one source holds at most 16 half-open sockets on a port; another
+// peer still connects while it floods.
+#[tokio::test]
+async fn half_open_flood_does_not_block_other_peer() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _ln = r.net.listen_tcp(443).unwrap();
+    let flood: Vec<(Ipv4Addr, u16)> = (0..200).map(|i| (ip("10.213.0.5"), 20000 + i)).collect();
+    let (got, other) = r.syn_burst(&flood, 443, Duration::from_millis(300)).await;
+    assert_eq!(got.len(), 16, "{other:?}");
+    assert!(other.is_empty(), "{other:?}");
+    assert!(
+        r.connect(ip("10.213.0.6"), 21000, 443).await.is_some(),
+        "a second peer was blocked by the flood"
+    );
+}
+
+// I5: a port holds at most 64 half-open sockets, whoever sends them.
+#[tokio::test]
+async fn half_open_per_port_64() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _ln = r.net.listen_tcp(443).unwrap();
+    let mut syns = Vec::new();
+    for s in 0..6u8 {
+        for i in 0..16u16 {
+            syns.push((
+                Ipv4Addr::new(10, 213, 0, 10 + s),
+                22000 + u16::from(s) * 100 + i,
+            ));
+        }
+    }
+    let (got, other) = r.syn_burst(&syns, 443, Duration::from_millis(300)).await;
+    assert_eq!(got.len(), 64, "{other:?}");
+    assert!(other.is_empty(), "{other:?}");
+}
+
+// I5: a half-open socket is forgotten after 8 s, silently (no RST): the
+// source gets its slots back.
+#[tokio::test]
+async fn half_open_expires_silently() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _ln = r.net.listen_tcp(443).unwrap();
+    let syns: Vec<(Ipv4Addr, u16)> = (0..17).map(|i| (ip("10.213.0.5"), 23000 + i)).collect();
+    let (got, _) = r.syn_burst(&syns, 443, Duration::from_millis(300)).await;
+    assert_eq!(got.len(), 16);
+    // Until the expiry: only SYN-ACK retransmissions.
+    let wait = r.drain(Duration::from_millis(8_000 + 1_500)).await;
+    let classes: Vec<String> = wait.iter().map(|p| pk::classify(p).1).collect();
+    assert!(
+        classes.iter().all(|c| c.starts_with("tcp SA")),
+        "something but SYN-ACK retransmissions: {classes:?}"
+    );
+    let (got, other) = r
+        .syn_burst(
+            &[(ip("10.213.0.5"), 23100)],
+            443,
+            Duration::from_millis(300),
+        )
+        .await;
+    assert_eq!(got.len(), 1, "no slot back after the expiry: {other:?}");
+    assert!(
+        other.iter().all(|c| c.starts_with("tcp SA")),
+        "an RST for an expired half-open socket: {other:?}"
+    );
+}
+
+// I6: each DialError. Timeout: a silent destination, and nothing but SYNs
+// sent (gVisor sends no RST for a dial it gives up on).
+#[tokio::test]
+async fn dial_timeout_is_silent() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let e = r
+        .net
+        .dial_tcp(sa("10.213.0.5:9"), Duration::from_millis(500))
+        .await
+        .unwrap_err();
+    assert_eq!(e, DialError::Timeout);
+    let classes: Vec<String> = r
+        .drain(Duration::from_millis(500))
+        .await
+        .iter()
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(!classes.is_empty());
+    assert!(
+        classes.iter().all(|c| c.starts_with("tcp S ")),
+        "not only SYNs: {classes:?}"
+    );
+}
+
+/// A dial from the people stack to 10.213.0.5:9 in a task, and its SYN.
+async fn dial_and_syn(r: &mut Raw) -> (tokio::task::JoinHandle<Result<(), DialError>>, Vec<u8>) {
+    let n = r.net.clone();
+    let d = tokio::spawn(async move {
+        n.dial_tcp(sa("10.213.0.5:9"), Duration::from_secs(10))
+            .await
+            .map(|_| ())
+    });
+    let syn = r.recv(Duration::from_secs(2)).await.expect("no SYN");
+    assert!(pk::classify(&syn).1.starts_with("tcp S "));
+    (d, syn)
+}
+
+// I6: Refused by an RST.
+#[tokio::test]
+async fn dial_refused_by_rst() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let (d, syn) = dial_and_syn(&mut r).await;
+    let (peer, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    r.send(pk::tcp(
+        peer,
+        own,
+        9,
+        sport_of(&syn),
+        pk::RST | pk::ACK,
+        0,
+        seq_of(&syn) + 1,
+        false,
+    ))
+    .await;
+    let e = tokio::time::timeout(Duration::from_secs(1), d)
+        .await
+        .expect("an RST did not end the dial")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e, DialError::Refused);
+}
+
+// I6: Refused by an ICMP destination unreachable quoting the SYN (gVisor
+// endpoint.go:2964-2974), not by one whose quote has another sequence
+// number, nor by fragmentation needed; nothing is sent back.
+#[tokio::test]
+async fn dial_refused_by_icmp_unreachable() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let (mut d, syn) = dial_and_syn(&mut r).await;
+    let (peer, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    let mut forged = syn[..28].to_vec();
+    let s = seq_of(&syn).wrapping_add(1).to_be_bytes();
+    forged[24..28].copy_from_slice(&s);
+    r.send(pk::icmp(peer, own, 3, 3, 0, 0, &forged)).await;
+    r.send(pk::icmp(peer, own, 3, 4, 0, 1280, &syn[..28])).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut d)
+            .await
+            .is_err(),
+        "a forged or frag-needed ICMP ended the dial"
+    );
+    r.send(pk::icmp(peer, own, 3, 1, 0, 0, &syn[..28])).await;
+    let e = tokio::time::timeout(Duration::from_secs(1), d)
+        .await
+        .expect("ICMP host unreachable did not end the dial")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e, DialError::Refused);
+    let classes: Vec<String> = r
+        .drain(Duration::from_millis(300))
+        .await
+        .iter()
+        .map(|p| pk::classify(p).1)
+        .collect();
+    assert!(
+        classes.iter().all(|c| c.starts_with("tcp S ")),
+        "sent something for the failed dial: {classes:?}"
+    );
+}
+
+// I6: Cancelled when the netstack closes during the dial.
+#[tokio::test]
+async fn dial_cancelled_by_close() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let (d, _) = dial_and_syn(&mut r).await;
+    r.net.close();
+    let e = tokio::time::timeout(Duration::from_secs(1), d)
+        .await
+        .expect("close did not end the dial")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e, DialError::Cancelled);
+}
+
+// M1: the device going away stops the netstack: waiting accepts return.
+#[tokio::test]
+async fn netstack_stops_when_device_goes() {
+    let r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let ln = r.net.listen_tcp(443).unwrap();
+    let Raw {
+        net,
+        to_net,
+        from_net,
+    } = r;
+    let acc = tokio::spawn(async move { ln.accept().await.map(|_| ()) });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(to_net);
+    let e = tokio::time::timeout(Duration::from_secs(2), acc)
+        .await
+        .expect("accept still waiting after the device went")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e, wg::netstack::NetError::Closed);
+    assert!(net.listen_udp(53).is_err());
+    drop(from_net);
+}
+
+// M5: the ICMP error limiter (gVisor's 1000/s, burst 50) limits: 200
+// datagrams to a closed port at once get at most the burst plus the rate.
+#[tokio::test]
+async fn icmp_limiter_limits() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let (src, own) = (ip("10.213.0.5"), ip("10.213.0.1"));
+    for i in 0..200u16 {
+        r.send(pk::udp(src, own, 30000 + i, 9, b"probe")).await;
+    }
+    let mut times = Vec::new();
+    let end = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(Some(p)) = tokio::time::timeout_at(end, r.from_net.recv()).await {
+        if pk::classify(&p).1 == "icmp 3/3" {
+            times.push(Instant::now());
+        }
+    }
+    let n = times.len();
+    let span = times.last().unwrap().duration_since(times[0]).as_secs_f64();
+    let allowed = 50.0 + 1000.0 * span + 1.0;
+    assert!(n >= 50, "{n} answers: under the burst");
+    assert!(n < 200, "{n} answers: not limited");
+    assert!(
+        n as f64 <= allowed,
+        "{n} answers in {span:.4} s, at most {allowed:.1}"
+    );
+}
+
 // --- the reachability surface (W6) against Go's vector ---
 
 fn vector() -> Value {
@@ -497,16 +1137,16 @@ const FEWER: &[(&str, &str, &str)] = &[
         "tcp_xmas_443",
         "a segment without SYN/ACK/RST is dropped",
     ),
-    // reachability-reassembly
+    // reachability-split-tcp-header (deny side, RFC 1858)
     (
         "*",
-        "echo_fragments_3000",
-        "smoltcp reassembles at most 1500 bytes",
+        "syn_tiny_first_fragment_443",
+        "a TCP first fragment without the flags is dropped",
     ),
     (
         "*",
-        "echo_fragment_duplicated",
-        "smoltcp drops a datagram with a duplicated fragment",
+        "fin_tiny_first_fragment_9",
+        "a TCP first fragment without the flags is dropped",
     ),
 ];
 
@@ -674,36 +1314,39 @@ impl Prober {
         }
     }
 
-    /// Go's single: everything one probe brings back.
+    /// Go's single: everything one probe brings back. One attempt (Go's
+    /// second, for its silent probes, would add nothing here: a late Rust
+    /// answer lands in the next probe's window, or the trailing one, and
+    /// fails there).
     async fn single(&mut self, pkts: &[Vec<u8>]) -> String {
         let mut got = BTreeSet::new();
-        for attempt in 0..2 {
+        let mut late = Vec::new();
+        self.refresh(&mut late).await;
+        for p in late {
+            let (_, c) = pk::classify(&p);
+            if !c.is_empty() {
+                got.insert(c);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        for p in pkts {
+            self.send(p).await;
+        }
+        let end = Instant::now() + SWEEP_WAIT;
+        loop {
+            let mut left = end.saturating_duration_since(Instant::now());
             if !got.is_empty() {
+                left = left.min(QUIET);
+            }
+            if left.is_zero() {
                 break;
             }
-            let mut late = Vec::new();
-            self.refresh(&mut late).await;
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            for p in pkts {
-                self.send(p).await;
-            }
-            let wait = if attempt == 0 { SWEEP_WAIT } else { RETRY_WAIT };
-            let end = Instant::now() + wait;
-            loop {
-                let mut left = end.saturating_duration_since(Instant::now());
-                if !got.is_empty() {
-                    left = left.min(QUIET);
+            match self.next(left).await {
+                Some((_, c)) if !c.is_empty() => {
+                    got.insert(c);
                 }
-                if left.is_zero() {
-                    break;
-                }
-                match self.next(left).await {
-                    Some((_, c)) if !c.is_empty() => {
-                        got.insert(c);
-                    }
-                    Some(_) => {}
-                    None => break,
-                }
+                Some(_) => {}
+                None => break,
             }
         }
         join(&got)
@@ -834,6 +1477,9 @@ async fn surface(role: &str) {
         let got = pr.single(&pkts).await;
         judge(name.to_string(), p["answer"].as_str().unwrap(), &got);
     }
+    // A late answer to the last probe has no next probe to fail in.
+    let trailing = pr.single(&[]).await;
+    judge("trailing window".to_string(), "silent", &trailing);
     drop(held_tcp);
     drop(held_udp);
     let listed: BTreeSet<String> = FEWER
@@ -873,7 +1519,68 @@ mod pk {
     pub const FIN: u8 = 0x01;
     pub const SYN: u8 = 0x02;
     pub const RST: u8 = 0x04;
-    const _: u8 = FIN;
+    pub const PSH: u8 = 0x08;
+    pub const ACK: u8 = 0x10;
+
+    /// A TCP segment with a payload, as one packet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tcp_data(
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        sp: u16,
+        dp: u16,
+        flags: u8,
+        seq: u32,
+        ack: u32,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut t = tcp_segment(src, dst, sp, dp, flags, seq, ack, false);
+        t.extend_from_slice(payload);
+        t[16] = 0;
+        t[17] = 0;
+        let c = csum(&t, pseudo(src, dst, 6, t.len()));
+        t[16..18].copy_from_slice(&c.to_be_bytes());
+        ipv4(src, dst, 6, 1, 0, 64, &[], &t)
+    }
+
+    /// A UDP header + payload (the IP payload), checksum set.
+    pub fn udp_datagram(src: Ipv4Addr, dst: Ipv4Addr, sp: u16, dp: u16, payload: &[u8]) -> Vec<u8> {
+        let p = udp(src, dst, sp, dp, payload);
+        p[20..].to_vec()
+    }
+
+    /// Go's `fragments`: an IP payload cut at the given offsets
+    /// (multiples of 8), MF on all but the last.
+    pub fn frags(
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        proto: u8,
+        id: u16,
+        payload: &[u8],
+        cuts: &[usize],
+    ) -> Vec<Vec<u8>> {
+        let mut bounds = vec![0];
+        bounds.extend_from_slice(cuts);
+        bounds.push(payload.len());
+        let mut out = Vec::new();
+        for i in 0..bounds.len() - 1 {
+            let mut word = (bounds[i] / 8) as u16;
+            if i + 2 < bounds.len() {
+                word |= 0x2000;
+            }
+            out.push(ipv4(
+                src,
+                dst,
+                proto,
+                id,
+                word,
+                64,
+                &[],
+                &payload[bounds[i]..bounds[i + 1]],
+            ));
+        }
+        out
+    }
 
     fn csum(b: &[u8], mut sum: u32) -> u16 {
         let mut i = 0;
