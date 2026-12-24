@@ -17,6 +17,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[cfg(target_os = "linux")]
+#[path = "support/cgroup.rs"]
+mod cgroup;
 #[path = "support/edge.rs"]
 mod support;
 
@@ -133,6 +136,7 @@ async fn per_connection_rss() {
 
     let n = 4000;
     let before = rss();
+    let cg_before = cgroup::read();
     // Blocking connects (loopback: the kernel completes them at once),
     // so no client-side runtime state is counted.
     for _ in 0..n {
@@ -146,6 +150,19 @@ async fn per_connection_rss() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let waiting = (rss() - before) as f64 / n as f64;
     eprintln!("waiting for a header permit: {waiting:.0} B a connection ({n})");
+    // The cgroup's view (Task 18 step 3): both ends' kernel sockets are
+    // in this process (the client end and the edge's accepted one).
+    if let (Some(b), Some(a)) = (cg_before, cgroup::read()) {
+        eprintln!(
+            "{}",
+            cgroup::per(
+                "(c) a header-stage connection, client socket included",
+                b,
+                a,
+                n
+            )
+        );
+    }
     drop(keep);
     let end = tokio::time::Instant::now() + Duration::from_secs(30);
     while e.header_waiting() > 0 && tokio::time::Instant::now() < end {
@@ -158,6 +175,7 @@ async fn per_connection_rss() {
     let n = 1000;
     let mut sessions = Vec::new();
     let before = rss();
+    let cg_before = cgroup::read();
     for i in 0..n {
         let src = format!("{}:{}", ips[i % ips.len()], 20000 + i);
         let mut c = std::net::TcpStream::connect(addr).unwrap();
@@ -173,5 +191,13 @@ async fn per_connection_rss() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let admitted = (rss() - before) as f64 / n as f64;
     eprintln!("an idle admitted session: {admitted:.0} B ({n})");
+    // Four kernel sockets a session here: the client's, the edge's
+    // accepted one, the edge's dial to Traefik and Traefik's accepted end.
+    if let (Some(b), Some(a)) = (cg_before, cgroup::read()) {
+        eprintln!(
+            "{}",
+            cgroup::per("(c) an idle edge session, 4 sockets included", b, a, n)
+        );
+    }
     drop(sessions);
 }

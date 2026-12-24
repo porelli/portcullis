@@ -2371,6 +2371,59 @@ listed here. Each delivers or answers no more than Go.
       40 MiB is allowed). This round changes no other budget. Go in the
       same case: unbounded (a 4 KiB reader and a goroutine stack, ≥ 8 KiB,
       for each of up to 48 128 header-stage connections alone, ≥ 560 MiB).
+    - *The fit, measured (Task 18 step 3; NEEDS_RULING, nothing changed).*
+      Release builds in the pinned rust image (`rust@sha256:68c96a48…`),
+      run alone in `docker run --rm --network none --memory 128m
+      --ulimit nofile=65536` (memory.max 134217728), cgroup v2
+      `memory.current` / `memory.stat` and RSS
+      (`tests/support/cgroup.rs`). The production binary for (a); the
+      test binaries in the release profile with debug assertions on
+      (test-hooks refuses a build without them) for the rest:
+      `tests/stress.rs::memory_fit` (a, d),
+      `tests/link.rs::per_stream_overhead` (b),
+      `tests/edge_memory.rs::per_connection_rss` (c), all `#[ignore]`,
+      printing `MEASURE` lines. Idle only: no data queued anywhere.
+      - (a) `wg run` idle with all three roles (people key, link key,
+        both documents missing, metrics on): the container at 8.11 MiB
+        (8 503 296 B; the shell and the binary's page cache included),
+        wg's RSS 4.37 MiB, anon 1.0 MiB, kernel 1.2 MiB, sock 0. The
+        in-process serve (test binary) adds 2.4 MiB to its harness.
+      - (d) an idle loopback TCP socket: 3 800 B of `memory.current`,
+        3 764 B of it kernel (slab), sock 0 (4 000 sockets).
+      - (b) an idle spliced link stream: 16 699 B with two sockets (the
+        test's client end is in-process), anon 8 626 B (as Task 15's
+        debug figure); one socket on wg's side in production: 12 899 B.
+      - (c) a header-stage connection (waiting for a permit): 10 755 B
+        with two sockets, anon 3 039 B; production (one socket) 6 955 B.
+        An idle admitted edge session: 23 929 B with four sockets
+        (client, accepted, the dial, the fake Traefik's end) and 4 096 B
+        of sock (the PROXY header queued unread at the fake Traefik);
+        wg's own two sockets in production: 12 233 B. Its 8 KiB slot
+        isn't allocated while idle (anon 5 022 B), so the 22 MiB of
+        slots below come on top when the sessions move data.
+      - *The worst case, all bounds full at once:* byte budgets 114 MiB
+        (people 40 + link 48 + edge slots 22 + header pool 4) + link
+        streams 3 072 × 12 899 B = 37.8 MiB + edge sessions 2 816 ×
+        12 233 B = 32.9 MiB + header stage 2 048 × 6 955 B = 13.6 MiB +
+        the permit holders' `read_header` frames 1.1 MiB + baseline
+        8.1 MiB = **207.5 MiB**, against 120 MiB (the target) and
+        128 MiB (the limit). Not counted, unmeasured: the kernel's
+        receive / send queues of non-idle sockets (cgroup `sock`, bounded
+        by the kernel's `tcp_rmem` / `tcp_wmem`, not by any wg budget:
+        a splice waiting on its peer leaves the data there).
+      - *No rebalance inside the allowed moves fits.* Fixed by the
+        rules: link 48 MiB + 37.8 MiB (3 072 sockets kept) + the
+        baseline 8.1 MiB = 93.9 MiB; the people netstack at its floor
+        16 MiB → 109.9 MiB, leaving 10.1 MiB for the whole edge. The
+        edge's floor with 16 reserved per provider: 16 × 48 = 768
+        sessions × (8 KiB slot + 12 233 B) = 15.0 MiB, + the header
+        stage's reserve 16 × 47 = 752 × 6 955 B = 5.0 MiB, + the header
+        pool's reserve 8 × 47 × 4 KiB = 1.5 MiB = 21.5 MiB. Minimum
+        total **131.4 MiB** > 128 MiB. The user's ruling is needed on
+        something outside these moves (fewer link sockets, fewer
+        reserved providers or a smaller reserve, cutting per-connection
+        state such as the ~8 KiB a spliced link stream keeps outside
+        the netstack, or the limit).
     - Tests: `tests/edge_budget.rs`
       (`without_pressure_a_person_and_a_provider_go_past_their_shares`,
       `a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full`,

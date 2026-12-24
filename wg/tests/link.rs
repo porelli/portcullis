@@ -21,6 +21,8 @@
     clippy::type_complexity
 )]
 
+#[path = "support/cgroup.rs"]
+mod cgroup;
 #[path = "support/link.rs"]
 mod support;
 #[path = "support/vectors.rs"]
@@ -1946,12 +1948,27 @@ async fn per_stream_overhead() {
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let before = rss();
+    let cg_before = cgroup::read();
     const N: usize = 2000;
     for f in open(N) {
         held.push(f.await);
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     let after = rss();
+    // The cgroup's view (Task 18 step 3): two kernel sockets a stream
+    // here (the client's and the accepted one; the tunnel side is the
+    // fake's, no socket).
+    if let (Some(b), Some(a)) = (cg_before, cgroup::read()) {
+        println!(
+            "{}",
+            cgroup::per(
+                "(b) an idle spliced link stream, 2 sockets included",
+                b,
+                a,
+                N
+            )
+        );
+    }
     assert_eq!(l.open_streams(), N + 200);
     let per = after.saturating_sub(before) / N;
     println!("per_stream_overhead: {per} B per idle spliced stream ({N} streams, RSS {before} -> {after}; client sockets in-process)");
