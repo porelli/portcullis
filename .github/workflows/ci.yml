@@ -243,7 +243,7 @@ jobs:
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',unit-tests,') || contains(format(' ,{0}, ', inputs.jobs), ',unit-tests ') || contains(format(' ,{0}, ', inputs.jobs), ' unit-tests,') || contains(format(' ,{0}, ', inputs.jobs), ' unit-tests ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Pinned (sha256-checked): the runner's own shellcheck is older and misses
@@ -260,6 +260,8 @@ jobs:
         run: shellcheck -S warning portcullis scripts/lib/*.sh tests/*.sh tests/e2e/*.sh vault/entrypoint.sh vault/serving.sh .github/automerge/*.sh .github/ci/*.sh .github/ci/local/*.sh .github/ci/local/runner/*.sh .github/ci/ec2-runner/*.sh tests/e2e/ha/*.sh
       - name: ci.yml stays under GitHub's workflow size limit (lint at 450,000 bytes; GitHub refuses 500 KB)
         run: tests/lint_ci_size.sh
+      - name: Shared CSS copies; e2e page helper; Keycloak theme
+        run: bash scripts/check-shared-css.sh && PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_pagecheck.py && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/test_keycloak_theme.py
       - name: No compiled program is tracked (tests/lint_no_binaries.sh)
         run: bash tests/lint_no_binaries.sh
       - name: No Actions cache write from the builder (runner=builder jobs; tests/lint_builder_cache.sh)
@@ -279,6 +281,8 @@ jobs:
         run: bash .github/automerge/test.sh
       - name: CI flake re-run and :80 / :443 pre-check tests (fake gh / curl / sudo; tests/test_flake_rerun.sh)
         run: bash tests/test_flake_rerun.sh
+      - name: Rust hardening checks and their CI wiring
+        run: bash tests/test_rust_container_check.sh && python3 tests/test_rust_image_files.py && bash tests/lint_rust_ci.sh
       - name: realm export fits Keycloak's columns
         run: |
           # Most Keycloak columns are varchar(255) (an import with a longer
@@ -335,27 +339,6 @@ jobs:
         run: HELM="$RUNNER_TEMP/k8s-tools/helm" bash .github/ci/traefik-authloop.sh
       - name: shell library tests (.env, proxy network, revocation sync, pki setup)
         run: bash tests/test_shell_libs.sh
-      # group-gate's own pins (group-gate/requirements.txt, hashes), the same
-      # files its image installs; pip's wheel cache saved on main only.
-      - name: Restore the group-gate pip cache
-        id: gg-pip-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: group-gate-pip-${{ runner.os }}-${{ hashFiles('group-gate/requirements.txt') }}
-      - name: Install group-gate's dependencies (pinned, hashes)
-        run: |
-          python3 -m venv /tmp/gg-venv
-          /tmp/gg-venv/bin/pip install --quiet --disable-pip-version-check \
-            --require-hashes --only-binary=:all: -r group-gate/requirements.txt
-      - name: Save the group-gate pip cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gg-pip-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ steps.gg-pip-cache.outputs.cache-primary-key }}
-      - name: group-gate unit tests
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_group_gate.py
       # The Keycloak login theme's favicon and mark are byte copies of the
       # branding sources (sha256 pinned in the test).
       - name: branding copies
@@ -465,32 +448,32 @@ jobs:
       # e2e_filesharing's run_op (busy-409 retry, scrubbing) on a fake Hub:
       # stdlib only, no stack.
       - name: e2e helper unit tests (e2e_fsops)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_fsops.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_fsops.py
       # e2e_mail's pure helpers (network-abort retries, the switch's
       # voided rows): stdlib only, no stack.
       - name: e2e helper unit tests (e2e_mailcheck)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_mailcheck.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_mailcheck.py
       # E2E_SCENARIOS (the `scenarios` input): names, setup, the needs()
       # closure, the per-job check (tests/e2e/scenarios.py; stdlib only).
       - name: e2e scenario filter unit tests (scenarios.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_scenarios.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_scenarios.py
       # e2e-ha-vm's pure helpers: the writer log's one-history check, etcd
       # member names, redaction, the WireGuard route parse, victim rotation.
       - name: e2e-ha-vm helper unit tests (e2e_ha_vm.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_ha_vm.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_ha_vm.py
       - name: e2e-ha-vm failure evidence redaction (tests/test_redact_artifacts.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_redact_artifacts.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_redact_artifacts.py
       # e2e_ha.py's HubAPI.wait_serving: re-forwards after a refusal, 503
       # "standing by" isn't serving (k3d run 46159195822, ha_n_minus_1).
       - name: e2e-ha helper unit tests (e2e_ha.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_e2e_ha.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_e2e_ha.py
       # The local runner's ::add-mask:: (never written, values *** after).
       - name: local CI runner masking unit tests (steps.py)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_local_steps.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_local_steps.py
       # Job wg never keeps a worker agent's series (server-labelled);
       # job link keeps only wg_link_* / portcullis_agent_* (contract §17.2).
       - name: Prometheus relabel rules (worker metrics)
-        run: PYTHONDONTWRITEBYTECODE=1 /tmp/gg-venv/bin/python tests/test_prometheus_relabel.py
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_prometheus_relabel.py
       - name: Tool versions (the compose / jq checks depend on them)
         run: docker compose version && jq --version && yq --version
       - name: compose files are valid with a generated .env
@@ -516,15 +499,22 @@ jobs:
             [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
             [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
           done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
-            if grep -E '^FROM ' "$df" | grep -v '@sha256:'; then echo "UNPINNED base image in $df"; bad=1; fi
+          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+            if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
           done
           # One Go builder (tag and digest) for every locally built Go service.
-          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
           # shellcheck disable=SC2086  # a list of paths
           if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
             # shellcheck disable=SC2086
             echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
+          fi
+          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, later wg/Dockerfile.rust, enroll/Dockerfile.rust).
+          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile"
+          # shellcheck disable=SC2086  # a list of paths
+          if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
+            # shellcheck disable=SC2086
+            echo "The Rust Dockerfiles pin different rust builders:"; grep -nE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS; bad=1
           fi
           # Fully qualified registry names (docker.io/library/…, docker.io/<org>/…):
           # podman build / pull never depend on registries.conf short-name
@@ -532,11 +522,13 @@ jobs:
           # HUB_IMAGE / KEYCLOAK_IMAGE defaults are exempt.
           UNQ="$(tests/lint_images.sh)" || true
           [ -z "$UNQ" ] || { echo "UNQUALIFIED image names (use docker.io/library/… or <registry>/…):"; echo "$UNQ"; bad=1; }
-          # group-gate's Python deps: exact pins with hashes, installed with --require-hashes.
-          grep -q -- '--require-hashes' group-gate/Dockerfile || { echo "group-gate/Dockerfile installs without --require-hashes"; bad=1; }
-          if grep -vE '^\s*(#|$|--hash=sha256:[0-9a-f]{64})' group-gate/requirements.txt | grep -vE '^[A-Za-z0-9._-]+==[^ ]+( ;.*)? \\$'; then
-            echo "group-gate/requirements.txt: not an exact pin with hashes"; bad=1
-          fi
+          # The e2e venvs' cryptography deps: exact pins with hashes,
+          # installed with --require-hashes.
+          for req in tests/e2e/requirements-signin.txt; do
+            if grep -vE '^\s*(#|$|--hash=sha256:[0-9a-f]{64})' "$req" | grep -vE '^[A-Za-z0-9._-]+==[^ ]+( ;.*)? \\$'; then
+              echo "$req: not an exact pin with hashes"; bad=1
+            fi
+          done
           # Images the CLI runs itself (PORTCULLIS_HELPER_IMAGE, BACKUP_RESTIC_IMAGE, ...).
           if grep -nE '^[A-Z_]+_IMAGE="' scripts/lib/*.sh | grep -v '@sha256:[0-9a-f]\{64\}"'; then echo "UNPINNED image constant in scripts/lib"; bad=1; fi
           # Inline compose snippets and docker run images in the workflows.
@@ -594,9 +586,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'forwarder/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('enroll/**/*.go', 'domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'forwarder/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-${{ hashFiles('enroll/**/*.go', 'domains/**/*.go', 'mcp-gate/**/*.go', 'wg/**/*.go', 'mailctl/**/*.go', 'tests/e2e/vpn-client/**/*.go') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'forwarder/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('enroll/go.sum', 'domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: enroll unit tests
         working-directory: enroll
         env:
@@ -651,14 +643,6 @@ jobs:
           CGO_ENABLED=0 go build -o /dev/null .
           # Reads ../tests/vpn_json_vectors.json (the Hub's byte copy).
           test -s ../tests/vpn_json_vectors.json
-          CGO_ENABLED=1 go test -race ./...
-      - name: forwarder unit tests (PROXY v2 forwarder image)
-        working-directory: forwarder
-        run: |
-          go mod verify
-          go vet ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "FAIL: gofmt"; exit 1; }
-          CGO_ENABLED=0 go build -o /dev/null .
           CGO_ENABLED=1 go test -race ./...
       - name: mailctl unit tests (config, the Hub API guard, the JMAP envelope, the schema snapshot, spam rules; contract §19)
         working-directory: mailctl
@@ -808,6 +792,155 @@ jobs:
           # unit-tests-kube-static.sh; this module's own vectors are authored here.
           test -s testdata/nodeadm_api_vectors.json && test -s testdata/joincode_v2_vectors.json && test -s testdata/site_roles_vectors.json
           CGO_ENABLED=1 go test -race ./...
+
+
+  gate-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's own rustup at group-gate/rust-toolchain.toml's channel (no rustup on the builder: refused).
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh group-gate
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('group-gate/Cargo.lock') }}
+      - name: Format check
+        working-directory: group-gate
+        run: cargo fmt --check
+      # group-gate/SECURITY.md: clippy -D warnings, [lints] = rust-lints.toml, cargo
+      # deny (pinned, sha256), fuzz/Cargo.lock has every shipping version,
+      # the seeds are make_seeds.py's output.
+      - name: Rust hardening (clippy, lints, cargo deny, fuzz lock, seeds)
+        run: |
+          bash .github/ci/rust-hardening.sh clippy group-gate
+          bash .github/ci/rust-hardening.sh lints group-gate
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny group-gate
+          bash .github/ci/rust-hardening.sh locks group-gate
+          bash .github/ci/rust-hardening.sh seeds group-gate
+      # Includes tests/diff_fixed.rs: every answer of the last green
+      # differential harness run (Python gate against this one, pass bar B;
+      # tests/vectors/diff_fixed.json, CI run 50896926517) replayed through
+      # the real server, and tests/diff_fixed_answers.rs: the first export's
+      # answers (CI run 50886212472), answers only.
+      - name: Tests
+        working-directory: group-gate
+        run: cargo test --locked
+      - name: Build Docker image
+        working-directory: group-gate
+        run: docker build -t portcullis-group-gate:test .
+      - name: The image's /data is 10003:10001 0750
+        run: bash .github/ci/gate-image-data.sh portcullis-group-gate:test
+      # group-gate/SECURITY.md "Container".
+      - name: The image is the static binary alone, non-root
+        run: bash .github/ci/rust-image-check.sh portcullis-group-gate:test 10003:10003 /usr/local/bin/group-gate /data
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+  # group-gate/SECURITY.md "Fuzzing": each cargo-fuzz target 60 s from its
+  # seeds; a crash input goes to fuzz/regressions/<target>/ with its fix.
+  gate-fuzz:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ',gate-fuzz ') || contains(format(' ,{0}, ', inputs.jobs), ' gate-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ' gate-fuzz ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the fuzz nightly and cargo-fuzz (pinned, sha256-checked)
+        run: bash .github/ci/rust-hardening.sh install-fuzz
+      - name: Fuzz every target 60 s
+        env:
+          FUZZ_ARTIFACTS: ${{ runner.temp }}/fuzz-artifacts
+        run: bash .github/ci/rust-hardening.sh fuzz group-gate 60
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-fuzz-crashes
+          path: ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
+
+  forwarder-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',forwarder-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' forwarder-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's own rustup at forwarder/rust-toolchain.toml's channel (no rustup on the builder: refused).
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh forwarder
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      - name: Format check (gocompat)
+        working-directory: rust-shared/gocompat
+        run: cargo fmt --check
+      - name: Clippy (gocompat)
+        working-directory: rust-shared/gocompat
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests (gocompat)
+        working-directory: rust-shared/gocompat
+        run: cargo test --locked
+      - name: Format check (forwarder)
+        working-directory: forwarder
+        run: cargo fmt --check
+      - name: Clippy (forwarder)
+        working-directory: forwarder
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests (forwarder)
+        working-directory: forwarder
+        # The start-up vectors' EACCES cases fail instead of skipping.
+        env:
+          FORWARDER_ORACLE_REQUIRE: "1"
+        run: cargo test --locked
+      - name: rust-toolchains-match.sh
+        run: bash .github/ci/rust-toolchains-match.sh
+      - name: gocompat-copies.sh
+        run: bash .github/ci/gocompat-copies.sh
+      - name: Build Docker image
+        working-directory: forwarder
+        run: docker build -t portcullis-forwarder:test .
+      - name: The image has User 65534:65534, Entrypoint ["/forwarder"], only /forwarder, and runs (no env exit 2; start line, SIGTERM exit 0)
+        run: bash .github/ci/forwarder-image.sh portcullis-forwarder:test
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
@@ -985,6 +1118,9 @@ jobs:
           sbom: false
           cache-from: type=gha,scope=enroll
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=enroll,mode=max' || '' }}
+      # The Rust gate (group-gate/Dockerfile): its layer cache scope is keyed
+      # on Cargo.lock (the dependency layer is reused until the lock moves),
+      # written by push runs on main only; every other job reads it.
       - name: Build group-gate (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -995,8 +1131,8 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=group-gate,mode=max' || '' }}
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,scope=group-gate-rust-{0},mode=max', hashFiles('group-gate/Cargo.lock')) || '' }}
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -1480,7 +1616,9 @@ jobs:
               sleep 3
             done
           done
-          echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy (non-root, read-only)"
+          echo "PASS: socket-proxy-traefik, traefik, group-gate, enroll healthy"
+          # group-gate as it runs (group-gate/SECURITY.md "Container").
+          bash .github/ci/rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate
 
           TRAEFIK_CID=$(docker compose ps -q traefik)
           GOT_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "portcullis-proxy").IPAddress}}' "$TRAEFIK_CID")
@@ -1515,7 +1653,7 @@ jobs:
         run: bash .github/ci/build-and-test-node-ca-untrusted.sh
 
       - name: Test client-cert headers cannot be spoofed and path rules see X-Forwarded-Uri
-        run: bash .github/ci/build-and-test-client-cert-headers-spoof.sh
+        run: bash .github/ci/build-and-test-client-cert-headers.sh
 
       - name: Test the public guard (public exceptions) through Traefik
         run: |
@@ -2086,7 +2224,7 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 30 # 30: the gate page matrix (two engines)
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -2160,7 +2298,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       # The production build (no test provider): vault init's age-key
       # generation runs this image.
@@ -2231,7 +2369,7 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/ms-playwright
-          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}
+          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt') }}-webkit
 
       - name: Install Playwright (pinned) and trust the CA
         timeout-minutes: 10
@@ -2239,8 +2377,8 @@ jobs:
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
           # OS packages always (apt); the browser download is skipped when cached.
-          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
-          /tmp/e2e-venv/bin/playwright install chromium
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium webkit
+          /tmp/e2e-venv/bin/playwright install chromium webkit
           sudo apt-get install -y -qq libnss3-tools >/dev/null
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
@@ -2348,6 +2486,11 @@ jobs:
           [ "$code" != 200 ] || { echo "FAIL: Grafana accepted X-Forwarded-User from a non-Traefik peer"; exit 1; }
           echo "PASS: monitoring: targets up, probes, metrics, rules, no Vault/CRL alert, Grafana gated"
 
+      - name: Gate page matrix (Chromium + WebKit)
+        if: success() || failure()
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-gate-pages.sh
+
       - name: Collect logs
         if: failure()
         run: |
@@ -2367,6 +2510,16 @@ jobs:
         with:
           name: e2e-artifacts
           path: e2e-artifacts/
+          retention-days: 7
+
+      # A green run: the gate page matrix's screenshots only (never traces or logs).
+      - name: Upload the gate page screenshots
+        timeout-minutes: 10
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-gate-pages
+          path: e2e-artifacts/pages/
           retention-days: 7
 
       - name: Cleanup
@@ -2489,7 +2642,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -2747,8 +2900,8 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e-signin,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e-signin ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-signin,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e-signin ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    # 40 (part 3): the impersonation cases add the 2 min 10 s expiry wait.
-    timeout-minutes: 40
+    # 55: part 3's 2 min 10 s expiry wait, then the Keycloak page matrix.
+    timeout-minutes: 55
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -2862,7 +3015,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -2971,20 +3124,20 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/ms-playwright
-          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt', 'tests/e2e/requirements-totp.txt') }}
+          key: e2e-playwright-${{ runner.os }}-${{ steps.image-os.outputs.os }}-${{ hashFiles('tests/e2e/requirements.txt', 'tests/e2e/requirements-totp.txt', 'tests/e2e/requirements-signin.txt') }}
 
       - name: Install Playwright (pinned) and trust core's CA
         timeout-minutes: 10
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          # cryptography (group-gate's pinned, hashed wheels): the .p12, CSRs
-          # and the CA checks of the browser-certificate cases.
-          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r group-gate/requirements.txt
+          # cryptography (pinned, hashed wheels: tests/e2e/requirements-signin.txt):
+          # the .p12, CSRs and the CA checks of the browser-certificate cases.
+          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           # pyotp (the authenticator-code cases), hashed in its own file (P8).
           /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-totp.txt
-          sudo /tmp/e2e-venv/bin/playwright install-deps chromium
-          /tmp/e2e-venv/bin/playwright install chromium
+          sudo /tmp/e2e-venv/bin/playwright install-deps chromium webkit
+          /tmp/e2e-venv/bin/playwright install chromium webkit
           sudo apt-get install -y -qq libnss3-tools >/dev/null
           mkdir -p "$HOME/.pki/nssdb"
           certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
@@ -3021,6 +3174,9 @@ jobs:
           E2E_HUB_SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$E2E_HUB_SECRET"
           export E2E_HUB_SECRET
           NODE_EXTRA_CA_CERTS="$PWD/certs/ca-chain.crt" /tmp/e2e-venv/bin/python tests/e2e/e2e_totp.py
+      - name: Keycloak page matrix
+        if: success() || failure()
+        run: bash .github/ci/e2e-keycloak-pages.sh
 
       # Keycloak's portcullis-needs-stronger.ftl in core's portcullis theme
       # (a Keycloak page: no secret on it), kept on success too.
@@ -3235,7 +3391,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -3613,7 +3769,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -3921,7 +4077,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -4250,7 +4406,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -4548,7 +4704,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -4833,7 +4989,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (CI test build, buildx layer cache)
         timeout-minutes: 15
@@ -5278,143 +5434,11 @@ jobs:
       # ── Podman phase ──
       - name: Install and prepare rootless Podman (one-time host preparation)
         timeout-minutes: 15
-        run: |
-          set -o pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq podman passt uidmap acl >/dev/null
-          podman --version
-          me="$(id -un)"
-          for f in /etc/subuid /etc/subgid; do
-            if ! grep -q "^$me:" "$f"; then
-              case "$f" in */subuid) sudo usermod --add-subuids 100000-165535 "$me" ;; *) sudo usermod --add-subgids 100000-165535 "$me" ;; esac
-            fi
-            n="$(awk -F: -v u="$me" '$1 == u { s += $3 } END { print s + 0 }' "$f")"
-            [ "$n" -ge 65536 ] || { echo "FAIL: $f gives $me $n ids"; exit 1; }
-            echo "$f: $(grep "^$me:" "$f")"
-          done
-          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
-          # The SELinux overlay's layout for the whole Podman phase (the Hub's
-          # /project a tmpfs, long-syntax z / Z binds, label=disable on the
-          # proxies): a getenforce stub saying Enforcing, first on PATH from
-          # the next step on (GITHUB_PATH; the Docker phase is over). Ubuntu
-          # has no SELinux, so the labels themselves are no-ops here: Fedora
-          # enforcing stays a manual release check (CLAUDE.md).
-          mkdir -p "$RUNNER_TEMP/selinux-stub"
-          printf '#!/bin/sh\necho Enforcing\n' > "$RUNNER_TEMP/selinux-stub/getenforce"
-          chmod +x "$RUNNER_TEMP/selinux-stub/getenforce"
-          echo "$RUNNER_TEMP/selinux-stub" >> "$GITHUB_PATH"
-          # Ubuntu's AppArmor (bug 2154379): pasta's profile refuses podman's
-          # SIGTERM, so removing a network's last container fails ("rootless
-          # netns: kill network process: permission denied"). The host-prep
-          # rule (runtime_host_checks refuses init / up without it).
-          if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && [ -f /etc/apparmor.d/usr.bin.pasta ]; then
-            grep -n 'include\|signal' /etc/apparmor.d/usr.bin.pasta || true
-            if grep -q 'local/usr.bin.pasta' /etc/apparmor.d/usr.bin.pasta; then
-              echo 'signal (receive) set=(term) peer=podman,' | sudo tee -a /etc/apparmor.d/local/usr.bin.pasta >/dev/null
-            else
-              sudo sed -i 's/^}$/  signal (receive) set=(term) peer=podman,\n}/' /etc/apparmor.d/usr.bin.pasta
-            fi
-            sudo apparmor_parser -r /etc/apparmor.d/usr.bin.pasta
-            echo "AppArmor: pasta now accepts podman's SIGTERM"
-          fi
-          sudo loginctl enable-linger "$me"
-          XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          for i in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; [ "$i" -eq 30 ] && { echo "FAIL: no user manager for $me"; exit 1; }; sleep 1; done
-          export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          { echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"; echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"; } >> "$GITHUB_ENV"
-          # Podman's address pools, pinned (I3 ruling; runtime_host_checks
-          # refuses init / up without the exact line): every network lies in
-          # 10.88.0.0/16 (the default one) or 10.89.0.0/16, both reserved
-          # against VPN provider ranges.
-          mkdir -p "$HOME/.config/containers"
-          [ ! -f "$HOME/.config/containers/containers.conf" ] || { echo "FAIL: an existing containers.conf on the runner"; cat "$HOME/.config/containers/containers.conf"; exit 1; }
-          printf '[network]\ndefault_subnet_pools = [{"base" = "10.89.0.0/16", "size" = 24}]\n' > "$HOME/.config/containers/containers.conf"
-          podman system migrate
-          systemctl --user enable --now podman.socket podman-restart.service
-          podman network create ci-pool-probe >/dev/null
-          probe="$(podman network inspect ci-pool-probe --format '{{range .Subnets}}{{.Subnet}} {{end}}')"
-          podman network rm ci-pool-probe >/dev/null
-          case "$probe" in 10.89.*) echo "Podman networks come from 10.89.0.0/16 ($probe)" ;; *) echo "FAIL: a new Podman network got $probe, not 10.89.0.0/16"; exit 1 ;; esac
-          DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
-          export DOCKER_HOST
-          echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
-          docker version --format '{{json .Server.Components}}' | jq -e 'any(.[]; .Name == "Podman Engine")' >/dev/null \
-            || { echo "FAIL: the Docker CLI doesn't reach Podman: $(docker version 2>&1 | tail -5)"; exit 1; }
-          while read -r tar img; do
-            podman load -i "$tar"
-            docker image inspect "$img" >/dev/null || { echo "FAIL: $img isn't visible through the compat API after podman load"; podman images; exit 1; }
-          done < "$RUNNER_TEMP/pod-images.txt"
-          podman unshare cat /proc/self/uid_map
-          echo "PASS: rootless Podman $(podman version --format '{{.Client.Version}}') on the user socket"
+        run: bash .github/ci/e2e-podman-install.sh
 
       - name: Podman phase — template sources, /srv/e2e-pod, init --runtime podman
         timeout-minutes: 40
-        run: |
-          set -o pipefail
-          # shellcheck source=/dev/null
-          source "$RUNNER_TEMP/podlib.sh"
-          # The Hub's only template source: echo, folder-writer and scrutiny
-          # as a local source (path, no URL), seeded before the first start.
-          docker volume create --label com.docker.compose.project=portcullis --label com.docker.compose.volume=hub_data portcullis_hub_data >/dev/null
-          docker run --rm -v portcullis_hub_data:/data -v "$PWD/tests/e2e/apps:/src:ro" -v "$RUNNER_TEMP/templates:/tpl:ro" "$ALPINE" sh -c '
-            mkdir -p /data/repos/ci &&
-            cp -r /tpl/scrutiny /src/echo /src/folder-writer /data/repos/ci/ &&
-            printf "sources:\n  - name: ci\n    url: \"\"\n    path: /data/repos/ci\n" > /data/state.yaml &&
-            chown -R 10001:10001 /data && chmod 600 /data/state.yaml'
-          # The fixer's tree: operator-owned, with one host-root child.
-          fs="$(findmnt -no FSTYPE --target /srv)"; [ "$fs" = ext4 ] || { echo "FAIL: /srv is $fs, not ext4"; exit 1; }
-          me="$(id -un)"
-          sudo rm -rf "$E2E_POD"
-          sudo install -d -o "$me" -g "$me" -m 0750 "$E2E_POD" "$E2E_POD/ok" "$E2E_POD/rooted"
-          for f in 1 2 3; do echo "pod $f" > "$E2E_POD/ok/file-$f.txt"; echo "rooted $f" > "$E2E_POD/rooted/file-$f.txt"; done
-          sudo install -d -o root -g root -m 0755 "$E2E_POD/rooted/root-owned"
-          ./portcullis init --runtime podman --non-interactive --domain portcullis.local \
-            --email ci@portcullis.local --dns-provider none --no-config-repo 2>&1 | redact
-          if ! grep -qx 'CONTAINER_RUNTIME=podman' .env || ! grep -qx "PORTCULLIS_ENGINE_SOCKET=$XDG_RUNTIME_DIR/podman/podman.sock" .env; then
-            echo "FAIL: .env lacks CONTAINER_RUNTIME=podman / the rootless socket"; grep -E '^(CONTAINER_RUNTIME|PORTCULLIS_ENGINE_SOCKET)=' .env; exit 1
-          fi
-          status_wait 240
-          jq -c '.runtime' /tmp/status.json | tee -a "$GITHUB_STEP_SUMMARY"
-          # The SELinux overlay's layout is in use (getenforce stub): the CLI's
-          # COMPOSE_FILE has it, the Hub's /project is a tmpfs, the map file
-          # bound into it, the proxies carry label=disable.
-          [ "$(getenforce)" = Enforcing ] || { echo "FAIL: the getenforce stub isn't on PATH"; exit 1; }
-          CF="$(bash -c 'source scripts/lib/common.sh; env_load; runtime_export; printf "%s" "$COMPOSE_FILE"')"
-          case "$CF" in *docker-compose.podman.yml*docker-compose.podman-selinux.yml*) ;; *) echo "FAIL: the CLI's COMPOSE_FILE lacks the podman overlays: $CF"; exit 1 ;; esac
-          # Podman's inspect lists no tmpfs under Mounts: the mount table of
-          # the Hub's own process is the evidence (/project a tmpfs, no bind of
-          # the checkout; the map file bound into it).
-          HUB_CID="$(docker compose ps -q hub)"
-          docker inspect -f '{{json .Mounts}}' "$HUB_CID" | jq -e --arg p "$PWD" '
-              (map(select(.Destination == "/project")) | length == 0)
-              and (map(select(.Source == $p)) | length == 0)
-              and (map(select(.Destination == "/project/group-gate/group-gate-map.conf")) | length == 1)
-              and (map(select(.Destination == "/project/monitoring/textfile")) | length == 1)' >/dev/null \
-            || { echo "FAIL: the Hub's mounts aren't the overlay's (no checkout bind, the map file and monitoring/textfile bound)"; docker inspect -f '{{json .Mounts}}' "$HUB_CID"; exit 1; }
-          HUB_PID="$(docker inspect -f '{{.State.Pid}}' "$HUB_CID")"
-          podman unshare awk '$5 == "/project" { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 1); exit } }' "/proc/$HUB_PID/mountinfo" | grep -x tmpfs >/dev/null \
-            || { echo "FAIL: the Hub's /project is not a tmpfs:"; podman unshare grep ' /project' "/proc/$HUB_PID/mountinfo"; exit 1; }
-          for p in socket-proxy-traefik socket-proxy-hub; do
-            docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$(docker compose ps -q "$p")" | jq -e 'any(.[]?; test("^label[=:]disable$"))' >/dev/null \
-              || { echo "FAIL: $p has no label=disable"; exit 1; }
-          done
-          echo "PASS: the SELinux overlay's layout runs (Hub /project tmpfs + map bind, label=disable on the proxies)"
-          # Local images keep their Dockerfile HEALTHCHECK (podman build
-          # --format docker: the OCI format drops it), and every core
-          # container with a healthcheck (compose or image) reports a health.
-          for df in */Dockerfile; do
-            grep -q '^HEALTHCHECK' "$df" || continue
-            img="portcullis-${df%%/*}"
-            podman image inspect "$img" | jq -e '.[0] | (.Healthcheck // .Config.Healthcheck // null) | .Test | length > 0' >/dev/null \
-              || { echo "FAIL: $img has no Healthcheck (built in OCI format?)"; podman image inspect "$img" | jq '.[0] | {Healthcheck, Config}'; exit 1; }
-            echo "  $img keeps its HEALTHCHECK"
-          done
-          for cid in $(docker compose ps -q); do
-            read -r name hc st < <(docker inspect -f '{{.Name}} {{if .Config.Healthcheck}}{{len .Config.Healthcheck.Test}}{{else}}0{{end}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' "$cid")
-            [ "$hc" = 0 ] || [ "$st" != - ] || { echo "FAIL: ${name#/} has a healthcheck but reports no health"; exit 1; }
-          done
-          echo "PASS: local images keep their HEALTHCHECK; every core container with a healthcheck reports a health"
-          echo "PASS: init --runtime podman; status clean (runtime podman, ports ≥ $(jq .runtime.port_start /tmp/status.json))"
+        run: bash .github/ci/e2e-podman-phase.sh
 
       - name: Every SELinux-overlay bind source exists after a full up (monitoring profile)
         timeout-minutes: 15
@@ -5498,68 +5522,7 @@ jobs:
           echo "PASS: IPAM round-trips, $n pinned addresses, Memory and PidsLimit on every core container"
 
       - name: The socket proxies on the Podman API (libpod and /build denied)
-        run: |
-          tp() { docker compose exec -T traefik wget -q -O /dev/null -S "$@" 2>&1 | grep -o 'HTTP/[0-9.]* [0-9]*' | tail -n1 | cut -d' ' -f2; }
-          [ "$(tp http://socket-proxy-traefik:2375/version)" = 200 ] || { echo "FAIL: traefik proxy /version"; exit 1; }
-          [ "$(tp http://socket-proxy-traefik:2375/containers/json)" = 200 ] || { echo "FAIL: traefik proxy /containers/json"; exit 1; }
-          for denied in /images/json /info /volumes /secrets /swarm /system/df /libpod/info /libpod/play/kube /v5.0.0/libpod/containers/json /build; do
-            [ "$(tp "http://socket-proxy-traefik:2375$denied")" = 403 ] || { echo "FAIL: traefik proxy allowed $denied"; exit 1; }
-          done
-          [ "$(tp --post-data='{}' --header 'Content-Type: application/json' http://socket-proxy-traefik:2375/containers/create)" = 403 ] \
-            || { echo "FAIL: traefik proxy allowed a POST"; exit 1; }
-          # Traversal / encoded paths into libpod (Podman's router isn't
-          # dockerd's): never a 2xx through the proxy (a 403, or a redirect
-          # the proxy then denies).
-          for odd in "/containers/../libpod/info" "/containers/%2e%2e/libpod/info" "/containers%2F..%2Flibpod%2Finfo" "/v1.41/build" "/v5.0.0/libpod/info"; do
-            c="$(tp "http://socket-proxy-traefik:2375$odd")"
-            case "$c" in 2*) echo "FAIL: traefik proxy answered $c for $odd"; exit 1 ;; esac
-          done
-          echo "PASS: socket-proxy-traefik is read-only and minimal (libpod and /build denied)"
-          NET="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$(docker compose ps -q socket-proxy-hub)")"
-          mkdir -p /tmp/hubproj && cat > /tmp/hubproj/compose.yml <<'YML'
-          services:
-            web:
-              image: docker.io/traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44
-              volumes: [data:/data]
-              networks: [portcullis-proxy, default]
-          volumes:
-            data:
-          networks:
-            portcullis-proxy:
-              external: true
-          YML
-          dcli() { docker run --rm --network "$NET" -e DOCKER_HOST=tcp://socket-proxy-hub:2375 -v /tmp/hubproj:/p:ro -w /p \
-                     docker.io/library/docker:29.9.2-cli@sha256:5e6baf67325a79f64ed3bed6863954d5e05d0f3d4e57cbdb14809346814bbfdb "$@"; }
-          dcli docker compose -p ci-hubproxy up -d --pull missing || { docker compose logs --tail=30 socket-proxy-hub; echo "FAIL: compose up through socket-proxy-hub"; exit 1; }
-          dcli docker compose -p ci-hubproxy ps --format json | grep '"State":"running"' >/dev/null || { echo "FAIL: compose ps"; exit 1; }
-          dcli docker compose -p ci-hubproxy logs web >/dev/null || { echo "FAIL: compose logs"; exit 1; }
-          dcli docker compose -p ci-hubproxy restart web || { echo "FAIL: compose restart"; exit 1; }
-          .github/ci/usage-proxy-asserts.sh "$NET" "$(dcli docker compose -p ci-hubproxy ps -q web)" podman
-          dcli docker compose -p ci-hubproxy down -v || { echo "FAIL: compose down -v"; exit 1; }
-          for denied in "docker swarm init" "docker system df" "docker plugin ls" "docker secret ls" "docker node ls"; do
-            # shellcheck disable=SC2086
-            if dcli $denied >/dev/null 2>&1; then echo "FAIL: socket-proxy-hub allowed: $denied"; exit 1; fi
-          done
-          hp() { docker run --rm --network "$NET" --entrypoint wget \
-                   docker.io/library/docker:29.9.2-cli@sha256:5e6baf67325a79f64ed3bed6863954d5e05d0f3d4e57cbdb14809346814bbfdb \
-                   -q -O /dev/null -S "$@" 2>&1 | grep -o 'HTTP/[0-9.]* [0-9]*' | tail -n1 | cut -d' ' -f2; }
-          for odd in "/containers/../libpod/info" "/containers/%2e%2e/libpod/info" "/containers%2F..%2Flibpod%2Finfo" "/v1.41/build" "/v5.0.0/libpod/info"; do
-            c="$(hp "http://socket-proxy-hub:2375$odd")"
-            case "$c" in 2*) echo "FAIL: socket-proxy-hub answered $c for $odd"; exit 1 ;; esac
-          done
-          for denied in /libpod/info /libpod/play/kube /v5.0.0/libpod/containers/json /build; do
-            [ "$(hp "http://socket-proxy-hub:2375$denied")" = 403 ] || { echo "FAIL: socket-proxy-hub allowed GET $denied"; exit 1; }
-            [ "$(hp --post-data='{}' --header 'Content-Type: application/json' "http://socket-proxy-hub:2375$denied")" = 403 ] \
-              || { echo "FAIL: socket-proxy-hub allowed POST $denied"; exit 1; }
-          done
-          # The engine socket: only the two proxies mount it (the user socket).
-          for cid in $(docker compose ps -q); do
-            name="$(docker inspect -f '{{.Name}}' "$cid" | tr -d /)"
-            if docker inspect -f '{{json .Mounts}}' "$cid" | jq -e --arg s "$XDG_RUNTIME_DIR/podman/podman.sock" 'any(.[]; .Source == $s or .Destination == "/var/run/docker.sock")' >/dev/null; then
-              case "$name" in *socket-proxy-traefik*|*socket-proxy-hub*) ;; *) echo "FAIL: $name mounts the engine socket"; exit 1 ;; esac
-            fi
-          done
-          echo "PASS: compose through socket-proxy-hub on Podman; swarm/system/plugins/secrets/nodes, libpod and /build denied; only the proxies mount the engine socket"
+        run: bash .github/ci/e2e-podman-socket-proxies.sh
 
       - name: Traefik's docker provider sees the core routers
         run: |
@@ -5671,77 +5634,7 @@ jobs:
 
       - name: Reboot simulation (user manager and /run/user/<uid> recreated, podman-restart.service)
         timeout-minutes: 10
-        run: |
-          # shellcheck source=/dev/null
-          source "$RUNNER_TEMP/podlib.sh"
-          uid="$(id -u)"
-          before="$(docker compose ps -q | wc -l)"
-          # An enabled app instance must come back too (the Hub sets
-          # restart: always on instance services under podman): folder-writer
-          # from e2e_podman.py, enabled through the Hub's API if it isn't.
-          SECRET="$(grep '^HUB_PROXY_SECRET=' .env | cut -d= -f2-)"; echo "::add-mask::$SECRET"
-          hub() { local m="$1" p="$2"; shift 2
-                  curl -s -X "$m" -H @<(printf 'X-Portcullis-Proxy-Secret: %s\nX-Forwarded-User: admin\n' "$SECRET") \
-                    -H 'Content-Type: application/json' "$@" "$HUB_API$p"; }
-          hubc() { hub "$@" -o /tmp/hub.out -w '%{http_code}'; }
-          # shellcheck source=/dev/null
-          source tests/e2e/hubop.sh
-          APP=portcullis-folder-writer
-          app_ids() { docker ps -q --filter "label=com.docker.compose.project=$APP"; }
-          if [ -z "$(app_ids)" ]; then
-            if ! hub GET /api/instances | jq -e 'any(.[]; .id == "folder-writer")' >/dev/null; then
-              hubop POST /api/instances -d '{"template":"folder-writer","id":"folder-writer","label":"Folder Writer"}' || exit 1
-            fi
-            HUBOP_TIMEOUT=900 hubop POST /api/templates/enable -d '{"id":"folder-writer"}' || exit 1
-          fi
-          app_before="$(app_ids | wc -l)"
-          [ "$app_before" -gt 0 ] || { echo "FAIL: no running container of $APP before the reboot"; exit 1; }
-          # shellcheck disable=SC2046  # one id per word
-          docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' $(app_ids) | awk '$2 != "always" { print; bad = 1 } END { exit bad }' \
-            || { echo "FAIL: $APP containers without restart: always (the Hub must set it under podman)"; exit 1; }
-          # shellcheck disable=SC2046  # one id per word
-          docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' $(docker compose ps -q) | awk '$2 != "always" { print; bad = 1 } END { exit bad }' \
-            || { echo "FAIL: core containers without restart: always (podman-restart.service starts only those)"; exit 1; }
-          # A reboot: everything of this user stops and /run/user/<uid> is a
-          # fresh tmpfs. Restarting user@ alone keeps the old runtime dir with
-          # a stale rootless pause-process record, which no real boot has.
-          echo "Before: this user's podman processes and their user namespaces:"; podns
-          sudo systemctl stop "user@$uid.service"
-          # Nothing of this user survives a reboot. The runner's own podman
-          # CLI calls (outside the user manager) leave a pause process and
-          # can leave pasta / rootlessport / conmon / aardvark-dns holding
-          # the old user namespace: kill every one, then make sure none is
-          # left (the job's own bash and the runner are not podman processes).
-          for _ in 1 2 3; do
-            pkill -KILL -u "$uid" -f '(^|/)(podman|conmon|pasta|pasta\.avx2|catatonit|rootlessport|aardvark-dns|netavark)( |$)' || true
-            sleep 1
-          done
-          if pgrep -u "$uid" -f '(^|/)(podman|conmon|pasta|pasta\.avx2|catatonit|rootlessport|aardvark-dns|netavark)( |$)' >/dev/null; then
-            echo "FAIL: podman processes of $uid survived the simulated shutdown:"; podns; exit 1
-          fi
-          sudo systemctl stop "user-runtime-dir@$uid.service" \
-            || { echo "FAIL: /run/user/$uid can't be unmounted"; sudo fuser -vm "/run/user/$uid" || true; exit 1; }
-          [ ! -e "/run/user/$uid/podman" ] || { echo "FAIL: /run/user/$uid survived"; exit 1; }
-          sudo systemctl start "user@$uid.service"
-          for _ in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ] && break; sleep 1; done
-          systemctl --user is-active podman-restart.service || { systemctl --user status podman-restart.service --no-pager || true; }
-          status_wait 180
-          echo "After: this user's podman processes and their user namespaces (one tree expected):"; podns
-          after="$(docker compose ps -q | wc -l)"
-          [ "$after" = "$before" ] || { echo "FAIL: $before core containers before, $after after"; exit 1; }
-          # The instance: the same number of containers running, none unhealthy.
-          for i in $(seq 1 36); do
-            n=0 bad=""
-            for c in $(app_ids); do
-              st="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$c")"
-              case "$st" in "running healthy"|"running none") n=$((n + 1)) ;; *) bad="$bad $c($st)" ;; esac
-            done
-            [ "$n" = "$app_before" ] && [ -z "$bad" ] && break
-            [ "$i" -eq 36 ] && { echo "FAIL: $APP after the reboot: $n of $app_before running and healthy$bad"; docker ps -a --filter "label=com.docker.compose.project=$APP"; exit 1; }
-            sleep 5
-          done
-          echo "PASS: $APP's $app_before containers (restart: always) came back running and healthy"
-          echo "PASS: after a simulated reboot (user manager and /run/user/$uid recreated), podman-restart.service brought every container back; status clean"
+        run: bash .github/ci/e2e-podman-reboot.sh
 
       - name: Docker → Podman round trip (restore the Docker phase's backup)
         timeout-minutes: 40
@@ -5944,7 +5837,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -5984,7 +5877,7 @@ jobs:
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r group-gate/requirements.txt
+          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           sudo /tmp/e2e-venv/bin/playwright install-deps chromium
           /tmp/e2e-venv/bin/playwright install chromium
           sudo apt-get install -y -qq libnss3-tools >/dev/null
@@ -6194,7 +6087,7 @@ jobs:
           load: true
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=group-gate
+          cache-from: type=gha,scope=group-gate-rust-${{ hashFiles('group-gate/Cargo.lock') }}
           cache-to: ""
       - name: Build the domains service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
@@ -6271,8 +6164,8 @@ jobs:
         run: |
           python3 -m venv /tmp/e2e-venv
           /tmp/e2e-venv/bin/pip install --quiet -r tests/e2e/requirements.txt
-          # cryptography (X25519 keys), from group-gate's hashed pins.
-          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r group-gate/requirements.txt
+          # cryptography (X25519 keys), hashed pins (tests/e2e/requirements-signin.txt).
+          /tmp/e2e-venv/bin/pip install --quiet --require-hashes --only-binary=:all: -r tests/e2e/requirements-signin.txt
           sudo /tmp/e2e-venv/bin/playwright install-deps chromium
           /tmp/e2e-venv/bin/playwright install chromium
           sudo apt-get install -y -qq libnss3-tools >/dev/null
@@ -6711,13 +6604,13 @@ jobs:
           [ -z "$miss" ] || { echo "::error::runner=ec2 needs the repository secrets:$miss (docs/operations/testing.md \"EC2 runners\")"; exit 1; }
       - name: A short-lived installation token of the runner App (Administration write)
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
           permission-administration: write
       - name: AWS credentials (GitHub OIDC, no keys)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
           aws-region: ${{ env.EC2_REGION }}
@@ -6907,7 +6800,7 @@ jobs:
         with:
           sparse-checkout: .github/ci/ec2-runner/
       - name: AWS credentials (GitHub OIDC, no keys)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_EC2_ROLE_ARN }}
           aws-region: ${{ env.EC2_REGION }}
@@ -6920,7 +6813,7 @@ jobs:
         run: AWS_REGION="$EC2_REGION" bash .github/ci/ec2-runner/reap.sh run "$RUN"
       - name: A short-lived installation token of the runner App
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
@@ -7035,7 +6928,7 @@ jobs:
         run: bash .github/ci/e2e-ha-vm-golden.sh tools
       - name: AWS credentials for the golden restore (GitHub OIDC, no keys)
         if: env.E2E_HA_VM_BASE == 'golden'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
           aws-region: us-west-2
@@ -7098,7 +6991,7 @@ jobs:
       # session taken before it.
       - name: AWS credentials for the golden save (GitHub OIDC, no keys)
         if: env.E2E_HA_VM_BASE == 'refresh'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_CI_HA_VM_ROLE_ARN }}
           aws-region: us-west-2

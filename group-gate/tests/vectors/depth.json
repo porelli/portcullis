@@ -1,0 +1,1754 @@
+{
+  "contexts": {
+    "handler": {
+      "invalid": [
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_text",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_text",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_text",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_text",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_text",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_text",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_text",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_text",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_pairs",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_pairs",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_pairs",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_pairs",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_bytes",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_bytes",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_bytes",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_bytes",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 132 (char 131)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 133 (char 132)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 134 (char 133)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4101 (char 4100)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4102 (char 4101)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4103 (char 4102)"
+          },
+          "parser": "jwt",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "127": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 258 (char 257)",
+            "128": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 260 (char 259)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8194 (char 8193)",
+            "4096": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8196 (char 8195)",
+            "4097": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8198 (char 8197)"
+          },
+          "parser": "jwt",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 132 (char 131)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 133 (char 132)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 134 (char 133)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4101 (char 4100)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4102 (char 4101)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4103 (char 4102)"
+          },
+          "parser": "jwt",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 141 (char 140)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 142 (char 141)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 143 (char 142)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4110 (char 4109)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4111 (char 4110)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4112 (char 4111)"
+          },
+          "parser": "jwt",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 757 (char 756)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 763 (char 762)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "jwt",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 882 (char 881)",
+            "127": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 889 (char 888)",
+            "128": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 896 (char 895)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28665 (char 28664)",
+            "4096": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28672 (char 28671)",
+            "4097": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28679 (char 28678)"
+          },
+          "parser": "jwt",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 757 (char 756)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 763 (char 762)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "jwt",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 761 (char 760)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 767 (char 766)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "jwt",
+          "shape": "in_object_value"
+        }
+      ],
+      "valid": [
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_text"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_text"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_pairs"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_pairs"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_bytes"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_bytes"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "jwt"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "jwt"
+        }
+      ]
+    },
+    "main": {
+      "invalid": [
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_text",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_text",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_text",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_text",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_text",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_text",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_text",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_text",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_pairs",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_pairs",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_pairs",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_pairs",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_bytes",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_bytes",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_bytes",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_bytes",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 132 (char 131)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 133 (char 132)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 134 (char 133)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4101 (char 4100)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4102 (char 4101)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4103 (char 4102)"
+          },
+          "parser": "jwt",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "127": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 258 (char 257)",
+            "128": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 260 (char 259)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8194 (char 8193)",
+            "4096": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8196 (char 8195)",
+            "4097": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8198 (char 8197)"
+          },
+          "parser": "jwt",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 132 (char 131)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 133 (char 132)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 134 (char 133)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4101 (char 4100)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4102 (char 4101)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4103 (char 4102)"
+          },
+          "parser": "jwt",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 141 (char 140)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 142 (char 141)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 143 (char 142)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4110 (char 4109)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4111 (char 4110)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4112 (char 4111)"
+          },
+          "parser": "jwt",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 757 (char 756)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 763 (char 762)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "jwt",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 882 (char 881)",
+            "127": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 889 (char 888)",
+            "128": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 896 (char 895)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28665 (char 28664)",
+            "4096": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28672 (char 28671)",
+            "4097": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28679 (char 28678)"
+          },
+          "parser": "jwt",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 757 (char 756)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 763 (char 762)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "jwt",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 761 (char 760)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 767 (char 766)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "jwt",
+          "shape": "in_object_value"
+        }
+      ],
+      "valid": [
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_text"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_text"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_pairs"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_pairs"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_bytes"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_bytes"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "jwt"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "jwt"
+        }
+      ]
+    },
+    "thread": {
+      "invalid": [
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_text",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_text",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_text",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_text",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_text",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_text",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_text",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_text",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_pairs",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_pairs",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_pairs",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_pairs",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_pairs",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_bytes",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 252 (char 251)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 254 (char 253)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 8190 (char 8189)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 8192 (char 8191)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 8194 (char 8193)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 127 (char 126)",
+            "127": "value_error: Expecting value: line 1 column 128 (char 127)",
+            "128": "value_error: Expecting value: line 1 column 129 (char 128)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4096 (char 4095)",
+            "4096": "value_error: Expecting value: line 1 column 4097 (char 4096)",
+            "4097": "value_error: Expecting value: line 1 column 4098 (char 4097)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 136 (char 135)",
+            "127": "value_error: Expecting value: line 1 column 137 (char 136)",
+            "128": "value_error: Expecting value: line 1 column 138 (char 137)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 4105 (char 4104)",
+            "4096": "value_error: Expecting value: line 1 column 4106 (char 4105)",
+            "4097": "value_error: Expecting value: line 1 column 4107 (char 4106)"
+          },
+          "parser": "json_bytes",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_bytes",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting ',' delimiter: line 1 column 883 (char 882)",
+            "127": "value_error: Expecting ',' delimiter: line 1 column 890 (char 889)",
+            "128": "value_error: Expecting ',' delimiter: line 1 column 897 (char 896)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting ',' delimiter: line 1 column 28666 (char 28665)",
+            "4096": "value_error: Expecting ',' delimiter: line 1 column 28673 (char 28672)",
+            "4097": "value_error: Expecting ',' delimiter: line 1 column 28680 (char 28679)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 757 (char 756)",
+            "127": "value_error: Expecting value: line 1 column 763 (char 762)",
+            "128": "value_error: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "value_error: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "value_error: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "json_bytes",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "value_error: Expecting value: line 1 column 761 (char 760)",
+            "127": "value_error: Expecting value: line 1 column 767 (char 766)",
+            "128": "value_error: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "value_error: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "value_error: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "value_error: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "json_bytes",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 132 (char 131)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 133 (char 132)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 134 (char 133)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4101 (char 4100)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4102 (char 4101)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4103 (char 4102)"
+          },
+          "parser": "jwt",
+          "shape": "truncated"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 256 (char 255)",
+            "127": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 258 (char 257)",
+            "128": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 260 (char 259)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8194 (char 8193)",
+            "4096": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8196 (char 8195)",
+            "4097": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 8198 (char 8197)"
+          },
+          "parser": "jwt",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 132 (char 131)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 133 (char 132)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 134 (char 133)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4101 (char 4100)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4102 (char 4101)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4103 (char 4102)"
+          },
+          "parser": "jwt",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 141 (char 140)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 142 (char 141)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 143 (char 142)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 4110 (char 4109)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 4111 (char 4110)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 4112 (char 4111)"
+          },
+          "parser": "jwt",
+          "shape": "in_object_value"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 757 (char 756)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 763 (char 762)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "jwt",
+          "shape": "truncated"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 882 (char 881)",
+            "127": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 889 (char 888)",
+            "128": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 896 (char 895)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28665 (char 28664)",
+            "4096": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28672 (char 28671)",
+            "4097": "decode_error: Invalid payload string: Expecting ',' delimiter: line 1 column 28679 (char 28678)"
+          },
+          "parser": "jwt",
+          "shape": "bad_tail"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 757 (char 756)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 763 (char 762)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 769 (char 768)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24571 (char 24570)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24577 (char 24576)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24583 (char 24582)"
+          },
+          "parser": "jwt",
+          "shape": "bad_token"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "decode_error: Invalid payload string: Expecting value: line 1 column 761 (char 760)",
+            "127": "decode_error: Invalid payload string: Expecting value: line 1 column 767 (char 766)",
+            "128": "decode_error: Invalid payload string: Expecting value: line 1 column 773 (char 772)",
+            "30000": "recursion",
+            "4095": "decode_error: Invalid payload string: Expecting value: line 1 column 24575 (char 24574)",
+            "4096": "decode_error: Invalid payload string: Expecting value: line 1 column 24581 (char 24580)",
+            "4097": "decode_error: Invalid payload string: Expecting value: line 1 column 24587 (char 24586)"
+          },
+          "parser": "jwt",
+          "shape": "in_object_value"
+        }
+      ],
+      "valid": [
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_text"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_text"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_pairs"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_pairs"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_bytes"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "json_bytes"
+        },
+        {
+          "doc": "array",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "jwt"
+        },
+        {
+          "doc": "object",
+          "outcomes": {
+            "126": "reads",
+            "127": "reads",
+            "128": "reads",
+            "30000": "recursion",
+            "4095": "reads",
+            "4096": "reads",
+            "4097": "reads"
+          },
+          "parser": "jwt"
+        }
+      ]
+    }
+  },
+  "far": 30000,
+  "portal": [
+    {
+      "depth": 126,
+      "outcome": "apps: 1",
+      "valid": true
+    },
+    {
+      "depth": 127,
+      "outcome": "apps: 1",
+      "valid": true
+    },
+    {
+      "depth": 128,
+      "outcome": "apps: 1",
+      "valid": true
+    },
+    {
+      "depth": 4095,
+      "outcome": "apps: 1",
+      "valid": true
+    },
+    {
+      "depth": 4096,
+      "outcome": "apps: 1",
+      "valid": true
+    },
+    {
+      "depth": 4097,
+      "outcome": "apps: 1",
+      "valid": true
+    },
+    {
+      "depth": 30000,
+      "outcome": "recursion",
+      "valid": true
+    },
+    {
+      "depth": 126,
+      "outcome": "none",
+      "valid": false
+    },
+    {
+      "depth": 127,
+      "outcome": "none",
+      "valid": false
+    },
+    {
+      "depth": 128,
+      "outcome": "none",
+      "valid": false
+    },
+    {
+      "depth": 4095,
+      "outcome": "none",
+      "valid": false
+    },
+    {
+      "depth": 4096,
+      "outcome": "none",
+      "valid": false
+    },
+    {
+      "depth": 4097,
+      "outcome": "none",
+      "valid": false
+    },
+    {
+      "depth": 30000,
+      "outcome": "recursion",
+      "valid": false
+    }
+  ],
+  "python_min_limit": 5120,
+  "rust_max_depth": 127,
+  "rust_nesting_floor": 4096
+}

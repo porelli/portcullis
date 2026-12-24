@@ -1,0 +1,8 @@
+# The pyca/cryptography release vendor/cryptography-x509 is the crate of,
+# and its sdist's sha256 (PyPI). Only tests/lockstep.rs reads this file:
+# no Dependabot entry and no venv installs from it, so a bump of another
+# file's cryptography (the e2e venvs' tests/e2e/requirements-signin.txt)
+# never fails group-gate. It moves only with a re-vendor (PORTING.md
+# "Re-vendoring cryptography-x509").
+cryptography==51.0.1
+sdist-sha256=1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483

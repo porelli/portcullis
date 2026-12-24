@@ -189,14 +189,14 @@ All guides are on the [documentation site](https://porelli.github.io/portcullis-
 ├── CHANGELOG.md                    # Keep a Changelog; releases are vX.Y.Z tags (release.yml)
 ├── scripts/lib/                    # CLI libraries, one per area (vault, pki, certs, keycloak, ...)
 ├── group-gate/
-│   ├── group-gate.py               # Per-subdomain group / path / policy / revocation gate
-│   ├── Dockerfile                  # Image portcullis-group-gate (pinned python base)
-│   ├── requirements.txt            # cryptography, PyJWT (pinned with hashes)
+│   ├── src/                        # Per-subdomain group / path / policy / revocation gate (Rust)
+│   ├── Dockerfile                  # Image portcullis-group-gate (static binary in scratch)
+│   ├── Cargo.toml, Cargo.lock      # Pinned Rust dependencies (+ vendor/cryptography-x509)
 │   └── group-gate-map.conf         # Core subdomain → required LLDAP group
 ├── templates/                      # Hub-generated copies of enabled app templates (gitignored)
 ├── vault/                          # Vault server config (raft), auto-unseal entrypoint, enroll policy
 ├── secrets/                        # Vault root token, unseal key, enroll AppRole creds (gitignored, 0700)
-├── tests/                          # Unit tests (CLI, shell libs, group-gate); e2e/ browser login test (CI)
+├── tests/                          # Unit tests (CLI, shell libs); e2e/ browser login test (CI)
 ├── enroll/                         # Setup links + certificate issuing for the Hub (Go)
 │   ├── main.go
 │   ├── Dockerfile

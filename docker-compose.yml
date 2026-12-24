@@ -150,7 +150,7 @@ services:
   # Read-only Docker API for Traefik's docker provider: containers,
   # networks, events, version (+ /_ping). No writes (POST=0).
   socket-proxy-traefik:
-    image: ghcr.io/linuxserver/socket-proxy:3.4.9@sha256:0d164a964d46a6981b97fd82809175f7348720f43db7b54856aebbfbfb3c35f2
+    image: ghcr.io/linuxserver/socket-proxy:3.4.10@sha256:3089d0e7650e5dc15c1188c4a76424c6b940a99d3023cc1454c975d329e7cccd
     <<: *hardening
     # HAProxy runs as root (the socket is root:docker) and chroots to "/".
     cap_add: [SYS_CHROOT]
@@ -191,7 +191,7 @@ services:
   # /containers/{id}/archive) is allowed (ALLOW_ARCHIVE): the Hub's instance
   # backups / restores copy volume data through never-started helpers.
   socket-proxy-hub:
-    image: ghcr.io/linuxserver/socket-proxy:3.4.9@sha256:0d164a964d46a6981b97fd82809175f7348720f43db7b54856aebbfbfb3c35f2
+    image: ghcr.io/linuxserver/socket-proxy:3.4.10@sha256:3089d0e7650e5dc15c1188c4a76424c6b940a99d3023cc1454c975d329e7cccd
     <<: *hardening
     cap_add: [SYS_CHROOT]
     read_only: true
@@ -231,7 +231,7 @@ services:
     restart: unless-stopped
 
   traefik:
-    image: docker.io/library/traefik:v3.8.1@sha256:e7db1d52872c35deece0a5094549bd49ff8f63f940b88b92b9fc6a48a80c729a
+    image: docker.io/library/traefik:v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968
     <<: *hardening
     # Runs as root (binds :80/:443, owns the ACME volume) but with no
     # capability except binding low ports; root without CAP_DAC_OVERRIDE
@@ -394,7 +394,7 @@ services:
     restart: unless-stopped
 
   postgres:
-    image: docker.io/library/postgres:19.0-alpine3.24@sha256:49d9f0e13889c07cc04f112a627f3a8804eaf61a01048f646de94e54eca54a04
+    image: docker.io/library/postgres:19.0-alpine3.24@sha256:aa5f1dbf672ed8bedc75f350272ce9614808adb0891aeed17ddcc7178b210cb4
     <<: *hardening
     # The image's postgres user. /var/lib/postgresql is postgres-owned in
     # the image, so a fresh volume inherits it and the entrypoint needs no
@@ -917,9 +917,10 @@ services:
         condition: service_healthy
 
   group-gate:
-    # Built locally like enroll: pinned python base + group-gate/requirements.txt
-    # (pip --require-hashes) + the script. Named so ./portcullis backup can run
-    # its SQLite helpers in it (scripts/lib/backup.sh).
+    # Built locally like enroll: the Rust gate (pinned rust builder,
+    # cargo build --locked) as one static binary in a scratch image — no
+    # shell, no python3: nothing but /usr/local/bin/group-gate is ever run
+    # in it (the CLI's Python helpers use the pyhelper image).
     build:
       context: ./group-gate
     image: portcullis-group-gate
@@ -1001,8 +1002,9 @@ services:
     networks:
       - portcullis
     healthcheck:
-      # One CMD-SHELL string (Podman re-splits CMD arguments on whitespace).
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)\""]
+      # The binary's own probe (the scratch image has no shell): GET
+      # http://127.0.0.1:8080/healthz, 3 s timeout, exit 0 on 200.
+      test: ["CMD", "/usr/local/bin/group-gate", "healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -1523,6 +1525,27 @@ services:
     healthcheck:
       disable: true
     networks: [domains-egress]
+    mem_limit: 128m
+    pids_limit: 64
+
+  # The CLI's Python helpers' image (pyhelper/Dockerfile: the pinned python
+  # base, the standard library only). ./portcullis backup / restore / verify
+  # run their SQLite helpers as `docker run <this image> python3 -c ...`
+  # with the volume at /vol under its owner's uid (scripts/lib/backup.sh
+  # _py_image); on Kubernetes the helper pods run it (ghcr.io's
+  # portcullis-pyhelper). Declared for its build and image name; never
+  # started by `up` (profile tools), no network, no volumes.
+  pyhelper:
+    build:
+      context: ./pyhelper
+    image: portcullis-pyhelper
+    profiles: [tools]
+    <<: *hardening
+    read_only: true
+    user: "65534:65534"
+    network_mode: none
+    tmpfs:
+      - /tmp
     mem_limit: 128m
     pids_limit: 64
 

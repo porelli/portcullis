@@ -65,14 +65,15 @@ _BACKUP_CFG=""
 _RESTIC_MOUNTS=()
 
 # The python helpers mount a volume at BACKUP_PY_MOUNT, a path the
-# group-gate image does NOT have: Docker copies an image's mountpoint owner
-# and mode onto an EMPTY named volume at every mount (its /data is
-# 10003:10001 0750), which turned an empty domains_data into group-gate's
-# and locked the domains service (uid 10004) out of it (test server,
-# 2026-11-13). Nothing at the path, nothing copied, on either runtime.
+# pyhelper image does NOT have: Docker copies an image's mountpoint owner
+# and mode onto an EMPTY named volume at every mount (group-gate's /data,
+# 10003:10001 0750, turned an empty domains_data into group-gate's and
+# locked the domains service (uid 10004) out of it when the helpers ran in
+# that image: test server, 2026-11-13). Nothing at the path, nothing
+# copied, on either runtime (pyhelper/Dockerfile has no /data, no /vol).
 BACKUP_PY_MOUNT="/vol"
 
-# Runs inside group-gate's (locally built) python image, as the volume owner:
+# Runs inside the (locally built) pyhelper image, as the volume owner:
 # the volume (BACKUP_PY_MOUNT) → gzipped tar on stdout; SQLite files via the
 # online backup API.
 read -r -d '' _BACKUP_PY_SNAPSHOT <<'PY' || true
@@ -188,31 +189,35 @@ _volume_name() { printf '%s' "$_BACKUP_CFG" | jq -r --arg v "$1" '.volumes[$v].n
 # runs as group-gate (10003:10001, the volume root's owner), no capability.
 _RESTORE_CRL_STATE_WARN="group-gate's CRL order state was not deleted everywhere (above): until it is, group-gate may refuse the restored Vault's revocation lists (\"older CRL number\" in its log) and certificates may not count"
 _restore_drop_crl_state() {
-  local full err ctr
+  local full err ctr hint
   _rt_docker_only
   full="$(_volume_name group_gate_data)"
   [ -n "$full" ] || return 0
   ctr="$(_project_name)-group-gate-1"
+  # The manual removal: the same helper on the volume (the gate's scratch
+  # image has no rm, so nothing is exec'd into it), then the gate restarted.
+  hint="docker run --rm --network none --user $CT_UID_GROUP_GATE:$CT_UID_HUB --cap-drop ALL -v $full:/data $PORTCULLIS_HELPER_IMAGE rm -f /data/crl-order.json /data/crl-order.json.tmp && docker restart $ctr"
   if ! err="$(docker volume inspect "$full" 2>&1 >/dev/null)"; then
     case "$err" in *[Nn]"o such volume"*) return 0 ;; esac
-    warn "cannot check the volume $full ($err): /data/crl-order.json there was not deleted. Once group-gate runs: docker exec $ctr rm -f /data/crl-order.json && docker restart $ctr"
+    warn "cannot check the volume $full ($err): /data/crl-order.json there was not deleted. Once Docker answers: $hint"
     return 1
   fi
   ct_run --rm --network none --user "$CT_UID_GROUP_GATE:$CT_UID_HUB" --cap-drop ALL -v "$full:/data" "$PORTCULLIS_HELPER_IMAGE" \
     rm -f /data/crl-order.json /data/crl-order.json.tmp && return 0
-  warn "could not delete /data/crl-order.json in the volume $full. Once group-gate runs: docker exec $ctr rm -f /data/crl-order.json && docker restart $ctr"
+  warn "could not delete /data/crl-order.json in the volume $full. Delete it by hand: $hint"
   return 1
 }
 _svc_image() { printf '%s' "$_BACKUP_CFG" | jq -r --arg s "$1" '.services[$s].image // empty'; }
-# _py_image — group-gate's image (python3 for the SQLite helpers), built
-# first if this host does not have it yet (e.g. verify before the first `up`).
+# _py_image — the pyhelper image (python3 for the SQLite helpers; compose
+# service pyhelper, profile tools), built first if this host does not have
+# it yet (e.g. verify before the first `up`).
 _py_image() {
   local img
   _rt_docker_only
-  img="$(_svc_image group-gate)"
-  [ -n "$img" ] || fail "group-gate has no image name in the compose config"
-  docker image inspect "$img" >/dev/null 2>&1 || runtime_build_service group-gate >&2 \
-    || fail "cannot build the group-gate image ($img)"
+  img="$(_svc_image pyhelper)"
+  [ -n "$img" ] || fail "pyhelper has no image name in the compose config"
+  docker image inspect "$img" >/dev/null 2>&1 || runtime_build_service pyhelper >&2 \
+    || fail "cannot build the pyhelper image ($img)"
   printf '%s' "$img"
 }
 _project_name() { printf '%s' "$_BACKUP_CFG" | jq -r '.name // "portcullis"'; }

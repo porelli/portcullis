@@ -1,0 +1,104 @@
+# cargo-fuzz targets for group-gate's attacker-facing parsers
+# (group-gate/SECURITY.md "Fuzzing"). Its own workspace and Cargo.lock;
+# built only by `cargo +<nightly> fuzz` (the pinned nightly and cargo-fuzz:
+# .github/ci/rust-tools.env). The harness itself, src/harness.rs, is also
+# compiled on stable by ../tests/fuzz_regressions.rs, which replays the
+# seeds and the regressions on every `cargo test`.
+[package]
+name = "group_gate_fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+# test-hooks: the harness builds a CRL cache that is ready (no fetch). Fuzz
+# builds always run with debug assertions (`cargo fuzz … -a`), which the
+# feature needs (src/lib.rs refuses it in an optimised build without them).
+group_gate = { path = "..", features = ["test-hooks"] }
+
+[dev-dependencies]
+# Never built by `cargo fuzz` (no fuzz target uses it): only so this lock
+# holds the versions the crate's tests take through scraper (syn 2 beside
+# the shipped crate's syn 3), which `rust-hardening.sh locks` requires.
+scraper = { version = "=0.29.0", default-features = false }
+
+[lib]
+path = "src/lib.rs"
+test = false
+doc = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "client_cert"
+path = "fuzz_targets/client_cert.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509_der"
+path = "fuzz_targets/x509_der.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token"
+path = "fuzz_targets/token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_path"
+path = "fuzz_targets/request_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "public_guard"
+path = "fuzz_targets/public_guard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rules"
+path = "fuzz_targets/rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_docs"
+path = "fuzz_targets/json_docs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_response"
+path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decide"
+path = "fuzz_targets/decide.rs"
+test = false
+doc = false
+bench = false

@@ -201,6 +201,7 @@ from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_login as base  # noqa: E402  (passkey_flow, shot, on_login_pages)
+import pagecheck  # noqa: E402  (check_page: group-gate's needs-stronger page)
 import scenarios  # noqa: E402  (E2E_SCENARIOS: single-scenario reruns)
 
 DOMAIN = os.environ["E2E_DOMAIN"]
@@ -1074,7 +1075,7 @@ def main() -> int:
             try:
                 base.setup_link_signin(page, invite("admin", "portal"), who="admin", mint=lambda: invite("admin", "portal"),
                                        until=PORTAL, label="admin", expect_stepups=1)
-                assert "Signed in as <strong>admin</strong>" in page.content()
+                assert "Signed in as <b>admin</b>" in page.content()
                 state["admin_creds"] = key.credentials()
             finally:
                 ctx.close()
@@ -1114,11 +1115,13 @@ def main() -> int:
                 assert key.asserted == 1, f"{key.asserted} assertions for sam's sign-in"
                 amr = token_claims(page).get("amr") or []
                 assert "spk" in amr and "inv" not in amr and "hwk" not in amr, amr
+                pagecheck._install_console_listener(page)  # before the load: its console is all recorded
                 resp = page.reload(wait_until="domcontentloaded")
                 base.shot(page, "sam-hub-needs-stronger")
                 assert resp and resp.status == 403, f"hub.<d>: HTTP {resp and resp.status}"
                 assert page.locator("#needs-stronger").count() == 1, body(page)[:300]
                 assert page.locator("#stepup-continue").count() == 0, "a step-up the synced key can't complete"
+                pagecheck.check_page(page, "gate-needs-stronger-passkey", gate=True, expect_status=403)
             except Exception:
                 ctx.close()
                 raise
@@ -1511,10 +1514,12 @@ def main() -> int:
                 amr = token_claims(page).get("amr") or []
                 assert "pwd" in amr, amr
                 wait_people("pat", ["password"])
+                pagecheck._install_console_listener(page)  # before the load: its console is all recorded
                 resp = goto(page, PEOPLE + "/")
                 base.shot(page, "pat-people-needs-stronger")
                 assert resp and resp.status == 403, f"people.<d>: HTTP {resp and resp.status}"
                 assert page.locator("#needs-stronger").count() == 1, body(page)[:300]
+                pagecheck.check_page(page, "gate-needs-stronger-password", gate=True, expect_status=403)
             finally:
                 ctx.close()
         check("password_on_basic_app: password on — a password sign-in opens a Basic app; people.<d> (Strong) "
@@ -1553,7 +1558,7 @@ def main() -> int:
             try:
                 goto(page, PORTAL)
                 base.passkey_flow(page, until=PORTAL, label="admin-after", expect_stepups=0)
-                assert "Signed in as <strong>admin</strong>" in page.content()
+                assert "Signed in as <b>admin</b>" in page.content()
                 assert key.asserted >= 1
             finally:
                 ctx.close()
@@ -2601,6 +2606,8 @@ def main() -> int:
                 f"fresh-auth while impersonating: HTTP {resp and resp.status} {body(page)[:200]!r}"
             text = page.inner_text("#portcullis-impersonation-banner")
             assert IMP_BANNER in text and "min left" in text, text
+            assert page.locator("body > #portcullis-impersonation-banner").count() == 1, \
+                "banner must be a direct child of body"
             assert page.locator("#portcullis-impersonation-stop-banner, #portcullis-impersonation-stop").count() >= 1
             assert rd.code() is None, "fresh-auth issued a code while impersonating"
             print(f"    banners checked {imp_elapsed(imp['doc']['id'])}", flush=True)
@@ -2794,7 +2801,7 @@ def main() -> int:
                     c = token_claims(page)
                     assert c.get("preferred_username") == "root" and "act" not in c and "pc_imp" not in c, \
                         f"after Stop: {c.get('preferred_username')} act {c.get('act')} pc_imp {c.get('pc_imp')}"
-                    assert "Signed in as <strong>root</strong>" in page.content(), text[:200]
+                    assert "Signed in as <b>root</b>" in page.content(), text[:200]
                 until("alice's impersonated Keycloak session gone", lambda: no_imp_session("alice", imp["sids"]), 20, every=2)
                 code, _ = raw_request(f"echo-std.{DOMAIN}", "/", f"_oauth2_proxy={old}")
                 print(f"    the old _oauth2_proxy cookie on echo-std after Stop: HTTP {code}", flush=True)
@@ -2898,9 +2905,9 @@ def main() -> int:
                         return False
                     return page.url == PORTAL and "Signed in as" in body(page)
                 until("the portal as alice", at_portal, 60, every=1)
-                bar = page.locator(".pn-bar")
+                bar = page.locator("header.pc-top .pc-who")
                 assert "Signed in as alice" in bar.inner_text(), bar.inner_text()
-                assert page.locator("form.pn-signout[method=post][enctype='text/plain'] #pn-sign-out").count() == 1
+                assert page.locator("header.pc-top form[method=post][enctype='text/plain'] #pn-sign-out").count() == 1
                 base.shot(page, "sign-out-bar-portal")
                 mine = session_ids("alice") - before
                 assert mine, "no new Keycloak session for alice"

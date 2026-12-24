@@ -1,0 +1,94 @@
+[package]
+name = "group_gate"
+version = "0.1.0"
+edition = "2021"
+# Ours, never published (deny.toml: [licenses.private] ignores its license).
+publish = false
+
+[[bin]]
+name = "group-gate"
+path = "src/main.rs"
+
+[dependencies]
+regex = "1.13.2"
+# Policy / config JSON is parsed by src/pyjson.rs only (Python json.loads
+# semantics, its own value type); serde_json serves tests and output.
+# preserve_order: object keys iterate in document order (test vectors).
+# Never enable a feature that gives keys or values a special meaning
+# (arbitrary_precision, raw_value): see src/pyjson.rs. float_roundtrip:
+# a recorded float (repr) parses back to the same f64 (the replay's clocks).
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
+# Certificates and CRLs (src/x509.rs): parsed with pyca/cryptography's own
+# ASN.1 definitions (vendor/cryptography-x509, see its Cargo.toml) on the
+# asn1 / pem versions cryptography 51.0.1 locks; leaf signatures verified
+# with ring.
+asn1 = { version = "=0.25.1", default-features = false }
+cryptography-x509 = { path = "vendor/cryptography-x509" }
+pem = { version = "=4.0.0", default-features = false }
+ring = "0.17.14"
+num-bigint = "0.5.1"
+# Checked numeric conversions (ToPrimitive: to_f64 / to_i64) in place of
+# `as` casts, which the lints refuse (clippy::as_conversions).
+num-traits = "0.2.19"
+# The CRL fetch (src/crl.rs): plain http:// only (ruling R9).
+tokio = { version = "1.52.1", features = ["rt", "net", "time", "sync", "macros"] }
+# The gate port (src/server.rs): HTTP/1.1 only (ruling R6).
+hyper = { version = "1.12.0", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1"
+# The opened log (src/opened_log.rs): openat / unlinkat / fstatat relative
+# to the directory's descriptor, as group-gate.py's dir_fd calls, without
+# unsafe code (the crate forbids it).
+rustix = { version = "1.1.6", features = ["fs", "std"] }
+
+[features]
+# Test-only hooks (CrlCache::with_states); refused in release builds (lib.rs).
+test-hooks = []
+
+[dev-dependencies]
+# The integration tests get the test-only hooks; `cargo build` never does
+# (dev-dependency features aren't unified into normal builds).
+group_gate = { path = ".", features = ["test-hooks"] }
+serde_norway = "0.9.42"
+# The tests' own gid (getgid) stands in for 10001.
+rustix = { version = "1.1.6", features = ["process"] }
+# The replays compare HTML pages by what they show (tests/common/html_view.rs,
+# html5ever's parser). Tests only: the gate never parses HTML. Pinned exactly:
+# fuzz/Cargo.toml lists it too (the lock check needs its syn 2 there).
+scraper = { version = "=0.29.0", default-features = false }
+# The projections' JSON index (tests/vectors/requests_html_projections.json).
+serde = { version = "1.0.230", features = ["derive"] }
+
+[profile.release]
+overflow-checks = true
+panic = "unwind"
+
+# The security lints (group-gate/SECURITY.md "Lints"): no panic on input
+# (unwrap / expect / panic / unreachable / todo / unimplemented, unchecked
+# indexing or str slicing at a non-char boundary, Instant - Duration
+# underflow), no silent overflow or truncation (arithmetic_side_effects,
+# as_conversions: checked try_from / num-traits instead), nothing left over
+# from debugging. Kept equal to .github/ci/rust-lints.toml, the shared copy
+# every Rust crate's [lints] must match (.github/ci/rust-hardening.sh lints).
+# Test code relaxes the panic lints with a reasoned #[allow] per module.
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+get_unwrap = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+unchecked_time_subtraction = "deny"
+mem_forget = "deny"
+dbg_macro = "deny"
+
+[lints.rust]
+# The crate has no unsafe block; the vendored cryptography-x509 forbids it
+# too (its lib.rs).
+unsafe_code = "forbid"

@@ -585,7 +585,7 @@ def sign_in(browser, who: str):
     auth = base.Authenticator(page)
     base.setup_link_signin(page, link, who=who, mint=lambda: base.mint_setup_link(who, "portal"),
                            until=PORTAL, label=f"set-{who}", expect_stepups=1)
-    assert f"Signed in as <strong>{who}</strong>" in page.content(), page.content()[:300]
+    assert f"Signed in as <b>{who}</b>" in page.content(), page.content()[:300]
     return ctx, page, auth
 
 
@@ -634,7 +634,7 @@ def drive_popup(popup: Page, label: str) -> dict:
                     btn.first.click()
                     popup.wait_for_timeout(1500)
                     continue
-                err = popup.locator(".pf-m-danger, .alert-error, #input-error, .kc-feedback-text")
+                err = popup.locator(".pc-alert--danger, .alert-error, #input-error, .kc-feedback-text")
                 if err.count() and err.first.is_visible():
                     base.shot(popup, f"{label}-kc-error")
                     raise AssertionError(f"Keycloak error in the popup: {err.first.inner_text()!r}")

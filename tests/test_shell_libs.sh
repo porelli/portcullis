@@ -1307,15 +1307,39 @@ expect_eq "status --json: a failing pki_file list leaves certs_issued unknown" \
   "$(STATUS_FILE_RC=1 sjson | jq -c '.vault.certs_issued')" null
 
 # ── upgrade: pinned Hub image, policy file version (final review M1) ──
-# dc stub: exec prints $STUB_DIR/pv (the policy version), logs $STUB_DIR/gglog.
-pv() { (dc() { case "$1" in exec) cat "$STUB_DIR/pv" 2>/dev/null ;; logs) cat "$STUB_DIR/gglog" 2>/dev/null ;; esac; }; sleep() { :; }; "$@"; hub_policy_check 2 2>&1); }
-echo 7 > "$STUB_DIR/pv"; : > "$STUB_DIR/gglog"
+# dc stub: the gate binary's `policy-version` prints 7, its `policy-check` of
+# the Hub's file prints $STUB_DIR/pv (the file's version); logs $STUB_DIR/gglog;
+# every exec argv is logged in $STUB_DIR/pvcalls.
+pv() { (dc() { case "$1" in
+    exec) echo "$*" >> "$STUB_DIR/pvcalls"
+          case "$*" in
+            "exec -T group-gate /usr/local/bin/group-gate policy-version") [ -z "${PV_DEAD:-}" ] || return 1; echo 7 ;;
+            "exec -T group-gate /usr/local/bin/group-gate policy-check /hub-data/group-gate-policy.json") cat "$STUB_DIR/pv" 2>/dev/null ;;
+            *) return 1 ;;
+          esac ;;
+    logs) cat "$STUB_DIR/gglog" 2>/dev/null ;; esac; }; sleep() { :; }; "$@"; hub_policy_check 2 2>&1); }
+echo 7 > "$STUB_DIR/pv"; : > "$STUB_DIR/gglog"; rm -f "$STUB_DIR/pvcalls"
 expect_ok "upgrade: matching policy version is fine" sh -c "printf '%s' \"\$1\" | grep -q 'matches group-gate'" _ "$(pv unset HUB_IMAGE)"
+expect_eq "upgrade: the policy check execs only the gate binary's policy-version / policy-check (no python3 in the scratch image)" \
+  "$(sort -u "$STUB_DIR/pvcalls" | tr '\n' '|')" "exec -T group-gate /usr/local/bin/group-gate policy-check /hub-data/group-gate-policy.json|exec -T group-gate /usr/local/bin/group-gate policy-version|"
+rm -f "$STUB_DIR/pvcalls"
+# A missing file is retried, a file that never appears leaves no verdict.
+echo missing > "$STUB_DIR/pv"
+expect_eq "upgrade: a missing policy file is retried (tries times), nothing claimed" \
+  "$(pv unset HUB_IMAGE | grep -c 'matches group-gate\|denying' || true):$(grep -c 'policy-check' "$STUB_DIR/pvcalls")" "0:2"
+rm -f "$STUB_DIR/pvcalls"
 echo 6 > "$STUB_DIR/pv"
 OUT="$(pv export HUB_IMAGE=ghcr.io/porelli/portcullis-hub:v0.1)"
 expect_ok "upgrade: old policy version names the pinned image and the fix" sh -c "printf '%s' \"\$1\" | grep -q 'version 6, this core' && printf '%s' \"\$1\" | grep -q 'remove HUB_IMAGE=ghcr.io/porelli/portcullis-hub:v0.1'" _ "$OUT"
 echo 7 > "$STUB_DIR/pv"; echo "group-gate: deny host=x: policy file version 8 is not supported (only 7)" > "$STUB_DIR/gglog"
 expect_ok "upgrade: group-gate deny log is reported" sh -c "printf '%s' \"\$1\" | grep -q 'denying every app host'" _ "$(pv unset HUB_IMAGE)"
+# M3: a gate that never answers policy-version still has its deny log read,
+# and the check never ends quietly.
+expect_ok "upgrade: no policy-version answer + deny log still warns 'denying every app host'" sh -c "printf '%s' \"\$1\" | grep -q 'denying every app host.*did not answer policy-version'" _ "$(PV_DEAD=1 pv unset HUB_IMAGE)"
+: > "$STUB_DIR/gglog"; rm -f "$STUB_DIR/pvcalls"
+OUT="$(PV_DEAD=1 pv unset HUB_IMAGE)"
+expect_eq "upgrade: no policy-version answer warns that the version was not checked (tries times, no policy-check)" \
+  "$(printf '%s' "$OUT" | grep -c 'was not checked: group-gate did not answer policy-version after 2 tries' || true):$(grep -c 'policy-version' "$STUB_DIR/pvcalls"):$(grep -c 'policy-check' "$STUB_DIR/pvcalls" || true)" "1:2:0"
 rm -f "$STUB_DIR/pv" "$STUB_DIR/gglog"
 # ── upgrade: the Hub syncs its template sources (SIGHUP, status file) ──
 # dc stub: exec cat prints $STUB_DIR/sync (or, after a kill, $STUB_DIR/sync2);
@@ -2190,23 +2214,43 @@ expect_ok "backup: BACKUP_FILE_VOLUMES does not contain hub_secrets" bash -c '! 
 expect_eq "backup: the compose config of every profile" "$(cat "$WORK/bcfg-args")" "--profile * config --format json"
 # Test server 2026-11-13: an empty domains_data turned 10003:10001 0750
 # (group-gate's /data) at a backup — Docker copies the image's mountpoint
-# owner and mode onto an empty named volume. The python helpers (group-gate's
-# image) mount volumes at BACKUP_PY_MOUNT, which that image doesn't have.
+# owner and mode onto an empty named volume. The python helpers (the
+# pyhelper image) mount volumes at BACKUP_PY_MOUNT, which that image doesn't have.
 rm -f "$STUB_DIR/calls"
-( _py_image() { echo portcullis-group-gate; }
+( _py_image() { echo portcullis-pyhelper; }
   _backup_volume_files portcullis_domains_data 10004 10004 >/dev/null 2>&1
   _BACKUP_CFG='{"volumes":{"lldap_data":{"name":"portcullis_lldap_data"}}}'
   _restore_lldap_count >/dev/null 2>&1 ) || true
 expect_eq "backup: the snapshot helper mounts the volume at $BACKUP_PY_MOUNT, not /data" \
-  "$(grep -c -- "--user 10004:10004 .*-v portcullis_domains_data:$BACKUP_PY_MOUNT portcullis-group-gate python3 -c" "$STUB_DIR/calls")" 1
+  "$(grep -c -- "--user 10004:10004 .*-v portcullis_domains_data:$BACKUP_PY_MOUNT portcullis-pyhelper python3 -c" "$STUB_DIR/calls")" 1
 expect_eq "restore: the LLDAP user count mounts lldap_data read-only at $BACKUP_PY_MOUNT" \
-  "$(grep -c -- "-v portcullis_lldap_data:$BACKUP_PY_MOUNT:ro portcullis-group-gate python3 -c" "$STUB_DIR/calls")" 1
-expect_eq "backup: no CLI helper mounts a volume at /data of the group-gate (python) image" \
-  "$(grep -c -- ':/data.* portcullis-group-gate ' "$STUB_DIR/calls" || true)" 0
+  "$(grep -c -- "-v portcullis_lldap_data:$BACKUP_PY_MOUNT:ro portcullis-pyhelper python3 -c" "$STUB_DIR/calls")" 1
+expect_eq "backup: no CLI helper mounts a volume at /data of the pyhelper (python) image" \
+  "$(grep -c -- ':/data.* portcullis-pyhelper ' "$STUB_DIR/calls" || true)" 0
 expect_eq "backup: the python helpers read BACKUP_PY_MOUNT (snapshot SRC, LLDAP count URI)" \
   "$(printf '%s\n' "$_BACKUP_PY_SNAPSHOT" | grep -cx "SRC = \"$BACKUP_PY_MOUNT\""):$(printf '%s\n' "$_BACKUP_PY_COUNT_LLDAP" | grep -cF "file:$BACKUP_PY_MOUNT/users.db")" "1:1"
-expect_eq "backup: the group-gate image has no $BACKUP_PY_MOUNT (nothing to copy onto an empty volume)" \
-  "$(grep -cE "(^|[[:space:]=])$BACKUP_PY_MOUNT([/[:space:]]|$)" "$HERE/../group-gate/Dockerfile" || true)" 0
+expect_eq "backup: the pyhelper image has no $BACKUP_PY_MOUNT and no /data (nothing to copy onto an empty volume)" \
+  "$(grep -v '^[[:space:]]*#' "$HERE/../pyhelper/Dockerfile" | grep -cE "(^|[[:space:]=])($BACKUP_PY_MOUNT|/data)([/[:space:]]|$)" || true)" 0
+# The FROM is one pinned python alpine tag@sha256 (no fixed version here:
+# Dependabot moves it). Its Python version is irrelevant to the gate: the
+# gate's image is Rust (group-gate/Dockerfile: no python FROM at all).
+PYH_FROM="$(sed -n 's/^FROM //p' "$HERE/../pyhelper/Dockerfile")"
+expect_eq "pyhelper/Dockerfile: one FROM, python alpine pinned tag@sha256" \
+  "$(printf '%s\n' "$PYH_FROM" | grep -cE '^docker\.io/library/python:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$')" "1"
+expect_eq "group-gate/Dockerfile: the Rust gate (no python base), final stage scratch, the binary as CMD" \
+  "$(grep -c '^FROM docker\.io/library/python' "$HERE/../group-gate/Dockerfile" || true):$(grep -cx 'FROM scratch' "$HERE/../group-gate/Dockerfile"):$(grep -cx 'CMD \["/usr/local/bin/group-gate"\]' "$HERE/../group-gate/Dockerfile")" "0:1:1"
+expect_eq "pyhelper/Dockerfile: no ENTRYPOINT, CMD python3, nothing installed or copied" \
+  "$(grep -cE '^(ENTRYPOINT|RUN|COPY|ADD) ' "$HERE/../pyhelper/Dockerfile" || true):$(grep -cx 'CMD \["python3"\]' "$HERE/../pyhelper/Dockerfile")" "0:1"
+# _py_image names the pyhelper service's image (built when missing), never group-gate's.
+OUT="$( (_rt_docker_only() { :; }
+  docker() { echo "docker $*" >> "$WORK/pyimg-calls"; return 1; }
+  runtime_build_service() { echo "build $*" >> "$WORK/pyimg-calls"; }
+  rm -f "$WORK/pyimg-calls"
+  _BACKUP_CFG='{"services":{"group-gate":{"image":"portcullis-group-gate"},"pyhelper":{"image":"portcullis-pyhelper"}}}'
+  _py_image; echo; cat "$WORK/pyimg-calls") 2>&1)"
+expect_eq "_py_image: the pyhelper service's image, built when this host lacks it" "$OUT" "portcullis-pyhelper
+docker image inspect portcullis-pyhelper
+build pyhelper"
 # A restore starts group-gate's CRL order afresh: the restored Vault numbers
 # its CRLs from the snapshot again, which the kept order would refuse.
 rm -f "$STUB_DIR/calls"
@@ -2227,9 +2271,9 @@ rm -f "$STUB_DIR/calls"
 OUT="$(rdrop 'Error response from daemon: get portcullis_group_gate_data: no such volume' ok)"
 expect_eq "restore: a missing group_gate_data volume = nothing to drop, silently" "${OUT##*rc=}:$(cat "$STUB_DIR/calls" 2>/dev/null | grep -c ' run ' || true):$(printf '%s' "$OUT" | grep -c 'crl-order' || true)" "0:0:0"
 OUT="$(rdrop 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock' ok)"
-case "$OUT" in *"portcullis_group_gate_data"*"Cannot connect"*"crl-order.json"*"docker exec portcullis-group-gate-1 rm -f /data/crl-order.json"*"rc=1") t_pass "restore: an inspect error (not 'no such volume') warns naming the file, the volume and the removal (N4)" ;; *) t_fail "restore drop inspect error: $OUT" ;; esac
+case "$OUT" in *"portcullis_group_gate_data"*"Cannot connect"*"crl-order.json"*"docker run --rm --network none --user 10003:10001 --cap-drop ALL -v portcullis_group_gate_data:/data helper-img rm -f /data/crl-order.json /data/crl-order.json.tmp && docker restart portcullis-group-gate-1"*"rc=1") t_pass "restore: an inspect error (not 'no such volume') warns naming the file, the volume and the removal by a helper, never an exec into the gate (N4)" ;; *) t_fail "restore drop inspect error: $OUT" ;; esac
 OUT="$(rdrop ok fail)"
-case "$OUT" in *"crl-order.json"*"portcullis_group_gate_data"*"docker exec portcullis-group-gate-1 rm -f /data/crl-order.json && docker restart portcullis-group-gate-1"*"rc=1") t_pass "restore: a failed helper warns with the manual removal (N3)" ;; *) t_fail "restore drop helper failure: $OUT" ;; esac
+case "$OUT" in *"crl-order.json"*"portcullis_group_gate_data"*"docker run --rm --network none --user 10003:10001 --cap-drop ALL -v portcullis_group_gate_data:/data helper-img rm -f /data/crl-order.json /data/crl-order.json.tmp && docker restart portcullis-group-gate-1"*"rc=1") t_pass "restore: a failed helper warns with the manual removal by a helper (N3)" ;; *) t_fail "restore drop helper failure: $OUT" ;; esac
 expect_eq "restore drops the CRL order state (docker / podman and kubernetes restores call it)" \
   "$(grep -c '^ *_restore_drop_crl_state ||' "$HERE/../scripts/lib/backup.sh"):$(declare -f _backup_restore_kube | grep -c '_kube_drop_crl_state ||')" "1:1"
 
@@ -3843,6 +3887,9 @@ if [ "$1" = version ] && [ "$3" = "{{json .Server.Components}}" ]; then
 fi
 echo "$*" >> "$STUB_DIR/rt-calls"
 case "$*" in
+  # Every profile: the fixture plus the profiled services (pyhelper, tools).
+  "compose --project-directory "*" --profile "\*" config --format json")
+    if [ -f "$STUB_DIR/rt-config-tools.json" ]; then jq -s '.[0] * .[1]' "$STUB_DIR/rt-config.json" "$STUB_DIR/rt-config-tools.json"; else cat "$STUB_DIR/rt-config.json"; fi ;;
   "compose --project-directory "*" config --format json") cat "$STUB_DIR/rt-config.json" ;;
   "compose version --short") echo 2.40.0 ;;
   "run "*" cat /proc/self/uid_map") printf '%b' "${STUB_CT_UID_MAP:-$STUB_UID_MAP}" ;;
@@ -4047,15 +4094,19 @@ cat > "$STUB_DIR/rt-config.json" <<'JSON'
  "dns-tool":{"image":"portcullis-domains"},
  "vault":{"image":"hashicorp/vault:2"}}}
 JSON
+# The profile tools' helper image: only in the every-profile config.
+echo '{"services":{"pyhelper":{"image":"portcullis-pyhelper","profiles":["tools"],"build":{"context":"/src/pyhelper","dockerfile":"Dockerfile"}}}}' > "$STUB_DIR/rt-config-tools.json"
 OUT="$(rt "CONTAINER_RUNTIME=podman; rt_up >/dev/null 2>&1; echo \"\$?\"; sort \"\$STUB_DIR/podman-calls\"; grep -E '^compose .* (up|build)( |$)' \"\$STUB_DIR/rt-calls\" | sed 's/--project-directory [^ ]* //'")"
 expect_eq "stack_compose_up on podman builds with podman build and runs up --no-build" "$OUT" "0
 build --format docker -t portcullis-domains -f /src/domains/Dockerfile --build-arg GO_TAGS=testprovider /src/domains
 build --format docker -t portcullis-enroll -f /src/enroll/Dockerfile /src/enroll
 build --format docker -t portcullis-mcp-gate -f /src/mcp-gate/Dockerfile.x /src/mcp-gate
+build --format docker -t portcullis-pyhelper -f /src/pyhelper/Dockerfile /src/pyhelper
 compose up -d --no-build
 rc=0"
 OUT="$(rt "CONTAINER_RUNTIME=docker; rt_up hub >/dev/null 2>&1; grep -E '^compose ' \"\$STUB_DIR/rt-calls\" | sed 's/--project-directory [^ ]* //'; test ! -e \"\$STUB_DIR/podman-calls\"")"
-expect_eq "stack_compose_up on docker: build --quiet first, then up -d --no-build, no podman" "$OUT" "compose build --quiet
+expect_eq "stack_compose_up on docker: build --quiet first (then the helper image pyhelper, profile tools), then up -d --no-build, no podman" "$OUT" "compose build --quiet
+compose build --quiet pyhelper
 compose up -d --no-build hub
 rc=0"
 expect_eq "runtime_no_build: --no-build under podman, nothing under docker" \
@@ -4081,7 +4132,7 @@ scu "
 for RTN in docker podman; do
   OUT="$(rt "CONTAINER_RUNTIME=$RTN; compose_health_report() { :; }; rt_up >/dev/null 2>&1; echo \"\$?\"; grep -cE '^compose .* up -d --(no-)?build$' \"\$STUB_DIR/rt-calls\"; grep -c '^build ' \"\$STUB_DIR/podman-calls\" 2>/dev/null || echo 0")"
   case "$RTN:$OUT" in
-    "docker:0"$'\n'"1"$'\n'"0"$'\n'"rc=0"|"podman:0"$'\n'"1"$'\n'"3"$'\n'"rc=0") t_pass "stack_compose_up on $RTN: the local images built, one up that lets compose recreate changed ones" ;;
+    "docker:0"$'\n'"1"$'\n'"0"$'\n'"rc=0"|"podman:0"$'\n'"1"$'\n'"4"$'\n'"rc=0") t_pass "stack_compose_up on $RTN: the local images built, one up that lets compose recreate changed ones" ;;
     *) t_fail "stack_compose_up on $RTN: $OUT" ;;
   esac
 done
@@ -4389,8 +4440,9 @@ case "$OUT" in
   *"compose up stopped while keycloak still starting"*"Healthy now: running compose up again"*"rc=0"*"ticks=2"*) t_pass "stack_compose_up: a slow-healthy Keycloak → waited, one more up, success" ;;
   *) t_fail "stack_compose_up slow keycloak: $OUT" ;;
 esac
-expect_eq "stack_compose_up slow keycloak: the build once, before the first up; the up twice, never rebuilding" \
+expect_eq "stack_compose_up slow keycloak: the build once (with the helper image), before the first up; the up twice, never rebuilding" \
   "$(printf '%s\n' "$OUT" | grep '^compose ')" "compose build --quiet
+compose build --quiet pyhelper
 compose up -d --no-build keycloak
 compose up -d --no-build keycloak"
 # Starting (still inside start_period at compose's deadline) counts too.
@@ -5248,10 +5300,21 @@ expect_eq "restore (kubernetes): the CRL order state deleted from group-gate-dat
 OUT="$(kdrop "data-group-gate-0 data-group-gate-1 data-group-gate-2" no data-group-gate-0)"
 expect_eq "restore (kubernetes HA): one claim failing → the other claims still dropped, rc 1" \
   "$(grep -c 'exec h-data-group-gate-[12] -- rm -f /vol/crl-order.json' "$KDROP/k"):${OUT##*rc=}" "2:1"
-case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"exec group-gate-0 -- rm -f /data/crl-order.json"*"delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (exec into its replica, then restart it)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
+case "$OUT" in *"data-group-gate-0"*"/data/crl-order.json"*"Delete it by hand: echo '"*'"claimName":"data-group-gate-0"'*"' | kubectl --context ci -n portcullis create -f - && kubectl --context ci -n portcullis wait --for=jsonpath='{.status.phase}'=Succeeded pod/crl-drop-data-group-gate-0 --timeout=180s && kubectl --context ci -n portcullis delete pod crl-drop-data-group-gate-0 && kubectl --context ci -n portcullis delete pod group-gate-0"*) t_pass "restore (kubernetes HA): the failed claim named with its manual removal (the helper pod on the claim, waited for, removed, then the replica restarted)" ;; *) t_fail "kube drop failure text: $OUT" ;; esac
 case "$OUT" in *"data-group-gate-1"*|*"data-group-gate-2"*) t_fail "kube drop: a claim that worked is reported as failed: $OUT" ;; *) t_pass "restore (kubernetes HA): only the failed claim is reported" ;; esac
 OUT="$(kdrop "" yes group-gate-data)"
-case "$OUT" in *"group-gate-data"*"exec deploy/group-gate -- rm -f /data/crl-order.json"*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
+case "$OUT" in *"group-gate-data"*"Delete it by hand: echo '"*'"command":["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"]'*'"claimName":"group-gate-data"'*"pod/crl-drop-group-gate-data"*"rollout restart deploy/group-gate"*"rc=1") t_pass "restore (kubernetes): a failed group-gate-data drop names its manual removal" ;; *) t_fail "kube drop group-gate-data failure: $OUT" ;; esac
+# M2: the hint's pod is the automatic path's helper pod (_kube_helper_pod_json:
+# resources, priorityClass, label, owner from kube_volume_owner, tolerations,
+# restricted securityContext), only its name and command differ; no attach.
+KHINT='k=K; h="$(_kube_crl_drop_hint data-group-gate-0)"; j="${h#echo ?}"; j="${j%%? | *}"
+spec() { jq -c "del(.metadata.name, .spec.containers[0].command)"; }
+[ "$(printf %s "$j" | spec)" = "$(_kube_helper_pod_json x data-group-gate-0 "$(kube_volume_owner group_gate_data "$CT_UID_GROUP_GATE" "$CT_UID_HUB")" rw helper-img volume-helper sleep 3600 | spec)" ] && echo same
+printf %s "$j" | jq -c "[.metadata.name, .spec.containers[0].command, .spec.priorityClassName, .spec.containers[0].resources, .spec.securityContext.runAsUser, .spec.securityContext.runAsGroup, .metadata.labels]"
+case "$h" in *" -i"*|*" run "*|*attach*) echo attach ;; esac'
+expect_eq "restore (kubernetes): the CRL-drop hint runs _kube_helper_pod's own pod spec with rm as its command, no attach" \
+  "$(kt "PORTCULLIS_HELPER_IMAGE=helper-img; $KHINT" | paste -sd'|' -)" \
+  'same|["crl-drop-data-group-gate-0",["rm","-f","/vol/crl-order.json","/vol/crl-order.json.tmp"],"portcullis-core",{"limits":{"memory":"256Mi"},"requests":{"memory":"256Mi"}},10003,10001,{"portcullis.io/component":"volume-helper"}]|rc=0'
 # The join listener's TLS (review M1): a private CA here, one server
 # certificate for every voter's name, the CA key never synced.
 JT="$WORK/jtls"; rm -rf "$JT"; mkdir -p "$JT/secrets"
@@ -6378,9 +6441,9 @@ echo '{"items":[{"metadata":{"name":"keycloak-abc"},"status":{"phase":"Running",
 OUT="$(kt "$K15_ENV; PATH='$KS/bin2':\$PATH PORTCULLIS_KUBE_IMAGES=local KUBE_HUB_IMAGE=; export STUB_HELM_FAIL=1; _kube_registry_digest() { echo \"\${1%:*}@sha256:$(printf '%064d' 3)\"; }; kube_netpol_probe() { :; }; _rtk_up")"
 case "$OUT" in *"keycloak-abc Running restarts=4 is not ready; its last events:"*"BackOff: Back-off restarting failed container"*"rc=1") t_pass "rt_up kubernetes: helm timeout → kube_health_report (pods, restarts, last events)" ;; *) t_fail "rt_up helm failure: $OUT" ;; esac
 expect_eq "K1 local: each import also tags its digest reference in containerd (the kubelet resolves localhost/…@sha256 only by that name)" \
-  "$(grep -c '^sudo k3s ctr -n k8s.io images tag --force localhost/portcullis-[a-z-]*:local localhost/portcullis-[a-z-]*@sha256:' "$KS/order")" 5
-expect_eq "rt_up kubernetes: every K1 local image built and imported before helm runs" \
-  "$(awk '/^docker build/ {b++} /^sudo k3s ctr -n k8s.io images import/ {i++} /^helm .*upgrade --install/ {print b ":" i; exit}' "$KS/order")" "5:5"
+  "$(grep -c '^sudo k3s ctr -n k8s.io images tag --force localhost/portcullis-[a-z-]*:local localhost/portcullis-[a-z-]*@sha256:' "$KS/order")" 6
+expect_eq "rt_up kubernetes: every K1 local image built and imported before helm runs (the six of KUBE_CORE_BUILT, pyhelper among them)" \
+  "$(awk '/^docker build/ {b++} /^sudo k3s ctr -n k8s.io images import/ {i++} /^helm .*upgrade --install/ {print b ":" i; exit}' "$KS/order"):$(grep -c '^docker build .*/pyhelper$' "$KS/order")" "6:6:1"
 expect_eq "rt_up kubernetes: helm failure → no digest cache" \
   "$(test -e "$K15/secrets/kube/digests.json" && echo cached || echo none)" "none"
 expect_eq "rt_up kubernetes: helm upgrade --install --wait --timeout 10m --skip-crds on the context" \
@@ -8224,10 +8287,10 @@ OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://203.0.113.9/pc-bucket; _back
 expect_eq "backup egress: an IPv4 literal → pinned, no DNS probe" "$(printf '%s\n' "$OUT" | grep -c PROBED):$(printf '%s\n' "$OUT" | grep '^MODE=')" "0:MODE=pinned"
 OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _backup_dest_dns_probe() { return 1; }; backup_dest_egress_resolve")"
 case "$OUT" in *"couldn't be looked up from inside the cluster (CoreDNS)"*"rc=1") t_pass "backup egress: the in-cluster probe failing → refused" ;; *) t_fail "probe fails: $OUT" ;; esac
-OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _kube_image_of() { echo gg@sha256:x; }; _kube_helper_pod() { echo \"POD \$*\" >> '$BD/probe'; echo dns-pod; }; _kube_helper_done() { echo \"DONE \$1\" >> '$BD/probe'; }
+OUT="$(bdk "export PORTCULLIS_BACKUP_S3_URL=https://s3.example.org/pc-bucket; _kube_image_of() { echo \"img-\$1@sha256:x\"; }; _kube_helper_pod() { echo \"POD \$*\" >> '$BD/probe'; echo dns-pod; }; _kube_helper_done() { echo \"DONE \$1\" >> '$BD/probe'; }
   kube_ctl() { echo \"K \${*:1:10} | \${*: -4}\" >> '$BD/probe'; [ \"\${11}\" != \"\$_BD_DNS_PROBE_PY\" ] || echo SRC-OK >> '$BD/probe'; echo '{\"lookups\":[{\"ips\":[\"203.0.113.50\"],\"ttl\":5}],\"long\":false}'; }; unset -f _backup_dest_dns_probe; . '$HERE/../scripts/lib/ha.sh'; _backup_dest_dns_probe s3.example.org")"; PRB="$(cat "$BD/probe" 2>/dev/null)"; rm -f "$BD/probe"
-expect_eq "the DNS probe: a restricted helper pod (nobody, no volume) of group-gate's image, the Python on exec, the pod removed" \
-  "$(printf '%s\n' "$PRB" | grep -c '^POD  65534:65534 ro gg@sha256:x backup-dns-probe$'):$(printf '%s\n' "$PRB" | grep -c '^K -n portcullis exec dns-pod -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -c | s3.example.org 150 5 0$'):$(printf '%s\n' "$PRB" | grep -c '^SRC-OK$'):$(printf '%s\n' "$PRB" | grep -c '^DONE dns-pod$')" "1:1:1:1"
+expect_eq "the DNS probe: a restricted helper pod (nobody, no volume) of the pyhelper image, the Python on exec, the pod removed" \
+  "$(printf '%s\n' "$PRB" | grep -c '^POD  65534:65534 ro img-pyhelper@sha256:x backup-dns-probe$'):$(printf '%s\n' "$PRB" | grep -c '^K -n portcullis exec dns-pod -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -c | s3.example.org 150 5 0$'):$(printf '%s\n' "$PRB" | grep -c '^SRC-OK$'):$(printf '%s\n' "$PRB" | grep -c '^DONE dns-pod$')" "1:1:1:1"
 # The probe's Python against a fake DNS server (UDP): stable, rotating, a long TTL.
 PRD="$WORK/dnsprobe"; rm -rf "$PRD"; mkdir -p "$PRD"; echo 'nameserver 127.0.0.1' > "$PRD/resolv"
 cat > "$PRD/fakedns.py" <<'FDNS'

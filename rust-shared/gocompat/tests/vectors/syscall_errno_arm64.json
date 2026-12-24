@@ -1,0 +1,667 @@
+[
+  {
+    "in": 1,
+    "ok": true,
+    "out": "operation not permitted"
+  },
+  {
+    "in": 2,
+    "ok": true,
+    "out": "no such file or directory"
+  },
+  {
+    "in": 3,
+    "ok": true,
+    "out": "no such process"
+  },
+  {
+    "in": 4,
+    "ok": true,
+    "out": "interrupted system call"
+  },
+  {
+    "in": 5,
+    "ok": true,
+    "out": "input/output error"
+  },
+  {
+    "in": 6,
+    "ok": true,
+    "out": "no such device or address"
+  },
+  {
+    "in": 7,
+    "ok": true,
+    "out": "argument list too long"
+  },
+  {
+    "in": 8,
+    "ok": true,
+    "out": "exec format error"
+  },
+  {
+    "in": 9,
+    "ok": true,
+    "out": "bad file descriptor"
+  },
+  {
+    "in": 10,
+    "ok": true,
+    "out": "no child processes"
+  },
+  {
+    "in": 11,
+    "ok": true,
+    "out": "resource temporarily unavailable"
+  },
+  {
+    "in": 12,
+    "ok": true,
+    "out": "cannot allocate memory"
+  },
+  {
+    "in": 13,
+    "ok": true,
+    "out": "permission denied"
+  },
+  {
+    "in": 14,
+    "ok": true,
+    "out": "bad address"
+  },
+  {
+    "in": 15,
+    "ok": true,
+    "out": "block device required"
+  },
+  {
+    "in": 16,
+    "ok": true,
+    "out": "device or resource busy"
+  },
+  {
+    "in": 17,
+    "ok": true,
+    "out": "file exists"
+  },
+  {
+    "in": 18,
+    "ok": true,
+    "out": "invalid cross-device link"
+  },
+  {
+    "in": 19,
+    "ok": true,
+    "out": "no such device"
+  },
+  {
+    "in": 20,
+    "ok": true,
+    "out": "not a directory"
+  },
+  {
+    "in": 21,
+    "ok": true,
+    "out": "is a directory"
+  },
+  {
+    "in": 22,
+    "ok": true,
+    "out": "invalid argument"
+  },
+  {
+    "in": 23,
+    "ok": true,
+    "out": "too many open files in system"
+  },
+  {
+    "in": 24,
+    "ok": true,
+    "out": "too many open files"
+  },
+  {
+    "in": 25,
+    "ok": true,
+    "out": "inappropriate ioctl for device"
+  },
+  {
+    "in": 26,
+    "ok": true,
+    "out": "text file busy"
+  },
+  {
+    "in": 27,
+    "ok": true,
+    "out": "file too large"
+  },
+  {
+    "in": 28,
+    "ok": true,
+    "out": "no space left on device"
+  },
+  {
+    "in": 29,
+    "ok": true,
+    "out": "illegal seek"
+  },
+  {
+    "in": 30,
+    "ok": true,
+    "out": "read-only file system"
+  },
+  {
+    "in": 31,
+    "ok": true,
+    "out": "too many links"
+  },
+  {
+    "in": 32,
+    "ok": true,
+    "out": "broken pipe"
+  },
+  {
+    "in": 33,
+    "ok": true,
+    "out": "numerical argument out of domain"
+  },
+  {
+    "in": 34,
+    "ok": true,
+    "out": "numerical result out of range"
+  },
+  {
+    "in": 35,
+    "ok": true,
+    "out": "resource deadlock avoided"
+  },
+  {
+    "in": 36,
+    "ok": true,
+    "out": "file name too long"
+  },
+  {
+    "in": 37,
+    "ok": true,
+    "out": "no locks available"
+  },
+  {
+    "in": 38,
+    "ok": true,
+    "out": "function not implemented"
+  },
+  {
+    "in": 39,
+    "ok": true,
+    "out": "directory not empty"
+  },
+  {
+    "in": 40,
+    "ok": true,
+    "out": "too many levels of symbolic links"
+  },
+  {
+    "in": 41,
+    "ok": true,
+    "out": "errno 41"
+  },
+  {
+    "in": 42,
+    "ok": true,
+    "out": "no message of desired type"
+  },
+  {
+    "in": 43,
+    "ok": true,
+    "out": "identifier removed"
+  },
+  {
+    "in": 44,
+    "ok": true,
+    "out": "channel number out of range"
+  },
+  {
+    "in": 45,
+    "ok": true,
+    "out": "level 2 not synchronized"
+  },
+  {
+    "in": 46,
+    "ok": true,
+    "out": "level 3 halted"
+  },
+  {
+    "in": 47,
+    "ok": true,
+    "out": "level 3 reset"
+  },
+  {
+    "in": 48,
+    "ok": true,
+    "out": "link number out of range"
+  },
+  {
+    "in": 49,
+    "ok": true,
+    "out": "protocol driver not attached"
+  },
+  {
+    "in": 50,
+    "ok": true,
+    "out": "no CSI structure available"
+  },
+  {
+    "in": 51,
+    "ok": true,
+    "out": "level 2 halted"
+  },
+  {
+    "in": 52,
+    "ok": true,
+    "out": "invalid exchange"
+  },
+  {
+    "in": 53,
+    "ok": true,
+    "out": "invalid request descriptor"
+  },
+  {
+    "in": 54,
+    "ok": true,
+    "out": "exchange full"
+  },
+  {
+    "in": 55,
+    "ok": true,
+    "out": "no anode"
+  },
+  {
+    "in": 56,
+    "ok": true,
+    "out": "invalid request code"
+  },
+  {
+    "in": 57,
+    "ok": true,
+    "out": "invalid slot"
+  },
+  {
+    "in": 58,
+    "ok": true,
+    "out": "errno 58"
+  },
+  {
+    "in": 59,
+    "ok": true,
+    "out": "bad font file format"
+  },
+  {
+    "in": 60,
+    "ok": true,
+    "out": "device not a stream"
+  },
+  {
+    "in": 61,
+    "ok": true,
+    "out": "no data available"
+  },
+  {
+    "in": 62,
+    "ok": true,
+    "out": "timer expired"
+  },
+  {
+    "in": 63,
+    "ok": true,
+    "out": "out of streams resources"
+  },
+  {
+    "in": 64,
+    "ok": true,
+    "out": "machine is not on the network"
+  },
+  {
+    "in": 65,
+    "ok": true,
+    "out": "package not installed"
+  },
+  {
+    "in": 66,
+    "ok": true,
+    "out": "object is remote"
+  },
+  {
+    "in": 67,
+    "ok": true,
+    "out": "link has been severed"
+  },
+  {
+    "in": 68,
+    "ok": true,
+    "out": "advertise error"
+  },
+  {
+    "in": 69,
+    "ok": true,
+    "out": "srmount error"
+  },
+  {
+    "in": 70,
+    "ok": true,
+    "out": "communication error on send"
+  },
+  {
+    "in": 71,
+    "ok": true,
+    "out": "protocol error"
+  },
+  {
+    "in": 72,
+    "ok": true,
+    "out": "multihop attempted"
+  },
+  {
+    "in": 73,
+    "ok": true,
+    "out": "RFS specific error"
+  },
+  {
+    "in": 74,
+    "ok": true,
+    "out": "bad message"
+  },
+  {
+    "in": 75,
+    "ok": true,
+    "out": "value too large for defined data type"
+  },
+  {
+    "in": 76,
+    "ok": true,
+    "out": "name not unique on network"
+  },
+  {
+    "in": 77,
+    "ok": true,
+    "out": "file descriptor in bad state"
+  },
+  {
+    "in": 78,
+    "ok": true,
+    "out": "remote address changed"
+  },
+  {
+    "in": 79,
+    "ok": true,
+    "out": "can not access a needed shared library"
+  },
+  {
+    "in": 80,
+    "ok": true,
+    "out": "accessing a corrupted shared library"
+  },
+  {
+    "in": 81,
+    "ok": true,
+    "out": ".lib section in a.out corrupted"
+  },
+  {
+    "in": 82,
+    "ok": true,
+    "out": "attempting to link in too many shared libraries"
+  },
+  {
+    "in": 83,
+    "ok": true,
+    "out": "cannot exec a shared library directly"
+  },
+  {
+    "in": 84,
+    "ok": true,
+    "out": "invalid or incomplete multibyte or wide character"
+  },
+  {
+    "in": 85,
+    "ok": true,
+    "out": "interrupted system call should be restarted"
+  },
+  {
+    "in": 86,
+    "ok": true,
+    "out": "streams pipe error"
+  },
+  {
+    "in": 87,
+    "ok": true,
+    "out": "too many users"
+  },
+  {
+    "in": 88,
+    "ok": true,
+    "out": "socket operation on non-socket"
+  },
+  {
+    "in": 89,
+    "ok": true,
+    "out": "destination address required"
+  },
+  {
+    "in": 90,
+    "ok": true,
+    "out": "message too long"
+  },
+  {
+    "in": 91,
+    "ok": true,
+    "out": "protocol wrong type for socket"
+  },
+  {
+    "in": 92,
+    "ok": true,
+    "out": "protocol not available"
+  },
+  {
+    "in": 93,
+    "ok": true,
+    "out": "protocol not supported"
+  },
+  {
+    "in": 94,
+    "ok": true,
+    "out": "socket type not supported"
+  },
+  {
+    "in": 95,
+    "ok": true,
+    "out": "operation not supported"
+  },
+  {
+    "in": 96,
+    "ok": true,
+    "out": "protocol family not supported"
+  },
+  {
+    "in": 97,
+    "ok": true,
+    "out": "address family not supported by protocol"
+  },
+  {
+    "in": 98,
+    "ok": true,
+    "out": "address already in use"
+  },
+  {
+    "in": 99,
+    "ok": true,
+    "out": "cannot assign requested address"
+  },
+  {
+    "in": 100,
+    "ok": true,
+    "out": "network is down"
+  },
+  {
+    "in": 101,
+    "ok": true,
+    "out": "network is unreachable"
+  },
+  {
+    "in": 102,
+    "ok": true,
+    "out": "network dropped connection on reset"
+  },
+  {
+    "in": 103,
+    "ok": true,
+    "out": "software caused connection abort"
+  },
+  {
+    "in": 104,
+    "ok": true,
+    "out": "connection reset by peer"
+  },
+  {
+    "in": 105,
+    "ok": true,
+    "out": "no buffer space available"
+  },
+  {
+    "in": 106,
+    "ok": true,
+    "out": "transport endpoint is already connected"
+  },
+  {
+    "in": 107,
+    "ok": true,
+    "out": "transport endpoint is not connected"
+  },
+  {
+    "in": 108,
+    "ok": true,
+    "out": "cannot send after transport endpoint shutdown"
+  },
+  {
+    "in": 109,
+    "ok": true,
+    "out": "too many references: cannot splice"
+  },
+  {
+    "in": 110,
+    "ok": true,
+    "out": "connection timed out"
+  },
+  {
+    "in": 111,
+    "ok": true,
+    "out": "connection refused"
+  },
+  {
+    "in": 112,
+    "ok": true,
+    "out": "host is down"
+  },
+  {
+    "in": 113,
+    "ok": true,
+    "out": "no route to host"
+  },
+  {
+    "in": 114,
+    "ok": true,
+    "out": "operation already in progress"
+  },
+  {
+    "in": 115,
+    "ok": true,
+    "out": "operation now in progress"
+  },
+  {
+    "in": 116,
+    "ok": true,
+    "out": "stale file handle"
+  },
+  {
+    "in": 117,
+    "ok": true,
+    "out": "structure needs cleaning"
+  },
+  {
+    "in": 118,
+    "ok": true,
+    "out": "not a XENIX named type file"
+  },
+  {
+    "in": 119,
+    "ok": true,
+    "out": "no XENIX semaphores available"
+  },
+  {
+    "in": 120,
+    "ok": true,
+    "out": "is a named type file"
+  },
+  {
+    "in": 121,
+    "ok": true,
+    "out": "remote I/O error"
+  },
+  {
+    "in": 122,
+    "ok": true,
+    "out": "disk quota exceeded"
+  },
+  {
+    "in": 123,
+    "ok": true,
+    "out": "no medium found"
+  },
+  {
+    "in": 124,
+    "ok": true,
+    "out": "wrong medium type"
+  },
+  {
+    "in": 125,
+    "ok": true,
+    "out": "operation canceled"
+  },
+  {
+    "in": 126,
+    "ok": true,
+    "out": "required key not available"
+  },
+  {
+    "in": 127,
+    "ok": true,
+    "out": "key has expired"
+  },
+  {
+    "in": 128,
+    "ok": true,
+    "out": "key has been revoked"
+  },
+  {
+    "in": 129,
+    "ok": true,
+    "out": "key was rejected by service"
+  },
+  {
+    "in": 130,
+    "ok": true,
+    "out": "owner died"
+  },
+  {
+    "in": 131,
+    "ok": true,
+    "out": "state not recoverable"
+  },
+  {
+    "in": 132,
+    "ok": true,
+    "out": "operation not possible due to RF-kill"
+  },
+  {
+    "in": 133,
+    "ok": true,
+    "out": "memory page has hardware error"
+  }
+]

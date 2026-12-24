@@ -1,0 +1,12 @@
+# Shared CSS copies from Hub's dist/shared/ pinned in shared-css.sha256
+check-shared-css.sh scripts/check-shared-css.sh
+copy-shared-css.sh scripts/copy-shared-css.sh
+portcullis-tokens.css keycloak/themes/portcullis/login/resources/css/portcullis-tokens.css
+portcullis-base.css keycloak/themes/portcullis/login/resources/css/portcullis-base.css
+fonts/inter-latin-wght-normal.woff2 keycloak/themes/portcullis/login/resources/fonts/inter-latin-wght-normal.woff2
+fonts/jetbrains-mono-latin-wght-normal.woff2 keycloak/themes/portcullis/login/resources/fonts/jetbrains-mono-latin-wght-normal.woff2
+fonts/LICENSE-Inter.txt keycloak/themes/portcullis/login/resources/fonts/LICENSE-Inter.txt
+fonts/LICENSE-JetBrainsMono.txt keycloak/themes/portcullis/login/resources/fonts/LICENSE-JetBrainsMono.txt
+fonts/portcullis-fonts.css keycloak/themes/portcullis/login/resources/fonts/portcullis-fonts.css
+portcullis-tokens.css group-gate/assets/portcullis-tokens.css
+portcullis-base.css group-gate/assets/portcullis-base.css

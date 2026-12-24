@@ -1,0 +1,6 @@
+# The image builds from Cargo.*, rust-toolchain.toml, assets/, src/ and vendor/
+# (Dockerfile). Ignore what it never copies.
+target/
+__pycache__/
+tests/
+fuzz/

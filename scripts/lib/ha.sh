@@ -370,12 +370,12 @@ _kube_pg_lldap_count() {
 # ── moved from kube.sh (plan R8: kube.sh doesn't grow) ──
 
 # _kube_restore_lldap_count — LLDAP's users besides admin / portcullis-hub
-# from its PVC (group-gate's python, read-only, as LLDAP's uid), or "missing".
+# from its PVC (the pyhelper image's python, read-only, as LLDAP's uid), or "missing".
 _kube_restore_lldap_count() {
   local pod out
   # LLDAP on Postgres (plan Task 23): its database, not a PVC.
   if ! _kube_volume_exists lldap_data; then _kube_pg_lldap_count; return 0; fi
-  pod="$(_kube_helper_pod lldap-data "$CT_UID_LLDAP:$CT_UID_LLDAP" ro "$(_kube_image_of group-gate)")" || { echo missing; return 0; }
+  pod="$(_kube_helper_pod lldap-data "$CT_UID_LLDAP:$CT_UID_LLDAP" ro "$(_kube_image_of pyhelper)")" || { echo missing; return 0; }
   out="$(kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_COUNT_LLDAP" 2>/dev/null || echo missing)"
   _kube_helper_done "$pod"
   echo "$out"
@@ -383,7 +383,7 @@ _kube_restore_lldap_count() {
 
 # _backup_verify_dir_kube <dir> — backup_verify_dir on kubernetes: the
 # checksums, the raft snapshot, the dump (pg_restore --list in the running
-# Postgres, over exec stdin), LLDAP's database (group-gate's python in a
+# Postgres, over exec stdin), LLDAP's database (the pyhelper image's python in a
 # helper pod, the archive on stdin), every archive readable.
 _backup_verify_dir_kube() {
   local dir="$1" t rc=0 n f pod
@@ -409,7 +409,7 @@ _backup_verify_dir_kube() {
       rc=1; warn "lldap.dump does not list (pg_restore --list)"
     fi
   elif [ -f "$dir/lldap_data.tar.gz" ]; then
-    if pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of group-gate)")"; then
+    if pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of pyhelper)")"; then
       if f="$(kube_ctl -n "$(kube_ns)" exec -i "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -c "$_BACKUP_PY_CHECK_LLDAP" < "$dir/lldap_data.tar.gz")"; then
         ok "lldap: $f"
       else
@@ -1060,6 +1060,41 @@ _kube_restore_volume_t26() {
   return "$rc"
 }
 
+# _kube_helper_pod_json <name> <pvc|""> <uid:gid> ro|rw <image> <component> <argv…> — the helper
+# pod's manifest, which _kube_helper_pod runs with sleep and restore's CRL hint below with rm
+# (here, not in kube.sh: plan R8 caps kube.sh).
+_kube_helper_pod_json() {
+  [ "${3%%:*}" != 0 ] || fail "a helper pod never runs as root on Kubernetes (PSA restricted)"
+  # The argv as JSON through the environment: jq would take rm's -f as its own option.
+  CMD="$(printf '%s\n' "${@:7}" | jq -Rsc 'split("\n")[:-1]')" N="$1" NS="$(kube_ns)" P="$2" U="${3%%:*}" G="${3#*:}" RO="$4" IMG="$5" C="$6" jq -cn '
+    {apiVersion: "v1", kind: "Pod",
+     metadata: {name: env.N, namespace: env.NS, labels: {"portcullis.io/component": env.C}},
+     spec: {restartPolicy: "Never", priorityClassName: "portcullis-core", automountServiceAccountToken: false, enableServiceLinks: false,
+       securityContext: {runAsNonRoot: true, runAsUser: (env.U | tonumber), runAsGroup: (env.G | tonumber), seccompProfile: {type: "RuntimeDefault"}},
+       # Wherever its node-local PVC is, the small node too (a Vault voter: Task 25).
+       tolerations: [{key: "portcullis.io/small", operator: "Exists", effect: "NoSchedule"}],
+       containers: [{name: "helper", image: env.IMG, command: (env.CMD | fromjson),
+         resources: {limits: {memory: "256Mi"}, requests: {memory: "256Mi"}},
+         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
+         volumeMounts: ([{name: "tmp", mountPath: "/tmp"}] + (if env.P == "" then [] else [{name: "vol", mountPath: "/vol", readOnly: (env.RO == "ro")}] end))}],
+       volumes: ([{name: "tmp", emptyDir: {medium: "Memory"}}] + (if env.P == "" then [] else [{name: "vol", persistentVolumeClaim: {claimName: env.P, readOnly: (env.RO == "ro")}}] end))}}'
+}
+
+# _kube_crl_drop_hint <claim> — the manual removal of group-gate's CRL order
+# state on one claim: the automatic path's own helper pod
+# (_kube_helper_pod_json: restricted, offline, 256Mi, portcullis-core, the
+# volume's owner from kube_volume_owner) running `rm -f` as its command,
+# created from stdin, waited for until it Succeeded, then deleted; never an
+# exec into the gate (its scratch image has no rm) and no attach. Uses the
+# caller's $k (kubectl --context … -n <ns>).
+_kube_crl_drop_hint() {
+  local n="crl-drop-$1" j
+  j="$(_kube_helper_pod_json "$n" "$1" "$(kube_volume_owner group_gate_data "$CT_UID_GROUP_GATE" "$CT_UID_HUB")" rw \
+    "$PORTCULLIS_HELPER_IMAGE" volume-helper rm -f /vol/crl-order.json /vol/crl-order.json.tmp)"
+  printf "echo '%s' | %s create -f - && %s wait --for=jsonpath='{.status.phase}'=Succeeded pod/%s --timeout=180s && %s delete pod %s" \
+    "$j" "$k" "$k" "$n" "$k" "$n"
+}
+
 # _kube_drop_crl_state — restore's _restore_drop_crl_state on kubernetes
 # (called by _backup_restore_kube after the volumes): crl-order.json
 # deleted, as group-gate, from the group-gate-data PVC and from every HA
@@ -1074,7 +1109,7 @@ _kube_drop_crl_state() {
   k="kubectl --context ${PORTCULLIS_KUBE_CONTEXT:-<context>} -n $ns"
   info "Starting group-gate's CRL order afresh..."
   if ! pvcs="$(kube_ctl -n "$ns" get pvc -l portcullis.io/component=group-gate -o jsonpath='{.items[*].metadata.name}')"; then
-    warn "cannot list group-gate's HA data claims: /data/crl-order.json on them was not deleted. For each replica group-gate-<n>: $k exec group-gate-<n> -- rm -f /data/crl-order.json && $k delete pod group-gate-<n>"
+    warn "cannot list group-gate's HA data claims: /data/crl-order.json on them was not deleted. For each replica group-gate-<n>: $(_kube_crl_drop_hint "data-group-gate-<n>") && $k delete pod group-gate-<n>"
     pvcs="" rc=1
   fi
   ! _kube_volume_exists group_gate_data || pvcs="$(kube_pvc_name group_gate_data) $pvcs"
@@ -1085,8 +1120,8 @@ _kube_drop_crl_state() {
     fi
     rc=1
     case "$p" in
-      data-*) warn "the claim $p: could not delete group-gate's /data/crl-order.json there. Once ${p#data-} runs: $k exec ${p#data-} -- rm -f /data/crl-order.json && $k delete pod ${p#data-}" ;;
-      *) warn "the PVC $p: could not delete group-gate's /data/crl-order.json there. Once group-gate runs: $k exec deploy/group-gate -- rm -f /data/crl-order.json && $k rollout restart deploy/group-gate" ;;
+      data-*) warn "the claim $p: could not delete group-gate's /data/crl-order.json there. Delete it by hand: $(_kube_crl_drop_hint "$p") && $k delete pod ${p#data-}" ;;
+      *) warn "the PVC $p: could not delete group-gate's /data/crl-order.json there. Delete it by hand: $(_kube_crl_drop_hint "$p") && $k rollout restart deploy/group-gate" ;;
     esac
   done
   return "$rc"
@@ -1410,14 +1445,14 @@ _backup_dest_public_except() {
 # _backup_dest_dns_probe <host> — JSON {lookups: [{ips, ttl}], long} of the
 # name as the pods see it (review NM4): a restricted helper pod in the core
 # namespace (nobody, no volume, only kube-dns reachable: the namespace's
-# policies) of group-gate's image runs _BD_DNS_PROBE_PY against its
+# policies) of the pyhelper image runs _BD_DNS_PROBE_PY against its
 # resolv.conf's nameserver (CoreDNS), asking A records directly (no search
 # list). Each lookup waits past the previous answer's TTL (the caches of
 # CoreDNS and the node's resolver); a TTL that doesn't fit the window ends
 # it "long". The name isn't a secret (argv).
 _backup_dest_dns_probe() {
   local pod rc=0
-  pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of group-gate)" backup-dns-probe)" || { echo "could not start the DNS probe pod" >&2; return 1; }
+  pod="$(_kube_helper_pod "" 65534:65534 ro "$(_kube_image_of pyhelper)" backup-dns-probe)" || { echo "could not start the DNS probe pod" >&2; return 1; }
   kube_ctl -n "$(kube_ns)" exec "$pod" -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -c "$_BD_DNS_PROBE_PY" "$1" "${BACKUP_DEST_PROBE_WINDOW:-150}" "${BACKUP_DEST_RESOLVE_TRIES:-5}" "${BACKUP_DEST_RESOLVE_WAIT:-2}" || rc=1
   _kube_helper_done "$pod"
   return "$rc"
