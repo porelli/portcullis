@@ -26,7 +26,9 @@
     clippy::expect_used,
     clippy::unwrap_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::string_slice
 )]
 
 use std::collections::BTreeMap;
@@ -46,7 +48,7 @@ use enroll::ssh::{
 };
 use enroll::vault::{Secret, Token, Vault};
 use enroll::vault_auth::{system_clock, Clock, VaultAuth};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use serde_json::json;
 
 /// The marker CI looks for: printed only after every check ran.
@@ -170,7 +172,7 @@ fn now_s() -> u64 {
 
 fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    getrandom::getrandom(&mut b).unwrap();
+    getrandom::fill(&mut b).unwrap();
     b
 }
 
@@ -199,7 +201,7 @@ fn key_of(blob: &[u8]) -> (PublicKey, String) {
 fn p256_point() -> Vec<u8> {
     loop {
         if let Ok(sk) = p256::SecretKey::from_slice(&random::<32>()) {
-            return sk.public_key().to_encoded_point(false).as_bytes().to_vec();
+            return sk.public_key().to_sec1_point(false).as_bytes().to_vec();
         }
     }
 }

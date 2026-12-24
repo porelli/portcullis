@@ -25,7 +25,7 @@ fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
 
 /// Python's `str.isspace()` for one character (what `strip()` / `split()` use).
 pub fn py_isspace(c: char) -> bool {
-    SPACE.binary_search(&(c as u32)).is_ok()
+    SPACE.binary_search(&u32::from(c)).is_ok()
 }
 
 /// Python's `str.strip()` (no argument).
@@ -43,7 +43,7 @@ pub fn py_split(s: &str) -> Vec<&str> {
 /// The digit value `int()` / `float()` read for a non-ASCII character
 /// (`_PyUnicode_TransformDecimalAndSpaceToASCII`), or None.
 pub fn py_decimal(c: char) -> Option<u32> {
-    let cp = c as u32;
+    let cp = u32::from(c);
     let i = DECIMAL_RUNS
         .binary_search_by(|&(start, end, _)| {
             if cp < start {
@@ -60,11 +60,11 @@ pub fn py_decimal(c: char) -> Option<u32> {
 }
 
 fn is_cased(c: char) -> bool {
-    in_ranges(CASED, c as u32)
+    in_ranges(CASED, u32::from(c))
 }
 
 fn is_case_ignorable(c: char) -> bool {
-    in_ranges(CASE_IGNORABLE, c as u32)
+    in_ranges(CASE_IGNORABLE, u32::from(c))
 }
 
 /// CPython's `handle_capital_sigma`: U+03A3 at `i` is final when a cased
@@ -99,7 +99,7 @@ pub fn py_lower(s: &str) -> String {
             });
             continue;
         }
-        match LOWER.binary_search_by_key(&(c as u32), |&(cp, _)| cp) {
+        match LOWER.binary_search_by_key(&u32::from(c), |&(cp, _)| cp) {
             Ok(j) => match LOWER.get(j) {
                 Some(&(_, mapped)) => out.push_str(mapped),
                 None => out.push(c),

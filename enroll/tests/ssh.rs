@@ -12,7 +12,9 @@
     clippy::expect_used,
     clippy::unwrap_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::string_slice
 )]
 
 use std::collections::{BTreeMap, HashMap};
@@ -271,7 +273,7 @@ fn op_ctx() -> OpCtx {
 /// A fresh Ed25519 key line (Go's `testKey`).
 fn test_key() -> (PublicKey, String, SigningKey) {
     let mut seed = [0u8; 32];
-    getrandom::getrandom(&mut seed).unwrap();
+    getrandom::fill(&mut seed).unwrap();
     let sk = SigningKey::from_bytes(&seed);
     let k = PublicKey::Ed25519(sk.verifying_key().to_bytes().to_vec());
     let line = String::from_utf8(gssh::marshal_authorized_key(&k)).unwrap();
@@ -1049,7 +1051,7 @@ struct VaultSvc {
 
 fn fake_vault_with(clock: Clock) -> VaultSvc {
     let mut seed = [0u8; 32];
-    getrandom::getrandom(&mut seed).unwrap();
+    getrandom::fill(&mut seed).unwrap();
     let fv = Arc::new(FakeVault {
         writes: Mutex::new(HashMap::new()),
         reads: Mutex::new(HashMap::new()),

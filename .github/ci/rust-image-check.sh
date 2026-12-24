@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#
+# rust-image-check.sh <image> <uid:gid> <binary> [<extra path>…] — a Rust
+# service image is its one static binary and nothing else
+# (group-gate/SECURITY.md "Container"): runs as <uid:gid> (never root), the
+# command is <binary> alone, the filesystem holds exactly <binary>, its
+# parent directories and the listed extra paths (so no shell, libc, package
+# manager or CA bundle an attacker could use), and the binary is a static
+# ELF (no interpreter) with a non-executable stack and full RELRO, owned
+# by root and not writable at run time, nothing setuid / setgid
+# (rust-image-files.py, tested by tests/test_rust_image_files.py). Shared
+# by the Rust images (group-gate today). CI gate-rust, after the build.
+set -euo pipefail
+img="${1:?usage: rust-image-check.sh <image> <uid:gid> <binary> [<extra path>…]}"
+want_user="${2:?uid:gid}"
+bin="${3:?binary path}"
+shift 3
+
+user="$(docker image inspect -f '{{.Config.User}}' "$img")"
+[ "$user" = "$want_user" ] || { echo "FAIL: $img runs as '$user', want $want_user" >&2; exit 1; }
+case "$user" in 0|0:*|root|root:*|"") echo "FAIL: $img runs as root" >&2; exit 1 ;; esac
+cmd="$(docker image inspect -f '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$img")"
+[ "$cmd" = "null [\"$bin\"]" ] || { echo "FAIL: $img entrypoint/cmd $cmd, want only $bin" >&2; exit 1; }
+
+dir="$(mktemp -d)"
+trap 'rm -rf -- "$dir"' EXIT
+# The image's own layers (docker save), not a container's filesystem:
+# nothing Docker adds at run time can hide or excuse a file.
+docker save "$img" > "$dir/image.tar"
+python3 -I "$(dirname "$0")/rust-image-files.py" "$dir/image.tar" "$bin" "$want_user" "$@"
+echo "PASS: $img is $bin alone, as $user"

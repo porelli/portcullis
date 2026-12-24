@@ -1,0 +1,7 @@
+GET /anything
+Host: 127.0.0.1:40641
+X-Forwarded-Host: random.example.com
+X-Auth-Request-Email: bob@example.com
+X-Auth-Request-User: 8d3c0d2e-5f4b-4bd1-9a51-1f2d3c4b5a69
+X-Forwarded-Access-Token: eyJhbGciOiAiUlMyNTYiLCAidHlwIjogIkpXVCJ9.eyJhbXIiOiBbImh3ayJdLCAicHJlZmVycmVkX3VzZXJuYW1lIjogImJvYiJ9.c2lnbmF0dXJl
+X-Auth-Request-Groups: 

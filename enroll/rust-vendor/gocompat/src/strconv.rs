@@ -340,7 +340,7 @@ fn parse_int_kind(s: &[u8], base: i64, bit_size: i64) -> Result<i64, NumErrorKin
         return Err(NumErrorKind::Range);
     }
     // un <= cutoff <= 1<<63: -int64(un) wraps only at 1<<63 = MinInt64.
-    let n = un as i64;
+    let n = un.cast_signed();
     Ok(if neg { n.wrapping_neg() } else { n })
 }
 

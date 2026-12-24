@@ -2,6 +2,8 @@
 name = "enroll"
 version = "0.1.0"
 edition = "2021"
+# Ours, never published (deny.toml: [licenses.private] ignores its license).
+publish = false
 
 [[bin]]
 name = "enroll"
@@ -24,22 +26,26 @@ zeroize = "1.9.1"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # Crypto (design § library table; user-approved RustCrypto set, 2026-12-22):
 # ES256 for the id_token and JWKS, SHA-256 for token hashes and PKCE, and the
-# OS RNG. getrandom 0.2 is the version rand_core already pulls in (one copy).
-p256 = { version = "0.13.2", features = ["ecdsa"] }
-ecdsa = "0.16.9"
-sha2 = "0.10.9"
+# OS RNG. The crypto-bigint 0.7 generation (p256 0.14, ecdsa 0.17, sha2
+# 0.11); getrandom 0.4 is the version rand_core 0.10 already pulls in (one
+# copy).
+p256 = { version = "=0.14.0", features = ["ecdsa"] }
+ecdsa = "=0.17.1"
+sha2 = "=0.11.3"
 # SHA-1 of the leaf for the .p12's localKeyId (go-pkcs12 pkcs12.go:670);
 # the version and features gocompat already pulls in.
-sha1 = { version = "0.10.7", default-features = false }
-getrandom = "0.2.17"
+sha1 = { version = "=0.11.0", default-features = false }
+getrandom = "=0.4.4"
 # PKCS#12 Modern2023 (design § library table: PBES2, PBKDF2-HMAC-SHA256,
 # AES-256-CBC, HMAC-SHA256 MAC), mirroring go-pkcs12's structure: PBKDF2
 # into a zeroized key, then cbc over aes (pkcs5's PBES2 leaves its derived
 # key unwiped; it decrypts in the tests' reader, a dev-dependency).
-hmac = "0.12"
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# The digest 0.11 / cipher 0.5 generation (hmac 0.13, aes 0.9, cbc 0.2,
+# pbkdf2 0.13), matching sha2 0.11.
+hmac = "=0.13.0"
+aes = "=0.9.4"
+cbc = { version = "=0.2.1", features = ["alloc"] }
+pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 
 [features]
 # Test-only hooks; refused in release builds (lib.rs).
@@ -58,7 +64,7 @@ serde_json = "1.0.157"
 hex = "0.4.3"
 # The tests' .p12 reader (tests/support/p12.rs): PBES2 decryption on a path
 # independent of src/pkcs12's.
-pkcs5 = { version = "0.7", features = ["pbes2", "alloc"] }
+pkcs5 = { version = "=0.8.1", features = ["pbes2", "alloc"] }
 
 [profile.release]
 overflow-checks = true
@@ -68,10 +74,17 @@ panic = "unwind"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
-indexing_slicing = "deny"
-arithmetic_side_effects = "deny"
+unreachable = "deny"
 todo = "deny"
 unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+get_unwrap = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+unchecked_time_subtraction = "deny"
+mem_forget = "deny"
+dbg_macro = "deny"
 
 [lints.rust]
 unsafe_code = "forbid"

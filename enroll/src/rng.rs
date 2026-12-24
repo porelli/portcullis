@@ -21,7 +21,7 @@ pub fn fill(buf: &mut [u8]) -> Result<(), RngFailed> {
     if let Some(r) = test_hooks::fill_seeded(buf) {
         return r;
     }
-    getrandom::getrandom(buf).map_err(|_| RngFailed)
+    getrandom::fill(buf).map_err(|_| RngFailed)
 }
 
 /// The seeded stream (feature `test-hooks` only; never in a release build).

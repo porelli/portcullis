@@ -109,7 +109,7 @@ pub fn time(t: SystemTime) -> Vec<u8> {
 pub fn key() -> SigningKey {
     loop {
         let mut b = [0u8; 32];
-        getrandom::getrandom(&mut b).unwrap();
+        getrandom::fill(&mut b).unwrap();
         if let Ok(k) = SigningKey::from_bytes(&b.into()) {
             return k;
         }
@@ -118,7 +118,7 @@ pub fn key() -> SigningKey {
 
 /// The key's SubjectPublicKeyInfo.
 pub fn spki(k: &SigningKey) -> Vec<u8> {
-    let pt = k.verifying_key().to_encoded_point(false);
+    let pt = k.verifying_key().to_sec1_point(false);
     let mut bits = vec![0u8];
     bits.extend_from_slice(pt.as_bytes());
     seq(&[

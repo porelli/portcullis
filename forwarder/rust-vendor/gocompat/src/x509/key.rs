@@ -3,7 +3,7 @@
 //! fips140/nistec), `mldsa.NewPublicKey` and x509.go's
 //! `MarshalPKIXPublicKey`.
 
-use rsa::BigUint;
+use rsa::BoxedUint;
 
 use super::cbs::{self, Cbs};
 use super::{
@@ -67,7 +67,7 @@ impl Curve {
     }
 
     /// (p, b) of y² = x³ − 3x + b.
-    fn params(self) -> (BigUint, BigUint) {
+    fn params(self) -> (BoxedUint, BoxedUint) {
         let (p, b) = match self {
             Curve::P224 => (
                 "ffffffffffffffffffffffffffffffff000000000000000000000001",
@@ -86,10 +86,12 @@ impl Curve {
                 "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00",
             ),
         };
-        (
-            BigUint::from_bytes_be(&unhex(p)),
-            BigUint::from_bytes_be(&unhex(b)),
-        )
+        // One precision for both (and for x, y in `parse_ecdsa`): the
+        // modular operations below need equal precisions.
+        let p = BoxedUint::from_be_slice_vartime(&unhex(p));
+        let b = BoxedUint::from_be_slice(&unhex(b), p.bits_precision())
+            .unwrap_or_else(|_| BoxedUint::zero_with_precision(p.bits_precision()));
+        (p, b)
     }
 }
 
@@ -174,15 +176,21 @@ impl PublicKey {
     }
 }
 
-/// Whether `(x, y)` (both < p) satisfies y² = x³ − 3x + b mod p.
-fn on_curve(curve: Curve, x: &BigUint, y: &BigUint) -> bool {
-    use std::ops::{Add, Mul, Rem, Sub};
+/// Whether `(x, y)` (both < p, at p's precision) satisfies
+/// y² = x³ − 3x + b mod p.
+fn on_curve(curve: Curve, x: &BoxedUint, y: &BoxedUint) -> bool {
     let (p, b) = curve.params();
-    let lhs = y.mul(y).rem(&p);
-    let x3 = x.mul(x).mul(x);
-    // −3x ≡ 3(p − x); x < p.
-    let three_neg_x = p.clone().sub(x).mul(BigUint::from(3u32));
-    let rhs = x3.add(three_neg_x).add(&b).rem(&p);
+    let Some(m) = p.to_nz().into_option() else {
+        return false;
+    };
+    let Ok(three) = BoxedUint::from_be_slice(&[3], p.bits_precision()) else {
+        return false;
+    };
+    let lhs = y.mul_mod(y, &m);
+    let x3 = x.mul_mod(x, &m).mul_mod(x, &m);
+    // Every operand is reduced (< p), as add_mod / sub_mod require.
+    let three_x = x.mul_mod(&three, &m);
+    let rhs = x3.sub_mod(&three_x, &m).add_mod(&b, &m);
     lhs == rhs
 }
 
@@ -199,8 +207,17 @@ pub(crate) fn parse_ecdsa(curve: Curve, data: &[u8]) -> Result<PublicKey, String
     let xb = data.get(1..l.saturating_add(1)).unwrap_or_default();
     let yb = data.get(l.saturating_add(1)..).unwrap_or_default();
     let (p, _) = curve.params();
-    let x = BigUint::from_bytes_be(xb);
-    let y = BigUint::from_bytes_be(yb);
+    // xb and yb are element_len bytes, p's byte length: they fit p's
+    // precision.
+    let (Ok(x), Ok(y)) = (
+        BoxedUint::from_be_slice(xb, p.bits_precision()),
+        BoxedUint::from_be_slice(yb, p.bits_precision()),
+    ) else {
+        return Err(match curve {
+            Curve::P256 => "invalid P256 element encoding".into(),
+            c => format!("invalid {}Element encoding", c.tag()),
+        });
+    };
     if x >= p || y >= p {
         return Err(match curve {
             Curve::P256 => "invalid P256 element encoding".into(),

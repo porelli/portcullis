@@ -3,7 +3,9 @@
     clippy::expect_used,
     clippy::unwrap_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::string_slice
 )]
 
 //! csr.rs against Go: `validateCSR` over the hostile corpus
@@ -169,7 +171,7 @@ fn key(seed: u8) -> SigningKey {
 }
 
 fn spki(k: &SigningKey) -> Vec<u8> {
-    let point = k.verifying_key().to_encoded_point(false);
+    let point = k.verifying_key().to_sec1_point(false);
     let mut bits = vec![0u8];
     bits.extend_from_slice(point.as_bytes());
     seq(&[seq(&[oid(OID_EC), oid(OID_P256)]), tlv(0x03, &bits)])

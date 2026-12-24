@@ -1,0 +1,1 @@
+{"version": true, "fields": {"a1": "X!", "role": "city", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "-A"}, "users": {"a\tb": {"city": [" ", "", "%2C"]}, " bob ": {"role": [" "], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ["\u0000"]}}, "hosts": {"grafana.example.com": {}}}

@@ -12,7 +12,9 @@
 # would add what the engine creates for every container (.dockerenv,
 # dev/console, etc/hosts, …), which says nothing about the image.
 # The binary carries neither ENROLL_DIFF_RNG_SEED nor ENROLL_DIFF_CLOCK_FILE
-# (no test-hooks / diffharness build).
+# (no test-hooks / diffharness build). Last, rust-image-files.py on the
+# same save: root-owned, not writable, nothing setuid / setgid, a static
+# ELF with an NX stack and full RELRO (group-gate/SECURITY.md "Container").
 # Fail closed: an unreadable save, manifest or layer is a failure.
 # CI enroll-rust, after the image build.
 set -euo pipefail
@@ -106,3 +108,15 @@ echo "✓ Env: $env_json"
 echo "✓ ExposedPorts: $ports, no HEALTHCHECK"
 echo "✓ Layers: exactly /usr/local/bin/enroll"
 echo "✓ No test hooks in the binary"
+
+# group-gate/SECURITY.md "Container"'s file rules, as rust-image-check.sh
+# runs them for group-gate (not its entrypoint rule: enroll keeps the Go
+# image's ENTRYPOINT ["enroll"], checked above): on the same docker save,
+# the binary and its parents only, no link / device / whiteout, nothing
+# setuid / setgid, the binary root-owned and not writable by 10002:10002,
+# a static ELF (no interpreter) with a non-executable stack and full RELRO
+# (BIND_NOW). Last, so tests/test_enroll_image.sh's text "binaries" reach
+# every check above first.
+python3 -I "$(dirname "$0")/rust-image-files.py" "$tmp/image.tar" /usr/local/bin/enroll 10002:10002 \
+  || { echo "enroll image refused by rust-image-files.py (above)" >&2; exit 1; }
+echo "✓ rust-image-files.py: static, root-owned, NX stack, full RELRO, nothing setuid / setgid"

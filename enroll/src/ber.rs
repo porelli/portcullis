@@ -771,7 +771,10 @@ fn parse_binary_float(v: &[u8]) -> Result<f64, String> {
     // for these bases; a huge float64(exponent) still rounds to an
     // out-of-range power.
     let k = i128::from(exponent).saturating_mul(base_log2);
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::as_conversions,
+        reason = "Go's float64(int64) (round to nearest): std has no From for it"
+    )]
     let m = mantissa as f64;
     Ok(m * pow2(k))
 }
@@ -786,7 +789,10 @@ fn parse_decimal_float(v: &[u8]) -> Result<f64, String> {
     let val = match first & 0x3f {
         0x01 => {
             let i = gocompat::strconv::parse_int(trimmed, 10, 64).map_err(|e| e.to_string())?;
-            #[allow(clippy::cast_precision_loss)]
+            #[allow(
+                clippy::as_conversions,
+                reason = "Go's float64(int64) (round to nearest): std has no From for it"
+            )]
             let f = i as f64;
             f
         }
@@ -1554,7 +1560,10 @@ fn f64_to_i64_amd64(f: f64) -> i64 {
     if f.is_nan() || f >= LIM || f < -LIM {
         return i64::MIN;
     }
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::as_conversions,
+        reason = "f is finite and inside i64's range (checked above): `as` truncates toward zero like CVTTSD2SQ"
+    )]
     let i = f as i64;
     i
 }

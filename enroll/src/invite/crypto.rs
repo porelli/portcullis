@@ -142,7 +142,7 @@ impl InviteCrypto for RustCrypto {
     /// The public point's affine x and y, each the curve's fixed 32
     /// bytes, leading zeros kept (go-jose's `newFixedSizeBuffer`).
     fn public_xy(&self) -> ([u8; 32], [u8; 32]) {
-        let p = self.key.verifying_key().to_encoded_point(false);
+        let p = self.key.verifying_key().to_sec1_point(false);
         let mut x = [0u8; 32];
         let mut y = [0u8; 32];
         // An uncompressed point of a valid key always has both; a missing

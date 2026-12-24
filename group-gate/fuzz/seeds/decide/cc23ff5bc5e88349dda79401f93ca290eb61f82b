@@ -1,0 +1,5 @@
+GET /public-guard
+Host: 127.0.0.1:42403
+X-Forwarded-Host: cloud.example.com
+X-Forwarded-Uri: /s/AbC123
+X-Forwarded-For: 203.0.113.9

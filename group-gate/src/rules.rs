@@ -188,7 +188,8 @@ impl MethodSet {
     }
 
     pub fn len(self) -> usize {
-        self.0.count_ones() as usize
+        // At most 8 (a u8's bits): the conversion can't fail.
+        usize::try_from(self.0.count_ones()).unwrap_or(usize::MAX)
     }
 
     /// The members in canonical order.

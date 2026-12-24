@@ -1,0 +1,8 @@
+GET /AUTH/VPN
+Host: 127.0.0.1:42403
+X-Forwarded-Host: app.example.com
+X-Forwarded-Uri: /
+X-Auth-Request-Preferred-Username: bobX-Auth-Request-User: id-bob
+X-Auth-Request-Groups: ‚u‚‚‚‚‚‚‚sers_app
+X-Forwarded-Access-Token: eyJhbGciOiAiUlMyNTYiLCAidHlwIjogIkpXVCJ9.eyJhbXIiOiBbImh3ayJdLCAicHJlZmVycmVkX3VzZXJuYW1lIjogImJvYiIsICJzaWQiOiAicy1ib2IifQ.c2lnbmF0dXJl
+X-Forwarded-For: 10.213.0.5

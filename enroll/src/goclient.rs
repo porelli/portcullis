@@ -1860,6 +1860,10 @@ mod tests {
     /// compiles while it is one), and the slot is the only way one goes
     /// out: a plain header map with a secret key is refused.
     #[test]
+    #[allow(
+        clippy::unreachable,
+        reason = "test: a plain secret header must be refused"
+    )]
     fn secret_headers_only_in_zeroed_slots() {
         fn zeroed(_: &Zeroizing<Vec<u8>>) {}
         let s = SecretHeader::new(b"X-Vault-Token", b"RDSECRETTOKEN");
