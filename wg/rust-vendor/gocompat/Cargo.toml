@@ -43,7 +43,9 @@ ssh = ["x509"]
 [dev-dependencies]
 hex = "0.4"
 serde_json = "1"
-tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt", "rt-multi-thread", "macros", "io-util"] }
+# test-util: tokio's paused clock (tests/http_server_wg.rs drives the
+# server's deadlines on it; no extra crate, the lock is unchanged).
+tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt", "rt-multi-thread", "macros", "io-util", "test-util"] }
 
 [lints.clippy]
 unwrap_used = "deny"
