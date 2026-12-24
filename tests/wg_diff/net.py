@@ -16,15 +16,19 @@ namespace and every socket binds the address its role has in production:
                              (wg-egress; e2e-vpn's CoreDNS address)
   metrics 172.30.98.0/24     wg .2:9100 (portcullis-metrics-wg's wg-metrics)
 
-    net.py up      add the addresses (root: CI runs it with sudo; a dev
-                   container as root) and let unprivileged sockets bind 53
-    net.py down    remove them
+    net.py up [STATE]    add the addresses (root: CI runs it with sudo; a
+                         dev container as root) and let unprivileged
+                         sockets bind 53 (the old
+                         ip_unprivileged_port_start saved in STATE,
+                         default /run/wg-diff-net.state)
+    net.py down [STATE]  remove them and put the saved value back
     net.py check   exit 0 when every address is local (run.py checks too)
 
 Linux only, stdlib only: `ip` when it is installed, else the SIOCSIFADDR
 ioctl on lo aliases.
 """
 import fcntl
+import os
 import shutil
 import socket
 import struct
@@ -48,6 +52,9 @@ METRICS_PORT = 9100
 STATUS_PORT = 9200
 PEOPLE_PORT = 51820
 LINK_PORT = 51821
+
+UNPRIV = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
+DEFAULT_STATE = "/run/wg-diff-net.state"
 
 SIOCSIFADDR = 0x8916
 SIOCGIFFLAGS = 0x8913
@@ -106,7 +113,7 @@ def _ioctl_down(label):
         s.close()
 
 
-def up():
+def up(state):
     ip = shutil.which("ip")
     for label, a in _labels():
         if is_local(a):
@@ -117,17 +124,23 @@ def up():
             _ioctl_up(label, a)
     # The fake DNS upstream binds :53 as the (unprivileged) runner user; a
     # container's /proc/sys is read-only, and root needs no change there.
+    # The old value goes to the state file; `down` puts it back.
     try:
-        with open("/proc/sys/net/ipv4/ip_unprivileged_port_start", "w") as f:
-            f.write("53\n")
-    except OSError as e:
-        print(f"net.py: ip_unprivileged_port_start unchanged ({e.strerror})", file=sys.stderr)
+        with open(UNPRIV) as f:
+            old = f.read().strip()
+        if int(old) > 53:
+            with open(UNPRIV, "w") as f:
+                f.write("53\n")
+            with open(state, "w") as f:
+                f.write(old + "\n")
+    except (OSError, ValueError) as e:
+        print(f"net.py: ip_unprivileged_port_start unchanged ({getattr(e, 'strerror', e)})", file=sys.stderr)
     m = missing()
     if m:
         sys.exit("net.py: not local after up: " + " ".join(m))
 
 
-def down():
+def down(state):
     ip = shutil.which("ip")
     for label, a in _labels():
         if ip:
@@ -135,20 +148,35 @@ def down():
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             _ioctl_down(label)
+    try:
+        with open(state) as f:
+            old = str(int(f.read().strip()))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as e:
+        print(f"net.py: {state}: unreadable ({e}); ip_unprivileged_port_start left as is", file=sys.stderr)
+        return
+    try:
+        with open(UNPRIV, "w") as f:
+            f.write(old + "\n")
+        os.unlink(state)
+    except OSError as e:
+        print(f"net.py: ip_unprivileged_port_start not restored ({e.strerror})", file=sys.stderr)
 
 
 def main(argv):
-    if argv == ["up"]:
-        up()
-    elif argv == ["down"]:
-        down()
+    state = argv[1] if len(argv) == 2 else DEFAULT_STATE
+    if argv[:1] == ["up"] and len(argv) <= 2:
+        up(state)
+    elif argv[:1] == ["down"] and len(argv) <= 2:
+        down(state)
     elif argv == ["check"]:
         m = missing()
         if m:
             print("net.py: not local: " + " ".join(m), file=sys.stderr)
             return 1
     else:
-        print("usage: net.py up|down|check", file=sys.stderr)
+        print("usage: net.py up|down [STATE] | check", file=sys.stderr)
         return 2
     return 0
 

@@ -30,16 +30,19 @@ answers pinned here. These files are written by hand, never by the oracle
 | `edge_header_stage_cap.json` | `edge-header-stage-cap`: a gateway connection past Go's provider cap when the header stage (waiting for a header permit or holding one) has no place for it (2048 places, a reserve of 16 per edge provider) → reject `busy`, RST, at once, nothing to Traefik (Go reads its header and admits it); `not_refused`: the boundary, admitted as Go's | `tests/edge_headers.rs` (`deny_side_header_stage_cap_pinned`) |
 | `edge_user_cap_per_provider.json` | `edge-user-cap-per-provider`: a connection past every Go check, Go's user cap included, when its user already holds this provider's share of that cap (`max(user / 2, min(client, user))`, 64 at the defaults) → reject `busy`, a plain close (FIN), nothing to Traefik (Go admits it); `not_refused`: the boundary, Go's `TestEdgeUserCap` shape among them, admitted as Go's | `tests/edge_user_cap.rs` (`deny_side_user_cap_per_provider_pinned`) |
 | `edge_stale_ingress.json` | `edge-stale-ingress`: a document replaced between the PROXY header and `forward` that re-slots the provider or moves its gateway → reject `wrong_port` / `wrong_gateway`, FIN, nothing to Traefik (Go admits on the old ingress) | `tests/edge.rs` (`edge_admission_vectors`, `stale_ingress_refused_after_header`) |
-| `harness.json` | the differential harness's pins (`tests/wg_diff/run.py`): per scenario and step, the deny-side class (one of the above or another bold PORTING.md class), the components that may differ and the pinned Rust (and Go) answer; plus `go_normalisations` (recorded differences that are no allow or deny: `device-log-lines`, `agent-content-encoding`'s request header) | CI `wg-diff` (`run.py`; `tests/wg_diff/test_harness.py` checks the file loads) |
+| `harness.json` | the differential harness's pins (`tests/wg_diff/run.py`): per scenario and step, the deny-side class (one of the rows above, bold in PORTING.md's Deny-side classes), the components that may differ and the pinned Rust (and Go) answer; plus `go_normalisations` (recorded differences that are no allow or deny: `device-log-lines`, `agent-content-encoding`'s request header) | CI `wg-diff` (`run.py`; `tests/wg_diff/test_harness.py` checks the file loads) |
 
 ## The differential harness's pins (`harness.json`)
 
 `run.py` (CI job `wg-diff`) compares the Go and the Rust wg step by step.
 A step where Rust refuses what Go admits fails the run unless a pin here
 names its scenario and step (regular expressions, matched whole), a class
-written in bold under PORTING.md's classes, lists every component that
+written in bold in PORTING.md's "Deny-side classes" section and named by
+a row of the table above (its Class column), lists every component that
 differs and matches the pinned `rust` answer (and `go`, when given; an
 `outcome` pin compares the keys it lists). A pinned step where Rust
 allows fails (`pin_turned_allow`), and so does a pin no full run uses
-(`stale_pin`). A new difference is never pinned by regenerating: add the
-class to PORTING.md first, then its pin by hand.
+(`stale_pin`). No pin accepts a CRITICAL (Rust allowing what Go denies,
+or keeping open a connection Go closed): it is checked first. A new
+difference is never pinned by regenerating: add the class to PORTING.md
+and its row here first, then its pin by hand.

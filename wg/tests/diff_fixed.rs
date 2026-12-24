@@ -12,7 +12,10 @@
 //! the outcome (bytes, how each connection ended, the close classes, HTTP
 //! answers), the bytes the edge sent Traefik, the /metrics delta, the
 //! status.json snapshots and the log lines (normalised as run.py does).
-//! Secret scan: no RDSECRET marker in the log, /metrics or status.json.
+//! Secret scan: no secret (the marker, the keys, the bearers; raw, hex or
+//! base64 at each alignment, run.py's forms) in the log, /metrics or
+//! status.json. An export from a run with failures or a CRITICAL is
+//! refused.
 //!
 //! Replayed: the profiles `edge` and `pod` (the edge, documents, caps,
 //! pressure, rechecks, the status port). The `people` and `link` profiles
@@ -38,6 +41,17 @@
 
 /// The committed export (Task 22).
 const EXPORT: &str = "tests/vectors/diff_fixed.json";
+
+/// The committed export's pins (Task 23 sets them; checked when Some):
+/// the run id, the counts `{scenarios, steps, allow, deny, pinned}` and
+/// the sha256 of the file's bytes. Whatever the export, it must be a run
+/// with no failure and no CRITICAL, and replay at least one scenario.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const EXPECTED_RUN_ID: Option<&str> = None;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const EXPECTED_COUNTS: Option<[(&str, u64); 5]> = None;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const EXPECTED_SHA256: Option<&str> = None;
 
 #[test]
 fn replay_diff_fixed() {
@@ -409,7 +423,15 @@ mod linux {
 
     // --- /metrics and status.json (run.py) ------------------------------
 
+    /// run.py shape_metric: a histogram's `_count` / `_bucket` are numeric.
+    /// status.json's per-peer `rx` / `tx` are byte counters (shape) too.
     fn shape_metric(name: &str) -> bool {
+        if name == "rx" || name == "tx" {
+            return true;
+        }
+        if name.ends_with("_count") || name.ends_with("_bucket") {
+            return false;
+        }
         [
             "handshake",
             "_seconds",
@@ -656,11 +678,17 @@ mod linux {
             for (n, h) in &mut self.held {
                 let was = h.end;
                 h.poll(wait);
-                let imm = was == "open" && h.end != "open";
-                if imm {
+                // run.py held_state: "open" while open, "immediate" when it
+                // ended now, null when it ended before.
+                let class = if h.end == "open" {
+                    json!("open")
+                } else if was == "open" {
                     h.cls = Some("immediate");
-                }
-                out.insert(n.clone(), json!({"end": h.end, "class": if imm { json!("immediate") } else { Value::Null }}));
+                    json!("immediate")
+                } else {
+                    Value::Null
+                };
+                out.insert(n.clone(), json!({"end": h.end, "class": class}));
             }
             Value::Object(out)
         }
@@ -870,11 +898,18 @@ mod linux {
             }
             let cur = parse_metrics(raw.as_deref());
             let is_status = st["do"] == "status";
+            // run.py: the status build's gauges only on status steps,
+            // against the last one (the start step leaves them out; the
+            // first status step compares them from an empty base).
             let delta = if families {
-                Value::Object(cur.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+                self.ticked_base = BTreeMap::new();
+                Value::Object(
+                    cur.iter()
+                        .filter(|(k, _)| !is_tick_gauge(k))
+                        .map(|(k, v)| (k.clone(), json!(v)))
+                        .collect(),
+                )
             } else {
-                // run.py: the status build's gauges only on status steps,
-                // against the last one.
                 let mut d = metrics_delta(&self.prev, &cur);
                 let m = d.as_object_mut().unwrap();
                 m.retain(|k, _| !is_tick_gauge(k));
@@ -883,12 +918,10 @@ mod linux {
                     if let Value::Object(t) = metrics_delta(&self.ticked_base, &ticked) {
                         m.extend(t);
                     }
+                    self.ticked_base = ticked;
                 }
                 d
             };
-            if families || is_status {
-                self.ticked_base = ticks(&cur);
-            }
             self.prev = cur;
             let mut logs = self.new_lines();
             if families {
@@ -1091,10 +1124,12 @@ mod linux {
         if let Ok(b) = std::fs::read(side.status_file()) {
             side.raw_scan.extend_from_slice(&b);
         }
-        assert!(
-            !side.raw_scan.windows(8).any(|w| w == b"RDSECRET"),
-            "{name}: an RDSECRET marker in the log, /metrics or status.json"
-        );
+        for f in scan_forms() {
+            assert!(
+                !side.raw_scan.windows(f.len()).any(|w| w == f.as_slice()),
+                "{name}: a secret (raw, hex or base64) in the log, /metrics or status.json"
+            );
+        }
         drop(rt);
         let _ = std::fs::remove_dir_all(&work);
     }
@@ -1117,6 +1152,83 @@ mod linux {
         out
     }
 
+    /// A failed run's export is no expectation (run.py writes none then;
+    /// this refuses one anyway), and the committed one is the pinned run.
+    fn check_export(export: &Value, raw: &[u8]) {
+        let counts = &export["counts"];
+        assert_eq!(
+            counts["failures"].as_u64(),
+            Some(0),
+            "diff_fixed: the export is from a run with failures ({})",
+            counts
+        );
+        assert_eq!(
+            counts["critical"].as_u64(),
+            Some(0),
+            "diff_fixed: the export is from a run with a CRITICAL ({})",
+            counts
+        );
+        if let Some(id) = super::EXPECTED_RUN_ID {
+            assert_eq!(
+                export["run_id"].as_str(),
+                Some(id),
+                "diff_fixed: export run id"
+            );
+        }
+        if let Some(want) = super::EXPECTED_COUNTS {
+            for (k, n) in want {
+                assert_eq!(counts[k].as_u64(), Some(n), "diff_fixed: export counts.{k}");
+            }
+        }
+        if let Some(want) = super::EXPECTED_SHA256 {
+            use sha2::Digest;
+            assert_eq!(
+                hex::encode(sha2::Sha256::digest(raw)),
+                want,
+                "diff_fixed: export sha256"
+            );
+        }
+    }
+
+    /// generators.secret_forms: raw, hex (both cases), base64 / base64url
+    /// at the three alignments (the part no neighbouring byte touches).
+    fn secret_forms(b: &[u8]) -> Vec<Vec<u8>> {
+        let mut forms = vec![
+            b.to_vec(),
+            hex::encode(b).into_bytes(),
+            hex::encode_upper(b).into_bytes(),
+        ];
+        for pad in 0..3 {
+            let mut padded = vec![0u8; pad];
+            padded.extend_from_slice(b);
+            let enc = gocompat_b64(&padded).into_bytes();
+            let skip = (pad * 8).div_ceil(6);
+            let len = (b.len() * 8) / 6 - 1;
+            let core: Vec<u8> = enc.iter().skip(skip).take(len).copied().collect();
+            if core.len() >= 8 {
+                let url: Vec<u8> = core
+                    .iter()
+                    .map(|&c| match c {
+                        b'+' => b'-',
+                        b'/' => b'_',
+                        c => c,
+                    })
+                    .collect();
+                forms.push(core);
+                forms.push(url);
+            }
+        }
+        forms
+    }
+
+    fn scan_forms() -> Vec<Vec<u8>> {
+        let mut out = secret_forms(b"RDSECRET");
+        for s in secrets() {
+            out.extend(secret_forms(&s));
+        }
+        out
+    }
+
     pub fn replay(path: &Path, from: &str) {
         for a in ALL {
             assert!(
@@ -1127,6 +1239,7 @@ mod linux {
         }
         let export = load(path);
         assert_eq!(export["version"], 1, "export version");
+        check_export(&export, &std::fs::read(path).unwrap());
         let traefik = Arc::new(Traefik::start());
         let steps = export["steps"].as_array().unwrap();
         let mut fails = Vec::new();
@@ -1143,6 +1256,10 @@ mod linux {
                 p => skipped.push(format!("{name} ({p}: tunnel peers)")),
             }
         }
+        assert!(
+            replayed > 0,
+            "diff_fixed: the export has no edge / pod scenario to replay"
+        );
         for f in &fails {
             println!("diff_fixed: FAIL {f}");
         }

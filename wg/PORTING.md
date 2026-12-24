@@ -2779,21 +2779,36 @@ scripted scenarios, each in its own work dir with the file clock
   forgery (`fake_agent.agent_corpus`), the status port's bounds (pod
   mode). `/metrics` after every step; `status.json` on the `status`
   steps (it is written every 10 s).
+- **D3 note (ruling, fix round 1): status.json is compared on status
+  steps, one in every scenario at least, before stop.** `scenarios()`
+  appends `final_status` to every scenario that doesn't already end
+  with a status step (`test_scenarios_build` holds it).
 - **Comparison** (`run.py`, D4 per component, D3 by shape): outcome,
   Traefik's bytes, worker preambles and agent requests, the DNS upstream's
   bytes (id masked), the /metrics change (numeric, so an earlier pinned
   count doesn't carry; HELP / TYPE only in the start step's full set; the
   status build's gauges `wg_role_up`, `wg_provider_stale`,
   `wg_people_peers` only on `status` steps, since they change at the
-  10 s build), `status.json` (times by shape, peers sorted, D18), log
+  10 s build; not in the start step's set, whose first build may run
+  before every role is up: the first status step compares their values
+  from an empty base), `status.json` (times and the per-peer `rx` / `tx`
+  byte counters by shape, peers sorted, D18), log
   lines (stamp off; the start lines as a set). D3 shapes: the `Date`
   header, the tunnel client's source port in the PROXY header, handshake
-  times / byte counters. Rust allowing what Go denies, or a held
-  connection closing later than Go's, is CRITICAL. A deny-side difference
-  passes only through a pin of `tests/vectors/accepted/harness.json`
-  whose class is a **bold** entry of this file, for that scenario and
-  step, those components and the pinned Rust answer; a pinned step that
-  allows, or a pin a full run never uses, fails. `go_normalisations` are
+  times / byte counters (a histogram's `_count` / `_bucket` stay
+  numeric). An allow is any connection reaching Traefik (header or not),
+  a worker preamble, a 200 CONNECT, a resolver answer, a document taken,
+  an agent's series exposed. CRITICAL, checked before any pin (a pin
+  never accepts one): Rust allowing what Go denies; a held connection
+  closing later than Go's or still open where Go's ended (its class is
+  `open` while open); a `held_send` step, or an `edge` step that holds
+  its connection, ending open on Rust's side where Go's ended (FIN or
+  RST), whatever the bytes. A deny-side difference passes only through a
+  pin of `tests/vectors/accepted/harness.json` whose class is a **bold**
+  entry of this file's "Deny-side classes" section with a row in
+  `tests/vectors/accepted/README.md`, for that scenario and step, those
+  components and the pinned Rust answer; a pinned step that allows, or a
+  pin a full run never uses, fails. `go_normalisations` are
   recorded differences that are no allow or deny (`device-log-lines`:
   wireguard-go's own `ERROR: wireguard:` lines; `agent-content-encoding`:
   Go's `Accept-Encoding: gzip` on the agent scrape), applied to Go's side.
@@ -2807,9 +2822,11 @@ scripted scenarios, each in its own work dir with the file clock
 - **Secrets.** Every form (raw, hex, base64 / base64url at each
   alignment, the marker alone) of every key and bearer, and each line of
   the TLS keys, is searched in both sides' logs, /metrics, status.json,
-  the report, the export and run.py's output; a hit fails the run and
-  writes no export. The export replaces secret bytes in actions with
-  `${SECRET<k>}`.
+  the report, the export and run.py's output; a hit fails the run, the
+  report is a stub with the failure kinds only and no export is written.
+  A run with any failure writes no export either (a stale one is
+  removed). Failures are redacted (every form and the TLS key lines).
+  The export replaces secret bytes in actions with `${SECRET<k>}`.
 - **Export** `{version, run_id, seed, scenarios, steps:[{scenario,
   profile, step, clock, action, rust:{outcome, traefik_bytes, preamble,
   agent, dns_bytes, metrics_delta, status_json, logs, allow}}], counts}`
@@ -2820,6 +2837,12 @@ scripted scenarios, each in its own work dir with the file clock
   recorded component back; the `people` / `link` profiles need the
   WireGuard peers and are named, not replayed (Task 20's tunnel replay).
   Without `WG_DIFF_FIXED` or `tests/vectors/diff_fixed.json` it skips.
+  It refuses an export whose counts aren't `failures` 0 and `critical` 0,
+  and one replaying no scenario; `EXPECTED_RUN_ID`, `EXPECTED_COUNTS` and
+  `EXPECTED_SHA256` (None until Task 23 pins the committed export) are
+  checked when set. Its secret scan looks for every form run.py's does
+  (raw, hex, base64 / base64url at each alignment of the marker and of
+  every key and bearer).
 - **`Hooks::watch_now`** (test hook, Task 19): the vpn.json watcher's
   clock as its own hook (Go's `vpndoc.SetClock`: `time.Now` in
   production, the file clock under `diffharness`), so the in-process

@@ -31,8 +31,8 @@ import net  # noqa: E402
 import run  # noqa: E402
 
 
-def result(name="s1", do="edge", allow=False, **comp):
-    r = {"name": name, "action": {"do": do}, "allow": allow}
+def result(name="s1", do="edge", allow=False, action=None, **comp):
+    r = {"name": name, "action": {"do": do, **(action or {})}, "allow": allow}
     for c in run.COMPONENTS:
         r[c] = comp.get(c, [] if c in ("traefik_bytes", "preamble", "agent", "dns_bytes", "logs") else
                         {} if c in ("outcome", "metrics_delta") else None)
@@ -91,11 +91,58 @@ class Decision(unittest.TestCase):
         self.assertEqual(run.compare_step("sc", go, rust, [pin(step="s2")])["kind"], "unpinned_deny")
 
     def test_pinned_case_turned_allow_fails(self):
-        go = result(outcome={"end": "rst"})
-        rust = result(allow=True, outcome={"end": "fin"})
-        self.assertEqual(run.compare_step("sc", go, rust, [pin()])["kind"], "pin_turned_allow")
         both = result(allow=True)
         self.assertEqual(run.compare_step("sc", both, dict(both), [pin()])["kind"], "pin_turned_allow")
+
+    def test_critical_on_a_pinned_step_is_critical(self):
+        # Rust allows what Go denies on a step a pin names: CRITICAL first.
+        go = result(outcome={"end": "rst"})
+        rust = result(allow=True, outcome={"end": "fin"})
+        self.assertEqual(run.compare_step("sc", go, rust, [pin()])["kind"], "CRITICAL")
+
+    def test_rust_keeps_held_open_where_go_closed_is_critical(self):
+        # Go's connection ended at an earlier step (no class this step),
+        # Rust's is still open: CRITICAL, and no pin can accept it.
+        go = result(do="vpn_doc", outcome={"held": {"a": {"end": "fin", "class": None}}})
+        rust = result(do="vpn_doc", outcome={"held": {"a": {"end": "open", "class": "open"}}})
+        self.assertEqual(run.compare_step("sc", go, rust, [])["kind"], "CRITICAL")
+        p = pin(rust={"outcome": {"held": {"a": {"end": "open", "class": "open"}}}})
+        self.assertEqual(run.compare_step("sc", go, rust, [p])["kind"], "CRITICAL")
+        self.assertEqual(p["_used"], 0)
+        # Closed this step on Go's side (immediate), open on Rust's.
+        go2 = result(do="vpn_doc", outcome={"held": {"a": {"end": "rst", "class": "immediate"}}})
+        self.assertEqual(run.compare_step("sc", go2, rust, [p])["kind"], "CRITICAL")
+
+    def test_held_state_classes_an_open_connection(self):
+        class H:
+            def __init__(self, end, closes):
+                self.end, self.closes = end, closes
+
+            def poll(self, wait):
+                if self.end == "open" and self.closes:
+                    self.end = "fin"
+
+        side = type("S", (), {})()
+        side.held = {"a": H("open", False), "b": H("open", True), "c": H("rst", False)}
+        st = run.Side.held_state(side, 0)
+        self.assertEqual(st["a"], {"end": "open", "class": "open"})
+        self.assertEqual(st["b"], {"end": "fin", "class": "immediate"})
+        self.assertEqual(st["c"], {"end": "rst", "class": None})
+
+    def test_rust_held_send_open_where_go_closed_is_critical(self):
+        for do, action in (("held_send", {"hold": "a", "hex": "00"}), ("edge", {"hold": "a"})):
+            go = result(do=do, action=action, outcome={"recv": "", "end": "fin"})
+            rust = result(do=do, action=action, outcome={"recv": "", "end": "open"})
+            self.assertEqual(run.compare_step("sc", go, rust, [])["kind"], "CRITICAL", do)
+            p = pin(rust={"outcome": {"recv": "", "end": "open"}})
+            self.assertEqual(run.compare_step("sc", go, rust, [p])["kind"], "CRITICAL", do)
+            rst = result(do=do, action=action, outcome={"recv": "", "end": "rst"})
+            self.assertEqual(run.compare_step("sc", rst, rust, [p])["kind"], "CRITICAL", do)
+        # An edge step without hold: "open" is only the read's timeout (the
+        # harness closes it), a deny-side difference.
+        go = result(outcome={"recv": "", "end": "fin"})
+        rust = result(outcome={"recv": "", "end": "open"})
+        self.assertEqual(run.compare_step("sc", go, rust, [])["kind"], "unpinned_deny")
 
     def test_later_close_is_critical(self):
         go = result(do="held_watch", outcome={"held": {"a": {"class": "within_2s", "end": "fin"}}})
@@ -113,6 +160,8 @@ class Decision(unittest.TestCase):
         self.assertTrue(run.allow_of(result(do="connect", outcome={"status": 200})))
         self.assertFalse(run.allow_of(result(do="connect", outcome={"status": 403})))
         self.assertTrue(run.allow_of(result(traefik_bytes=[{"header": "0d0a"}])))
+        # Reaching Traefik at all is an allow, header or not.
+        self.assertTrue(run.allow_of(result(traefik_bytes=[{"header": "", "payload": "", "end": "fin"}])))
         self.assertTrue(run.allow_of(result(do="people_http", outcome={"status": 308})))
         self.assertTrue(run.allow_of(result(do="vpn_doc", logs=[])))
         self.assertFalse(run.allow_of(result(do="vpn_doc", logs=["wg: vpn.json: x: every VPN connection is refused"])))
@@ -127,6 +176,41 @@ class Decision(unittest.TestCase):
             f.write_text(json.dumps({"pins": [{"class": "edge-stale-ingress", "scenario": "a", "step": "b",
                                                "components": ["outcome"], "rust": {"outcome": {"end": "fin"}}}]}))
             self.assertEqual(len(run.load_pins(f)), 1)
+            # Only the Deny-side classes section counts, and the class needs
+            # a row in accepted/README.md.
+            porting = Path(d) / "PORTING.md"
+            readme = Path(d) / "README.md"
+            row = "| `x.json` | `edge-stale-ingress`: … | tests |\n"
+            porting.write_text("## Deny-side classes\n\n**`other`**\n\n## Recorded differences\n\n"
+                               "**`edge-stale-ingress`**\n")
+            readme.write_text(row)
+            with self.assertRaises(run.HarnessError):
+                run.load_pins(f, porting, readme)
+            porting.write_text("## Deny-side classes\n\n**`edge-stale-ingress`**\n\n## Next\n")
+            self.assertEqual(len(run.load_pins(f, porting, readme)), 1)
+            readme.write_text("| `harness.json` | pins, e.g. `edge-stale-ingress` | CI |\n")
+            with self.assertRaises(run.HarnessError):
+                run.load_pins(f, porting, readme)
+
+    def test_secret_redact_key_lines(self):
+        keys = g.Keys()
+        with tempfile.TemporaryDirectory() as d:
+            line = "MHcCAQEEIKeyLineThatIsLongEnough0123456789"
+            (Path(d) / "w1.key").write_text(f"-----BEGIN EC PRIVATE KEY-----\n{line}\n-----END EC PRIVATE KEY-----\n")
+            sec = run.Secrets(keys, Path(d))
+            self.assertTrue(sec.hits("x " + line))
+            self.assertNotIn(line, sec.redact("x " + line + " y"))
+
+    def test_histogram_counts_are_numeric(self):
+        m = run.parse_metrics(b"h_seconds_bucket{le=\"1\"} 3\nh_seconds_count 3\nh_seconds_sum 0.25\n"
+                              b"wg_handshake_age 7\n")
+        self.assertEqual(m['h_seconds_bucket{le="1"}'], "3")
+        self.assertEqual(m["h_seconds_count"], "3")
+        self.assertEqual(m["h_seconds_sum"], "<n>")
+        self.assertEqual(m["wg_handshake_age"], "<n>")
+        # status.json's per-peer byte counters by shape, the rest by value.
+        self.assertEqual(run.norm_status({"link": {"peers": [{"id": "w1", "rx": 5, "tx": 6}]}}),
+                         {"link": {"peers": [{"id": "w1", "rx": "<n>", "tx": "<n>"}]}})
 
     def test_the_accepted_file_loads(self):
         self.assertTrue(run.load_pins(run.DEFAULT_ACCEPTED))
@@ -195,6 +279,9 @@ class Decision(unittest.TestCase):
         for s in sc.scenarios(g.Keys(), "1"):
             steps = [st["name"] for st in s["steps"]]
             self.assertEqual(len(steps), len(set(steps)), s["name"])
+            # status.json is compared on status steps: every scenario ends
+            # with one (before the harness's stop), PORTING D3 note.
+            self.assertEqual(s["steps"][-1]["do"], "status", s["name"])
 
 
 # --- end to end with fake binaries ---------------------------------------
@@ -222,7 +309,12 @@ def serve(ln, prov):
         c, peer = ln.accept()
         threading.Thread(target=conn, args=(c, peer, prov), daemon=True).start()
 
+kept = []
+
 def conn(c, peer, prov):
+    if peer[0] != prov["gateway_ip"] and MODE == "keep_open":
+        # Refused (nothing forwarded) but never closed: Go cut it.
+        count("wrong_gateway"); kept.append(c); return
     if peer[0] != prov["gateway_ip"] and MODE != "allow_wrong_gateway":
         count("wrong_gateway"); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); c.close(); return
     h = b""
@@ -294,8 +386,11 @@ def e2e_scenarios():
         return {"name": name, "do": "edge", "src": src, "port": 9001,
                 "chunks": [[(g.v2("100.64.0.7", sport) + b"ping\n").hex(), 0]], "close_write": True,
                 "wait_ms": 1000}
+    held = dict(edge("held_wrong_gateway", "nongw", 40000), hold="h1", close_write=False)
+    send = {"name": "held_send", "do": "held_send", "hold": "h1", "hex": b"more\n".hex(), "wait_ms": 500}
+    close = {"name": "held_close", "do": "held_close", "names": ["h1"]}
     return [{"name": "fake_edge", "profile": "edge", "vpn": doc,
-             "steps": [edge("admitted", "gw1", 40000), edge("wrong_gateway", "nongw", 40000),
+             "steps": [edge("admitted", "gw1", 40000), edge("wrong_gateway", "nongw", 40000), held, send, close,
                        edge("pinned_case", "gw1", 40001)]}]
 
 
@@ -306,7 +401,7 @@ class EndToEnd(unittest.TestCase):
         cls.dir = Path(tempfile.mkdtemp(prefix="wg-diff-selftest-"))
         (cls.dir / "fake_wg.py").write_text(FAKE_WG)
         (cls.dir / "fake_peer.py").write_text(FAKE_PEER)
-        for mode in ("same", "allow_wrong_gateway", "deny_pinned", "deny_unpinned", "leak"):
+        for mode in ("same", "allow_wrong_gateway", "deny_pinned", "deny_unpinned", "leak", "keep_open"):
             w = cls.dir / f"wg-{mode}"
             w.write_text(f"#!/bin/sh\nexec {sys.executable} -I {cls.dir / 'fake_wg.py'} {mode}\n")
             w.chmod(w.stat().st_mode | stat.S_IEXEC)
@@ -320,6 +415,11 @@ class EndToEnd(unittest.TestCase):
             # How it ends (FIN, or RST with the payload unread) isn't pinned.
             "rust": {"outcome": {"recv": ""}}}]}))
         (cls.dir / "nopins.json").write_text(json.dumps({"pins": []}))
+        # Pins trying to accept Rust keeping open what Go closed.
+        (cls.dir / "keep-pins.json").write_text(json.dumps({"pins": [
+            {"class": "edge-stale-ingress", "scenario": "fake_edge", "step": s,
+             "components": ["outcome", "metrics_delta"], "rust": {"outcome": {"end": "open"}}}
+            for s in ("wrong_gateway", "held_wrong_gateway", "held_send")]}))
 
     def run_harness(self, mode, pins="nopins.json"):
         rep = self.dir / f"report-{mode}.json"
@@ -353,13 +453,27 @@ class EndToEnd(unittest.TestCase):
         r, rep = self.run_harness("deny_unpinned")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.kinds(rep), ["unpinned_deny"])
+        # A failed run writes no export (diff_fixed.rs would replay it).
+        self.assertFalse((self.dir / "export-deny_unpinned.json").exists())
+
+    def test_rust_keeping_open_is_critical_even_pinned(self):
+        for pins in ("nopins.json", "keep-pins.json"):
+            r, rep = self.run_harness("keep_open", pins=pins)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            crit = sorted(f["step"] for f in rep["failures"] if f["kind"] == "CRITICAL")
+            self.assertEqual(crit, ["held_send", "held_wrong_gateway"], (pins, rep["failures"]))
+            self.assertEqual(rep["counts"]["critical"], 2)
+            self.assertEqual(rep["counts"]["pinned"], 0 if pins == "nopins.json" else 1, pins)
 
     def test_leak_fails(self):
         r, rep = self.run_harness("leak")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("secret_leak", self.kinds(rep))
         self.assertNotIn(g.secret(1).decode(), json.dumps(rep))
-        self.assertEqual(json.loads((self.dir / "export-leak.json").read_text()), {})
+        # The stub report: the failure kinds only; no export.
+        self.assertEqual(set(rep), {"failures"})
+        self.assertTrue(all(set(f) == {"kind"} for f in rep["failures"]))
+        self.assertFalse((self.dir / "export-leak.json").exists())
 
 
 if __name__ == "__main__":

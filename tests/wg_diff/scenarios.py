@@ -76,6 +76,12 @@ def scenarios(keys, seed):
     out += admission(keys)
     out += [proxy_corpus(keys), gateways(keys), caps(keys), pressure(keys), rechecks(keys), doc_writes(keys),
             slow_header(keys), people(keys, seed), link(keys)] + agents(keys) + [status_port(keys)]
+    # status.json is compared on status steps (it is written every 10 s):
+    # every scenario ends with one, before the harness's stop (ruling,
+    # Task 19 fix round 1; PORTING "Differential harness", D3).
+    for s in out:
+        if s["steps"][-1]["do"] != "status":
+            s["steps"].append(step("final_status", "status"))
     return out
 
 

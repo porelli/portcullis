@@ -96,10 +96,21 @@ STATUS_WAIT = 12.0
 STAMP_RE = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)? ")
 DEFAULT_ACCEPTED = ROOT / "wg" / "tests" / "vectors" / "accepted" / "harness.json"
 PORTING = ROOT / "wg" / "PORTING.md"
+README = DEFAULT_ACCEPTED.parent / "README.md"
 COMPONENTS = ("outcome", "traefik_bytes", "preamble", "agent", "dns_bytes", "metrics_delta", "status_json", "logs")
 # Metric samples compared by shape (D3): real-time and transport-count
 # values (handshakes, bytes, packets) differ run to run.
 SHAPE_METRIC_RE = re.compile(r"(handshake|_seconds|timestamp|_bytes|bytes_|packets|rx_|tx_|_age)")
+# A histogram's observation counts are numeric: how many, not how long.
+NUMERIC_SUFFIXES = ("_count", "_bucket")
+
+
+def shape_metric(name):
+    """A sample (or status.json key) compared by shape (D3): status.json's
+    per-peer `rx` / `tx` are transport byte counters too."""
+    if name in ("rx", "tx"):
+        return True
+    return not name.endswith(NUMERIC_SUFFIXES) and bool(SHAPE_METRIC_RE.search(name))
 CLOSE_CLASSES = ["immediate", "within_2s", "at_5s", "open"]
 CORE_SUBNETS = ("172.31.250.0/24 172.31.251.0/28 172.31.252.0/28 172.31.253.0/28 172.31.254.0/26 "
                 "172.31.254.64/28 172.31.255.16/28 172.31.254.80/29 172.31.254.128/26")
@@ -289,7 +300,7 @@ def parse_metrics(raw):
         m = SAMPLE_RE.match(line)
         if m:
             k, v = m.group(1), m.group(2)
-            out[k] = "<n>" if SHAPE_METRIC_RE.search(k.split("{")[0]) else v
+            out[k] = "<n>" if shape_metric(k.split("{")[0]) else v
     return out
 
 
@@ -344,7 +355,7 @@ def norm_status(doc):
             return items
         if isinstance(o, str) and TIME_RE.match(o) and key not in ("written",):
             return "<time>"
-        if isinstance(o, (int, float)) and not isinstance(o, bool) and SHAPE_METRIC_RE.search(key):
+        if isinstance(o, (int, float)) and not isinstance(o, bool) and shape_metric(key):
             return "<n>"
         return o
     return walk(doc)
@@ -409,7 +420,6 @@ class Side:
         self.results = []
         self.raw = {"metrics": [], "status": []}
         self.prev_metrics = {}
-        self.prev_ticked = {}
         self.ticked_base = {}
 
     # files
@@ -534,8 +544,11 @@ class Side:
         for n, h in sorted(self.held.items()):
             was = h.end
             h.poll(wait)
-            out[n] = {"end": h.end, "class": "immediate" if was == "open" and h.end != "open" else None}
-            if was == "open" and h.end != "open":
+            # "open": still open (later_close compares it with Go's close,
+            # so Rust keeping what Go cut is CRITICAL); None: ended before.
+            cls = "open" if h.end == "open" else "immediate" if was == "open" else None
+            out[n] = {"end": h.end, "class": cls}
+            if cls == "immediate":
                 h.cls = "immediate"
         return out
 
@@ -729,15 +742,17 @@ class Side:
         # (every 10 s from the process's start, main.go `build`): a step
         # near a tick sees them on one side only. They are compared on the
         # status steps (both sides just built), against the last one.
-        if st["do"] == "status" or families:
-            self.prev_ticked = {k: v for k, v in cur.items() if is_tick_gauge(k)}
-        else:
-            delta = {k: v for k, v in delta.items() if not is_tick_gauge(k)}
+        # The start step isn't a status step: its first build may run
+        # before every role is up (one side's wg_role_up 0 for ~10 s), so
+        # the start step's families leave them out and the first status
+        # step compares their values (from an empty base).
+        delta = {k: v for k, v in delta.items() if not is_tick_gauge(k)}
+        if families:
+            self.ticked_base = {}
         if st["do"] == "status":
-            delta = {k: v for k, v in delta.items() if not is_tick_gauge(k)}
-            delta.update(metrics_delta(self.ticked_base, self.prev_ticked))
-        if st["do"] == "status" or families:
-            self.ticked_base = self.prev_ticked
+            ticked = {k: v for k, v in cur.items() if is_tick_gauge(k)}
+            delta.update(metrics_delta(self.ticked_base, ticked))
+            self.ticked_base = ticked
         self.prev_metrics = cur
         status = None
         if st["do"] == "status":
@@ -754,7 +769,8 @@ class Side:
             logs = sorted(logs)
         r = {"name": name, "action": st, "clock": fmt_time(self.clock), "outcome": outcome,
              "traefik_bytes": traefik, "preamble": preamble, "agent": agent, "dns_bytes": dns,
-             "metrics_delta": cur if families else delta, "status_json": status,
+             "metrics_delta": {k: v for k, v in cur.items() if not is_tick_gauge(k)} if families else delta,
+             "status_json": status,
              "logs": logs}
         if st["do"] == "agent":
             r["_agent_series"] = sorted(k for k in cur if k.startswith("portcullis_agent_"))
@@ -807,7 +823,8 @@ def dns_answers(o):
 def allow_of(r):
     a = r["action"]["do"]
     o = r["outcome"] or {}
-    if any(t.get("header") for t in r["traefik_bytes"]):
+    if r["traefik_bytes"]:
+        # Any connection that reached Traefik, header or not.
         return True
     if r["preamble"]:
         return True
@@ -833,16 +850,32 @@ def allow_of(r):
     return False
 
 
+CLOSED = ("fin", "rst")
+
+
 def later_close(go, rust):
-    """True when a held connection of Rust's closed later (or not at all)
-    than Go's: Rust kept forwarding what Go cut."""
-    gh, rh = (go["outcome"] or {}).get("held", {}), (rust["outcome"] or {}).get("held", {})
+    """True when a connection of Rust's closed later (or not at all) than
+    Go's: Rust kept open what Go cut. Held connections by close class and
+    by how they ended (Rust open where Go's ended, at this step or an
+    earlier one); a held_send step, or an edge step that holds its
+    connection, by its own end (Rust open where Go's ended, whatever the
+    bytes)."""
+    go_o, rust_o = go["outcome"] or {}, rust["outcome"] or {}
+    gh, rh = go_o.get("held", {}), rust_o.get("held", {})
+    rank = {"missing": -1, **{c: i for i, c in enumerate(CLOSE_CLASSES)}}
     for n, x in gh.items():
         y = rh.get(n)
-        rank = {"missing": -1, **{c: i for i, c in enumerate(CLOSE_CLASSES)}}
-        if not y or x.get("class") not in rank or y.get("class") not in rank:
+        if not y:
+            continue
+        if y.get("end") == "open" and x.get("end") in CLOSED:
+            return True
+        if x.get("class") not in rank or y.get("class") not in rank:
             continue
         if rank[y["class"]] > rank[x["class"]]:
+            return True
+    a = rust["action"]
+    if a.get("do") == "held_send" or (a.get("do") == "edge" and a.get("hold")):
+        if rust_o.get("end") == "open" and go_o.get("end") in CLOSED:
             return True
     return False
 
@@ -851,18 +884,40 @@ def diff_components(go, rust):
     return [c for c in COMPONENTS if json.dumps(go.get(c), sort_keys=True) != json.dumps(rust.get(c), sort_keys=True)]
 
 
-def load_pins(path):
+def deny_side_section(text):
+    """PORTING.md's `## Deny-side classes` section, up to the next `## `."""
+    out, inside = [], False
+    for ln in text.splitlines():
+        if ln.startswith("## "):
+            inside = ln.strip() == "## Deny-side classes"
+            continue
+        if inside:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def readme_names(text, cls):
+    """A row of accepted/README.md's table whose Class column names cls."""
+    return any(re.match(r"^\|[^|]*\|\s*`" + re.escape(cls) + r"`", ln) for ln in text.splitlines())
+
+
+def load_pins(path, porting_path=None, readme_path=None):
     if not path.exists():
         return []
     doc = json.loads(path.read_text())
-    porting = PORTING.read_text() if PORTING.exists() else ""
+    porting_path = porting_path or PORTING
+    readme_path = readme_path or README
+    deny = deny_side_section(porting_path.read_text()) if porting_path.exists() else ""
+    readme = readme_path.read_text() if readme_path.exists() else ""
     pins = []
     for i, p in enumerate(doc.get("pins", [])):
         for k in ("class", "scenario", "step", "components", "rust"):
             if k not in p:
                 raise HarnessError(f"{path}: pin {i} has no {k}")
-        if f"**`{p['class']}`**" not in porting:
-            raise HarnessError(f"{path}: pin {i}: class {p['class']} isn't a PORTING.md deny-side class")
+        if f"**`{p['class']}`**" not in deny:
+            raise HarnessError(f"{path}: pin {i}: class {p['class']} isn't in PORTING.md's Deny-side classes")
+        if not readme_names(readme, p["class"]):
+            raise HarnessError(f"{path}: pin {i}: class {p['class']} has no row in {readme_path.name}")
         bad = set(p["components"]) - set(COMPONENTS)
         if bad or not p["rust"]:
             raise HarnessError(f"{path}: pin {i}: bad components {sorted(bad)} or no pinned Rust answer")
@@ -928,10 +983,13 @@ def compare_step(scen, go, rust, pins):
     name = rust["name"]
     diffs = diff_components(go, rust)
     cands = matching_pins(pins, scen, name)
+    # CRITICAL first: a pin never accepts (or hides) Rust allowing more.
+    if rust["allow"] and not go["allow"]:
+        return {"kind": "CRITICAL", "why": "Rust allows what Go denies", "diffs": diffs}
+    if later_close(go, rust):
+        return {"kind": "CRITICAL", "why": "Rust keeps open what Go closed", "diffs": diffs}
     if rust["allow"] and cands:
         return {"kind": "pin_turned_allow", "pins": [p["class"] for p in cands], "diffs": diffs}
-    if (rust["allow"] and not go["allow"]) or later_close(go, rust):
-        return {"kind": "CRITICAL", "why": "Rust allows what Go denies", "diffs": diffs}
     if not diffs:
         for p in cands:
             p["_used"] += 1
@@ -975,7 +1033,7 @@ class Secrets:
         return len(found)
 
     def redact(self, s):
-        for f in sorted(self.forms, key=len, reverse=True):
+        for f in sorted(self.forms | set(self.key_lines), key=len, reverse=True):
             s = s.replace(f.decode("latin-1"), "<secret>")
         return s
 
@@ -1162,18 +1220,27 @@ def main(argv=None):
     leaks = [(w, secrets.hits(b)) for w, b in scan_blobs if secrets.hits(b)]
     for w, n in leaks:
         failures.append({"kind": "secret_leak", "where": w, "count": n})
+    counts["failures"] = len(failures)
     if leaks:
-        report["failures"] = json.loads(secrets.redact(json.dumps(failures)))
-        report["counts"]["failures"] = len(failures)
+        # A leak: the report is a stub with the failure kinds only (any
+        # other field may be what leaked).
+        report = {"failures": [{"kind": f["kind"]} for f in failures]}
         rep_text = json.dumps(report, indent=1, sort_keys=True)
-        exp_text = "{}"  # a leak: no export (it may be what leaked)
     if args.report:
         Path(args.report).write_text(rep_text + "\n")
     if args.export:
-        Path(args.export).write_text(exp_text + "\n")
+        # An export only from a run with no failure: diff_fixed.rs replays
+        # it as fixed expectations (a failed run's would hold them).
+        if failures:
+            Path(args.export).unlink(missing_ok=True)
+        else:
+            Path(args.export).write_text(exp_text + "\n")
     for f in report["failures"]:
         say(f"FAIL {f['kind']}: {f.get('scenario', f.get('where', ''))} / {f.get('step', '')}: "
             f"{f.get('diffs', f.get('why', f.get('class', '')))}")
+    if leaks:
+        for w, n in leaks:
+            say(f"FAIL secret_leak: {n} hit(s) in {w}")
     ctx.traefik.close()
     ctx.dns.close()
     ok = not failures
