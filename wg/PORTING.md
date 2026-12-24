@@ -32,7 +32,7 @@ d0b9f85a`). `.github/ci/gocompat-copies.sh` keeps the copies identical.
 | internal/edge, `edgeListeners` (main.go) | `edge`, `edge_listeners` — TODO (Task 10) | |
 | internal/people | `people` — TODO (Task 11) | |
 | internal/resolver (miekg/dns) | `resolver`, `goport` — TODO (Tasks 12, 13) | |
-| metrics (main.go, client_golang) | `metrics`, `goport` — TODO (Task 14) | |
+| metrics (main.go:593-602, 701-727, `serveMetrics` main.go:752; edge.New's and link.New's vectors, internal/link/metrics.go's descriptors); client_golang v1.25.0 `Registry` (`Register`, `Gather`, `processMetric`, `checkSuffixCollisions`, `checkMetricConsistency`, `NormalizeMetricFamilies`, `safeCollect`, `MultiError`), `Gatherers`, `CounterVec` / `GaugeVec` / `Gauge` / `NewConstMetric` / `NewDesc`; promhttp `HandlerFor(…, ContinueOnError)`; common v0.74.0 expfmt (`NegotiateAccept`, `FormatType`, `ToEscapingScheme`, `NewEncoder`, `MetricFamilyToText`, `EscapeMetricFamily`); goautoneg `ParseAccept` (Go's `sort.Sort`, `ParseFloat(q, 32)`); gddo `NegotiateContentEncoding`; protobuf-go binary / prototext / compact text of client_model | `metrics` (`Metrics`, `LinkMetrics`, `ServeHooks`, `serve`, `serve_with`, `serve_listener`, `METRICS_TRIES`, `METRICS_RETRY`), `goport::prom` (`Registry`, `Collector`, `Gatherer`, `Gatherers`, `CounterVec`, `GaugeVec`, `Gauge`, `ConstMetric`, `Desc`, `Family`, `handler`; `negotiate`, `expose`, `proto`, `gzip`, `sort` = Go's pdqsort) | `tests/metrics.rs` (`prom_expose_vectors`: 2488 answers — 17 cases' requests with status, header map, write sizes and body, 1500 negotiated Content-Types, 800 Content-Encodings —, `no_go_or_process_series`, `metrics_off_line_after_30_tries`, `metrics_route_only_get_metrics`, `collector_panic_is_an_error_not_a_crash`, `register_refuses_duplicates`); unit tests `negotiate::parse_float32_go_grammar`, `expose::format_float_is_go_g`, `expose::bufio_write_sizes`; vector `prom_expose.json` (`prom_oracle_test.go`) |
 | internal/link, link_role.go | `link` — TODO (Tasks 15, 16) | |
 | statusport.go | `statusport` — TODO (Task 17) | |
 | `serve`, `build` (main.go) | `serve`, `supervise` — TODO (Task 18) | |
@@ -588,6 +588,11 @@ listed here. Each delivers or answers no more than Go.
 - **`netstack-rst-on-listener-close`** (Task 9). Closing a listener
   resets its queued, unaccepted connections (as gVisor) and forgets its
   half-open ones silently (their next segment gets smoltcp's RST).
+- **`metrics-plain-tcp`** (Task 14). The metrics listener is a plain TCP
+  socket (SO_REUSEADDR, backlog capped by the kernel's somaxconn); Go
+  1.27's `net.Listen` asks Linux for MPTCP first and falls back to TCP.
+  Prometheus connects with plain TCP either way; an MPTCP client gets
+  plain TCP here.
 
 ## Recorded differences
 
@@ -670,6 +675,50 @@ listed here. Each delivers or answers no more than Go.
   `Stack::age_sessions` exists only with the `test-hooks` feature.
 - **D24** One new metric, `wg_panics_total{task}`, from the supervisors and
   the handlers' `catch_unwind`; absent from Go's vectors. (Tasks 14, 18.)
+  Task 14: `Metrics::panics` (help "Panics wg recovered from, by task.",
+  registered last, no child until `Metrics::panicked(task)`, so the family
+  is absent until a panic: `no_go_or_process_series`). A panic under the
+  `/metrics` handler answers 500 `internal error\n` (`http.Error`'s
+  headers), logs `wg: ERROR: request handler panicked (/metrics)` and
+  counts `task="metrics"`; Go's server would recover it and close the
+  connection without an answer (`metrics_route_only_get_metrics`). The
+  panic message never reaches the log or the answer; the default panic
+  hook still prints it to stderr until Task 18 installs wg's hook.
+- **Task 14, `/metrics`:**
+  - Collectors are gathered in registration order, one after the other;
+    Go runs them on goroutines in no fixed order. The families served are
+    the same for consistent collectors (Go sorts them); only which of two
+    conflicting collectors wins (and the order of the errors) can differ,
+    and Go's own answer varies there.
+  - A panicking collector gives Go's two errors (`safeCollect`'s and its
+    invalid metric's), but their text is `prometheus collector panic
+    recovered` alone: Go's adds the collector's type, the panic value and
+    a stack trace (`collector_panic_is_an_error_not_a_crash`).
+  - Go panics on a counter `Add` of a negative value and on a
+    `WithLabelValues` with the wrong number of values (programming errors
+    that would kill wg); here those calls change nothing.
+  - Error texts that embed a `*dto.Metric` (`%s`: compact prototext) are
+    rendered without protobuf-go's random extra spaces (detrand). Those
+    texts only reach an answer when no family is left (the 500 body); the
+    vectors' 500 bodies carry none.
+  - D3: the gzip bytes are flate2's (the decompressed body is Go's); the
+    protobuf text formats are Go's with runs of spaces collapsed
+    (protobuf-go's detrand adds a space at some separators, per binary,
+    and changes their write sizes: the vector keeps only the write count
+    for them); the binary delimited format is Go's byte for byte, NaN bits
+    included (Go's `math.NaN()` is 0x7FF8000000000001).
+  - Counters keep a creation time for the protobuf formats (Go's
+    `created_timestamp`, the wall clock at the child's creation); the
+    vectors make protobuf requests only where no counter vector has a
+    child.
+  - `prom::handler(gatherer, header, raw_query) -> Reply` stands for the
+    plan's `handler(gatherer, req) -> Answer`: the mux route gives it the
+    request's header and raw query, and `Reply::writes` carries the write
+    sizes the server replays.
+  - `serve_with` runs the lookup only once `host:port` and the port parse
+    (Go's lookup is inside `metricsAddr`, after both), and sleeps 2 s after
+    every failed try, the last included, as Go's loop does before its
+    `wg: metrics off: …` line.
 
 ## Known gaps
 

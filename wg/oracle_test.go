@@ -98,6 +98,7 @@ var oracleGenerators = []oracleGen{
 	{"metrics_addr", generateMetricsAddr},
 	{"cli", generateCLI},
 	{"status_json", generateStatusJSON},
+	{"prom_expose", generatePromExpose},
 }
 
 // oracleRoute decides where a run writes: root (wg's own vectors go to
