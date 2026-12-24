@@ -19,6 +19,7 @@
         <form id="kc-otp-login-form" class="${properties.kcFormClass!}" onsubmit="login.disabled = true; return true;" action="${url.loginAction}" method="post">
             <#if otpLogin.userOtpCredentials?size gt 1>
                 <fieldset class="pc-choices" id="selectedCredentialId">
+                    <legend>${msg("portcullisWhichAuthenticatorApp")}</legend>
                     <#list otpLogin.userOtpCredentials as otpCredential>
                         <label id="kc-otp-credential-${otpCredential?index}" class="pc-choice">
                             <input type="radio" name="selectedCredentialId" value="${otpCredential.id}"<#if otpCredential.id == (otpLogin.selectedCredentialId!'')> checked</#if>>
