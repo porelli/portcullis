@@ -68,6 +68,7 @@ var oracleInPackage = map[string]string{
 	"expfmt_parse":         "internal/link",
 	"agent_tls":            "internal/link",
 	"agent_gather":         "internal/link",
+	"link_connect":         "internal/link",
 	"edge_admission":       "internal/edge",
 }
 

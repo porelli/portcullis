@@ -42,6 +42,22 @@ package link
 //     gzip_* / forgery_gzip_* cases, the "gzip" and "deflate" lists and
 //     every framing case naming a Content-Encoding; every other case is
 //     byte-identical to the earlier file's.
+//   - link_connect (Task 15): the CONNECT proxy (ServeControl /
+//     ServeData) of a Go Link on a real stack pair: the link stack
+//     (10.214.0.1) and wireguard-go worker stacks w1 (10.214.0.10,
+//     agents on 7443 and 7000), w2 (.11, both, enrolling in the base
+//     document), w4 (.13, 7443 only: a data dial is refused); w3 (.12)
+//     has no worker (a dial times out after DialTimeout = 1 s). Each
+//     agent reads to EOF, records the bytes and answers them (7000: those
+//     after the first line), then closes. Per document variant (link.json
+//     templates with key placeholders $W1..$W4, $W1B (a key no worker
+//     has) and $LINK; "live" is the live document, "=cur" the same
+//     pointer as the applied one, "" none), Link.Status() after Reload,
+//     then raw requests ("req", with "pad" bytes of an X-Pad header after
+//     the request line): the client writes them, half-closes and reads to
+//     EOF. Recorded: what it read ("out", each Date line "Date: *"), how
+//     it ended (fin / rst), the rejected counter that moved ("path/
+//     reason", "" none) and what each agent connection of the case got.
 //
 // Certificates are made from a fixed seed (testing/cryptotest) with fixed
 // validity dates, so the committed files are stable.
@@ -76,10 +92,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/cryptotest"
 	"time"
@@ -87,12 +106,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
 	"github.com/portcullis/wg/internal/linkdoc"
 	"github.com/portcullis/wg/internal/oracle"
+	"github.com/portcullis/wg/internal/tunnel"
 )
 
 func TestOracle(t *testing.T) {
@@ -103,8 +124,9 @@ func TestOracle(t *testing.T) {
 	t.Run("expfmt_parse", func(t *testing.T) { generateExpfmt(t, ctx) })
 	t.Run("agent_tls", func(t *testing.T) { generateAgentTLS(t, ctx, p) })
 	t.Run("agent_gather", func(t *testing.T) { generateAgentGather(t, ctx, p) })
-	if len(ctx.Written) != 3 {
-		t.Fatalf("oracle: wrote %d vector files, want 3", len(ctx.Written))
+	t.Run("link_connect", func(t *testing.T) { generateLinkConnect(t, ctx) })
+	if len(ctx.Written) != 4 {
+		t.Fatalf("oracle: wrote %d vector files, want 4", len(ctx.Written))
 	}
 }
 
@@ -1593,4 +1615,448 @@ func runGatherCase(t *testing.T, p *oraclePKI, c *gatherCase) []gatherOut {
 		outs = append(outs, o)
 	}
 	return outs
+}
+
+// ---------------------------------------------------------------- link_connect
+
+const connDialTimeout = time.Second
+
+var connDateLine = regexp.MustCompile(`Date: (Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-3][0-9] (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-2][0-9]:[0-5][0-9]:[0-6][0-9] GMT\r\n`)
+
+// connReasons: every label the handlers and splice count.
+var connReasons = []string{"method", "target", "unknown_peer", "busy", "no_bearer", "unknown_token", "other_instance", "server_not_ready", "revoked", "dial", "internal"}
+
+type connAgentRec struct {
+	Worker string `json:"worker"`
+	Port   int    `json:"port"`
+	Got    string `json:"got"`
+}
+
+type connCase struct {
+	Name   string         `json:"name"`
+	Path   string         `json:"path"`
+	Req    string         `json:"req"`
+	Pad    int            `json:"pad"`
+	Out    string         `json:"out"`
+	Close  string         `json:"close"`
+	Reason string         `json:"reason"`
+	Agent  []connAgentRec `json:"agent"`
+}
+
+type connVariant struct {
+	Name   string     `json:"name"`
+	Live   string     `json:"live"`
+	Cur    string     `json:"cur"`
+	OK     bool       `json:"ok"`
+	Status string     `json:"status"`
+	Cases  []connCase `json:"cases"`
+}
+
+func connPeer(id, key, ip, state string) string {
+	return fmt.Sprintf(`{"id":%q,"public_key":%q,"ip":%q,"state":%q}`, id, key, ip, state)
+}
+
+func connRelay(tok, inst, server string) string {
+	s := sha256.Sum256([]byte(tok))
+	return fmt.Sprintf(`{"token_sha256":%q,"instance":%q,"server":%q}`, hex.EncodeToString(s[:]), inst, server)
+}
+
+// connBase is the base document; mod edits its peers / relays first.
+func connBase(mod func(peers, relays []string)) string {
+	peers := []string{
+		connPeer("w1", "$W1", "10.214.0.10", "ready"),
+		connPeer("w2", "$W2", "10.214.0.11", "enrolling"),
+		connPeer("w3", "$W3", "10.214.0.12", "ready"),
+		connPeer("w4", "$W4", "10.214.0.13", "ready"),
+	}
+	relays := []string{
+		connRelay("tok-a", "gitea", "w1"),
+		connRelay("tok-b", "gitea-b", "w1"),
+		connRelay("tok-c", "nc", "w1"),
+		connRelay("tok-d", "app", "w4"),
+		connRelay("tok-e", "orphan", "w3"),
+	}
+	if mod != nil {
+		mod(peers, relays)
+	}
+	return fmt.Sprintf(`{"version":1,"written_at":"2026-11-15T10:00:00Z","subnet":"10.214.0.0/24","peers":[%s],"relays":[%s]}`,
+		strings.Join(peers, ","), strings.Join(relays, ","))
+}
+
+// rq is a request head: the lines, CRLF-joined, then the empty line.
+func rq(lines ...string) string { return strings.Join(lines, "\r\n") + "\r\n\r\n" }
+
+func ctlReq(target string) string { return rq("CONNECT "+target+" HTTP/1.1", "Host: "+target) }
+
+func dataReq(target string, hdrs ...string) string {
+	return rq(append([]string{"CONNECT " + target + " HTTP/1.1", "Host: " + target}, hdrs...)...)
+}
+
+func cc(name, path, req string) connCase { return connCase{Name: name, Path: path, Req: req} }
+
+func connControlCases() []connCase {
+	var cs []connCase
+	add := func(name, req string) { cs = append(cs, cc(name, "control", req)) }
+	add("get", rq("GET / HTTP/1.1", "Host: link"))
+	add("post", rq("POST / HTTP/1.1", "Host: link", "Content-Length: 0"))
+	add("connect_lowercase", rq("connect 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443"))
+	add("ready_peer", ctlReq("10.214.0.10:7443")+"ping\n")
+	add("enrolling_peer", ctlReq("10.214.0.11:7443")+"enrol\n")
+	add("no_worker_dial_timeout", ctlReq("10.214.0.12:7443"))
+	add("control_only_worker", ctlReq("10.214.0.13:7443")+"w4\n")
+	for i, target := range []string{
+		"10.214.0.10:7000", "10.214.0.10:22", "10.214.0.10:443", "10.214.0.10:7444",
+		"10.214.0.99:7443", "10.214.0.1:7443", "10.214.0.9:7443", "10.214.0.251:7443", "10.214.0.255:7443",
+		"10.213.0.2:7443", "172.31.254.82:7443", "127.0.0.1:7443", "0.0.0.0:7443",
+		"w1.node.portcullis.internal:7443", "[::1]:7443", "[::ffff:10.214.0.10]:7443", "[10.214.0.10]:7443",
+		"10.214.0.010:7443", "10.214.0.10:07443", "10.214.0.10:007443", "10.214.0.10:+7443", "10.214.0.10:7443x",
+		"10.214.0.10", "10.214.0.10:", "10.214.0.10:65536", "gitea.web.relay:8080", "10.214.0.10%eth0:7443",
+		"10.214.0.10:7443:7443",
+	} {
+		add(fmt.Sprintf("target_%02d", i), ctlReq(target))
+	}
+	add("host_header_form", rq("CONNECT / HTTP/1.1", "Host: 10.214.0.10:7443")+"hdr\n")
+	add("host_header_form_other", rq("CONNECT /x HTTP/1.1", "Host: 10.214.0.99:7443"))
+	add("absolute_uri", rq("CONNECT http://10.214.0.10:7443/ HTTP/1.1", "Host: 10.214.0.10:7443"))
+	add("authority_host_mismatch", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.99:7443")+"mm\n")
+	add("no_host_http11", rq("CONNECT 10.214.0.10:7443 HTTP/1.1")+"nohost\n")
+	add("http10", rq("CONNECT 10.214.0.10:7443 HTTP/1.0")+"old\n")
+	add("http20", rq("CONNECT 10.214.0.10:7443 HTTP/2.0", "Host: 10.214.0.10:7443"))
+	add("bad_request_line", rq("CONNECT 10.214.0.10:7443", "Host: 10.214.0.10:7443"))
+	add("two_hosts", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443", "Host: 10.214.0.11:7443"))
+	add("content_length_body", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443", "Content-Length: 4")+"body"+"after\n")
+	add("chunked_body", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443", "Transfer-Encoding: chunked")+"4\r\nbody\r\n0\r\n\r\nafter\n")
+	add("expect_continue", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443", "Expect: 100-continue", "Content-Length: 4")+"body")
+	add("expect_other", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443", "Expect: something"))
+	add("proxy_auth_ignored", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443", "Proxy-Authorization: Bearer tok-a")+"pa\n")
+	add("connection_close", rq("CONNECT 10.214.0.10:7443 HTTP/1.1", "Host: 10.214.0.10:7443", "Connection: close")+"cc\n")
+	add("bare_lf", "CONNECT 10.214.0.10:7443 HTTP/1.1\nHost: 10.214.0.10:7443\n\nlf\n")
+	add("pipelined_3000", ctlReq("10.214.0.10:7443")+strings.Repeat("0123456789", 300))
+	add("pipelined_second_request", ctlReq("10.214.0.10:7443")+ctlReq("10.214.0.11:7443"))
+	big := cc("header_too_large", "control", ctlReq("10.214.0.10:7443"))
+	big.Pad = 16<<10 + 4096
+	cs = append(cs, big)
+	fits := cc("header_16k", "control", ctlReq("10.214.0.10:7443")+"fits\n")
+	fits.Pad = 16 << 10
+	cs = append(cs, fits)
+	return cs
+}
+
+func connDataCases() []connCase {
+	var cs []connCase
+	add := func(name, req string) { cs = append(cs, cc(name, "data", req)) }
+	pa := func(v string) string { return "Proxy-Authorization: " + v }
+	ok := pa("Bearer tok-a")
+	add("get", rq("GET / HTTP/1.1", "Host: link"))
+	add("no_bearer", dataReq("gitea.web.relay:3000"))
+	add("basic", dataReq("gitea.web.relay:3000", pa("Basic dG9rLWE=")))
+	add("unknown_token", dataReq("gitea.web.relay:3000", pa("Bearer nope")))
+	add("other_instance", dataReq("gitea-b.web.relay:3000", ok))
+	add("ok", dataReq("gitea.web.relay:3000", ok)+"hello\n")
+	add("ok_control_port", dataReq("gitea.web.relay:7443", ok)+"x")
+	add("ok_b_upper_service", dataReq("gitea-b.WEB.relay:1", pa("Bearer tok-b"))+"b\n")
+	add("ok_service_chars", dataReq("gitea.my_svc.x-y.relay:65535", ok))
+	add("ok_service_63", dataReq("gitea.a"+strings.Repeat("b", 62)+".relay:80", ok))
+	add("service_64", dataReq("gitea.a"+strings.Repeat("b", 63)+".relay:80", ok))
+	add("instance_64", dataReq(strings.Repeat("g", 64)+".web.relay:80", ok))
+	add("instance_65", dataReq(strings.Repeat("g", 65)+".web.relay:80", ok))
+	add("ok_c", dataReq("nc.app.relay:80", pa("Bearer tok-c"))+"c\n")
+	add("data_dial_refused", dataReq("app.web.relay:80", pa("Bearer tok-d")))
+	add("data_dial_timeout", dataReq("orphan.web.relay:80", pa("Bearer tok-e")))
+	for i, target := range []string{
+		"10.214.0.10:7000", "gitea.web:3000", "gitea.web.relay:0", "gitea.relay:3000", "Gitea.web.relay:3000",
+		"gitea.web.relay:03000", "gitea.web.relay:+3000", "gitea.web.relay:-1", "gitea.web.relay:65536",
+		"gitea.web.relay:", "gitea.web.relay:3000x", "gitea.web.relay", "[gitea.web.relay]:3000",
+		"gitea.web.RELAY:3000", "gitea.web.relay.:3000", "gitea..relay:3000", "gitea.-web.relay:3000",
+		"gitea._web.relay:3000", "gitea.web.relay:99999999999999999999", "gitea-.web.relay:3000",
+		"gi--tea.web.relay:3000", ".web.relay:3000", "gitea.web.relay:3000:1", "gitea.wéb.relay:3000",
+	} {
+		add(fmt.Sprintf("target_%02d", i), dataReq(target, ok))
+	}
+	add("no_bearer_before_target", dataReq("nope:1"))
+	add("target_before_token", dataReq("nope:1", pa("Bearer nope")))
+	add("two_headers", dataReq("gitea.web.relay:3000", ok, ok))
+	add("two_headers_case", dataReq("gitea.web.relay:3000", ok, "proxy-authorization: Bearer tok-a"))
+	add("comma_joined", dataReq("gitea.web.relay:3000", pa("Bearer tok-a, Bearer tok-a")))
+	add("scheme_lowercase", dataReq("gitea.web.relay:3000", pa("bearer tok-a")))
+	add("two_spaces", dataReq("gitea.web.relay:3000", pa("Bearer  tok-a")))
+	add("tab_after_scheme", dataReq("gitea.web.relay:3000", pa("Bearer\ttok-a")))
+	add("tab_in_token", dataReq("gitea.web.relay:3000", pa("Bearer tok\ta")))
+	add("space_in_token", dataReq("gitea.web.relay:3000", pa("Bearer tok a")))
+	add("empty_token", dataReq("gitea.web.relay:3000", pa("Bearer ")))
+	add("scheme_only", dataReq("gitea.web.relay:3000", pa("Bearer")))
+	add("trailing_space", dataReq("gitea.web.relay:3000", pa("Bearer tok-a "))+"ts\n")
+	add("trailing_tab", dataReq("gitea.web.relay:3000", pa("Bearer tok-a\t"))+"tt\n")
+	add("leading_space", dataReq("gitea.web.relay:3000", "Proxy-Authorization:    Bearer tok-a")+"ls\n")
+	add("no_space_after_colon", dataReq("gitea.web.relay:3000", "Proxy-Authorization:Bearer tok-a")+"ns\n")
+	add("header_lowercase", dataReq("gitea.web.relay:3000", "proxy-authorization: Bearer tok-a")+"lc\n")
+	add("header_uppercase", dataReq("gitea.web.relay:3000", "PROXY-AUTHORIZATION: Bearer tok-a")+"uc\n")
+	add("empty_value", dataReq("gitea.web.relay:3000", "Proxy-Authorization:"))
+	add("obs_fold", dataReq("gitea.web.relay:3000", "Proxy-Authorization: Bearer", " tok-a")+"fold\n")
+	add("space_before_colon", dataReq("gitea.web.relay:3000", "Proxy-Authorization : Bearer tok-a"))
+	add("utf8_token", dataReq("gitea.web.relay:3000", pa("Bearer tök-a")))
+	add("authorization_only", dataReq("gitea.web.relay:3000", "Authorization: Bearer tok-a"))
+	add("token_prefix_match", dataReq("gitea.web.relay:3000", pa("Bearer tok-ab")))
+	add("host_header_form", rq("CONNECT / HTTP/1.1", "Host: gitea.web.relay:3000", ok)+"hh\n")
+	add("authority_host_mismatch", rq("CONNECT gitea.web.relay:3000 HTTP/1.1", "Host: gitea-b.web.relay:3000", ok)+"mm\n")
+	add("http10", rq("CONNECT gitea.web.relay:3000 HTTP/1.0", ok)+"old\n")
+	add("content_length_body", dataReq("gitea.web.relay:3000", ok, "Content-Length: 4")+"body"+"after\n")
+	add("pipelined_preamble_lookalike", dataReq("gitea.web.relay:3000", ok)+`{"instance":"gitea-b","service":"web","port":3000}`+"\n")
+	return cs
+}
+
+// connShort: the cases every other document variant runs.
+func connShort() []connCase {
+	pa := func(v string) string { return "Proxy-Authorization: " + v }
+	return []connCase{
+		cc("ctl_ready", "control", ctlReq("10.214.0.10:7443")+"c1\n"),
+		cc("ctl_enrolling", "control", ctlReq("10.214.0.11:7443")+"c2\n"),
+		cc("ctl_w4", "control", ctlReq("10.214.0.13:7443")+"c4\n"),
+		cc("ctl_moved", "control", ctlReq("10.214.0.20:7443")),
+		cc("data_a", "data", dataReq("gitea.web.relay:3000", pa("Bearer tok-a"))+"d1\n"),
+		cc("data_a2", "data", dataReq("gitea.web.relay:3000", pa("Bearer tok-a2"))+"d1\n"),
+		cc("data_b", "data", dataReq("gitea-b.web.relay:3000", pa("Bearer tok-b"))+"d2\n"),
+		cc("data_c", "data", dataReq("nc.app.relay:80", pa("Bearer tok-c"))),
+		cc("data_d", "data", dataReq("app.web.relay:80", pa("Bearer tok-d"))),
+	}
+}
+
+func connVariants() []connVariant {
+	base := connBase(nil)
+	short := connShort
+	return []connVariant{
+		{Name: "base", Live: "=cur", Cur: base, Cases: append(connControlCases(), connDataCases()...)},
+		{Name: "copy", Live: base, Cur: base, Cases: short()},
+		{Name: "live_rotated", Cur: base, Cases: short(), Live: connBase(func(_, r []string) {
+			r[0] = connRelay("tok-a2", "gitea", "w1")
+			r[1] = connRelay("tok-b", "gitea-c", "w1")
+		})},
+		{Name: "cur_rotated", Live: base, Cases: short(), Cur: connBase(func(_, r []string) {
+			r[0] = connRelay("tok-a2", "gitea", "w1")
+		})},
+		{Name: "live_rekeyed", Cur: base, Cases: short(), Live: connBase(func(p, _ []string) {
+			p[0] = connPeer("w1", "$W1B", "10.214.0.10", "ready")
+		})},
+		{Name: "live_moved", Cur: base, Cases: short(), Live: connBase(func(p, _ []string) {
+			p[0] = connPeer("w1", "$W1", "10.214.0.20", "ready")
+		})},
+		{Name: "live_renamed", Cur: base, Cases: short(), Live: connBase(func(p, r []string) {
+			p[0] = connPeer("w9", "$W1", "10.214.0.10", "ready")
+			for i := range r {
+				r[i] = strings.Replace(r[i], `"server":"w1"`, `"server":"w9"`, 1)
+			}
+		})},
+		{Name: "live_relay_moved", Cur: base, Cases: short(), Live: connBase(func(_, r []string) {
+			r[0] = connRelay("tok-a", "gitea", "w4")
+		})},
+		{Name: "live_w2_ready", Cur: base, Cases: short(), Live: connBase(func(p, _ []string) {
+			p[1] = connPeer("w2", "$W2", "10.214.0.11", "ready")
+		})},
+		{Name: "live_nil", Live: "", Cur: base, Cases: short()},
+		{Name: "none", Live: "", Cur: "", Cases: short()},
+		{Name: "cur_refused", Live: "=cur", Cur: connBase(func(p, _ []string) {
+			p[2] = connPeer("w3", "$LINK", "10.214.0.12", "ready")
+		}), Cases: short()},
+	}
+}
+
+// newConnWorker: a worker stack at ip dialling link, with recording agents
+// on 7443 and (data) 7000.
+func newConnWorker(t *testing.T, id, ip string, linkPub [32]byte, linkPort int, data bool, rec chan<- connAgentRec) [32]byte {
+	t.Helper()
+	s, pub := newStack(t, ip, 0)
+	if err := s.SyncPeers([]tunnel.PeerConfig{{PublicKey: linkPub, IP: linkdoc.LinkAddr,
+		Endpoint: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(linkPort)), Keepalive: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	serve := func(port uint16) {
+		ln, err := s.ListenTCP(port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go acceptLoop(ln, func(c net.Conn) {
+			got, _ := io.ReadAll(c)
+			ans := got
+			if port == DataPort {
+				ans = nil
+				if i := bytes.IndexByte(got, '\n'); i >= 0 {
+					ans = got[i+1:]
+				}
+			}
+			c.Write(ans)
+			rec <- connAgentRec{Worker: id, Port: int(port), Got: string(got)}
+		})
+	}
+	serve(ControlPort)
+	if data {
+		serve(DataPort)
+	}
+	return pub
+}
+
+func connCounts(l *Link) map[string]float64 {
+	m := map[string]float64{}
+	for _, p := range []string{"control", "data"} {
+		for _, r := range connReasons {
+			m[p+"/"+r] = testutil.ToFloat64(l.rejected.WithLabelValues(p, r))
+		}
+	}
+	return m
+}
+
+func runConnCase(t *testing.T, l *Link, addr string, rec chan connAgentRec, c *connCase) {
+	t.Helper()
+	before := connCounts(l)
+	conn, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := c.Req
+	if c.Pad > 0 {
+		i := strings.Index(req, "\r\n")
+		req = req[:i+2] + "X-Pad: " + strings.Repeat("a", c.Pad) + "\r\n" + req[i+2:]
+	}
+	conn.Write([]byte(req))
+	conn.(*net.TCPConn).CloseWrite()
+	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	var buf bytes.Buffer
+	b := make([]byte, 4096)
+	c.Close = "fin"
+	for {
+		n, err := conn.Read(b)
+		buf.Write(b[:n])
+		if err != nil {
+			switch {
+			case errors.Is(err, io.EOF):
+			case errors.Is(err, syscall.ECONNRESET):
+				c.Close = "rst"
+			default:
+				t.Fatalf("%s: %v", c.Name, err)
+			}
+			break
+		}
+	}
+	conn.Close()
+	c.Out = string(connDateLine.ReplaceAll(buf.Bytes(), []byte("Date: *\r\n")))
+	deadline := time.Now().Add(10 * time.Second)
+	for l.OpenStreams() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: a stream stays open", c.Name)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	after := connCounts(l)
+	var moved []string
+	for k, v := range after {
+		if v != before[k] {
+			moved = append(moved, k)
+		}
+	}
+	sort.Strings(moved)
+	c.Reason = strings.Join(moved, ",")
+	c.Agent = []connAgentRec{}
+	if strings.HasPrefix(c.Out, "HTTP/1.1 200 ") {
+		select {
+		case r := <-rec:
+			c.Agent = append(c.Agent, r)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: 200 without an agent connection", c.Name)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	for {
+		select {
+		case r := <-rec:
+			c.Agent = append(c.Agent, r)
+			continue
+		default:
+		}
+		break
+	}
+	if !utf8.ValidString(c.Out) {
+		t.Fatalf("%s: the answer isn't UTF-8", c.Name)
+	}
+}
+
+func waitConnHandshakes(t *testing.T, s *tunnel.Stack, keys ...[32]byte) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for _, k := range keys {
+		for {
+			st, _ := s.PeerStats()
+			if p, ok := st[keyB64(k)]; ok && !p.Handshake.IsZero() {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no handshake from %s", keyB64(k))
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+func generateLinkConnect(t *testing.T, ctx *oracle.Context) {
+	port := freeUDP(t)
+	stack, pub := newStack(t, linkdoc.LinkAddr.String(), port)
+	var live atomic.Pointer[linkdoc.Doc]
+	l := New(stack, live.Load)
+	l.DialTimeout = connDialTimeout
+	cctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dl, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go l.ServeControl(cctx, cl)
+	go l.ServeData(cctx, dl)
+	rec := make(chan connAgentRec, 64)
+	w1 := newConnWorker(t, "w1", "10.214.0.10", pub, port, true, rec)
+	w2 := newConnWorker(t, "w2", "10.214.0.11", pub, port, true, rec)
+	w4 := newConnWorker(t, "w4", "10.214.0.13", pub, port, false, rec)
+	k3, _ := tunnel.GenerateKey()
+	kb, _ := tunnel.GenerateKey()
+	repl := strings.NewReplacer("$W1B", keyB64(tunnel.PublicKeyOf(kb)), "$W1", keyB64(w1), "$W2", keyB64(w2),
+		"$W3", keyB64(tunnel.PublicKeyOf(k3)), "$W4", keyB64(w4), "$LINK", keyB64(pub))
+	parse := func(tpl string) *linkdoc.Doc {
+		if tpl == "" {
+			return nil
+		}
+		d, err := linkdoc.Parse([]byte(repl.Replace(tpl)))
+		if err != nil {
+			t.Fatalf("doc: %v", err)
+		}
+		return d
+	}
+	var out []connVariant
+	for _, v := range connVariants() {
+		cur := parse(v.Cur)
+		var lv *linkdoc.Doc
+		switch v.Live {
+		case "=cur":
+			lv = cur
+		case "":
+		default:
+			lv = parse(v.Live)
+		}
+		live.Store(lv)
+		l.Reload(cur)
+		v.OK, v.Status = l.Status()
+		if v.OK {
+			waitConnHandshakes(t, stack, w1, w2, w4)
+		}
+		for i := range v.Cases {
+			addr := cl.Addr().String()
+			if v.Cases[i].Path == "data" {
+				addr = dl.Addr().String()
+			}
+			runConnCase(t, l, addr, rec, &v.Cases[i])
+		}
+		out = append(out, v)
+	}
+	ctx.WriteVectors(t, "link_connect", map[string]any{"dial_timeout_ms": connDialTimeout.Milliseconds(), "variants": out})
 }

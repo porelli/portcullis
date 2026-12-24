@@ -1403,8 +1403,42 @@ fn lines_of(g: &dyn Gatherer) -> Vec<String> {
     out
 }
 
-/// TestAgentMetricsRelabelled (link_test.go), the agent part: the Link's
-/// own peer collectors (wg_link_peer_*) come with Task 15's Link.
+/// The real `wg::link::Link` over a stack whose dial reaches the TCP test
+/// agents (TestAgentMetricsRelabelled's `f.link`): a's tunnel has shaken
+/// hands, b's never.
+struct AgentStack {
+    addrs: HashMap<Ipv4Addr, SocketAddr>,
+}
+
+impl wg::link::LinkStack for AgentStack {
+    fn sync_peers(&self, _: &[wg::tunnel::PeerConfig]) -> Result<(), String> {
+        Ok(())
+    }
+    fn peer_stats(&self) -> BTreeMap<String, wg::tunnel::PeerStat> {
+        BTreeMap::from([(
+            base64::std_encode(&[1u8; 32]),
+            wg::tunnel::PeerStat {
+                handshake: Some(std::time::SystemTime::now()),
+                rx: 5,
+                tx: 7,
+            },
+        )])
+    }
+    fn dial(self: Arc<Self>, to: SocketAddrV4, _: Duration) -> wg::link::UpDial {
+        let a = self.addrs.get(to.ip()).copied();
+        Box::pin(async move {
+            let a = a.ok_or(wg::netstack::DialError::Refused)?;
+            let s = TcpStream::connect(a)
+                .await
+                .map_err(|_| wg::netstack::DialError::Refused)?;
+            let up: Box<dyn wg::link::UpStream> = Box::new(wg::link::BufferedUp::new(s, 4096));
+            Ok(up)
+        })
+    }
+}
+
+/// TestAgentMetricsRelabelled (link_test.go): the gatherer on a real Link,
+/// its collectors registered with the role's registry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_metrics_relabelled() {
     let v = vectors("agent_gather");
@@ -1414,7 +1448,17 @@ async fn agent_metrics_relabelled() {
         # TYPE portcullis_status_ok gauge\nportcullis_status_ok 0\n\
         # TYPE portcullis_backup_last_success_timestamp_seconds gauge\nportcullis_backup_last_success_timestamp_seconds 1\n\
         # TYPE go_goroutines gauge\ngo_goroutines 3\n";
-    let (link, _dir, cert, key, ca) = two_agents(&v, body).await;
+    let (test_link, _dir, cert, key, ca) = two_agents(&v, body).await;
+    let doc = test_link.cur.lock().unwrap().clone();
+    let d2 = doc.clone();
+    let real = wg::link::Link::new(
+        Arc::new(AgentStack {
+            addrs: test_link.addrs.clone(),
+        }),
+        Arc::new(move || d2.clone()),
+    );
+    real.reload(doc);
+    let link: Arc<dyn AgentLink> = Arc::new(real.clone());
     let mut g = AgentGatherer {
         link,
         cert_file: cert,
@@ -1422,7 +1466,11 @@ async fn agent_metrics_relabelled() {
         ca_file: ca,
         timeout: Duration::from_secs(5),
     };
-    let reg: Arc<dyn Gatherer> = role_registry();
+    let reg = role_registry();
+    for c in real.collectors() {
+        reg.register(c).unwrap();
+    }
+    let reg: Arc<dyn Gatherer> = reg;
     let all = {
         let g2: Arc<dyn Gatherer> = Arc::new(AgentGatherer {
             link: g.link.clone(),
@@ -1441,6 +1489,9 @@ async fn agent_metrics_relabelled() {
         "portcullis_agent_up{server=a} 1",
         "wg_link_agent_scrape_ok{server=a} 1",
         "wg_link_agent_scrape_ok{server=b} 0",
+        "wg_link_peer_handshake_age_seconds{server=a}",
+        "wg_link_peer_ready{server=a} 1",
+        "wg_link_peer_rx_bytes_total{server=a} 5",
     ] {
         assert!(all.contains(want), "missing {want:?} in\n{all}");
     }

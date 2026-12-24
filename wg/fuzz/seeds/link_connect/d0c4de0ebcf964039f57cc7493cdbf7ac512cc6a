@@ -1,0 +1,5 @@
+CONNECT app.ui.relay:8080 HTTP/1.1
+Host: app.ui.relay:8080
+Proxy-Authorization: Bearer tok-d
+
+ping

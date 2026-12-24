@@ -24,6 +24,7 @@ pub mod edge;
 pub mod edge_listeners;
 pub mod goport;
 pub mod link;
+pub mod link_role;
 pub mod linkdoc;
 pub mod metrics;
 pub mod netstack;

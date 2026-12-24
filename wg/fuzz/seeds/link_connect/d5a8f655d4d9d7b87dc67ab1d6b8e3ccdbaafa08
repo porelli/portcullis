@@ -1,0 +1,4 @@
+CONNECT gitea.relay:3000 HTTP/1.1
+Host: gitea.relay:3000
+Proxy-Authorization: Bearer tok-a
+

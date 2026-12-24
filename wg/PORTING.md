@@ -54,7 +54,7 @@ and starved the real-clock tests in the same file.
 | internal/resolver (`Rewriter`, `InScope`, `Rewrite`, `rewriteSection`, `Forwarder`, `Exchange`, `ServeDNS`, `ServerAddrs` with `Get` / `Refresh` / `Run`); miekg/dns v1.1.74's server (`ServeUDP` / `ServeTCP` loops, `serveDNS`, `DefaultMsgAcceptFunc`, `SetRcodeFormatError`, `WriteMsg`) and client (`Client.ExchangeContext` with `Timeout`, UDP / TCP, id matching, TSIG without secrets) as the resolver runs them | `resolver` (`Rewriter`, `Forwarder`, `RewriterFn`, `udp_size`, `ServerAddrs`, `EVERY`, `RETRY`, `BUDGET`, `DEFAULT_TIMEOUT`; `dns_server` = `resolver::server`: `serve_udp`, `serve_tcp`, `Handler`, `PacketConn` / `Listener` (tunnel and tokio sockets), `accept`, `request`, `reply_bytes`, `handle`; `resolver::client::exchange`), `goport::dns::{raw_header, RawHeader, write_msg_no_secret}`; files `src/resolver/{mod,rewrite,forward,client,server,server_addrs}.rs`, `src/goport/dns/tsig.rs` (section "People resolver" below) | `tests/resolver.rs` (`resolver_rewrite_vectors`, `truncate_at_boundary_vectors`, `resolver_server_vectors`, `budget_10s_3s_per_exchange`, `tcp_query_cap_128`, `tcp_read_and_idle_timeouts`, `accept_before_unpack_and_formerr_from_partial`, `dns_over_the_tunnel`, `tsig_then_rrsig_skips_truncation`, `serve_udp_waits_for_in_flight_answers`); vectors `resolver_rewrite.json` (515 rewrites over 6 configurations, 110 at truncation boundaries, 120 `InScope` names), `resolver_server.json` (194 server cases on real sockets, 16 at a time) from `internal/resolver/resolver_oracle_test.go`; fuzz target `resolver_inbound` |
 | metrics (main.go:593-602, 701-727, `serveMetrics` main.go:752; edge.New's and link.New's vectors, internal/link/metrics.go's descriptors); client_golang v1.25.0 `Registry` (`Register`, `Gather`, `processMetric`, `checkSuffixCollisions`, `checkMetricConsistency`, `NormalizeMetricFamilies`, `safeCollect`, `MultiError`), `Gatherers`, `CounterVec` / `GaugeVec` / `Gauge` / `NewConstMetric` / `NewDesc`; promhttp `HandlerFor(…, ContinueOnError)`; common v0.74.0 expfmt (`NegotiateAccept`, `FormatType`, `ToEscapingScheme`, `NewEncoder`, `MetricFamilyToText`, `EscapeMetricFamily`); goautoneg `ParseAccept` (Go's `sort.Sort`, `ParseFloat(q, 32)`); gddo `NegotiateContentEncoding`; protobuf-go binary / prototext / compact text of client_model | `metrics` (`Metrics`, `LinkMetrics`, `ServeHooks`, `serve`, `serve_with`, `serve_listener`, `METRICS_TRIES`, `METRICS_RETRY`), `goport::prom` (`Registry`, `Collector`, `Gatherer`, `Gatherers`, `CounterVec`, `GaugeVec`, `Gauge`, `ConstMetric`, `Desc`, `Family`, `handler`; `negotiate`, `expose`, `proto`, `gzip`, `sort` = Go's pdqsort) | `tests/metrics.rs` (`prom_expose_vectors`: 2488 answers — 17 cases' requests with status, header map, write sizes and body, 1500 negotiated Content-Types, 800 Content-Encodings —, `no_go_or_process_series`, `metrics_off_line_after_30_tries`, `metrics_route_only_get_metrics`, `collector_panic_is_an_error_not_a_crash`, `register_refuses_duplicates`); unit tests `negotiate::parse_float32_go_grammar`, `expose::format_float_is_go_g`, `expose::bufio_write_sizes`; vector `prom_expose.json` (`prom_oracle_test.go`) |
 | internal/link/metrics.go: `AgentGatherer` (`Gather`, `scrape`, `tlsConfig`, `getClientCertificate`, `merge` / relabel, the `wg_link_agent_scrape_ok` family, `maxAgentBody` / `maxAgentFamilies` / `maxAgentMetrics`, the 5 s timeout); the parts of Go 1.27.4 it runs: `http.Transport` (one `DisableKeepAlives` GET, no redirects, its `Accept-Encoding` line left out: `DisableCompression`'s request), `http.ReadResponse` / `readTransfer` / the chunked reader / `bufio.Reader`, crypto/tls's client with `x509.Certificate.Verify` and `CertPool.AppendCertsFromPEM`; common v0.74.0 `expfmt.TextParser` (`TextToMetricFamilies`, UTF8Validation) | `link::agent` (`AgentGatherer { link, cert_file, key_file, ca_file, timeout }` implementing `prom::Gatherer`, `AgentLink`, `scrape`, `gather::request_bytes`, `tls::load` (rustls 0.23 / ring, TLS 1.3 only, no resumption, no ALPN), `GoVerifier` = `x509::chain` (a strict DER parser accepting a subset of Go's `ParseCertificate`, Go's path rules, then webpki on exactly that path), `GoClientCert`, `TlsStream`), `goport::http1` (`read_response`, `read_agent_body` (identity bodies only), `BufReader`, `Body`, `Header` indexed by key), `goport::expfmt::parse_text` / `parse_text_limited` (`gather::parse_agent`, `AGENT_LIMITS`), `goport::pkcs8::parse_sec1` (Task 16) | `tests/agent.rs` (`expfmt_parse_vectors`, `agent_response_framing_vectors`, `agent_tls_vectors`, `request_bytes_match_go_transport`, `agent_gather_vectors`, `agent_forgery_vectors`, `agent_metrics_relabelled`, `files_reread_every_gather`, `live_must_be_applied_doc_same_value`, `parser_panic_body_refused`, `gather_on_current_thread_runtime_fails_closed`, `many_labels_parse_in_linear_time`, `agent_label_cap_128`, `caps_checked_while_parsing`, `big_head_reads_in_linear_time`, `header_index_keeps_arrival_order`, `content_encoding_refused`), `tests/agent_alloc.rs` (`capped_parse_peak_memory`); vectors `expfmt_parse.json` (4190 cases), `agent_tls.json` (100 cases), `agent_gather.json` (102 gather cases, 450 framing) from `internal/link/oracle_test.go`; deny-side `accepted/expfmt_help_not_utf8.json` (2), `accepted/agent_body_*.json` (6), `accepted/agent_tls_*.json` (20) |
-| internal/link (the rest), link_role.go | `link` — TODO (Task 15) | |
+| internal/link (the rest: link.go `New`, `Reload`, `CloseAll`, `Status`, `OpenStreams`, `Peers`, `newStreamLocked`, the caps and `Default*`, `peerConfigs`; connect.go `ServeControl`, `ServeData`, `handleControl`, `handleData`, `splice`, `reject`, `ParseRelayTarget`, `serviceRe`; stream.go `stream`, `attach`, `close`, `allowedBy`; metrics.go's `Collectors` / peer collector), link_role.go (`startLinkRole`, `loadLinkKey`, the watcher, the listeners' retry, `status`) | `link` (`Link`, `Limits`, `LinkStack` (implemented by `tunnel::Stack`), `UpStream`, `UpDial`, `DocSource`, `server_options`, `BufferedUp`; files `src/link/{mod,connect,stream,target}.rs`), `link::parse_relay_target` → `Preamble`, `link::control_target`, `link_role` (`start`, `start_with`, `LinkConfig`, `LinkRole::{status, link, gatherer, close}`, `load_link_key`); `TunnelStream::{poll_peek, consume, poll_send_space}` for the zero-copy splice | `tests/link.rs` (the 14 Go tests below, `link_connect_vectors`, `reload_racing_connects_no_survivor`, `preamble_write_deadline_10s`, `hijack_forwards_buffered_bytes`, `panic_in_handler_500_and_counted`, `dial_failure_is_502`, `link_peers_have_no_endpoint_or_keepalive`, `link_role_listen_errors`, the ignored `per_stream_overhead`), `tests/agent.rs::agent_metrics_relabelled`; vector `link_connect.json` (12 document variants, 223 cases) from `internal/link/oracle_test.go`; no deny-side class |
 | statusport.go (`statusPath`, `statusMax`, `statusMaxConns`, `statusDeadline`, `newStatusServer`, `serveStatusPort`, `boundedListener` / `slotConn`, `statusHandler`, `readStatus`) | `statusport` (`STATUS_PATH`, `STATUS_MAX`, `STATUS_MAX_CONNS`, `STATUS_DEADLINE`, `options` = gocompat `ServerOptions` with `max_conns` 4 and `per_conn_deadline` (the bounded listener and its clamp, G-W1), `serve`, `serve_with`, `serve_listener`, `handler`, `read_status`, `StatusReadError`) (section "Status port" below) | `tests/statusport.rs` (`status_endpoint`, `status_port_bounds`, `statusport_vectors`, `fifth_connection_waits_for_a_slot`, `read_status_states`); vector `statusport.json` (97 cases: the request corpus and 17 file states, `statusport_oracle_test.go`); the server's mechanics in gocompat's `http_server_wg.json` "status" / "status_short" cases |
 | `serve`, `build` (main.go) | `serve`, `supervise` — TODO (Task 18) | |
 
@@ -86,20 +86,20 @@ Rust column `TODO` until its task ports it.
 | `TestEdgeUserCap` | `tests/edge.rs::test_edge_user_cap` |
 | `TestEdgeValidConnectionStaysOpen` | `tests/edge_recheck.rs::test_edge_valid_connection_stays_open` |
 | `TestEdgeValidUntilClosesAndRejects` | `tests/edge_recheck.rs::test_edge_valid_until_closes_and_rejects` |
-| `TestAgentMetricsRelabelled` | `tests/agent.rs::agent_metrics_relabelled`: the agent part (relabelling, the forged `server` series dropped, only `portcullis_agent_*` kept, `wg_link_agent_scrape_ok`); its `wg_link_peer_*` assertions come with Task 15's Link collectors (+ `agent_gather_vectors`, `agent_forgery_vectors`) |
-| `TestBadDocMeansNoPeers` | TODO |
-| `TestControlConnectRules` | TODO |
-| `TestDataConnectRules` | TODO |
-| `TestDrainTimeoutEndsHalfClosedStream` | TODO |
-| `TestLinkRoleIsolated` | TODO |
-| `TestLinkZeroNetstackListeners` | TODO |
-| `TestNoNetstackListenCalls` | TODO |
-| `TestPerPeerCapsDontStarveOthers` | TODO |
-| `TestPerPeerDataCap` | TODO |
-| `TestReloadDropsPeers` | TODO |
-| `TestRevokeClosesOpenStreams` | TODO |
-| `TestSeparateStreamCaps` | TODO |
-| `TestWorkerCantReachWorkerThroughLink` | TODO |
+| `TestAgentMetricsRelabelled` | `tests/agent.rs::agent_metrics_relabelled`: the gatherer on a real `link::Link` (a stack whose dials reach the TCP test agents), the Link's `collectors()` registered with the role's registry: relabelling, the forged `server` series dropped, only `portcullis_agent_*` kept, `wg_link_agent_scrape_ok`, and `wg_link_peer_handshake_age_seconds{server=a}`, `wg_link_peer_ready{server=a} 1` (+ `agent_gather_vectors`, `agent_forgery_vectors`) |
+| `TestBadDocMeansNoPeers` | `tests/link.rs::bad_doc_means_no_peers` (+ `link_connect_vectors`' live_nil / none / cur_refused variants) |
+| `TestControlConnectRules` | `tests/link.rs::control_connect_rules` (+ `link_connect_vectors`) |
+| `TestDataConnectRules` | `tests/link.rs::data_connect_rules` (+ `link_connect_vectors`) |
+| `TestDrainTimeoutEndsHalfClosedStream` | `tests/link.rs::drain_timeout_ends_half_closed_stream` |
+| `TestLinkRoleIsolated` | `tests/link.rs::link_role_isolated` |
+| `TestLinkZeroNetstackListeners` | `tests/link.rs::link_zero_netstack_listeners` |
+| `TestNoNetstackListenCalls` | `tests/link.rs::no_netstack_listen_calls` (a source scan of `src/link_role.rs` and `src/link/**`) |
+| `TestPerPeerCapsDontStarveOthers` | `tests/link.rs::per_peer_caps_dont_starve_others` |
+| `TestPerPeerDataCap` | `tests/link.rs::per_peer_data_cap` |
+| `TestReloadDropsPeers` | `tests/link.rs::reload_drops_peers` (+ `link_peers_have_no_endpoint_or_keepalive`) |
+| `TestRevokeClosesOpenStreams` | `tests/link.rs::revoke_closes_open_streams` (+ `reload_racing_connects_no_survivor`) |
+| `TestSeparateStreamCaps` | `tests/link.rs::separate_stream_caps` |
+| `TestWorkerCantReachWorkerThroughLink` | `tests/link.rs::worker_cant_reach_worker_through_link` |
 | `TestErrorsCarryNoValues` | `tests/linkdoc.rs::test_errors_carry_no_values` (+ the RDSECRET markers at every value) |
 | `TestInstanceIDsHubAccepts` | `tests/linkdoc.rs::test_instance_ids_hub_accepts` |
 | `TestLinkDocVectors` | `tests/linkdoc.rs::test_link_doc_vectors` (+ `linkdoc_parse_vectors`, `linkdoc_patterns_vectors`, `deny_side_trailing_close_pinned`) |
@@ -133,7 +133,7 @@ Rust column `TODO` until its task ports it.
 | `TestWatcher` | vpndoc's: `tests/watch.rs::test_watcher` (+ `stamp_missing_error_and_change`, `run_first_poll_and_changes_only`); linkdoc's: `tests/linkdoc.rs::test_watcher` |
 | `TestGenkeyTLSAndLinkCSR` | `tests/cli.rs::genkey_tls_and_link_csr` (+ `linkcsr_key_vectors`, `pkcs8_bytes_match_go`, `link_csr_structure_matches_go`) |
 | `TestHealthcheckAndStatus` | `tests/cli.rs::healthcheck_and_status` (+ `cli_vectors`' status-file cases on the pinned clock) |
-| `TestLinkRoleStatus` | TODO |
+| `TestLinkRoleStatus` | `tests/link.rs::link_role_status` (+ `link_role_listen_errors`: D3's first listener error) |
 | `TestLoadConfig` | `tests/config.rs::load_config` (+ `config_vectors`) |
 | `TestLoadConfigLink` | `tests/config.rs::load_config_link` |
 | `TestLoadConfigPodMode` | `tests/config.rs::load_config_pod_mode` |
@@ -434,8 +434,96 @@ Go's recorded head with exactly that line removed, SNI
 - **Runtime.** `gather` runs the scrapes with `block_in_place` on a
   multi-thread tokio runtime; on a current-thread runtime it returns no
   family (fail closed: `gather_on_current_thread_runtime_fails_closed`).
-- **Gaps.** `TestAgentMetricsRelabelled`'s `wg_link_peer_*` checks wait
-  for Task 15's Link collectors.
+- **Gaps.** None left: `TestAgentMetricsRelabelled`'s `wg_link_peer_*`
+  checks run on Task 15's Link collectors (`agent_metrics_relabelled`).
+
+## Link role (Task 15)
+
+internal/link's CONNECT proxy (the Hub's control CONNECTs to a worker's
+agent on :7443, the relays' data CONNECTs to an instance's service
+through the worker's :7000) and link_role.go, on gocompat's `http.Server`
+(G-W1: `serve`, `ReadHeaderTimeout` 10 s, `MaxHeaderBytes` 16 KiB, the
+discarding ErrorLog) and its hijack (G-W2: `Body::hijack`).
+
+- **The vector.** `link_connect.json` (`internal/link/oracle_test.go`
+  `link_connect`, `WG_ORACLE_CHECK` / `REQUIRE`): a Go `Link` on a real
+  stack with three recording agents (w1 .10 and w2 .11 on :7443 and
+  :7000, w4 .13 on :7443 only, w3 a key only), 12 document variants
+  (base, a copy, cur rotated, live rotated / rekeyed / moved / renamed /
+  relay moved / w2 ready, live nil, none, cur and live with w3's key =
+  link's: the refused update) and 223 raw requests (methods, every target shape,
+  bearer shapes, header padding to 20 KiB, payload after the head).
+  Recorded per case: the bytes the client reads to EOF (Date masked), the
+  close kind, the rejected counter that moved, and what each agent got.
+  `link_connect_vectors` replays it on real Rust stacks: every case
+  equal, so no deny-side class and no pin.
+- **Pointer vs value.** Go's `*rl != *rc` / `p.Key() != q.Key()` are value
+  comparisons (`Relay`'s and the key's `PartialEq`); the stream's
+  `allowedBy` is Go's value checks on the stream's own fields. No Go
+  pointer comparison is ported (Go has none on this path).
+- **Link peers.** `PeerConfig { public_key, ip, endpoint: None,
+  keepalive: 0 }` (Go `peerConfigs`: `{PublicKey, IP}`): the workers dial
+  link, link never dials them and keeps no session alive
+  (`link_peers_have_no_endpoint_or_keepalive`).
+- **Synchronous revoke.** `reload` removes and closes every stream the
+  new document no longer allows before it returns (each stream's two
+  connections are dropped under its own mutex; lock order: link state →
+  stream → netstack). `reload_racing_connects_no_survivor`: 1000 rounds
+  of a control and a data CONNECT racing a revoking reload; after each
+  reload `open_streams()` is 0, every client connection ends within 5 s,
+  and no byte sent after the reload reaches an agent. A CONNECT admitted
+  before the sweep whose dial is still running is closed by it and
+  refused at its `attach` (Go's `revoked`); one after it is judged on
+  the new document.
+- **P3a (hijack deadlines).** gocompat's hijacked stream drops the
+  server's `per_conn_deadline` clamp; link's server has
+  `per_conn_deadline: None` and Go clears the deadlines after
+  `Hijack()`, so the spliced stream has no deadline in either. The data
+  preamble's write keeps Go's 10 s deadline
+  (`PREAMBLE_WRITE_TIMEOUT`; `preamble_write_deadline_10s`: a tunnel side
+  that never takes it answers 502 `dial` at 10 s on a paused clock;
+  mutation 5 s → "answered after 5s").
+- **Hijack's buffered bytes.** What the server read past the request head
+  goes to the worker first, after link's preamble (Go `brw.Reader`):
+  `hijack_forwards_buffered_bytes` (2.1 KB sent with the head, both
+  paths; mutation "buffered dropped" fails it and `link_connect_vectors`).
+- **Zero persistent buffers.** The splice copies through an 8 KiB stack
+  buffer per poll (peek the tunnel side, write the client, consume; read
+  the client up to the tunnel's free send space), 16 rounds then a yield;
+  only a short write's remainder (≤ 4 KiB, the hijack's buffered bytes
+  at most its reader) is held. Go's `io.Copy` keeps 32 KiB a direction.
+- **D3 (listener errors).** link_role keeps the listeners' errors in a
+  map; `status` names the smallest key's (`control` before `data`), Go's
+  map iteration names either (`link_role_listen_errors`; mutation
+  `next_back` → the data error).
+- **D24.** A panic in a CONNECT handler answers 500 `internal error\n`
+  with `Connection: close`, logs `wg: ERROR: request handler panicked
+  (link control|data)` and counts `wg_panics_total{task="link_control"}`
+  / `"link_data"` once `count_panics_in` got the registry (link_role does);
+  Go's server would recover and close. The hijacked part runs under
+  `catch_unwind` too and ends the stream. `panic_in_handler_500_and_counted`
+  (test-hooks trigger `panic_next_request`).
+- **Mutation checks** (each reverted; RED evidence in the task report):
+  the revoke sweep removed → `revoke_closes_open_streams`,
+  `bad_doc_means_no_peers`, `reload_racing_connects_no_survivor`; the
+  control port check loosened → `control_connect_rules` (`CONNECT
+  10.214.0.10:7000` answered 200) and 18 vector cases; `other_instance`
+  removed → `data_connect_rules` and the fuzz seeds; the per-peer cap
+  removed → both per-peer tests; the drain timeout ×100 →
+  `drain_timeout_ends_half_closed_stream`; the key comparison dropped,
+  `rl != rc` weakened to the instance, a second bearer accepted → 15
+  vector cases (`live_rekeyed`, `live_renamed`, `two_headers`); the peer
+  collector left out of `collectors()` → `agent_metrics_relabelled`; the
+  panic count dropped → `panic_in_handler_500_and_counted`; keepalive 25
+  → `link_peers_have_no_endpoint_or_keepalive`.
+- **Not bounded (as in Go).** The CONNECT listeners take any number of
+  connections; a connection still reading its request head holds its
+  buffers (the head is capped at `MaxHeaderBytes`) until
+  `ReadHeaderTimeout`. Only the
+  link's internal networks (the Hub's `portcullis-link`, the relays'
+  `portcullis-link-data`) reach them. Shutdown (`LinkRole` dropped /
+  `close`) ends the listeners and every stream, but a connection still
+  reading a head ends at its 10 s timeout.
 
 ## Status port (Task 17)
 
@@ -1581,6 +1669,18 @@ listed here. Each delivers or answers no more than Go.
   10448 (user-approved 2026-12-23, relayed by the controller).
   `buffer_budget_refuses_dials`. Task 10 fix round 1: the edge's splice
   buffers share one budget, `EDGE_SPLICE_BUDGET` 16 MiB (Go: unbounded).
+  Task 15: link's `Limits` keep Go's caps (256 control, 8192 data, 32 /
+  1024 per peer); a CONNECT past the netstack's dial budget is refused at
+  its dial (502 `dial`, Go would have dialled), so at most about 3072
+  streams are spliced at once. Per stream, outside the netstack's
+  buffers: `per_stream_overhead` (ignored, Linux, run by hand in the
+  pinned rust image, debug build) measured **8626 bytes of RSS per idle
+  spliced control stream** (2000 streams on top of 200, RSS 9.6 → 26.9
+  MB; the figure includes the test's own client sockets in the same
+  process and the server connection's task and reader, no copy buffer:
+  the splice holds none between polls). At 3072 streams that is about
+  25 MiB besides the 48 MiB link budget; the 128 MiB ruling is
+  unchanged.
   Fix round 3 (Alternative A): the budget is 22 MiB of session slots, two
   4 KiB buffers each, taken at admission with a reserve per provider;
   a session without a slot is refused `busy` (deny-side class
@@ -1668,6 +1768,8 @@ listed here. Each delivers or answers no more than Go.
   connection without an answer (`metrics_route_only_get_metrics`). The
   panic message never reaches the log or the answer; the default panic
   hook still prints it to stderr until Task 18 installs wg's hook.
+  Task 15: the CONNECT handlers count `task="link_control"` /
+  `"link_data"` (PORTING "Link role (Task 15)").
 - **Task 14, `/metrics`:**
   - Collectors are gathered in registration order, one after the other;
     Go runs them on goroutines in no fixed order. The families served are
@@ -2077,7 +2179,7 @@ SECURITY.md of its own until the port ends):
 
 | Defence | What it stops | Where | Checked by |
 |---|---|---|---|
-| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets, DNS messages, agent metrics responses, a gateway's edge stream) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
+| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets, DNS messages, agent metrics responses, a gateway's edge stream, link's CONNECT requests) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
 
 `fuzz/` is group-gate's shape: a cargo-fuzz crate with its own workspace
 and Cargo.lock, thin targets around `fuzz/src/harness.rs` (its module docs
@@ -2096,6 +2198,7 @@ harness needs is refused in an optimised build without them).
 | `resolver_inbound` | `flags` u8 (bit 0: TCP, bit 1: an upstream reply follows), `qlen` u16, a request of `qlen` bytes, then the upstream's reply, through `resolver::dns_server::request` (Task 13: raw header, accept rules, unpack) and the Rewriter (example.org, team-b.test; server 203.0.113.10 / 2001:db8::10), truncation and `reply_bytes` | only a message without a header or with QR set goes unanswered; a refusal has the request's id, QR, FORMERR or NOTIMP, AA and Z clear and no records; a served request had an accepted header (≤ 1 answer, ≤ 1 authority, ≤ 2 additional; no question only for miekg's "Qdcount is a lie" at the 12-byte end); the answer has the request's id, is SERVFAIL without an upstream and the upstream's unchanged outside the domains; inside them no AD, no RRSIG, no answer A / AAAA at a server address (v4-mapped included) and no duplicate in a section; a UDP answer packs to ≤ max(512, EDNS size) unless only question and OPT are left or it is TSIG-signed |
 | `agent_body` | `flags` u8 (bits 0–5: read size, 0 = 4096; bit 6: a second agent reads the same response; bit 7: a third agent failed), then an agent's raw response after the scrape's request, through `link::agent::gather::read_agent` (Task 16: `http1::read_agent_body` (identity only), `gather::parse_agent` with the caps) and `merge` | a read holds ≤ 2000 families, ≤ 20000 series and ≤ 128 labels a series; the merge starts with `wg_link_agent_scrape_ok`, one series per agent in order, 1 exactly for those read; every other family is `portcullis_agent_*`, not empty, sorted and unique; every series has exactly one `server` label, an agent that was read, labels sorted; no agent has more series in a family than it gave without a `server` label naming another (mutation check: the forged-series filter removed → "2 series of a, it gave 1" on a seed); every merged series' labels other than `server` are exactly a label set its agent gave in that family; a family's merged type is the first type any agent read gave it (fix round 1) |
 | `edge_inbound` | a selector (the listener's provider, a wrong port or gateway, four clocks, no document at either read) and the bytes a gateway sends, through `serve_gateway`'s checks in its order (`edge::hooks::gateway_bytes` calls `serve_gateway`'s own stage functions, `gateway_stage` → the PROXY header through the same 4096-byte reader → `header_stage` → `ingress_of` → the second document → `admit`; only the socket plumbing — the caps, the header timeout, the reject's close — stays outside) against a fixed document of two hook providers | an admission is exactly one of the document's devices of the listener's own provider, unexpired, at a clock where the document is valid and the provider fresh, with that device's id and user and the listener's port and gateway as its ingress (written independently of `admit`); nothing passes the gateway stage with a wrong port, gateway or no document, and nothing is read before it; every reject is a reason of its stage; the reader takes at most 4096 bytes and what it buffered past the header is the stream's next bytes |
+| `link_connect` | a selector (control or data path; the live and applied documents: both, no live, live without w3, none applied) and up to 4096 bytes a client sends on one connection, through gocompat's `serve_conn` and link's real handler (`Link::handler`) over a fake stack whose dials reach in-memory recording agents, against a fixed document (w1 ready, w2 enrolling, w3 ready; relays gitea and gitea-b on w1, app on w3) | a 200 only for a request starting `CONNECT ` with both documents present, exactly one dial; a control dial only to a listed peer's :7443 (never w3 when the live document lacks it); a data dial only to the relay's server's :7000, the agent's first line exactly the preamble `{"instance","service","port"}` with `I.S.relay:P` and `Bearer <I's token>` in the input and a service matching Go's `serviceRe` (written independently); every byte an agent got past the preamble is a suffix of the input (the hijack's buffered bytes, then the rest, in order); nothing but a preamble without a 200; no stream left once the connection is done |
 
 - **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
   usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,
@@ -2156,6 +2259,24 @@ harness needs is refused in an optimised build without them).
   with the pinned nightly; it was not run under libFuzzer locally
   (cargo-fuzz isn't installed here): CI `wg-fuzz` runs it 60 s like the
   others (`cargo fuzz list`).
+- **Link (Task 15).** Seeds: 39 programs (control: each peer, w3 with and
+  without the live document, no live document, nothing applied, wrong
+  port / address / zero-padded / IPv6-mapped / name targets, GET, a Host
+  unlike the target, a payload of every byte, HTTP/1.0 with bare LFs, a
+  cut head, HTTP/2.0, empty; data: each token, w3's relay with and
+  without the live document, another instance's token, no / unknown /
+  two bearers, Basic, bad ports / services / instances, a dotted
+  service, a worker address, a fake preamble in the payload, POST).
+  `seeds_reach_every_path` also requires a CONNECT answered, refused,
+  spliced, and a data preamble (`link_requests`, `link_rejected`,
+  `link_spliced`, `link_preambles`). Inputs are cut at 4096 bytes: the
+  16 KiB header cap's 431 path sleeps 500 ms (Go's `handleReadError`
+  pause), too slow for fuzzing; `link_connect_vectors` covers it (20 KiB
+  pads). The fuzz crate's tokio gains `io-util` (a feature of the same
+  pin, no lock change). Mutation check (reverted): `other_instance`
+  removed → "gitea-b spliced without its token" on a seed. Like edge, the
+  target builds (clippy on the fuzz crate) but was not run under
+  libFuzzer locally.
 - **Locks.** `fuzz/Cargo.lock` was resolved offline from wg's lock
   (`cargo metadata --offline` on a copy of ../Cargo.lock): it adds only
   libfuzzer-sys 0.4.13, arbitrary 1.5.0 and jobserver 0.1.36 (group-gate's

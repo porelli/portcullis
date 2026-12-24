@@ -17,7 +17,8 @@ requests with upstream replies (rewritten, out of scope, no upstream,
 truncated, refused from the header or after unpacking, ignored), and agent
 responses (identity, chunked, a refused Content-Encoding, 1xx, forged
 server labels, type conflicts, a body Go's parser panics on, caps,
-refusals). At most
+refusals), and link's CONNECT requests (both paths, every document
+variant, accepted and refused targets and bearers). At most
 MAX_FILES per target, each at most MAX_BYTES: libFuzzer grows its own
 corpus from them in CI's scratch directory, never here.
 tests/fuzz_regressions.rs replays every seed on each `cargo test` and
@@ -604,6 +605,67 @@ def agent_programs():
     ]
 
 
+# ----------------------------------------------------------- link_connect
+
+def link_programs():
+    """link_connect: sel u8 (bit 0 data path, bits 1-2 the documents),
+    then the client's bytes."""
+
+    def ctl(target, extra=b"", host=None, method=b"CONNECT"):
+        h = target if host is None else host
+        return method + b" " + target + b" HTTP/1.1\r\nHost: " + h + b"\r\n" + extra + b"\r\n"
+
+    def data(target, tok=b"tok-a", extra=b""):
+        auth = b"Proxy-Authorization: Bearer " + tok + b"\r\n" if tok is not None else b""
+        return ctl(target, auth + extra)
+
+    ping = b"ping\n"
+    progs = [
+        # control: listed peers, not listed, other ports, the link itself
+        u8(0) + ctl(b"10.214.0.10:7443") + ping,
+        u8(0) + ctl(b"10.214.0.11:7443") + ping,
+        u8(0) + ctl(b"10.214.0.12:7443") + ping,
+        u8(4) + ctl(b"10.214.0.12:7443") + ping,
+        u8(4) + ctl(b"10.214.0.10:7443") + ping,
+        u8(2) + ctl(b"10.214.0.10:7443") + ping,
+        u8(6) + ctl(b"10.214.0.10:7443") + ping,
+        u8(0) + ctl(b"10.214.0.10:7000") + ping,
+        u8(0) + ctl(b"10.214.0.13:7443"),
+        u8(0) + ctl(b"10.214.0.1:7443"),
+        u8(0) + ctl(b"10.214.0.010:7443"),
+        u8(0) + ctl(b"[::ffff:10.214.0.10]:7443"),
+        u8(0) + ctl(b"w1.node.portcullis.internal:7443"),
+        u8(0) + ctl(b"/", method=b"GET"),
+        u8(0) + ctl(b"10.214.0.10:7443", host=b"10.214.0.11:7443") + ping,
+        u8(0) + ctl(b"10.214.0.10:7443") + bytes(range(256)) * 4,
+        u8(0) + b"CONNECT 10.214.0.10:7443 HTTP/1.0\n\n" + ping,
+        u8(0) + b"CONNECT 10.214.0.10:7443 HTTP/1.1\r\n",
+        u8(0) + b"CONNECT 10.214.0.10:7443 HTTP/2.0\r\nHost: x\r\n\r\n",
+        u8(0) + b"",
+        # data: each token, wrong instance, w3 gone, no / bad bearer
+        u8(1) + data(b"gitea.web.relay:3000") + ping,
+        u8(1) + data(b"gitea-b.web.relay:80", tok=b"tok-b") + ping,
+        u8(1) + data(b"app.ui.relay:8080", tok=b"tok-d") + ping,
+        u8(5) + data(b"app.ui.relay:8080", tok=b"tok-d") + ping,
+        u8(5) + data(b"gitea.web.relay:3000") + ping,
+        u8(3) + data(b"gitea.web.relay:3000") + ping,
+        u8(7) + data(b"gitea.web.relay:3000") + ping,
+        u8(1) + data(b"gitea-b.web.relay:3000") + ping,
+        u8(1) + data(b"gitea.web.relay:3000", tok=None),
+        u8(1) + data(b"gitea.web.relay:3000", tok=b"nope"),
+        u8(1) + data(b"gitea.web.relay:3000", extra=b"Proxy-Authorization: Bearer tok-a\r\n"),
+        u8(1) + ctl(b"gitea.web.relay:3000", b"Proxy-Authorization: Basic dG9rLWE=\r\n"),
+        u8(1) + data(b"gitea.web.relay:0"),
+        u8(1) + data(b"gitea.relay:3000"),
+        u8(1) + data(b"Gitea.web.relay:3000"),
+        u8(1) + data(b"gitea.a.b_c.relay:443") + ping,
+        u8(1) + data(b"10.214.0.10:7000"),
+        u8(1) + data(b"gitea.web.relay:3000") + b"{\"instance\":\"app\"}\n" + ping,
+        u8(1) + ctl(b"/", method=b"POST"),
+    ]
+    return progs
+
+
 TARGETS = {
     "netstack_inbound": netstack_programs,
     "tunnel_inbound": tunnel_programs,
@@ -611,6 +673,7 @@ TARGETS = {
     "resolver_inbound": resolver_programs,
     "agent_body": agent_programs,
     "edge_inbound": edge_programs,
+    "link_connect": link_programs,
 }
 
 

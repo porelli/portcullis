@@ -25,7 +25,7 @@ wg = { path = "..", features = ["test-hooks"] }
 # wg's own pins (the harness's WireGuard client and the dials' timer
 # runtime); the same versions as ../Cargo.lock, no new crate.
 gotatun = { version = "=0.11.0", default-features = false, features = ["ring"] }
-tokio = { version = "=1.55.0", features = ["rt", "time"] }
+tokio = { version = "=1.55.0", features = ["rt", "time", "io-util"] }
 
 # `rust-hardening.sh locks`: this lock holds every version of ../Cargo.lock,
 # the dev-dependencies' included. windows-link 0.100.0 is only there for
@@ -84,6 +84,13 @@ bench = false
 [[bin]]
 name = "agent_body"
 path = "fuzz_targets/agent_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "link_connect"
+path = "fuzz_targets/link_connect.rs"
 test = false
 doc = false
 bench = false

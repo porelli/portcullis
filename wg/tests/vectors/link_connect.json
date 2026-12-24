@@ -1,0 +1,2751 @@
+{
+  "dial_timeout_ms": 1000,
+  "variants": [
+    {
+      "cases": [
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "get",
+          "out": "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/method",
+          "req": "GET / HTTP/1.1\r\nHost: link\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "post",
+          "out": "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/method",
+          "req": "POST / HTTP/1.1\r\nHost: link\r\nContent-Length: 0\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "connect_lowercase",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "connect 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "ping\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ready_peer",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nping\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nping\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "enrol\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "enrolling_peer",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nenrol\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nenrol\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "no_worker_dial_timeout",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/dial",
+          "req": "CONNECT 10.214.0.12:7443 HTTP/1.1\r\nHost: 10.214.0.12:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "w4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "control_only_worker",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nw4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nw4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_00",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.10:7000 HTTP/1.1\r\nHost: 10.214.0.10:7000\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_01",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.10:22 HTTP/1.1\r\nHost: 10.214.0.10:22\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_02",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.10:443 HTTP/1.1\r\nHost: 10.214.0.10:443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_03",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.10:7444 HTTP/1.1\r\nHost: 10.214.0.10:7444\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_04",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.99:7443 HTTP/1.1\r\nHost: 10.214.0.99:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_05",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.1:7443 HTTP/1.1\r\nHost: 10.214.0.1:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_06",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.9:7443 HTTP/1.1\r\nHost: 10.214.0.9:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_07",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.251:7443 HTTP/1.1\r\nHost: 10.214.0.251:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_08",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.255:7443 HTTP/1.1\r\nHost: 10.214.0.255:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_09",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.213.0.2:7443 HTTP/1.1\r\nHost: 10.213.0.2:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_10",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 172.31.254.82:7443 HTTP/1.1\r\nHost: 172.31.254.82:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_11",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 127.0.0.1:7443 HTTP/1.1\r\nHost: 127.0.0.1:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_12",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 0.0.0.0:7443 HTTP/1.1\r\nHost: 0.0.0.0:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_13",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT w1.node.portcullis.internal:7443 HTTP/1.1\r\nHost: w1.node.portcullis.internal:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_14",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT [::1]:7443 HTTP/1.1\r\nHost: [::1]:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_15",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT [::ffff:10.214.0.10]:7443 HTTP/1.1\r\nHost: [::ffff:10.214.0.10]:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_16",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT [10.214.0.10]:7443 HTTP/1.1\r\nHost: [10.214.0.10]:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_17",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.010:7443 HTTP/1.1\r\nHost: 10.214.0.010:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "target_18",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:07443 HTTP/1.1\r\nHost: 10.214.0.10:07443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "target_19",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:007443 HTTP/1.1\r\nHost: 10.214.0.10:007443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_20",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:+7443 HTTP/1.1\r\nHost: 10.214.0.10:+7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_21",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443x HTTP/1.1\r\nHost: 10.214.0.10:7443x\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_22",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.10 HTTP/1.1\r\nHost: 10.214.0.10\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_23",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.10: HTTP/1.1\r\nHost: 10.214.0.10:\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_24",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT 10.214.0.10:65536 HTTP/1.1\r\nHost: 10.214.0.10:65536\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_25",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT gitea.web.relay:8080 HTTP/1.1\r\nHost: gitea.web.relay:8080\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_26",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10%eth0:7443 HTTP/1.1\r\nHost: 10.214.0.10%eth0:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_27",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "hdr\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "host_header_form",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nhdr\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT / HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nhdr\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "host_header_form_other",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT /x HTTP/1.1\r\nHost: 10.214.0.99:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "absolute_uri",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/target",
+          "req": "CONNECT http://10.214.0.10:7443/ HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "mm\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "authority_host_mismatch",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nmm\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.99:7443\r\n\r\nmm\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "nohost\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "no_host_http11",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nnohost\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\n\r\nnohost\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "old\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "http10",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nold\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.0\r\n\r\nold\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "http20",
+          "out": "HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/2.0\r\nHost: 10.214.0.10:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "bad_request_line",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443\r\nHost: 10.214.0.10:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "two_hosts",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\nHost: 10.214.0.11:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "bodyafter\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "content_length_body",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nbodyafter\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\nContent-Length: 4\r\n\r\nbodyafter\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "4\r\nbody\r\n0\r\n\r\nafter\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "chunked_body",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n4\r\nbody\r\n0\r\n\r\nafter\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\n\r\nafter\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "body",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "expect_continue",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nbody",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\nbody"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "expect_other",
+          "out": "HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: *\r\nContent-Length: 0\r\n\r\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\nExpect: something\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "pa\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "proxy_auth_ignored",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\npa\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\nProxy-Authorization: Bearer tok-a\r\n\r\npa\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "cc\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "connection_close",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\ncc\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\nConnection: close\r\n\r\ncc\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "lf\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "bare_lf",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nlf\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\nHost: 10.214.0.10:7443\n\nlf\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "pipelined_3000",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\n012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+        },
+        {
+          "agent": [
+            {
+              "got": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "pipelined_second_request",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nCONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nCONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "header_too_large",
+          "out": "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large",
+          "pad": 20480,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "fits\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "header_16k",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nfits\n",
+          "pad": 16384,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nfits\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "get",
+          "out": "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/method",
+          "req": "GET / HTTP/1.1\r\nHost: link\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "no_bearer",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "basic",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Basic dG9rLWE=\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "unknown_token",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer nope\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "other_instance",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/other_instance",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nhello\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ok",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nhello\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nhello\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":7443}\nx",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ok_control_port",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nx",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:7443 HTTP/1.1\r\nHost: gitea.web.relay:7443\r\nProxy-Authorization: Bearer tok-a\r\n\r\nx"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea-b\",\"service\":\"WEB\",\"port\":1}\nb\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ok_b_upper_service",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nb\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea-b.WEB.relay:1 HTTP/1.1\r\nHost: gitea-b.WEB.relay:1\r\nProxy-Authorization: Bearer tok-b\r\n\r\nb\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"my_svc.x-y\",\"port\":65535}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ok_service_chars",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.my_svc.x-y.relay:65535 HTTP/1.1\r\nHost: gitea.my_svc.x-y.relay:65535\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"port\":80}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ok_service_63",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.relay:80 HTTP/1.1\r\nHost: gitea.abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.relay:80\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "service_64",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.relay:80 HTTP/1.1\r\nHost: gitea.abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.relay:80\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "instance_64",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/other_instance",
+          "req": "CONNECT gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg.web.relay:80 HTTP/1.1\r\nHost: gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg.web.relay:80\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "instance_65",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg.web.relay:80 HTTP/1.1\r\nHost: ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg.web.relay:80\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"nc\",\"service\":\"app\",\"port\":80}\nc\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ok_c",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\nc\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_dial_refused",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_dial_timeout",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT orphan.web.relay:80 HTTP/1.1\r\nHost: orphan.web.relay:80\r\nProxy-Authorization: Bearer tok-e\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_00",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT 10.214.0.10:7000 HTTP/1.1\r\nHost: 10.214.0.10:7000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_01",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web:3000 HTTP/1.1\r\nHost: gitea.web:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_02",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.relay:0 HTTP/1.1\r\nHost: gitea.web.relay:0\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_03",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.relay:3000 HTTP/1.1\r\nHost: gitea.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_04",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT Gitea.web.relay:3000 HTTP/1.1\r\nHost: Gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_05",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.relay:03000 HTTP/1.1\r\nHost: gitea.web.relay:03000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_06",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:+3000 HTTP/1.1\r\nHost: gitea.web.relay:+3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_07",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:-1 HTTP/1.1\r\nHost: gitea.web.relay:-1\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_08",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.relay:65536 HTTP/1.1\r\nHost: gitea.web.relay:65536\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_09",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.relay: HTTP/1.1\r\nHost: gitea.web.relay:\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_10",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000x HTTP/1.1\r\nHost: gitea.web.relay:3000x\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_11",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.relay HTTP/1.1\r\nHost: gitea.web.relay\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_12",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT [gitea.web.relay]:3000 HTTP/1.1\r\nHost: [gitea.web.relay]:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_13",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.RELAY:3000 HTTP/1.1\r\nHost: gitea.web.RELAY:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_14",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.relay.:3000 HTTP/1.1\r\nHost: gitea.web.relay.:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_15",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea..relay:3000 HTTP/1.1\r\nHost: gitea..relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_16",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.-web.relay:3000 HTTP/1.1\r\nHost: gitea.-web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_17",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea._web.relay:3000 HTTP/1.1\r\nHost: gitea._web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_18",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea.web.relay:99999999999999999999 HTTP/1.1\r\nHost: gitea.web.relay:99999999999999999999\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_19",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gitea-.web.relay:3000 HTTP/1.1\r\nHost: gitea-.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_20",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT gi--tea.web.relay:3000 HTTP/1.1\r\nHost: gi--tea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_21",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT .web.relay:3000 HTTP/1.1\r\nHost: .web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_22",
+          "out": "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000:1 HTTP/1.1\r\nHost: gitea.web.relay:3000:1\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_23",
+          "out": "HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.wéb.relay:3000 HTTP/1.1\r\nHost: gitea.wéb.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "no_bearer_before_target",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT nope:1 HTTP/1.1\r\nHost: nope:1\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "target_before_token",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/target",
+          "req": "CONNECT nope:1 HTTP/1.1\r\nHost: nope:1\r\nProxy-Authorization: Bearer nope\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "two_headers",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\nProxy-Authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "two_headers_case",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\nproxy-authorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "comma_joined",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a, Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "scheme_lowercase",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "two_spaces",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer  tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "tab_after_scheme",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer\ttok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "tab_in_token",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok\ta\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "space_in_token",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "empty_token",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer \r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "scheme_only",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nts\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "trailing_space",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nts\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a \r\n\r\nts\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\ntt\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "trailing_tab",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\ntt\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\t\r\n\r\ntt\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nls\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "leading_space",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nls\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization:    Bearer tok-a\r\n\r\nls\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nns\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "no_space_after_colon",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nns\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization:Bearer tok-a\r\n\r\nns\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nlc\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "header_lowercase",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nlc\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nproxy-authorization: Bearer tok-a\r\n\r\nlc\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nuc\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "header_uppercase",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nuc\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nPROXY-AUTHORIZATION: Bearer tok-a\r\n\r\nuc\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "empty_value",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization:\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nfold\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "obs_fold",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nfold\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer\r\n tok-a\r\n\r\nfold\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "space_before_colon",
+          "out": "HTTP/1.1 400 Bad Request: invalid header name\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: invalid header name",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization : Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "utf8_token",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tök-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "authorization_only",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/no_bearer",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nAuthorization: Bearer tok-a\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "token_prefix_match",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-ab\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nhh\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "host_header_form",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nhh\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT / HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nhh\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nmm\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "authority_host_mismatch",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nmm\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nmm\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nold\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "http10",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nold\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.0\r\nProxy-Authorization: Bearer tok-a\r\n\r\nold\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nbodyafter\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "content_length_body",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nbodyafter\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\nContent-Length: 4\r\n\r\nbodyafter\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\n{\"instance\":\"gitea-b\",\"service\":\"web\",\"port\":3000}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "pipelined_preamble_lookalike",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n{\"instance\":\"gitea-b\",\"service\":\"web\",\"port\":3000}\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\n{\"instance\":\"gitea-b\",\"service\":\"web\",\"port\":3000}\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "=cur",
+      "name": "base",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [
+            {
+              "got": "c1\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc1\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nd1\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nd1\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea-b\",\"service\":\"web\",\"port\":3000}\nd2\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nd2\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"nc\",\"service\":\"app\",\"port\":80}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "copy",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [
+            {
+              "got": "c1\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc1\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"nc\",\"service\":\"app\",\"port\":80}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"13771c805e274688614628399ff3c09cf7de4b3c70e8918f847d336662c4e8af\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-c\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "live_rotated",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [
+            {
+              "got": "c1\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc1\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea-b\",\"service\":\"web\",\"port\":3000}\nd2\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nd2\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"nc\",\"service\":\"app\",\"port\":80}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"13771c805e274688614628399ff3c09cf7de4b3c70e8918f847d336662c4e8af\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "cur_rotated",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/server_not_ready",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/server_not_ready",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/server_not_ready",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1B\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "live_rekeyed",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/server_not_ready",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/server_not_ready",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/server_not_ready",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.20\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "live_moved",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w9\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w9\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w9\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w9\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "live_renamed",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [
+            {
+              "got": "c1\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc1\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea-b\",\"service\":\"web\",\"port\":3000}\nd2\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nd2\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"nc\",\"service\":\"app\",\"port\":80}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w4\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "live_relay_moved",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [
+            {
+              "got": "c1\n",
+              "port": 7443,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc1\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c2\n",
+              "port": 7443,
+              "worker": "w2"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc2\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "c4\n",
+              "port": 7443,
+              "worker": "w4"
+            }
+          ],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nc4\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea\",\"service\":\"web\",\"port\":3000}\nd1\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nd1\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"gitea-b\",\"service\":\"web\",\"port\":3000}\nd2\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\nd2\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [
+            {
+              "got": "{\"instance\":\"nc\",\"service\":\"app\",\"port\":80}\n",
+              "port": 7000,
+              "worker": "w1"
+            }
+          ],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 200 Connection established\r\n\r\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 12\r\n\r\nBad Gateway\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/dial",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"ready\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "name": "live_w2_ready",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$W3\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "",
+      "name": "live_nil",
+      "ok": true,
+      "status": ""
+    },
+    {
+      "cases": [
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "",
+      "live": "",
+      "name": "none",
+      "ok": false,
+      "status": "link.json: unavailable"
+    },
+    {
+      "cases": [
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_ready",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\nc1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_enrolling",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.11:7443 HTTP/1.1\r\nHost: 10.214.0.11:7443\r\n\r\nc2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_w4",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.13:7443 HTTP/1.1\r\nHost: 10.214.0.13:7443\r\n\r\nc4\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "ctl_moved",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "control",
+          "reason": "control/unknown_peer",
+          "req": "CONNECT 10.214.0.20:7443 HTTP/1.1\r\nHost: 10.214.0.20:7443\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_a2",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea.web.relay:3000 HTTP/1.1\r\nHost: gitea.web.relay:3000\r\nProxy-Authorization: Bearer tok-a2\r\n\r\nd1\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_b",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT gitea-b.web.relay:3000 HTTP/1.1\r\nHost: gitea-b.web.relay:3000\r\nProxy-Authorization: Bearer tok-b\r\n\r\nd2\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_c",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT nc.app.relay:80 HTTP/1.1\r\nHost: nc.app.relay:80\r\nProxy-Authorization: Bearer tok-c\r\n\r\n"
+        },
+        {
+          "agent": [],
+          "close": "fin",
+          "name": "data_d",
+          "out": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: *\r\nContent-Length: 10\r\n\r\nForbidden\n",
+          "pad": 0,
+          "path": "data",
+          "reason": "data/unknown_token",
+          "req": "CONNECT app.web.relay:80 HTTP/1.1\r\nHost: app.web.relay:80\r\nProxy-Authorization: Bearer tok-d\r\n\r\n"
+        }
+      ],
+      "cur": "{\"version\":1,\"written_at\":\"2026-11-15T10:00:00Z\",\"subnet\":\"10.214.0.0/24\",\"peers\":[{\"id\":\"w1\",\"public_key\":\"$W1\",\"ip\":\"10.214.0.10\",\"state\":\"ready\"},{\"id\":\"w2\",\"public_key\":\"$W2\",\"ip\":\"10.214.0.11\",\"state\":\"enrolling\"},{\"id\":\"w3\",\"public_key\":\"$LINK\",\"ip\":\"10.214.0.12\",\"state\":\"ready\"},{\"id\":\"w4\",\"public_key\":\"$W4\",\"ip\":\"10.214.0.13\",\"state\":\"ready\"}],\"relays\":[{\"token_sha256\":\"4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe\",\"instance\":\"gitea\",\"server\":\"w1\"},{\"token_sha256\":\"efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773\",\"instance\":\"gitea-b\",\"server\":\"w1\"},{\"token_sha256\":\"1236183d37679658f9f22e86d74ca3bad0a8125f5d057d60e0337565f3ae4f89\",\"instance\":\"nc\",\"server\":\"w1\"},{\"token_sha256\":\"18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784\",\"instance\":\"app\",\"server\":\"w4\"},{\"token_sha256\":\"7f2c808b70797be61aef8479bd719c7047f6cd1c2fdbc4f87fcb0825bc9796f7\",\"instance\":\"orphan\",\"server\":\"w3\"}]}",
+      "live": "=cur",
+      "name": "cur_refused",
+      "ok": false,
+      "status": "link: applying the peers failed; every CONNECT is refused"
+    }
+  ]
+}

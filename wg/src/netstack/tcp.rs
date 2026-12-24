@@ -231,6 +231,104 @@ impl TunnelStream {
     }
 }
 
+impl TunnelStream {
+    /// The link role's splice (no copy buffer of its own): up to
+    /// `buf.len()` received bytes copied into `buf` and left in the
+    /// receive buffer; `Ok(0)` is the end of the stream, as `poll_read`.
+    pub fn poll_peek(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
+        let Some(h) = self.handle else {
+            return Poll::Ready(Err(closed_err()));
+        };
+        let mut g = lock(&self.shared.inner);
+        if g.closed {
+            return Poll::Ready(Err(closed_err()));
+        }
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let s = g.sockets.get_mut::<tcp::Socket>(h);
+        match s.peek(buf.len()) {
+            Ok([]) => {
+                s.register_recv_waker(cx.waker());
+                keep_waker(&mut g, h, 0, cx.waker());
+                Poll::Pending
+            }
+            Ok(got) => {
+                let n = got.len().min(buf.len());
+                match (buf.get_mut(..n), got.get(..n)) {
+                    (Some(dst), Some(src)) => {
+                        dst.copy_from_slice(src);
+                        Poll::Ready(Ok(n))
+                    }
+                    _ => Poll::Ready(Ok(0)),
+                }
+            }
+            Err(RecvError::Finished) => Poll::Ready(Ok(0)),
+            Err(RecvError::InvalidState) => {
+                if s.state() == State::Closed {
+                    Poll::Ready(Err(io::Error::from(io::ErrorKind::ConnectionReset)))
+                } else {
+                    Poll::Ready(Ok(0))
+                }
+            }
+        }
+    }
+
+    /// Drops the first `n` received bytes (at most what the last
+    /// `poll_peek` returned), as a read of them would.
+    pub fn consume(&mut self, n: usize) {
+        let Some(h) = self.handle else {
+            return;
+        };
+        let mut g = lock(&self.shared.inner);
+        if g.closed {
+            return;
+        }
+        let s = g.sockets.get_mut::<tcp::Socket>(h);
+        let mut left = n;
+        while left > 0 {
+            match s.recv(|b| {
+                let k = b.len().min(left);
+                (k, k)
+            }) {
+                Ok(0) | Err(_) => break,
+                Ok(k) => left = left.saturating_sub(k),
+            }
+        }
+        drop(g);
+        // Reading opened the window: the poll loop sends the update.
+        self.shared.kick();
+    }
+
+    /// The free space of the send buffer (> 0): a `poll_write` of at most
+    /// that many bytes takes them all. Errors as `poll_write`.
+    pub fn poll_send_space(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        let Some(h) = self.handle else {
+            return Poll::Ready(Err(closed_err()));
+        };
+        let mut g = lock(&self.shared.inner);
+        if g.closed {
+            return Poll::Ready(Err(closed_err()));
+        }
+        let s = g.sockets.get_mut::<tcp::Socket>(h);
+        if !s.may_send() {
+            let kind = if s.state() == State::Closed {
+                io::ErrorKind::ConnectionReset
+            } else {
+                io::ErrorKind::BrokenPipe
+            };
+            return Poll::Ready(Err(io::Error::from(kind)));
+        }
+        let free = s.send_capacity().saturating_sub(s.send_queue());
+        if free == 0 {
+            s.register_send_waker(cx.waker());
+            keep_waker(&mut g, h, 1, cx.waker());
+            return Poll::Pending;
+        }
+        Poll::Ready(Ok(free))
+    }
+}
+
 /// Keeps a stream's waker (read = 0, write = 1) for the netstack's stop.
 fn keep_waker(g: &mut super::Inner, h: SocketHandle, i: usize, w: &std::task::Waker) {
     let slots = g.wakers.entry(h).or_default();

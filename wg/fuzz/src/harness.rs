@@ -162,6 +162,27 @@
 //! refuses it as wrong_port / wrong_gateway; every reject is a reason of its stage; the
 //! reader took at most 4096 bytes, and what it buffered past the header
 //! is the input's next bytes.
+//!
+//! **link_connect**: `sel` u8, then the bytes a client sends on one
+//! connection to link's CONNECT server (at most 4096 of them, so the
+//! 16 KiB header cap's 431 path, which sleeps, is never reached; the
+//! client's write side ends after them), served by `serve_conn` with the
+//! real handler (`Link::handler`) over a fake stack whose dials reach an
+//! in-memory agent that records what it gets. `sel`: bit 0 the data path
+//! (else control), bits 1–2 the documents: 0 live = applied, 1 no live
+//! document, 2 the live document without w3 (and its relay), 3 nothing
+//! applied (the reload of none). Fixed document: w1 10.214.0.10 ready,
+//! w2 .11 enrolling, w3 .12 ready; relays tok-a → gitea@w1, tok-b →
+//! gitea-b@w1, tok-d → app@w3. Checked, independently of link's code: a
+//! 200 only for an input that starts `CONNECT `, under both documents,
+//! with exactly one dial; a control dial only to a listed peer's
+//! 10.214.0.x:7443 (w3 not in variant 2), a data dial only to the relay
+//! server's :7000, the agent's first line exactly
+//! `{"instance":I,"service":S,"port":P}` with `I.S.relay:P` and
+//! `Bearer <I's token>` in the input; every byte the agent got past that
+//! line is a suffix of the input (the hijack's buffered bytes and the
+//! rest, in order), and nothing past the preamble without a 200; no
+//! stream is left once the connection is done.
 
 #![allow(
     clippy::unwrap_used,
@@ -202,6 +223,7 @@ pub const TARGETS: &[Target] = &[
     ("resolver_inbound", resolver_inbound),
     ("agent_body", agent_body),
     ("edge_inbound", edge_inbound),
+    ("link_connect", link_connect),
 ];
 
 /// The bounds the netstack claims (netstack/reasm.rs, mod.rs), written
@@ -267,6 +289,14 @@ pub struct Reached {
     pub edge_admitted: usize,
     /// Edge streams refused on a swapped document's port or gateway.
     pub edge_swap_refused: usize,
+    /// CONNECT-path requests answered (any HTTP status line).
+    pub link_requests: usize,
+    /// CONNECT-path requests refused (not 200).
+    pub link_rejected: usize,
+    /// CONNECTs spliced to an agent (200).
+    pub link_spliced: usize,
+    /// Data CONNECTs whose agent got link's preamble.
+    pub link_preambles: usize,
 }
 
 thread_local! {
@@ -1929,4 +1959,279 @@ pub fn edge_inbound(data: &[u8]) {
             assert!(header_len >= 16, "a PROXY v2 header is at least 16 bytes");
         }
     }
+}
+
+// ---------------------------------------------------------- link_connect
+
+use std::net::SocketAddrV4;
+use std::sync::Mutex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use wg::link::{BufferedUp, Link, LinkStack, UpDial, UpStream};
+use wg::tunnel::PeerStat;
+
+/// The fixed peers (id, ip, state) and relays (token, its sha256,
+/// instance, server) of the module docs.
+const LINK_PEERS: [(&str, Ipv4Addr, &str); 3] = [
+    ("w1", Ipv4Addr::new(10, 214, 0, 10), "ready"),
+    ("w2", Ipv4Addr::new(10, 214, 0, 11), "enrolling"),
+    ("w3", Ipv4Addr::new(10, 214, 0, 12), "ready"),
+];
+const LINK_RELAYS: [(&str, &str, &str, &str); 3] = [
+    (
+        "tok-a",
+        "4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe",
+        "gitea",
+        "w1",
+    ),
+    (
+        "tok-b",
+        "efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773",
+        "gitea-b",
+        "w1",
+    ),
+    (
+        "tok-d",
+        "18f10d77c959985d15c7630ec6a41737f63576731d275363cb316beff8c95784",
+        "app",
+        "w3",
+    ),
+];
+
+fn link_doc(with_w3: bool) -> Arc<wg::linkdoc::Doc> {
+    let ps: Vec<String> = LINK_PEERS
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, _, _))| with_w3 || *id != "w3")
+        .map(|(i, (id, ip, st))| {
+            let key = wg::gocompat::base64::std_encode(&[i as u8 + 1; 32]);
+            format!(r#"{{"id":"{id}","public_key":"{key}","ip":"{ip}","state":"{st}"}}"#)
+        })
+        .collect();
+    let rs: Vec<String> = LINK_RELAYS
+        .iter()
+        .filter(|(_, _, _, s)| with_w3 || *s != "w3")
+        .map(|(_, sha, i, s)| {
+            format!(r#"{{"token_sha256":"{sha}","instance":"{i}","server":"{s}"}}"#)
+        })
+        .collect();
+    let j = format!(
+        r#"{{"version":1,"written_at":"2026-11-15T10:00:00Z","subnet":"10.214.0.0/24","peers":[{}],"relays":[{}]}}"#,
+        ps.join(","),
+        rs.join(",")
+    );
+    Arc::new(wg::linkdoc::parse(j.as_bytes()).unwrap())
+}
+
+static LINK_DOCS: LazyLock<(Arc<wg::linkdoc::Doc>, Arc<wg::linkdoc::Doc>)> =
+    LazyLock::new(|| (link_doc(true), link_doc(false)));
+
+/// One agent connection: where it was dialled and what it got.
+type AgentRec = Arc<Mutex<Vec<(SocketAddrV4, Arc<Mutex<Vec<u8>>>)>>>;
+
+struct LinkFake {
+    dials: AgentRec,
+    /// The agents' tasks, awaited before the checks (all they got read).
+    agents: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl LinkStack for LinkFake {
+    fn sync_peers(&self, _: &[PeerConfig]) -> Result<(), String> {
+        Ok(())
+    }
+    fn peer_stats(&self) -> BTreeMap<String, PeerStat> {
+        BTreeMap::new()
+    }
+    fn dial(self: Arc<Self>, to: SocketAddrV4, _: Duration) -> UpDial {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        self.dials.lock().unwrap().push((to, got.clone()));
+        let agents = self.agents.clone();
+        Box::pin(async move {
+            let (a, mut b) = tokio::io::duplex(16 * 1024);
+            let t = tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                loop {
+                    match b.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.lock().unwrap().extend_from_slice(&buf[..n]),
+                    }
+                }
+            });
+            agents.lock().unwrap().push(t);
+            let up: Box<dyn UpStream> = Box::new(BufferedUp::new(a, 4096));
+            Ok(up)
+        })
+    }
+}
+
+/// One client connection to link's CONNECT server (the module docs).
+pub fn link_connect(data: &[u8]) {
+    let Some((&sel, input)) = data.split_first() else {
+        return;
+    };
+    let input = &input[..input.len().min(4096)];
+    let data_path = sel & 1 != 0;
+    let variant = (sel >> 1) & 3;
+    let (full, no_w3) = &*LINK_DOCS;
+    let live = match variant {
+        1 => None,
+        2 => Some(no_w3.clone()),
+        _ => Some(full.clone()),
+    };
+    let cur = (variant != 3).then(|| full.clone());
+
+    let dials: AgentRec = Arc::default();
+    let agents: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
+    let stack = Arc::new(LinkFake {
+        dials: dials.clone(),
+        agents: agents.clone(),
+    });
+    let l = Link::new(stack, Arc::new(move || live.clone()));
+    l.reload(cur);
+    let path = if data_path {
+        wg::link::Path::Data
+    } else {
+        wg::link::Path::Control
+    };
+    let h = l.handler(path);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let opts = wg::link::server_options();
+        let srv = tokio::spawn(async move {
+            wg::gocompat::http::server::serve_conn(
+                server,
+                SocketAddr::from(([172, 31, 254, 82], 40000)),
+                SocketAddr::from(([172, 31, 254, 83], 3128)),
+                h,
+                &opts,
+                wg::gocompat::http::server::Ctx::new(),
+            )
+            .await;
+        });
+        let run = async {
+            client.write_all(input).await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut out = Vec::new();
+            let _ = client.read_to_end(&mut out).await;
+            drop(client);
+            let _ = srv.await;
+            while l.open_streams() != 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            // The agents' reads end with their pipes (closed with the
+            // streams).
+            let ts: Vec<_> = agents.lock().unwrap().drain(..).collect();
+            for t in ts {
+                let _ = t.await;
+            }
+            out
+        };
+        tokio::time::timeout(Duration::from_secs(20), run)
+            .await
+            .expect("a CONNECT connection that never ends")
+    });
+    drop(rt);
+    assert_eq!(l.open_streams(), 0, "a stream outlived its connection");
+
+    let dials = dials.lock().unwrap().clone();
+    let ok = out.starts_with(b"HTTP/1.1 200 ");
+    if out.starts_with(b"HTTP/1.1 ") {
+        reach(|r| r.link_requests += 1);
+    }
+    if !ok {
+        if out.starts_with(b"HTTP/1.1 ") {
+            reach(|r| r.link_rejected += 1);
+        }
+        // Nothing of the client's past link's own preamble.
+        for (_, got) in &dials {
+            let got = got.lock().unwrap();
+            let line = got.split(|&b| b == b'\n').next().unwrap_or(&[]);
+            assert!(
+                got.len() <= line.len() + 1
+                    && (got.is_empty() || got.starts_with(b"{\"instance\":")),
+                "an agent got {:?} without a 200",
+                String::from_utf8_lossy(&got)
+            );
+        }
+        return;
+    }
+    reach(|r| r.link_spliced += 1);
+    assert!(input.starts_with(b"CONNECT "), "a 200 for {input:?}");
+    assert!(
+        variant == 0 || variant == 2,
+        "a 200 without both documents (variant {variant})"
+    );
+    assert_eq!(dials.len(), 1, "a 200 with {} dials", dials.len());
+    let (to, got) = &dials[0];
+    let got = got.lock().unwrap().clone();
+    let allowed = |id: &str| variant == 0 || id != "w3";
+    let payload: &[u8] = if !data_path {
+        assert_eq!(to.port(), 7443, "a control dial to {to}");
+        assert!(
+            LINK_PEERS
+                .iter()
+                .any(|(id, ip, _)| ip == to.ip() && allowed(id)),
+            "a control dial to {to} (variant {variant})"
+        );
+        &got
+    } else {
+        assert_eq!(to.port(), 7000, "a data dial to {to}");
+        let nl = got
+            .iter()
+            .position(|&b| b == b'\n')
+            .expect("no preamble line");
+        let line = std::str::from_utf8(&got[..nl]).expect("a preamble that isn't text");
+        let rel = LINK_RELAYS
+            .iter()
+            .find(|(_, _, i, _)| line.starts_with(&format!("{{\"instance\":\"{i}\",")))
+            .unwrap_or_else(|| panic!("preamble {line:?}"));
+        let (tok, _, inst, server) = *rel;
+        let server_ip = LINK_PEERS
+            .iter()
+            .find(|(id, _, _)| *id == server)
+            .unwrap()
+            .1;
+        assert!(
+            allowed(server),
+            "a relay of w3 without it (variant {variant})"
+        );
+        assert_eq!(*to.ip(), server_ip, "{inst}'s stream dialled {to}");
+        let rest = line
+            .strip_prefix(&format!("{{\"instance\":\"{inst}\",\"service\":\""))
+            .expect(line);
+        let (service, port) = rest.split_once("\",\"port\":").expect(line);
+        let port = port.strip_suffix('}').expect(line);
+        let p: u32 = port.parse().unwrap();
+        assert!(
+            (1..=65535).contains(&p) && p.to_string() == port,
+            "{line:?}"
+        );
+        // Go's serviceRe, ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$, by hand.
+        let sb = service.as_bytes();
+        assert!(
+            (1..=63).contains(&sb.len())
+                && sb[0].is_ascii_alphanumeric()
+                && sb
+                    .iter()
+                    .all(|&b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
+            "{line:?}"
+        );
+        let target = format!("{inst}.{service}.relay:{port}");
+        let has = |needle: &[u8]| input.windows(needle.len()).any(|w| w == needle);
+        assert!(has(target.as_bytes()), "{target} not in the input");
+        assert!(
+            has(format!("Bearer {tok}").as_bytes()),
+            "{inst} spliced without its token"
+        );
+        reach(|r| r.link_preambles += 1);
+        &got[nl + 1..]
+    };
+    assert!(
+        input.ends_with(payload),
+        "the agent got {:?}, not a suffix of the input",
+        String::from_utf8_lossy(payload)
+    );
 }

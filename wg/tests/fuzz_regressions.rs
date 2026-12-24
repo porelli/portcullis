@@ -92,6 +92,10 @@ fn seeds_reach_every_path() {
         edge_headers,
         edge_admitted,
         edge_swap_refused,
+        link_requests,
+        link_rejected,
+        link_spliced,
+        link_preambles,
     } = got;
     for (what, n) in [
         ("fragments_fed", fragments_fed),
@@ -113,6 +117,10 @@ fn seeds_reach_every_path() {
         ("edge_headers", edge_headers),
         ("edge_admitted", edge_admitted),
         ("edge_swap_refused", edge_swap_refused),
+        ("link_requests", link_requests),
+        ("link_rejected", link_rejected),
+        ("link_spliced", link_spliced),
+        ("link_preambles", link_preambles),
     ] {
         assert!(n > 0, "no seed reaches {what}: {got:?}");
     }
