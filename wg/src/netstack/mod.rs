@@ -13,6 +13,8 @@
 //! `TunnelStream`, `TunnelListener` and `TunnelUdp` under the same lock.
 
 mod closing;
+#[cfg(feature = "test-hooks")]
+pub mod hooks;
 mod iface;
 mod pool;
 mod reasm;
@@ -205,6 +207,10 @@ pub(crate) struct Inner {
     /// The start of smoltcp's monotonic clock (`smol_now`).
     origin: std::time::Instant,
     next_port: u16,
+    /// The fuzz harness's record of a manually driven netstack (test-only,
+    /// `Net::manual`; None everywhere else).
+    #[cfg(feature = "test-hooks")]
+    hook: Option<hooks::Log>,
 }
 
 pub(crate) struct Shared {
@@ -286,6 +292,8 @@ impl Inner {
         if abort {
             if let Some(key) = key {
                 self.aborting.insert(key);
+                #[cfg(feature = "test-hooks")]
+                hooks::aborted(&mut self.hook, key);
             }
             s.abort();
         } else {
@@ -428,6 +436,8 @@ impl Inner {
                 }
             }
             if self.limiter.allow(&p, now) {
+                #[cfg(feature = "test-hooks")]
+                hooks::sent(&mut self.hook, egress, &p);
                 // Full = dropped, as a full TUN queue (Task 8's contract).
                 let _ = tx.try_send(p);
             }
@@ -470,6 +480,8 @@ impl Inner {
                 if let Some((key, h)) = hit {
                     self.closing.forget(h);
                     self.aborting.insert(key);
+                    #[cfg(feature = "test-hooks")]
+                    hooks::aborted(&mut self.hook, key);
                     self.sockets.get_mut::<stcp::Socket>(h).abort();
                 }
                 false
@@ -500,6 +512,8 @@ impl Inner {
                 continue;
             }
             self.icmp_to_dial(&p);
+            #[cfg(feature = "test-hooks")]
+            hooks::fed(&mut self.hook, &p);
             self.dev.rx = Some(p);
             self.iface
                 .poll_ingress_single(now, &mut self.dev, &mut self.sockets);
@@ -581,6 +595,16 @@ impl Net {
     }
 
     fn with_seed(packets: Packets, addr: Ipv4Addr, mtu: u16, cfg: NetConfig, seed: u64) -> Net {
+        let shared = Net::shared_with_seed(addr, mtu, cfg, seed);
+        let task = tokio::spawn(run(shared.clone(), packets));
+        Net {
+            shared,
+            task: Mutex::new(Some(task)),
+        }
+    }
+
+    /// The netstack's state, without its poll task.
+    fn shared_with_seed(addr: Ipv4Addr, mtu: u16, cfg: NetConfig, seed: u64) -> Arc<Shared> {
         let mut dev = Dev::new(mtu);
         let origin = std::time::Instant::now();
         let iface = iface::interface(&mut dev, addr, seed, smol_now(origin));
@@ -617,17 +641,14 @@ impl Net {
             closing: closing::Tracker::default(),
             origin,
             next_port: EPHEMERAL_FIRST.saturating_add(start),
+            #[cfg(feature = "test-hooks")]
+            hook: None,
         };
-        let shared = Arc::new(Shared {
+        Arc::new(Shared {
             inner: Mutex::new(inner),
             kick: Notify::new(),
             addr,
-        });
-        let task = tokio::spawn(run(shared.clone(), packets));
-        Net {
-            shared,
-            task: Mutex::new(Some(task)),
-        }
+        })
     }
 
     /// The netstack's own address.

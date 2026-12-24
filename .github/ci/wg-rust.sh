@@ -12,7 +12,10 @@
 #              the required tests prove they ran.
 #   hardening  group-gate/SECURITY.md's hardening for wg: clippy -D
 #              warnings, [lints] = rust-lints.toml, cargo deny (pinned,
-#              sha256; ring the only TLS crypto provider, no aws-lc-rs).
+#              sha256; ring the only TLS crypto provider, no aws-lc-rs; on
+#              Cargo.lock and fuzz/Cargo.lock), fuzz/Cargo.lock has every
+#              version of Cargo.lock, the seeds are make_seeds.py's output
+#              (the fuzzing itself: CI wg-fuzz).
 #   crate      fmt, clippy, tests of wg.
 #   scripts    rust-toolchains-match.sh, gocompat-copies.sh,
 #              porting-go-tests.sh wg.
@@ -39,6 +42,8 @@ case "$stage" in
     bash "$ci/rust-hardening.sh" lints wg
     bash "$ci/rust-hardening.sh" install-deny
     bash "$ci/rust-hardening.sh" deny wg
+    bash "$ci/rust-hardening.sh" locks wg
+    bash "$ci/rust-hardening.sh" seeds wg
     ;;
   crate)
     bash "$ci/rust-crate-check.sh" wg

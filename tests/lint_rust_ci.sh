@@ -3,7 +3,7 @@
 # tests/lint_rust_ci.sh — ci.yml still runs every Rust hardening check of
 # group-gate/SECURITY.md in its job: gate-rust (fmt, clippy -D warnings,
 # the [lints] table, cargo deny, the fuzz lock and seeds, cargo test, the
-# image checks), wg-rust (the same for wg, plus its buildah image), gate-fuzz (every target), build-and-test (the running
+# image checks), wg-rust (the same for wg, plus its buildah image), gate-fuzz and wg-fuzz (every target), build-and-test (the running
 # container). A step merged away or dropped while trimming ci.yml fails
 # here (CI unit-tests).
 set -euo pipefail
@@ -55,6 +55,8 @@ wg_need hardening 'rust-hardening.sh" clippy wg'
 wg_need hardening 'rust-hardening.sh" lints wg'
 wg_need hardening 'rust-hardening.sh" install-deny'
 wg_need hardening 'rust-hardening.sh" deny wg'
+wg_need hardening 'rust-hardening.sh" locks wg'
+wg_need hardening 'rust-hardening.sh" seeds wg'
 wg_need crate 'rust-crate-check.sh" wg'
 wg_need scripts 'porting-go-tests.sh" wg'
 wg_need scripts 'rust-toolchains-match.sh"'
@@ -66,6 +68,8 @@ wg_need buildah "buildah bud"
 wg_need buildah 'wg-image.sh" portcullis-wg:buildah'
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
+need wg-fuzz "rust-hardening.sh install-fuzz"
+need wg-fuzz "rust-hardening.sh fuzz wg 60"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"
 # The clippy subcommand itself fails on any warning.
 grep -qF 'cargo clippy --locked --all-targets -- -D warnings' "$root/.github/ci/rust-hardening.sh" \

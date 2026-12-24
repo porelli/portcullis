@@ -884,6 +884,29 @@ jobs:
           name: gate-fuzz-crashes
           path: ${{ runner.temp }}/fuzz-artifacts
           if-no-files-found: ignore
+  # wg/PORTING.md "Fuzzing": gate-fuzz's shape for wg's netstack and tunnel.
+  wg-fuzz:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',wg-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-fuzz ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-fuzz,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-fuzz ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the fuzz nightly and cargo-fuzz (pinned, sha256-checked)
+        run: bash .github/ci/rust-hardening.sh install-fuzz
+      - name: Fuzz every target 60 s
+        env:
+          FUZZ_ARTIFACTS: ${{ runner.temp }}/fuzz-artifacts
+        run: bash .github/ci/rust-hardening.sh fuzz wg 60
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wg-fuzz-crashes
+          path: ${{ runner.temp }}/fuzz-artifacts
+          if-no-files-found: ignore
 
   forwarder-rust:
     needs: jobs-input

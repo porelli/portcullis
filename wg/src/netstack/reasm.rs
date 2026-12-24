@@ -399,6 +399,29 @@ impl Reassembly {
         }
     }
 
+    /// What the fuzz harness checks against the bounds above (test-only):
+    /// (slots, the most slots one source holds, tombstones, the most
+    /// tombstones one source holds, exact blocks, buckets).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn counts(&self) -> [usize; 6] {
+        let most = |srcs: Vec<Ipv4Addr>| {
+            let mut n: BTreeMap<Ipv4Addr, usize> = BTreeMap::new();
+            for s in srcs {
+                let c = n.entry(s).or_insert(0);
+                *c = c.saturating_add(1);
+            }
+            n.into_values().max().unwrap_or(0)
+        };
+        [
+            self.keys.len(),
+            most(self.keys.keys().map(|k| k.0).collect()),
+            self.tombs.len(),
+            most(self.tombs.keys().map(|k| k.0).collect()),
+            self.blocked.len(),
+            self.buckets.len(),
+        ]
+    }
+
     /// A fragment refused before this module (`iface::admit`: IP options)
     /// that gVisor would have reassembled: its key is poisoned. Anything
     /// that isn't a well-formed fragment is ignored.

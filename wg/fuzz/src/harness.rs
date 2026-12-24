@@ -1,0 +1,1076 @@
+//! The fuzz harness: one function per remote-input path of wg
+//! (wg/PORTING.md "Fuzzing"). Each takes raw bytes, reads them as a small
+//! program of operations (formats below; `fuzz/make_seeds.py` writes the
+//! same encoding) and checks, after every step, the invariants the code
+//! claims; a panic, overflow (the fuzz build has debug assertions), stack
+//! overflow or timeout inside wg is the finding too.
+//!
+//! Shared by the cargo-fuzz targets (`fuzz/fuzz_targets/*.rs`, nightly) and
+//! the stable regression test `tests/fuzz_regressions.rs`, which replays
+//! every file of `fuzz/seeds/<target>/` and `fuzz/regressions/<target>/`
+//! through these same functions on every `cargo test`.
+//!
+//! Numbers are big-endian. A program ends where its bytes do (a cut
+//! operation is dropped).
+//!
+//! **netstack_inbound**: `role` (bit 0: link, else people), then
+//! operations `op % 16`:
+//!
+//! | op | name | fields |
+//! |---|---|---|
+//! | 0 | raw packet | len u16 (≤ 4096), bytes |
+//! | 1 | IPv4 packet (header checksum made) | src u8, proto u8, id u16, frag u16, dst u8, len u16 (≤ 2048), payload |
+//! | 2 | fragments of one datagram (UDP, or an ICMP echo for an odd proto) | src u8, proto u8, id u16, sport u16, dport u16, dlen u16, fill u8, n u8 (≤ 15), n × (off u16 in 8-byte units, len u16, more u8) |
+//! | 3 | TCP segment (checksums made) | src u8, sport u16, dport u16, flags u8, auto u8 (bit 0: seq/ack from the tracked connection; bit 1: from the remote end of the last SYN the stack sent, instead of src / sport / dport), seq u32, ack u32, win u16, len u8, payload |
+//! | 4 | ICMP message | src u8, type u8, code u8, quote u8 (bit 0: quote the last SYN the stack sent), len u8, rest |
+//! | 5 | advance the clock, then step | ms u16 (× 8 ms) |
+//! | 6 | step (the poll round with the queued packets) | — |
+//! | 7 | accept | listener u8 |
+//! | 8 | read | stream u8, n u16 |
+//! | 9 | write | stream u8, n u16 |
+//! | 10 | close | stream u8 |
+//! | 11 | close_write | stream u8 |
+//! | 12 | dial | dst u8, port u16 |
+//! | 13 | UDP: read every port, echo the last datagram | — |
+//! | 14 | close a listener | listener u8 |
+//! | 15 | listen | port u16 |
+//!
+//! `src` / `dst` pick an address: 0–3 the role subnet's .2–.5 (dst 0 is the
+//! stack's own address), 4 the stack's own, 5 0.0.0.0, 6 224.0.0.1, 7
+//! 192.0.2.7. Checked: the reassembly bounds of `netstack/reasm.rs`
+//! (smoltcp's 4 slots, one incomplete datagram per source, 256 tombstones
+//! and 16 per source, 1024 exact blocks, 1024 buckets or none), the socket
+//! cap and buffer budget (D12), every packet reaching smoltcp is IPv4
+//! without options to the stack's own address, never a TCP fragment, never
+//! IGMP / ICMPv6, and never a datagram past 65515 bytes of payload (the
+//! F6 bound: smoltcp panics answering a larger one); every packet sent is
+//! from the stack's address, and an RST from the egress poll only for a
+//! connection the stack aborted (one each); a UDP datagram read is never
+//! past that bound.
+//!
+//! **tunnel_inbound**: `mtu` (bit 0: 1380, else 1280), then operations
+//! `op % 10` on a device with a fixed key and two peers (the client's key
+//! at 10.213.0.2, another at 10.213.0.3), and a gotatun client holding the
+//! first peer's key:
+//!
+//! | op | name | fields |
+//! |---|---|---|
+//! | 0 | raw datagram | from u8, len u16 (≤ 2048), bytes |
+//! | 1 | client handshake initiation | from u8, patches |
+//! | 2 | client data message | from u8, kind u8, len u16 (≤ 1400), bytes, patches |
+//! | 3 | a netstack packet out | dst u8, len u16 (≤ 1400), bytes |
+//! | 4 | timers (device and client) | — |
+//! | 5 | replay the last datagram | from u8 |
+//! | 6 | age the device's sessions | secs u8 (× 2 s) |
+//! | 7 | sync peers | mode u8 |
+//! | 8 | a message of a valid type and size | from u8, type u8, bytes (the size's) |
+//! | 9 | flood (puts the device under load) | n u8 |
+//!
+//! `patches` = n u8 (≤ 7), n × (pos u16, xor u8) on the datagram. Data
+//! `kind`: 0 an IPv4 packet from the peer's address, 1 from the other
+//! peer's (spoofed), 2 the bytes as they are, 3 an IPv6 header. The
+//! client answers what the device sends it (to the address it was sent
+//! to). Checked: the device answers a datagram only toward its sender and
+//! only with well-formed WireGuard messages (type and size); a datagram
+//! that isn't one (receive.go's shape check) gets nothing, delivers
+//! nothing and moves no endpoint; only the client's peer ever has its
+//! endpoint moved, by an initiation, a response or a transport message;
+//! every delivered packet is IPv4, cut to its total length, from the
+//! client peer's own address (cryptokey routing); a netstack packet goes
+//! only to the endpoint of the peer whose address is its destination.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation
+)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use gotatun::noise::index_table::IndexTable;
+use gotatun::noise::rate_limiter::RateLimiter;
+use gotatun::noise::{Tunn, TunnResult};
+use gotatun::packet::{Packet, WgKind};
+use gotatun::x25519::{PublicKey, StaticSecret};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use wg::netstack::hooks::StepLog;
+use wg::netstack::{DialError, Net, NetConfig, TunnelListener, TunnelStream, TunnelUdp};
+use wg::tunnel::{message_type, DeviceProbe, PeerConfig};
+
+/// The targets, by name (= `fuzz_targets/<name>.rs`, `seeds/<name>/`).
+/// A target: its name and the function that takes one input.
+pub type Target = (&'static str, fn(&[u8]));
+
+pub const TARGETS: &[Target] = &[
+    ("netstack_inbound", netstack_inbound),
+    ("tunnel_inbound", tunnel_inbound),
+];
+
+/// The bounds the netstack claims (netstack/reasm.rs, mod.rs), written
+/// here independently of the code's own constants.
+pub const REASM_SLOTS: usize = 4;
+pub const REASM_SLOTS_PER_SOURCE: usize = 1;
+pub const TOMBSTONES: usize = 256;
+pub const TOMBSTONES_PER_SOURCE: usize = 16;
+pub const BLOCKED_SOURCES: usize = 1024;
+pub const BLOCK_BUCKETS: usize = 1024;
+/// The largest IP payload smoltcp may reassemble (F6).
+pub const MAX_DATAGRAM: usize = 65515;
+
+const PEOPLE: Ipv4Addr = Ipv4Addr::new(10, 213, 0, 1);
+const LINK: Ipv4Addr = Ipv4Addr::new(10, 214, 0, 1);
+/// Fixed, so a regression input replays the same sequence numbers.
+const SEED: u64 = 0x5eed_f022;
+/// Operations per input.
+const MAX_OPS: usize = 512;
+/// Streams and dials kept at once.
+const MAX_STREAMS: usize = 64;
+
+/// How far the inputs got (per thread): `tests/fuzz_regressions.rs`
+/// requires the seeds together to reach every one, so the seed corpus
+/// can't silently stop at the first checks.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Reached {
+    /// Fragments that reached smoltcp.
+    pub fragments_fed: usize,
+    /// UDP datagrams read from a tunnel port.
+    pub udp_read: usize,
+    /// Connections accepted.
+    pub accepted: usize,
+    /// Dials that connected.
+    pub dialled: usize,
+    /// RSTs of aborted connections from the egress poll.
+    pub abort_rsts: usize,
+    /// Handshake responses the device sent.
+    pub responses: usize,
+    /// Cookie replies the device sent (under load).
+    pub cookies: usize,
+    /// Packets the device delivered toward the netstack.
+    pub delivered: usize,
+    /// Transport messages the device sent (a netstack packet out).
+    pub sent_data: usize,
+}
+
+thread_local! {
+    static REACHED: std::cell::Cell<Reached> = std::cell::Cell::new(Reached::default());
+}
+
+/// This thread's counts since the last call (and resets them).
+pub fn reached() -> Reached {
+    REACHED.with(|c| c.take())
+}
+
+fn reach(f: impl FnOnce(&mut Reached)) {
+    REACHED.with(|c| {
+        let mut r = c.get();
+        f(&mut r);
+        c.set(r);
+    });
+}
+
+/// The input, read front to back.
+struct In<'a>(&'a [u8]);
+
+impl<'a> In<'a> {
+    fn u8(&mut self) -> Option<u8> {
+        let (&b, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(b)
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_be_bytes([self.u8()?, self.u8()?]))
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes([
+            self.u8()?,
+            self.u8()?,
+            self.u8()?,
+            self.u8()?,
+        ]))
+    }
+
+    /// Exactly `n` bytes, or None.
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+}
+
+fn poll_once<F: Future + ?Sized>(f: Pin<&mut F>) -> Poll<F::Output> {
+    f.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// The runtime the dials' timers register with (never driven: a dial in
+/// the harness ends by an answer, never by its timeout).
+static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+});
+
+// ---------------------------------------------------------------- packets
+
+/// The internet checksum of `data`, starting from `sum`.
+fn csum(data: &[u8], mut sum: u32) -> u16 {
+    for w in data.chunks(2) {
+        let hi = w[0];
+        let lo = w.get(1).copied().unwrap_or(0);
+        sum += u32::from(u16::from_be_bytes([hi, lo]));
+        while sum > 0xffff {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+    }
+    !(sum as u16)
+}
+
+fn pseudo(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, len: usize) -> u32 {
+    let s = src.octets();
+    let d = dst.octets();
+    let mut sum = 0u32;
+    for w in [[s[0], s[1]], [s[2], s[3]], [d[0], d[1]], [d[2], d[3]]] {
+        sum += u32::from(u16::from_be_bytes(w));
+    }
+    sum + u32::from(proto) + (len as u32 & 0xffff) + ((len as u32) >> 16)
+}
+
+/// An IPv4 packet (IHL 5, TTL 64, the header checksum made).
+fn ipv4(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, id: u16, frag: u16, payload: &[u8]) -> Vec<u8> {
+    let total = 20 + payload.len();
+    let mut p = vec![0u8; 20];
+    p[0] = 0x45;
+    p[2..4].copy_from_slice(&(total.min(0xffff) as u16).to_be_bytes());
+    p[4..6].copy_from_slice(&id.to_be_bytes());
+    p[6..8].copy_from_slice(&frag.to_be_bytes());
+    p[8] = 64;
+    p[9] = proto;
+    p[12..16].copy_from_slice(&src.octets());
+    p[16..20].copy_from_slice(&dst.octets());
+    let c = csum(&p, 0);
+    p[10..12].copy_from_slice(&c.to_be_bytes());
+    p.extend_from_slice(payload);
+    p
+}
+
+/// A transport segment / datagram with its checksum at `at` made.
+fn with_checksum(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, mut seg: Vec<u8>, at: usize) -> Vec<u8> {
+    let c = csum(&seg, pseudo(src, dst, proto, seg.len()));
+    let c = if proto == 17 && c == 0 { 0xffff } else { c };
+    seg[at..at + 2].copy_from_slice(&c.to_be_bytes());
+    seg
+}
+
+fn tcp_seg(
+    (src, sport): (Ipv4Addr, u16),
+    (dst, dport): (Ipv4Addr, u16),
+    flags: u8,
+    seq: u32,
+    ack: u32,
+    win: u16,
+    data: &[u8],
+) -> Vec<u8> {
+    let mut t = vec![0u8; 20];
+    t[0..2].copy_from_slice(&sport.to_be_bytes());
+    t[2..4].copy_from_slice(&dport.to_be_bytes());
+    t[4..8].copy_from_slice(&seq.to_be_bytes());
+    t[8..12].copy_from_slice(&ack.to_be_bytes());
+    t[12] = 5 << 4;
+    t[13] = flags;
+    t[14..16].copy_from_slice(&win.to_be_bytes());
+    t.extend_from_slice(data);
+    with_checksum(src, dst, 6, t, 16)
+}
+
+fn be16(p: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([p[at], p[at + 1]])
+}
+
+fn be32(p: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]])
+}
+
+fn addr_at(p: &[u8], at: usize) -> Ipv4Addr {
+    Ipv4Addr::new(p[at], p[at + 1], p[at + 2], p[at + 3])
+}
+
+/// A sent packet's TCP header fields.
+struct TcpView {
+    dst: Ipv4Addr,
+    sport: u16,
+    dport: u16,
+    flags: u8,
+    seq: u32,
+    len: usize,
+}
+
+/// The TCP view of an unfragmented IPv4 TCP packet.
+fn tcp_view(p: &[u8]) -> Option<TcpView> {
+    if p.len() < 20 || p[0] >> 4 != 4 || p[9] != 6 || be16(p, 6) & 0x3fff != 0 {
+        return None;
+    }
+    let ihl = usize::from(p[0] & 0x0f) * 4;
+    let total = usize::from(be16(p, 2)).min(p.len());
+    let t = p.get(ihl..total)?;
+    if t.len() < 20 {
+        return None;
+    }
+    let off = usize::from(t[12] >> 4) * 4;
+    let len = t.len().saturating_sub(off);
+    Some(TcpView {
+        dst: addr_at(p, 16),
+        sport: be16(t, 0),
+        dport: be16(t, 2),
+        flags: t[13],
+        seq: be32(t, 4),
+        len,
+    })
+}
+
+// --------------------------------------------------------------- netstack
+
+/// A connection as the harness (the remote side) tracks it, by (remote
+/// address, remote port, stack port).
+#[derive(Default, Clone, Copy)]
+struct Conn {
+    /// The remote's next sequence number (None until it sent a SYN or
+    /// answered one).
+    ours: Option<u32>,
+    /// The stack's next sequence number, as last seen.
+    theirs: Option<u32>,
+}
+
+type Dial<'a> = Pin<Box<dyn Future<Output = Result<TunnelStream, DialError>> + 'a>>;
+
+struct Netstack<'a> {
+    net: &'a Net,
+    own: Ipv4Addr,
+    batch: Vec<Vec<u8>>,
+    conns: BTreeMap<(Ipv4Addr, u16, u16), Conn>,
+    /// RSTs the egress poll may still send, per aborted connection.
+    credit: BTreeMap<(u16, Ipv4Addr, u16), usize>,
+    last_syn: Option<Vec<u8>>,
+    listeners: Vec<TunnelListener>,
+    udp: Vec<TunnelUdp>,
+    streams: Vec<TunnelStream>,
+    dials: Vec<Dial<'a>>,
+}
+
+impl<'a> Netstack<'a> {
+    fn addr(&self, b: u8) -> Ipv4Addr {
+        let o = self.own.octets();
+        match b % 8 {
+            i @ 0..=3 => Ipv4Addr::new(o[0], o[1], o[2], 2 + i),
+            4 => self.own,
+            5 => Ipv4Addr::UNSPECIFIED,
+            6 => Ipv4Addr::new(224, 0, 0, 1),
+            _ => Ipv4Addr::new(192, 0, 2, 7),
+        }
+    }
+
+    fn dst(&self, b: u8) -> Ipv4Addr {
+        if b == 0 {
+            self.own
+        } else {
+            self.addr(b)
+        }
+    }
+
+    fn push(&mut self, p: Vec<u8>) {
+        self.batch.push(p);
+        if self.batch.len() >= 64 {
+            self.step();
+        }
+    }
+
+    fn step(&mut self) {
+        let batch = std::mem::take(&mut self.batch);
+        let log = self.net.manual_step(batch);
+        self.check(&log);
+        self.poll_dials();
+    }
+
+    fn check(&mut self, log: &StepLog) {
+        let c = self.net.manual_counts();
+        assert!(c.reasm_slots <= REASM_SLOTS, "{c:?}");
+        assert!(c.reasm_slots_per_source <= REASM_SLOTS_PER_SOURCE, "{c:?}");
+        assert!(c.tombstones <= TOMBSTONES, "{c:?}");
+        assert!(c.tombstones_per_source <= TOMBSTONES_PER_SOURCE, "{c:?}");
+        assert!(c.blocked_sources <= BLOCKED_SOURCES, "{c:?}");
+        assert!(
+            c.block_buckets == 0 || c.block_buckets == BLOCK_BUCKETS,
+            "{c:?}"
+        );
+        assert!(c.tcp_sockets <= c.tcp_cap, "{c:?}");
+        assert!(c.buffer_bytes <= c.buffer_budget, "{c:?}");
+        for p in &log.fed {
+            assert!(
+                p.len() >= 20 && p[0] == 0x45,
+                "fed without a plain IPv4 header"
+            );
+            assert_eq!(addr_at(p, 16), self.own, "fed to another address");
+            assert!(!matches!(p[9], 2 | 58), "fed IGMP / ICMPv6");
+            let frag = be16(p, 6);
+            assert!(p[9] != 6 || frag & 0x3fff == 0, "fed a TCP fragment");
+            let total = usize::from(be16(p, 2));
+            let end = usize::from(frag & 0x1fff) * 8 + total.saturating_sub(20);
+            assert!(end <= MAX_DATAGRAM, "fed a fragment ending at {end}");
+            if frag & 0x3fff != 0 {
+                reach(|r| r.fragments_fed += 1);
+            }
+        }
+        for k in &log.aborted {
+            *self.credit.entry(*k).or_insert(0) += 1;
+        }
+        for s in &log.sent {
+            let p = &s.packet;
+            assert!(p.len() >= 20 && p[0] >> 4 == 4, "sent a non-IPv4 packet");
+            assert_eq!(addr_at(p, 12), self.own, "sent from another address");
+            let Some(TcpView {
+                dst,
+                sport,
+                dport,
+                flags,
+                seq,
+                len,
+            }) = tcp_view(p)
+            else {
+                continue;
+            };
+            if s.egress && flags & 0x04 != 0 {
+                let n = self.credit.get_mut(&(sport, dst, dport));
+                match n {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        reach(|r| r.abort_rsts += 1);
+                    }
+                    _ => panic!("egress RST for {sport} -> {dst}:{dport}, never aborted"),
+                }
+            }
+            let syn = u32::from(flags & 0x02 != 0);
+            let fin = u32::from(flags & 0x01 != 0);
+            let next = seq
+                .wrapping_add(len as u32)
+                .wrapping_add(syn)
+                .wrapping_add(fin);
+            let e = self.conns.entry((dst, dport, sport)).or_default();
+            if e.theirs.is_none_or(|t| next.wrapping_sub(t) < 1 << 31) {
+                e.theirs = Some(next);
+            }
+            if flags & 0x12 == 0x02 {
+                self.last_syn = Some(p.clone());
+            }
+        }
+    }
+
+    fn poll_dials(&mut self) {
+        let _rt = RT.enter();
+        let mut keep = Vec::new();
+        for mut d in std::mem::take(&mut self.dials) {
+            match poll_once(d.as_mut()) {
+                Poll::Pending => keep.push(d),
+                Poll::Ready(Ok(s)) => {
+                    reach(|r| r.dialled += 1);
+                    if self.streams.len() < MAX_STREAMS {
+                        self.streams.push(s);
+                    }
+                }
+                Poll::Ready(Err(_)) => {}
+            }
+        }
+        self.dials = keep;
+    }
+
+    fn stream(&mut self, i: u8) -> Option<&mut TunnelStream> {
+        let n = self.streams.len();
+        if n == 0 {
+            return None;
+        }
+        self.streams.get_mut(usize::from(i) % n)
+    }
+
+    fn op(&mut self, r: &mut In<'_>) -> Option<()> {
+        match r.u8()? % 16 {
+            0 => {
+                let n = usize::from(r.u16()?).min(4096);
+                let b = r.take(n)?.to_vec();
+                self.push(b);
+            }
+            1 => {
+                let (src, proto, id, frag, dst) = (r.u8()?, r.u8()?, r.u16()?, r.u16()?, r.u8()?);
+                let n = usize::from(r.u16()?).min(2048);
+                let payload = r.take(n)?;
+                let p = ipv4(self.addr(src), self.dst(dst), proto, id, frag, payload);
+                self.push(p);
+            }
+            2 => self.frags(r)?,
+            3 => self.tcp(r)?,
+            4 => {
+                let (src, ty, code, quote) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+                let n = usize::from(r.u8()?);
+                let rest = r.take(n)?;
+                let mut m = vec![ty, code, 0, 0];
+                match (&self.last_syn, quote & 1 == 1) {
+                    (Some(syn), true) => {
+                        m.extend_from_slice(&[0; 4]);
+                        m.extend_from_slice(&syn[..syn.len().min(28)]);
+                    }
+                    _ => m.extend_from_slice(rest),
+                }
+                let c = csum(&m, 0);
+                m[2..4].copy_from_slice(&c.to_be_bytes());
+                let src = match (&self.last_syn, quote & 1 == 1) {
+                    (Some(syn), true) => addr_at(syn, 16),
+                    _ => self.addr(src),
+                };
+                let p = ipv4(src, self.own, 1, 0, 0, &m);
+                self.push(p);
+            }
+            5 => {
+                let ms = u64::from(r.u16()?) * 8;
+                self.net.manual_advance(Duration::from_millis(ms));
+                self.step();
+            }
+            6 => self.step(),
+            7 => {
+                let i = usize::from(r.u8()?);
+                if self.streams.len() < MAX_STREAMS && !self.listeners.is_empty() {
+                    let l = &self.listeners[i % self.listeners.len()];
+                    let mut f = std::pin::pin!(l.accept());
+                    if let Poll::Ready(Ok(s)) = poll_once(f.as_mut()) {
+                        reach(|r| r.accepted += 1);
+                        self.streams.push(s);
+                    }
+                }
+            }
+            8 => {
+                let (i, n) = (r.u8()?, usize::from(r.u16()?).min(8192));
+                if let Some(s) = self.stream(i) {
+                    let mut buf = vec![0u8; n];
+                    let mut rb = ReadBuf::new(&mut buf);
+                    let mut cx = Context::from_waker(Waker::noop());
+                    let _ = Pin::new(s).poll_read(&mut cx, &mut rb);
+                }
+            }
+            9 => {
+                let (i, n) = (r.u8()?, usize::from(r.u16()?).min(8192));
+                if let Some(s) = self.stream(i) {
+                    let data = vec![0x5a; n];
+                    let mut cx = Context::from_waker(Waker::noop());
+                    let _ = Pin::new(s).poll_write(&mut cx, &data);
+                }
+            }
+            10 => {
+                let i = usize::from(r.u8()?);
+                if !self.streams.is_empty() {
+                    let n = self.streams.len();
+                    drop(self.streams.remove(i % n));
+                }
+            }
+            11 => {
+                let i = r.u8()?;
+                if let Some(s) = self.stream(i) {
+                    s.close_write();
+                }
+            }
+            12 => {
+                let (dst, port) = (r.u8()?, r.u16()?);
+                if self.dials.len() < MAX_STREAMS {
+                    let to = std::net::SocketAddrV4::new(self.addr(dst), port);
+                    let _rt = RT.enter();
+                    let net = self.net;
+                    self.dials
+                        .push(Box::pin(net.dial_tcp(to, Duration::from_secs(3600))));
+                    self.poll_dials();
+                }
+            }
+            13 => self.udp_read(),
+            14 => {
+                let i = usize::from(r.u8()?);
+                if !self.listeners.is_empty() {
+                    let n = self.listeners.len();
+                    drop(self.listeners.remove(i % n));
+                }
+            }
+            _ => {
+                let port = r.u16()?;
+                if self.listeners.len() < 8 {
+                    if let Ok(l) = self.net.listen_tcp(port) {
+                        self.listeners.push(l);
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn frags(&mut self, r: &mut In<'_>) -> Option<()> {
+        let (src, proto, id) = (r.u8()?, r.u8()?, r.u16()?);
+        let (sport, dport, dlen, fill) = (r.u16()?, r.u16()?, usize::from(r.u16()?), r.u8()?);
+        let n = usize::from(r.u8()? % 16);
+        let src = self.addr(src);
+        let (proto, dgram) = if proto % 2 == 0 {
+            let len = (dlen + 8).min(0xffff);
+            let mut u = vec![0u8; 8];
+            u[0..2].copy_from_slice(&sport.to_be_bytes());
+            u[2..4].copy_from_slice(&dport.to_be_bytes());
+            u[4..6].copy_from_slice(&(len as u16).to_be_bytes());
+            u.resize(len, fill);
+            (17, with_checksum(src, self.own, 17, u, 6))
+        } else {
+            let mut m = vec![8, 0, 0, 0];
+            m.extend_from_slice(&sport.to_be_bytes());
+            m.extend_from_slice(&dport.to_be_bytes());
+            m.resize((dlen + 8).min(0xffff), fill);
+            let c = csum(&m, 0);
+            m[2..4].copy_from_slice(&c.to_be_bytes());
+            (1, m)
+        };
+        for _ in 0..n {
+            let (off, len, more) = (r.u16()? & 0x1fff, usize::from(r.u16()?), r.u8()?);
+            let start = usize::from(off) * 8;
+            let len = len.min(0xffff - 20);
+            let mut part: Vec<u8> = dgram.iter().skip(start).take(len).copied().collect();
+            part.resize(len, 0);
+            let word = off | if more & 1 == 1 { 0x2000 } else { 0 };
+            let p = ipv4(src, self.own, proto, id, word, &part);
+            self.push(p);
+        }
+        Some(())
+    }
+
+    fn tcp(&mut self, r: &mut In<'_>) -> Option<()> {
+        let (src, sport, dport, flags, auto) = (r.u8()?, r.u16()?, r.u16()?, r.u8()?, r.u8()?);
+        let (seq, ack, win) = (r.u32()?, r.u32()?, r.u16()?);
+        let n = usize::from(r.u8()?);
+        let data = r.take(n)?;
+        let (src, sport, dport) = match self.last_syn.as_deref().and_then(tcp_view) {
+            // The remote of the last SYN the stack sent (a dial's).
+            Some(v) if auto & 2 == 2 => (v.dst, v.dport, v.sport),
+            _ => (self.addr(src), sport, dport),
+        };
+        let key = (src, sport, dport);
+        let c = self.conns.get(&key).copied().unwrap_or_default();
+        let (seq, ack) = if auto & 1 == 1 {
+            (c.ours.unwrap_or(seq), c.theirs.unwrap_or(ack))
+        } else {
+            (seq, ack)
+        };
+        let seg = tcp_seg((src, sport), (self.own, dport), flags, seq, ack, win, data);
+        let syn = u32::from(flags & 0x02 != 0);
+        let fin = u32::from(flags & 0x01 != 0);
+        let next = seq
+            .wrapping_add(n as u32)
+            .wrapping_add(syn)
+            .wrapping_add(fin);
+        self.conns.entry(key).or_default().ours = Some(next);
+        let p = ipv4(src, self.own, 6, 0, 0x4000, &seg);
+        self.push(p);
+        Some(())
+    }
+
+    fn udp_read(&mut self) {
+        let mut cx = Context::from_waker(Waker::noop());
+        for u in &self.udp {
+            let mut last = None;
+            for _ in 0..64 {
+                let mut buf = vec![0u8; 0x10000];
+                let got = {
+                    let mut f = std::pin::pin!(u.recv_from(&mut buf));
+                    f.as_mut().poll(&mut cx)
+                };
+                let Poll::Ready(Ok((n, from))) = got else {
+                    break;
+                };
+                assert!(n + 8 <= MAX_DATAGRAM, "a {n}-byte UDP datagram delivered");
+                reach(|r| r.udp_read += 1);
+                buf.truncate(n);
+                last = Some((buf, from));
+            }
+            if let Some((d, from)) = last {
+                let d = &d[..d.len().min(wg::netstack::UDP_MAX_PAYLOAD)];
+                let mut f = std::pin::pin!(u.send_to(d, from));
+                let _ = f.as_mut().poll(&mut cx);
+            }
+        }
+    }
+}
+
+/// Packets from the tunnel through the role's netstack (iface admit →
+/// reassembly → smoltcp), the clock moved by the input.
+pub fn netstack_inbound(data: &[u8]) {
+    let mut r = In(data);
+    let role = r.u8().unwrap_or(0);
+    let (own, mtu, cfg) = if role & 1 == 1 {
+        (LINK, 1380, NetConfig::link(16, 16))
+    } else {
+        (PEOPLE, 1280, NetConfig::people(64))
+    };
+    let net = Net::manual(own, mtu, cfg, SEED);
+    let mut s = Netstack {
+        net: &net,
+        own,
+        batch: Vec::new(),
+        conns: BTreeMap::new(),
+        credit: BTreeMap::new(),
+        last_syn: None,
+        listeners: [80u16, 443]
+            .iter()
+            .filter_map(|p| net.listen_tcp(*p).ok())
+            .collect(),
+        udp: [53u16]
+            .iter()
+            .filter_map(|p| net.listen_udp(*p).ok())
+            .collect(),
+        streams: Vec::new(),
+        dials: Vec::new(),
+    };
+    for _ in 0..MAX_OPS {
+        if s.op(&mut r).is_none() {
+            break;
+        }
+    }
+    s.step();
+    s.udp_read();
+    // Past the reassembly timeout and the tombstones' 30 s.
+    for _ in 0..2 {
+        net.manual_advance(Duration::from_secs(31));
+        s.step();
+    }
+    drop(s);
+    net.close();
+}
+
+// ----------------------------------------------------------------- tunnel
+
+/// The device's key, the client peer's and another peer's (clamped by
+/// x25519 on use).
+const DEVICE_KEY: [u8; 32] = [0x11; 32];
+const CLIENT_KEY: [u8; 32] = [0x22; 32];
+const OTHER_KEY: [u8; 32] = [0x33; 32];
+const CLIENT_IP: Ipv4Addr = Ipv4Addr::new(10, 213, 0, 2);
+const OTHER_IP: Ipv4Addr = Ipv4Addr::new(10, 213, 0, 3);
+
+fn from_addr(b: u8) -> SocketAddr {
+    match b % 4 {
+        0 => "198.51.100.7:51820".parse().unwrap(),
+        1 => "198.51.100.8:4444".parse().unwrap(),
+        2 => "[2001:db8::7]:51820".parse().unwrap(),
+        _ => "203.0.113.9:1".parse().unwrap(),
+    }
+}
+
+fn wire(k: WgKind) -> Vec<u8> {
+    let p: Packet = k.into();
+    p.as_ref().to_vec()
+}
+
+fn public(k: [u8; 32]) -> [u8; 32] {
+    PublicKey::from(&StaticSecret::from(k)).to_bytes()
+}
+
+struct Tunnel {
+    dev: DeviceProbe,
+    client: Tunn,
+    mtu: u16,
+    last: Option<Vec<u8>>,
+}
+
+impl Tunnel {
+    fn endpoints(&self) -> BTreeMap<Ipv4Addr, Option<SocketAddr>> {
+        self.dev
+            .peers()
+            .into_iter()
+            .map(|p| (p.ip, p.endpoint))
+            .collect()
+    }
+
+    /// One datagram into the device, its answers checked and handed to
+    /// the client (`depth` bounds the exchange).
+    fn feed(&mut self, data: &[u8], from: SocketAddr, depth: u8) {
+        self.last = Some(data.to_vec());
+        let before = self.endpoints();
+        let outs = self.dev.incoming(data, from);
+        let after = self.endpoints();
+        let delivered = self.dev.delivered();
+        let t = message_type(data);
+        if t.is_none() {
+            assert!(outs.is_empty(), "an answer to a malformed datagram");
+            assert!(delivered.is_empty(), "a malformed datagram delivered");
+        }
+        for (ip, ep) in &after {
+            if before.get(ip) != Some(ep) {
+                assert_eq!(*ip, CLIENT_IP, "{ip}'s endpoint moved without its key");
+                assert!(
+                    matches!(t, Some(1 | 2 | 4)),
+                    "endpoint moved by a type {t:?} datagram"
+                );
+                assert_eq!(*ep, Some(from), "endpoint moved elsewhere");
+            }
+        }
+        for p in &delivered {
+            assert!(
+                p.len() >= 20 && p[0] >> 4 == 4,
+                "delivered a non-IPv4 packet"
+            );
+            assert_eq!(usize::from(be16(p, 2)), p.len(), "not cut to its length");
+            assert_eq!(addr_at(p, 12), CLIENT_IP, "delivered from a spoofed source");
+        }
+        reach(|r| r.delivered += delivered.len());
+        for (b, to) in &outs {
+            assert_eq!(*to, from, "answered toward another address");
+            match message_type(b) {
+                Some(2) => reach(|r| r.responses += 1),
+                Some(3) => reach(|r| r.cookies += 1),
+                Some(_) => {}
+                None => panic!("sent a malformed message"),
+            }
+        }
+        self.answer_client(outs, depth);
+    }
+
+    /// The client takes what the device sent it and answers.
+    fn answer_client(&mut self, outs: Vec<(Vec<u8>, SocketAddr)>, depth: u8) {
+        if depth == 0 {
+            return;
+        }
+        for (b, to) in outs {
+            let Ok(k) = Packet::copy_from(&b[..]).try_into_wg() else {
+                continue;
+            };
+            let mut answers = Vec::new();
+            match self.client.handle_incoming_packet(k) {
+                TunnResult::WriteToNetwork(k) => answers.push(wire(k)),
+                TunnResult::Done | TunnResult::Err(_) | TunnResult::WriteToTunnel(_) => {}
+            }
+            let mtu = self.mtu;
+            answers.extend(self.client.get_queued_packets(|| mtu).map(wire));
+            for a in answers {
+                self.feed(&a, to, depth - 1);
+            }
+        }
+    }
+
+    fn patched(r: &mut In<'_>, mut b: Vec<u8>) -> Option<Vec<u8>> {
+        let n = r.u8()? % 8;
+        for _ in 0..n {
+            let (pos, x) = (usize::from(r.u16()?), r.u8()?);
+            if !b.is_empty() {
+                let i = pos % b.len();
+                b[i] ^= x;
+            }
+        }
+        Some(b)
+    }
+
+    fn ip_packet(kind: u8, src: Ipv4Addr, dst: Ipv4Addr, body: &[u8]) -> Vec<u8> {
+        match kind % 4 {
+            0 => ipv4(src, dst, 17, 1, 0, body),
+            1 => ipv4(OTHER_IP, dst, 17, 1, 0, body),
+            2 => body.to_vec(),
+            _ => {
+                let mut p = vec![0x60, 0, 0, 0];
+                p.extend_from_slice(&(body.len() as u16).to_be_bytes());
+                p.extend_from_slice(&[17, 64]);
+                p.extend_from_slice(&[0; 32]);
+                p.extend_from_slice(body);
+                p
+            }
+        }
+    }
+
+    fn op(&mut self, r: &mut In<'_>) -> Option<()> {
+        match r.u8()? % 10 {
+            0 => {
+                let from = from_addr(r.u8()?);
+                let n = usize::from(r.u16()?).min(2048);
+                let b = r.take(n)?.to_vec();
+                self.feed(&b, from, 4);
+            }
+            1 => {
+                let from = from_addr(r.u8()?);
+                let init = self.client.format_handshake_initiation(true);
+                let b = init.map(|p| wire(p.into())).unwrap_or_default();
+                let b = Tunnel::patched(r, b)?;
+                self.feed(&b, from, 4);
+            }
+            2 => {
+                let (from, kind) = (from_addr(r.u8()?), r.u8()?);
+                let n = usize::from(r.u16()?).min(1400);
+                let body = r.take(n)?;
+                let pkt = Tunnel::ip_packet(kind, CLIENT_IP, PEOPLE, body);
+                let mtu = self.mtu;
+                let b = self
+                    .client
+                    .handle_outgoing_packet(Packet::copy_from(&pkt[..]), || mtu)
+                    .map(wire)
+                    .unwrap_or_default();
+                let b = Tunnel::patched(r, b)?;
+                self.feed(&b, from, 4);
+            }
+            3 => {
+                let dst = r.u8()?;
+                let n = usize::from(r.u16()?).min(1400);
+                let body = r.take(n)?;
+                let to = match dst % 3 {
+                    0 => CLIENT_IP,
+                    1 => OTHER_IP,
+                    _ => Ipv4Addr::new(10, 213, 0, 9),
+                };
+                let pkt = ipv4(PEOPLE, to, 17, 2, 0, body);
+                let eps = self.endpoints();
+                let outs = self.dev.outgoing(&pkt);
+                for (b, at) in &outs {
+                    assert_eq!(
+                        eps.get(&to).copied().flatten(),
+                        Some(*at),
+                        "sent to another peer"
+                    );
+                    match message_type(b) {
+                        Some(4) => reach(|r| r.sent_data += 1),
+                        Some(_) => {}
+                        None => panic!("sent a malformed message"),
+                    }
+                }
+                self.answer_client(outs, 4);
+            }
+            4 => {
+                let eps = self.endpoints();
+                let outs = self.dev.timers();
+                for (b, at) in &outs {
+                    assert!(
+                        eps.values().any(|e| *e == Some(*at)),
+                        "a timer sent to no endpoint"
+                    );
+                    assert!(message_type(b).is_some(), "sent a malformed message");
+                }
+                self.answer_client(outs, 4);
+                if let Ok(Some(k)) = self.client.update_timers() {
+                    let b = wire(k);
+                    self.feed(&b, from_addr(0), 4);
+                }
+            }
+            5 => {
+                let from = from_addr(r.u8()?);
+                if let Some(b) = self.last.clone() {
+                    self.feed(&b, from, 4);
+                }
+            }
+            6 => self
+                .dev
+                .age_sessions(Duration::from_secs(u64::from(r.u8()?) * 2)),
+            7 => {
+                let mode = r.u8()?;
+                let client = PeerConfig {
+                    public_key: public(CLIENT_KEY),
+                    ip: CLIENT_IP,
+                    endpoint: None,
+                    keepalive: 0,
+                };
+                let other = PeerConfig {
+                    public_key: public(OTHER_KEY),
+                    ip: OTHER_IP,
+                    endpoint: Some(from_addr(3)),
+                    keepalive: 25,
+                };
+                let peers = match mode % 5 {
+                    0 => vec![client, other],
+                    1 => vec![other],
+                    2 => vec![PeerConfig {
+                        endpoint: Some(from_addr(mode / 5)),
+                        ..client
+                    }],
+                    3 => Vec::new(),
+                    _ => vec![client, client],
+                };
+                let dup = mode % 5 == 4;
+                assert_eq!(self.dev.sync_peers(&peers).is_err(), dup, "sync_peers");
+            }
+            8 => {
+                let (from, ty) = (from_addr(r.u8()?), r.u8()? % 4 + 1);
+                let size = match ty {
+                    1 => 148,
+                    2 => 92,
+                    3 => 64,
+                    _ => 32 + usize::from(r.u8()?),
+                };
+                let mut b = (u32::from(ty)).to_le_bytes().to_vec();
+                b.extend_from_slice(r.take(size - 4)?);
+                self.feed(&b, from, 4);
+            }
+            _ => {
+                let n = r.u8()? % 160;
+                let mut b = vec![0u8; 148];
+                b[0] = 1;
+                for i in 0..n {
+                    b[4] = i;
+                    self.feed(&b, from_addr(i), 1);
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+/// UDP datagrams at the WireGuard socket through the device's receive
+/// path (shape check, mac checks and load, the noise state machine,
+/// cryptokey routing, roaming), with a real client for the valid shapes.
+pub fn tunnel_inbound(data: &[u8]) {
+    let mut r = In(data);
+    let mtu = if r.u8().unwrap_or(0) & 1 == 1 {
+        1380
+    } else {
+        1280
+    };
+    let dev = DeviceProbe::new(DEVICE_KEY, mtu);
+    let client_pub = PublicKey::from(&StaticSecret::from(CLIENT_KEY));
+    dev.sync_peers(&[
+        PeerConfig {
+            public_key: client_pub.to_bytes(),
+            ip: CLIENT_IP,
+            endpoint: None,
+            keepalive: 0,
+        },
+        PeerConfig {
+            public_key: public(OTHER_KEY),
+            ip: OTHER_IP,
+            endpoint: None,
+            keepalive: 0,
+        },
+    ])
+    .unwrap();
+    let client = Tunn::new(
+        StaticSecret::from(CLIENT_KEY),
+        PublicKey::from(public(DEVICE_KEY)),
+        None,
+        None,
+        IndexTable::from_os_rng(),
+        Arc::new(RateLimiter::new(&client_pub, u64::MAX)),
+    );
+    let mut t = Tunnel {
+        dev,
+        client,
+        mtu,
+        last: None,
+    };
+    for _ in 0..MAX_OPS {
+        if t.op(&mut r).is_none() {
+            break;
+        }
+    }
+}

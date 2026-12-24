@@ -334,6 +334,45 @@ pub fn message_type(data: &[u8]) -> Option<u32> {
 }
 
 impl Shared {
+    fn new(
+        secret: StaticSecret,
+        mtu: u16,
+        sockets: Sockets,
+        inbound: mpsc::Sender<Vec<u8>>,
+    ) -> Shared {
+        let public = PublicKey::from(&secret);
+        Shared {
+            table: Mutex::new(Table::default()),
+            sockets: Mutex::new(sockets),
+            inbound,
+            normal: Arc::new(RateLimiter::new(&public, LIMIT_NEVER)),
+            strict: RateLimiter::new(&public, LIMIT_ALWAYS),
+            load: Mutex::new(HandshakeLoad::new(Instant::now())),
+            bucket: Mutex::new(Ratelimiter::new()),
+            secret,
+            public,
+            index_table: IndexTable::from_os_rng(),
+            mtu,
+        }
+    }
+
+    /// Go `SyncPeers`: the device's peers become exactly `peers`. Every
+    /// refusal comes before any change.
+    fn sync_peers(&self, peers: &[PeerConfig]) -> Result<(), String> {
+        let want = validate(peers, self.public.as_bytes())?;
+        lock(&self.table).sync(want, |p| {
+            Tunn::new(
+                self.secret.clone(),
+                PublicKey::from(p.public_key),
+                None,
+                (p.keepalive > 0).then_some(p.keepalive),
+                self.index_table.clone(),
+                self.normal.clone(),
+            )
+        });
+        Ok(())
+    }
+
     fn socket_of(&self, family: Family) -> Option<Arc<UdpSocket>> {
         let s = lock(&self.sockets);
         match family {
@@ -694,19 +733,7 @@ impl Stack {
         let (has_v4, has_v6) = (v4.is_some(), v6.is_some());
         let (in_tx, in_rx) = mpsc::channel(QUEUE);
         let (out_tx, out_rx) = mpsc::channel(QUEUE);
-        let shared = Arc::new(Shared {
-            table: Mutex::new(Table::default()),
-            sockets: Mutex::new(Sockets { v4, v6 }),
-            inbound: in_tx,
-            normal: Arc::new(RateLimiter::new(&public, LIMIT_NEVER)),
-            strict: RateLimiter::new(&public, LIMIT_ALWAYS),
-            load: Mutex::new(HandshakeLoad::new(Instant::now())),
-            bucket: Mutex::new(Ratelimiter::new()),
-            secret,
-            public,
-            index_table: IndexTable::from_os_rng(),
-            mtu,
-        });
+        let shared = Arc::new(Shared::new(secret, mtu, Sockets { v4, v6 }, in_tx));
         let mut tasks = Vec::new();
         if has_v4 {
             tasks.push(tokio::spawn(recv_loop(shared.clone(), Family::V4)));
@@ -756,19 +783,7 @@ impl Stack {
     /// Go `SyncPeers`: the device's peers become exactly `peers`. Every
     /// refusal comes before any change.
     pub fn sync_peers(&self, peers: &[PeerConfig]) -> Result<(), String> {
-        let want = validate(peers, &self.public)?;
-        let sh = &self.shared;
-        lock(&sh.table).sync(want, |p| {
-            Tunn::new(
-                sh.secret.clone(),
-                PublicKey::from(p.public_key),
-                None,
-                (p.keepalive > 0).then_some(p.keepalive),
-                sh.index_table.clone(),
-                sh.normal.clone(),
-            )
-        });
-        Ok(())
+        self.shared.sync_peers(peers)
     }
 
     /// Go `Handshakes`: each peer's base64 key and its last handshake
@@ -866,5 +881,84 @@ impl Stack {
 impl Drop for Stack {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+/// The device's datagram path with no socket and no loop (test-only, the
+/// fuzz harness `wg/fuzz` target `tunnel_inbound`): `incoming` is the
+/// receive loop's handling of one UDP datagram, `outgoing` the outbound
+/// loop's of one netstack packet, `timers` one timer tick. What they would
+/// send is returned instead; delivered packets wait in `delivered`.
+#[cfg(feature = "test-hooks")]
+pub struct DeviceProbe {
+    shared: Shared,
+    rx: mpsc::Receiver<Vec<u8>>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl DeviceProbe {
+    pub fn new(private_key: [u8; 32], mtu: u16) -> DeviceProbe {
+        let (tx, rx) = mpsc::channel(QUEUE);
+        let mtu = if mtu == 0 { DEFAULT_MTU } else { mtu };
+        DeviceProbe {
+            shared: Shared::new(StaticSecret::from(private_key), mtu, Sockets::default(), tx),
+            rx,
+        }
+    }
+
+    /// Go `SyncPeers`.
+    pub fn sync_peers(&self, peers: &[PeerConfig]) -> Result<(), String> {
+        self.shared.sync_peers(peers)
+    }
+
+    fn outs(outs: Vec<Out>) -> Vec<(Vec<u8>, SocketAddr)> {
+        outs.into_iter().map(|o| (o.bytes, o.to)).collect()
+    }
+
+    /// One received UDP datagram: the datagrams the device would send.
+    pub fn incoming(&self, data: &[u8], from: SocketAddr) -> Vec<(Vec<u8>, SocketAddr)> {
+        DeviceProbe::outs(self.shared.incoming(data, from))
+    }
+
+    /// One packet from the netstack.
+    pub fn outgoing(&self, packet: &[u8]) -> Vec<(Vec<u8>, SocketAddr)> {
+        DeviceProbe::outs(self.shared.outgoing(packet))
+    }
+
+    /// One timer tick.
+    pub fn timers(&self) -> Vec<(Vec<u8>, SocketAddr)> {
+        DeviceProbe::outs(self.shared.timers())
+    }
+
+    /// The packets delivered toward the netstack since the last call.
+    pub fn delivered(&mut self) -> Vec<Vec<u8>> {
+        let mut v = Vec::new();
+        while let Ok(p) = self.rx.try_recv() {
+            v.push(p);
+        }
+        v
+    }
+
+    /// The configured peers (as `Stack::peers`).
+    pub fn peers(&self) -> Vec<PeerInfo> {
+        lock(&self.shared.table)
+            .peers
+            .iter()
+            .map(|(k, p)| PeerInfo {
+                public_key: key_string(k),
+                ip: p.cfg.ip,
+                endpoint: p.endpoint,
+                keepalive: p.tunn.persistent_keepalive().unwrap_or(0),
+            })
+            .collect()
+    }
+
+    /// Makes every session `by` older (as `Stack::age_sessions`).
+    pub fn age_sessions(&self, by: Duration) {
+        for e in lock(&self.shared.table).by_idx.values_mut() {
+            if let Some(t) = e.created.checked_sub(by) {
+                e.created = t;
+            }
+        }
     }
 }

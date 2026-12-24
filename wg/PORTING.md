@@ -1030,6 +1030,68 @@ Observations about the Go wg made while porting (no Go fix: user ruling
   ("Poisoned keys" above) is required only for deterministic single-peer
   sequences.
 
+## Fuzzing
+
+wg's row of group-gate/SECURITY.md's hardening table (wg has no
+SECURITY.md of its own until the port ends):
+
+| Defence | What it stops | Where | Checked by |
+|---|---|---|---|
+| Fuzzing | crashes, hangs and invariant breaks on the remote-input paths (tunnel datagrams, tunnel IP packets) | `fuzz/` (cargo-fuzz targets, seeds, harness) | CI `wg-fuzz` (60 s a target); `cargo test` replays seeds and regressions (`tests/fuzz_regressions.rs`); CI `wg-rust` "Hardening": fuzz lock and seeds |
+
+`fuzz/` is group-gate's shape: a cargo-fuzz crate with its own workspace
+and Cargo.lock, thin targets around `fuzz/src/harness.rs` (its module docs
+give each target's input encoding and invariants), seeds from
+`fuzz/make_seeds.py` (stdlib only, deterministic, ≤ 40 files a target,
+≤ 8 KiB each; `rust-hardening.sh seeds wg` compares them with its output),
+crash inputs kept in `fuzz/regressions/<target>/` with their fix, builds
+with debug assertions (`cargo fuzz … -a`; the `test-hooks` feature the
+harness needs is refused in an optimised build without them).
+
+| Target | Input | Invariants checked besides "no panic / overflow / hang" |
+|---|---|---|
+| `netstack_inbound` | a program of IPv4 packets (raw, built, fragment sequences of one datagram, TCP segments that track the connection, ICMP quoting a dial's SYN) fed through `Inner::step` — `iface::admit` → `reasm` → smoltcp ingress → the egress poll — on a people (1280, cap 128) or link (1380, cap 2032) stack, with accepts, reads, writes, closes, half-closes, dials, UDP reads and echoes, listener closes, and the clock moved by the input (`netstack::hooks`: `Net::manual`, `manual_step`, `manual_advance`, `manual_counts`) | reassembly: ≤ 4 slots, ≤ 1 incomplete datagram per source, ≤ 256 tombstones and ≤ 16 per source, ≤ 1024 exact blocks, 0 or 1024 buckets; ≤ the D12 socket cap and buffer budget; whatever reaches smoltcp is IPv4 without options to the stack's own address, never a TCP fragment, IGMP or ICMPv6, and never a datagram past 65515 bytes of payload (F6); everything sent is from the stack's address; an egress RST only for a connection the stack aborted, one each; a UDP datagram read is within the bound |
+| `tunnel_inbound` | a program of UDP datagrams at the WireGuard socket (raw, valid shapes with junk, a gotatun client's initiations and data messages with byte patches, replays, floods that put the device under load) through the device's receive path (`tunnel::DeviceProbe`: `Shared::incoming` without a socket), plus netstack packets out, timers, aged sessions and peer re-syncs; the client answers what the device sends it | answers go only to the datagram's sender and are well-formed WireGuard messages; a datagram failing receive.go's shape check gets nothing, delivers nothing, moves no endpoint; only the client peer's endpoint moves, by an initiation, a response or a transport message, to the sender; every delivered packet is IPv4, cut to its total length, from the client peer's own address (cryptokey routing); a netstack packet goes only to the endpoint of the peer whose address is its destination; `sync_peers` refuses exactly the duplicate |
+
+- **Valid shapes.** The tunnel seeds can't hold a fixed valid initiation
+  usefully (a stdlib-only make_seeds.py has no X25519 / ChaCha20-Poly1305,
+  and the device's responder ephemeral and indices are random, so a
+  recorded exchange wouldn't replay). Instead the harness's client (the
+  first peer's fixed key, gotatun's `Tunn`) makes them: operation 1 is a
+  MAC-valid initiation, operation 2 a data message on the session, each
+  with optional byte patches (a patch in mac2 keeps mac1 valid). The
+  device's randomness (ephemerals, indices) makes `tunnel_inbound` not
+  fully deterministic; the netstack's seed is fixed (`SEED`), so its
+  sequence numbers replay.
+- **Reach.** `tests/fuzz_regressions.rs` `seeds_reach_every_path` requires
+  the seeds together to reach fragments fed to smoltcp, UDP reads,
+  accepts, dials, aborted-connection RSTs, handshake responses, cookie
+  replies under load, delivered packets and data sent, so a format change
+  can't leave the corpus stopping at the first checks. Mutation checks
+  made while writing it (each reverted): the egress RST filter removed →
+  "egress RST … never aborted"; the 65515 bound loosened → "fed a fragment
+  ending at 65528"; the inbound source check removed → "delivered from a
+  spoofed source".
+- **Not reached.** Wall-clock timers (the ICMP limiter, the half-open
+  8 s and orphan 60 s timeouts) don't follow the moved clock; dials never
+  time out (their timer runtime is never driven). Other remote readers
+  are not fuzz targets yet: the edge's PROXY / HTTP paths and the DNS
+  codec are ported later (Tasks 10, 13); their tasks add targets.
+- **Locks.** `fuzz/Cargo.lock` was resolved offline from wg's lock
+  (`cargo metadata --offline` on a copy of ../Cargo.lock): it adds only
+  libfuzzer-sys 0.4.13, arbitrary 1.5.0 and jobserver 0.1.36 (group-gate's
+  fuzz lock's versions; getrandom 0.4.4 is the fuzz-only range). The
+  dev-dependencies' windows-link 0.100.0 is kept through a
+  `cfg(any())` dependency (never built) so `rust-hardening.sh locks wg`
+  finds every version of ../Cargo.lock.
+- **Test hooks in wg** (feature `test-hooks`, refused in release builds):
+  `netstack::hooks` records what a manually driven stack fed, sent and
+  aborted (an `Option` field of `Inner`, None outside `Net::manual`), and
+  `tunnel::DeviceProbe` builds the device's shared state without sockets.
+  Production paths only moved: `Net::shared_with_seed` and
+  `Shared::new` / `Shared::sync_peers` are the old bodies of `with_seed`,
+  `Stack::new` and `Stack::sync_peers`.
+
 ## Known gaps
 
 - (Task 7) Secret copies not zeroed: x25519-dalek takes the private

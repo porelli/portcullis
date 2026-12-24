@@ -1,0 +1,61 @@
+# cargo-fuzz targets for wg's remote-input paths (wg/PORTING.md
+# "Fuzzing"). Its own workspace and Cargo.lock; built only by
+# `cargo +<nightly> fuzz` (the pinned nightly and cargo-fuzz:
+# .github/ci/rust-tools.env). The harness itself, src/harness.rs, is also
+# compiled on stable by ../tests/fuzz_regressions.rs, which replays the
+# seeds and the regressions on every `cargo test`.
+[package]
+name = "wg_fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+# test-hooks: the netstack driven by hand (`netstack::hooks`) and the
+# device's datagram path without sockets (`tunnel::DeviceProbe`). Fuzz
+# builds always run with debug assertions (`cargo fuzz … -a`), which the
+# feature needs (src/lib.rs refuses it in an optimised build without them).
+wg = { path = "..", features = ["test-hooks"] }
+# wg's own pins (the harness's WireGuard client and the dials' timer
+# runtime); the same versions as ../Cargo.lock, no new crate.
+gotatun = { version = "=0.11.0", default-features = false, features = ["ring"] }
+tokio = { version = "=1.55.0", features = ["rt", "time"] }
+
+# `rust-hardening.sh locks`: this lock holds every version of ../Cargo.lock,
+# the dev-dependencies' included. windows-link 0.100.0 is only there for
+# hickory-proto (a dev-dependency, through jni), so it is kept here on no
+# target at all: `cfg(any())` never holds, nothing is built or linked.
+[target.'cfg(any())'.dependencies]
+windows-link = "=0.100.0"
+
+[lib]
+path = "src/lib.rs"
+test = false
+doc = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "netstack_inbound"
+path = "fuzz_targets/netstack_inbound.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tunnel_inbound"
+path = "fuzz_targets/tunnel_inbound.rs"
+test = false
+doc = false
+bench = false
