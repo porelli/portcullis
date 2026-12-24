@@ -312,6 +312,9 @@ def request(method, target, body=b"", headers=(), host="enroll." + DOMAIN, close
 class RawRequest:
     def __init__(self, conn, method, target, headers, body, raw):
         self.conn, self.method, self.target, self.headers, self.body, self.raw = conn, method, target, headers, body, raw
+        # The request's bytes exactly as received (request line, headers,
+        # chunk sizes / extensions, trailers): HttpFake sets it.
+        self.wire = raw
 
     @property
     def path(self):
@@ -331,12 +334,18 @@ class RawRequest:
 class HttpFake:
     """A threaded HTTP/1.1 server on 127.0.0.1:port. handle(req) returns
     (status, reason, [(k, v)], body) or a dict {"raw": bytes, "close":
-    bool, "delay": s} or {"hang": True} (recorded, never answered). Every request is recorded in self.log."""
+    bool, "delay": s} or {"hang": True} (recorded, never answered). Every request is recorded in self.log.
+    Every connection's bytes as received are kept too: once it ends,
+    take_wire() gives {conn, requests: [RawRequest, its .wire the exact
+    bytes], leftover: the bytes after the last whole request (an aborted
+    request, anything sent before the close)} — the raw secret scan."""
 
     def __init__(self, port):
         self.port = port
         self.lock = threading.Lock()
         self.log = []
+        self.wire = []
+        self.active = 0
         self.conns = 0
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -360,16 +369,25 @@ class HttpFake:
                 return
             with self.lock:
                 self.conns += 1
+                self.active += 1
                 n = self.conns
             threading.Thread(target=self._serve, args=(c, n), daemon=True).start()
 
     def _serve(self, c, n):
         buf = b""
+        wire = bytearray()
+        reqs = []
+        pos = 0
         c.settimeout(120)
+
+        def rd():
+            d = c.recv(65536)
+            wire.extend(d)
+            return d
         try:
             while True:
                 while b"\r\n\r\n" not in buf:
-                    d = c.recv(65536)
+                    d = rd()
                     if not d:
                         return
                     buf += d
@@ -388,31 +406,45 @@ class HttpFake:
                 if low.get("transfer-encoding", "").lower() == "chunked":
                     while True:
                         while b"\r\n" not in buf:
-                            d = c.recv(65536)
+                            d = rd()
                             if not d:
                                 return
                             buf += d
                         e = buf.index(b"\r\n")
                         k = int(buf[:e].split(b";")[0], 16)
                         buf = buf[e + 2:]
+                        if k == 0:
+                            # Trailer lines up to the empty line.
+                            while True:
+                                while b"\r\n" not in buf:
+                                    d = rd()
+                                    if not d:
+                                        return
+                                    buf += d
+                                e = buf.index(b"\r\n")
+                                line, buf = buf[:e], buf[e + 2:]
+                                if not line:
+                                    break
+                            break
                         while len(buf) < k + 2:
-                            d = c.recv(65536)
+                            d = rd()
                             if not d:
                                 return
                             buf += d
                         body += buf[:k]
                         buf = buf[k + 2:]
-                        if k == 0:
-                            break
                 else:
                     cl = int(low.get("content-length", "0") or 0)
                     while len(buf) < cl:
-                        d = c.recv(65536)
+                        d = rd()
                         if not d:
                             return
                         buf += d
                     body, buf = buf[:cl], buf[cl:]
                 req = RawRequest(n, method, target, hdrs, body, head.encode("latin-1") + b"\r\n\r\n" + body)
+                req.wire = bytes(wire[pos:len(wire) - len(buf)])
+                pos = len(wire) - len(buf)
+                reqs.append(req)
                 t0 = time.time()
                 out = self.handle(req)
                 if isinstance(out, tuple):
@@ -424,7 +456,7 @@ class HttpFake:
                         self.log.append({"conn": n, "req": req, "resp": b"", "close": True, "delay": 0,
                                          "meta": out.get("meta", {})})
                     c.settimeout(60)
-                    while c.recv(65536):
+                    while rd():
                         pass
                     return
                 delay = out.get("delay", 0)
@@ -441,9 +473,33 @@ class HttpFake:
             return
         finally:
             try:
+                # Whatever already arrived and was never read (after a
+                # Connection: close request, say) is part of the leftover.
+                c.setblocking(False)
+                while rd():
+                    pass
+            except OSError:
+                pass
+            try:
                 c.close()
             except OSError:
                 pass
+            with self.lock:
+                self.wire.append({"conn": n, "requests": reqs, "leftover": bytes(wire[pos:])})
+                self.active -= 1
+
+    def take_wire(self, wait=0.0):
+        """The ended connections' bytes since the last call; wait: up to
+        that long for every open connection to end first."""
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            with self.lock:
+                if not self.active:
+                    break
+            time.sleep(0.01)
+        with self.lock:
+            out, self.wire = self.wire, []
+        return out
 
     @staticmethod
     def render(status, reason, headers, body):

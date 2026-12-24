@@ -13,6 +13,10 @@ runs one of:
   leak_vault   / leak_kc / leak_answer: the bearer in a header to the fake
                Vault, in a request to the fake Keycloak, in a 404 page
                                                           -> the secret scan fails
+  leak_chunkext / leak_trailer / leak_leftover: the bearer on the wire to
+               the fake Vault only: a chunk extension, a chunked trailer,
+               bytes sent after the request before the close
+                                                          -> the wire scan fails
   rust_denies  403 where Go signs (201 + a Vault call)    -> fails (allow-side)
 
 plus: a pin can never accept an allow-side diff, a filter that selects no
@@ -33,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -113,6 +118,10 @@ class H(BaseHTTPRequestHandler):
             return self.answer(401, "application/json", '{"error":"unauthorized"}\n')
         if MODE == "rust_denies":
             return self.answer(403, "application/json", '{"error":"forbidden"}\n')
+        if MODE in ("leak_chunkext", "leak_trailer", "leak_leftover"):
+            v = json.loads(wire_sign())
+            out = {"serial": v["data"]["serial_number"], "token": secrets.token_hex(16)}
+            return self.answer(201, "application/json", json.dumps(out, separators=(",", ":")) + "\n")
         c = http.client.HTTPConnection(VAULT, timeout=10)
         hdrs = {"Content-Type": "application/json"}
         if MODE == "leak_vault":
@@ -130,6 +139,31 @@ class H(BaseHTTPRequestHandler):
             out["extra"] = 1
         log("signed alice" + (" with " + API if MODE == "leak" else ""))
         return self.answer(201, "application/json", json.dumps(out, separators=(",", ":")) + "\n")
+
+
+def wire_sign():
+    """The Vault sign by hand: the bearer only where a parsed request
+    doesn't show it."""
+    import socket
+    host, port = VAULT.rsplit(":", 1)
+    s = socket.create_connection((host, int(port)), timeout=10)
+    body = b'{"common_name":"alice"}'
+    head = b"PUT /v1/pki_int/sign/client-cert HTTP/1.1\r\nHost: vault\r\nContent-Type: application/json\r\n"
+    if MODE == "leak_leftover":
+        req = head + b"Content-Length: %d\r\n\r\n" % len(body) + body
+    else:
+        ext = (";x=" + API).encode() if MODE == "leak_chunkext" else b""
+        trailer = ("X-Leak: " + API + "\r\n").encode() if MODE == "leak_trailer" else b""
+        req = (head + b"Transfer-Encoding: chunked\r\n\r\n" + b"%x" % len(body) + ext + b"\r\n" + body
+               + b"\r\n0\r\n" + trailer + b"\r\n")
+    s.sendall(req)
+    r = http.client.HTTPResponse(s)
+    r.begin()
+    data = r.read()
+    if MODE == "leak_leftover":
+        s.sendall(("GARBAGE " + API).encode())
+    s.close()
+    return data
 
 
 servers = [ThreadingHTTPServer(("127.0.0.1", p), H) for p in (8443, 8444, 8445, 8446)]
@@ -279,7 +313,8 @@ class HarnessSelfTest(unittest.TestCase):
         cls.marker_scen = d / "selftest_marker_scenarios.py"
         cls.marker_scen.write_text(MARKER_SCENARIOS)
         for mode in ("go", "allow_diff", "deny_diff", "leak", "rust_denies", "cli_diff", "p12_diff", "jwt_badsig",
-                     "jwt_claims", "leak_vault", "leak_kc", "leak_answer"):
+                     "jwt_claims", "leak_vault", "leak_kc", "leak_answer", "leak_chunkext", "leak_trailer",
+                     "leak_leftover"):
             p = d / ("fake-%s.py" % mode)
             p12, tok, jwks = check_answers(mode)
             p.write_text(FAKE.replace("@PYTHON@", sys.executable).replace("@MODE@", mode)
@@ -461,6 +496,17 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertNotEqual(code, 0, out)
         self.assertIn("secret scan: a marker in rust's the answer of step missing", out)
 
+    def test_v_a_marker_on_the_wire_fails(self):
+        """The raw bytes per connection are scanned: a chunk extension, a
+        chunked trailer and bytes left at the close, none of which a parsed
+        request shows."""
+        for mode in ("leak_chunkext", "leak_trailer", "leak_leftover"):
+            code, out, _, export = self.harness(mode)
+            self.assertNotEqual(code, 0, out)
+            self.assertRegex(out, r"secret scan: a marker in rust's vault wire bytes \(step (ok|stop)\)", mode)
+            self.assertNotIn("rust's vault request of step", out, mode)
+            self.assertFalse(os.path.exists(export), mode)
+
     def test_q_a_marker_in_the_report_fails(self):
         """The report is scanned before it is redacted: a marker that
         reaches it (here a step's name) fails the run and is never written."""
@@ -500,6 +546,27 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertEqual(sorted(names), ["cli", "deny", "health", "sign"])
         code, out, _, _ = self.harness("go", "--shard", "4/3")
         self.assertEqual(code, 1, out)
+
+    def test_w_real_legs_merge(self):
+        """Two real legs (run.py --shard i/2) and their reports pass the
+        merge's checks and join into the whole corpus."""
+        spec = importlib.util.spec_from_file_location("enroll_diff_merge_w", MERGE)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        reps, exps, steps = [], [], 0
+        for i in (1, 2):
+            code, out, report, export = self.harness("go", "--shard", "%d/2" % i)
+            self.assertEqual(code, 0, out)
+            reps += ["--report", report]
+            exps.append(export)
+            steps += json.loads(Path(export).read_text())["counts"]["steps"]
+        d = tempfile.mkdtemp(dir=self.tmp.name)
+        out = os.path.join(d, "full.json.gz")
+        self.assertEqual(m.main(["--out", out, "--report-out", os.path.join(d, "r.json")] + reps + exps), 0)
+        import gzip
+        doc = json.loads(gzip.decompress(Path(out).read_bytes()))
+        self.assertEqual(sorted(s["name"] for s in doc["scenarios"]), ["cli", "deny", "health", "sign"])
+        self.assertEqual((doc["counts"]["steps"], len(doc["steps"])), (steps, steps))
 
     def test_u_the_export_carries_the_exact_replay_checks(self):
         """id_tokens (each raw token's sha256, in order) and the checks;
@@ -734,9 +801,13 @@ class RunUnitTest(unittest.TestCase):
         finally:
             k.close()
 
-    def req(self, method, target, headers, body=b""):
+    def req(self, method, target, headers, body=b"", wire=None):
         from fixtures import RawRequest
-        return RawRequest(1, method, target, headers, body, b"")
+        q = RawRequest(1, method, target, headers, body, b"")
+        q.wire = wire if wire is not None else (
+            ("%s %s HTTP/1.1\r\n" % (method, target) + "".join("%s: %s\r\n" % kv for kv in headers)
+             + "\r\n").encode("latin-1") + body)
+        return q
 
     def test_request_scan_lets_each_expected_credential_through_at_its_place_only(self):
         import base64
@@ -777,9 +848,37 @@ class RunUnitTest(unittest.TestCase):
             ("vault", self.req("PUT", "/v1/pki_int/sign/client-cert", [], lbody)),
             ("vault", self.req("PUT", login, [("Authorization", bearer)], b"")),
             ("keycloak", self.req("PUT", login, [], lbody)),
+            ("vault", self.req("PUT", "/v1/auth/other/login", [], lbody)),
         ]
         for fake, q in bad:
             self.assertNotEqual(r.scan_request(fake, q, sid, forms), [], (fake, q.target, q.headers, q.body))
+        # The same on the wire bytes (HttpFake.take_wire's connections).
+        for fake, q in ok:
+            self.assertFalse(r.scan_wire(fake, {"requests": [q], "leftover": b""}, sid, forms), q.wire)
+        for fake, q in bad:
+            self.assertTrue(r.scan_wire(fake, {"requests": [q], "leftover": b""}, sid, forms), q.wire)
+        head = "POST %s HTTP/1.1\r\nAuthorization: %s\r\n" % (tok, basic)
+        wire_only = [
+            # header whitespace: the line isn't exactly `Name: value`
+            self.req("POST", tok, [("Authorization", basic)], b"", (head.replace(": ", ":  ", 1) + "\r\n").encode()),
+            self.req("POST", tok, [("Authorization", basic)], b"", (head.replace("\r\n", " \r\n", 2) + "\r\n").encode()),
+            # the request line past the target
+            self.req("POST", tok, [("Authorization", basic)], b"",
+                     (head.replace("HTTP/1.1", "HTTP/1.1 " + fx.KC_TOKEN, 1) + "\r\n").encode()),
+            # a chunk extension and a trailer
+            self.req("POST", tok, [("Authorization", basic)], b"x",
+                     (head + "Transfer-Encoding: chunked\r\n\r\n1;e=%s\r\nx\r\n0\r\n\r\n" % fx.KC_TOKEN).encode()),
+            self.req("POST", tok, [("Authorization", basic)], b"x",
+                     (head + "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nT: %s\r\n\r\n" % fx.KC_TOKEN).encode()),
+        ]
+        for q in wire_only:
+            self.assertEqual(r.scan_request("keycloak", q, sid, forms), [], q.wire)
+            self.assertTrue(r.scan_wire("keycloak", {"requests": [q], "leftover": b""}, sid, forms), q.wire)
+        # bytes left at the close (an aborted request, anything after)
+        q = ok[0][1]
+        self.assertTrue(r.scan_wire("keycloak", {"requests": [q], "leftover": ("GET /?" + fx.KC_TOKEN).encode()},
+                                    sid, forms))
+        self.assertTrue(r.scan_wire("keycloak", {"requests": [], "leftover": q.wire}, sid, forms))
 
     def test_proxy_scenarios_prebind_the_fixture_uuids_and_ssh_keys(self):
         r = self.rp
@@ -817,7 +916,9 @@ class RunUnitTest(unittest.TestCase):
         base = dict(PIN_404)
         for bad in (dict(base, scenario="deny"), dict(base, step="missing$"), dict(base, step="^missing\\$"),
                     dict(base, rust={"body": "x"}), dict(base, rust={"status": 399}),
-                    dict(base, rust={"status": "404"}), dict(base, scenario="^(unclosed$")):
+                    dict(base, rust={"status": "404"}), dict(base, scenario="^(unclosed$"),
+                    dict(base, scenario="^deny|.*$"), dict(base, step="^missing|other$"),
+                    dict(base, scenario="^(?:deny)|x$")):
             with tempfile.TemporaryDirectory() as d:
                 Path(d, "harness.json").write_text(json.dumps({"pins": [bad]}))
                 with self.assertRaises(self.rp.HarnessError, msg=bad):
@@ -825,6 +926,16 @@ class RunUnitTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "harness.json").write_text(json.dumps({"pins": [base]}))
             self.assertEqual(len(self.rp.load_pins(d)), 1)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "harness.json").write_text(json.dumps({"pins": [dict(base, scenario="^(deny|refuse)$")]}))
+            self.assertEqual(len(self.rp.load_pins(d)), 1)
+
+    def test_find_pin_matches_the_whole_name(self):
+        pin = dict(PIN_404, scenario="^deny$", step="^missing$", may_differ=["body"], go=None, rust={"status": 404})
+        go = rust = {"status": 404, "_final_body": "", "end": "eof", "_final_framing": "", "logs": []}
+        self.assertIs(self.rp.find_pin([pin], "deny", "missing", ["body"], go, rust), pin)
+        self.assertIsNone(self.rp.find_pin([pin], "deny\n", "missing", ["body"], go, rust))
+        self.assertIsNone(self.rp.find_pin([pin], "deny", "missing\n", ["body"], go, rust))
 
 
 MERGE = HERE.parents[1] / ".github" / "ci" / "enroll-diff-merge.py"
@@ -902,21 +1013,141 @@ class MergeUnitTest(unittest.TestCase):
         with self.assertRaises(self.m.MergeError):
             self.m.merge(legs)
 
+    def reports(self, legs):
+        return [{"run_id": leg["run_id"], "seed": leg["seed"], "shard": dict(leg["shard"]),
+                 "counts": dict(leg["counts"]), "scenarios": [{"name": x["name"]} for x in leg["scenarios"]]}
+                for leg in legs]
+
+    def write_legs(self, d, legs, reports=None):
+        import gzip
+        args = []
+        for i, leg in enumerate(legs):
+            p = Path(d, "leg%d.json.gz" % i)
+            p.write_bytes(gzip.compress(json.dumps(leg).encode()))
+            args.append(str(p))
+        for i, r in enumerate(self.reports(legs) if reports is None else reports):
+            p = Path(d, "report%d.json" % i)
+            p.write_text(json.dumps(r))
+            args += ["--report", str(p)]
+        return args
+
     def test_files_round_trip_gzipped(self):
         import gzip
         with tempfile.TemporaryDirectory() as d:
-            paths = []
-            for i, leg in enumerate(self.legs()):
-                p = Path(d, "leg%d.json.gz" % i)
-                p.write_bytes(gzip.compress(json.dumps(leg).encode()))
-                paths.append(str(p))
+            args = self.write_legs(d, self.legs())
             out = Path(d, "full.json.gz")
             rep = Path(d, "report.json")
-            code = self.m.main(["--out", str(out), "--report-out", str(rep)] + paths)
+            code = self.m.main(["--out", str(out), "--report-out", str(rep)] + args)
             self.assertEqual(code, 0)
             doc = json.loads(gzip.decompress(out.read_bytes()))
             self.assertEqual(doc["counts"]["scenarios"], 5)
-            self.assertEqual(self.m.main(["--out", str(out), "--report-out", str(rep)] + paths[:1]), 1)
+            self.assertEqual(len(json.loads(rep.read_text())["legs"]), 2)
+            out.unlink()
+            self.assertEqual(self.m.main(["--out", str(out)] + args[:1]), 1)
+            self.assertFalse(out.exists())
+
+    def test_export_cap_is_diff_fixed_s(self):
+        """MERGE_CAP must equal diff_fixed.rs's EXPORT_CAP."""
+        src = (HERE.parent.parent / "enroll/tests/diff_fixed.rs").read_text()
+        self.assertIn("const EXPORT_CAP: u64 = 512 * 1024 * 1024;", src)
+        self.assertEqual(self.m.CAP, 512 * 1024 * 1024)
+
+    def test_a_gz_bomb_or_a_big_file_past_the_cap_fails(self):
+        import gzip
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(self.m, "CAP", 4096):
+            bomb = Path(d, "bomb.json.gz")
+            bomb.write_bytes(gzip.compress(b" " * 100000 + b"{}"))
+            self.assertLess(bomb.stat().st_size, 4096)
+            with self.assertRaisesRegex(self.m.MergeError, "cap"):
+                self.m.load(bomb)
+            big = Path(d, "big.json")
+            big.write_bytes(b" " * 5000 + b"{}")
+            with self.assertRaisesRegex(self.m.MergeError, "cap"):
+                self.m.load(big)
+            args = self.write_legs(d, self.legs())
+            self.assertEqual(self.m.main(["--out", str(Path(d, "o.json.gz"))] + [str(bomb)] + args[1:2]), 1)
+
+    def test_a_merged_export_past_the_cap_fails_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            args = self.write_legs(d, self.legs(), reports=[])
+            out = Path(d, "full.json.gz")
+            doc = self.m.merge(self.legs())
+            size = len(self.m.dump(doc))
+            with mock.patch.object(self.m, "CAP", size - 1):
+                with self.assertRaisesRegex(self.m.MergeError, "over the .* cap"):
+                    self.m.dump(doc)
+                self.assertEqual(self.m.main(["--out", str(out)] + args), 1)
+            self.assertFalse(out.exists())
+            with mock.patch.object(self.m, "CAP", size):
+                self.assertEqual(self.m.main(["--out", str(out)] + args), 0)
+
+    def test_a_leg_reporting_failures_fails(self):
+        for k in ("failed_steps", "failed_scenarios"):
+            legs = self.legs()
+            legs[1]["counts"][k] = 1
+            with self.assertRaisesRegex(self.m.MergeError, k, msg=k):
+                self.m.merge(legs)
+        legs = self.legs()
+        legs[0]["counts"]["allow"] = 1
+        with self.assertRaisesRegex(self.m.MergeError, "allow"):
+            self.m.merge(legs)
+
+    def test_a_bad_version_fails(self):
+        for v in (2, "1", True, None):
+            legs = self.legs()
+            for leg in legs:
+                leg["version"] = v
+            with self.assertRaisesRegex(self.m.MergeError, "version", msg=repr(v)):
+                self.m.merge(legs)
+
+    def test_a_non_object_leg_or_bad_types_fail_by_name(self):
+        def bad(f):
+            legs = self.legs()
+            f(legs)
+            return legs
+        cases = [
+            lambda l: l.__setitem__(0, []),
+            lambda l: l.__setitem__(0, "leg"),
+            lambda l: l[0].__setitem__("scenarios", {}),
+            lambda l: l[0]["scenarios"].__setitem__(0, ["a"]),
+            lambda l: l[0]["scenarios"][0].__setitem__("name", 7),
+            lambda l: l[0].__setitem__("steps", "x"),
+            lambda l: l[0]["steps"].__setitem__(0, 3),
+            lambda l: l[0].__setitem__("counts", []),
+            lambda l: l[0]["counts"].__setitem__("accepted", []),
+            lambda l: l[0]["counts"].__setitem__("accepted", {"p": "1"}),
+            lambda l: l[0]["counts"].__setitem__("steps", True),
+            lambda l: l[0].__setitem__("shard", []),
+            lambda l: l[0]["shard"].__setitem__("index", True),
+            lambda l: l[0]["shard"].__setitem__("count", "2"),
+            lambda l: l[0]["shard"].__setitem__("corpus_sha256", 5),
+        ]
+        for i, f in enumerate(cases):
+            with self.assertRaises(self.m.MergeError, msg=i):
+                self.m.merge(bad(f))
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "list.json")
+            p.write_text("[]")
+            self.assertEqual(self.m.main(["--out", str(Path(d, "o.json"))] + [str(p)]), 1)
+
+    def test_reports_one_per_leg_of_the_same_run(self):
+        legs = self.legs()
+        doc = self.m.merge(legs)
+        self.m.merge_reports(self.reports(legs), doc)
+        for name, f in (("missing", lambda r: r.pop()), ("duplicate", lambda r: r.__setitem__(1, r[0])),
+                        ("run_id", lambda r: r[1].__setitem__("run_id", "r2")),
+                        ("seed", lambda r: r[0].__setitem__("seed", "6")),
+                        ("not an object", lambda r: r.__setitem__(0, [])),
+                        ("extra", lambda r: r.append(dict(r[0])))):
+            reps = self.reports(legs)
+            f(reps)
+            with self.assertRaises(self.m.MergeError, msg=name):
+                self.m.merge_reports(reps, doc)
+        with tempfile.TemporaryDirectory() as d:
+            args = self.write_legs(d, legs, reports=self.reports(legs)[:1])
+            self.assertEqual(self.m.main(["--out", str(Path(d, "o.json")), "--report-out", str(Path(d, "r.json"))]
+                                         + args), 1)
+            self.assertFalse(Path(d, "o.json").exists())
 
 
 class ExchangeUnitTest(unittest.TestCase):

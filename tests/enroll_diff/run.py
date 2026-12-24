@@ -204,9 +204,10 @@ EXPECTED_CREDENTIALS = (
     # The admin API calls carry the token the fake's token endpoint issued.
     ("keycloak", None, re.compile(r"^/admin/realms/portcullis/users(?:[/?]|$)"), "header:Authorization",
      lambda sid: "Bearer " + fx.KC_TOKEN),
-    # Vault's AppRole login: this side's own secret-id (proxy: its dev
-    # Vault's, which is in the scan forms; script: "secret").
-    ("vault", "PUT", re.compile(r"^/v1/auth/[^/?]+/login$"), "json:secret_id", lambda sid: sid),
+    # Vault's AppRole login (the one auth mount, scenarios.py): this side's
+    # own secret-id (proxy: its dev Vault's, which is in the scan forms;
+    # script: "secret").
+    ("vault", "PUT", re.compile(r"^/v1/auth/approle/login$"), "json:secret_id", lambda sid: sid),
 )
 # The LDAP fake keeps records, not bytes: its bind records the password as
 # booleans only, so LDAP_PW (sent in every bind) is never in what is scanned.
@@ -244,6 +245,55 @@ def scan_request(fake, req, sid, forms):
                 body = body.replace(lit, '"%s":""' % name, 1)
     text = "%s %s\r\n%s\r\n\r\n%s" % (req.method, req.target, "".join("%s: %s\r\n" % kv for kv in headers), body)
     return fx.scan(text.encode("latin-1", "replace"), forms)
+
+
+def expected_literals(fake, req, sid):
+    """The exact wire bytes of each EXPECTED_CREDENTIALS entry at its one
+    place in req (what scan_request removes), when the request carries it
+    there exactly: the header line `Name: value` (one space, nothing
+    else), the form pair as sent, the JSON member as sent."""
+    out = []
+    path = req.target.split("?", 1)[0]
+    for f, method, rx, place, value in EXPECTED_CREDENTIALS:
+        if f != fake or (method and req.method != method) or not rx.match(path):
+            continue
+        want = value(sid)
+        kind, _, name = place.partition(":")
+        if kind == "header":
+            if [v for k, v in req.headers if k.lower() == name.lower()] != [want]:
+                continue
+            head = req.wire.split(b"\r\n\r\n", 1)[0].split(b"\r\n")[1:]
+            lines = [l for l in head if l.split(b":", 1)[0].lower() == name.lower().encode()]
+            if len(lines) == 1 and lines[0].split(b":", 1)[1] == b" " + want.encode("latin-1"):
+                out.append(b"\r\n" + lines[0] + b"\r\n")
+        elif kind == "form":
+            pairs = [x for x in req.body.decode("latin-1").split("&") if x.split("=", 1)[0] == name]
+            if len(pairs) == 1 and urllib.parse.unquote_plus(pairs[0].split("=", 1)[-1]) == want:
+                out.append(pairs[0].encode("latin-1"))
+        elif kind == "json":
+            lit = ('"%s":%s' % (name, json.dumps(want))).encode()
+            try:
+                doc = json.loads(req.body)
+            except ValueError:
+                doc = None
+            if isinstance(doc, dict) and doc.get(name) == want and req.body.count(lit) == 1:
+                out.append(lit)
+    return out
+
+
+def scan_wire(fake, conn, sid, forms):
+    """The secret forms in one connection's bytes as received (HttpFake
+    take_wire: each request's exact bytes, then the leftover at the close),
+    less each expected credential's exact bytes (expected_literals) when
+    they occur once in that request."""
+    for req in conn["requests"]:
+        w = req.wire
+        for lit in expected_literals(fake, req, sid):
+            if w.count(lit) == 1:
+                w = w.replace(lit, b"\r\n" if lit.startswith(b"\r\n") else b"", 1)
+        if fx.scan(w, forms):
+            return True
+    return bool(fx.scan(conn["leftover"], forms))
 
 
 # --- output with the secret scan -------------------------------------------
@@ -921,6 +971,9 @@ class World:
         self.vault.take()
         self.ldap.take()
         self.kc.take()
+        # A connection of a side that could not finish (its run failed).
+        self.vault.take_wire(wait=2.0)
+        self.kc.take_wire(wait=2.0)
 
 
 def settle(world, proc, min_s=DEFAULT_SETTLE, max_s=3.0):
@@ -1178,6 +1231,13 @@ def run_side(binary, side, scen, ctx):
             hit = scan_request(fake, item, secret_id, forms)
         if hit:
             leaks.append("%s request of step %s" % (fake, where[0]))
+
+    def scan_wires(wait=0.0):
+        # Every ended connection's bytes as received (the raw scan).
+        for fake, f in (("vault", world.vault), ("keycloak", world.kc)):
+            for conn in f.take_wire(wait):
+                if scan_wire(fake, conn, secret_id, forms):
+                    leaks.append("%s wire bytes (step %s)" % (fake, where[0]))
     proc = None
     try:
         fx.write_fixture_files(work, role_id, secret_id, scen.get("files"))
@@ -1204,6 +1264,7 @@ def run_side(binary, side, scen, ctx):
         start = {"name": "start", "kind": "start", "state": state, "status": 0,
                  "transcripts": transcripts(world, binder, conns, vraw, scan, vcl), "vault_raw": vraw,
                  "logs": norm_logs(proc.new_err(), binder)}
+        scan_wires()
         if binder.vault_times:
             start["vault_cl_exact"] = vcl
         start["shapes"], start["vtimes"] = binder.take_shapes(), binder.take_vtimes()
@@ -1251,6 +1312,7 @@ def run_side(binary, side, scen, ctx):
                 # checks each occurrence exactly).
                 r["id_tokens"] = [fx.sha(m.group(2)) for m in JSON_FIELD_RE.finditer(a.raw.decode("latin-1"))
                                   if m.group(1) == "id_token" and m.group(2)]
+            scan_wires()
             if binder.vault_times:
                 r["vault_cl_exact"] = vcl
             r["logs"] = norm_logs(proc.new_err(), binder)
@@ -1270,6 +1332,7 @@ def run_side(binary, side, scen, ctx):
         stop = {"name": "stop", "kind": "stop", "status": 0, "exit": code,
                 "transcripts": transcripts(world, binder, conns, vraw, scan, vcl), "vault_raw": vraw,
                 "logs": norm_logs(bytes(tail), binder)}
+        scan_wires(wait=5.0)
         if binder.vault_times:
             stop["vault_cl_exact"] = vcl
         stop["shapes"], stop["vtimes"] = binder.take_shapes(), binder.take_vtimes()
@@ -1432,7 +1495,7 @@ def side_matches(want, c):
 
 def find_pin(pins, scen, step, diffs, go, rust):
     for p in pins:
-        if not re.search(p["scenario"], scen) or not re.search(p["step"], step):
+        if not re.fullmatch(p["scenario"], scen) or not re.fullmatch(p["step"], step):
             continue
         if not set(diffs) <= set(p["may_differ"]):
             continue
@@ -1492,6 +1555,20 @@ def describe(diffs, go_r, rust_r):
     return ", ".join(parts)
 
 
+def anchored_whole(rx):
+    """^ and $ anchor the whole pattern: its top level starts at the
+    beginning and ends at the end, no top-level alternation (`^a|b$`
+    parses as one BRANCH, `^(a|b)$` as AT, SUBPATTERN, AT)."""
+    try:
+        import re._parser as sre  # 3.11+
+        from re._constants import AT, AT_BEGINNING, AT_END
+    except ImportError:  # pragma: no cover: older Pythons
+        import sre_parse as sre
+        from sre_constants import AT, AT_BEGINNING, AT_END
+    t = list(sre.parse(rx))
+    return len(t) >= 2 and t[0] == (AT, AT_BEGINNING) and t[-1] == (AT, AT_END)
+
+
 def load_pins(path):
     if not path:
         return []
@@ -1519,6 +1596,8 @@ def load_pins(path):
                 re.compile(rx)
             except re.error as e:
                 raise HarnessError("pin %s: %s: %s" % (pin["id"], k, e))
+            if not anchored_whole(rx):
+                raise HarnessError("pin %s: %s %r is not anchored as a whole (a top-level | ?)" % (pin["id"], k, rx))
         st = (pin.get("rust") or {}).get("status")
         if not (isinstance(st, int) and not isinstance(st, bool) and st >= 400):
             raise HarnessError("pin %s: rust.status must name Rust's refusal (>= 400)" % pin["id"])

@@ -891,6 +891,8 @@ jobs:
           RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       - name: Format check, Clippy, Tests (enroll)
+        env:
+          RUST_CHECK_REQUIRE_TESTS: replay_diff_fixed pinned_names_the_committed_export
         run: bash .github/ci/rust-crate-check.sh enroll
       # The image's build: no test-hooks. The step above lints with them on
       # (--all-targets unifies the dev-dependency's feature into the lib).

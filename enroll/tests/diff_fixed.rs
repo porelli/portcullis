@@ -103,7 +103,8 @@ struct Pinned {
 const PINNED: Option<Pinned> = None;
 
 /// The decompressed export's cap (main's ruling for Task 22): past it the
-/// replay fails, naming the cap.
+/// replay fails, naming the cap. It MUST equal `.github/ci/enroll-diff-merge.py`'s
+/// `CAP` (the merge refuses a bigger export; test_harness.py checks both).
 const EXPORT_CAP: u64 = 512 * 1024 * 1024;
 
 /// The recorded `rust` keys of a step (run.py `export_step`): exactly

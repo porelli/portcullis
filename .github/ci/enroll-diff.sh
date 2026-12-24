@@ -32,6 +32,7 @@ tmp="${RUNNER_TEMP:?}"
 seed="${ENROLL_DIFF_SEED:?}"
 shard="${ENROLL_DIFF_SHARD:?}"
 leg="${shard%%/*}"
+[[ "$leg" =~ ^[1-9][0-9]?$ ]] || { echo "::error::ENROLL_DIFF_SHARD=$shard: the leg is 1..99"; exit 1; }
 report="$PWD/enroll-diff-report-$leg.json"
 export_file="$tmp/enroll-diff-export-$leg.json"
 export_gz="$PWD/enroll-diff-export-$leg.json.gz"
@@ -44,17 +45,19 @@ img=$(grep -oE 'docker\.io/hashicorp/vault:[^ ]+@sha256:[0-9a-f]{64}' docker-com
 (cd enroll && go mod verify && CGO_ENABLED=0 go build -tags diffharness -o "$tmp/enroll-go" .)
 (cd enroll && cargo build --locked --features diffharness --bin enroll && cp target/debug/enroll "$tmp/enroll-rust")
 
-trap 'docker rm -f enroll-diff-vault-go enroll-diff-vault-rust >/dev/null 2>&1 || true' EXIT
-declare -A port=([go]=18211 [rust]=18212)
+# Per leg (the builder may run several legs on one host): the Vaults'
+# names and loopback ports carry the leg number, 18300 + 2 x leg (+1).
+trap 'docker rm -f "enroll-diff-vault-go-$leg" "enroll-diff-vault-rust-$leg" >/dev/null 2>&1 || true' EXIT
+declare -A port=([go]=$((18300 + 2 * leg)) [rust]=$((18301 + 2 * leg)))
 for side in go rust; do
   VAULT_DEV_ROOT_TOKEN_ID=$(openssl rand -hex 16)
   echo "::add-mask::$VAULT_DEV_ROOT_TOKEN_ID"
   export VAULT_DEV_ROOT_TOKEN_ID
-  docker run -d --rm --name "enroll-diff-vault-$side" -p "127.0.0.1:${port[$side]}:8200" --cap-add IPC_LOCK \
+  docker run -d --rm --name "enroll-diff-vault-$side-$leg" -p "127.0.0.1:${port[$side]}:8200" --cap-add IPC_LOCK \
     -e VAULT_DEV_ROOT_TOKEN_ID -e SKIP_SETCAP=1 "$img" server -dev >/dev/null
   for _ in $(seq 60); do curl -fsS "http://127.0.0.1:${port[$side]}/v1/sys/health" >/dev/null 2>&1 && break; sleep 1; done
   VAULT_TOKEN="$VAULT_DEV_ROOT_TOKEN_ID" bash tests/enroll_diff/vault_setup.sh \
-    "enroll-diff-vault-$side" "http://127.0.0.1:${port[$side]}" "$tmp/vault-$side"
+    "enroll-diff-vault-$side-$leg" "http://127.0.0.1:${port[$side]}" "$tmp/vault-$side"
   # run.py scans for it and never prints it; masked in case anything does.
   echo "::add-mask::$(cat "$tmp/vault-$side/secrets/enroll/secret-id")"
   unset VAULT_DEV_ROOT_TOKEN_ID
