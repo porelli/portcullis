@@ -332,8 +332,8 @@ pub async fn serve_with(
 
 /// Go `net.Listen("tcp", addr)` (SO_REUSEADDR, the kernel's backlog cap)
 /// with Go's error text. Go 1.27 asks for MPTCP first on Linux; this is a
-/// plain TCP listener (a recorded transport note).
-fn listen(addr: SocketAddrV4) -> Result<TcpListener, String> {
+/// plain TCP listener (a recorded transport note). Also the status port's.
+pub(crate) fn listen(addr: SocketAddrV4) -> Result<TcpListener, String> {
     let text = addr.to_string();
     let errno = |e: &io::Error| e.raw_os_error().unwrap_or(0);
     let s = TcpSocket::new_v4().map_err(|e| listen_error_text(&text, "socket", errno(&e)))?;

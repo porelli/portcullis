@@ -55,7 +55,7 @@ and starved the real-clock tests in the same file.
 | metrics (main.go:593-602, 701-727, `serveMetrics` main.go:752; edge.New's and link.New's vectors, internal/link/metrics.go's descriptors); client_golang v1.25.0 `Registry` (`Register`, `Gather`, `processMetric`, `checkSuffixCollisions`, `checkMetricConsistency`, `NormalizeMetricFamilies`, `safeCollect`, `MultiError`), `Gatherers`, `CounterVec` / `GaugeVec` / `Gauge` / `NewConstMetric` / `NewDesc`; promhttp `HandlerFor(…, ContinueOnError)`; common v0.74.0 expfmt (`NegotiateAccept`, `FormatType`, `ToEscapingScheme`, `NewEncoder`, `MetricFamilyToText`, `EscapeMetricFamily`); goautoneg `ParseAccept` (Go's `sort.Sort`, `ParseFloat(q, 32)`); gddo `NegotiateContentEncoding`; protobuf-go binary / prototext / compact text of client_model | `metrics` (`Metrics`, `LinkMetrics`, `ServeHooks`, `serve`, `serve_with`, `serve_listener`, `METRICS_TRIES`, `METRICS_RETRY`), `goport::prom` (`Registry`, `Collector`, `Gatherer`, `Gatherers`, `CounterVec`, `GaugeVec`, `Gauge`, `ConstMetric`, `Desc`, `Family`, `handler`; `negotiate`, `expose`, `proto`, `gzip`, `sort` = Go's pdqsort) | `tests/metrics.rs` (`prom_expose_vectors`: 2488 answers — 17 cases' requests with status, header map, write sizes and body, 1500 negotiated Content-Types, 800 Content-Encodings —, `no_go_or_process_series`, `metrics_off_line_after_30_tries`, `metrics_route_only_get_metrics`, `collector_panic_is_an_error_not_a_crash`, `register_refuses_duplicates`); unit tests `negotiate::parse_float32_go_grammar`, `expose::format_float_is_go_g`, `expose::bufio_write_sizes`; vector `prom_expose.json` (`prom_oracle_test.go`) |
 | internal/link/metrics.go: `AgentGatherer` (`Gather`, `scrape`, `tlsConfig`, `getClientCertificate`, `merge` / relabel, the `wg_link_agent_scrape_ok` family, `maxAgentBody` / `maxAgentFamilies` / `maxAgentMetrics`, the 5 s timeout); the parts of Go 1.27.4 it runs: `http.Transport` (one `DisableKeepAlives` GET, no redirects, its `Accept-Encoding` line left out: `DisableCompression`'s request), `http.ReadResponse` / `readTransfer` / the chunked reader / `bufio.Reader`, crypto/tls's client with `x509.Certificate.Verify` and `CertPool.AppendCertsFromPEM`; common v0.74.0 `expfmt.TextParser` (`TextToMetricFamilies`, UTF8Validation) | `link::agent` (`AgentGatherer { link, cert_file, key_file, ca_file, timeout }` implementing `prom::Gatherer`, `AgentLink`, `scrape`, `gather::request_bytes`, `tls::load` (rustls 0.23 / ring, TLS 1.3 only, no resumption, no ALPN), `GoVerifier` = `x509::chain` (a strict DER parser accepting a subset of Go's `ParseCertificate`, Go's path rules, then webpki on exactly that path), `GoClientCert`, `TlsStream`), `goport::http1` (`read_response`, `read_agent_body` (identity bodies only), `BufReader`, `Body`, `Header` indexed by key), `goport::expfmt::parse_text` / `parse_text_limited` (`gather::parse_agent`, `AGENT_LIMITS`), `goport::pkcs8::parse_sec1` (Task 16) | `tests/agent.rs` (`expfmt_parse_vectors`, `agent_response_framing_vectors`, `agent_tls_vectors`, `request_bytes_match_go_transport`, `agent_gather_vectors`, `agent_forgery_vectors`, `agent_metrics_relabelled`, `files_reread_every_gather`, `live_must_be_applied_doc_same_value`, `parser_panic_body_refused`, `gather_on_current_thread_runtime_fails_closed`, `many_labels_parse_in_linear_time`, `agent_label_cap_128`, `caps_checked_while_parsing`, `big_head_reads_in_linear_time`, `header_index_keeps_arrival_order`, `content_encoding_refused`), `tests/agent_alloc.rs` (`capped_parse_peak_memory`); vectors `expfmt_parse.json` (4190 cases), `agent_tls.json` (100 cases), `agent_gather.json` (102 gather cases, 450 framing) from `internal/link/oracle_test.go`; deny-side `accepted/expfmt_help_not_utf8.json` (2), `accepted/agent_body_*.json` (6), `accepted/agent_tls_*.json` (20) |
 | internal/link (the rest), link_role.go | `link` — TODO (Task 15) | |
-| statusport.go | `statusport` — TODO (Task 17) | |
+| statusport.go (`statusPath`, `statusMax`, `statusMaxConns`, `statusDeadline`, `newStatusServer`, `serveStatusPort`, `boundedListener` / `slotConn`, `statusHandler`, `readStatus`) | `statusport` (`STATUS_PATH`, `STATUS_MAX`, `STATUS_MAX_CONNS`, `STATUS_DEADLINE`, `options` = gocompat `ServerOptions` with `max_conns` 4 and `per_conn_deadline` (the bounded listener and its clamp, G-W1), `serve`, `serve_with`, `serve_listener`, `handler`, `read_status`, `StatusReadError`) (section "Status port" below) | `tests/statusport.rs` (`status_endpoint`, `status_port_bounds`, `statusport_vectors`, `fifth_connection_waits_for_a_slot`, `read_status_states`); vector `statusport.json` (97 cases: the request corpus and 17 file states, `statusport_oracle_test.go`); the server's mechanics in gocompat's `http_server_wg.json` "status" / "status_short" cases |
 | `serve`, `build` (main.go) | `serve`, `supervise` — TODO (Task 18) | |
 
 ## Go test → Rust test mapping
@@ -140,8 +140,8 @@ Rust column `TODO` until its task ports it.
 | `TestMainUsage` | `tests/cli.rs::main_usage` (+ `cli_usage_exit_2`, `cli_vectors`, `qr_decodes_to_input`, `genkey_writes_in_place_same_inode`, `keypair_never_logs`) |
 | `TestMetricsAddr` | `tests/config.rs::metrics_addr_rules` (+ `metrics_addr_vectors`, `metrics_bind_probe`) |
 | `TestServeEndToEnd` | TODO |
-| `TestStatusEndpoint` | TODO |
-| `TestStatusPortBounds` | TODO |
+| `TestStatusEndpoint` | `tests/statusport.rs::status_endpoint` (+ `statusport_vectors`, `read_status_states`) |
+| `TestStatusPortBounds` | `tests/statusport.rs::status_port_bounds` (+ `fifth_connection_waits_for_a_slot`) |
 
 ## Noise layer
 
@@ -436,6 +436,51 @@ Go's recorded head with exactly that line removed, SNI
   family (fail closed: `gather_on_current_thread_runtime_fails_closed`).
 - **Gaps.** `TestAgentMetricsRelabelled`'s `wg_link_peer_*` checks wait
   for Task 15's Link collectors.
+
+## Status port (Task 17)
+
+- **Server.** `newStatusServer` + `newBoundedListener` are gocompat's
+  server with `statusport::options(deadline)`: ReadHeaderTimeout 5 s,
+  ReadTimeout 10 s, WriteTimeout 30 s, MaxHeaderBytes 16 KiB, keep-alives
+  off, `max_conns` 4 (the permit is taken before `accept`, as Go's slot
+  before `Listener.Accept`, and released when the connection is closed,
+  `slotConn.Close`) and `per_conn_deadline` (every deadline clamped to
+  the accept time + 30 s, `slotConn.clamp`). No gocompat change: G-W1
+  already had both (Task 3), pinned by `http_server_wg.json`'s "status"
+  and "status_short" cases. `serve` listens with `metrics::listen` (Go's
+  `net.Listen` texts) and logs Go's three lines (`wg: status port: <err>`,
+  `wg: status port on <addr> (GET /v1/status)`, Serve's error). Ending it
+  on shutdown (`srv.Close` on ctx) is the caller's (Task 18).
+- **Handler.** Go's order: `Cache-Control: no-store` always; a method
+  other than `GET` → 405 `method not allowed` with `Allow: GET`; a path
+  other than `/v1/status`, a raw (escaped) path or a query → 404 (an empty
+  `?` passes, as Go's `RawQuery` is empty); then the read: ENOENT → 503
+  `no status yet`, any other failure → 500 `the status can't be read`,
+  else 200 `application/json` with `Content-Length`.
+- **`read_status`.** `open(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`
+  (std adds O_CLOEXEC, as Go), fstat of the opened file (regular only),
+  at most 4 MiB + 1 read. The crate has no libc dependency (none may be
+  added: Cargo.lock) and forbids unsafe, so `O_NOFOLLOW` / `O_NONBLOCK`
+  are the kernel's values per target (Linux x86_64 0o400000 / aarch64
+  0o100000, `O_NONBLOCK` 0o4000; macOS 0x100 / 0x4) and any other target
+  is a `compile_error!`. A wrong value is caught on each host by the
+  vectors' symlink cases and `read_status_states` (a FIFO must not block;
+  the mutation with `O_NOFOLLOW` dropped fails `state_symlink` and
+  `state_symlink_dangling`).
+- **Vector states** (`statusport.json`): absent (the file, its parent), a
+  parent that is a file (ENOTDIR → 500), empty, a document, binary bytes,
+  unreadable (mode 0: the generator needs a non-root user, the Rust replay
+  skips that case as root), a symlink (to a file, dangling, to a
+  directory), a FIFO, a unix socket, a directory, `/dev/null`, and 4 MiB −
+  1 / 4 MiB (200) / 4 MiB + 1 (500); each with GET and HEAD. Bodies over
+  16 KiB are stored as sha256 + length.
+- **Equal throughout.** Every case is byte-equal (Date lines masked) with
+  the same connection end: no deny-side class and no pin.
+- **D24.** The read runs in `spawn_blocking` and the checks before it
+  under `catch_unwind`: a panic answers 500 `internal error\n`, logs `wg:
+  ERROR: request handler panicked (/v1/status)` and counts
+  `wg_panics_total{task="statusport"}` when `serve_with` got the registry
+  (Go's server would close the connection; spec "Panics and hangs").
 
 ## Deny-side classes
 
