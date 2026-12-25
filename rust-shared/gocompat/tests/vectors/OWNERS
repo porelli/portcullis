@@ -46,3 +46,5 @@ json_segmentio.json.gz mcp-gate
 json_jose16.json.gz mcp-gate
 json_stdlib_mcp.json.gz mcp-gate
 gob_page_token.json.gz mcp-gate
+strconv_float.json.gz mcp-gate
+quote.json.gz mcp-gate
