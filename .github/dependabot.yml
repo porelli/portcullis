@@ -92,10 +92,12 @@ updates:
   # client (tests/e2e/vpn-client) the same wireguard-go /
   # gVisor netstack (pseudo-versions that can break on a new Go release: the
   # wg unit tests and e2e-vpn gate the merge): one group moves them together.
+  # /mcp-gate is left out on purpose: the Go gate is frozen while it is ported
+  # to Rust (docs/superpowers/plans/2026-12-25-mcp-gate-rust.md, Task 0) and is
+  # deleted at the cut-over; its Go dependencies get no updates until then.
   - package-ecosystem: gomod
     directories:
       - /domains
-      - /mcp-gate
       - /tests/e2e/mcpclient
       - /wg
       - /tests/e2e/vpn-client
