@@ -834,7 +834,7 @@ jobs:
       # without it; the required tests prove they ran.
       - name: Format check, Clippy, Tests (gocompat)
         env:
-          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors http_server_stream_vectors
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       - name: Format check, Clippy, Tests (forwarder)
         # The start-up vectors' EACCES cases fail instead of skipping.
@@ -888,7 +888,7 @@ jobs:
       # without it; the required tests prove they ran.
       - name: Format check, Clippy, Tests (gocompat)
         env:
-          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors http_server_stream_vectors
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       # The tests replay tests/fixed/diff_fixed.json.gz (38 min locally,
       # waits, not CPU): the step's own budget, the job's above it.
@@ -1013,7 +1013,7 @@ jobs:
       - name: Format check, Clippy, Tests (gocompat)
         timeout-minutes: 15
         env:
-          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors http_server_stream_vectors
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       # group-gate/SECURITY.md's hardening for mcp-gate: clippy -D warnings
       # (with clippy.toml's M26 disallowed methods), [lints] =
