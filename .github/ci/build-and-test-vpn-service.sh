@@ -25,10 +25,11 @@ docker inspect "$WG_CID" | jq -e '.[0] | .Config.User == "10006:10006"
 # wg's image is scratch (the /wg binary alone: no shell, id or stat): its
 # ids come from docker inspect (above: User 10006:10006, GroupAdd 10007 and
 # 10009 only, and no /etc/group in the image to add any), wg_data's modes
-# from a throwaway pinned alpine on wg's volumes, read-only, no network,
-# as wg's own uid (root without capabilities can't search the 2750 dir).
+# from a throwaway pinned alpine on wg_data alone (never wg's key binds),
+# read-only, no network, as wg's own uid (root without capabilities can't
+# search the 2750 dir).
 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --user 10006:10006 --volumes-from "$WG_CID:ro" "$ALPINE" \
+    --user 10006:10006 -v portcullis_wg_data:/data:ro "$ALPINE" \
     stat -c '%a %u %g' /data /data/status.json > /tmp/wg-ids.txt
 [ "$(tr '\n' '|' < /tmp/wg-ids.txt)" = "2750 10006 10001|640 10006 10001|" ] \
   || { echo "FAIL: wg_data modes: $(tr '\n' '|' < /tmp/wg-ids.txt)"; exit 1; }

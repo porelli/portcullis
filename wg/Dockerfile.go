@@ -1,6 +1,6 @@
-# The Go wg, HARNESS ONLY (plan 2026-12-23-rust-wg): the differential
-# harness and the protocol replay (.github/ci/wg-replay.sh) build it to run
-# against the Rust wg. Compose, the chart, the e2e build steps and the
+# The Go wg, HARNESS ONLY (plan 2026-12-23-rust-wg): the protocol replay
+# (.github/ci/wg-replay.sh) builds it to run against the Rust wg; the
+# differential harness runs `go build` on the same sources instead. Compose, the chart, the e2e build steps and the
 # release never use it (they build wg/Dockerfile, the Rust one). Its own
 # ignore file is Dockerfile.go.dockerignore (BuildKit). Deleted in Task 24.
 # golang:1.27.4-alpine3.24
