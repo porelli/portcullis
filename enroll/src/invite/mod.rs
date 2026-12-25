@@ -582,6 +582,7 @@ impl InviteService {
             crate::pages::PageData {
                 user: &inv.user,
                 expires: expires.as_bytes(),
+                authenticator: inv.authenticator,
                 ..Default::default()
             },
         )

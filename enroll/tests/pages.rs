@@ -21,8 +21,10 @@
 //! UTF-8 on both sides) and its headers by `compare_html_headers` (byte
 //! for byte, in order, but the live body's Content-Length and, once
 //! `expected_csp` says so, the invite CSP); the write-size pin is dropped
-//! and the chunk sizes aren't compared (the framing header is: a chunked
-//! recorded answer must be chunked live, a length one length-framed).
+//! and the chunk sizes aren't compared (the framing header is: a length
+//! one must be length-framed live). Since Task 4 the pages are sent whole
+//! (ruling R4), so a recorded chunked page (Go chunked the 112 over 2048
+//! bytes) is compared under ruling R8: `r8_length_framed`.
 
 #[path = "support/html_view.rs"]
 mod html_view;
@@ -243,6 +245,7 @@ fn pages_wire_matches_go() {
         panic!("serve: {e}");
     });
     let mut bad = Vec::new();
+    let mut r8_cases = 0;
     for c in cases() {
         let name = c["name"].as_str().unwrap();
         let status = c["status"].as_u64().unwrap() as u16;
@@ -270,6 +273,10 @@ fn pages_wire_matches_go() {
         }
         let data = data_of(c);
         let csp = expected_csp(data.get("Domain").map(Vec::as_slice).unwrap_or(b""));
+        if want_h.iter().any(|(k, _)| k == "Transfer-Encoding") {
+            r8_cases += 1;
+        }
+        let want_h = r8_length_framed(&want_h);
         for e in html_view::compare_html_answer(
             &want_h,
             &want_body,
@@ -282,6 +289,9 @@ fn pages_wire_matches_go() {
             bad.push(format!("{name}: {e}"));
         }
     }
+    // Go chunked every page over 2048 bytes (pages_byte_identical pins
+    // them): each is compared under R8.
+    assert_eq!(r8_cases, 112, "recorded chunked pages");
     assert!(
         bad.is_empty(),
         "{} of {} differ:\n{}",
@@ -289,6 +299,137 @@ fn pages_wire_matches_go() {
         cases().len(),
         bad[..bad.len().min(10)].join("\n")
     );
+}
+
+/// Ruling R8 (pages.json only; diff_fixed and invite_flow stay strict):
+/// Go chunked a page over 2048 bytes (`… Date, [Connection,]
+/// Transfer-Encoding: chunked`), the restyled pages are sent whole (R4:
+/// `… Date, Content-Length, [Connection]`). Such a recorded head is
+/// compared as the length-framed head Go writes for a short body: the
+/// `Transfer-Encoding: chunked` dropped and a decimal Content-Length put
+/// right after `Date`, which exception 1 then holds to the live body's
+/// length (the body itself is compared de-chunked, by projection). Only
+/// that exact shape is rewritten — exactly one Date, no Content-Length,
+/// exactly one Transfer-Encoding, `chunked`, as the last header —;
+/// anything else is returned unchanged (strict).
+fn r8_length_framed(recorded: &[(String, String)]) -> Vec<(String, String)> {
+    let count = |name: &str| {
+        recorded
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .count()
+    };
+    let shape = count("Date") == 1
+        && count("Content-Length") == 0
+        && count("Transfer-Encoding") == 1
+        && recorded
+            .last()
+            .is_some_and(|(k, v)| k == "Transfer-Encoding" && v == "chunked");
+    if !shape {
+        return recorded.to_vec();
+    }
+    let mut out = Vec::with_capacity(recorded.len());
+    for (k, v) in &recorded[..recorded.len() - 1] {
+        out.push((k.clone(), v.clone()));
+        if k == "Date" {
+            // A decimal: exception 1 compares it with the live length.
+            out.push(("Content-Length".to_string(), "0".to_string()));
+        }
+    }
+    out
+}
+
+#[test]
+fn r8_rule_both_ways() {
+    let h = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+        v.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let base = [
+        ("Cache-Control", "no-store"),
+        ("Content-Type", "text/html; charset=utf-8"),
+        ("Date", "*"),
+    ];
+    let chunked = h(&[
+        &base[..],
+        &[("Connection", "close"), ("Transfer-Encoding", "chunked")],
+    ]
+    .concat());
+    let cmp = |rec: &[(String, String)], got: &[(String, String)], len: usize| {
+        html_view::compare_html_headers(&r8_length_framed(rec), got, len, false, 403, None)
+    };
+    // Recorded chunked ↔ live Content-Length right after Date: exception 1.
+    let live = h(&[
+        &base[..],
+        &[("Content-Length", "4316"), ("Connection", "close")],
+    ]
+    .concat());
+    assert_eq!(cmp(&chunked, &live, 4316), Ok(()));
+    // Without Connection too.
+    let rec = h(&[&base[..], &[("Transfer-Encoding", "chunked")]].concat());
+    let got = h(&[&base[..], &[("Content-Length", "9")]].concat());
+    assert_eq!(cmp(&rec, &got, 9), Ok(()));
+    // The wrong length, the wrong position, still chunked, both: refused.
+    assert!(cmp(&chunked, &live, 4315).is_err());
+    let early = h(&[
+        ("Cache-Control", "no-store"),
+        ("Content-Length", "4316"),
+        ("Content-Type", "text/html; charset=utf-8"),
+        ("Date", "*"),
+        ("Connection", "close"),
+    ]);
+    assert!(cmp(&chunked, &early, 4316).is_err());
+    let late = h(&[
+        &base[..],
+        &[("Connection", "close"), ("Content-Length", "4316")],
+    ]
+    .concat());
+    assert!(cmp(&chunked, &late, 4316).is_err());
+    assert!(cmp(&chunked, &chunked, 4316).is_err(), "live chunked");
+    let both = h(&[
+        &base[..],
+        &[
+            ("Content-Length", "4316"),
+            ("Connection", "close"),
+            ("Transfer-Encoding", "chunked"),
+        ],
+    ]
+    .concat());
+    assert!(cmp(&chunked, &both, 4316).is_err());
+    // A recorded length-framed answer is not touched: live chunked fails.
+    let short = h(&[
+        &base[..],
+        &[("Content-Length", "1306"), ("Connection", "close")],
+    ]
+    .concat());
+    assert_eq!(r8_length_framed(&short), short);
+    assert!(cmp(&short, &chunked, 1306).is_err());
+    // Any other recorded shape stays strict.
+    for odd in [
+        h(&[&base[..], &[("Transfer-Encoding", "gzip, chunked")]].concat()),
+        h(&[
+            &base[..],
+            &[("Transfer-Encoding", "chunked"), ("Connection", "close")],
+        ]
+        .concat()),
+        h(&[
+            &base[..],
+            &[("Content-Length", "5"), ("Transfer-Encoding", "chunked")],
+        ]
+        .concat()),
+        h(&[
+            ("Content-Type", "text/html; charset=utf-8"),
+            ("Transfer-Encoding", "chunked"),
+        ]),
+        h(&[
+            &base[..],
+            &[("Date", "*"), ("Transfer-Encoding", "chunked")],
+        ]
+        .concat()),
+    ] {
+        assert_eq!(r8_length_framed(&odd), odd, "{odd:?}");
+    }
 }
 
 /// The Go call sites (read from invite.go by the oracle) are Rust's: the

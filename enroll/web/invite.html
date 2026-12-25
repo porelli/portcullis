@@ -4,33 +4,40 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark light">
   <title>Portcullis - Set up your passkey</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; line-height: 1.6; }
-    main { max-width: 34rem; margin: 4rem auto; padding: 2rem; background: #1e293b; border-radius: 0.75rem; }
-    h1 { font-size: 1.5rem; color: #f1f5f9; margin-bottom: 1rem; }
-    p { color: #cbd5e1; margin-bottom: 1rem; }
-    .muted { color: #94a3b8; font-size: 0.875rem; }
-    .btn { display: inline-block; padding: 0.7rem 1.6rem; background: #2563eb; color: #fff; border: none; border-radius: 0.4rem; font-size: 1rem; font-weight: 600; cursor: pointer; }
-    .btn:hover { background: #1d4ed8; }
-    .btn:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
-    .error { background: #7f1d1d; color: #fecaca; padding: 1rem; border-radius: 0.5rem; }
-  </style>
+  <link rel="stylesheet" href="/invite/_assets/portcullis-tokens.css">
+  <link rel="stylesheet" href="/invite/_assets/portcullis-base.css">
+  <link rel="stylesheet" href="/invite/_assets/fonts/portcullis-fonts.css">
 </head>
-<body>
-<main>
+<body class="pc-page">
+<header class="pc-top"><span class="pc-brand"><svg class="mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><path class="pc-mark-bars" d="M5 11h22v2H5z M5 17h22v2H5z M9 7h2v14l-1 2.5-1-2.5z M15 4h2v17l-1 2.5-1-2.5z M21 7h2v14l-1 2.5-1-2.5z"/><path class="pc-mark-arch" d="M2 30V16a14 14 0 0 1 28 0v14h-3V16a11 11 0 0 0-22 0v14z"/></svg>{{.Domain}}</span></header>
+<main class="pc-main">
+<section class="pc-card">
 {{if .Error}}
-  <h1>Setup link not usable</h1>
-  <p class="error" role="alert">{{.Error}}</p>
+  <h1 class="pc-title">Setup link not usable</h1>
+  {{if eq .ErrorTone "danger"}}<div class="pc-alert pc-alert--danger" role="alert"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>{{else}}<div class="pc-alert pc-alert--warn" role="status"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>{{end}}<div><p>{{.Error}}</p></div></div>
+{{if .Retry}}
+  <div class="pc-actions"><a class="pc-btn" id="invite-retry" href=""><svg class="ic sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>Try again</a></div>
+{{end}}
 {{else}}
-  <h1>Set up your passkey</h1>
-  <p>Hello <strong>{{.User}}</strong>. Register your security key (YubiKey) or passkey for <strong>{{.Domain}}</strong>: after that you are signed in, and from then on you sign in with one touch of the key.</p>
-  <p class="muted">This link works once and expires {{.Expires}}. Have the key ready; you will be asked to touch it and to set or enter its PIN.</p>
+  <h1 class="pc-title">Set up your passkey</h1>
+  <p>Hello <strong class="pc-mono">{{.User}}</strong>. Register your security key (YubiKey) or passkey for <strong>{{.Domain}}</strong>: after that you are signed in, and from then on you sign in with one touch of the key.</p>
+  <ol class="pc-steps">
+    <li class="cur"><span class="n">1</span><span><b>Register your key</b><span class="pc-sub">A security key (YubiKey) or a passkey: touch it and set or enter its PIN.</span></span></li>
+{{if .Authenticator}}
+    <li><span class="n">2</span><span><b>Add an authenticator app</b><span class="pc-sub">Scan a code with an app on your phone.</span></span></li>
+    <li><span class="n">3</span><span><b>You’re signed in</b><span class="pc-sub">From then on you sign in with one touch of the key.</span></span></li>
+{{else}}
+    <li><span class="n">2</span><span><b>You’re signed in</b><span class="pc-sub">From then on you sign in with one touch of the key.</span></span></li>
+{{end}}
+  </ol>
+  <p class="pc-sub">This link works once and expires <span class="pc-mono">{{.Expires}}</span>. Have the key ready; you will be asked to touch it and to set or enter its PIN.</p>
   <form method="post">
-    <button class="btn" type="submit" id="invite-continue" autofocus>Register my key</button>
+    <div class="pc-actions"><button class="pc-btn pc-btn--primary" type="submit" id="invite-continue" autofocus><svg class="ic sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>Register my key</button></div>
   </form>
 {{end}}
+</section>
 </main>
 </body>
 </html>

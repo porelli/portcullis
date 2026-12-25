@@ -1691,27 +1691,30 @@ fn invite_csp_fails_closed() {
 /// API's JSON and redeem's redirect carry no CSP (the asset: tests/assets.rs).
 #[test]
 fn non_html_answers_have_no_csp() {
+    // Counted by name: an empty CSP header would still be a header.
+    let csps = |w: &Resp| {
+        w.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Security-Policy"))
+            .count()
+    };
     let t = harness();
     let w = t.token_req(TEST_SECRET, VERIFIER, "nope");
     assert_eq!(w.code, 400);
-    assert_eq!(w.header("Content-Security-Policy"), "", "token");
+    assert_eq!(csps(&w), 0, "token");
     let w = t.do_(L::Internal, "GET", "/oidc/jwks", "", &[]);
     assert_eq!(w.code, 200);
-    assert_eq!(w.header("Content-Security-Policy"), "", "jwks");
+    assert_eq!(csps(&w), 0, "jwks");
     let w = t.api_create(false, "alice", &hub_auth());
     assert_eq!(w.code, 201);
-    assert_eq!(w.header("Content-Security-Policy"), "", "internal/invites");
+    assert_eq!(csps(&w), 0, "internal/invites");
     let w = t.api_create(false, "alice", "");
     assert_eq!(w.code, 401);
-    assert_eq!(
-        w.header("Content-Security-Policy"),
-        "",
-        "internal/invites 401"
-    );
+    assert_eq!(csps(&w), 0, "internal/invites 401");
     let tok = t.mint("alice");
     let w = t.redeem(&tok);
     assert_eq!(w.code, 303);
-    assert_eq!(w.header("Content-Security-Policy"), "", "redeem redirect");
+    assert_eq!(csps(&w), 0, "redeem redirect");
 }
 
 /// Ruling R2: a limited IP's 429 on show, redeem and authorize is today's
@@ -2210,6 +2213,287 @@ fn invite_page_renders_from_the_go_template() {
     let v = html_view::project(&body);
     assert!(v.text.iter().any(|t| t == "x"), "{:?}", v.text);
     assert_eq!(writes.iter().sum::<usize>(), body.len());
+}
+
+// ── the restyled pages (Plan 10c Task 4) ───────────────────────────────
+
+/// A show page's invite, put in the state directly (any user name, with
+/// or without the authenticator step); its token.
+fn put_invite(t: &T, user: &[u8], authenticator: bool) -> String {
+    let exp = *t.now.lock().unwrap() + Duration::from_secs(3600);
+    let tok = t.svc.random_token(32).unwrap().to_string();
+    let k = t.svc.hash_key(tok.as_bytes());
+    t.svc.with_state(|s: &mut State| {
+        s.invites.insert(
+            k,
+            Invite {
+                user: user.to_vec(),
+                landing: b"https://example.org/".to_vec(),
+                expires: exp,
+                api_created: true,
+                authenticator,
+            },
+        )
+    });
+    tok
+}
+
+/// Every HTML page enroll answers, from a live server: the landing with
+/// two and with three steps, and each refusal page. (name, answer, token
+/// of the request — none for the gone page's made-up one).
+fn every_page(t: &T) -> Vec<(&'static str, Resp, String)> {
+    let mut out = Vec::new();
+    let tok = put_invite(t, b"alice", false);
+    out.push(("landing", t.show(&tok), tok));
+    let tok = put_invite(t, b"alice", true);
+    out.push(("landing+app", t.show(&tok), tok));
+    let gone = "A".repeat(43);
+    out.push(("gone", t.show(&gone), gone));
+    let tok = put_invite(t, b"alice", false);
+    t.set_groups(Box::new(|_| Ok(vec![b"lldap_admin".to_vec()])));
+    out.push(("admin", t.redeem(&tok), tok));
+    t.set_groups(Box::new(|_| Ok(vec![])));
+    let tok = put_invite(t, b"a;b", false);
+    out.push(("not eligible", t.redeem(&tok), tok));
+    let tok = put_invite(t, b"alice", false);
+    t.set_groups(Box::new(|_| Err(LdapError::Other(b"ldap down".to_vec()))));
+    out.push(("directory down", t.redeem(&tok), tok));
+    t.set_groups(default_groups());
+    t.kc.passkey_fail.store(true, Ordering::SeqCst);
+    let tok = put_invite(t, b"alice", false);
+    out.push(("keycloak down", t.redeem(&tok), tok));
+    t.kc.passkey_fail.store(false, Ordering::SeqCst);
+    out
+}
+
+/// The `<li` elements inside `ol.pc-steps`, and the page's text.
+fn steps_of(body: &str) -> (usize, String) {
+    let (_, rest) = body
+        .split_once("<ol class=\"pc-steps\">")
+        .expect("ol.pc-steps");
+    let (ol, _) = rest.split_once("</ol>").expect("</ol>");
+    (ol.matches("<li").count(), ol.to_string())
+}
+
+/// TestInviteLandingSteps: without the authenticator step the landing
+/// shows two steps numbered 1–2, with it three (1–3) and "Add an
+/// authenticator app" second.
+#[test]
+fn invite_landing_steps() {
+    let t = harness();
+    let w = t.show(&put_invite(&t, b"alice", false));
+    assert_eq!(w.code, 200);
+    let (n, ol) = steps_of(&w.body_str());
+    assert_eq!(n, 2, "{ol}");
+    assert!(!ol.contains("Add an authenticator app"), "{ol}");
+    assert!(ol.contains("<span class=\"n\">1</span>") && ol.contains("<span class=\"n\">2</span>"));
+    assert!(!ol.contains("<span class=\"n\">3</span>"), "{ol}");
+    let w = t.show(&put_invite(&t, b"alice", true));
+    assert_eq!(w.code, 200);
+    let (n, ol) = steps_of(&w.body_str());
+    assert_eq!(n, 3, "{ol}");
+    let at = |s: &str| ol.find(s).unwrap_or_else(|| panic!("{s} in {ol}"));
+    assert!(at("Register your key") < at("Add an authenticator app"));
+    assert!(at("Add an authenticator app") < at("You\u{2019}re signed in"));
+    for i in 1..=3 {
+        assert!(
+            ol.contains(&format!("<span class=\"n\">{i}</span>")),
+            "{ol}"
+        );
+    }
+    assert_eq!(ol.matches("<li class=\"cur\">").count(), 1, "{ol}");
+}
+
+/// TestInvitePageKeepsHooks: the landing's form posts to the same URL
+/// (method post, no action), its button is #invite-continue with
+/// autofocus, as before the restyle.
+#[test]
+fn invite_page_keeps_hooks() {
+    let t = harness();
+    for auth in [false, true] {
+        let w = t.show(&put_invite(&t, b"alice", auth));
+        let b = w.body_str();
+        assert_eq!(b.matches("<form ").count(), 1, "{b}");
+        let (_, form) = b.split_once("<form ").unwrap();
+        let (form_tag, _) = form.split_once('>').unwrap();
+        assert_eq!(form_tag, "method=\"post\"", "no action attribute");
+        assert_eq!(b.matches("id=\"invite-continue\"").count(), 1);
+        let v = html_view::project(&w.body);
+        assert_eq!(v.autofocus, ["invite-continue"]);
+        assert_eq!(v.forms.len(), 1);
+        assert_eq!(
+            (v.forms[0].action.as_str(), v.forms[0].method.as_str()),
+            ("", "post")
+        );
+        assert!(
+            b.contains("<button class=\"pc-btn pc-btn--primary\" type=\"submit\" id=\"invite-continue\" autofocus>"),
+            "{b}"
+        );
+    }
+}
+
+/// TestInvitePageNoInlineStyleOrScript, and the head every page keeps: no
+/// `<style`, `style=`, `<script`, `on…=` handler or `javascript:`; the
+/// referrer and colour-scheme metas; exactly the three shared sheets
+/// under /invite/_assets/ and no other external URL; never the token.
+#[test]
+fn invite_pages_have_no_inline_style_or_script() {
+    let t = harness();
+    let pages = every_page(&t);
+    assert_eq!(pages.len(), 7);
+    let on_attr = enroll::gocompat::regexp::Pattern::new(r"(?i)\son[a-z]+\s*=").unwrap();
+    for (name, w, tok) in &pages {
+        let b = w.body_str();
+        let low = b.to_ascii_lowercase();
+        assert!(w.header("Content-Type").starts_with("text/html"), "{name}");
+        for bad in ["<style", "style=", "<script", "javascript:"] {
+            assert!(!low.contains(bad), "{name}: {bad}");
+        }
+        assert!(!on_attr.is_match(b.as_bytes()), "{name}: an on…= attribute");
+        assert!(
+            b.contains("<meta name=\"referrer\" content=\"no-referrer\">"),
+            "{name}"
+        );
+        assert!(
+            b.contains("<meta name=\"color-scheme\" content=\"dark light\">"),
+            "{name}"
+        );
+        let links: Vec<&str> = b
+            .match_indices("<link ")
+            .map(|(i, _)| &b[i..i + b[i..].find('>').unwrap()])
+            .collect();
+        assert_eq!(
+            links,
+            [
+                "<link rel=\"stylesheet\" href=\"/invite/_assets/portcullis-tokens.css\"",
+                "<link rel=\"stylesheet\" href=\"/invite/_assets/portcullis-base.css\"",
+                "<link rel=\"stylesheet\" href=\"/invite/_assets/fonts/portcullis-fonts.css\"",
+            ],
+            "{name}"
+        );
+        // No URL but the sheets and the SVG namespace (never fetched).
+        for scheme in ["http:", "https:", "//"] {
+            let n = b.matches(scheme).count();
+            let ns = b.matches("http://www.w3.org/2000/svg").count();
+            let allowed = if scheme == "http:" || scheme == "//" {
+                ns
+            } else {
+                0
+            };
+            assert_eq!(n, allowed, "{name}: {scheme}");
+        }
+        assert!(!b.contains(tok.as_str()), "{name}: the token in the body");
+        assert!(!b.contains("{{"), "{name}");
+    }
+}
+
+/// TestInvitePageEscapes: a user name with `<b>"'&` is escaped in the
+/// greeting and nowhere raw.
+#[test]
+fn invite_page_escapes() {
+    let t = harness();
+    let user = b"<b>\"'&x";
+    let w = t.show(&put_invite(&t, user, false));
+    assert_eq!(w.code, 200);
+    let b = w.body_str();
+    assert!(!b.contains("<b>\"'&x"), "raw user name");
+    assert!(!b.contains("<b>\""));
+    assert!(
+        b.contains("Hello <strong class=\"pc-mono\">&lt;b&gt;&#34;&#39;&amp;x</strong>."),
+        "{b}"
+    );
+    assert_eq!(
+        b.matches("&lt;b&gt;&#34;&#39;&amp;x").count(),
+        1,
+        "only the greeting"
+    );
+    let v = html_view::project(&w.body);
+    assert!(
+        v.text
+            .iter()
+            .any(|r| r.starts_with("Hello <b>\"'&x. Register")),
+        "{:?}",
+        v.text
+    );
+}
+
+/// The refusal table (Plan 10c Task 3/4): gone, administrator and not
+/// eligible are danger alerts (role alert) without "Try again"; the two
+/// 503s are warn alerts (role status) with #invite-retry → `href=""`.
+#[test]
+fn invite_refusal_tone_and_retry() {
+    let t = harness();
+    let want = [
+        ("gone", 404, "danger", "alert", false),
+        ("admin", 403, "danger", "alert", false),
+        ("not eligible", 403, "danger", "alert", false),
+        ("directory down", 503, "warn", "status", true),
+        ("keycloak down", 503, "warn", "status", true),
+    ];
+    let pages = every_page(&t);
+    for (name, code, tone, role, retry) in want {
+        let (_, w, _) = pages.iter().find(|(n, _, _)| *n == name).unwrap();
+        let b = w.body_str();
+        assert_eq!(w.code, code, "{name}");
+        assert_page_headers(w, name);
+        assert_eq!(b.matches("class=\"pc-alert ").count(), 1, "{name}");
+        assert!(
+            b.contains(&format!(
+                "<div class=\"pc-alert pc-alert--{tone}\" role=\"{role}\">"
+            )),
+            "{name}: {b}"
+        );
+        assert_eq!(b.contains("id=\"invite-retry\""), retry, "{name}");
+        if retry {
+            assert!(
+                b.contains(
+                    "<div class=\"pc-actions\"><a class=\"pc-btn\" id=\"invite-retry\" href=\"\">"
+                ),
+                "{name}: {b}"
+            );
+            assert!(b.contains("Try again</a>"), "{name}");
+        }
+        assert!(
+            b.contains("<h1 class=\"pc-title\">Setup link not usable</h1>"),
+            "{name}"
+        );
+    }
+    for name in ["landing", "landing+app"] {
+        let (_, w, _) = pages.iter().find(|(n, _, _)| *n == name).unwrap();
+        assert_page_headers(w, name);
+        assert!(!w.body_str().contains("pc-alert"), "{name}");
+        assert!(!w.body_str().contains("invite-retry"), "{name}");
+    }
+}
+
+/// Ruling R4: every page, whatever its size (the landings are over 2048
+/// bytes now; a long user name makes one far bigger), is length-framed
+/// with Content-Length where Go's server puts a computed one (right after
+/// Date), never chunked.
+#[test]
+fn invite_pages_are_length_framed() {
+    let t = harness();
+    let mut pages = every_page(&t);
+    let tok = put_invite(&t, "x".repeat(6000).as_bytes(), true);
+    pages.push(("long name", t.show(&tok), tok));
+    for (name, w, _) in pages {
+        if name.starts_with("landing") || name == "long name" {
+            assert!(w.body.len() > 2048, "{name}: {} bytes", w.body.len());
+        }
+        assert_eq!(w.header("Transfer-Encoding"), "", "{name}");
+        assert_eq!(
+            w.header("Content-Length"),
+            w.body.len().to_string(),
+            "{name}"
+        );
+        let names: Vec<&str> = w.headers.iter().map(|(k, _)| k.as_str()).collect();
+        let date = names.iter().position(|n| *n == "Date").unwrap();
+        assert_eq!(
+            names.get(date + 1),
+            Some(&"Content-Length"),
+            "{name}: {names:?}"
+        );
+    }
 }
 
 /// A wire answer's status line, headers and (dechunked) body.
