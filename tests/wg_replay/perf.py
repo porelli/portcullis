@@ -402,7 +402,7 @@ def main(argv=None):
     broken = harness_broken(go)
     doc = {"run_id": args.run_id, "memory": args.memory, "floors": FLOORS, "go": go, "rust": rust,
            "results": results, "misses": miss, "go_failed": go_failure(go), "harness_broken": broken}
-    secrets = R.Secrets(R.secret_raws(ctx.keys))
+    secrets = R.Secrets(R.secret_raws(ctx.keys), ctx.certs)
     text = json.dumps(doc, indent=1, sort_keys=True)
     if secrets.hits(text):
         print("perf.py: a secret in the report", file=sys.stderr)

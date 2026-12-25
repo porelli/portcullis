@@ -58,8 +58,92 @@ def secret_forms(b):
 
 
 def marker_forms():
-    """The marker alone in every form (any RDSECRET<n> that leaks)."""
-    return secret_forms(MARKER)
+    """The marker alone in every form (any RDSECRET<n> that leaks), and
+    its tail past byte 0 (X25519's clamp changes byte 0 of a scalar:
+    "R" & 248 = "P", so a clamped key starts PDSECRET)."""
+    return secret_forms(MARKER) | secret_forms(MARKER[1:])
+
+
+def clamp(b):
+    """A 32-byte WireGuard private key as X25519 uses it (RFC 7748)."""
+    k = bytearray(b)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    return bytes(k)
+
+
+def key_forms(b):
+    """secret_forms of a secret and, for a 32-byte WireGuard key, of its
+    clamped scalar (raw, hex, base64, base64url) and of the part clamping
+    never touches (bytes 1..30).
+
+    The marker itself stays at byte 0 (secret()): moving it would change
+    every key and so every recorded export (they hold the keys' public
+    halves and templated documents), so the clamped forms are added to
+    the scan instead (final review C-I3)."""
+    forms = set(secret_forms(b))
+    if len(b) == 32:
+        forms |= secret_forms(clamp(b))
+        forms |= secret_forms(b[1:31])
+    return forms
+
+
+def _der_len(d, i):
+    """(length, next index) of the DER length at d[i]."""
+    n = d[i]
+    if n < 0x80:
+        return n, i + 1
+    k = n & 0x7F
+    return int.from_bytes(d[i + 1:i + 1 + k], "big"), i + 1 + k
+
+
+def _der_octets(d):
+    """Every OCTET STRING's contents in d, at any depth (constructed
+    SEQUENCE / context tags walked)."""
+    out, i = [], 0
+    while i < len(d):
+        tag = d[i]
+        try:
+            n, j = _der_len(d, i + 1)
+        except IndexError:
+            break
+        body = d[j:j + n]
+        if tag == 0x04:
+            out.append(body)
+            out += _der_octets(body)
+        elif tag & 0x20:
+            out += _der_octets(body)
+        i = j + n
+    return out
+
+
+def tls_key_secrets(pem_text):
+    """The secrets of a PEM key file: each block's DER, every OCTET STRING
+    inside it (PKCS#8's SEC1 ECPrivateKey, Ed25519's seed wrapper) and the
+    raw private scalar (SEC1's 32 / 48 / 66-byte d, Ed25519's 32-byte
+    seed), so a leak of any of them is found, not only a PEM line."""
+    out = []
+    body = None
+    for ln in pem_text.splitlines():
+        if ln.startswith("-----BEGIN"):
+            body = []
+        elif ln.startswith("-----END"):
+            if body is not None:
+                try:
+                    der = base64.b64decode("".join(body))
+                except ValueError:
+                    # Not base64 (its PEM lines are still scanned).
+                    body = None
+                    continue
+                out.append(der)
+                for o in _der_octets(der):
+                    if len(o) >= 16:
+                        out.append(o)
+            body = None
+        elif body is not None:
+            body.append(ln.strip())
+    return out
 
 
 # --- X25519 (RFC 7748) ----------------------------------------------------

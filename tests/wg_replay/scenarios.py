@@ -33,7 +33,13 @@ Steps (the "do" key; client = a client's name):
                                                what came back (hex, or its
                                                length + sha256 past max)
   udp        {client, dst, hex, wait_ms, src}  one datagram: the replies
-  probe      {client, dst, tcp, udp, icmp}     the reachability surface
+  probe      {client, dst, tcp, udp, icmp,     the reachability surface; a
+              expect_no_route}                 probe whose every part had
+                                               no route on the client (dst
+                                               outside its AllowedIPs:
+                                               nothing was sent) is a
+                                               harness error unless
+                                               expect_no_route=True
   dns        {client, qname, type}             vpn-client --dns
   bulk       {client, dst, dir, bytes}         up / down through the edge
                                                (or a CONNECT: link)
@@ -59,6 +65,7 @@ Steps (the "do" key; client = a client's name):
   sleep      {s}
 """
 import copy
+import ipaddress
 
 DOMAIN = "portcullis.test"
 PEOPLE_IP = "10.213.0.1"
@@ -80,9 +87,35 @@ def step(name, do, **kw):
 
 
 def client(name, kind, key, ip, role="people", **kw):
+    """kw: extra_addrs, ipv6, mtu, listen_port, and allowed_ips (the
+    client's own AllowedIPs, replacing its role's default)."""
     c = {"name": name, "kind": kind, "key": key, "ip": ip, "role": role}
     c.update(kw)
     return c
+
+
+def client_allowed_ips(c):
+    """The AllowedIPs (and so the routes) of a client's tunnel."""
+    if c.get("allowed_ips"):
+        return list(c["allowed_ips"])
+    if c.get("role") == "link":
+        return ["10.214.0.0/24", "10.213.0.1/32"]
+    out = ["10.213.0.0/22"]
+    if c.get("ipv6"):
+        out.append("fd00:213::/64")
+    return out
+
+
+def routed(c, dst):
+    """Whether the client's tunnel routes to dst (an address, maybe with a
+    port or in brackets)."""
+    host = dst
+    if host.startswith("["):
+        host = host[1:host.index("]")]
+    elif host.count(":") == 1:
+        host = host.split(":")[0]
+    a = ipaddress.ip_address(host)
+    return any(a in ipaddress.ip_network(n) for n in client_allowed_ips(c))
 
 
 def peer(ip, key, device, expires=None):
@@ -175,20 +208,29 @@ def spoofing():
 
 def reachability_people():
     """Every TCP port on .1 (vpn-client and kernel), a UDP sample and ICMP
-    (kernel), other addresses in the subnet, the link address, IPv6."""
+    (kernel), other addresses in the subnet, the link address (from kh, a
+    hostile kernel client whose own AllowedIPs route the link subnet into
+    the tunnel: from k1 / v1 nothing would be sent), IPv6."""
     clients = [client("v1", "vpnclient", 40, "10.213.0.5"),
-               client("k1", "kernel", 41, "10.213.0.6", ipv6="fd00:213::6")]
-    doc = vpn([peer("10.213.0.5", 40, "v1"), peer("10.213.0.6", 41, "k1")])
+               client("k1", "kernel", 41, "10.213.0.6", ipv6="fd00:213::6"),
+               client("kh", "kernel", 42, "10.213.0.7",
+                      allowed_ips=["10.213.0.0/22", "10.214.0.0/24"])]
+    doc = vpn([peer("10.213.0.5", 40, "v1"), peer("10.213.0.6", 41, "k1"), peer("10.213.0.7", 42, "kh")])
     few = "22,53,80,443,9100,51820"
     steps = [
         step("hs_k1", "handshake", client="k1", wait_ms=12000),
+        step("hs_kh", "handshake", client="kh", wait_ms=12000),
         step("v1_tcp_all", "probe", client="v1", dst=PEOPLE_IP, tcp=ALL_PORTS),
         step("k1_tcp_all", "probe", client="k1", dst=PEOPLE_IP, tcp=ALL_PORTS, udp=UDP_SAMPLE, icmp=True),
     ]
-    for a in ("10.213.0.2", "10.213.0.5", "10.213.0.200", "10.213.3.255", "10.213.0.0", LINK_IP):
+    for a in ("10.213.0.2", "10.213.0.5", "10.213.0.200", "10.213.3.255", "10.213.0.0"):
         tag = a.replace(".", "_")
         steps += [step("v1_" + tag, "probe", client="v1", dst=a, tcp=few),
                   step("k1_" + tag, "probe", client="k1", dst=a, tcp=few, udp=[53, 9], icmp=True)]
+    for a in (LINK_IP, "10.214.0.20"):
+        tag = a.replace(".", "_")
+        steps.append(step("kh_" + tag, "probe", client="kh", dst=a, tcp=few + ",3128,3129,7443",
+                          udp=[53, 9, 51821], icmp=True))
     steps += [step("k1_ipv6_tcp", "tcp", client="k1", dst="[fd00:213::1]:443", send=b"ping\n".hex(),
                    close_write=True, wait_ms=2500),
               step("k1_ipv6_udp", "udp", client="k1", dst="[fd00:213::1]:53",
@@ -454,6 +496,10 @@ def validate(cs):
             if s["do"] == "probe" and names.get(s.get("client"), {}).get("kind") == "vpnclient" \
                     and (s.get("udp") or s.get("icmp") or s.get("src")):
                 bad.append(f"{c['name']}: {s['name']}: vpn-client probes TCP only")
+            cl = names.get(s.get("client"))
+            if s["do"] == "probe" and cl and not s.get("expect_no_route") and not routed(cl, s["dst"]):
+                bad.append(f"{c['name']}: {s['name']}: {s['dst']} is outside {cl['name']}'s AllowedIPs "
+                           f"(no route: nothing would be sent); probe from a client that routes there")
     return bad
 
 

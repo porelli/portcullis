@@ -589,12 +589,32 @@ def role_key(c):
 
 
 def allowed_ips(c):
-    if role_of(c) == "link":
-        return ["10.214.0.0/24", "10.213.0.1/32"]
-    out = ["10.213.0.0/22"]
-    if c.get("ipv6"):
-        out.append("fd00:213::/64")
-    return out
+    return sc.client_allowed_ips(c)
+
+
+def all_no_route(outcome):
+    """Whether every part of a probe's outcome had no route on the client
+    (nothing was sent: the probe measured the client, not wg)."""
+    parts = []
+    tcp = outcome.get("tcp")
+    if tcp is not None:
+        parts.append(not tcp.get("open") and not tcp.get("refused") and not tcp.get("silent")
+                     and bool(tcp.get("no_route")))
+    udp = outcome.get("udp")
+    if udp is not None:
+        parts.append(not any(udp.get(k) for k in ("unreachable", "reply", "silent")) and bool(udp.get("no_route")))
+    if "icmp" in outcome:
+        parts.append(outcome["icmp"] == "no_route")
+    return bool(parts) and all(parts)
+
+
+def check_routed(st, outcome):
+    """A probe step whose whole result is no_route is a harness error
+    (exit 2) unless the step says expect_no_route=True."""
+    if st["do"] == "probe" and not st.get("expect_no_route") and all_no_route(outcome):
+        raise ReplayError(f"step {st['name']}: client {st.get('client')} has no route to {st.get('dst')} "
+                          f"(outside its AllowedIPs: nothing was sent); probe from a client that routes "
+                          f"there, or set expect_no_route=True")
 
 
 def wg_conf(c, keys):
@@ -857,6 +877,7 @@ class Side:
         for st in self.case["steps"]:
             fn = getattr(self, "do_" + st["do"])
             outcome = fn(st)
+            check_routed(st, outcome)
             settle = 0.3 if st["do"] in ("tcp", "bulk", "connect", "hold", "udp") else 0.05
             traefik = []
             for t in self.ctx.traefik.take(settle):
@@ -1243,10 +1264,19 @@ def stale_pins(pins):
 
 
 class Secrets:
-    def __init__(self, raw):
+    def __init__(self, raw, certs=None):
+        """raw: the marked secrets (WireGuard keys also as X25519 clamps
+        them); certs: the directory whose *.key TLS keys are scanned too
+        (DER, its inner key, the scalar, every PEM line)."""
         self.forms = set(g.marker_forms())
         for s in raw:
-            self.forms |= g.secret_forms(s)
+            self.forms |= g.key_forms(s)
+        if certs is not None:
+            for f in sorted(Path(certs).glob("*.key")):
+                for s in g.tls_key_secrets(f.read_text()):
+                    self.forms |= g.secret_forms(s)
+                self.forms |= {ln.encode() for ln in f.read_text().splitlines()
+                               if len(ln) >= 16 and not ln.startswith("-----")}
 
     def hits(self, blob):
         if isinstance(blob, str):
@@ -1404,7 +1434,7 @@ def main(argv=None):
             ctx.keys.priv(cl["key"])
     ctx.keys.priv(sc.PEOPLE_KEY)
     ctx.keys.priv(sc.LINK_KEY)
-    secrets = Secrets(secret_raws(ctx.keys))
+    secrets = Secrets(secret_raws(ctx.keys), ctx.certs)
     failures, export_cases, scan = [], [], []
     counts = {"cases": 0, "steps": 0, "equal": 0, "transport": 0, "failures": 0, "critical": 0}
     floods = {}

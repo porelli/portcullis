@@ -380,13 +380,15 @@ def parse_ports(spec):
 
 
 def probe_tcp(host, ports, src=None, timeout=2.0, width=512):
-    """Every port: open (connected), refused (RST) or silent."""
+    """Every port: open (connected), refused (RST), silent, or no_route
+    (the client's kernel had no route: connect failed with ENETUNREACH at
+    once, nothing was sent)."""
     fam = _family(host)
     sel = selectors.DefaultSelector()
     pending = list(ports)
     pending.reverse()
     live = {}
-    open_, refused, silent = [], 0, 0
+    open_, refused, silent, no_route = [], 0, 0, 0
     while pending or live:
         while pending and len(live) < width:
             p = pending.pop()
@@ -399,6 +401,8 @@ def probe_tcp(host, ports, src=None, timeout=2.0, width=512):
                 s.close()
                 if e == errno.ECONNREFUSED:
                     refused += 1
+                elif e == errno.ENETUNREACH:
+                    no_route += 1
                 else:
                     silent += 1
                 continue
@@ -423,7 +427,7 @@ def probe_tcp(host, ports, src=None, timeout=2.0, width=512):
                 sel.unregister(s)
                 s.close()
                 silent += 1
-    return sorted(open_), refused, silent
+    return sorted(open_), refused, silent, no_route
 
 
 def probe_udp(host, ports, src=None):
@@ -512,8 +516,11 @@ def probe_icmp(host, src=None, wait=1.5):
 def op_probe(r):
     out = {}
     if r.get("tcp"):
-        o, ref, sil = probe_tcp(r["dst"], parse_ports(r["tcp"]), r.get("src"))
+        o, ref, sil, nr = probe_tcp(r["dst"], parse_ports(r["tcp"]), r.get("src"))
         out["tcp"] = {"open": o, "refused": ref, "silent": sil}
+        if nr:
+            # Only when there is any: a routed probe's record is unchanged.
+            out["tcp"]["no_route"] = nr
     if r.get("udp"):
         out["udp"] = probe_udp(r["dst"], list(r["udp"]), r.get("src"))
     if r.get("icmp"):

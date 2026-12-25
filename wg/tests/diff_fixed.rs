@@ -1135,7 +1135,10 @@ mod linux {
         if let Ok(b) = std::fs::read(side.status_file()) {
             side.raw_scan.extend_from_slice(&b);
         }
-        for f in scan_forms() {
+        for f in scan_forms()
+            .into_iter()
+            .chain(key_der_forms(&work.join("keys")))
+        {
             assert!(
                 !side.raw_scan.windows(f.len()).any(|w| w == f.as_slice()),
                 "{name}: a secret (raw, hex or base64) in the log, /metrics or status.json"
@@ -1263,12 +1266,127 @@ mod linux {
         out
     }
 
+    /// generators.clamp: a WireGuard key as X25519 uses it (RFC 7748).
+    fn clamp(b: &[u8]) -> Vec<u8> {
+        let mut k = b.to_vec();
+        k[0] &= 248;
+        k[31] &= 127;
+        k[31] |= 64;
+        k
+    }
+
+    /// generators.marker_forms + key_forms (final review C-I3): the
+    /// marker and its tail past byte 0, each secret, and for a 32-byte
+    /// WireGuard key its clamped scalar and the bytes clamping never
+    /// touches (1..30).
     fn scan_forms() -> Vec<Vec<u8>> {
         let mut out = secret_forms(b"RDSECRET");
+        out.extend(secret_forms(b"DSECRET"));
         for s in secrets() {
             out.extend(secret_forms(&s));
+            if s.len() == 32 {
+                out.extend(secret_forms(&clamp(&s)));
+                out.extend(secret_forms(&s[1..31]));
+            }
         }
         out
+    }
+
+    /// generators._der_octets: every OCTET STRING's contents, at any depth.
+    fn der_octets(d: &[u8], out: &mut Vec<Vec<u8>>) {
+        let mut i = 0;
+        while i + 1 < d.len() {
+            let tag = d[i];
+            let first = d[i + 1];
+            let (n, j) = if first < 0x80 {
+                (first as usize, i + 2)
+            } else {
+                let k = (first & 0x7f) as usize;
+                if k > 4 || i + 2 + k > d.len() {
+                    return;
+                }
+                let n = d[i + 2..i + 2 + k]
+                    .iter()
+                    .fold(0usize, |a, &b| (a << 8) | b as usize);
+                (n, i + 2 + k)
+            };
+            let body = &d[j..(j + n).min(d.len())];
+            if tag == 0x04 {
+                out.push(body.to_vec());
+                der_octets(body, out);
+            } else if tag & 0x20 != 0 {
+                der_octets(body, out);
+            }
+            i = j + n;
+        }
+    }
+
+    /// generators.tls_key_secrets over every `*.key` of dir: each PEM
+    /// block's DER, its OCTET STRINGs of 16 bytes or more (PKCS#8's SEC1
+    /// key, the raw scalar), in every secret form.
+    fn key_der_forms(dir: &Path) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return out;
+        };
+        for e in rd.filter_map(Result::ok) {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "key") {
+                continue;
+            }
+            let text = std::fs::read(&p).unwrap_or_default();
+            let mut rest: &[u8] = &text;
+            while let Some((b, r)) = gocompat::pem::decode(rest) {
+                let mut parts = vec![b.bytes.clone()];
+                der_octets(&b.bytes, &mut parts);
+                for s in parts.iter().filter(|s| s.len() >= 16) {
+                    out.extend(secret_forms(s));
+                }
+                rest = r;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_scan_finds_a_clamped_key_and_a_tls_key() {
+        let forms = scan_forms();
+        let k = clamp(&secret(1, 32));
+        assert!(k.starts_with(b"PDSECRET"));
+        let hit = |blob: &[u8], forms: &[Vec<u8>]| {
+            forms
+                .iter()
+                .any(|f| blob.windows(f.len()).any(|w| w == f.as_slice()))
+        };
+        for leak in [
+            k.clone(),
+            hex::encode(&k).into_bytes(),
+            gocompat_b64(&k).into_bytes(),
+            gocompat_b64(&[b'x', b'y'].iter().chain(&k).copied().collect::<Vec<_>>())
+                .replace('+', "-")
+                .replace('/', "_")
+                .into_bytes(),
+        ] {
+            assert!(hit(&leak, &forms), "{}", String::from_utf8_lossy(&leak));
+        }
+        let d: Vec<u8> = (0x40..0x60).collect();
+        let mut sec1 = vec![0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20];
+        sec1.extend_from_slice(&d);
+        let dir = std::env::temp_dir().join(format!("diff-fixed-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("w1.key"),
+            format!(
+                "-----BEGIN EC PRIVATE KEY-----\n{}\n-----END EC PRIVATE KEY-----\n",
+                gocompat_b64(&sec1)
+            ),
+        )
+        .unwrap();
+        let tls = key_der_forms(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(hit(hex::encode(&sec1).as_bytes(), &tls), "the DER in hex");
+        assert!(hit(hex::encode(&d).as_bytes(), &tls), "the scalar in hex");
+        assert!(hit(&d, &tls), "the raw scalar");
     }
 
     pub fn replay(path: &Path, from: &str) {

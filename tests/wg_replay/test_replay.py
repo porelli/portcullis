@@ -8,6 +8,7 @@ performance floor. Stdlib unittest, no WireGuard, no root:
 
     python3 tests/wg_replay/test_replay.py
 """
+import base64
 import contextlib
 import copy
 import hashlib
@@ -204,6 +205,24 @@ class Secrets(unittest.TestCase):
         self.assertEqual(s.hits(b"PublicKey = " + k.pub(40).encode()), 0)
         self.assertNotIn(k.private(40), s.redact("x " + k.private(40) + " y"))
 
+    def test_a_clamped_key_and_a_tls_key_are_found(self):
+        """C-I3: a WireGuard key as X25519 clamps it, and a TLS key file's
+        DER / scalar, in every form."""
+        k = R.Keys()
+        k.priv(40)
+        c = g.clamp(g.secret(40))
+        with tempfile.TemporaryDirectory() as d:
+            der = b"\x30\x25\x02\x01\x01\x04\x20" + bytes(range(0x30, 0x50))
+            pem = base64.b64encode(der).decode()
+            (Path(d) / "w1.key").write_text(f"-----BEGIN EC PRIVATE KEY-----\n{pem}\n-----END EC PRIVATE KEY-----\n")
+            s = R.Secrets(R.secret_raws(k), d)
+            for leak in (c, c.hex().encode(), base64.b64encode(c), base64.urlsafe_b64encode(b"q" + c)):
+                self.assertGreater(s.hits(b"x " + leak), 0, leak)
+            self.assertGreater(s.hits(der.hex()), 0)
+            self.assertGreater(s.hits(bytes(range(0x30, 0x50)).hex()), 0)
+            self.assertGreater(s.hits(pem), 0)
+            self.assertEqual(s.hits(b"PublicKey = " + k.pub(40).encode()), 0)
+
     def test_the_export_holds_no_secret(self):
         k = R.Keys()
         cs = sc.cases()
@@ -292,6 +311,80 @@ class Shapes(unittest.TestCase):
         self.assertEqual(u, {"unreachable": [], "reply": [], "silent": [], "no_route": [53, 9]})
         self.assertEqual(i, "no_route")
         self.assertEqual(R.allows({"do": "probe", "outcome": {"udp": u, "icmp": i}}), set())
+
+    def test_tcp_no_route_is_counted_apart(self):
+        """C-I2: ENETUNREACH at connect is no_route, never silent."""
+        class NoRoute:
+            def __init__(self, *a):
+                pass
+
+            def setblocking(self, b):
+                pass
+
+            def bind(self, a):
+                pass
+
+            def connect_ex(self, a):
+                return kw.errno.ENETUNREACH
+
+            def close(self):
+                pass
+
+        real = kw.socket.socket
+        kw.socket.socket = NoRoute
+        try:
+            got = kw.probe_tcp("10.214.0.1", [22, 53, 80])
+        finally:
+            kw.socket.socket = real
+        self.assertEqual(got, ([], 0, 0, 3))
+
+    def test_a_probe_with_no_route_is_a_harness_error(self):
+        """C-I2: a probe whose whole result is no_route measured the
+        client, not wg: run.py exits 2 unless the step expects it."""
+        nr = {"tcp": {"open": [], "refused": 0, "silent": 0, "no_route": 6},
+              "udp": {"unreachable": [], "reply": [], "silent": [], "no_route": [53, 9]}, "icmp": "no_route"}
+        st = sc.step("k1_10_214_0_1", "probe", client="k1", dst="10.214.0.1")
+        with self.assertRaises(R.ReplayError) as e:
+            R.check_routed(st, nr)
+        self.assertIn("no route", str(e.exception))
+        self.assertIn("expect_no_route", str(e.exception))
+        R.check_routed(dict(st, expect_no_route=True), nr)
+        for part in ("tcp", "udp", "icmp"):
+            with self.assertRaises(R.ReplayError):
+                R.check_routed(st, {part: nr[part]})
+        # Anything routed in the result: not an error (each part's own).
+        mixed = copy.deepcopy(nr)
+        mixed["icmp"] = "silent"
+        R.check_routed(st, mixed)
+        R.check_routed(st, {"tcp": {"open": [], "refused": 6, "silent": 0}})
+        R.check_routed(st, {"udp": {"unreachable": [], "reply": [], "silent": [9], "no_route": [53]}})
+        R.check_routed(st, {"handshake": False})
+        R.check_routed(sc.step("t", "tcp", client="k1", dst="10.214.0.1:1"), {"tcp": nr["tcp"]})
+
+    def test_probes_come_from_a_client_that_routes_there(self):
+        """C-I2: every probe's address is inside its client's AllowedIPs
+        (validate), so no current case needs expect_no_route; the link
+        address is probed by the hostile kh, whose AllowedIPs hold the
+        link subnet."""
+        for c in sc.cases():
+            for s in c["steps"]:
+                self.assertFalse(s.get("expect_no_route"), f"{c['name']}/{s['name']}")
+        rp = sc.by_name(sc.cases())["reachability_people"]
+        kh = {x["name"]: x for x in rp["clients"]}["kh"]
+        self.assertIn("10.214.0.0/24", R.allowed_ips(kh))
+        link_probes = [s for s in rp["steps"] if s["do"] == "probe" and s["dst"].startswith("10.214.")]
+        self.assertTrue(link_probes)
+        self.assertEqual({s["client"] for s in link_probes}, {"kh"})
+        bad = copy.deepcopy(rp)
+        bad["steps"].append(sc.step("k1_link", "probe", client="k1", dst=sc.LINK_IP, tcp="22"))
+        bad["steps"].append(sc.step("v1_link", "probe", client="v1", dst=sc.LINK_IP, tcp="22"))
+        probs = sc.validate([bad])
+        self.assertEqual(len([p for p in probs if "outside" in p]), 2, probs)
+        bad["steps"][-1]["expect_no_route"] = True
+        self.assertEqual(len([p for p in sc.validate([bad]) if "outside" in p]), 1)
+        self.assertTrue(sc.routed(kh, "10.214.0.1"))
+        self.assertTrue(sc.routed({"ipv6": "fd00:213::6"}, "[fd00:213::1]:443"))
+        self.assertFalse(sc.routed({}, "fd00:213::1"))
 
 
 class Cases(unittest.TestCase):
