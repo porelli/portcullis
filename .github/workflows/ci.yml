@@ -1089,6 +1089,9 @@ jobs:
         timeout-minutes: 40
         run: bash .github/ci/wg-replay.sh run
       - name: Saturation, all three roles at once under --memory 128m (oom_kill 0)
+        # Runs even when the replay / perf floor step failed: a perf miss
+        # must not hide a memory result.
+        if: ${{ !cancelled() }}
         timeout-minutes: 25
         run: bash .github/ci/wg-replay.sh saturation
       - name: Upload the report, perf and export
