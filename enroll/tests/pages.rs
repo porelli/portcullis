@@ -76,6 +76,7 @@ fn page_data(d: &BTreeMap<String, Vec<u8>>) -> PageData<'_> {
         user: get("User"),
         domain: get("Domain"),
         expires: get("Expires"),
+        ..Default::default()
     }
 }
 
@@ -124,10 +125,11 @@ fn first_diff(want: &[u8], got: &[u8]) -> String {
     )
 }
 
-/// The CSP every page must gain (ruling R6): None until the invite pages
-/// send one (Plan 10c Task 3 flips this, here only).
-fn expected_csp() -> Option<String> {
-    None
+/// The CSP every page must gain (ruling R6): the invite CSP for the case's
+/// own Domain (pages.json puts hostile strings in every field, Domain
+/// too: those fail closed to `form-action 'self'`).
+fn expected_csp(domain: &[u8]) -> Option<String> {
+    Some(enroll::pages::invite_csp(domain))
 }
 
 /// An answer's status line, headers (`Date: *` masked as recorded) and
@@ -266,7 +268,8 @@ fn pages_wire_matches_go() {
         if got_status != want_status {
             bad.push(format!("{name}: status {got_status:?}, Go {want_status:?}"));
         }
-        let csp = expected_csp();
+        let data = data_of(c);
+        let csp = expected_csp(data.get("Domain").map(Vec::as_slice).unwrap_or(b""));
         for e in html_view::compare_html_answer(
             &want_h,
             &want_body,

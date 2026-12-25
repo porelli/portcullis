@@ -47,10 +47,10 @@ const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef-client-RDSECRET";
 const TEST_API_SECRET: &str = "0123456789abcdef0123456789abcdef-api-RDSECRET";
 const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier";
 
-/// The CSP every recorded non-3xx HTML answer must gain (ruling R6): None
-/// until the invite pages send one (Plan 10c Task 3 flips this, here only).
+/// The CSP every recorded non-3xx HTML answer must gain (ruling R6): the
+/// invite CSP for invite_flow.json's domain, example.org.
 fn expected_csp() -> Option<String> {
-    None
+    Some(enroll::pages::invite_csp(b"example.org"))
 }
 
 // ---------------------------------------------------------------- fakes
@@ -1547,6 +1547,212 @@ fn rate_limit_answers_429_after_20_failures() {
     assert_eq!(t.show(&"A".repeat(43)).code, 404);
 }
 
+// ---------------------------------------------------------------- CSP (plan 10c task 3)
+
+/// The brief's CSP for a valid domain, verbatim.
+const CSP_EXAMPLE_ORG: &str = "default-src 'none'; style-src 'self'; font-src 'self'; img-src data:; form-action 'self' https://auth.example.org; base-uri 'none'; frame-ancestors 'none'";
+/// The same with `form-action 'self'` only (a domain that isn't a hostname).
+const CSP_SELF_ONLY: &str = "default-src 'none'; style-src 'self'; font-src 'self'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// An HTML page's headers: exactly one `invite_csp("example.org")`, at
+/// Go's sorted position (after Cache-Control, before Content-Type), and
+/// today's noStore headers kept.
+fn assert_page_headers(w: &Resp, what: &str) {
+    let csp = enroll::pages::invite_csp(b"example.org");
+    let names: Vec<&str> = w.headers.iter().map(|(k, _)| k.as_str()).collect();
+    let at = |k: &str| names.iter().position(|n| *n == k);
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| n.eq_ignore_ascii_case("Content-Security-Policy"))
+            .count(),
+        1,
+        "{what}: {names:?}"
+    );
+    assert_eq!(w.header("Content-Security-Policy"), csp, "{what}");
+    let (cc, csp_at, ct) = (
+        at("Cache-Control").unwrap(),
+        at("Content-Security-Policy").unwrap(),
+        at("Content-Type").unwrap(),
+    );
+    assert!(cc < csp_at && csp_at < ct, "{what}: order {names:?}");
+    assert_eq!(w.header("Cache-Control"), "no-store", "{what}");
+    assert_eq!(w.header("Referrer-Policy"), "no-referrer", "{what}");
+    assert_eq!(w.header("X-Robots-Tag"), "noindex", "{what}");
+    assert_eq!(
+        w.header("Content-Type"),
+        "text/html; charset=utf-8",
+        "{what}"
+    );
+}
+
+/// Go `TestInvitePagesCarryTheCSP` (ruling R2: not the 429): show (200),
+/// an unknown token (404), an administrator's API link at redeem (403),
+/// the directory down (503) and Keycloak down (503).
+#[test]
+fn invite_pages_carry_the_csp() {
+    let t = harness();
+    let tok = t.mint("alice");
+    let w = t.show(&tok);
+    assert_eq!(w.code, 200);
+    assert!(w.body_str().contains("alice"), "{}", w.body_str());
+    assert_page_headers(&w, "show");
+
+    let w = t.show(&"A".repeat(43));
+    assert_eq!(w.code, 404);
+    assert!(w
+        .body_str()
+        .contains("This setup link is invalid, expired or already used."));
+    assert_page_headers(&w, "gone");
+
+    let tok = t.mint("alice");
+    t.set_groups(Box::new(|_| Ok(vec![b"lldap_admin".to_vec()])));
+    let w = t.redeem(&tok);
+    assert_eq!(w.code, 403);
+    assert!(w
+        .body_str()
+        .contains("the account is now an administrator account."));
+    assert_page_headers(&w, "admin");
+
+    t.set_groups(default_groups());
+    let tok = t.mint("alice");
+    t.set_groups(Box::new(|_| Err(LdapError::Other(b"ldap down".to_vec()))));
+    let w = t.redeem(&tok);
+    assert_eq!(w.code, 503);
+    assert!(w
+        .body_str()
+        .contains("The directory is not reachable right now."));
+    assert_page_headers(&w, "directory down");
+
+    t.set_groups(default_groups());
+    t.kc.passkey_fail.store(true, Ordering::SeqCst);
+    let tok = t.create("alice", "", Duration::ZERO, false, false).unwrap();
+    let w = t.redeem(&tok);
+    assert_eq!(w.code, 503);
+    assert!(w
+        .body_str()
+        .contains("The sign-in service is not reachable right now."));
+    assert_page_headers(&w, "keycloak down");
+}
+
+/// `invite_csp` for a valid domain is the brief's text; for anything that
+/// isn't a lowercase LDH hostname (the gate's `valid_hostname`) it is
+/// `form-action 'self'` only, carrying nothing from the input.
+#[test]
+fn invite_csp_fails_closed() {
+    assert_eq!(enroll::pages::invite_csp(b"example.org"), CSP_EXAMPLE_ORG);
+    assert_eq!(
+        enroll::pages::invite_csp(b"a-b.c0.example.org"),
+        CSP_EXAMPLE_ORG.replace("example.org", "a-b.c0.example.org")
+    );
+    let long = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(62)
+    );
+    assert_eq!(long.len(), 254);
+    let at_limit = &long[..253];
+    assert!(enroll::pages::invite_csp(at_limit.as_bytes()).contains(" https://auth."));
+    for bad in [
+        &b"a;b"[..],
+        b"",
+        b"A B",
+        b"example.org.",
+        b"exa'mple.org",
+        long.as_bytes(),
+        b"Example.org",
+        b"example",
+        b"example.org; script-src *",
+        b"ex ample.org",
+        b"-a.org",
+        b"a-.org",
+        b"a..org",
+        b".a.org",
+        b"*.example.org",
+        b"example.org:443",
+        b"example.org\n",
+        b"\xffexample.org",
+        b"\"example.org\"",
+    ] {
+        assert_eq!(
+            enroll::pages::invite_csp(bad),
+            CSP_SELF_ONLY,
+            "{:?}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    let label64 = format!("{}.org", "a".repeat(64));
+    assert_eq!(enroll::pages::invite_csp(label64.as_bytes()), CSP_SELF_ONLY);
+}
+
+/// Go `TestNonHTMLAnswersHaveNoCSP`: the OIDC token and JWKS answers, the
+/// API's JSON and redeem's redirect carry no CSP (the asset: tests/assets.rs).
+#[test]
+fn non_html_answers_have_no_csp() {
+    let t = harness();
+    let w = t.token_req(TEST_SECRET, VERIFIER, "nope");
+    assert_eq!(w.code, 400);
+    assert_eq!(w.header("Content-Security-Policy"), "", "token");
+    let w = t.do_(L::Internal, "GET", "/oidc/jwks", "", &[]);
+    assert_eq!(w.code, 200);
+    assert_eq!(w.header("Content-Security-Policy"), "", "jwks");
+    let w = t.api_create(false, "alice", &hub_auth());
+    assert_eq!(w.code, 201);
+    assert_eq!(w.header("Content-Security-Policy"), "", "internal/invites");
+    let w = t.api_create(false, "alice", "");
+    assert_eq!(w.code, 401);
+    assert_eq!(
+        w.header("Content-Security-Policy"),
+        "",
+        "internal/invites 401"
+    );
+    let tok = t.mint("alice");
+    let w = t.redeem(&tok);
+    assert_eq!(w.code, 303);
+    assert_eq!(w.header("Content-Security-Policy"), "", "redeem redirect");
+}
+
+/// Ruling R2: a limited IP's 429 on show, redeem and authorize is today's
+/// plain-text `http.Error` answer byte for byte (the export pins it): no
+/// template, no CSP.
+#[test]
+fn too_many_stays_plain_text() {
+    let t = harness();
+    for _ in 0..20 {
+        assert_eq!(t.show(&"A".repeat(43)).code, 404);
+    }
+    let tok = "A".repeat(43);
+    let reqs = [
+        format!("GET /invite/{tok} HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n\r\n"),
+        format!("POST /invite/{tok} HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n\r\n"),
+        format!("GET /invite/authorize?{} HTTP/1.1\r\nHost: enroll.example.org\r\nConnection: close\r\n\r\n", t.authz_query(None)),
+    ];
+    for r in &reqs {
+        let out = t.raw(L::Public, r.as_bytes());
+        let s = String::from_utf8(out).unwrap();
+        let (head, body) = s.split_once("\r\n\r\n").unwrap();
+        let mut lines: Vec<&str> = head.split("\r\n").collect();
+        let date = lines.iter().position(|l| l.starts_with("Date: ")).unwrap();
+        lines[date] = "Date: *";
+        assert_eq!(
+            lines,
+            [
+                "HTTP/1.1 429 Too Many Requests",
+                "Content-Type: text/plain; charset=utf-8",
+                "X-Content-Type-Options: nosniff",
+                "Date: *",
+                "Content-Length: 41",
+                "Connection: close",
+            ],
+            "{}",
+            r.lines().next().unwrap_or("")
+        );
+        assert_eq!(body, "too many attempts, try again in a minute\n");
+    }
+}
+
 #[test]
 fn sign_failure_is_server_error() {
     let t = harness();
@@ -1980,6 +2186,7 @@ fn invite_page_renders_from_the_go_template() {
         user: b"a<b&'\"+\x00",
         domain: b"example.org",
         expires: b"2026-12-25 10:00 UTC",
+        ..Default::default()
     })
     .unwrap();
     // What the page shows (ruling R5, html_view): the hostile user name is

@@ -209,10 +209,11 @@ const OPAQUE_KINDS: [&str; 5] = ["VTOKEN", "ACCESSOR", "ENTITY", "REQID", "LEASE
 const STEP_WAIT: Duration = Duration::from_secs(40);
 const QUIET: Duration = Duration::from_millis(150);
 
-/// The CSP every recorded non-3xx HTML answer must gain (ruling R6): None
-/// until the invite pages send one (Plan 10c Task 3 flips this, here only).
+/// The CSP every recorded non-3xx HTML answer must gain (ruling R6): the
+/// invite CSP for the export's domain (its start lines: "Domain:
+/// example.org").
 fn expected_csp() -> Option<String> {
-    None
+    Some(enroll::pages::invite_csp(b"example.org"))
 }
 
 fn fix(name: &str) -> &'static str {

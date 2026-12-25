@@ -50,6 +50,7 @@ fn assert_not_found(r: &support::world::Resp, what: &str) {
     );
     assert_eq!(r.header("X-Content-Type-Options"), Some(&b"nosniff"[..]));
     assert_eq!(r.header("Cache-Control"), None, "{what}");
+    assert_eq!(r.header("Content-Security-Policy"), None, "{what}");
 }
 
 /// The allowlist is the brief's, exactly, and the route is registered on
@@ -102,6 +103,8 @@ fn invite_assets_served() {
         );
         assert_eq!(r.header("Transfer-Encoding"), None, "{name}");
         assert_eq!(r.header("Set-Cookie"), None, "{name}");
+        // Plan 10c Task 3: the CSP is the pages' alone.
+        assert_eq!(r.header("Content-Security-Policy"), None, "{name}");
         assert!(r.body == file, "{name}: body differs");
     }
     assert!(w.fp.calls().is_empty(), "{:?}", w.fp.calls());
