@@ -35,6 +35,9 @@ package main
 //
 // TestOracleGocompatBase64 pins encoding/base64 as the gate and its
 // modules decode (gocompat/base64_mcp.json.gz; see the comment above it).
+//
+// TestOracleGocompatFold pins Go's case mapping at every fold site
+// (gocompat/fold.json.gz; see the comment above it).
 
 import (
 	"bufio"
@@ -57,6 +60,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 	_ "unsafe" // go:linkname to go-sdk's decodeCursor / encodeCursor
 
@@ -1829,4 +1833,140 @@ func TestOracleGocompatBase64(t *testing.T) {
 		encRecs = append(encRecs, strings.Join(f, "\t"))
 	}
 	writeVectors(t, "gocompat/base64_mcp.json.gz", map[string]any{"seed": seed, "encodings": names, "decode": decRecs, "encode": encRecs})
+}
+
+// ---- TestOracleGocompatFold: gocompat/fold.json.gz ----
+//
+// Go's rune-by-rune simple case mapping, which every fold site of the
+// gate uses (strings.ToLower: the policy globs, header and user keys,
+// uniqueFoldedKeys, the SDK field names, the aggregate's names;
+// strings.EqualFold: the Bearer scheme). "runes": every rune whose
+// unicode.ToLower, ToUpper or SimpleFold isn't itself, as
+// "<rune> <lower> <upper> <fold>" in hex (every other rune maps to
+// itself). "pairs": "<s> <t> <ToLower(s)> <ToLower(t)> <EqualFold(s, t)>"
+// (hex, 0 / 1) over every pair of each fold orbit alone and in an ASCII
+// context, each rune against its ToLower / ToUpper, the hand cases (AΣ /
+// aσ, final sigma, Kelvin, long s, dotted / dotless i, ß, µ, Å, invalid
+// UTF-8 against U+FFFD), and 3000 seeded strings with one case variant
+// each (a third of them then changed by one rune).
+
+func foldOrbit(r rune) []rune {
+	o := []rune{r}
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		o = append(o, f)
+	}
+	return o
+}
+
+func TestOracleGocompatFold(t *testing.T) {
+	seed := oracleSeed(t)
+	var runeRecs []string
+	var mapped []rune
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		lo, up, fo := unicode.ToLower(r), unicode.ToUpper(r), unicode.SimpleFold(r)
+		if lo == r && up == r && fo == r {
+			continue
+		}
+		mapped = append(mapped, r)
+		runeRecs = append(runeRecs, fmt.Sprintf("%x %x %x %x", r, lo, up, fo))
+	}
+	var pairs []string
+	// A field is hex, or "-" for the empty string.
+	add := func(s, u string) {
+		b := 0
+		if strings.EqualFold(s, u) {
+			b = 1
+		}
+		pairs = append(pairs, fmt.Sprintf("%s %s %s %s %d", hexOrDash(s), hexOrDash(u),
+			hexOrDash(strings.ToLower(s)), hexOrDash(strings.ToLower(u)), b))
+	}
+	for _, r := range mapped {
+		// Each orbit's pairs once, from its smallest rune.
+		if o := foldOrbit(r); slicesMin(o) == r {
+			for _, a := range o {
+				for _, b := range o {
+					add(string(a), string(b))
+					add("x"+string(a)+"Y", "X"+string(b)+"y")
+				}
+			}
+		}
+		add(string(r), string(unicode.ToLower(r)))
+		add(string(r), string(unicode.ToUpper(r)))
+		add(strings.Repeat(string(r), 3), strings.ToLower(strings.Repeat(string(r), 3)))
+	}
+	for _, p := range [][2]string{
+		{"AΣ", "aσ"}, {"AΣ", "aς"}, {"ΑΣ", "ας"}, {"ΣΑΣ", "σας"}, {"Σ", "ς"}, {"σ", "ς"},
+		{"K", "\u212a"}, {"k", "\u212a"}, {"s", "\u017f"}, {"S", "\u017f"}, {"ſ", "ſ"}, {"İ", "i"}, {"İ", "i\u0307"},
+		{"ı", "i"}, {"ı", "I"}, {"ß", "ẞ"}, {"ß", "ss"}, {"ẞ", "SS"}, {"µ", "μ"}, {"µ", "Μ"}, {"Å", "\u212b"}, {"å", "\u212b"},
+		{"\xff", "\xfe"}, {"\xff", "\ufffd"}, {"a\xff", "A\xef\xbf\xbd"}, {"\xed\xa0\x80", "\ufffd\ufffd\ufffd"},
+		{"Bearer", "bearer"}, {"Bearer", "BEARER"}, {"Bearer", "bearer "}, {"Bearer", "Bearеr"}, {"Bearer", "Bearer\x00"},
+		{"ARGUMENTS", "arguments"}, {"Arguments", "arguments"}, {"NAME", "name"}, {"_meta", "_META"}, {"ǅ", "ǆ"}, {"ǅ", "Ǆ"},
+		{"ΐ", "\u1fd3"}, {"ﬀ", "ff"}, {"Ⅻ", "ⅻ"}, {"Ⓐ", "ⓐ"}, {"𐐀", "𐐨"}, {"𞤀", "𞤢"}, {"ab", "abc"}, {"abc", "ab"},
+		{"aé", "Aé"}, {"aé", "AÉ"}, {"é", "e"}, {"ǰ", "J̌"},
+	} {
+		add(p[0], p[1])
+	}
+	add("", "")
+	add("", "a")
+	add("A", "")
+	rng := rand.New(rand.NewPCG(seed, 0x666f6c))
+	pick := func() rune {
+		switch rng.IntN(3) {
+		case 0:
+			return rune(rng.IntN(128))
+		case 1:
+			return mapped[rng.IntN(len(mapped))]
+		default:
+			for {
+				if r := rune(rng.IntN(unicode.MaxRune + 1)); r < 0xd800 || r > 0xdfff {
+					return r
+				}
+			}
+		}
+	}
+	for i := 0; i < 3000; i++ {
+		var s, u []rune
+		for n := 1 + rng.IntN(12); n > 0; n-- {
+			r := pick()
+			o := foldOrbit(r)
+			s, u = append(s, r), append(u, o[rng.IntN(len(o))])
+		}
+		ss, us := string(s), string(u)
+		if rng.IntN(5) == 0 {
+			ss += string([]byte{byte(0x80 + rng.IntN(128))})
+			us += string([]byte{byte(0x80 + rng.IntN(128))})
+		}
+		if i%3 == 0 {
+			j := rng.IntN(len(u))
+			switch rng.IntN(3) {
+			case 0:
+				u[j] = pick()
+			case 1:
+				u = append(u[:j], u[j+1:]...)
+			default:
+				u = append(u, pick())
+			}
+			us = string(u)
+		}
+		add(ss, us)
+	}
+	writeVectors(t, "gocompat/fold.json.gz", map[string]any{"seed": seed, "runes": runeRecs, "pairs": pairs})
+}
+
+func hexOrDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return hex.EncodeToString([]byte(s))
+}
+
+func slicesMin(o []rune) rune {
+	m := o[0]
+	for _, r := range o {
+		m = min(m, r)
+	}
+	return m
 }
