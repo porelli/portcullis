@@ -32,8 +32,9 @@ Playwright Chromium and a CDP virtual authenticator (the default,
 `--engine webkit` (WebKit has no CDP virtual authenticator) proves the
 form-action redirect chain and stops: the link page passes check_page, one
 click on #invite-continue reaches Keycloak's passkey registration page
-(#registerWebAuthn, on https://auth.<domain>/), and no console message from
-the first page on mentions "Content Security Policy" or "form-action". The
+(#registerWebAuthn, on https://auth.<domain>/), no console message from
+the first page on mentions "form-action", and none from an enroll page
+mentions "Content Security Policy" (R13: Keycloak's pages have their own). The
 link is then used up: don't reuse it.
 
 `--pages` (plan 10c): the invite page matrix (tests/e2e/pagecheck.py), in
@@ -131,6 +132,8 @@ class Recorder:
         self.requests: list = []
         self.checked = 0
         self.console: list[str] = []
+        # The URL of the page each console message came from (same index).
+        self.console_from: list[str] = []
         ctx.on("request", self.requests.append)
         ctx.on("page", self.watch)
 
@@ -138,8 +141,12 @@ class Recorder:
         if getattr(page, "_e2e_invite_watched", False):
             return
         setattr(page, "_e2e_invite_watched", True)
-        page.on("console", lambda m: self.console.append(m.text))
-        page.on("pageerror", lambda e: self.console.append(str(e)))
+        page.on("console", lambda m: self.note(page, m.text))
+        page.on("pageerror", lambda e: self.note(page, str(e)))
+
+    def note(self, page: Page, text: str) -> None:
+        self.console.append(text)
+        self.console_from.append(page.url)
 
     def assets(self, label: str, want_css: bool = True) -> None:
         """Every /invite/_assets/ request since the last call: no Referer
@@ -383,20 +390,30 @@ def webkit_chain(pw) -> None:
         expect(reached and page.url.startswith(f"{AUTH}/"),
                f"webkit: #invite-continue → Keycloak's passkey registration on {AUTH}/ "
                f"(at {page.url.split('?')[0]})")
-        csp = [t for t in rec.console if "Content Security Policy" in t or "form-action" in t]
+        # R13: a form-action message from any page fails (the redirect chain
+        # into Keycloak is what enroll's form-action must allow); any other CSP
+        # message fails only from an enroll page. Keycloak's own pages run
+        # under Keycloak's CSP, which refuses some of its own inline styles in
+        # WebKit: that is not this page's policy.
+        csp = [(t, u) for t, u in zip(rec.console, rec.console_from)
+               if "form-action" in t
+               or ("Content Security Policy" in t and u.startswith(f"{ENROLL}/"))]
+        other = sum(1 for t in rec.console if "Content Security Policy" in t) - sum(
+            1 for t, _ in csp if "Content Security Policy" in t)
+        if other:
+            print(f"      note: {other} CSP message(s) from Keycloak's own pages, not enroll's (R13)")
         if csp:
             # Show each matching console message (scrubbed, truncated) and the
-            # page URL it came from, so the next run tells us which page/directive.
-            page_url_scrubbed = pagecheck.scrub(page.url)
+            # page URL it came from, so the run tells us which page/directive.
             details = []
-            for msg in csp:
+            for msg, url in csp:
                 scrubbed_msg = pagecheck.scrub(msg)
                 truncated = scrubbed_msg if len(scrubbed_msg) <= 300 else scrubbed_msg[:300] + "..."
-                details.append(f"  {truncated} (from {page_url_scrubbed})")
+                details.append(f"  {truncated} (from {pagecheck.scrub(url.split('?')[0])})")
             details_text = "\n".join(details)
-            expect(False, f"webkit: no console message about the Content Security Policy or form-action ({len(csp)}):\n{details_text}")
+            expect(False, f"webkit: no form-action console message, and no CSP message from an enroll page ({len(csp)}):\n{details_text}")
         else:
-            expect(True, f"webkit: no console message about the Content Security Policy or form-action ({len(csp)})")
+            expect(True, "webkit: no form-action console message, and no CSP message from an enroll page")
         rec.no_token_in_console("webkit")
     finally:
         b.close()
