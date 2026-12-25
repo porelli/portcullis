@@ -18,8 +18,11 @@ package confirm
 // is mcp-gate/ itself, else <out>/gocompat/<x>.json, and only when that
 // directory's OWNERS gives <x>.json to mcp-gate. The committed vectors
 // are seed 1: CHECK runs seed 1 only, and OUT = mcp-gate/ refuses any
-// other MCP_GATE_DIFF_SEED. A vector is stable JSON: sorted keys, 2-space
-// indent, numbers as their literal text, a trailing "\n".
+// other MCP_GATE_DIFF_SEED; OUT must be absolute. A vector is stable JSON:
+// sorted keys, 2-space indent, numbers as their literal text, a trailing
+// "\n". CHECK logs "oracle: checked <name>" per vector: CI runs it with
+// -v and .github/ci/mcp-gate-oracle-stale.sh fails on a committed vector
+// no generator checked, or a generator that skipped.
 
 import (
 	"bytes"
@@ -56,6 +59,11 @@ func oracleSetup(t *testing.T) oracleRun {
 	}
 	if out != "" && check {
 		t.Fatal("oracle: set MCP_GATE_ORACLE_OUT or MCP_GATE_ORACLE_CHECK, not both")
+	}
+	if out != "" && !filepath.IsAbs(out) {
+		// go test runs each package in its own directory: a relative
+		// OUT would scatter the vectors.
+		t.Fatalf("oracle: MCP_GATE_ORACLE_OUT must be an absolute path: %q", out)
 	}
 	r := oracleRun{check: check, seed: 1}
 	if s := os.Getenv("MCP_GATE_DIFF_SEED"); s != "" {
@@ -188,5 +196,8 @@ func writeVectors(t *testing.T, name string, v any) {
 		for wl := strings.Split(string(want), "\n"); line < len(got) && line < len(wl) && got[line] == wl[line]; line++ {
 		}
 		t.Errorf("oracle: check mode: %s differs from the regenerated vector from line %d (regenerate with MCP_GATE_ORACLE_OUT=$PWD from mcp-gate/)", committed, line+1)
+		return
 	}
+	// Read by .github/ci/mcp-gate-oracle-stale.sh from the -v log.
+	t.Logf("oracle: checked %s", name)
 }

@@ -546,8 +546,12 @@ jobs:
           # The Rust port's Go oracle (ruling MG2): every generator
           # regenerates its vectors into a temp dir, compared byte for
           # byte with mcp-gate/tests/vectors/oracle/ (seed 1); the frame
-          # copies must stay equal.
-          MCP_GATE_ORACLE_CHECK=1 go test -run 'TestOracle' ./...
+          # copies must stay equal. -v prints the seed line and one
+          # "oracle: checked <name>" per vector, which the stale check
+          # reads (a committed vector nobody checked, a skipped generator).
+          set -o pipefail
+          MCP_GATE_ORACLE_CHECK=1 go test -v -run 'TestOracle' ./... | tee "$RUNNER_TEMP/mcp-gate-oracle.log"
+          bash ../.github/ci/mcp-gate-oracle-stale.sh "$RUNNER_TEMP/mcp-gate-oracle.log"
           bash ../.github/ci/mcp-gate-oracle-frame.sh
           # Every go-sdk function reachable from the gate's main is in
           # PORTING.md's table (MG5); report-only until Task 15 sets
