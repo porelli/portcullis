@@ -1424,7 +1424,7 @@ services:
       traefik.enable: "true"
       traefik.docker.network: portcullis
       # One-time invite links (enroll/src/invite/): public, no forward-auth
-      # (the user has no passkey yet). The only router on enroll.<domain>
+      # (the user has no passkey yet). The only routers on enroll.<domain>
       # (contract §5 "Core routers"): any other path there gets Traefik's
       # 404. Only /invite/* reaches enroll this way; the token / JWKS
       # (:8445) and invite API (:8444) ports are not routed by Traefik
@@ -1435,6 +1435,19 @@ services:
       traefik.http.routers.enroll-invite.priority: "110"
       traefik.http.routers.enroll-invite.middlewares: rate-limit-auth@file,client-headers@file,security-headers@file
       traefik.http.routers.enroll-invite.service: enroll
+      # The invite pages' static files (enroll/src/assets.rs ASSETS, exactly
+      # those five paths, never a prefix: any other /invite/ path stays on
+      # enroll-invite): the general rate limit, like keycloak-resources. Under
+      # rate-limit-auth (10/s burst 20) a page is up to 6 requests, so a few
+      # reloads in a second got 429s on the CSS and fonts (an unstyled page).
+      # The same middlewares as enroll-invite otherwise; above its priority.
+      # k8s_parity.py checks the list against ASSETS and the chart.
+      traefik.http.routers.enroll-invite-assets.rule: Host(`enroll.${PORTCULLIS_DOMAIN:-portcullis.local}`) && (Path(`/invite/_assets/portcullis-tokens.css`) || Path(`/invite/_assets/portcullis-base.css`) || Path(`/invite/_assets/fonts/portcullis-fonts.css`) || Path(`/invite/_assets/fonts/inter-latin-wght-normal.woff2`) || Path(`/invite/_assets/fonts/jetbrains-mono-latin-wght-normal.woff2`))
+      traefik.http.routers.enroll-invite-assets.entrypoints: ${PORTCULLIS_EP_ENROL:-websecure,vpnsecure}
+      traefik.http.routers.enroll-invite-assets.tls.options: default
+      traefik.http.routers.enroll-invite-assets.priority: "120"
+      traefik.http.routers.enroll-invite-assets.middlewares: rate-limit@file,client-headers@file,security-headers@file
+      traefik.http.routers.enroll-invite-assets.service: enroll
       traefik.http.services.enroll.loadbalancer.server.port: "8443"
     volumes:
       - ./secrets/enroll:/run/secrets/portcullis-enroll:ro

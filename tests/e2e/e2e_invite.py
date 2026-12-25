@@ -42,6 +42,8 @@ Chromium and WebKit at 390 and 1440 px, dark and light: the link's landing
 and an unknown token (/invite/ + 43 x, a 404) as invite-404. The Chromium
 contexts always verify certificates; the WebKit ones ignore certificate
 errors only with E2E_IGNORE_HTTPS_ERRORS=1 (as e2e_gate_pages.py does).
+Then 30 /invite/_assets/ GETs back to back (six of each file) must all
+answer 200: the files are on the general rate limit, not rate-limit-auth.
 
 Every run records each request's URL and headers in memory only (no trace,
 no HAR) and asserts that every /invite/_assets/ request carries no Referer,
@@ -416,11 +418,12 @@ def webkit_chain(pw) -> None:
 def pages(pw) -> None:
     """The invite page matrix: the landing (GET only) and an unknown token."""
     def one(ctx, rec: Recorder, label: str, name: str, url: str, want: int, facts) -> None:
-        # R16: enroll-invite's Traefik middleware rate-limit-auth (10/s, burst
-        # 20 per client address) covers /invite/_assets/ too. One page is up
-        # to 6 requests in a fresh context (nothing cached), so pace the
-        # matrix at one page a second: a person never loads 32 in a row.
-        time.sleep(1.0)
+        # No pacing (R16 lifted): /invite/_assets/ is on the general rate
+        # limit (router enroll-invite-assets, rate-limit@file 50/s burst 100),
+        # so only the page itself counts against enroll-invite's
+        # rate-limit-auth (10/s, burst 20): one request per page, and each
+        # page here (load, checks, screenshot) takes far longer than 100 ms.
+        # rec.assets fails on any asset answer but 200, a 429 included.
         page = ctx.new_page()
         try:
             resp = page.goto(url, wait_until="domcontentloaded")
@@ -480,6 +483,31 @@ def pages(pw) -> None:
                             c.close()
         except PWError as e:  # a browser that doesn't start
             expect(False, f"pages: the {engines[0]} matrix: {type(e).__name__}: {str(e)[:300]}")
+    asset_burst(pw)
+
+
+# enroll/src/assets.rs ASSETS (k8s_parity.py holds the routers to that list).
+ASSET_NAMES = ("portcullis-tokens.css", "portcullis-base.css", "fonts/portcullis-fonts.css",
+               "fonts/inter-latin-wght-normal.woff2", "fonts/jetbrains-mono-latin-wght-normal.woff2")
+
+
+def asset_burst(pw) -> None:
+    """The asset files are on the general rate limit (enroll-invite-assets,
+    rate-limit@file 50/s burst 100), not enroll-invite's rate-limit-auth
+    (burst 20): 30 back-to-back GETs, six of each file (a person reloading
+    the page five times in a second), all answer 200. Only asset paths: no
+    page request, so enroll's own per-address limiter is never touched."""
+    b = pw.chromium.launch()
+    try:
+        req = b.new_context().request
+        got = [req.get(f"{ENROLL}/invite/_assets/{n}", max_redirects=0).status for _ in range(6) for n in ASSET_NAMES]
+        bad = [s for s in got if s != 200]
+        expect(not bad, f"asset burst: {len(got)} /invite/_assets/ GETs in a row, all 200 (the general rate limit)"
+               + (f" ({len(bad)} answered {sorted(set(bad))})" if bad else ""))
+    except PWError as e:
+        expect(False, f"asset burst: {type(e).__name__}: {str(e)[:300]}")
+    finally:
+        b.close()
 
 
 try:

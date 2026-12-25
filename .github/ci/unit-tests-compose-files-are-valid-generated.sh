@@ -434,8 +434,10 @@ echo "$CFG" | jq -e '.services.sessions as $s | .services["forward-auth"] as $m 
 # only) and the Hub (rw at /group-gate-data, to prune day files);
 # group-gate reads both CA files read-only and both CAs' CRL lists;
 # no enroll / enroll-self router and no self-service middleware —
-# enroll-invite is the only router on enroll.<domain>.
-echo "$CFG" | jq -e --arg d "${PORTCULLIS_DOMAIN:-ci.example.org}" '.services["group-gate"] as $g | .services.hub as $h
+# enroll-invite and enroll-invite-assets (enroll's five static files only,
+# the general rate limit; the pages keep rate-limit-auth) are the only
+# routers on enroll.<domain>.
+echo "$CFG" | jq -e --arg d "${PORTCULLIS_DOMAIN:-ci.example.org}" '.services["group-gate"] as $g | .services.hub as $h | .services.enroll.labels as $e
     | ([.services | to_entries[] | select([.value.volumes[]? | select(.type == "volume" and .source == "group_gate_data")] | length > 0) | .key] | sort == ["group-gate", "hub"])
     and ([$g.volumes[] | select(.source == "group_gate_data") | "\(.target):\(.read_only // false)"] == ["/data:false"])
     and ([$h.volumes[] | select(.source == "group_gate_data") | "\(.target):\(.read_only // false)"] == ["/group-gate-data:false"])
@@ -452,8 +454,18 @@ echo "$CFG" | jq -e --arg d "${PORTCULLIS_DOMAIN:-ci.example.org}" '.services["g
     and .services.keycloak.environment.PORTCULLIS_SIGNIN_URL == "https://people.\($d)/signin"
     and ([.services[].labels // {} | keys[] | select(test("^traefik\\.http\\.middlewares\\.[^.]*-self\\."))] == [])
     and ([.services[].labels // {} | to_entries[] | select(.key | test("^traefik\\.http\\.routers\\.[^.]+\\.rule$")) | select(.value | test("enroll\\.")) | .key]
-         == ["traefik.http.routers.enroll-invite.rule"])
-    and .services.enroll.labels["traefik.http.routers.enroll-invite.rule"] == "Host(`enroll.\($d)`) && PathPrefix(`/invite/`)"' >/dev/null \
+         == ["traefik.http.routers.enroll-invite-assets.rule", "traefik.http.routers.enroll-invite.rule"])
+    and $e["traefik.http.routers.enroll-invite.rule"] == "Host(`enroll.\($d)`) && PathPrefix(`/invite/`)"
+    and $e["traefik.http.routers.enroll-invite.middlewares"] == "rate-limit-auth@file,client-headers@file,security-headers@file"
+    and $e["traefik.http.routers.enroll-invite.priority"] == "110"
+    and $e["traefik.http.routers.enroll-invite-assets.rule"] == "Host(`enroll.\($d)`) && (" + ([
+          "portcullis-tokens.css", "portcullis-base.css", "fonts/portcullis-fonts.css",
+          "fonts/inter-latin-wght-normal.woff2", "fonts/jetbrains-mono-latin-wght-normal.woff2"]
+          | map("Path(`/invite/_assets/\(.)`)") | join(" || ")) + ")"
+    and $e["traefik.http.routers.enroll-invite-assets.middlewares"] == "rate-limit@file,client-headers@file,security-headers@file"
+    and $e["traefik.http.routers.enroll-invite-assets.priority"] == "120"
+    and $e["traefik.http.routers.enroll-invite-assets.service"] == "enroll"
+    and $e["traefik.http.routers.enroll-invite-assets.tls.options"] == "default"' >/dev/null \
   || { echo "FAIL: group_gate_data / group-gate CA files + CRL lists / Hub sign-in env / enroll.<domain> routers (contract §4, §5, §8.2)"; exit 1; }
 grep -qx 'mcp=\*' group-gate/group-gate-map.conf || { echo "FAIL: mcp is not * in the group-gate map (core host, contract §4)"; exit 1; }
 PORT8890="$(for files in "docker-compose.yml" "docker-compose.yml -f docker-compose.apps.yml" "docker-compose.test.yml"; do
@@ -703,6 +715,6 @@ bash -c 'source scripts/lib/common.sh; source scripts/lib/network.sh; env_load; 
 # three set to distinct values, every router shows its own class.
 EP_ROUTERS="$(PORTCULLIS_EP_CORE=x-core PORTCULLIS_EP_ADMIN=x-admin PORTCULLIS_EP_ENROL=x-enrol PORTCULLIS_WEB_CORE=w-core PORTCULLIS_WEB_ADMIN=w-admin PORTCULLIS_WEB_ENROL=w-enrol docker compose -f docker-compose.yml --profile '*' config --format json \
     | jq -r '[.services[].labels // {} | to_entries[] | select(.key | test("^traefik\\.http\\.routers\\.[^.]+\\.entrypoints$")) | "\(.key | split(".")[3])=\(.value)"] | sort | join(" ")')"
-WANT_EP="core-vpn-required=websecure dashboard-vpn=vpnsecure dashboard=w-admin enroll-invite=x-enrol grafana-metrics-vpn=vpnsecure grafana-metrics=w-admin hub-mcp=x-admin hub-vpn=vpnsecure hub=w-admin keycloak-admin-vpn-required=websecure keycloak-admin-vpn=vpnsecure keycloak-admin=w-admin keycloak-resources=x-enrol keycloak=x-enrol lldap=x-admin mcp=x-admin oauth2-callback=x-enrol oauth2-signout=x-enrol people-cli=x-enrol people-mcp=x-admin people-vpn-enrol-vpn=vpnsecure people-vpn-enrol=w-enrol people-vpn=vpnsecure people=w-core portal-vpn=vpnsecure portal=w-core signed-out=x-enrol"
+WANT_EP="core-vpn-required=websecure dashboard-vpn=vpnsecure dashboard=w-admin enroll-invite-assets=x-enrol enroll-invite=x-enrol grafana-metrics-vpn=vpnsecure grafana-metrics=w-admin hub-mcp=x-admin hub-vpn=vpnsecure hub=w-admin keycloak-admin-vpn-required=websecure keycloak-admin-vpn=vpnsecure keycloak-admin=w-admin keycloak-resources=x-enrol keycloak=x-enrol lldap=x-admin mcp=x-admin oauth2-callback=x-enrol oauth2-signout=x-enrol people-cli=x-enrol people-mcp=x-admin people-vpn-enrol-vpn=vpnsecure people-vpn-enrol=w-enrol people-vpn=vpnsecure people=w-core portal-vpn=vpnsecure portal=w-core signed-out=x-enrol"
 [ "$EP_ROUTERS" = "$WANT_EP" ] || { echo "FAIL: core router entrypoint classes: got $EP_ROUTERS, want $WANT_EP"; exit 1; }
 echo "PASS: socket proxies, hub proxy secret, hardening, auth network, monitoring wiring, domains service, mcp-gate, session store"

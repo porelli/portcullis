@@ -4,7 +4,8 @@ image, uid/gid and groups, capabilities, read-only root, memory, environment
 keys, mount targets (every one of the 53 project binds a ConfigMap / Secret
 mount), probes (Task 4's mapping, K17), network labels; then every core
 router's entrypoints for vpn mode apps|admin|server, its rule, priority,
-middlewares and service; the entrypoint middlewares; the Traefik CRD bundle
+middlewares and service; enroll's five static files the only enroll.<domain>
+paths off rate-limit-auth (both sides, against enroll/src/assets.rs); the entrypoint middlewares; the Traefik CRD bundle
 at the compose Traefik version (K14); the published documents (contract §4:
 "ha: every reader mounts its published documents through a projected
 volume, never subPath", in every render). Reviewed differences live in
@@ -827,6 +828,84 @@ def route_winner(docs, host: str, path: str, ep: str = "websecure"):
         if rule_matches(r["match"], host, path) and (best is None or r["priority"] > best[1]["priority"]):
             best = (ir, r)
     return best
+
+
+# enroll's static invite files (enroll/src/assets.rs ASSETS) are the only
+# enroll.<domain> paths on the general rate limit (router
+# enroll-invite-assets, exact Path()s); every other path there, the invite
+# pages included, stays on enroll-invite's rate-limit-auth (fail closed).
+INVITE_NOT_ASSETS = ["/invite/", "/invite/authorize", "/invite/" + "a" * 43, "/invite/_assets", "/invite/_assets/",
+                     "/invite/_assets/nope.css", "/invite/_assets/fonts/", "/invite/_assets/fonts/OFL.txt",
+                     "/invite/_assets/portcullis-base.css/x", "/invite/_assets/../x", "/invite/_assets//portcullis-base.css",
+                     "/invite/_assets/PORTCULLIS-BASE.CSS", "/invite/x/_assets/portcullis-base.css"]
+
+
+def enroll_asset_paths():
+    src = (K.ROOT / "enroll" / "src" / "assets.rs").read_text()
+    block = re.search(r"pub const ASSETS: \[Asset; (\d+)\] = \[(.*?)\n\];", src, re.S)
+    names = re.findall(r'name: "([^"]+)"', block.group(2)) if block else []
+    if not block or len(names) != int(block.group(1)) or not names:
+        F.add("enroll/src/assets.rs: no readable ASSETS list")
+    return ["/invite/_assets/" + n for n in names]
+
+
+def invite_assets_problems(routers, host, assets):
+    """routers: [(name, rule, priority, [middlewares])] of one side (compose
+    or the chart). The winner of each enroll path, by rule_matches and
+    priority as route_winner, and the assets router's rule shape."""
+    out = []
+    by = {r[0]: r for r in routers}
+    inv, ast = by.get("enroll-invite"), by.get("enroll-invite-assets")
+    if not inv or not ast:
+        return [f"routers enroll-invite / enroll-invite-assets missing ({sorted(by)})"]
+    want_mw = ["rate-limit@file" if m == "rate-limit-auth@file" else m for m in inv[3]]
+    if "rate-limit-auth@file" not in inv[3] or ast[3] != want_mw:
+        out.append(f"enroll-invite-assets middlewares {ast[3]} != enroll-invite's {inv[3]} with rate-limit-auth@file → rate-limit@file")
+    toks = re.findall(r"(Host|PathPrefix|PathRegexp|Path)\(`([^`]*)`\)", ast[1])
+    paths = [a for f, a in toks if f != "Host"]
+    if [f for f, _ in toks if f not in ("Host", "Path")] or sorted(paths) != sorted(assets) or len(set(paths)) != len(paths):
+        out.append(f"enroll-invite-assets rule {ast[1]!r}: not exactly Path() of each of enroll's ASSETS {assets}")
+
+    def winner(path):
+        best = None
+        for r in routers:
+            if rule_matches(r[1], host, path) and (best is None or r[2] > best[2]):
+                best = r
+        return best
+
+    for p in assets:
+        w = winner(p)
+        if not w or w[0] != "enroll-invite-assets":
+            out.append(f"{p}: routed by {w and w[0]}, want enroll-invite-assets (the general rate limit)")
+    for p in INVITE_NOT_ASSETS:
+        w = winner(p)
+        if not w or w[0] != "enroll-invite" or "rate-limit-auth@file" not in w[3]:
+            out.append(f"{p}: routed by {w and w[0]} {w and w[3]}, want enroll-invite with rate-limit-auth@file")
+    return out
+
+
+def check_invite_assets(comp, docs):
+    assets = enroll_asset_paths()
+    cr = compose_routers(comp, {})
+    crs = [(n, interp(r.get("rule", "")), int(r["priority"]) if r.get("priority") else len(interp(r.get("rule", ""))),
+            [x for x in r.get("middlewares", "").split(",") if x]) for n, r in cr.items() if r.get("rule")]
+    for p in invite_assets_problems(crs, "enroll.portcullis.local", assets):
+        F.add(f"compose: {p}")
+
+    def chart_routers(ds):
+        return [(ir["metadata"]["name"], ir["spec"]["routes"][0]["match"], ir["spec"]["routes"][0]["priority"],
+                 [m["name"] for m in ir["spec"]["routes"][0].get("middlewares", [])])
+                for ir in K.by_kind(ds, "IngressRoute") if "websecure" in ir["spec"]["entryPoints"]]
+    for p in invite_assets_problems(chart_routers(docs), "enroll.ci.example.org", assets):
+        F.add(f"chart: {p}")
+    # The check bites: a prefix rule, a lower priority, rate-limit-auth kept.
+    for label, mut in (("PathPrefix", lambda r: r["spec"]["routes"][0].__setitem__("match", "Host(`enroll.ci.example.org`) && PathPrefix(`/invite/_assets/`)")),
+                       ("priority", lambda r: r["spec"]["routes"][0].__setitem__("priority", 10100)),
+                       ("limit", lambda r: r["spec"]["routes"][0]["middlewares"][0].__setitem__("name", "rate-limit-auth@file"))):
+        d = copy.deepcopy(docs)
+        mut(next(x for x in d if x.get("kind") == "IngressRoute" and x["metadata"]["name"] == "enroll-invite-assets"))
+        if not invite_assets_problems(chart_routers(d), "enroll.ci.example.org", assets):
+            F.add(f"invite_assets_problems misses a mutated render ({label})")
 
 
 MIN_READY_S = 15
@@ -1710,6 +1789,7 @@ def main():
     check_helper_images(comp, docs)
     check_chart_images(comp, docs)
     check_routers(comp)
+    check_invite_assets(comp, docs)
     check_traefik(comp, docs)
     check_published()
     check_ha()
