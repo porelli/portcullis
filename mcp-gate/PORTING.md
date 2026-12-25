@@ -63,6 +63,7 @@ All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationS
 | Go test | Rust test | Go file |
 |---------|-----------|---------|
 | `TestOracleVersion` | none: an oracle generator (the frame's own `version` vector, Task 2), not a behaviour test; deleted with the Go code | oracle_version_test.go |
+| `TestOracleGocompatJSON` | none: an oracle generator (gocompat's `json_segmentio` / `json_jose16` / `json_stdlib_mcp` vectors, replayed by rust-shared/gocompat/tests/json_modes.rs; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
 | `TestPortcullisThroughGate` | TODO | gate_aggregate_test.go |
 | `TestPortcullisLimits` | TODO | gate_aggregate_test.go |
 | `TestAggregateThroughGate` | TODO | gate_aggregate_test.go |
