@@ -160,9 +160,18 @@ class Recorder:
                     problems.append(f"{name}: sent a Referer")
             except PWError:
                 problems.append(f"{name}: its headers can't be read")
-            resp = r.response()
-            if resp is None or resp.status != 200:
-                problems.append(f"{name}: HTTP {resp.status if resp else 'none'}, want 200")
+            # Fail closed: a response that can't be read or never came (a
+            # request a navigation cut short included) is not a 200. The
+            # checks run while the page that made the requests is current.
+            try:
+                resp = r.response()
+            except PWError:
+                problems.append(f"{name}: its response can't be read, want 200")
+                continue
+            if resp is None:
+                problems.append(f"{name}: no response (failed or cut short), want 200")
+            elif resp.status != 200:
+                problems.append(f"{name}: HTTP {resp.status}, want 200")
         if want_css:
             for css in ("portcullis-tokens.css", "portcullis-base.css", "fonts/portcullis-fonts.css"):
                 if css not in names:
@@ -337,7 +346,11 @@ def webkit_chain(pw) -> None:
         resp = page.goto(LINK, wait_until="domcontentloaded")
         expect(bool(resp) and resp.status == 200 and page.locator("#invite-continue").count() == 1,
                "webkit: the setup link shows the setup page (200, #invite-continue)")
-        page.wait_for_load_state("networkidle")
+        # The page is script-free: its stylesheets and the fonts it uses
+        # hold the load event, so "load" covers every asset the check
+        # reads (no networkidle: a flake risk in WebKit).
+        page.locator("#invite-continue").wait_for(state="visible")
+        page.wait_for_load_state("load")
         try:
             pagecheck.check_page(page, "invite-chain", gate=True)
             expect(True, "webkit: the setup page passes check_page")
@@ -368,7 +381,7 @@ def pages(pw) -> None:
         try:
             resp = page.goto(url, wait_until="domcontentloaded")
             status = resp.status if resp else 0
-            page.wait_for_load_state("networkidle")
+            page.wait_for_load_state("load")  # script-free: CSS + used fonts hold it (as webkit_chain)
             problems = [] if status == want else [f"HTTP {status}, want {want}"]
             try:
                 pagecheck.check_page(page, name, gate=True, expect_status=None if want == 200 else want)
