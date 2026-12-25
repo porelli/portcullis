@@ -549,8 +549,11 @@ jobs:
           # copies must stay equal. -v prints the seed line and one
           # "oracle: checked <name>" per vector, which the stale check
           # reads (a committed vector nobody checked, a skipped generator).
+          # -count=1: Go's test cache doesn't see the vectors under
+          # ../rust-shared/ (outside the module), so a cached pass could
+          # hide a changed committed vector.
           set -o pipefail
-          MCP_GATE_ORACLE_CHECK=1 go test -v -run 'TestOracle' ./... | tee "$RUNNER_TEMP/mcp-gate-oracle.log"
+          MCP_GATE_ORACLE_CHECK=1 go test -count=1 -v -run 'TestOracle' ./... | tee "$RUNNER_TEMP/mcp-gate-oracle.log"
           bash ../.github/ci/mcp-gate-oracle-stale.sh "$RUNNER_TEMP/mcp-gate-oracle.log"
           bash ../.github/ci/mcp-gate-oracle-frame.sh
           # Every go-sdk function reachable from the gate's main is in

@@ -25,9 +25,15 @@ package main
 // stay small. A result is "e:" + err.Error() or "ok:" + gcRender of the
 // decoded Go value (gocompat/tests/json_modes.rs renders the Rust value the
 // same way).
+//
+// TestOracleGobPageToken pins gocompat::gob on go-sdk's pagination cursor
+// (gocompat/gob_page_token.json.gz; see the comment above it).
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/base64"
+	"encoding/gob"
 	"encoding/hex"
 	stdjson "encoding/json"
 	"errors"
@@ -36,11 +42,16 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"os"
+	"os/exec"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
+	_ "unsafe" // go:linkname to go-sdk's decodeCursor / encodeCursor
 
 	josejson "github.com/go-jose/go-jose/v4/json"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -643,4 +654,659 @@ func TestOracleGocompatJSON(t *testing.T) {
 	writeVectors(t, "gocompat/json_segmentio.json.gz", map[string]any{"seed": seed, "cases": seg})
 	writeVectors(t, "gocompat/json_jose16.json.gz", map[string]any{"seed": seed, "cases": jose})
 	writeVectors(t, "gocompat/json_stdlib_mcp.json.gz", map[string]any{"seed": seed, "cases": std})
+}
+
+// ---- TestOracleGobPageToken: gocompat/gob_page_token.json.gz ----
+//
+// go-sdk v1.9.1's pagination cursor (mcp/server.go:2492-2524): encodeCursor
+// gob-encodes pageToken{LastUID} with a new Encoder and base64.URLEncoding
+// encodes it; decodeCursor URLEncoding-decodes, then decodes ONE value with
+// a new gob.Decoder into &pageToken{}, and fails with "failed to decode
+// page token: <gob error>, cursor: <cursor>" (paginateList then answers
+// jsonrpc2.ErrInvalidParams for any error: the text never leaves the
+// process). Both are unexported, so they are reached by go:linkname and
+// every case runs through the SDK's own code: the vector's "in" is the gob
+// bytes, the cursor is their URLEncoding, and the recorded error is the gob
+// error cut out of decodeCursor's text (checked to be exactly that shape).
+// A Go runtime panic inside the decoder (not a gob error: it escapes
+// Decode) is recorded as "panic".
+//
+// encoding/gob's error texts name a remote type id through the process's
+// global type table, so ids >= 64 print as "<nil>" only while no gob type
+// has been registered in this process: the corpus is decoded before
+// anything is encoded here, and the real-encoder inputs (other types, the
+// encode cases) come from a child run of this test binary (gobChildEnv),
+// in which pageToken is the first gob type (id 64, as in the gate, where
+// go-sdk is the only importer of encoding/gob).
+
+//go:linkname gobSdkDecodeCursor github.com/modelcontextprotocol/go-sdk/mcp.decodeCursor
+func gobSdkDecodeCursor(cursor string) (*gobPageToken, error)
+
+//go:linkname gobSdkEncodeCursor github.com/modelcontextprotocol/go-sdk/mcp.encodeCursor
+func gobSdkEncodeCursor(uid string) (string, error)
+
+// gobPageToken has mcp.pageToken's layout (one string).
+type gobPageToken struct{ LastUID string }
+
+const gobChildEnv = "MCP_GATE_GOB_ORACLE_CHILD"
+
+// The gob wire format, built by hand (encoding/gob's encodeUint / encodeInt).
+func gbU(x uint64) []byte {
+	if x <= 0x7f {
+		return []byte{byte(x)}
+	}
+	var b []byte
+	for v := x; v > 0; v >>= 8 {
+		b = append([]byte{byte(v)}, b...)
+	}
+	n := -len(b)
+	return append([]byte{byte(n)}, b...)
+}
+
+func gbI(i int64) []byte {
+	if i < 0 {
+		return gbU(uint64(^i<<1) | 1)
+	}
+	return gbU(uint64(i << 1))
+}
+
+func gbStr(s string) []byte { return append(gbU(uint64(len(s))), s...) }
+
+func gbCat(p ...[]byte) []byte { return bytes.Join(p, nil) }
+
+func gbMsg(p ...[]byte) []byte {
+	body := gbCat(p...)
+	return append(gbU(uint64(len(body))), body...)
+}
+
+type gbF struct {
+	n int
+	v []byte
+}
+
+// gbStruct encodes the fields (numbers ascending) as deltas, then the 0.
+func gbStruct(fs ...gbF) []byte {
+	var out []byte
+	prev := -1
+	for _, f := range fs {
+		out = append(out, gbU(uint64(f.n-prev))...)
+		out = append(out, f.v...)
+		prev = f.n
+	}
+	return append(out, 0)
+}
+
+func gbCommon(name string, id int64) []byte {
+	var fs []gbF
+	if name != "" {
+		fs = append(fs, gbF{0, gbStr(name)})
+	}
+	if id != 0 {
+		fs = append(fs, gbF{1, gbI(id)})
+	}
+	return gbStruct(fs...)
+}
+
+type gbFld struct {
+	name string
+	id   int64
+}
+
+func gbStructT(name string, id int64, fields ...gbFld) []byte {
+	fs := []gbF{{0, gbCommon(name, id)}}
+	if len(fields) > 0 {
+		fl := gbU(uint64(len(fields)))
+		for _, f := range fields {
+			var ff []gbF
+			if f.name != "" {
+				ff = append(ff, gbF{0, gbStr(f.name)})
+			}
+			if f.id != 0 {
+				ff = append(ff, gbF{1, gbI(f.id)})
+			}
+			fl = append(fl, gbStruct(ff...)...)
+		}
+		fs = append(fs, gbF{1, fl})
+	}
+	return gbStruct(fs...)
+}
+
+// wireType field numbers: ArrayT 0, SliceT 1, StructT 2, MapT 3,
+// GobEncoderT 4, BinaryMarshalerT 5, TextMarshalerT 6.
+func gbWire(kind int, body []byte) []byte { return gbStruct(gbF{kind, body}) }
+
+func gbDef(id int64, wire []byte) []byte { return gbMsg(gbI(-id), wire) }
+
+func gbDefStruct(id int64, name string, fields ...gbFld) []byte {
+	return gbDef(id, gbWire(2, gbStructT(name, id, fields...)))
+}
+
+func gbDefSlice(id, elem int64) []byte {
+	return gbDef(id, gbWire(1, gbStruct(gbF{1, gbI(elem)})))
+}
+
+func gbDefArray(id, elem, n int64) []byte {
+	return gbDef(id, gbWire(0, gbStruct(gbF{0, gbCommon("A", id)}, gbF{1, gbI(elem)}, gbF{2, gbI(n)})))
+}
+
+func gbDefMap(id, key, elem int64) []byte {
+	return gbDef(id, gbWire(3, gbStruct(gbF{0, gbCommon("M", id)}, gbF{1, gbI(key)}, gbF{2, gbI(elem)})))
+}
+
+func gbVal(id int64, body ...[]byte) []byte { return gbMsg(gbI(id), gbCat(body...)) }
+
+// gbPT is pageToken's type definition as the encoder sends it.
+var gbPT = gbDefStruct(64, "pageToken", gbFld{"LastUID", 6})
+
+func gbTok(uid string) []byte { return gbCat(gbPT, gbVal(64, gbStruct(gbF{0, gbStr(uid)}))) }
+
+// gobChildTypes: real-encoder values of other types (encoded in the child).
+type gobOtherInt struct{ LastUID int }
+type gobOtherBytes struct{ LastUID []byte }
+type gobOtherName struct{ Other string }
+type gobOtherExtra struct {
+	Extra   []int
+	LastUID string
+	More    map[string]bool
+}
+type gobOtherRec struct {
+	Next    *gobOtherRec
+	LastUID string
+}
+type gobOtherIface struct {
+	V       any
+	LastUID string
+}
+type gobOtherConcrete struct {
+	A int
+	B []string
+}
+type gobOtherTime struct {
+	T       time.Time
+	LastUID string
+}
+type gobOtherMap struct {
+	M       map[string]struct{ X int }
+	LastUID string
+}
+type gobOtherArr struct {
+	A       [2]string
+	LastUID string
+}
+type gobOtherNums struct {
+	F       float64
+	C       complex128
+	B       bool
+	U       uint
+	I       int8
+	LastUID string
+}
+type gobOtherPtr struct {
+	LastUID *string
+}
+
+// gobChildRun is the child's whole job: the encode cases first (pageToken
+// becomes id 64), then the other types, one "gobhex <name> <hex>" line each.
+func gobChildRun(uids []string) {
+	w := bufio.NewWriter(os.Stdout)
+	defer w.Flush()
+	for i, uid := range uids {
+		c, err := gobSdkEncodeCursor(uid)
+		if err != nil {
+			fmt.Fprintf(w, "gobfail encode %d %v\n", i, err)
+			continue
+		}
+		b, err := base64.URLEncoding.DecodeString(c)
+		if err != nil {
+			fmt.Fprintf(w, "gobfail encode %d %v\n", i, err)
+			continue
+		}
+		fmt.Fprintf(w, "gobhex enc%d %x\n", i, b)
+	}
+	gob.Register(gobOtherConcrete{})
+	s := "via-pointer"
+	others := []struct {
+		name string
+		v    []any
+	}{
+		{"int", []any{5}},
+		{"string", []any{"x"}},
+		{"strings", []any{[]string{"a", "b"}}},
+		{"map", []any{map[string]int{"a": 1}}},
+		{"int_field", []any{gobOtherInt{LastUID: 7}}},
+		{"bytes_field", []any{gobOtherBytes{LastUID: []byte("ab")}}},
+		{"other_name", []any{gobOtherName{Other: "o"}}},
+		{"extra", []any{gobOtherExtra{Extra: []int{1, 2}, LastUID: "u1", More: map[string]bool{"k": true}}}},
+		{"recursive", []any{gobOtherRec{Next: &gobOtherRec{Next: &gobOtherRec{LastUID: "in"}}, LastUID: "out"}}},
+		{"iface", []any{gobOtherIface{V: gobOtherConcrete{A: 1, B: []string{"q"}}, LastUID: "u2"}}},
+		{"iface_twice", []any{gobOtherIface{V: gobOtherConcrete{A: 2}, LastUID: "u3"}, gobOtherIface{V: gobOtherConcrete{A: 3}, LastUID: "u4"}}},
+		{"time", []any{time.Date(2026, 12, 25, 1, 2, 3, 4, time.UTC)}},
+		{"time_field", []any{gobOtherTime{T: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), LastUID: "t"}}},
+		{"map_field", []any{gobOtherMap{M: map[string]struct{ X int }{"a": {1}}, LastUID: "m"}}},
+		{"array_field", []any{gobOtherArr{A: [2]string{"x", "y"}, LastUID: "a"}}},
+		{"array", []any{[3]int{1, 2, 3}}},
+		{"nums", []any{gobOtherNums{F: 1.5, C: complex(1, -2), B: true, U: 300, I: -3, LastUID: "n"}}},
+		{"pointer", []any{gobOtherPtr{LastUID: &s}}},
+		{"token_twice", []any{gobPageToken{LastUID: "first"}, gobPageToken{LastUID: "second"}}},
+	}
+	for _, o := range others {
+		var b bytes.Buffer
+		enc := gob.NewEncoder(&b)
+		for _, v := range o.v {
+			if err := enc.Encode(v); err != nil {
+				fmt.Fprintf(w, "gobfail %s %v\n", o.name, err)
+			}
+		}
+		fmt.Fprintf(w, "gobhex %s %x\n", o.name, b.Bytes())
+	}
+}
+
+// gobDecode runs the SDK's decodeCursor on the gob bytes in.
+func gobDecode(t *testing.T, in []byte) (res map[string]any) {
+	cursor := base64.URLEncoding.EncodeToString(in)
+	defer func() {
+		if r := recover(); r != nil {
+			res = map[string]any{"panic": fmt.Sprint(r)}
+		}
+	}()
+	tok, err := gobSdkDecodeCursor(cursor)
+	if err == nil {
+		return map[string]any{"ok": true, "last_uid_hex": hex.EncodeToString([]byte(tok.LastUID))}
+	}
+	msg := err.Error()
+	inner, ok := strings.CutPrefix(msg, "failed to decode page token: ")
+	if ok {
+		inner, ok = strings.CutSuffix(inner, ", cursor: "+cursor)
+	}
+	if !ok {
+		t.Fatalf("oracle: decodeCursor error of another shape: %q", msg)
+	}
+	r := map[string]any{"error": inner}
+	if !utf8.ValidString(inner) {
+		r["error_hex"] = hex.EncodeToString([]byte(inner))
+	}
+	return r
+}
+
+type gobCase struct {
+	name string
+	in   []byte
+}
+
+// gobHandCases: hand-built streams (wire-type definitions, redefinitions,
+// huge counts, interfaces, depth, the decoder's edges).
+func gobHandCases() []gobCase {
+	var cs []gobCase
+	add := func(name string, p ...[]byte) { cs = append(cs, gobCase{name, gbCat(p...)}) }
+	tokVal := func(id int64, uid string) []byte { return gbVal(id, gbStruct(gbF{0, gbStr(uid)})) }
+	max := uint64(math.MaxUint64)
+	// Valid tokens and their shapes.
+	for _, uid := range []string{"", "a", "abc", "tool:x/y", strings.Repeat("u", 127), strings.Repeat("v", 128), strings.Repeat("w", 300), "日本", "\x00", "\xff\xfe", "a\x80b"} {
+		add("tok_"+hex.EncodeToString([]byte(uid))[:min(16, 2*len(uid))], gbTok(uid))
+	}
+	add("empty")
+	add("zero_len_msg", []byte{0})
+	add("len_only", []byte{5})
+	add("len_partial", []byte{0x82, 1})
+	add("len_bad_uint", []byte{0x80})
+	add("len_9_bytes", []byte{0xf7, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+	add("len_tooBig_minus1", gbU(1<<33-1), []byte{1, 2})
+	add("len_tooBig", gbU(1<<33), []byte{1, 2})
+	add("len_max", gbU(max), []byte{1})
+	add("len_10M", gbU(10<<20), []byte{1})
+	add("len_over_remaining", gbU(10), []byte{1, 2, 3})
+	add("def_only", gbPT)
+	add("def_then_empty_msg", gbPT, []byte{0})
+	add("def_then_partial", gbPT, []byte{3, 0xff})
+	add("value_without_def", tokVal(64, "x"))
+	add("value_id0", gbVal(0, []byte{0}))
+	add("value_id_neg_trunc", gbPT, gbVal(1<<32+64, gbStruct(gbF{0, gbStr("trunc")})))
+	add("def_id_trunc", gbMsg(gbI(-64-(1<<32)), gbWire(2, gbStructT("pageToken", 64, gbFld{"LastUID", 6}))), tokVal(64, "t2"))
+	add("def_id_minint32", gbMsg(gbI(math.MinInt32), []byte{0}), tokVal(64, "x"))
+	add("def_twice", gbPT, gbPT, tokVal(64, "x"))
+	add("def_id63", gbDefStruct(63, "pageToken", gbFld{"LastUID", 6}), tokVal(63, "x"))
+	add("def_id16", gbDefStruct(16, "pageToken", gbFld{"LastUID", 6}), tokVal(16, "x"))
+	add("def_extra_data", gbMsg(gbI(-64), gbWire(2, gbStructT("pageToken", 64, gbFld{"LastUID", 6})), []byte{7}), tokVal(64, "x"))
+	add("def_other_id", gbDefStruct(65, "pageToken", gbFld{"LastUID", 6}), tokVal(65, "id65"))
+	add("def_big_id", gbDefStruct(1<<30, "P", gbFld{"LastUID", 6}), tokVal(1<<30, "big"))
+	add("redefine_after_value", gbPT, tokVal(64, "x"), gbPT)
+	add("two_values", gbPT, tokVal(64, "one"), tokVal(64, "two"))
+	add("trailing_bytes_in_msg", gbPT, gbVal(64, gbStruct(gbF{0, gbStr("x")}), []byte{9, 9, 9}))
+	add("trailing_garbage", gbTok("x"), []byte{0xff, 0xff, 0x80})
+	add("no_terminator", gbPT, gbVal(64, []byte{1}, gbStr("nt")))
+	add("empty_value", gbPT, gbVal(64))
+	add("value_zero", gbPT, gbVal(64, []byte{0}))
+	add("delta2", gbPT, gbVal(64, []byte{2}, gbStr("x"), []byte{0}))
+	add("delta_neg", gbPT, gbVal(64, gbU(1<<63), gbStr("x"), []byte{0}))
+	add("delta_max", gbPT, gbVal(64, gbU(max), gbStr("x"), []byte{0}))
+	add("str_len_big", gbPT, gbVal(64, []byte{1}, gbU(1<<40), []byte("abc")))
+	add("str_len_over", gbPT, gbVal(64, []byte{1}, gbU(5), []byte("abc")))
+	add("str_len_neg", gbPT, gbVal(64, []byte{1}, gbU(max), []byte("abc")))
+	add("str_len_bad_uint", gbPT, gbVal(64, []byte{1, 0x80}))
+	add("str_len_partial_uint", gbPT, gbVal(64, []byte{1, 0xfe, 1}))
+	add("value_uint_eof", gbPT, gbVal(64, []byte{0x81}))
+	// Struct shapes.
+	add("two_lastuid_fields", gbDefStruct(64, "T", gbFld{"LastUID", 6}, gbFld{"LastUID", 6}),
+		gbVal(64, gbStruct(gbF{0, gbStr("first")}, gbF{1, gbStr("second")})))
+	add("lastuid_int", gbDefStruct(64, "T", gbFld{"LastUID", 2}), gbVal(64, gbStruct(gbF{0, gbI(3)})))
+	add("lastuid_bytes", gbDefStruct(64, "T", gbFld{"LastUID", 5}), gbVal(64, []byte{0}))
+	add("lastuid_undefined", gbDefStruct(64, "T", gbFld{"LastUID", 70}), gbVal(64, []byte{0}))
+	add("lastuid_gobenc", gbDef(65, gbWire(4, gbStruct(gbF{0, gbCommon("G", 65)}))), gbDefStruct(64, "T", gbFld{"LastUID", 65}), gbVal(64, []byte{0}))
+	add("lastuid_lower", gbDefStruct(64, "T", gbFld{"lastUID", 6}), gbVal(64, gbStruct(gbF{0, gbStr("x")})))
+	add("lastuid_and_other", gbDefStruct(64, "T", gbFld{"Zed", 2}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{0, gbI(-4)}, gbF{1, gbStr("lu")})))
+	add("empty_field_name", gbDefStruct(64, "T", gbFld{"", 6}), gbVal(64, []byte{0}))
+	add("empty_field_name_after", gbDefStruct(64, "T", gbFld{"LastUID", 6}, gbFld{"", 70}), gbVal(64, []byte{0}))
+	add("no_fields", gbDefStruct(64, "T"), gbVal(64, []byte{0}))
+	add("no_fields_data", gbDefStruct(64, "T"), gbVal(64, []byte{1, 0}))
+	add("none_matched", gbDefStruct(64, "T", gbFld{"X", 6}), gbVal(64, gbStruct(gbF{0, gbStr("x")})))
+	add("struct_name_invalid_utf8", gbDefStruct(64, "\xff\xfeT", gbFld{"LastUID", 2}), gbVal(64, []byte{0}))
+	add("field_id_neg", gbDefStruct(64, "T", gbFld{"X", -5}, gbFld{"LastUID", 6}), gbVal(64, []byte{0}))
+	for _, k := range []int64{0, 1, 5, 7, 8, 9, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 63, 64, 65, 100} {
+		add(fmt.Sprintf("builtin_value_%d", k), gbVal(k, []byte{0}))
+		add(fmt.Sprintf("builtin_field_%d", k), gbDefStruct(64, "T", gbFld{"X", k}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{1, gbStr("b")})))
+	}
+	add("builtin_value_18_data", gbVal(18, gbStruct(gbF{0, gbStr("name")}, gbF{1, gbI(9)})))
+	add("builtin_value_21_bad", gbVal(21, []byte{3}))
+	// Wire types that aren't structs, or several kinds at once.
+	add("value_of_slice", gbDefSlice(64, 6), gbVal(64, []byte{0, 1, 1, 'x'}))
+	add("value_of_array", gbDefArray(64, 6, 1), gbVal(64, []byte{0}))
+	add("value_of_map", gbDefMap(64, 6, 6), gbVal(64, []byte{0}))
+	add("value_of_gobenc", gbDef(64, gbWire(4, gbStruct(gbF{0, gbCommon("G", 64)}))), gbVal(64, []byte{0}))
+	add("value_of_empty_wire", gbDef(64, []byte{0}), gbVal(64, []byte{0}))
+	add("wire_array_and_struct", gbDef(64, gbStruct(gbF{0, gbStruct(gbF{1, gbI(6)}, gbF{2, gbI(1)})}, gbF{2, gbStructT("T", 64, gbFld{"LastUID", 6})})), tokVal(64, "both"))
+	add("field_empty_wire", gbDef(65, []byte{0}), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}), gbVal(64, []byte{0}))
+	add("field_array_and_struct", gbDef(65, gbStruct(gbF{0, gbStruct(gbF{1, gbI(6)}, gbF{2, gbI(1)})}, gbF{2, gbStructT("S", 65, gbFld{"Q", 2})})),
+		gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{0, gbCat(gbU(1), gbStr("e"))}, gbF{1, gbStr("ok")})))
+	// Malformed wireType definitions.
+	add("wire_id_out_of_range", gbDef(64, gbWire(2, gbStruct(gbF{0, gbStruct(gbF{1, gbI(1 << 40)})}))), tokVal(64, "x"))
+	add("wire_elem_out_of_range", gbDef(64, gbWire(1, gbStruct(gbF{1, gbI(-1 << 40)}))), tokVal(64, "x"))
+	add("wire_field_id_out_of_range", gbDef(64, gbWire(2, gbStruct(gbF{1, gbCat(gbU(1), gbStruct(gbF{0, gbStr("LastUID")}, gbF{1, gbI(1 << 35)}))}))), tokVal(64, "x"))
+	add("wire_fields_too_big", gbDef(64, gbWire(2, gbStruct(gbF{1, gbU(1 << 31)}))), tokVal(64, "x"))
+	add("wire_fields_huge", gbDef(64, gbWire(2, gbStruct(gbF{1, gbU(max)}))), tokVal(64, "x"))
+	add("wire_fields_short", gbDef(64, gbWire(2, gbStruct(gbF{1, gbCat(gbU(5), gbStruct(gbF{0, gbStr("LastUID")}, gbF{1, gbI(6)}))}))), tokVal(64, "x"))
+	add("wire_delta_out", gbDef(64, []byte{8, 0}), tokVal(64, "x"))
+	add("wire_delta_neg", gbDef(64, gbU(1<<63)), tokVal(64, "x"))
+	add("wire_name_bad", gbDef(64, gbWire(2, gbStruct(gbF{0, gbCat([]byte{1}, gbU(1<<50))}))), tokVal(64, "x"))
+	add("wire_nested_delta_out", gbDef(64, gbWire(2, []byte{3, 0})), tokVal(64, "x"))
+	add("wire_no_terminators", gbMsg(gbI(-64), []byte{3, 1, 1}, gbStr("P"), []byte{0, 1}, gbU(1), []byte{1}, gbStr("LastUID"), []byte{1, 12}), tokVal(64, "nt"))
+	add("wire_field_elem_empty", gbDef(64, gbWire(2, gbStruct(gbF{1, []byte{1}}))), tokVal(64, "x"))
+	// Ignored fields of every kind.
+	ign := func(name string, defs []byte, fieldType int64, data []byte) {
+		add(name, defs, gbDefStruct(64, "T", gbFld{"X", fieldType}, gbFld{"LastUID", 6}),
+			gbVal(64, gbStruct(gbF{0, data}, gbF{1, gbStr("after")})))
+	}
+	ign("ign_int", nil, 2, gbI(-77))
+	ign("ign_uint_bad", nil, 3, []byte{0x89})
+	ign("ign_float", nil, 4, gbU(0x40f0))
+	ign("ign_complex", nil, 7, gbCat(gbU(1), gbU(2)))
+	ign("ign_bytes", nil, 5, gbStr("raw"))
+	ign("ign_string_big", nil, 6, gbU(1<<62))
+	ign("ign_slice_int", gbDefSlice(65, 2), 65, gbCat(gbU(3), gbI(1), gbI(2), gbI(3)))
+	ign("ign_slice_short", gbDefSlice(65, 2), 65, gbCat(gbU(1000), gbI(1)))
+	ign("ign_slice_neg", gbDefSlice(65, 2), 65, gbU(max))
+	ign("ign_slice_zero", gbDefSlice(65, 2), 65, gbU(0))
+	ign("ign_array", gbDefArray(65, 6, 2), 65, gbCat(gbU(2), gbStr("a"), gbStr("b")))
+	ign("ign_array_mismatch", gbDefArray(65, 6, 2), 65, gbCat(gbU(3), gbStr("a")))
+	ign("ign_array_neg_len", gbDefArray(65, 6, -1), 65, gbU(max))
+	ign("ign_array_short", gbDefArray(65, 6, 3), 65, gbCat(gbU(3), gbStr("a")))
+	ign("ign_map", gbDefMap(65, 6, 2), 65, gbCat(gbU(2), gbStr("a"), gbI(1), gbStr("b"), gbI(2)))
+	ign("ign_map_short", gbDefMap(65, 6, 2), 65, gbCat(gbU(2), gbStr("a")))
+	ign("ign_map_undefined", gbDefMap(65, 6, 70), 65, gbU(0))
+	ign("ign_struct", gbDefStruct(65, "S", gbFld{"A", 2}, gbFld{"B", 6}), 65, gbStruct(gbF{0, gbI(1)}, gbF{1, gbStr("b")}))
+	ign("ign_struct_range", gbDefStruct(65, "S", gbFld{"A", 2}), 65, gbCat([]byte{2}, gbI(1), []byte{0}))
+	ign("ign_struct_negdelta", gbDefStruct(65, "S", gbFld{"A", 2}), 65, gbCat(gbU(1<<63), []byte{0}))
+	ign("ign_struct_overflow_panic", gbDefStruct(65, "S", gbFld{"A", 2}, gbFld{"B", 2}), 65, gbCat([]byte{2}, gbI(1), gbU(1<<63-1), []byte{0}))
+	ign("ign_struct_empty_name", gbDefStruct(65, "S", gbFld{"", 2}), 65, []byte{0})
+	ign("ign_struct_empty", gbDefStruct(65, "S"), 65, []byte{0})
+	ign("ign_struct_empty_range", gbDefStruct(65, "S"), 65, []byte{1, 0})
+	ign("ign_gobenc", gbDef(65, gbWire(4, gbStruct(gbF{0, gbCommon("G", 65)}))), 65, gbStr("enc"))
+	ign("ign_binmarsh", gbDef(65, gbWire(5, gbStruct(gbF{0, gbCommon("B", 65)}))), 65, gbStr("enc"))
+	ign("ign_textmarsh_big", gbDef(65, gbWire(6, gbStruct(gbF{0, gbCommon("X", 65)}))), 65, gbU(1<<40))
+	ign("ign_iface_basic", nil, 8, gbCat(gbStr("T"), gbI(6), gbStr("vv")))
+	ign("ign_iface_nil_name", nil, 8, gbCat(gbStr(""), gbI(6), gbStr("vv")))
+	ign("ign_iface_name_big", nil, 8, gbU(1<<40))
+	ign("ign_iface_inline_def", nil, 8, gbCat(gbStr("T"), gbI(-65), gbWire(2, gbStructT("C", 65, gbFld{"A", 2})), gbU(7), gbI(65), gbStr("xx")))
+	ign("ign_iface_inline_def_dup", nil, 8, gbCat(gbStr("T"), gbI(-64), gbWire(2, gbStructT("C", 64)), gbU(7), gbI(64), gbStr("xx")))
+	ign("ign_iface_inline_def_bad", nil, 8, gbCat(gbStr("T"), gbI(-65), []byte{9, 0}))
+	ign("ign_iface_value_big", nil, 8, gbCat(gbStr("T"), gbI(6), gbU(1<<40)))
+	ign("ign_iface_baduint_sticky", nil, 8, gbCat(gbStr("T"), []byte{0x80}, gbStr("vv")))
+	ign("ign_iface_partial_id", nil, 8, gbCat(gbStr("T"), []byte{0x82, 1}))
+	// An interface whose type sequence starts in the next message: the
+	// outer struct goes on reading from it.
+	add("iface_refill", gbDefStruct(64, "T", gbFld{"V", 8}, gbFld{"LastUID", 6}),
+		gbVal(64, []byte{1}, gbStr("T")), gbMsg(gbI(6), gbStr("v"), []byte{1}, gbStr("refilled"), []byte{0}))
+	add("iface_refill_def", gbDefStruct(64, "T", gbFld{"V", 8}, gbFld{"LastUID", 6}),
+		gbVal(64, []byte{1}, gbStr("T")), gbDef(65, gbWire(2, gbStructT("C", 65, gbFld{"A", 2}))),
+		gbMsg(gbI(65), gbStr("v"), []byte{1}, gbStr("two"), []byte{0}))
+	add("iface_refill_eof", gbDefStruct(64, "T", gbFld{"V", 8}, gbFld{"LastUID", 6}), gbVal(64, []byte{1}, gbStr("T")))
+	add("iface_refill_def_eof", gbDefStruct(64, "T", gbFld{"V", 8}, gbFld{"LastUID", 6}),
+		gbVal(64, []byte{1}, gbStr("T")), gbDef(65, gbWire(2, gbStructT("C", 65, gbFld{"A", 2}))))
+	add("iface_refill_empty_msg", gbDefStruct(64, "T", gbFld{"V", 8}, gbFld{"LastUID", 6}),
+		gbVal(64, []byte{1}, gbStr("T")), []byte{0})
+	add("iface_two_sticky", gbDefStruct(64, "T", gbFld{"V", 8}, gbFld{"W", 8}, gbFld{"LastUID", 6}),
+		gbVal(64, []byte{1}, gbStr("T"), []byte{0x80}, gbStr("v"), []byte{1}, gbStr("T"), gbI(6), gbStr("w"), []byte{0}))
+	add("iface_sticky_then_lastuid", gbDefStruct(64, "T", gbFld{"V", 8}, gbFld{"LastUID", 6}),
+		gbVal(64, []byte{1}, gbStr("T"), []byte{0x80}, gbStr("v"), []byte{1}, gbStr("set"), []byte{0}))
+	// Recursive types.
+	add("rec_slice", gbDefSlice(65, 65), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}),
+		gbVal(64, gbStruct(gbF{0, gbCat(gbU(1), gbU(1), gbU(0))}, gbF{1, gbStr("r")})))
+	add("rec_struct", gbDefStruct(65, "R", gbFld{"Next", 65}, gbFld{"V", 6}), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}),
+		gbVal(64, gbStruct(gbF{0, gbStruct(gbF{0, gbStruct(gbF{1, gbStr("deep")})})}, gbF{1, gbStr("r")})))
+	add("rec_mutual", gbDefMap(65, 6, 66), gbDefSlice(66, 65), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}),
+		gbVal(64, gbStruct(gbF{0, gbCat(gbU(1), gbStr("k"), gbU(1), gbU(0))}, gbF{1, gbStr("m")})))
+	add("rec_self_struct_value", gbDefStruct(64, "T", gbFld{"Self", 64}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{1, gbStr("self")})))
+	add("rec_undefined_deep", gbDefSlice(65, 66), gbDefSlice(66, 67), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}), gbVal(64, []byte{0}))
+	// Deep data in a self-recursive slice (one count per level).
+	deep := func(levels int) []byte {
+		return gbCat(gbDefSlice(65, 65), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}),
+			gbVal(64, []byte{1}, bytes.Repeat([]byte{1}, levels), []byte{0}, []byte{1}, gbStr("deep"), []byte{0}))
+	}
+	add("deep_data_1000", deep(1000))
+	add("deep_data_200000", deep(200000))
+	// The ignore compiler's nesting limit (10000): a chain of k slice types.
+	chain := func(k int, last int64) []byte {
+		var b []byte
+		for i := 0; i < k; i++ {
+			elem := int64(66 + i)
+			if i == k-1 {
+				elem = last
+			}
+			b = append(b, gbDefSlice(int64(65+i), elem)...)
+		}
+		return b
+	}
+	for _, k := range []int{9998, 9999, 10000} {
+		add(fmt.Sprintf("depth_chain_%d", k), chain(k, 6), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{1, gbStr("d")})))
+	}
+	add("depth_chain_9999_undefined", chain(9999, 70000), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}), gbVal(64, []byte{0}))
+	add("depth_chain_10000_undefined", chain(10000, 70000), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}), gbVal(64, []byte{0}))
+	// A chain of struct types (each compiled inside the previous one).
+	schain := func(k int) []byte {
+		var b []byte
+		for i := k - 1; i >= 0; i-- {
+			if i == k-1 {
+				b = append(b, gbDefStruct(int64(100+i), "S", gbFld{"A", 6})...)
+			} else {
+				b = append(b, gbDefStruct(int64(100+i), "S", gbFld{"N", int64(101 + i)})...)
+			}
+		}
+		return gbCat(b, gbDefStruct(64, "T", gbFld{"X", 100}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{1, gbStr("s")})))
+	}
+	add("depth_structs_4999", schain(4999))
+	add("depth_structs_5000", schain(5000))
+	add("depth_structs_10000", schain(10000))
+	// Many fields of one deep type (the compile walks the chain per field),
+	// and a struct reached again at a depth.
+	wide := func(fields, k int) []byte {
+		fl := make([]gbFld, 0, fields+1)
+		for i := 0; i < fields; i++ {
+			fl = append(fl, gbFld{fmt.Sprintf("F%d", i), 65})
+		}
+		fl = append(fl, gbFld{"LastUID", 6})
+		return gbCat(chain(k, 6), gbDefStruct(64, "T", fl...), gbVal(64, gbStruct(gbF{fields, gbStr("wide")})))
+	}
+	add("wide_200x200", wide(200, 200))
+	add("wide_2000x2000", wide(2000, 2000))
+	add("struct_shared_deep", chain(9990, 6), gbDefStruct(30000, "S", gbFld{"A", 65}), gbDefSlice(30001, 30000),
+		gbDefStruct(64, "T", gbFld{"X", 30000}, gbFld{"Y", 30001}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{2, gbStr("sd")})))
+	add("struct_cached_then_deep", chain(9998, 30000), gbDefStruct(30000, "S", gbFld{"A", 6}),
+		gbDefStruct(64, "T", gbFld{"X", 30000}, gbFld{"Y", 65}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{2, gbStr("cd")})))
+	add("struct_cached_then_too_deep", chain(10000, 30000), gbDefStruct(30000, "S", gbFld{"A", 6}),
+		gbDefStruct(64, "T", gbFld{"X", 30000}, gbFld{"Y", 65}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{2, gbStr("cd")})))
+	// Maps whose key and element are empty structs: at the end of the
+	// buffer every pair reads nothing, so the count alone decides the time.
+	emptyMap := func(n uint64, tail []byte) []byte {
+		return gbCat(gbDefStruct(66, "E"), gbDefMap(65, 66, 66), gbDefStruct(64, "T", gbFld{"M", 65}, gbFld{"LastUID", 6}),
+			gbVal(64, []byte{1}, gbU(n), tail))
+	}
+	add("empty_map_3", emptyMap(3, []byte{0, 0, 0, 0, 0, 0, 1, 3, 'a', 'b', 'c', 0}))
+	add("empty_map_1e7_at_end", emptyMap(10_000_000, nil))
+	add("empty_map_neg", emptyMap(max, nil))
+	add("empty_map_key_only", gbCat(gbDefStruct(66, "E"), gbDefMap(65, 66, 2), gbDefStruct(64, "T", gbFld{"M", 65}, gbFld{"LastUID", 6}),
+		gbVal(64, []byte{1}, gbU(1000))))
+	return cs
+}
+
+// gobMutate applies one to three seeded byte edits.
+func gobMutate(rng *rand.Rand, in []byte) []byte {
+	b := append([]byte(nil), in...)
+	for n := 1 + rng.IntN(3); n > 0; n-- {
+		if len(b) == 0 {
+			b = append(b, byte(rng.IntN(256)))
+			continue
+		}
+		i := rng.IntN(len(b))
+		switch rng.IntN(9) {
+		case 0:
+			b[i] = byte(rng.IntN(256))
+		case 1:
+			b[i] = []byte{0, 1, 0x7f, 0x80, 0x81, 0xf8, 0xff}[rng.IntN(7)]
+		case 2:
+			b[i] ^= 1 << rng.IntN(8)
+		case 3:
+			b = append(b[:i], append([]byte{byte(rng.IntN(256))}, b[i:]...)...)
+		case 4:
+			b = append(b[:i], b[i+1:]...)
+		case 5:
+			b = b[:i]
+		case 6:
+			j := i + rng.IntN(len(b)-i)
+			b = append(b[:j:j], append(append([]byte(nil), b[i:j]...), b[j:]...)...)
+		case 7:
+			for k := rng.IntN(4); k >= 0; k-- {
+				b = append(b, byte(rng.IntN(256)))
+			}
+		case 8:
+			b[i]++
+		}
+	}
+	return b
+}
+
+// gobEncodeUIDs: the encode cases (go-sdk's encodeCursor in the child).
+var gobEncodeUIDs = []string{"", "a", "abc", "tool:name", "aggregate__gitea__list_repos", strings.Repeat("x", 63), strings.Repeat("y", 64), strings.Repeat("z", 115), strings.Repeat("q", 116), strings.Repeat("r", 200), strings.Repeat("s", 255), strings.Repeat("t", 256), strings.Repeat("p", 70000), "日本語", "\x00\x01", "é"}
+
+func TestOracleGobPageToken(t *testing.T) {
+	if os.Getenv(gobChildEnv) == "1" {
+		gobChildRun(gobEncodeUIDs)
+		return
+	}
+	seed := oracleSeed(t)
+	// The process must hold no gob type yet (see the comment above).
+	for k := int64(64); k < 80; k++ {
+		r := gobDecode(t, gbCat(gbDefStruct(64, "T", gbFld{"X", k + 1}), gbVal(64, []byte{0})))
+		if r["error"] != "gob: bad data: undefined type <nil>" {
+			t.Fatalf("oracle: gob type %d is registered in this process (%v): run the generator alone (-run TestOracleGobPageToken)", k+1, r)
+		}
+	}
+	// The real-encoder inputs, from a child run.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOracleGobPageToken$", "-test.count=1")
+	cmd.Env = append(os.Environ(), gobChildEnv+"=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("oracle: gob child: %v", err)
+	}
+	encoded := map[string][]byte{}
+	var order []string
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 1 && f[0] == "gobfail" {
+			t.Fatalf("oracle: gob child: %s", line)
+		}
+		if len(f) != 3 || f[0] != "gobhex" {
+			continue
+		}
+		b, err := hex.DecodeString(f[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded[f[1]] = b
+		order = append(order, f[1])
+	}
+	var encCases []map[string]any
+	for i, uid := range gobEncodeUIDs {
+		b, ok := encoded[fmt.Sprintf("enc%d", i)]
+		if !ok {
+			t.Fatalf("oracle: gob child: no encoding of case %d", i)
+		}
+		encCases = append(encCases, map[string]any{"uid_hex": hex.EncodeToString([]byte(uid)), "out_hex": hex.EncodeToString(b)})
+	}
+	var corpus []gobCase
+	for _, name := range order {
+		if !strings.HasPrefix(name, "enc") {
+			corpus = append(corpus, gobCase{"go_" + name, encoded[name]})
+		} else if len(encoded[name]) < 512 {
+			corpus = append(corpus, gobCase{"go_" + name, encoded[name]})
+		}
+	}
+	corpus = append(corpus, gobHandCases()...)
+	// Every prefix and a few extensions of three real tokens.
+	for _, name := range []string{"enc2", "enc4", "iface"} {
+		b := encoded[name]
+		for n := 0; n < len(b); n++ {
+			corpus = append(corpus, gobCase{fmt.Sprintf("trunc_%s_%d", name, n), b[:n]})
+		}
+		corpus = append(corpus, gobCase{"trail_" + name + "_zero", append(append([]byte(nil), b...), 0)})
+		corpus = append(corpus, gobCase{"trail_" + name + "_self", append(append([]byte(nil), b...), b...)})
+	}
+	// 3000 seeded mutations of the small inputs.
+	var seeds []gobCase
+	for _, c := range corpus {
+		if len(c.in) > 0 && len(c.in) <= 600 {
+			seeds = append(seeds, c)
+		}
+	}
+	rng := rand.New(rand.NewPCG(seed, 0x676f62))
+	for i := 0; i < 3000; i++ {
+		s := seeds[rng.IntN(len(seeds))]
+		corpus = append(corpus, gobCase{fmt.Sprintf("mut%d_%s", i, s.name), gobMutate(rng, s.in)})
+	}
+	var cases []map[string]any
+	for _, c := range corpus {
+		start := time.Now()
+		r := gobDecode(t, c.in)
+		if d := time.Since(start); d > 50*time.Millisecond {
+			t.Logf("oracle: gob case %s (%d bytes) took %v", c.name, len(c.in), d)
+		}
+		r["name"] = c.name
+		r["in"] = hex.EncodeToString(c.in)
+		cases = append(cases, r)
+	}
+	// After every decode: the encode cases again in this process, and each
+	// encoding decodes back to its uid.
+	for i, uid := range gobEncodeUIDs {
+		c, err := gobSdkEncodeCursor(uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := base64.URLEncoding.DecodeString(c)
+		if !bytes.Equal(b, encoded[fmt.Sprintf("enc%d", i)]) {
+			t.Fatalf("oracle: encodeCursor(%q) differs between the child and this process", uid)
+		}
+		tok, err := gobSdkDecodeCursor(c)
+		if err != nil || tok.LastUID != uid {
+			t.Fatalf("oracle: decodeCursor(encodeCursor(%q)) = %v, %v", uid, tok, err)
+		}
+	}
+	writeVectors(t, "gocompat/gob_page_token.json.gz", map[string]any{"seed": seed, "cases": cases, "encode": encCases})
 }

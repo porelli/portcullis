@@ -36,7 +36,7 @@ Proof bar B (M2): every allow is equal byte for byte (answers, SSE event sequenc
 
 | gocompat addition | Commit | Used by |
 |---|---|---|
-| (none yet) | | |
+| `gob::decode_page_token(&[u8]) -> Result<Vec<u8>, GobError>` / `encode_page_token(&str) -> Vec<u8>` (the uid is bytes: a Go string holds any bytes; `GobError::text()` / `text_bytes()` = `err.Error()`, `is_go_panic()`, `is_budget()` past `WORK_BUDGET` 2^24 compile steps — pending ruling) | `gocompat(mcp-gate): gob page tokens` | the aggregate's list cursors (Task 13) |
 
 ## JSON call sites
 
@@ -64,6 +64,7 @@ All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationS
 |---------|-----------|---------|
 | `TestOracleVersion` | none: an oracle generator (the frame's own `version` vector, Task 2), not a behaviour test; deleted with the Go code | oracle_version_test.go |
 | `TestOracleGocompatJSON` | none: an oracle generator (gocompat's `json_segmentio` / `json_jose16` / `json_stdlib_mcp` vectors, replayed by rust-shared/gocompat/tests/json_modes.rs; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
+| `TestOracleGobPageToken` | none: an oracle generator (gocompat's `gob_page_token` vector: go-sdk's decodeCursor / encodeCursor by go:linkname over 3520 cursors, replayed by rust-shared/gocompat/tests/gob.rs `gob_page_token_vectors`; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
 | `TestPortcullisThroughGate` | TODO | gate_aggregate_test.go |
 | `TestPortcullisLimits` | TODO | gate_aggregate_test.go |
 | `TestAggregateThroughGate` | TODO | gate_aggregate_test.go |
