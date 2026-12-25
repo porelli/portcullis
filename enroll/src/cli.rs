@@ -432,11 +432,11 @@ pub fn post_to(addr: SocketAddr, body: &[u8]) -> io::Result<(u16, Zeroizing<Vec<
         push_secret(&mut out, r.rest());
     }
     if gzip {
-        // The transport's gzip reader over the body read above (goclient's
-        // port of it); ReadAll keeps what it decompressed and its error is
-        // ignored, as for a plain body.
+        // The transport's gzip reader over the body read above (gocompat's
+        // HTTP client's port of it); ReadAll keeps what it decompressed and
+        // its error is ignored, as for a plain body.
         let mut plain = Zeroizing::new(Vec::new());
-        let _ = crate::goclient::gunzip_into(&out, None, &mut plain);
+        let _ = gocompat::http::client::gunzip_into(&out, None, &mut plain);
         return Ok((status, plain));
     }
     Ok((status, out))

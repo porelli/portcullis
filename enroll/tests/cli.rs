@@ -250,7 +250,7 @@ fn post_to_sends_gos_request_and_reads_every_framing() {
 }
 
 /// A gzip answer (any case) is decompressed as Go's transport does (the
-/// port's gunzip, shared with goclient); a corrupt one ends the body
+/// port's gunzip, shared with gocompat's HTTP client); a corrupt one ends the body
 /// there, ReadAll's error ignored.
 #[test]
 fn post_to_decompresses_gzip() {

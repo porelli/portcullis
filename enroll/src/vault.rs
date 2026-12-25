@@ -1,7 +1,7 @@
 //! vault — hashicorp/vault/api v1.23.0's client as enroll uses it
 //! (`vault.NewClient(&vault.Config{Address})`, `ClearToken` / `SetToken`,
 //! `Logical().{Read,List,Write,Delete}WithContext`), ported line by line
-//! (ruling E4; the HTTP client is [`crate::goclient`], ruling E4a).
+//! (ruling E4; the HTTP client is [`gocompat::http::client`], ruling E4a).
 //!
 //! vault/api's behaviour kept: `Config{Address}` leaves MaxRetries 0 and
 //! Timeout 0 (one attempt, no client timeout: the caller's deadline is
@@ -34,7 +34,7 @@ use gocompat::url::Url;
 use tokio::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::goclient::{self, Transport};
+use gocompat::http::client::{self as goclient, Client};
 
 /// A Vault token (Go string bytes), zeroed on drop, never printed.
 #[derive(Clone, Default)]
@@ -163,11 +163,11 @@ impl fmt::Debug for VaultError {
 
 impl std::error::Error for VaultError {}
 
-impl From<goclient::Error> for VaultError {
-    fn from(e: goclient::Error) -> VaultError {
+impl From<goclient::ClientError> for VaultError {
+    fn from(e: goclient::ClientError) -> VaultError {
         match e {
-            goclient::Error::Deadline => VaultError::deadline(),
-            goclient::Error::Text(t) => VaultError::new(t),
+            goclient::ClientError::Deadline => VaultError::deadline(),
+            goclient::ClientError::Text(t) => VaultError::new(t),
         }
     }
 }
@@ -617,7 +617,7 @@ pub fn addr_for_log(addr: &str) -> Vec<u8> {
 /// vaultAuth.client call).
 pub struct Vault {
     addr: Url,
-    transport: Transport,
+    transport: Client,
 }
 
 impl Vault {
@@ -643,7 +643,7 @@ impl Vault {
         }
         Ok(Vault {
             addr: u,
-            transport: Transport::default(),
+            transport: Client::default(),
         })
     }
 
@@ -703,8 +703,9 @@ impl Vault {
                 header,
                 secret_header,
                 body: body.clone(),
+                chunked: false,
             };
-            let res = goclient::client_do(&self.transport, req, deadline).await;
+            let res = self.transport.send(req, deadline).await;
             // retryablehttp's DefaultRetryPolicy: the context first.
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return Err(VaultError::deadline());

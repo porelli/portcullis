@@ -26,7 +26,7 @@
 //!   returned; a > 399 into the error struct, its error ignored), the
 //!   15 s client timeout (Go's `Client.Timeout` texts) inside the call's
 //!   30 s context.
-//! - net/http: `goclient` (the transport and `Client.do`), one transport
+//! - net/http: gocompat's `http::client` (the transport and `Client.do`), one transport
 //!   (connection pool) per client.
 //!
 //! Refused where Go would go on (recorded in PORTING, never an allow):
@@ -51,8 +51,10 @@ use tokio::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::{self, SecretBytes};
-use crate::goclient::{self, Error as HttpError, Request, SecretHeader, Transport};
 use crate::vault_auth::Clock;
+use gocompat::http::client::{
+    self as goclient, Client, ClientConfig, ClientError as HttpError, Request, SecretHeader,
+};
 
 /// Go `passkeyAction`.
 pub const PASSKEY_ACTION: &[u8] = b"webauthn-register-passwordless";
@@ -334,7 +336,7 @@ pub struct Keycloak {
     realm: Vec<u8>,
     client_id: Vec<u8>,
     secret_file: PathBuf,
-    transport: Transport,
+    transport: Client,
     clock: Clock,
     cache: Mutex<Cache>,
 }
@@ -434,7 +436,10 @@ impl Keycloak {
             realm: realm.to_vec(),
             client_id: client_id.to_vec(),
             secret_file,
-            transport: Transport::for_service("Keycloak"),
+            transport: Client::new(ClientConfig {
+                service: "Keycloak",
+                ..ClientConfig::default()
+            }),
             clock,
             cache: Mutex::new(Cache::default()),
         }
@@ -505,6 +510,7 @@ impl Keycloak {
             header,
             secret_header,
             body,
+            chunked: false,
         };
         let client_deadline = Instant::now().checked_add(CLIENT_TIMEOUT).unwrap_or(ctx);
         let client_first = client_deadline <= ctx;
@@ -523,12 +529,10 @@ impl Keycloak {
                 (Stage::Body, false) => b"context deadline exceeded".to_vec(),
             }
         };
-        let resp = match goclient::client_do(
-            &self.transport,
-            Request { ..req_clone(&req) },
-            Some(deadline),
-        )
-        .await
+        let resp = match self
+            .transport
+            .send(Request { ..req_clone(&req) }, Some(deadline))
+            .await
         {
             Ok(r) => r,
             Err(HttpError::Deadline) => return Err(timeout(Stage::Headers)),
@@ -844,8 +848,8 @@ impl Keycloak {
     }
 }
 
-/// A copy of a request (client_do takes it by value; the original stays
-/// for the error texts).
+/// A copy of a request (`Client::send` takes it by value; the original
+/// stays for the error texts).
 fn req_clone(r: &Request) -> Request {
     Request {
         method: r.method,
@@ -855,6 +859,7 @@ fn req_clone(r: &Request) -> Request {
         // Zeroizing copies.
         secret_header: r.secret_header.clone(),
         body: r.body.clone(),
+        chunked: r.chunked,
     }
 }
 
