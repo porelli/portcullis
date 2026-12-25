@@ -1,0 +1,14 @@
+# mcp-gate/Dockerfile.rust's (the Rust mcp-gate) ignore file. BuildKit reads
+# <Dockerfile>.dockerignore before .dockerignore; buildah gets it by name
+# (--ignorefile, CI mcp-gate-rust). Not the plain .dockerignore yet: compose
+# and `podman build` still build the Go mcp-gate/Dockerfile from this
+# context, which needs the Go sources. The cut-over (plan Task 23) moves
+# this file to .dockerignore with the Dockerfile. The Rust image builds
+# from Cargo.*, rust-toolchain.toml, src/ and rust-vendor/.
+target/
+fuzz/target/
+*.go
+go.mod
+go.sum
+internal/
+tests/

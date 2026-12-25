@@ -20,18 +20,21 @@ while IFS=$'\t' read -r svc img; do
   [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
   [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
 done < /tmp/images
-for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile mcp-gate/Go.Dockerfile mcp-gate/Dockerfile.rust wg/Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
   if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
 done
 # One Go builder (tag and digest) for every locally built Go service.
-GO_DFS="domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+# mcp-gate/Dockerfile stays Go (compose builds it) until the Rust cut-over
+# (mcp-gate-rust plan Task 23), which drops it here; Go.Dockerfile (CI and
+# the harness) stays until the Go code goes (Task 26).
+GO_DFS="domains/Dockerfile mcp-gate/Dockerfile mcp-gate/Go.Dockerfile wg/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
 # shellcheck disable=SC2086  # a list of paths
 if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
   # shellcheck disable=SC2086
   echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
 fi
-# One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, enroll/Dockerfile, later wg/Dockerfile.rust).
-RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile enroll/Dockerfile"
+# One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, enroll/Dockerfile, mcp-gate/Dockerfile.rust, later wg/Dockerfile.rust).
+RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile enroll/Dockerfile mcp-gate/Dockerfile.rust"
 # shellcheck disable=SC2086  # a list of paths
 if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
   # shellcheck disable=SC2086

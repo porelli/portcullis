@@ -1,0 +1,14 @@
+# Design M26: Go's case folding differs from Rust's (Unicode special cases,
+# strings.EqualFold's simple folding), so mcp-gate folds and compares case
+# only through gocompat::strings. `cargo clippy` fails on these methods
+# anywhere in the crate (tests included).
+disallowed-methods = [
+  { path = "str::to_lowercase", reason = "Go folding: use gocompat::strings (design M26)" },
+  { path = "str::to_uppercase", reason = "Go folding: use gocompat::strings (design M26)" },
+  { path = "char::to_lowercase", reason = "Go folding: use gocompat::strings (design M26)" },
+  { path = "char::to_uppercase", reason = "Go folding: use gocompat::strings (design M26)" },
+  { path = "str::eq_ignore_ascii_case", reason = "Go folding: use gocompat::strings (design M26)" },
+  { path = "slice::eq_ignore_ascii_case", reason = "Go folding: use gocompat::strings (design M26)" },
+  { path = "u8::eq_ignore_ascii_case", reason = "Go folding: use gocompat::strings (design M26)" },
+  { path = "char::eq_ignore_ascii_case", reason = "Go folding: use gocompat::strings (design M26)" },
+]

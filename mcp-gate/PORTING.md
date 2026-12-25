@@ -1,0 +1,273 @@
+# mcp-gate — Go to Rust port
+
+This document tracks the port of the Go `mcp-gate/` component to Rust (spec `docs/superpowers/specs/2026-12-25-mcp-gate-rust-design.md`, plan `docs/superpowers/plans/2026-12-25-mcp-gate-rust.md`). The Go code is the spec (D16) and is frozen (M4): it gets no fixes, refactors or clock hooks; the only Go files added are the oracle generators (`oracle_*_test.go`, `oracle_frame_test.go`), deleted with the Go code. The Rust crate lives beside the Go code until the cut-over (Task 23) and the deletion (Task 26).
+
+Proof bar B (M2): every allow is equal byte for byte (answers, SSE event sequences, upstream / Hub / JWKS transcripts, access-log lines, state changes). A difference is allowed only on the deny side (both refuse, only the status, body text, JSON-RPC code or `deny:<x>` label differs, side effects identical), listed under "Deny-side classes" and pinned under `tests/vectors/accepted/`, or as one of the reviewed exceptions R1–R5.
+
+## Go → Rust mapping
+
+| Go | Rust | Tests |
+|----|------|-------|
+| `main` (main.go): argv dispatch — `os.Args[1]` when present, else `serve`; `serve` / `keygen` / `healthcheck`, anything else the usage line on stderr and exit 2 | `src/main.rs` `main`, `cli::command`, `cli::USAGE` (serve, keygen and healthcheck: not ported yet, exit 1) | `cli::tests::command_dispatch`, `tests/cli.rs::cli_usage_exit_2` |
+| main.go: `env`, `serve`, `healthcheck`, `loadIdentity`, the hub secret, signals, start-up refusals | `cli`, `server` | TODO |
+| main.go `newServer`, `newHandler`; gate.go | `server` | TODO |
+| logport.go | `logport` | TODO |
+| internal/authz (authz.go, keyset.go, protocol.go) | `authz`, `jose` | TODO |
+| internal/config (config.go, store.go, strict.go, attrs.go) | `config` | TODO |
+| filippo.io/age v1.4.0 (X25519 recipient, STREAM) | `age` | TODO |
+| internal/signin (rule.go) | `signin` | TODO |
+| internal/meta (meta.go) | `meta` | TODO |
+| internal/canon (canon.go) | `canon` | TODO |
+| internal/confirm (confirm.go, digest.go) | `confirm` | TODO |
+| internal/limits (limits.go, inflight.go) | `limits` | TODO |
+| internal/accesslog (log.go, read.go) | `accesslog` | TODO |
+| internal/hubapi (client.go) | `hubapi` | TODO |
+| internal/portcullis (proxy.go) | `portcullis` | TODO |
+| internal/bridge (bridge.go, gatestate.go, identity.go, policy.go, upstream.go) | `bridge` | TODO |
+| internal/aggregate (aggregate.go, names.go) | `aggregate` | TODO |
+| internal/mcpsdk (sdk.go, bridge.go) and go-sdk v1.9.1's reachable subset (M1) | `mcpsdk` | TODO |
+| x/sync v0.25.0 singleflight | `singleflight` | TODO |
+| (new) supervised long-lived tasks (E1) | `supervise` | TODO |
+| (new) secrets in `Zeroizing` buffers, `<redacted>` Debug / Display | `secret` | TODO |
+
+## gocompat base
+
+`mcp-gate/rust-vendor/gocompat/` is a byte copy of `rust-shared/gocompat/` as of `origin/main` `1dac22ed` (its last change: `f491a934`, enroll's plan 10c), excluding `tests/`, `target/` and `Cargo.lock` (`.github/ci/gocompat-copies.sh`). Additions for mcp-gate are commits titled `gocompat(mcp-gate): …` touching only `rust-shared/gocompat/**`, each followed by `mcp-gate: resync gocompat copies` (MG1); they are additive, so forwarder's and enroll's vectors stay unchanged. Case folding goes only through `gocompat::strings` (M26): `clippy.toml` refuses `str` / `char` `to_lowercase` / `to_uppercase` and every `eq_ignore_ascii_case` in the crate.
+
+| gocompat addition | Commit | Used by |
+|---|---|---|
+| (none yet) | | |
+
+## JSON call sites
+
+Every JSON decode or encode in the crate names its mode (M9, MG4) in a comment and here: `stdlib` (encoding/json: the claims, hubapi, `CallParams`, the config typed decode, the keyset container, `mcpsdk.Name`, `InitializeVersion`, the `_meta` check, the `InputRequired` round trip), `segmentio` (go-sdk's `internal/json`: exact keys, first value only, trailing bytes accepted, max depth 1000), `jose16` (go-jose's Go 1.6 fork: case-sensitive, duplicates refused; JWKs and JWS headers).
+
+| Rust call site | Mode | Go call site |
+|---|---|---|
+| (none yet) | | |
+
+## go-sdk reachability
+
+Each go-sdk v1.9.1 function reachable from the gate's `main` (MG5; `.github/ci/mcp-gate-sdk-reach.sh`, callgraph `-algo vta`) is ported (file:line → Rust path) or left out with its reason.
+
+| go-sdk v1.9.1 function (file:line) | Rust | Left out because |
+|---|---|---|
+| (none yet) | | |
+
+## Go test → Rust test mapping
+
+All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationShape` is in three packages and `TestConfirmRateLimit` in two, one row each covering every package) and their two literal `t.Run` subtests; no `TestOracle*` exists yet (`.github/ci/porting-go-tests.sh` skips it). The Rust cell is `TODO` until the test is ported. The table-driven subtests with non-literal names are listed after the table.
+
+| Go test | Rust test | Go file |
+|---------|-----------|---------|
+| `TestPortcullisThroughGate` | TODO | gate_aggregate_test.go |
+| `TestPortcullisLimits` | TODO | gate_aggregate_test.go |
+| `TestAggregateThroughGate` | TODO | gate_aggregate_test.go |
+| `TestConfirmationIDLogged` | TODO | gate_aggregate_test.go |
+| `TestConfirmationShape` | TODO | gate_confirm_test.go, internal/bridge/bridge_4_test.go, internal/confirm/confirm_test.go |
+| `TestConfirmRateLimit` | TODO | gate_confirm_test.go, internal/confirm/confirm_test.go |
+| `TestGateEndToEnd` | TODO | gate_test.go |
+| `TestGateHubFailClosed` | TODO | gate_test.go |
+| `TestUnloggableToolCallRefused` | TODO | gate_test.go |
+| `TestLimitsHTTP` | TODO | gate_test.go |
+| `TestRequestIDNotForgeable` | TODO | gate_test.go |
+| `TestRefusalFloodKeepsRoomForCalls` | TODO | gate_test.go |
+| `TestParseCallStrict` | TODO | gate_test.go |
+| `TestFallbackDecision` | TODO | gate_test.go |
+| `TestToolCallLineReservedBeforeForwarding` | TODO | gate_test.go |
+| `TestParallelMaxBodiesBounded` | TODO | gate_test.go |
+| `TestAccessLogLine` | TODO | internal/accesslog/log_test.go |
+| `TestFileMode` | TODO | internal/accesslog/log_test.go |
+| `TestRedactThenClip` | TODO | internal/accesslog/log_test.go |
+| `TestPrune` | TODO | internal/accesslog/log_test.go |
+| `TestUnhealthyAfterFailing` | TODO | internal/accesslog/log_test.go |
+| `TestQueueFull` | TODO | internal/accesslog/log_test.go |
+| `TestLowPriorityKeepsRoom` | TODO | internal/accesslog/log_test.go |
+| `TestConfirmationIDKey` | TODO | internal/accesslog/log_test.go |
+| `TestReservationNeverDropped` | TODO | internal/accesslog/log_test.go |
+| `TestReserveRefusedWhileWriterFailsOrStalls` | TODO | internal/accesslog/log_test.go |
+| `TestSeekTimeIsLogarithmic` | TODO | internal/accesslog/read_test.go |
+| `TestReadPagesAndCursor` | TODO | internal/accesslog/read_test.go |
+| `TestCursorExpiresOnEveryRewrite` | TODO | internal/accesslog/read_test.go |
+| `TestPruneRenewsTheGeneration` | TODO | internal/accesslog/read_test.go |
+| `TestParseCursor` | TODO | internal/accesslog/read_test.go |
+| `TestToolNames` | TODO | internal/aggregate/aggregate_test.go |
+| `TestNameTableCollisions` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateList` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateDropsAppOnPopulationChange` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregatePerUpstreamRule` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateUpstreamDown` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateCallRouting` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateFanout` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateNeverHasAdminTools` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateNamesNotSpoofable` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregatePerUpstreamLimits` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateRefusals` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateClientPerUpstream` | TODO | internal/aggregate/aggregate_test.go |
+| `TestForwardChecksClient` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateListSizeBounded` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateDroppedToolIsUnknown` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateHubRPCError` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateExpiringPerUpstream` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateExpiringDropsCachedList` | TODO | internal/aggregate/aggregate_test.go |
+| `TestAggregateReconcileDropsByClient` | TODO | internal/aggregate/aggregate_test.go |
+| `TestTokenMatrix` | TODO | internal/authz/authz_test.go |
+| `TestAIClientNotOnAdminResource` | TODO | internal/authz/authz_test.go |
+| `TestUnknownKidThrottled` | TODO | internal/authz/authz_test.go |
+| `TestRemovedKeyDropped` | TODO | internal/authz/authz_test.go |
+| `TestJWKSOnlyPublicSigningKeys` | TODO | internal/authz/authz_test.go |
+| `TestFromHTTPHostOnly` | TODO | internal/authz/authz_test.go |
+| `TestQueryTokenAndKidConfusion` | TODO | internal/authz/authz_test.go |
+| `TestJWKSRedirectRefused` | TODO | internal/authz/authz_test.go |
+| `TestRequestTargetStrict` | TODO | internal/authz/authz_test.go |
+| `TestUsernameASCIIOnly` | TODO | internal/authz/authz_test.go |
+| `TestTokenNeverCountsCertificates` | TODO | internal/authz/authz_test.go |
+| `TestPopulationBeforeSignInRule` | TODO | internal/authz/authz_test.go |
+| `TestImpersonatedTokenRefused` | TODO | internal/authz/authz_test.go |
+| `TestProtocolVersions` | TODO | internal/authz/protocol_test.go |
+| `TestHeaderBodyMismatch` | TODO | internal/authz/protocol_test.go |
+| `TestConfirmOutcomeDecision` | TODO | internal/bridge/bridge_3b_test.go |
+| `TestMintRateLimited` | TODO | internal/bridge/bridge_3b_test.go |
+| `TestEventRequestID` | TODO | internal/bridge/bridge_3b_test.go |
+| `TestForwardsCanonicalArguments` | TODO | internal/bridge/bridge_3b_test.go |
+| `TestConfirmContinuation` | TODO | internal/bridge/bridge_4_test.go |
+| `TestGateStateExpiry` | TODO | internal/bridge/bridge_4_test.go |
+| `TestGateStatePerUserCap` | TODO | internal/bridge/bridge_4_test.go |
+| `TestGateStateStoreFull` | TODO | internal/bridge/bridge_4_test.go |
+| `TestElicitWait` | TODO | internal/bridge/bridge_4_test.go |
+| `TestContinuationLogsConfirmation` | TODO | internal/bridge/bridge_4_test.go |
+| `TestIdentityAppToken` | TODO | internal/bridge/bridge_test.go |
+| `TestIdentityHeaders` | TODO | internal/bridge/bridge_test.go |
+| `TestClientHeadersNeverForwarded` | TODO | internal/bridge/bridge_test.go |
+| `TestNoCredentialNeverAnonymous` | TODO | internal/bridge/bridge_test.go |
+| `TestMintNoAccount` | TODO | internal/bridge/bridge_test.go |
+| `TestMintWaitSharedPerPerson` | TODO | internal/bridge/bridge_test.go |
+| `TestToolFilterThroughGate` | TODO | internal/bridge/bridge_test.go |
+| `TestAnnotationAddsConfirmThroughGate` | TODO | internal/bridge/bridge_test.go |
+| `TestServerToClientRequests` | TODO | internal/bridge/bridge_test.go |
+| `TestServerToClientRequestsMultiRoundTrip` | TODO | internal/bridge/bridge_test.go |
+| `TestSessionsBoundToPerson` | TODO | internal/bridge/bridge_test.go |
+| `TestUpstreamProtocolNegotiation` | TODO | internal/bridge/bridge_test.go |
+| `TestLeaverPooledSessionClosed` | TODO | internal/bridge/bridge_test.go |
+| `TestResultTooLargeAndTimeout` | TODO | internal/bridge/bridge_test.go |
+| `TestServeResourceRefusals` | TODO | internal/bridge/bridge_test.go |
+| `TestDestructiveMapBounded` | TODO | internal/bridge/bridge_test.go |
+| `TestInputRoundCapped` | TODO | internal/bridge/bridge_test.go |
+| `TestDownstreamSessionsCapped` | TODO | internal/bridge/bridge_test.go |
+| `TestTransportExactUpstreamPath` | TODO | internal/bridge/bridge_test.go |
+| `TestMatch` | TODO | internal/bridge/policy_test.go |
+| `TestToolFilter` | TODO | internal/bridge/policy_test.go |
+| `TestStarMethodMatchesMissing` | TODO | internal/bridge/policy_test.go |
+| `TestAnnotationAddsConfirmNeverRemoves` | TODO | internal/bridge/policy_test.go |
+| `TestURLElicitationHosts` | TODO | internal/bridge/policy_test.go |
+| `TestSameMeaningSameBytes` | TODO | internal/canon/canon_test.go |
+| `TestRefusesWhatCantRoundTrip` | TODO | internal/canon/canon_test.go |
+| `TestVectorRoundTrip` | TODO | internal/config/config_test.go |
+| `TestStrictDecodeRefuses` | TODO | internal/config/config_test.go |
+| `TestStrictDecodeRefuses/creds/` | TODO | internal/config/config_test.go (`t.Run("creds/"+name, …)`: the literal prefix is the listed name) |
+| `TestCompanionNeverOnFixedCoreHost` | TODO | internal/config/config_test.go |
+| `TestConfigMissingVsCorrupt` | TODO | internal/config/config_test.go |
+| `TestReloadSameSizeSameSecond` | TODO | internal/config/config_test.go |
+| `TestPollRuns` | TODO | internal/config/config_test.go |
+| `TestCredentialsDecrypted` | TODO | internal/config/config_test.go |
+| `TestCredentialForUnknownResourceIgnored` | TODO | internal/config/config_test.go |
+| `TestResourceLookupNormalised` | TODO | internal/config/config_test.go |
+| `TestResourceMembership` | TODO | internal/config/config_test.go |
+| `TestAttributes` | TODO | internal/config/config_test.go |
+| `TestValidUsernameMatchesHub` | TODO | internal/config/config_test.go |
+| `TestConfigV2Strict` | TODO | internal/config/config_test.go |
+| `TestConfigV2Strict/ok/` | TODO | internal/config/config_test.go (`t.Run("ok/"+name, …)`: the literal prefix is the listed name) |
+| `TestConfigRefusesCodeOnlyRule` | TODO | internal/config/config_test.go |
+| `TestRuleDecodeErrorNamesPath` | TODO | internal/config/config_test.go |
+| `TestArgsDigestCanonical` | TODO | internal/confirm/confirm_test.go |
+| `TestPreview` | TODO | internal/confirm/confirm_test.go |
+| `TestConfirmBinding` | TODO | internal/confirm/confirm_test.go |
+| `TestConfirmFailClosed` | TODO | internal/confirm/confirm_test.go |
+| `TestConfirmTooLong` | TODO | internal/confirm/confirm_test.go |
+| `TestConfirmNotConfirmable` | TODO | internal/confirm/confirm_test.go |
+| `TestConfirmElicitationAnswer` | TODO | internal/confirm/confirm_test.go |
+| `TestConsumedConfirmationID` | TODO | internal/confirm/confirm_test.go |
+| `TestMint` | TODO | internal/hubapi/client_test.go |
+| `TestFailClosed` | TODO | internal/hubapi/client_test.go |
+| `TestNewRefuses` | TODO | internal/hubapi/client_test.go |
+| `TestCreateConfirmation` | TODO | internal/hubapi/client_test.go |
+| `TestConsumeConfirmation` | TODO | internal/hubapi/client_test.go |
+| `TestInFlightCaps` | TODO | internal/limits/inflight_test.go |
+| `TestResourcePerMinute` | TODO | internal/limits/limits_test.go |
+| `TestBurst` | TODO | internal/limits/limits_test.go |
+| `TestToolCallsPerMinute` | TODO | internal/limits/limits_test.go |
+| `TestPersonAcrossResources` | TODO | internal/limits/limits_test.go |
+| `TestRefusalConsumesNothing` | TODO | internal/limits/limits_test.go |
+| `TestConfirmAndMint` | TODO | internal/limits/limits_test.go |
+| `TestLimitsFollowTheFile` | TODO | internal/limits/limits_test.go |
+| `TestSweepForgetsIdle` | TODO | internal/limits/limits_test.go |
+| `TestConcurrent` | TODO | internal/limits/limits_test.go |
+| `TestProtectedResourceMetadata` | TODO | internal/meta/meta_test.go |
+| `TestPortcullisProxy` | TODO | internal/portcullis/proxy_test.go |
+| `TestPortcullisProxyFailures` | TODO | internal/portcullis/proxy_test.go |
+| `TestPeopleSession` | TODO | internal/portcullis/proxy_test.go |
+| `TestRuleSharedVectors` | TODO | internal/signin/rule_test.go |
+| `TestTokenMethodsDropCertificates` | TODO | internal/signin/rule_test.go |
+| `TestTokenMethodsCountsTOTP` | TODO | internal/signin/rule_test.go |
+| `TestValidateRejectsCodeOnly` | TODO | internal/signin/rule_test.go |
+| `TestMethodsFitTheSet` | TODO | internal/signin/rule_test.go |
+| `TestAccessLogEndpoint` | TODO | logport_test.go |
+| `TestLogPortBounds` | TODO | logport_test.go |
+| `TestLogSlotHeldUntilWritten` | TODO | logport_test.go |
+| `TestHandler` | TODO | main_test.go |
+| `TestHubSecretLength` | TODO | main_test.go |
+| `TestBodyReadDeadline` | TODO | main_test.go |
+| `TestServerTimeouts` | TODO | main_test.go |
+| `TestAllowedCompanionForwarded` | TODO | main_test.go |
+
+**Table-driven subtests (non-literal `t.Run` names).** `porting-go-tests.sh` can't list these; each case is ported with its parent's row, case for case:
+- `TestGateHubFailClosed` (gate_test.go:537): `down`, `wrong secret`;
+- `TestAggregateList` (internal/aggregate/aggregate_test.go:471): `2025-11-25`, `2026-07-28`;
+- `TestAggregateDropsAppOnPopulationChange` (internal/aggregate/aggregate_test.go:516): `2025-11-25`, `2026-07-28`;
+- `TestClientHeadersNeverForwarded` (internal/bridge/bridge_test.go:540): `app_token`, `identity_headers`;
+- `TestTokenMatrix` (internal/authz/authz_test.go:254), `TestPopulationBeforeSignInRule` (:676), `TestImpersonatedTokenRefused` (:721): every `name` of the case table above each;
+- `TestStrictDecodeRefuses` (internal/config/config_test.go:96) and `TestConfigV2Strict` (:582): every key of the case map above each (and the `creds/` / `ok/` loops listed in the table).
+
+## Deny-side classes
+
+Pre-registered (spec "Expected deny-side classes"); each gets its pinned vectors under `tests/vectors/accepted/` and a README row when its task lands. The builder adds what the harness finds. None changes an allow.
+
+1. **E1 Handler panics.** Go's `net/http` recovers a handler panic and aborts the connection (no answer); a panicking goroutine crashes the process. Rust answers `500 internal error\n` with `ERROR: request handler panicked (<route>)`, writes no access-log line (as Go) except a reserved `tools/call` slot, filled with `deny:internal` (the one line-count exception); background tasks are supervised (restart, same line); a poisoned mutex answers 503 except on the read-only metadata path. Pins: TODO.
+2. **E2 RNG failure.** Go 1.24+ `crypto/rand` is fatal; Rust's `rand.Text` callers answer 503 (session create, gate state, request id) and `keygen` exits 1. Pins: TODO.
+3. **E3 Upstream protocol faults** (malformed SSE, an unknown JSON-RPC id, a non-JSON body with a JSON content type, an event over `MaxEventSize`): both refuse; only the reason label (`deny:upstream` / `deny:timeout` / `deny:too_large`) and the person's text may differ; the upstream transcript up to the fault matches. Pins: TODO.
+4. **E4 Hub faults** refused at different points by hubapi's strict decoder and Rust's: both `hub_unavailable`, only the timing class differs. Pins: TODO.
+5. **E5 Client disconnects mid-request:** Go's `deny:client_gone` vs Rust seeing it earlier or later around the upstream call; transcripts equal up to the cancel, a call already sent upstream logged identically. Pins: TODO.
+6. **E6 Connection-level limits, stricter than Go:** the main listener caps at 8192 concurrent connections (Go: none); below the cap, Go's behaviour. Never compared by the harness. Pins: TODO.
+7. **E7 go-sdk SSE writer timing:** Go may coalesce two events into one write; event-sequence comparison (M12) hides it; recorded only if it shows.
+8. **E8 Name-resolution error texts:** Go's resolver and musl `getaddrinfo` word the `upstream error: <err>` stderr line differently; decision, transcript and access-log line identical (M25). Pins: TODO.
+
+## Reviewed exceptions
+
+Go allows, Rust refuses; each unreachable in shipped configs. User rulings 2026-12-25 ("yes to all"): **Q3** — start-up strictness R1–R4 as recommended (same as enroll's 2026-12-22 ruling); **Q6** — Rust refuses case-insensitive decoy keys (R5, a deny-only reviewed exception).
+
+- **R1** (M17): an `https://` `MCP_GATE_JWKS_URL` or `MCP_GATE_HUB_URL` is refused at start. No TLS stack, no CA bundle in the image.
+- **R2:** a host name (not an IP or an empty host) in `MCP_GATE_LISTEN` or `MCP_GATE_LOG_LISTEN` is refused at start (Go would resolve it).
+- **R3:** a non-UTF-8 env value is refused at start, the value never printed.
+- **R4:** `MCPGODEBUG` and `GODEBUG` are ignored (Go would change go-sdk or runtime behaviour on them).
+- **R5:** a request whose checked fields hold a case-folded decoy key is refused 400 `deny:protocol`: `protocolVersion` in initialize, `_meta` / `protocolVersion`, and `name` / `uri` under `Mcp-Name` (Go's stdlib check and the SDK's segmentio decode would read different values). Each case pinned under `tests/vectors/accepted/`.
+
+## Performance
+
+The harness's `perf` scenario group, both images in the same container shape (`mem_limit: 1g`, `pids_limit: 256`, read-only), cgroup `memory.peak` / `memory.current` and `cpu.stat`. Floor: Rust's peak RSS at most Go's in every row and below 800 MiB in the budget row; CPU per request at most 2× Go's (p99 too); time to first SSE event at most Go's + 5 ms. A miss goes to the user before merge.
+
+| Scenario | Measured | Go | Rust |
+|---|---|---|---|
+| idle, 30 s after start | RSS | TODO | TODO |
+| metadata GET; 401 without a token; a 403 by population | CPU per request, p50/p99 | TODO | TODO |
+| RS256 and ES256 verify on an allowed `tools/list` through a companion | CPU per request, p99, throughput at 16 / 64 concurrent | TODO | TODO |
+| `tools/call` with an 8 MiB body; a 16 MiB JSON result; a 16 MiB SSE event; 100 × 64 KiB SSE events | peak RSS, time to first event | TODO | TODO |
+| 6 × 8 MiB POSTs from one person; then the 512 MiB budget filled by many people | peak RSS, the 503 timing | TODO | TODO |
+| the aggregate with 20 upstreams × 1000 tools and 4-way fan-out | refresh time, peak RSS | TODO | TODO |
+| 200 people × 16 sessions × 2 companions open (idle SSE GET streams) | RSS, file descriptors, threads | TODO | TODO |
+
+## Shadow
+
+On the test server only, from `shadow/mcp-gate-rust` (the feature branch + one commit, never merged) with a test-server-only `docker-compose.shadow.yml`; diff records hold only hashes and field names, never secrets. User ruling **Q4** (2026-12-25): Phase A may receive the Traefik mirror (bearer tokens included), read `age.key`, `hub_data` and the access log read-only and share mcp-gate's network namespace, for about a week, removed afterwards.
+
+- **Phase A (passive, ~1 week):** not started.
+- **Phase B (canary, ≥ 3 days):** not started.

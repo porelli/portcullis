@@ -139,14 +139,15 @@ updates:
         versions: [">= 1.66.1"]
 
   # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
-  # group-gate, forwarder, enroll (later: wg). Not rust-shared/gocompat:
+  # group-gate, forwarder, enroll, mcp-gate (later: wg). Not rust-shared/gocompat:
   # it has dev-dependencies only, and each crate holds a byte copy
   # (rust-vendor/gocompat, .github/ci/gocompat-copies.sh), so a bump there
   # is a hand re-vendor (rust-shared/gocompat/README.md).
   # group-gate/fuzz is its own workspace with its own Cargo.lock, which must
   # hold every group-gate/Cargo.lock version (`rust-hardening.sh locks`,
   # gate-rust): it is in the group, so one PR bumps both locks (#194 bumped
-  # tokio in group-gate alone and failed that check). In the fuzz workspace
+  # tokio in group-gate alone and failed that check); mcp-gate/fuzz the
+  # same for mcp-gate's lock. In the fuzz workspace
   # group-gate's dependencies (tokio, hyper, ...) are lockfile-only (its
   # path dependency's manifest is a support file to Dependabot), and the
   # default `allow` takes direct dependencies only: `dependency-type: all`
@@ -158,6 +159,8 @@ updates:
       - /group-gate/fuzz
       - /forwarder
       - /enroll
+      - /mcp-gate
+      - /mcp-gate/fuzz
     allow:
       - dependency-type: "all"
     schedule:

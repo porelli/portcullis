@@ -2,8 +2,9 @@
 #
 # rust-hardening.sh — the Rust hardening checks, shared by every Rust crate
 # of this repo (group-gate today; enroll, wg, mcp-gate when ported). CI job
-# gate-rust runs them (one step), gate-fuzz the fuzzing, build-and-test
-# `container`; group-gate/SECURITY.md documents them.
+# gate-rust runs them (one step), mcp-gate-rust clippy / lints / deny /
+# locks for mcp-gate, gate-fuzz the fuzzing, build-and-test `container`;
+# group-gate/SECURITY.md documents them.
 #
 #   install-deny            cargo-deny (rust-tools.env's version), sha256-checked
 #   install-fuzz            the pinned nightly (rustup) + cargo-fuzz, sha256-checked

@@ -3,8 +3,9 @@
 # tests/lint_rust_ci.sh — ci.yml still runs every Rust hardening check of
 # group-gate/SECURITY.md in its job: gate-rust (fmt, clippy -D warnings,
 # the [lints] table, cargo deny, the fuzz lock and seeds, cargo test, the
-# image checks), gate-fuzz (every target), build-and-test (the running
-# container). A step merged away or dropped while trimming ci.yml fails
+# image checks), enroll-rust, mcp-gate-rust (the same for mcp-gate, its
+# image on BuildKit and buildah), gate-fuzz (every target), build-and-test
+# (the running container). A step merged away or dropped while trimming ci.yml fails
 # here (CI unit-tests).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,6 +45,22 @@ need enroll-rust "rust-hardening.sh install-deny"
 need enroll-rust "rust-hardening.sh deny enroll"
 need enroll-rust "rust-hardening.sh deny rust-shared/gocompat"
 need enroll-rust "enroll-image.sh portcullis-enroll:rust-test"
+need mcp-gate-rust "rust-crate-check.sh rust-shared/gocompat --all-features"
+need mcp-gate-rust "rust-hardening.sh clippy mcp-gate"
+need mcp-gate-rust "rust-hardening.sh lints mcp-gate"
+need mcp-gate-rust "rust-hardening.sh install-deny"
+need mcp-gate-rust "rust-hardening.sh deny mcp-gate"
+need mcp-gate-rust "rust-hardening.sh locks mcp-gate"
+need mcp-gate-rust "rust-crate-check.sh mcp-gate"
+need mcp-gate-rust "porting-go-tests.sh mcp-gate"
+need mcp-gate-rust "rust-toolchains-match.sh"
+need mcp-gate-rust "gocompat-copies.sh"
+need mcp-gate-rust "docker build -f mcp-gate/Dockerfile.rust -t portcullis-mcp-gate:test mcp-gate"
+need mcp-gate-rust "buildah bud --layers=false --ignorefile mcp-gate/Dockerfile.rust.dockerignore"
+need mcp-gate-rust "mcp-gate-image.sh portcullis-mcp-gate:test"
+need mcp-gate-rust "mcp-gate-image.sh portcullis-mcp-gate:buildah"
+need mcp-gate-rust "rust-image-check.sh portcullis-mcp-gate:test 10005:10005 /usr/local/bin/mcp-gate /data"
+need mcp-gate-rust "rust-image-check.sh portcullis-mcp-gate:buildah 10005:10005 /usr/local/bin/mcp-gate /data"
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"

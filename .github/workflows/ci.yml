@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Jobs to run: all, or a comma/space-separated list of unit-tests snr-build domains-tests nodeadm-tests build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-ha-k3d e2e-ha-vm e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
+        description: "Jobs to run: all, or a comma/space-separated list of unit-tests mcp-gate-rust snr-build domains-tests nodeadm-tests build-and-test e2e e2e-instances e2e-signin e2e-settings e2e-folders e2e-filesharing e2e-ai e2e-podman e2e-vpn e2e-k3s e2e-ha-k3d e2e-ha-vm e2e-mail e2e-fxa e2e-servers e2e-servers-podman"
         type: string
         default: all
       # `-f scenarios="4 members_only_list"`: only those scenarios of the e2e
@@ -959,6 +959,100 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
+  # The Rust mcp-gate (plan 2026-12-25-mcp-gate-rust), beside the Go gate
+  # until the cut-over (Task 23): enroll-rust's shape plus gate-rust's
+  # hardening, and the image (mcp-gate/Dockerfile.rust) built with BuildKit
+  # and buildah (Podman builds it), each checked by mcp-gate-image.sh and
+  # rust-image-check.sh.
+  mcp-gate-rust:
+    needs: jobs-input
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
+      || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ',mcp-gate-rust ') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-rust,') || contains(format(' ,{0}, ', inputs.jobs), ' mcp-gate-rust ')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain (rust-toolchain.toml's channel, minimal + rustfmt + clippy)
+        run: bash .github/ci/rust-toolchain.sh mcp-gate
+      - name: Restore Cargo cache
+        id: cargo-cache
+        if: github.event_name != 'workflow_dispatch' || inputs.runner != 'builder'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('mcp-gate/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
+      # The vendored copy carries no tests/: the canonical tests run here.
+      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
+      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
+      # required tests prove they ran.
+      - name: Format check, Clippy, Tests (gocompat)
+        timeout-minutes: 15
+        env:
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+        run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
+      # group-gate/SECURITY.md's hardening for mcp-gate: clippy -D warnings
+      # (with clippy.toml's M26 disallowed methods), [lints] =
+      # rust-lints.toml, cargo deny (pinned, sha256) with deny.toml on both
+      # locks, fuzz/Cargo.lock holds every Cargo.lock version.
+      - name: Rust hardening (clippy, lints, cargo deny, locks; mcp-gate)
+        timeout-minutes: 15
+        run: |
+          bash .github/ci/rust-hardening.sh clippy mcp-gate
+          bash .github/ci/rust-hardening.sh lints mcp-gate
+          bash .github/ci/rust-hardening.sh install-deny
+          bash .github/ci/rust-hardening.sh deny mcp-gate
+          bash .github/ci/rust-hardening.sh locks mcp-gate
+      - name: Format check, Clippy, Tests (mcp-gate)
+        timeout-minutes: 15
+        env:
+          RUST_CHECK_REQUIRE_TESTS: cli_usage_exit_2
+        run: bash .github/ci/rust-crate-check.sh mcp-gate
+      # Every Go test (and literal subtest) has a PORTING.md row; TODO rows
+      # are listed, not failed, until every port task is in.
+      - name: porting-go-tests.sh, rust-toolchains-match.sh, gocompat-copies.sh
+        run: |
+          bash .github/ci/porting-go-tests.sh mcp-gate
+          bash .github/ci/rust-toolchains-match.sh
+          bash .github/ci/gocompat-copies.sh
+      # Dockerfile.rust.dockerignore: BuildKit reads it for Dockerfile.rust.
+      - name: Build Docker image (BuildKit)
+        timeout-minutes: 20
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -f mcp-gate/Dockerfile.rust -t portcullis-mcp-gate:test mcp-gate
+      - name: The image (BuildKit) has User 10005:10005, Entrypoint ["mcp-gate"], PATH, HEALTHCHECK, 8080, /data, only /usr/local/bin/mcp-gate + /data
+        run: |
+          bash .github/ci/mcp-gate-image.sh portcullis-mcp-gate:test
+          RUST_IMAGE_ENTRYPOINT='["mcp-gate"]' bash .github/ci/rust-image-check.sh portcullis-mcp-gate:test 10005:10005 /usr/local/bin/mcp-gate /data
+      # The same Dockerfile through buildah (Podman's builder): /data's
+      # owner and mode must survive it too. The Rust ignore file is passed
+      # by name (--ignorefile), not left to buildah's own lookup.
+      - name: Build Docker image (buildah) and check it
+        timeout-minutes: 20
+        run: |
+          command -v buildah >/dev/null || { echo "::error::buildah is not installed on this runner"; exit 1; }
+          tar="${RUNNER_TEMP:?}/mcp-gate-buildah.tar"
+          sudo buildah bud --layers=false --ignorefile mcp-gate/Dockerfile.rust.dockerignore \
+            -f mcp-gate/Dockerfile.rust -t localhost/portcullis-mcp-gate:buildah mcp-gate
+          sudo buildah push localhost/portcullis-mcp-gate:buildah "docker-archive:$tar:portcullis-mcp-gate:buildah"
+          sudo chmod 0644 "$tar"
+          docker load -i "$tar"
+          bash .github/ci/mcp-gate-image.sh portcullis-mcp-gate:buildah
+          RUST_IMAGE_ENTRYPOINT='["mcp-gate"]' bash .github/ci/rust-image-check.sh portcullis-mcp-gate:buildah 10005:10005 /usr/local/bin/mcp-gate /data
+      - name: Save Cargo cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   # Our SNR (kube/ha/fencing/snr-patch, plan Task 24): the patch applies to
   # the pinned tag, vets, SNR's certificates tests, arm64 cross-compile, the
   # image builds (no push: snr.yml pushes on main). Its own job (Task 25):
@@ -1170,6 +1264,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -2255,6 +2351,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -2603,6 +2701,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -2976,6 +3076,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -3352,6 +3454,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -3730,6 +3834,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -4038,6 +4144,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -4367,6 +4475,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false
@@ -4665,6 +4775,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false
@@ -4950,6 +5062,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           # compose's image name for mcp-gate
           tags: portcullis-mcp-gate
           load: true
@@ -5797,6 +5911,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false
@@ -6047,6 +6163,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: mcp-gate
+          # The Go gate until the cut-over (mcp-gate-rust plan Task 23).
+          file: mcp-gate/Go.Dockerfile
           tags: portcullis-mcp-gate
           load: true
           provenance: false

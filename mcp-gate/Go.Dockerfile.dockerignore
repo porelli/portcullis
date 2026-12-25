@@ -1,0 +1,11 @@
+# mcp-gate/Go.Dockerfile's own ignore file (BuildKit reads
+# <Dockerfile>.dockerignore before .dockerignore). The Go image copies
+# go.mod, go.sum, *.go and internal/ only. CI's Go image builds and the
+# harness; deleted with Go.Dockerfile in plan Task 26. (Never name a file
+# here `*.go`: the Go toolchain compiles every *.go in mcp-gate/.)
+*Dockerfile*
+target/
+fuzz/
+rust-vendor/
+src/
+tests/
