@@ -39,7 +39,7 @@ updates:
   # Every Dockerfile's base images (golang, alpine, python, rust). One PR for
   # all of them: CI's "one golang builder" check refuses a golang bump in
   # one Go Dockerfile alone (unit-tests). /wg holds the Rust Dockerfile and,
-  # until Task 24 of the wg port, the harness-only Dockerfile.go.
+  # until Task 24 of the wg port, the harness-only Go.Dockerfile.
   - package-ecosystem: docker
     directories:
       - /enroll

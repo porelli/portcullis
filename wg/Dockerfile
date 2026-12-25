@@ -1,5 +1,5 @@
 # The Rust wg (plan 2026-12-23-rust-wg) → portcullis-wg: compose, the chart,
-# every CI / e2e job and the CLI build this one. (wg/Dockerfile.go is the
+# every CI / e2e job and the CLI build this one. (wg/Go.Dockerfile is the
 # Go wg, kept only for the diff harness and the replay until Task 24.)
 # Rust builder with pinned digest (a multi-arch index; group-gate's and the
 # forwarder's). It runs on the BUILD platform and cross-compiles for

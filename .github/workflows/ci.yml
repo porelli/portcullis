@@ -495,12 +495,12 @@ jobs:
             [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
             [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
           done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile wg/Dockerfile.go forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile wg/Go.Dockerfile forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
             if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
           done
           # One Go builder (tag and digest) for every locally built Go service
-          # (wg/Dockerfile.go: the harness-only Go wg until Task 24).
-          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile.go mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+          # (wg/Go.Dockerfile: the harness-only Go wg until Task 24).
+          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Go.Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
           # shellcheck disable=SC2086  # a list of paths
           if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
             # shellcheck disable=SC2086
@@ -6343,7 +6343,7 @@ jobs:
           cache-from: type=gha,scope=mcp-gate
           cache-to: ""
       # The Rust wg (wg/Dockerfile, wg/.dockerignore); never the harness-only
-      # wg/Dockerfile.go. Cache scope wg, saved by push runs on main only.
+      # wg/Go.Dockerfile. Cache scope wg, saved by push runs on main only.
       - name: Build the VPN service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

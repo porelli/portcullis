@@ -24,8 +24,8 @@
 #              porting-go-tests.sh --strict wg (every Go test mapped, no
 #              TODO / PARTIAL row).
 #   image      wg/Dockerfile with BuildKit (wg/.dockerignore; the
-#              harness-only Go wg/Dockerfile.go has its own
-#              Dockerfile.go.dockerignore), then wg-image.sh
+#              harness-only Go wg/Go.Dockerfile has its own
+#              Go.Dockerfile.dockerignore), then wg-image.sh
 #              (User 10006:10006, Entrypoint ["/wg"], Cmd ["run"], only /wg
 #              and /data drwxr-s--- 10006/10001) and rust-image-check.sh
 #              (group-gate/SECURITY.md "Container"; /data=2750: the one

@@ -1,8 +1,8 @@
 # wg/Dockerfile's (the Rust wg) ignore file, the plain one so every builder
 # reads it (BuildKit, buildah under Podman, the legacy builder). The Rust
 # image builds from Cargo.*, rust-toolchain.toml, src/ and rust-vendor/.
-# The harness-only Go build (wg/Dockerfile.go, BuildKit) has its own
-# Dockerfile.go.dockerignore, which BuildKit reads instead of this one.
+# The harness-only Go build (wg/Go.Dockerfile, BuildKit) has its own
+# Go.Dockerfile.dockerignore, which BuildKit reads instead of this one.
 target/
 rust-vendor/*/target/
 rust-vendor/*/tests/

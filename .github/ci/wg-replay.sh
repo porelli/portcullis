@@ -4,7 +4,7 @@
 # performance floor while the Go wg exists; plan 2026-12-23-rust-wg Task 20,
 # tests/wg_replay/), two steps so each timeout covers its own work:
 #
-#   build  the images of both wg builds (wg/Dockerfile.go: the harness-only
+#   build  the images of both wg builds (wg/Go.Dockerfile: the harness-only
 #          Go one, wg/Dockerfile: Rust, the production image; both with
 #          BuildKit), the replay's
 #          clients (tests/e2e/vpn-client and tests/wg_diff/peer: go mod
@@ -47,7 +47,7 @@ gobuild() { # <dir> <out>
 }
 
 build() {
-  DOCKER_BUILDKIT=1 docker build -q -f wg/Dockerfile.go -t "$GO_IMAGE" wg
+  DOCKER_BUILDKIT=1 docker build -q -f wg/Go.Dockerfile -t "$GO_IMAGE" wg
   DOCKER_BUILDKIT=1 docker build -q -f wg/Dockerfile -t "$RUST_IMAGE" wg
   gobuild tests/e2e/vpn-client "$tmp/vpn-client"
   gobuild tests/wg_diff/peer "$tmp/wg-diff-peer"
