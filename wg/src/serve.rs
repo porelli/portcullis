@@ -255,15 +255,15 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
         let doc = doc.clone();
         Arc::new(move || lock(&doc).0.clone())
     };
-    let e = Edge::new(
+    let e = Edge::new_governed(
         cfg.traefik,
         cfg.edge_addr,
         source,
         hooks.now.clone(),
         edge::Limits::from_config(&cfg),
+        gov.clone(),
     )
-    .with_counters(metrics.edge_counters())
-    .with_governor(gov.clone());
+    .with_counters(metrics.edge_counters());
     let e = Arc::new(e);
     e.count_panics_in(metrics.clone());
     metrics.set_mode(&cfg.mode);

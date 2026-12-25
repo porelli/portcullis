@@ -19,10 +19,11 @@
 //!   [`Charge`] (its lease) for all its sockets; dropping the stack gives
 //!   back whatever it still held.
 //! - **Floors.** A charge takes from its role's floor first, then from the
-//!   shared pool; which is the role's total's, not the charge's: a role's
-//!   pool use is its bytes past its floor, so bytes given back from the
-//!   floor move the role's pool bytes back into it (no pool byte is held
-//!   while the role's floor has room). The edge's floor keeps [`EDGE_RESERVE`] for charges made
+//!   shared pool. The split is per role, not per charge: a role's pool use
+//!   is its bytes past its floor, so when bytes are given back, the
+//!   role's pool bytes move back into its floor (no pool byte is held
+//!   while the role's floor has room). The edge's floor keeps
+//!   [`EDGE_RESERVE`] for charges made
 //!   on one of its per-provider reserves (a session slot, a header-stage
 //!   place or a header permit taken from the provider's own reserve), so a
 //!   provider holding nothing is always admitted however the others and
@@ -449,7 +450,8 @@ impl Governor {
             .unwrap_or(0)
     }
 
-    /// The tenants holding pool bytes now (0 once every charge is back).
+    /// The tenants holding non-reserve bytes now (free-floor and pool
+    /// bytes; 0 once every charge is back).
     pub fn tenant_entries(&self) -> usize {
         self.lock().map(|l| l.tenants.len()).unwrap_or(0)
     }

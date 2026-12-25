@@ -371,13 +371,39 @@ impl Edge {
     /// `traefik` (vpnsecure) from `local` (wg's address on the edge
     /// network, the only one Traefik trusts PROXY from; unspecified = the
     /// kernel's choice). Its counters are its own until
-    /// [`Edge::with_counters`].
+    /// [`Edge::with_counters`]. Ungoverned: tests only (production uses
+    /// [`Edge::new_governed`]).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn new(
         traefik: SocketAddrV4,
         local: Ipv4Addr,
         doc: DocSource,
         now: Clock,
         limits: Limits,
+    ) -> Edge {
+        Edge::build(traefik, local, doc, now, limits, None)
+    }
+
+    /// [`Edge::new`] charging every header-stage place, header permit and
+    /// session with `gov` (Task M): the only constructor outside tests.
+    pub fn new_governed(
+        traefik: SocketAddrV4,
+        local: Ipv4Addr,
+        doc: DocSource,
+        now: Clock,
+        limits: Limits,
+        gov: Arc<Governor>,
+    ) -> Edge {
+        Edge::build(traefik, local, doc, now, limits, Some(gov))
+    }
+
+    fn build(
+        traefik: SocketAddrV4,
+        local: Ipv4Addr,
+        doc: DocSource,
+        now: Clock,
+        limits: Limits,
+        governor: Option<Arc<Governor>>,
     ) -> Edge {
         Edge {
             traefik,
@@ -393,7 +419,7 @@ impl Edge {
             headers: headers::HeaderPool::new(limits.header_pool),
             stage: headers::HeaderStage::new(limits.header_stage),
             panics: std::sync::OnceLock::new(),
-            governor: None,
+            governor,
             #[cfg(feature = "test-hooks")]
             header_hook: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
@@ -524,7 +550,9 @@ impl Edge {
     /// Task M: every header-stage place, header permit and session is
     /// charged its measured cost with `g` (deny side
     /// `process-memory-budget`: refused `busy`, closed as that stage
-    /// closes today).
+    /// closes today). Tests only: production builds with
+    /// [`Edge::new_governed`].
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn with_governor(mut self, g: Arc<Governor>) -> Edge {
         self.governor = Some(g);
         self

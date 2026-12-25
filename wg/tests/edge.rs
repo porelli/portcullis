@@ -1150,6 +1150,7 @@ async fn caps_under_concurrent_accept() {
     // Every one the edge saw past the cap was busy (a connection the
     // kernel lost under the SYN burst never reached it).
     let busy = f.rejected("busy");
+    // Below 480: the kernel drops some of the 512-SYN burst before accept.
     assert!((400.0..=480.0).contains(&busy), "{counts:?}");
     for r in Reason::ALL.iter().filter(|r| **r != Reason::Busy) {
         assert_eq!(f.rejected(r.as_str()), 0.0, "{}", r.as_str());
