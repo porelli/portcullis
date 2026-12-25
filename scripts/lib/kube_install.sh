@@ -707,12 +707,15 @@ KUBE_NODEADM_SA="system:serviceaccount:portcullis-nodeadm:nodeadm"
 #     kube_resolve_images resolves to a digest;
 # plus charts/portcullis/kube-images.json, the images with no compose
 # service of their own: CloudNativePG's Postgres (it replaces compose's
-# postgres there) and the descheduler. The socket proxies and the mail
+# postgres there: KUBE_IMAGES_REPLACED, the only compose service it may
+# name) and the descheduler. The socket proxies and the mail
 # slot's one-shot have no Kubernetes form. Anything else (an unpinned or
-# short ref, an unknown local build, no image) fails with the reason on
+# short ref, an unknown local build, no image, a services: line that isn't
+# a bare key, a second image: in one service) fails with the reason on
 # stderr: nothing is guessed, never a floating tag.
 KUBE_CORE_BUILT_IMAGES="group-gate enroll domains mcp-gate wg pyhelper"
 KUBE_COMPOSE_ABSENT="socket-proxy-traefik socket-proxy-hub mail mailctl mail-resolver mail-cert"
+KUBE_IMAGES_REPLACED="postgres"
 KUBE_PINNED_RE='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'
 KUBE_DEFAULT_RE='^\$\{[A-Z_]+:-(ghcr\.io/porelli/portcullis-[a-z-]+:edge)\}$'
 kube_image_pins() {
@@ -726,23 +729,30 @@ kube_image_pins() {
     [[ "$ref" =~ $KUBE_PINNED_RE ]] || { echo "image pins: kube-images.json's $k (${ref:-not a string}) isn't fully qualified and pinned tag@sha256" >&2; return 1; }
   done
   # One line per service: name, has build:, its image: (quotes and a
-  # trailing comment dropped). Only the top-level services: block.
+  # trailing comment dropped). Only the top-level services: block; any
+  # other non-comment line at a service key's indent (a key with a comment, an anchor, quotes)
+  # key) or a second image: stops it (exit 3, the line on stderr).
   rows="$(awk '
     function emit() { if (n != "") printf "%s\t%d\t%s\n", n, b, (i == "" ? "-" : i); n = "" }
+    function bad(why) { printf "image pins: docker-compose.yml:%d: %s: %s\n", NR, why, $0 > "/dev/stderr"; err = 1; exit 3 }
     /^services:[[:space:]]*$/ { s = 1; next }
     s && /^[^[:space:]#]/ { emit(); s = 0 }
     !s { next }
-    /^  [a-z0-9][a-z0-9_.-]*:[[:space:]]*$/ { emit(); n = $1; sub(/:$/, "", n); b = 0; i = ""; next }
+    /^  [a-z0-9][a-z0-9_.-]*:[[:space:]]*$/ { emit(); n = $1; sub(/:$/, "", n); b = 0; i = ""; seen = 0; next }
+    /^  [^ #]/ { bad("not a bare service key") }
     n != "" && /^    build:/ { b = 1 }
-    n != "" && /^    image:/ { i = $0; sub(/^    image:[[:space:]]*/, "", i); sub(/[[:space:]]+#.*$/, "", i); gsub(/^["\047]|["\047][[:space:]]*$/, "", i) }
-    END { emit() }' "$compose")" || { echo "image pins: $compose is unreadable" >&2; return 1; }
+    n != "" && /^    image:/ { if (seen++) bad("a second image: in " n); i = $0; sub(/^    image:[[:space:]]*/, "", i); sub(/[[:space:]]+#.*$/, "", i); gsub(/^["\047]|["\047][[:space:]]*$/, "", i) }
+    END { if (!err) emit() }' "$compose")" || { echo "image pins: $compose is unreadable or unparseable (above)" >&2; return 1; }
   [ -n "$rows" ] || { echo "image pins: no services in $compose" >&2; return 1; }
   while IFS=$'\t' read -r name build image; do
     [ "$image" != "-" ] || image=""
     case " $KUBE_COMPOSE_ABSENT " in *" $name "*) continue ;; esac
     ref="$(printf '%s' "$kext" | K="$name" jq -r '.[env.K] // empty')"
     if [ -n "$ref" ]; then
-      :
+      case " $KUBE_IMAGES_REPLACED " in
+        *" $name "*) ;;
+        *) echo "image pins: kube-images.json names $name, a compose service (only $KUBE_IMAGES_REPLACED may be replaced there)" >&2; return 1 ;;
+      esac
     elif [ "$build" = 1 ] || [[ "$image" == portcullis-* ]]; then
       base="${image#portcullis-}"; [ -n "$image" ] || base="$name"
       case " $KUBE_CORE_BUILT_IMAGES " in
@@ -770,7 +780,7 @@ kube_image_pins() {
 kube_traefik_image() {
   local t
   t="$(printf '%s' "${_K_IMAGES:-}" | jq -r '.traefik // empty' 2>/dev/null || true)"
-  [ -n "$t" ] || t="$(kube_image_pins 2>/dev/null | jq -r '.traefik | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' 2>/dev/null || true)"
+  [ -n "$t" ] || t="$(kube_image_pins | jq -r '.traefik | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' 2>/dev/null || true)"
   [[ "$t" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
     || fail "Traefik's image isn't resolved to a digest (images.traefik=${t:-unset}): refusing to write admission params for portcullis-ingress"
   printf '%s\n' "$t"
@@ -782,7 +792,7 @@ kube_traefik_image() {
 kube_pinned_image() {
   local t
   t="$(printf '%s' "${_K_IMAGES:-}" | K="$1" jq -r '.[env.K] // empty' 2>/dev/null || true)"
-  [ -n "$t" ] || t="$(kube_image_pins 2>/dev/null | K="$1" jq -r '.[env.K] // empty | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' 2>/dev/null || true)"
+  [ -n "$t" ] || t="$(kube_image_pins | K="$1" jq -r '.[env.K] // empty | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' 2>/dev/null || true)"
   [[ "$t" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
     || fail "images.$1 isn't resolved to a digest (${t:-unset}): refusing to write admission params"
   printf '%s\n' "$t"

@@ -280,11 +280,23 @@ def check_chart_images(comp, docs):
     want = {n for n in comp["services"] if n not in absent} | set(kext)
     for k in sorted(set(pins) ^ want):
         F.add(f"images.{k}: {'not a compose service or a kube-images.json entry' if k in pins else 'missing from the CLI image map (kube_image_pins)'}")
+    for k in sorted(set(kext) & set(comp["services"]) - {"postgres"}):
+        F.add(f"kube-images.json: {k} is a compose service (only postgres, CloudNativePG's, is replaced there)")
     for k, ref in sorted(pins.items()):
         if k in kext:
+            if ref != kext[k]:
+                F.add(f"images.{k}: {ref} is not kube-images.json's {kext[k]}")
             continue
-        if isinstance(ref, str) and ref != interp(comp["services"].get(k, {}).get("image", "")):
-            F.add(f"images.{k}: {ref} is not docker-compose.yml's image")
+        svc = comp["services"].get(k, {})
+        img = svc.get("image", "")
+        if "build" in svc or img.startswith("portcullis-"):
+            want = {"tag_ref": f"ghcr.io/porelli/portcullis-{img[len('portcullis-'):] if img else k}:edge"}
+        elif img.startswith("${"):
+            want = {"tag_ref": interp(img)}
+        else:
+            want = interp(img)
+        if ref != want:
+            F.add(f"images.{k}: {ref} is not docker-compose.yml's image ({want})")
     vals = K.images_values()["images"]
     allowed = set(vals.values())
     ha = K.render(yaml.safe_load((K.ROOT / "tests" / "k8s-ci-values-ha.yaml").read_text()))

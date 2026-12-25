@@ -539,6 +539,15 @@ kp_refused "a short name" "image 'vault:2.2.2@sha256:$Z64'" '  vault:' "    imag
 kp_refused "a service without an image" "x: docker-compose.yml's image 'none'" '  x:' '    command: ["x"]'
 kp_refused "a \${VAR:-default} outside our own edge tags" "image '\${X_IMAGE:-docker.io/evil/hub:edge}'" '  hub:' '    image: ${X_IMAGE:-docker.io/evil/hub:edge}'
 kp_refused "an unknown local build" "evil: a locally built image (portcullis-evil)" '  evil:' '    build: ./evil' '    image: portcullis-evil'
+V="    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
+kp_refused "a service key with a trailing comment (never another service's image)" "docker-compose.yml:7: not a bare service key:   two:  # x" '  one:' "$V" '  two:  # x' "$V"
+kp_refused "a service key with an anchor" "not a bare service key:   two: &x" '  one:' "$V" '  two: &x' "$V"
+kp_refused "a quoted service key" "not a bare service key:   'two':" '  one:' "$V" "  'two':" "$V"
+kp_refused "a second image: in one service" "a second image: in one" '  one:' "$V" '    command: ["x"]' "$V"
+kp_compose '  # a comment at the key indent is fine' '  one:' "$V"
+expect_eq "kube_image_pins: a full-line comment at the service key's indent is fine" "$(pins "$KP" 2>&1 | jq -r 'keys | join(" ")')" "descheduler one postgres"
+printf '{"images": {"traefik": "docker.io/library/traefik:v3.8.3@sha256:%s"}}\n' "$Z64" > "$KP/charts/portcullis/kube-images.json"
+kp_refused "kube-images.json replacing a compose service other than postgres" "kube-images.json names traefik, a compose service (only postgres may be replaced there)" '  traefik:' "    image: docker.io/library/traefik:v3.8.3@sha256:$Z64"
 printf '{"images": {"descheduler": "registry.k8s.io/descheduler/descheduler:v0.37.0"}}\n' > "$KP/charts/portcullis/kube-images.json"
 kp_refused "an unpinned kube-images.json entry" "kube-images.json's descheduler (registry.k8s.io/descheduler/descheduler:v0.37.0) isn't fully qualified and pinned" '  vault:' "    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
 rm -f "$KP/charts/portcullis/kube-images.json"
