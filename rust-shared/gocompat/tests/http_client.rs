@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use common::{load_obj_gz, unhex, Mismatches};
 use gocompat::http::client::{
-    Client, ClientConfig, ClientError, Request, SecretHeader, SECRET_HEADER_KEYS,
+    Body, Client, ClientConfig, ClientError, Request, SecretHeader, SECRET_HEADER_KEYS,
 };
 use gocompat::http::Header;
 use serde_json::Value;
@@ -294,8 +294,14 @@ fn build(c: &Value, port: u16) -> Result<Request, String> {
         header,
         secret_header,
         // "" (the generator's default): Go's nil body.
-        body: matches!(mode, "sized" | "chunked").then(|| Zeroizing::new(body)),
-        chunked: mode == "chunked",
+        // hcCase.bodyMode: "" (the generator's default) is Go's nil body.
+        body: match mode {
+            "" => Body::None,
+            "sized" => Body::InMemory(Zeroizing::new(body)),
+            "nopcloser" => Body::Opaque(Zeroizing::new(body)),
+            "chunked" => Body::Unknown(Zeroizing::new(body)),
+            m => panic!("body mode {m}"),
+        },
     })
 }
 
@@ -529,8 +535,7 @@ async fn client_refuses_what_go_refuses() {
         host: Vec::new(),
         header,
         secret_header,
-        body: Some(Zeroizing::new(b"{}".to_vec())),
-        chunked: false,
+        body: Body::InMemory(Zeroizing::new(b"{}".to_vec())),
     };
     let refused = |r: &Result<_, ClientError>, what: &str| -> Option<String> {
         match r {
@@ -624,8 +629,7 @@ async fn no_redirect_followed() {
             host: Vec::new(),
             header: Header::new(),
             secret_header: Vec::new(),
-            body: Some(Zeroizing::new(b"{}".to_vec())),
-            chunked: false,
+            body: Body::InMemory(Zeroizing::new(b"{}".to_vec())),
         };
         let r = client.send(req, None).await.unwrap();
         assert_eq!(r.status, code);
@@ -641,30 +645,48 @@ async fn no_redirect_followed() {
 /// `Connection: close` (it reads the second request, then closes): Go
 /// re-sends it once on a new connection only when the body can be rewound
 /// (none, or in memory: GetBody) and the request is replayable (an
-/// idempotent method or an Idempotency-Key header). An unknown-length body
-/// (`chunked`, no GetBody) is never sent twice.
+/// idempotent method or an Idempotency-Key header). A body without GetBody
+/// (`Body::Unknown`, and proxy.go's NopCloser `Body::Opaque`, empty or
+/// not) is never sent twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reused_connection_retry_follows_go() {
-    /// (method, body, chunked, header key, retried)
+    /// (method, body kind, body, header key, retried)
     type RetryCase = (
         &'static str,
-        Option<&'static [u8]>,
-        bool,
+        &'static str,
+        &'static [u8],
         Option<&'static [u8]>,
         bool,
     );
-    let cases: [RetryCase; 9] = [
-        ("GET", None, false, None, true),
-        ("GET", Some(b"abc"), false, None, true),
-        ("GET", Some(b"abc"), true, None, false),
-        ("GET", Some(b""), true, None, false),
-        ("HEAD", Some(b"q"), true, None, false),
-        ("POST", None, false, None, false),
-        ("POST", Some(b"{}"), false, None, false),
-        ("POST", Some(b"{}"), false, Some(b"Idempotency-Key"), true),
-        ("POST", Some(b"{}"), true, Some(b"Idempotency-Key"), false),
+    let cases: [RetryCase; 16] = [
+        ("GET", "none", b"", None, true),
+        ("GET", "mem", b"abc", None, true),
+        ("GET", "mem", b"", None, true),
+        ("GET", "unknown", b"abc", None, false),
+        ("GET", "unknown", b"", None, false),
+        ("HEAD", "unknown", b"q", None, false),
+        ("GET", "opaque", b"abc", None, false),
+        ("GET", "opaque", b"", None, false),
+        ("DELETE", "opaque", b"", None, false),
+        ("POST", "none", b"", None, false),
+        ("POST", "mem", b"{}", None, false),
+        ("POST", "mem", b"{}", Some(b"Idempotency-Key"), true),
+        ("POST", "mem", b"", Some(b"Idempotency-Key"), true),
+        ("POST", "unknown", b"{}", Some(b"Idempotency-Key"), false),
+        ("POST", "opaque", b"{}", Some(b"Idempotency-Key"), false),
+        ("POST", "opaque", b"", Some(b"Idempotency-Key"), false),
     ];
-    for (m, body, chunked, key, retried) in cases {
+    for (m, kind, body, key, retried) in cases {
+        let mk_body = || {
+            let b = Zeroizing::new(body.to_vec());
+            match kind {
+                "none" => Body::None,
+                "mem" => Body::InMemory(b),
+                "opaque" => Body::Opaque(b),
+                "unknown" => Body::Unknown(b),
+                k => panic!("{k}"),
+            }
+        };
         let s = serve_with(
             b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
             false,
@@ -685,15 +707,14 @@ async fn reused_connection_retry_follows_go() {
                 host: Vec::new(),
                 header,
                 secret_header: Vec::new(),
-                body: body.map(|b| Zeroizing::new(b.to_vec())),
-                chunked,
+                body: mk_body(),
             }
         };
+        let what = format!("{m} {kind} body={body:?} key={key:?}");
         let first = client.send(mk(), None).await.unwrap();
         first.body.read_all(None).await.unwrap();
-        assert_eq!(client.idle_count(), 1, "{m} {chunked}: first not pooled");
+        assert_eq!(client.idle_count(), 1, "{what}: first not pooled");
         let second = client.send(mk(), None).await;
-        let what = format!("{m} body={body:?} chunked={chunked} key={key:?}");
         assert_eq!(
             second.is_ok(),
             retried,
@@ -755,8 +776,7 @@ async fn streaming_body_chunk_by_chunk() {
         host: Vec::new(),
         header: Header::new(),
         secret_header: Vec::new(),
-        body: None,
-        chunked: false,
+        body: Body::None,
     };
     let deadline = Some(Instant::now() + Duration::from_secs(10));
     let mut r = client.send(req, deadline).await.unwrap();
@@ -801,8 +821,7 @@ async fn get(client: &Client, port: u16) {
         host: Vec::new(),
         header: Header::new(),
         secret_header: Vec::new(),
-        body: None,
-        chunked: false,
+        body: Body::None,
     };
     let r = client.send(req, None).await.unwrap();
     assert_eq!(&r.body.read_all(None).await.unwrap()[..], b"ok");
@@ -858,8 +877,7 @@ async fn idle_pool_reuse_and_expiry() {
                 host: Vec::new(),
                 header: Header::new(),
                 secret_header: Vec::new(),
-                body: None,
-                chunked: false,
+                body: Body::None,
             };
             client.send(req, None).await.unwrap()
         }
