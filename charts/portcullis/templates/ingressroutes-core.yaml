@@ -15,6 +15,11 @@ core Service's cluster DNS name. k8s_parity.py compares these with compose. */ -
 {{- range (.Files.Get "core-routes.json" | fromJson).subdomains -}}{{- $_ := set $sub . (printf "Host(`%s.%s`)" . $d) -}}{{- end -}}
 {{- $kcAdmin := printf "%s && (PathPrefix(`/admin`) || PathPrefix(`/realms/master`))" $sub.auth -}}
 {{- $mcpPaths := "(Path(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`))" -}}
+{{- /* enroll's static invite files (compose's enroll-invite-assets: exactly
+enroll's ASSETS, never a prefix), on the general rate limit. */ -}}
+{{- $inviteAssets := list "portcullis-tokens.css" "portcullis-base.css" "fonts/portcullis-fonts.css" "fonts/inter-latin-wght-normal.woff2" "fonts/jetbrains-mono-latin-wght-normal.woff2" -}}
+{{- $inviteAssetPaths := list -}}
+{{- range $inviteAssets -}}{{- $inviteAssetPaths = append $inviteAssetPaths (printf "Path(`/invite/_assets/%s`)" .) -}}{{- end -}}
 {{- $peopleChain := list "rate-limit@file" "client-cert-pem@file" "portcullis-auth@file" "portcullis-groups@file" "hub-proxy-secret" "security-headers@file" -}}
 {{- $peopleChainVPN := list "rate-limit@file" "client-cert-pem@file" "portcullis-auth@file" "portcullis-groups-vpn@file" "hub-proxy-secret" "security-headers@file" -}}
 {{- $routers := list
@@ -40,6 +45,7 @@ core Service's cluster DNS name. k8s_parity.py compares these with compose. */ -
   (dict "name" "people-vpn-enrol-vpn" "ep" "vpnsecure" "rule" (printf "%s && PathPrefix(`/vpn/`)" $sub.people) "prio" 190 "mw" $peopleChainVPN "svc" "hub" "port" 8889)
   (dict "name" "people-cli" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/api/cli/v1/`)" $sub.people) "prio" 200 "mw" (list "rate-limit-auth@file" "strip-identity@file" "security-headers@file" "hub-cli-proxy-secret") "svc" "hub" "port" 8891)
   (dict "name" "enroll-invite" "ep" $ep.ep.enrol "rule" (printf "%s && PathPrefix(`/invite/`)" $sub.enroll) "prio" 110 "mw" (list "rate-limit-auth@file" "client-headers@file" "security-headers@file") "svc" "enroll" "port" 8443)
+  (dict "name" "enroll-invite-assets" "ep" $ep.ep.enrol "rule" (printf "%s && (%s)" $sub.enroll (join " || " $inviteAssetPaths)) "prio" 120 "mw" (list "rate-limit@file" "client-headers@file" "security-headers@file") "svc" "enroll" "port" 8443)
   (dict "name" "mcp" "ep" $ep.ep.admin "rule" $sub.mcp "mw" (list "rate-limit@file" "security-headers@file") "svc" "mcp-gate" "port" 8080)
   (dict "name" "hub-mcp" "ep" $ep.ep.admin "rule" (printf "%s && %s" $sub.hub $mcpPaths) "prio" 200 "mw" (list "rate-limit@file" "security-headers@file") "svc" "mcp-gate" "port" 8080)
   (dict "name" "people-mcp" "ep" $ep.ep.admin "rule" (printf "%s && %s" $sub.people $mcpPaths) "prio" 200 "mw" (list "rate-limit@file" "security-headers@file") "svc" "mcp-gate" "port" 8080)
