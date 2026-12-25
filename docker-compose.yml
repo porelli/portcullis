@@ -432,7 +432,7 @@ services:
     restart: unless-stopped
 
   vault:
-    image: docker.io/hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+    image: docker.io/hashicorp/vault:2.2.3@sha256:df86384e9c87a4b5fdabfd7440a2f00ca5689cbc78742278d53900dec781bf0f
     <<: *hardening
     # The image's vault user (uid 100, gid 1000). secrets/vault-unseal is
     # group 1000, mode 0750/0640 (./portcullis vault init|up).
@@ -1889,7 +1889,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: docker.io/grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    image: docker.io/grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     profiles: [monitoring]
     <<: *hardening
     user: "472:472"
