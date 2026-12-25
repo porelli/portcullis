@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod base64;
+pub mod gob;
 pub mod gotime;
 pub mod html;
 pub mod http;

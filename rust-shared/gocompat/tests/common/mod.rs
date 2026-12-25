@@ -62,17 +62,30 @@ pub fn load_obj(name: &str) -> serde_json::Map<String, serde_json::Value> {
 /// Loads a gzipped vector file (`<name>.json.gz`, ruling D21) whose top
 /// level is a JSON object, read through flate2's GzDecoder.
 pub fn load_obj_gz(name: &str) -> serde_json::Map<String, serde_json::Value> {
-    use std::io::Read;
     let path = format!("tests/vectors/{name}");
-    let file = fs::File::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
-    let mut text = String::new();
-    flate2::read::GzDecoder::new(file)
-        .read_to_string(&mut text)
-        .unwrap_or_else(|e| panic!("gunzip {path}: {e}"));
+    let raw = fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let text = gunzip_one_member(&raw, &path);
     match serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}")) {
         serde_json::Value::Object(m) => m,
         _ => panic!("{path}: not a JSON object"),
     }
+}
+
+/// Exactly one gzip member, read to its end, and nothing after it: no
+/// trailing bytes, no second member (fail closed: the frame writes one).
+pub fn gunzip_one_member(raw: &[u8], path: &str) -> String {
+    use std::io::Read;
+    let mut text = String::new();
+    let mut dec = flate2::bufread::GzDecoder::new(raw);
+    dec.read_to_string(&mut text)
+        .unwrap_or_else(|e| panic!("gunzip {path}: {e}"));
+    let rest = dec.into_inner();
+    assert!(
+        rest.is_empty(),
+        "gunzip {path}: {} bytes after the gzip member",
+        rest.len()
+    );
+    text
 }
 
 /// The one-line records of `key` (a non-empty list of strings).
