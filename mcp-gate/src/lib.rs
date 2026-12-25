@@ -21,8 +21,7 @@ pub mod authz {}
 pub mod jose {}
 /// internal/config: the Hub's files.
 pub mod config {}
-/// filippo.io/age's X25519 recipient and STREAM payload.
-pub mod age {}
+pub mod age;
 /// internal/signin: the sign-in rules.
 pub mod signin {}
 /// internal/meta: RFC 9728 resource metadata.

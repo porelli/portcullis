@@ -12,10 +12,10 @@ fn main() {
             let _ = std::io::stderr().write_all(cli::USAGE.as_bytes());
             2
         }
-        // Not ported yet: serve, keygen and healthcheck refuse, so nothing
-        // can mistake this binary for a working gate.
+        Command::Keygen { out } => cli::keygen(out.as_deref()),
+        // Not ported yet: serve and healthcheck refuse, so nothing can
+        // mistake this binary for a working gate.
         Command::Serve => not_ported("serve"),
-        Command::Keygen => not_ported("keygen"),
         Command::Healthcheck => not_ported("healthcheck"),
     };
     std::process::exit(code);

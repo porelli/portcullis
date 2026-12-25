@@ -7,3 +7,5 @@ keycloak/themes/portcullis/login/resources/fonts/* -text
 tests/fixtures/keycloak-v2-26.8.1/* -text
 group-gate/assets/* -text
 enroll/web/** -text
+# The C2SP age testkit (mcp-gate Task 6): byte-exact data, CRLF vectors included.
+mcp-gate/tests/vectors/cctv/testdata/* binary
