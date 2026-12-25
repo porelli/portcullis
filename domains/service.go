@@ -979,8 +979,8 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 				d.RecordsOK = false
 				// A zone that moved since the request is never retried:
 				// signing needs a new request (and its confirmation).
-				if errors.Is(err, errSignZoneChanged) {
-					d.SignRequested, d.SignZone = false, ""
+				if errors.Is(err, errSignZoneChanged) && sameSignRequest(d, snap) {
+					clearSignRequest(d)
 				}
 			})
 			fail(err)
@@ -997,8 +997,8 @@ func (s *Service) work(ctx context.Context, snap *Domain, j *job) {
 				}
 			}
 			d.DueSets = left
-			if snap.SignRequested {
-				d.SignRequested, d.SignZone = false, ""
+			if snap.SignRequested && sameSignRequest(d, snap) {
+				clearSignRequest(d)
 			}
 			if contains(sets, dnsplan.SetCAA) && !s.cfg.CAA {
 				d.CAAAccountURI, d.CAAOK = "", false
@@ -1089,9 +1089,24 @@ func (s *Service) enableSigning(ctx context.Context, d *Domain) error {
 		return fmt.Errorf("finding the DNS zone of %s: %w", d.Name, err)
 	}
 	// The request judged (and, for a parent zone, confirmed) SignZone:
-	// a zone found differently now is never signed in its place.
-	if d.SignZone != "" && normZone(zone) != d.SignZone {
+	// a zone found differently now is never signed in its place, and a
+	// request without a judged zone is never signed (fail closed).
+	if d.SignZone == "" {
+		return fmt.Errorf("the request to sign %s names no zone: %w", d.Name, errSignZoneChanged)
+	}
+	if normZone(zone) != d.SignZone {
 		return fmt.Errorf("the DNS zone of %s is %s now, not %s as requested: %w", d.Name, normZone(zone), d.SignZone, errSignZoneChanged)
+	}
+	// A parent zone judged signed (no confirmation) is judged again: one
+	// that needs the confirmation now is never signed without it.
+	if d.SignZone != d.Name && !d.SignConfirmed {
+		z, need, err := s.zoneSigning(ctx, d.Name)
+		if err != nil {
+			return err
+		}
+		if need || z != d.SignZone {
+			return fmt.Errorf("signing for %s turns on the whole zone %s now, which needs its confirmation: %w", d.Name, d.SignZone, errSignZoneChanged)
+		}
 	}
 	if err := signer.EnableDNSSEC(ctx, zone); err != nil {
 		return fmt.Errorf("turning on DNSSEC signing for %s: %w", strings.TrimSuffix(zone, "."), err)
@@ -1545,10 +1560,11 @@ func (s *Service) handleDNSSEC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, name+" is not enrolled")
 		return
 	}
-	d.SignRequested, d.SignZone, d.NextAttempt = true, zone, time.Time{}
+	pr, pz, pc := d.SignRequested, d.SignZone, d.SignConfirmed
+	d.SignRequested, d.SignZone, d.SignConfirmed, d.NextAttempt = true, zone, need, time.Time{}
 	err := s.store.Save(s.doc)
 	if err != nil {
-		d.SignRequested, d.SignZone = false, ""
+		d.SignRequested, d.SignZone, d.SignConfirmed = pr, pz, pc
 	}
 	v := s.viewLocked(d)
 	s.mu.Unlock()
@@ -1572,6 +1588,16 @@ const ErrKindZoneSigningNeedsConfirm = "zone_signing_needs_confirm"
 // the signing request judged; the request is dropped.
 var errSignZoneChanged = errors.New("request signing again")
 
+// sameSignRequest: d still holds the signing request snap ran with (a
+// newer request made meanwhile is kept for the next step).
+func sameSignRequest(d, snap *Domain) bool {
+	return d.SignRequested && d.SignZone == snap.SignZone && d.SignConfirmed == snap.SignConfirmed
+}
+
+func clearSignRequest(d *Domain) {
+	d.SignRequested, d.SignZone, d.SignConfirmed = false, "", false
+}
+
 // zoneSigningWait bounds the request's zone lookup.
 const zoneSigningWait = 20 * time.Second
 
@@ -1589,9 +1615,10 @@ func clipZone(z string) string {
 }
 
 // zoneSigning finds name's zone and whether turning signing on there
-// needs the request to name it: the zone isn't name itself and its state
-// is unsigned or unknown (fail closed). A zone that can't be found is an
-// error (nothing is requested).
+// needs the request to name it: the zone isn't name itself and it isn't
+// signed — its state is unsigned or unknown (fail closed), or it serves
+// no DNSKEY (a DS without keys is bogus, yet not signed). A zone that
+// can't be found is an error (nothing is requested).
 func (s *Service) zoneSigning(ctx context.Context, name string) (zone string, need bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, zoneSigningWait)
 	defer cancel()
@@ -1603,7 +1630,7 @@ func (s *Service) zoneSigning(ctx context.Context, name string) (zone string, ne
 	if zone == name {
 		return zone, false, nil
 	}
-	return zone, r.State == dnssec.Unsigned || r.State == dnssec.Unknown, nil
+	return zone, r.State == dnssec.Unsigned || r.State == dnssec.Unknown || len(r.DS) == 0, nil
 }
 
 // buildPlan is d's plan (provider p may be nil: read-only).

@@ -36,6 +36,7 @@ import (
 	"github.com/letsencrypt/pebble/v2/va"
 	"github.com/letsencrypt/pebble/v2/wfe"
 	"github.com/libdns/libdns"
+	"github.com/miekg/dns"
 
 	"github.com/portcullis/domains/internal/dnsplan"
 	"github.com/portcullis/domains/internal/dnssec"
@@ -1813,7 +1814,7 @@ func TestDNSSECNoConfirmOwnOrSignedZone(t *testing.T) {
 	})
 	t.Run("parent signed", func(t *testing.T) {
 		const name = "team-ps.example.org"
-		e, _ := signerEnv(t, name, func(e *testEnv) {
+		e, enabled := signerEnv(t, name, func(e *testEnv) {
 			if _, err := e.zone.Sign("example.org"); err != nil {
 				t.Fatal(err)
 			}
@@ -1824,28 +1825,60 @@ func TestDNSSECNoConfirmOwnOrSignedZone(t *testing.T) {
 		if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true); code != 202 {
 			t.Fatalf("= %d %s", code, body)
 		}
+		// The records step judges the unconfirmed parent zone again: still signed, so it signs.
+		e.waitFor("EnableDNSSEC", 30*time.Second, func() bool { return enabled.Load() == 1 && !e.domain(name).SignRequested && e.idle(name) })
 	})
 }
 
-// The records step signs only the zone the request judged: a zone found
-// differently since drops the request (no EnableDNSSEC, no retry loop).
-func TestDNSSECZoneMovedDropsRequest(t *testing.T) {
-	const name = "team-zm.example.org"
-	e, enabled := signerEnv(t, name, nil)
-	e.svc.mu.Lock()
-	d := e.svc.doc.Domains[name]
-	d.SignRequested, d.SignZone, d.NextAttempt = true, "elsewhere.example", time.Time{}
-	e.svc.mu.Unlock()
-	e.svc.Kick()
-	e.waitFor("request dropped", 30*time.Second, func() bool {
-		d := e.domain(name)
-		return !d.SignRequested && d.SignZone == "" && d.State == StateError
+// A parent zone with a DS but no DNSKEY (bogus, yet not signed) needs the
+// confirmation like an unsigned one.
+func TestDNSSECParentDSWithoutKeysNeedsConfirm(t *testing.T) {
+	const name = "team-dk.example.org"
+	e, _ := signerEnv(t, name, func(e *testEnv) {
+		e.zone.PublishDS("example.org", &dns.DS{KeyTag: 1, Algorithm: dns.ECDSAP256SHA256, DigestType: dns.SHA256, Digest: strings.Repeat("ab", 32)})
 	})
-	if n := enabled.Load(); n != 0 {
-		t.Fatalf("EnableDNSSEC called %d times", n)
+	code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true}`, true)
+	if code != 409 || !strings.Contains(body, "zone_signing_needs_confirm") {
+		t.Fatalf("= %d %s", code, body)
 	}
-	if d := e.domain(name); !strings.Contains(d.LastError, "not elsewhere.example as requested") {
-		t.Fatalf("last_error %q", d.LastError)
+	if code, body := e.do("POST", "/domains/"+name+"/dnssec", `{"enable":true,"confirm_zone_signing":"example.org"}`, true); code != 202 {
+		t.Fatalf("confirmed = %d %s", code, body)
+	}
+}
+
+// The records step signs only the zone the request judged: a zone found
+// differently since, a stored request naming no zone, or an unconfirmed
+// parent zone that needs the confirmation now drops the request (no
+// EnableDNSSEC, no retry loop).
+func TestDNSSECZoneMovedDropsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, zone string
+		confirmed  bool
+		want       string
+	}{
+		{"team-zm.example.org", "elsewhere.example", true, "not elsewhere.example as requested"},
+		{"team-zn.example.org", "", false, "names no zone"},
+		{"team-zu.example.org", "example.org", false, "needs its confirmation"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			name := tc.name
+			e, enabled := signerEnv(t, name, nil)
+			e.svc.mu.Lock()
+			d := e.svc.doc.Domains[name]
+			d.SignRequested, d.SignZone, d.SignConfirmed, d.NextAttempt = true, tc.zone, tc.confirmed, time.Time{}
+			e.svc.mu.Unlock()
+			e.svc.Kick()
+			e.waitFor("request dropped", 30*time.Second, func() bool {
+				d := e.domain(name)
+				return !d.SignRequested && d.SignZone == "" && d.State == StateError
+			})
+			if n := enabled.Load(); n != 0 {
+				t.Fatalf("EnableDNSSEC called %d times", n)
+			}
+			if d := e.domain(name); !strings.Contains(d.LastError, tc.want) {
+				t.Fatalf("last_error %q", d.LastError)
+			}
+		})
 	}
 }
 

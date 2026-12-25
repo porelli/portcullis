@@ -95,6 +95,10 @@ type Domain struct {
 	// SignZone: the zone the request judged (and confirmed when it isn't
 	// the domain itself); the records step signs only that zone.
 	SignZone string `json:"sign_zone,omitempty"`
+	// SignConfirmed: the request named SignZone (it needed the
+	// confirmation). An unconfirmed parent zone is judged again before
+	// it is signed.
+	SignConfirmed bool `json:"sign_confirmed,omitempty"`
 	// Deleting: a DELETE is in progress (not persisted). No new work
 	// starts and running work commits nothing but the records it set.
 	Deleting bool `json:"-"`
