@@ -40,14 +40,15 @@ build() {
 }
 
 run() {
-  local seed report export_file export_gz state
+  local seed report export_file export_gz
   seed="${WG_DIFF_SEED:?}"
   report="$PWD/wg-diff-report.json"
   export_file="$tmp/wg-diff-export.json"
   export_gz="$PWD/wg-diff-export.json.gz"
-  state="$tmp/wg-diff-net.state"
-  sudo python3 -I tests/wg_diff/net.py up "$state"
-  trap 'sudo python3 -I tests/wg_diff/net.py down "$state"' EXIT
+  # Global, not local: the EXIT trap runs after run() has returned.
+  net_state="$tmp/wg-diff-net.state"
+  sudo python3 -I tests/wg_diff/net.py up "$net_state"
+  trap 'sudo python3 -I tests/wg_diff/net.py down "$net_state"' EXIT
 
   python3 -I tests/wg_diff/test_harness.py
   python3 -I tests/wg_diff/run.py --go "$tmp/wg-go" --rust "$tmp/wg-rust" --peer "$tmp/wg-diff-peer" \
