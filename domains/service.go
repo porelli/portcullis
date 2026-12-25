@@ -87,6 +87,10 @@ type Config struct {
 	// (tls.crt, tls.key; HA only): the main domain's certificate, served
 	// when servableHA admits it (contract §12.4 "Only Portcullis names").
 	FrontdoorCertDir string
+	// RelaxDir: the ACME flip's settle directory (secrets/domains/relax,
+	// mounted read-only; contract §12.1): the main plan's caa.relaxed_until
+	// and relaxed_cause. Read only, never written; "" = not reported.
+	RelaxDir string
 	// ClusterAddressesFile: portcullis-cluster-addresses' addresses.json
 	// (nodeadm's, mounted read-only): every followed address must be an
 	// active node's public address.
@@ -1259,6 +1263,11 @@ func (s *Service) writeMainPlan(w http.ResponseWriter, ctx context.Context, refr
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	// The settle point is read again for every answer: a cached plan's
+	// live CAA stands, but a flip that finished (or started) since shows.
+	if s.cfg.RelaxDir != "" {
+		pl.CAA = pl.CAA.WithSettle(dnsplan.ReadSettlePoint(s.cfg.RelaxDir))
+	}
 	writeJSON(w, http.StatusOK, pl)
 }
 
@@ -1345,7 +1354,7 @@ func (s *Service) buildMainPlan(ctx context.Context) dnsplan.Plan {
 			sp.MailHost = "mail." + s.cfg.MainDomain
 		}
 	}
-	return s.finishPlan(dnsplan.Build(ctx, dnsplan.Input{Spec: sp, Resolvers: s.cfg.Resolvers, Now: s.cfg.Now()}))
+	return s.finishPlan(dnsplan.Build(ctx, dnsplan.Input{Spec: sp, Resolvers: s.cfg.Resolvers, Now: s.cfg.Now(), RelaxDir: s.cfg.RelaxDir}))
 }
 
 // finishPlan drops the nomail recommendation for a name that sends the

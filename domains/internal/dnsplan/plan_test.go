@@ -2,8 +2,10 @@ package dnsplan
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -611,5 +613,113 @@ func TestAddressSetOwnsMailHostname(t *testing.T) {
 		if strings.Contains(it.Name, "elsewhere") {
 			t.Fatalf("a host outside the domain in the address set: %+v", it)
 		}
+	}
+}
+
+// The main plan's relaxed window (contract §12.2): relaxed from the live
+// CAA, its end and cause from the settle file, which is only ever read.
+func TestPlanCAARelaxed(t *testing.T) {
+	e := newPlanEnv(t)
+	e.in.Provider, e.in.Spec.Main = nil, true
+	caOnly := CAAValue("letsencrypt.org", "")
+	e.zone.Set(pd, libdns.CAA{Name: "portcullis", TTL: TTLCAA, Tag: "issue", Value: caOnly}.RR(),
+		libdns.CAA{Name: "portcullis", TTL: TTLCAA, Tag: "issuewild", Value: caOnly}.RR())
+	dir := t.TempDir()
+	e.in.RelaxDir = dir
+	file := dir + "/" + RelaxFileName
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n")
+	p := Build(context.Background(), e.in)
+	if !p.CAA.Relaxed || p.CAA.RelaxedUntil == nil || p.CAA.RelaxedUntil.Unix() != 1766400660 || p.CAA.RelaxedCause != RelaxAccountSwitch {
+		t.Fatalf("settle file: %+v", p.CAA)
+	}
+	b, _ := json.Marshal(p.CAA)
+	if !strings.Contains(string(b), `"relaxed":true,"relaxed_until":"2025-12-22T10:51:00Z","relaxed_cause":"account_switch"`) {
+		t.Fatalf("json %s", b)
+	}
+	// NOT_BEFORE later than WRITTEN_AT + OLD_TTL + 60 wins.
+	write("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766409999\n")
+	if p = Build(context.Background(), e.in); p.CAA.RelaxedUntil == nil || p.CAA.RelaxedUntil.Unix() != 1766409999 {
+		t.Fatalf("not_before: %+v", p.CAA)
+	}
+	// Any field not ^[0-9]+$ (or missing): null, still an account switch.
+	for _, bad := range []string{
+		"RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=ten\nRELAX_NOT_BEFORE=1766400300\n",
+		"RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=-600\nRELAX_NOT_BEFORE=1766400300\n",
+		"RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\r\n",
+		"RELAX_WRITTEN_AT=1766400000\nRELAX_NOT_BEFORE=1766400300\n",
+		"RELAX_WRITTEN_AT=99999999999999999999\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n",
+		"RELAX_WRITTEN_AT=9223372036854775807\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n",
+		"",
+	} {
+		write(bad)
+		p = Build(context.Background(), e.in)
+		if !p.CAA.Relaxed || p.CAA.RelaxedUntil != nil || p.CAA.RelaxedCause != RelaxAccountSwitch {
+			t.Fatalf("%q: %+v", bad, p.CAA)
+		}
+		if b, _ := json.Marshal(p.CAA); !strings.Contains(string(b), `"relaxed_until":null`) {
+			t.Fatalf("%q: json %s", bad, b)
+		}
+	}
+	// The first line of a field counts (sed … | head -n1).
+	write("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\nRELAX_NOT_BEFORE=1999999999\n")
+	if p = Build(context.Background(), e.in); p.CAA.RelaxedUntil == nil || p.CAA.RelaxedUntil.Unix() != 1766400660 {
+		t.Fatalf("first line: %+v", p.CAA)
+	}
+	// No settle file: the pin was removed otherwise.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	p = Build(context.Background(), e.in)
+	if !p.CAA.Relaxed || p.CAA.RelaxedUntil != nil || p.CAA.RelaxedCause != RelaxPinRemoved {
+		t.Fatalf("no file: %+v", p.CAA)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("the plan wrote into the settle directory: %v", entries)
+	}
+	// No settle directory at all (not mounted): the cause is unknown.
+	e.in.RelaxDir = dir + "/absent"
+	if p = Build(context.Background(), e.in); !p.CAA.Relaxed || p.CAA.RelaxedCause != RelaxUnknown || p.CAA.RelaxedUntil != nil {
+		t.Fatalf("no directory: %+v", p.CAA)
+	}
+	e.in.RelaxDir = dir
+
+	// A pinned live CAA is not relaxed, settle file or not.
+	write("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n")
+	e.zone.Set(pd)
+	e.ourCAA()
+	p = Build(context.Background(), e.in)
+	if p.CAA.Relaxed || p.CAA.RelaxedUntil != nil || p.CAA.RelaxedCause != "" {
+		t.Fatalf("pinned: %+v", p.CAA)
+	}
+	if b, _ := json.Marshal(p.CAA); !strings.Contains(string(b), `"relaxed":false,"relaxed_until":null}`) {
+		t.Fatalf("pinned json %s", b)
+	}
+	// One entry pinned among CA-only ones: still pinned.
+	e.zone.Set(pd, append(e.zone.Records(pd), libdns.CAA{Name: "portcullis", TTL: TTLCAA, Tag: "issue", Value: caOnly}.RR())...)
+	if p = Build(context.Background(), e.in); p.CAA.Relaxed {
+		t.Fatalf("mixed: %+v", p.CAA)
+	}
+	// No CAA of the issuer at all, another CA's only, or no RelaxDir (an
+	// enrolled domain, the dns tool): not reported.
+	e.zone.Set(pd, libdns.CAA{Name: "portcullis", TTL: TTLCAA, Tag: "issue", Value: "digicert.com"}.RR())
+	if p = Build(context.Background(), e.in); p.CAA.Relaxed {
+		t.Fatalf("foreign only: %+v", p.CAA)
+	}
+	e.zone.Set(pd, libdns.CAA{Name: "portcullis", TTL: TTLCAA, Tag: "issue", Value: caOnly}.RR())
+	e.in.RelaxDir = ""
+	if p = Build(context.Background(), e.in); p.CAA.Relaxed || p.CAA.RelaxedCause != "" {
+		t.Fatalf("no RelaxDir: %+v", p.CAA)
+	}
+	// DNS_CAA=false: Portcullis has no pin of its own to relax.
+	e.in.RelaxDir, e.in.Spec.CAA = dir, false
+	if p = Build(context.Background(), e.in); p.CAA.Relaxed {
+		t.Fatalf("caa off: %+v", p.CAA)
 	}
 }

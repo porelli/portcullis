@@ -87,10 +87,20 @@ type Item struct {
 
 // CAAInfo: the issuer, the account URI the plan pins (the wanted one,
 // "" = CA-only) and whether the CA would issue for <d> and *.<d>.
+//
+// Relaxed, RelaxedUntil and RelaxedCause are the main plan's in the
+// service only (Input.RelaxDir; false / null / omitted elsewhere): every
+// resolver answers the relaxed form at <d> (the issuer's entries, none
+// pinned to an account: any account of the issuer may order), until the
+// ACME flip's settle point (relax.go; null = unknown), because of an
+// account switch (a settle file exists) or a pin removed otherwise.
 type CAAInfo struct {
-	Issuer     string `json:"issuer"`
-	AccountURI string `json:"account_uri"`
-	WouldIssue bool   `json:"would_issue"`
+	Issuer       string     `json:"issuer"`
+	AccountURI   string     `json:"account_uri"`
+	WouldIssue   bool       `json:"would_issue"`
+	Relaxed      bool       `json:"relaxed"`
+	RelaxedUntil *time.Time `json:"relaxed_until"`
+	RelaxedCause string     `json:"relaxed_cause,omitempty"`
 }
 
 // DNSSECInfo is the chain check with the guidance left.
@@ -223,6 +233,10 @@ type Input struct {
 	NoWrite   []string
 	Resolvers []string
 	Now       time.Time
+	// RelaxDir: the directory holding the ACME flip's settle file, read
+	// only (the main plan in the service: caa.relaxed*); "" = the relaxed
+	// window isn't reported (enrolled domains, the dns tool, mail-cert).
+	RelaxDir string
 }
 
 func fqdn(n string) string { return dns.Fqdn(strings.ToLower(strings.TrimSuffix(n, "."))) }
@@ -452,6 +466,10 @@ func Build(ctx context.Context, in Input) Plan {
 		p.Items = append(p.Items, foreignItems(ctx, in, d, live)...)
 	}
 	p.CAA.WouldIssue = wouldIssue(ctx, in.Resolvers, d, s.Issuer, s.AccountURI, caaView)
+	if in.RelaxDir != "" {
+		p.CAA.Relaxed = s.CAA && relaxedView(caaView, s.Issuer)
+		p.CAA = p.CAA.WithSettle(ReadSettlePoint(in.RelaxDir))
+	}
 	p.DNSSEC = dnssecInfo(ctx, in, d)
 	return p
 }

@@ -2364,3 +2364,46 @@ func TestSetsMailNeverMainMailNames(t *testing.T) {
 		t.Fatalf("PUT with MAIL_HOSTNAME = the domain: %d %s", code, body)
 	}
 }
+
+// TestMainPlanRelaxed: GET /main/dns reports the relaxed window — relaxed
+// from the live CAA, relaxed_until / relaxed_cause from the read-only
+// settle directory, read again on every answer (a cached plan too).
+func TestMainPlanRelaxed(t *testing.T) {
+	const traefik = "https://acme-staging-v02.api.letsencrypt.org/acme/acct/42"
+	relax := t.TempDir()
+	e := newEnvWith(t, false, func(c *Config) { c.MainAccountURI, c.RelaxDir = traefik, relax })
+	v := dnsplan.CAAValue("pebble.test", "")
+	e.zone.Set(testMain, libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issue", Value: v}.RR(),
+		libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issuewild", Value: v}.RR())
+	pl := e.planOf("/main/dns?refresh=1")
+	if !pl.CAA.Relaxed || pl.CAA.RelaxedCause != dnsplan.RelaxPinRemoved || pl.CAA.RelaxedUntil != nil || pl.CAA.AccountURI != traefik {
+		t.Fatalf("no settle file: %+v", pl.CAA)
+	}
+	// A flip saves its settle point: the cached plan answers with it.
+	if err := os.WriteFile(filepath.Join(relax, dnsplan.RelaxFileName),
+		[]byte("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, body := e.do("GET", "/main/dns", "", true)
+	if !strings.Contains(body, `"relaxed":true,"relaxed_until":"2025-12-22T10:51:00Z","relaxed_cause":"account_switch"`) {
+		t.Fatalf("settle file: %s", body)
+	}
+	// The flip finished (dns_relax_done removed it).
+	if err := os.Remove(filepath.Join(relax, dnsplan.RelaxFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if pl = e.planOf("/main/dns"); pl.CAA.RelaxedCause != dnsplan.RelaxPinRemoved || pl.CAA.RelaxedUntil != nil {
+		t.Fatalf("after the flip: %+v", pl.CAA)
+	}
+	// Pinned again: nothing relaxed, the cause omitted.
+	p := dnsplan.CAAValue("pebble.test", traefik)
+	e.zone.Set(testMain, libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issue", Value: p}.RR(),
+		libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issuewild", Value: p}.RR())
+	_, body = e.do("POST", "/main/dns/refresh", "", true)
+	if !strings.Contains(body, `"relaxed":false,"relaxed_until":null}`) || strings.Contains(body, "relaxed_cause") {
+		t.Fatalf("pinned: %s", body)
+	}
+	if entries, _ := os.ReadDir(relax); len(entries) != 0 {
+		t.Fatalf("the service wrote into the settle directory: %v", entries)
+	}
+}
