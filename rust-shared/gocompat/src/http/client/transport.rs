@@ -597,8 +597,8 @@ impl Client {
                 Ok(n) => written = written.saturating_add(n),
                 Err(e) => {
                     // nothingWrittenError retries on a reused connection
-                    // (the bodies are in memory: always rewindable).
-                    if written == 0 && reused {
+                    // when `outgoingLength() == 0 || GetBody != nil`.
+                    if written == 0 && reused && rewindable(req) {
                         return Err(fail(ClientError::text_of("write"), true));
                     }
                     let t = format!(
@@ -637,9 +637,9 @@ impl Client {
                 return Err(fail(timed_out(), false));
             }
             // transportReadFromServerError: replayable requests retry on
-            // a reused connection; the error is returned unwrapped.
-            let replayable = matches!(req.method, "GET" | "HEAD" | "OPTIONS" | "TRACE");
-            if reused && replayable {
+            // a reused connection (errServerClosedIdle on EOF too); the
+            // error is returned unwrapped.
+            if reused && replayable(req) {
                 return Err(fail(e.into_err(), true));
             }
             return Err(fail(e.into_err(), false));
@@ -704,8 +704,10 @@ impl Client {
     }
 
     /// http.Client.Do with CheckRedirect = ErrUseLastResponse: the request
-    /// (Basic auth from the URL's userinfo), and for a redirect status with
-    /// a Location the Location's parse (its error ends the call); the
+    /// (Basic auth from the URL's userinfo), and for a redirect
+    /// redirectBehavior would follow (301–303; 307 / 308 unless the body
+    /// can't be rewound) with a Location the Location's parse (its error
+    /// ends the call); the
     /// response is returned as it came, never followed. A transport error
     /// comes back as Go's `url.Error` text; the deadline as
     /// [`ClientError::Deadline`].
@@ -745,7 +747,14 @@ impl Client {
                 )))
             }
         };
-        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+        // redirectBehavior: a 307 / 308 for a body without GetBody is
+        // returned as it is, its Location never parsed.
+        let should_redirect = match resp.status {
+            301..=303 => true,
+            307 | 308 => rewindable(&req),
+            _ => false,
+        };
+        if should_redirect {
             let loc = resp.header.get(b"Location").to_vec();
             if !loc.is_empty() {
                 if let Err(e) = req.url.parse_ref(&loc) {
@@ -763,6 +772,24 @@ impl Client {
         }
         Ok(resp)
     }
+}
+
+/// Go `req.outgoingLength() == 0 || req.GetBody != nil`: no body, or one
+/// Go can rewind. An in-memory body (`chunked: false`: Go's bytes / strings
+/// readers, which NewRequest gives a GetBody) is; an unknown-length one
+/// (`chunked: true`, a plain io.Reader, no GetBody) is not.
+fn rewindable(req: &Request) -> bool {
+    req.body.is_none() || !req.chunked
+}
+
+/// Go `Request.isReplayable`: a rewindable body and an idempotent method,
+/// or the `Idempotency-Key` / `X-Idempotency-Key` header (`h.has`: the key
+/// as given, any value).
+fn replayable(req: &Request) -> bool {
+    rewindable(req)
+        && (matches!(req.method, "GET" | "HEAD" | "OPTIONS" | "TRACE")
+            || req.header.contains_raw(b"Idempotency-Key")
+            || req.header.contains_raw(b"X-Idempotency-Key"))
 }
 
 pub(super) fn bad_string(what: &str, val: &[u8]) -> ClientError {

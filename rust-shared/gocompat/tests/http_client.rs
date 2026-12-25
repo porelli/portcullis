@@ -189,6 +189,12 @@ struct Server {
 /// requests in turn with `response` (after `stall`), closing after it when
 /// `close`.
 async fn serve(response: Vec<u8>, close: bool, stall: Duration) -> Server {
+    serve_with(response, close, stall, false).await
+}
+
+/// [`serve`]; `drop_second`: each connection reads its second request to
+/// its end and closes without answering (hcCase.dropSecond).
+async fn serve_with(response: Vec<u8>, close: bool, stall: Duration, drop_second: bool) -> Server {
     let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = ln.local_addr().unwrap().port();
     let seen: Seen = Arc::default();
@@ -205,12 +211,12 @@ async fn serve(response: Vec<u8>, close: bool, stall: Duration) -> Server {
             let (seen, response) = (seen2.clone(), response.clone());
             let h = tokio::spawn(async move {
                 let mut br = BufReader::new(s);
-                loop {
+                for i in 0usize.. {
                     let (raw, ok) = read_request(&mut br).await;
                     if !raw.is_empty() {
                         seen.lock().unwrap().push((id, raw));
                     }
-                    if !ok {
+                    if !ok || (drop_second && i == 1) {
                         return;
                     }
                     if !stall.is_zero() {
@@ -243,6 +249,18 @@ impl Server {
         }
         let seen = self.seen.lock().unwrap().clone();
         seen
+    }
+}
+
+/// hcFill: the marker the case's `fill` 'a' bytes replace.
+const FILL: &[u8] = b"<FILL>";
+
+/// A dial error's text up to its errno text ("…connect: "); the whole
+/// text when it has none.
+fn errno_cut(e: &str) -> String {
+    match e.rfind("connect: ") {
+        Some(i) => e[..i + "connect: ".len()].to_string(),
+        None => e.to_string(),
     }
 }
 
@@ -344,20 +362,48 @@ async fn once(client: &Client, c: &Value, port: u16, chunks: bool) -> Value {
 /// Replays one case; the mismatches.
 async fn replay(c: &Value, chunks: bool) -> Vec<String> {
     let name = c["name"].as_str().unwrap();
-    let server = serve(
-        hex_of(c, "response_hex"),
+    let fill = vec![b'a'; c["fill"].as_u64().unwrap() as usize];
+    let response = {
+        let r = hex_of(c, "response_hex");
+        let at = r
+            .windows(FILL.len())
+            .position(|w| w == FILL)
+            .unwrap_or(r.len());
+        let rest = r.get(at + FILL.len()..).unwrap_or_default();
+        [&r[..at], fill.as_slice(), rest].concat()
+    };
+    let server = serve_with(
+        response,
         c["close"].as_bool().unwrap(),
         Duration::from_millis(c["stall_ms"].as_u64().unwrap()),
+        c["drop_second"].as_bool().unwrap(),
     )
     .await;
     let port = server.port;
+    let dial_closed = c["dial_closed"].as_bool().unwrap();
+    let mut server = Some(server);
+    if dial_closed {
+        // hcCase.dialClosed: nothing listens on the port.
+        server.take().unwrap().finish().await;
+    }
     let client = Client::new(config(c["transport"].as_str().unwrap()));
     let mut results = Vec::new();
     for _ in 0..c["repeat"].as_u64().unwrap() {
-        results.push(once(&client, c, port, chunks).await);
+        let mut r = once(&client, c, port, chunks).await;
+        if dial_closed {
+            // The errno text is the OS's (Go's darwin table vs gocompat's
+            // Linux one): compare up to it; both must refuse.
+            if let Some(e) = r["error"].as_str() {
+                r["error"] = Value::from(errno_cut(e));
+            }
+        }
+        results.push(r);
     }
     client.close_idle();
-    let seen = server.finish().await;
+    let seen = match server {
+        Some(s) => s.finish().await,
+        None => Vec::new(),
+    };
     let port_text = format!("127.0.0.1:{port}");
     let seen: Vec<Value> = seen
         .iter()
@@ -393,6 +439,11 @@ async fn replay(c: &Value, chunks: bool) -> Vec<String> {
         // read_all keeps no bytes before an error (enroll's callers use
         // none): compare the error only.
         let mut w = w.clone();
+        if dial_closed {
+            let e = w["error"].as_str().map(errno_cut).unwrap_or_default();
+            assert!(e.ends_with("connect: "), "{name}: {e}");
+            w["error"] = Value::from(e);
+        }
         let mut g = g.clone();
         if !chunks && w["body_error"].as_str().is_some_and(|e| !e.is_empty()) {
             w["body_hex"] = Value::from("");
@@ -584,6 +635,82 @@ async fn no_redirect_followed() {
         assert_eq!(s.finish().await.len(), 1);
     }
     assert!(target.finish().await.is_empty(), "a redirect was followed");
+}
+
+/// shouldRetryRequest on a pooled connection the server dropped without
+/// `Connection: close` (it reads the second request, then closes): Go
+/// re-sends it once on a new connection only when the body can be rewound
+/// (none, or in memory: GetBody) and the request is replayable (an
+/// idempotent method or an Idempotency-Key header). An unknown-length body
+/// (`chunked`, no GetBody) is never sent twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reused_connection_retry_follows_go() {
+    /// (method, body, chunked, header key, retried)
+    type RetryCase = (
+        &'static str,
+        Option<&'static [u8]>,
+        bool,
+        Option<&'static [u8]>,
+        bool,
+    );
+    let cases: [RetryCase; 9] = [
+        ("GET", None, false, None, true),
+        ("GET", Some(b"abc"), false, None, true),
+        ("GET", Some(b"abc"), true, None, false),
+        ("GET", Some(b""), true, None, false),
+        ("HEAD", Some(b"q"), true, None, false),
+        ("POST", None, false, None, false),
+        ("POST", Some(b"{}"), false, None, false),
+        ("POST", Some(b"{}"), false, Some(b"Idempotency-Key"), true),
+        ("POST", Some(b"{}"), true, Some(b"Idempotency-Key"), false),
+    ];
+    for (m, body, chunked, key, retried) in cases {
+        let s = serve_with(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            false,
+            Duration::ZERO,
+            true,
+        )
+        .await;
+        let client = Client::new(config("proxy"));
+        let mk = || {
+            let mut header = Header::new();
+            if let Some(k) = key {
+                header.add_raw(k.to_vec(), b"k".to_vec());
+            }
+            Request {
+                method: m,
+                url: gocompat::url::parse(format!("http://127.0.0.1:{}/mcp", s.port).as_bytes())
+                    .unwrap(),
+                host: Vec::new(),
+                header,
+                secret_header: Vec::new(),
+                body: body.map(|b| Zeroizing::new(b.to_vec())),
+                chunked,
+            }
+        };
+        let first = client.send(mk(), None).await.unwrap();
+        first.body.read_all(None).await.unwrap();
+        assert_eq!(client.idle_count(), 1, "{m} {chunked}: first not pooled");
+        let second = client.send(mk(), None).await;
+        let what = format!("{m} body={body:?} chunked={chunked} key={key:?}");
+        assert_eq!(
+            second.is_ok(),
+            retried,
+            "{what}: {:?}",
+            second.as_ref().err()
+        );
+        if let Err(e) = &second {
+            let t = String::from_utf8_lossy(&e.text()).into_owned();
+            assert!(t.ends_with("/mcp\": EOF"), "{what}: {t}");
+        }
+        drop(second);
+        client.close_idle();
+        let seen = s.finish().await;
+        let conns: Vec<usize> = seen.iter().map(|(c, _)| *c).collect();
+        let want: &[usize] = if retried { &[0, 0, 1] } else { &[0, 0] };
+        assert_eq!(conns, want, "{what}: requests the server received");
+    }
 }
 
 async fn read_head(s: &mut TcpStream) -> Vec<u8> {
