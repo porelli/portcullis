@@ -16,8 +16,11 @@ path = "src/main.rs"
 [dependencies]
 # Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
 # gocompat-copies.sh keeps it byte-identical). `x509`: the JWKS's x5c
-# certificates (go-jose's x5c check, design M5).
-gocompat = { path = "rust-vendor/gocompat", features = ["x509"] }
+# certificates (go-jose's x5c check, design M5). `http-client`: Go's
+# http.Client (design M23): the companion proxy, the bridge and the Hub API
+# (DisableCompression, the idle pool, streamed bodies), and the healthcheck's
+# default client (gzip on, as Go's DefaultTransport).
+gocompat = { path = "rust-vendor/gocompat", features = ["x509", "http-client"] }
 # The listeners, the supervisors and the blocking pool (design M14):
 # enroll's pins.
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util", "signal", "fs"] }

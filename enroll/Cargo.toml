@@ -14,16 +14,14 @@ path = "src/main.rs"
 # gocompat-copies.sh keeps it byte-identical).
 # Its `ssh` feature: x/crypto/ssh's authorized_keys parsing, OpenSSH
 # certificates, fingerprints and strict Ed25519 (src/ssh.rs), a hand port.
-gocompat = { path = "rust-vendor/gocompat", features = ["x509", "ssh"] }
+# Its `http-client` feature: Go's net/http client as vault/api drives it
+# (vault.rs, keycloak.rs, ldap.rs; moved out of goclient.rs, design M23).
+gocompat = { path = "rust-vendor/gocompat", features = ["x509", "ssh", "http-client"] }
 # The listeners (src/server.rs): forwarder's pins.
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util"] }
 socket2 = { version = "0.6.7", features = ["all"] }
 # Secrets zeroed on drop (config.rs, cli.rs): gocompat's version.
 zeroize = "1.9.1"
-# Go's transport decompresses gzip answers (goclient.rs): raw DEFLATE
-# (pure Rust miniz_oxide backend, no C) under a ported gzip framing;
-# its Crc is the gzip header / trailer CRC-32.
-flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # Crypto (design § library table; user-approved RustCrypto set, 2026-12-22):
 # ES256 for the id_token and JWKS, SHA-256 for token hashes and PKCE, and the
 # OS RNG. The crypto-bigint 0.7 generation (p256 0.14, ecdsa 0.17, sha2
@@ -59,6 +57,10 @@ enroll = { path = ".", features = ["test-hooks"] }
 # The vector files (tests/vectors/*.json; byte strings as hex).
 serde_json = "1.0.157"
 hex = "0.4.3"
+# Gzip in the tests: the vault answers they compress (tests/vault.rs,
+# tests/cli.rs) and the exported harness run (tests/diff_fixed.rs). The
+# pin and backend gocompat's `http-client` already pulls in (one copy).
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # The tests' .p12 reader (tests/support/p12.rs): PBES2 decryption on a path
 # independent of src/pkcs12's.
 pkcs5 = { version = "=0.8.1", features = ["pbes2", "alloc"] }

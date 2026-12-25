@@ -15,6 +15,12 @@ zeroize = "1.9.1"
 # and the write-side shutdown of closeWriteAndWait. Forwarder's pins.
 tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt"] }
 socket2 = "0.6.7"
+# Go's transport decompresses gzip answers (src/http/client, feature
+# `http-client`; enroll's goclient.rs moved here, design M23): raw DEFLATE
+# (pure Rust miniz_oxide backend, no C) under a ported gzip framing; its
+# Crc is the gzip header / trailer CRC-32. enroll's pin, the same as the
+# dev-dependency below. Optional so the forwarder's copy pulls none of it.
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"], optional = true }
 # Go's x509 acceptance and CheckSignature table (src/x509, feature `x509`;
 # ASN.1 / cryptobyte are hand-ported from Go for exact acceptance;
 # user-approved RustCrypto set, 2026-12-22): RSA PKCS#1 v1.5 + PSS,
@@ -39,6 +45,11 @@ x509 = ["dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:ed25519-dalek", "dep
 # x/crypto/ssh's key parsing (src/ssh.rs), enroll only: reuses x509's curve
 # check, SHA-256 and Ed25519.
 ssh = ["x509"]
+# Go's net/http client (src/http/client, design M23: enroll's goclient with
+# streaming bodies and the idle pool), enroll and mcp-gate: gzip answers
+# (flate2) and tokio's read / write helpers (no extra crate: io-util only
+# adds `bytes`, already in every consumer's lock).
+http-client = ["dep:flate2", "tokio/io-util"]
 
 [dev-dependencies]
 hex = "0.4"

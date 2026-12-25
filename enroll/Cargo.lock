@@ -480,6 +480,7 @@ name = "gocompat"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "flate2",
  "p256",
  "p384",
  "p521",
