@@ -271,6 +271,17 @@ impl Inner {
     /// the governor (None when any would be exceeded: refused as at the
     /// budget).
     pub(crate) fn add_tcp(&mut self, s: stcp::Socket<'static>) -> Option<SocketHandle> {
+        self.add_tcp_as(s, true)
+    }
+
+    /// [`Inner::add_tcp`]; a governor refusal is counted only when
+    /// `counted` (a dial, a SYN's refill), not for the listen pools'
+    /// upkeep after every packet (fix round 1, minor 2).
+    pub(crate) fn add_tcp_as(
+        &mut self,
+        s: stcp::Socket<'static>,
+        counted: bool,
+    ) -> Option<SocketHandle> {
         let bytes = socket_bytes(&s);
         let total = self.buf_bytes.checked_add(bytes)?;
         if self.tcp_count >= self.cap || total > self.budget {
@@ -278,13 +289,32 @@ impl Inner {
         }
         if let Some(l) = self.lease.as_mut() {
             let cost = bytes.checked_add(crate::governor::NETSTACK_SOCKET_COST)?;
-            if !l.grow(cost) {
+            if !l.grow_as(cost, counted) {
                 return None;
             }
         }
         self.tcp_count = self.tcp_count.saturating_add(1);
         self.buf_bytes = total;
         Some(self.sockets.add(s))
+    }
+
+    /// Whether a socket of `bytes` buffers would be admitted now (the cap,
+    /// the budget, the governor); changes and counts nothing.
+    pub(crate) fn fits_tcp(&self, bytes: usize) -> bool {
+        let Some(total) = self.buf_bytes.checked_add(bytes) else {
+            return false;
+        };
+        if self.tcp_count >= self.cap || total > self.budget {
+            return false;
+        }
+        match (
+            &self.lease,
+            bytes.checked_add(crate::governor::NETSTACK_SOCKET_COST),
+        ) {
+            (None, _) => true,
+            (Some(l), Some(cost)) => l.would_fit(cost),
+            (Some(_), None) => false,
+        }
     }
 
     /// Removes a TCP socket silently (nothing more is sent for it) and
@@ -392,18 +422,19 @@ impl Inner {
         if pool.has_listener(&self.sockets) {
             return true;
         }
-        self.refill(dport);
+        // A SYN's refill: a refusal here is an admission refused (counted).
+        self.refill(dport, true);
         self.pools
             .get(&dport)
             .is_some_and(|p| p.has_listener(&self.sockets))
     }
 
-    fn refill(&mut self, port: u16) {
+    fn refill(&mut self, port: u16, counted: bool) {
         let Some(mut p) = self.pools.remove(&port) else {
             return;
         };
         let others = self.pending_sockets();
-        p.upkeep(self, port, others);
+        p.upkeep(self, port, others, counted);
         self.pools.insert(port, p);
     }
 
@@ -418,7 +449,7 @@ impl Inner {
     fn upkeep(&mut self) {
         let ports: Vec<u16> = self.pools.keys().copied().collect();
         for port in ports {
-            self.refill(port);
+            self.refill(port, false);
         }
     }
 
@@ -604,18 +635,32 @@ impl Net {
     /// inside a tokio runtime. Refused (`NoRandomness`) when the system
     /// gives no random seed: predictable sequence numbers would let an
     /// off-path peer inject into or reset connections.
+    ///
+    /// Ungoverned: tests and test clients only (fix round 1, minor 4: no
+    /// production path builds an ungoverned netstack).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn attach_packets(
         packets: Packets,
         addr: Ipv4Addr,
         mtu: u16,
         cfg: NetConfig,
     ) -> Result<Net, NetError> {
-        Net::attach_packets_governed(packets, addr, mtu, cfg, None)
+        Net::attach_packets_opt(packets, addr, mtu, cfg, None)
     }
 
-    /// [`Net::attach_packets`] charging every TCP socket to `lease`
-    /// (Task M).
+    /// The netstack of [`Net::attach_packets`] charging every TCP socket to
+    /// `lease` (Task M).
     pub fn attach_packets_governed(
+        packets: Packets,
+        addr: Ipv4Addr,
+        mtu: u16,
+        cfg: NetConfig,
+        lease: crate::governor::Charge,
+    ) -> Result<Net, NetError> {
+        Net::attach_packets_opt(packets, addr, mtu, cfg, Some(lease))
+    }
+
+    fn attach_packets_opt(
         packets: Packets,
         addr: Ipv4Addr,
         mtu: u16,
@@ -802,14 +847,24 @@ async fn run(sh: Arc<Shared>, packets: Packets) {
 
 impl Stack {
     /// Attaches the role's netstack to the stack's packets (once), with the
-    /// stack's address and MTU.
+    /// stack's address and MTU. Ungoverned: tests and test clients only
+    /// (fix round 1, minor 4).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn attach_netstack(&self, cfg: NetConfig) -> Result<(), NetError> {
-        self.attach_netstack_governed(cfg, None)
+        self.attach_netstack_opt(cfg, None)
     }
 
-    /// [`Stack::attach_netstack`] charging every TCP socket to `lease`
-    /// (Task M: the role's lease with the process-wide governor).
+    /// The role's netstack charging every TCP socket to `lease` (Task M:
+    /// the role's lease with the process-wide governor).
     pub fn attach_netstack_governed(
+        &self,
+        cfg: NetConfig,
+        lease: crate::governor::Charge,
+    ) -> Result<(), NetError> {
+        self.attach_netstack_opt(cfg, Some(lease))
+    }
+
+    pub(crate) fn attach_netstack_opt(
         &self,
         cfg: NetConfig,
         lease: Option<crate::governor::Charge>,

@@ -422,6 +422,71 @@ async fn socket_cap_d12() {
     assert!(t.elapsed() < Duration::from_secs(1));
 }
 
+// Task M fix round 1, minor 2: with the governor out of room, the listen
+// pool's upkeep after every packet checks the fit first and counts
+// nothing (before: every packet built a socket and counted a refusal in
+// wg_governor_refused_total); a SYN that finds no listening socket is an
+// admission refused and is counted once.
+#[tokio::test]
+async fn governor_refused_counts_admissions_not_packets() {
+    use wg::governor::{Config, Governor, Role, NETSTACK_SOCKET_COST};
+    let per = 2 * 16 * 1024 + NETSTACK_SOCKET_COST;
+    let g = Governor::with_config(Config {
+        floors: [0, 2 * per, 0],
+        reserves: [0; 3],
+        pool: 0,
+        share: 0,
+    });
+    let (to_net, rx) = mpsc::channel(1024);
+    let (tx, mut from_net) = mpsc::channel(1024);
+    let own = ip("10.213.0.1");
+    let net = Net::attach_packets_governed(
+        Packets { rx, tx },
+        own,
+        1280,
+        NetConfig::people(1024),
+        g.lease(Role::People),
+    )
+    .unwrap();
+    let _ln = net.listen_tcp(443).unwrap();
+    assert_eq!(g.used(Role::People), 2 * per, "two of the pool's eight");
+    let src = ip("10.213.0.2");
+    for i in 0..200u16 {
+        to_net
+            .send(pk::icmp(src, own, 8, 0, 7, i, b"ping"))
+            .await
+            .unwrap();
+    }
+    // Every echo answered: every packet was processed.
+    let mut replies = 0;
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    while replies < 200 {
+        match tokio::time::timeout_at(end, from_net.recv()).await {
+            Ok(Some(p)) if pk::classify(&p).1.starts_with("icmp") => replies += 1,
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert!(replies > 0, "no echo answered");
+    assert_eq!(
+        g.refused(Role::People),
+        0,
+        "{replies} packets counted nothing"
+    );
+    // Two SYNs take the two listening sockets; the third finds none and
+    // its refill is refused: one admission refused.
+    for sport in [40001u16, 40002, 40003] {
+        to_net
+            .send(pk::tcp(src, own, sport, 443, pk::SYN, 1000, 0, true))
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while from_net.try_recv().is_ok() {}
+    assert_eq!(g.refused(Role::People), 1);
+    assert_eq!(g.used(Role::People), 2 * per);
+}
+
 // I4: every TCP socket's buffers are charged to the role's budget. The
 // people cap × 32 KiB fits its budget (the cap binds first); the link
 // budget allows LINK_TUNNEL_SOCKETS dials of 8 KiB each way (user-approved

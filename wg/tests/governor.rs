@@ -207,7 +207,7 @@ fn loose(lease: Charge) -> Loose {
             buffer_budget: 1 << 30,
             dial_buffer: wg::netstack::LINK_DIAL_BUFFER,
         },
-        Some(lease),
+        lease,
     )
     .unwrap();
     Loose {
@@ -290,6 +290,7 @@ fn the_pin_holds_the_governor_constants() {
         ("edge_reserve", EDGE_RESERVE),
         ("pool", POOL),
         ("pool_share", POOL_SHARE),
+        ("provider_cap_sessions", PROVIDER_CAP_SESSIONS),
         ("link_stream_cost", LINK_STREAM_COST),
         ("netstack_socket_cost", NETSTACK_SOCKET_COST),
         ("edge_session_cost", EDGE_SESSION_COST),
@@ -308,7 +309,7 @@ fn the_pin_holds_the_governor_constants() {
     }
     assert_eq!(
         k.as_object().unwrap().len(),
-        19,
+        20,
         "every pinned constant is checked"
     );
 }
@@ -349,6 +350,17 @@ fn alone_case(c: &Value) {
     let name = c["name"].as_str().unwrap();
     let g = Governor::new();
     let role = role_of(c["role"].as_str().unwrap());
+    // Another role holding its bytes first (fix round 1, I1).
+    let beside = c.get("beside").map(|b| {
+        let r = role_of(b["role"].as_str().unwrap());
+        let bytes = match b["bytes"].as_str().unwrap() {
+            "link_floor + pool / 2" => LINK_FLOOR + POOL / 2,
+            other => panic!("beside bytes {other}"),
+        };
+        let mut lease = g.lease(r);
+        assert!(lease.grow(bytes), "{name}: the other role's bytes");
+        lease
+    });
     let mut held = Vec::new();
     for item in c["items"].as_array().unwrap() {
         let (n, what) = (
@@ -373,5 +385,7 @@ fn alone_case(c: &Value) {
     }
     assert_eq!(g.refused(role), 0, "{name}");
     drop(held);
+    drop(beside);
     assert_eq!(g.used(role), 0, "{name}");
+    assert_eq!(g.shared_used(), 0, "{name}");
 }

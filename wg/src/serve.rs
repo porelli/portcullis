@@ -230,7 +230,7 @@ fn people_stack(
         mtu: PEOPLE_MTU,
     })?;
     // Task M: every people netstack socket charged with the governor.
-    s.attach_netstack_governed(people_net(cfg), Some(gov.lease(GovRole::People)))
+    s.attach_netstack_governed(people_net(cfg), gov.lease(GovRole::People))
         .map_err(|e| format!("tunnel: up: {e}"))?;
     let s = Arc::new(s);
     let role = Arc::new(PeopleRole::new(s.clone(), cfg.subnet.clone(), now));
@@ -291,7 +291,7 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
             Ok(None) => {}
         }
     }
-    let link = link_role::start_governed(&cfg, &metrics, Some(gov.clone())).map(Arc::new);
+    let link = link_role::start_governed(&cfg, &metrics, gov.clone()).map(Arc::new);
     Ok(State(Arc::new(Inner {
         cfg,
         hooks,

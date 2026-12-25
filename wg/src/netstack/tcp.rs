@@ -73,7 +73,7 @@ pub(crate) fn listen(sh: &Arc<Shared>, port: u16) -> Result<TunnelListener, NetE
         }
         let mut p = Pool::new();
         let others = g.pending_sockets();
-        p.upkeep(&mut g, port, others);
+        p.upkeep(&mut g, port, others, false);
         let n = p.notify.clone();
         g.pools.insert(port, p);
         n

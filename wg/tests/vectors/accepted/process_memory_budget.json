@@ -1,6 +1,6 @@
 {
   "class": "process-memory-budget",
-  "rule": "Task M (the user's rulings: mem_limit 128 MiB, never raised; the link alone reaches its 3072 streams, the people netstack alone its 40 MiB, only simultaneous saturation is refused): one process-wide memory governor (wg::governor) charges every admitted connection or socket its measured cost before it is used — a link stream link_stream_cost, a netstack TCP socket its buffers + netstack_socket_cost, an edge session edge_session_charge (its state + its 8 KiB slot), a connection at the header stage header_stage_cost, a header permit header_permit_cost — and gives it back when it ends (RAII, unwinding and cancellation included). governor_budget = mem_limit - baseline - headroom; floors per role (link, people, edge; the edge's per-provider reserves, edge_reserve, inside its floor, for charges taken from a provider's own reserve), the rest a shared pool in which, under pressure (more than half taken), one edge provider holds at most pool_share. Every role's own budget stays its ceiling under it. A charge that can't be made (the pool spent, an overflow, a poisoned ledger) is refused, counted in wg_governor_refused_total{role}, and the role refuses as it does at its own bound: the header stage and the header permit reject busy with a reset, a session rejects busy with a plain close (both before anything reaches Traefik), a link CONNECT answers 502 (rejected{path,dial}) before its dial, a netstack dial or accept is refused as at the netstack's buffer budget (DialError::Refused at once). Go has no such bound: it admits every one of these and grows until the 128 MiB limit OOM-kills the process, dropping every connection of every role. Each case gives its role room (the sum of the named costs, no pool) and holds held items first; at: edge (provider hs on edge port 9001, alice's device 100.64.0.7, tests/support/edge.rs three_devices()), netstack (a stack at 10.214.0.1 dialling 10.214.0.10, 8 KiB buffers each way), link_connect (tests/link.rs: control CONNECT 10.214.0.10:7443), alone (the production governor, the role's items charged in turn: never refused). Replayed by tests/governor.rs (deny_side_process_memory_budget_pinned; the_pin_holds_the_governor_constants: the constants below are the governor's) and tests/link.rs (governor_charges_each_stream_and_refuses_as_dial).",
+  "rule": "Task M (the user's rulings: mem_limit 128 MiB, never raised; the link alone reaches its 3072 streams, the people netstack alone its 40 MiB, only simultaneous saturation is refused): one process-wide memory governor (wg::governor) charges every admitted connection or socket its measured cost before it is used — a link stream link_stream_cost, a netstack TCP socket its buffers + netstack_socket_cost, an edge session edge_session_charge (its state + its 8 KiB slot), a connection at the header stage header_stage_cost, a header permit header_permit_cost — and gives it back when it ends (RAII, unwinding and cancellation included). governor_budget = mem_limit - baseline - headroom; floors per role (link, people, edge; the edge's per-provider reserves, edge_reserve, inside its floor, for charges taken from a provider's own reserve), the rest a shared pool in which, under pressure (more than half taken), one edge provider holds at most pool_share (a third of the pool) beyond its reserve and the edge's free floor, so a provider at Go's per-provider cap (provider_cap_sessions) always fits; a role's pool use is its bytes past its floor (bytes given back from a floor move the role's pool bytes back into it). Every role's own budget stays its ceiling under it. A charge that can't be made (the pool spent, an overflow, a poisoned ledger) is refused, counted in wg_governor_refused_total{role}, and the role refuses as it does at its own bound: the header stage and the header permit reject busy with a reset, a session rejects busy with a plain close (both before anything reaches Traefik), a link CONNECT answers 502 (rejected{path,dial}) before its dial, a netstack dial or accept is refused as at the netstack's buffer budget (DialError::Refused at once). Go has no such bound: it admits every one of these and grows until the 128 MiB limit OOM-kills the process, dropping every connection of every role. Each case gives its role room (the sum of the named costs, no pool) and holds held items first; at: edge (provider hs on edge port 9001, alice's device 100.64.0.7, tests/support/edge.rs three_devices()), netstack (a stack at 10.214.0.1 dialling 10.214.0.10, 8 KiB buffers each way), link_connect (tests/link.rs: control CONNECT 10.214.0.10:7443), alone (the production governor, the role's items charged in turn: never refused; with beside, another role holds the named bytes first). Replayed by tests/governor.rs (deny_side_process_memory_budget_pinned; the_pin_holds_the_governor_constants: the constants below are the governor's) and tests/link.rs (governor_charges_each_stream_and_refuses_as_dial).",
   "constants": {
     "mem_limit": 134217728,
     "baseline": 8519680,
@@ -11,7 +11,8 @@
     "edge_floor": 22544384,
     "edge_reserve": 20803584,
     "pool": 65404928,
-    "pool_share": 16351232,
+    "pool_share": 21801642,
+    "provider_cap_sessions": 1024,
     "link_stream_cost": 6592,
     "netstack_socket_cost": 1024,
     "edge_session_cost": 10624,
@@ -115,6 +116,18 @@
         [1296, "header_stage_cost", false, 4],
         [376, "header_permit_cost", true, 47],
         [648, "header_permit_cost", false, 4]
+      ],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    },
+    {
+      "name": "one_provider_at_1024_sessions_while_the_link_holds_half_the_pool",
+      "at": "alone",
+      "role": "edge",
+      "beside": {"role": "link", "bytes": "link_floor + pool / 2"},
+      "items": [
+        [16, "edge_session_charge", true, 1],
+        [1008, "edge_session_charge", false, 1]
       ],
       "go": {"outcome": "admit"},
       "rust": {"outcome": "admit"}

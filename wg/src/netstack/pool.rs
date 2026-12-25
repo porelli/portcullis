@@ -113,8 +113,12 @@ impl Pool {
     /// sockets past `HALF_OPEN_TIMEOUT`, puts reset ones back to listening
     /// and tops the pool up to `POOL` listeners while `others` (the other
     /// pools' pending sockets) plus this pool's stay within the stack's
-    /// pending limit and the cap.
-    pub(crate) fn upkeep(&mut self, inner: &mut Inner, port: u16, others: usize) {
+    /// pending limit and the cap. `counted`: a SYN asked for the refill,
+    /// so a governor refusal is an admission refused (counted in
+    /// `wg_governor_refused_total`); otherwise (the upkeep after every
+    /// packet) the fit is checked before a socket is built and a refusal
+    /// counts nothing (fix round 1, minor 2).
+    pub(crate) fn upkeep(&mut self, inner: &mut Inner, port: u16, others: usize, counted: bool) {
         let ep = IpListenEndpoint {
             addr: Some(inner.addr.into()),
             port,
@@ -154,11 +158,14 @@ impl Pool {
         }
         self.pending = keep;
         while listening < POOL && others.saturating_add(self.pending.len()) < inner.pending_limit {
+            if !counted && !inner.fits_tcp(POOL_SOCKET_BYTES) {
+                break;
+            }
             let mut s = new_socket(RX_BUFFER, TX_BUFFER);
             if s.listen(ep).is_err() {
                 break;
             }
-            let Some(h) = inner.add_tcp(s) else {
+            let Some(h) = inner.add_tcp_as(s, counted) else {
                 break;
             };
             self.pending.push((h, None));

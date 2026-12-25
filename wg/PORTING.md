@@ -101,7 +101,7 @@ regenerated.
 | internal/link (the rest: link.go `New`, `Reload`, `CloseAll`, `Status`, `OpenStreams`, `Peers`, `newStreamLocked`, the caps and `Default*`, `peerConfigs`; connect.go `ServeControl`, `ServeData`, `handleControl`, `handleData`, `splice`, `reject`, `ParseRelayTarget`, `serviceRe`; stream.go `stream`, `attach`, `close`, `allowedBy`; metrics.go's `Collectors` / peer collector), link_role.go (`startLinkRole`, `loadLinkKey`, the watcher, the listeners' retry, `status`) | `link` (`Link`, `Limits`, `LinkStack` (implemented by `tunnel::Stack`), `UpStream`, `UpDial`, `DocSource`, `server_options`, `BufferedUp`; files `src/link/{mod,connect,stream,target}.rs`), `link::parse_relay_target` → `Preamble`, `link::control_target`, `link_role` (`start`, `start_with`, `LinkConfig`, `LinkRole::{status, link, gatherer, close}`, `load_link_key`); `TunnelStream::{poll_peek, consume, poll_send_space}` for the zero-copy splice | `tests/link.rs` (the 14 Go tests below, `link_connect_vectors`, `reload_racing_connects_no_survivor`, `preamble_write_deadline_10s`, `hijack_forwards_buffered_bytes`, `panic_in_handler_500_and_counted`, `dial_failure_is_502`, `link_peers_have_no_endpoint_or_keepalive`, `link_role_listen_errors`, the ignored `per_stream_overhead`), `tests/agent.rs::agent_metrics_relabelled`; vector `link_connect.json` (12 document variants, 223 cases) from `internal/link/oracle_test.go`; no deny-side class |
 | statusport.go (`statusPath`, `statusMax`, `statusMaxConns`, `statusDeadline`, `newStatusServer`, `serveStatusPort`, `boundedListener` / `slotConn`, `statusHandler`, `readStatus`) | `statusport` (`STATUS_PATH`, `STATUS_MAX`, `STATUS_MAX_CONNS`, `STATUS_DEADLINE`, `options` = gocompat `ServerOptions` with `max_conns` 4 and `per_conn_deadline` (the bounded listener and its clamp, G-W1), `serve`, `serve_with`, `serve_listener`, `handler`, `read_status`, `StatusReadError`) (section "Status port" below) | `tests/statusport.rs` (`status_endpoint`, `status_port_bounds`, `statusport_vectors`, `fifth_connection_waits_for_a_slot`, `read_status_states`); vector `statusport.json` (97 cases: the request corpus and 17 file states, `statusport_oracle_test.go`); the server's mechanics in gocompat's `http_server_wg.json` "status" / "status_short" cases |
 | `serve`, its `build` closure, `onDoc`, the people forwarder and the goroutines it starts, `b2f`, `newEdgeListeners` (main.go) | `serve` (`start_state`, `serve_with`, `Hooks` (`production`), `Listeners`, `State::{build, on_doc, metrics, edge, people_stack, link_role, doc}`, `b2f`; `EdgeListeners::new` / `close` (async), test-hooks `Edge::panic_accept_next`), `supervise` (Rust only, D24: `spawn`, `guard`, `catch`, `note`, `Tripwire`, `spawn_watched`, `Counted` / `rethrow_counted`, `RESTART_DELAY`); `LinkRole::{failed, stack, restart, start_error}`, `link_role::Registration` (one registration across restarts), `Stack::{wire, failed}`; section "Serve and supervisors (Task 18)" | `tests/serve.rs` (`serve_end_to_end`, `build_matches_go_status_json`, `panic_in_handler_500_and_counted`, `panic_in_task_restarts`, `netstack_panic_restarts_role`, `rebuild_takes_the_newest_document`, `link_netstack_panic_restarts_role`, `sigterm_exits_zero`, `no_secret_markers_anywhere`; fix round 1: `panic_in_spawn_closure_restarts`, `people_rebuild_retries_quietly`, `link_restart_retries_until_it_works`), `tests/edge.rs::edge_listener_panic_rebinds`, `tests/stress.rs` (`repeated_netstack_panics_restart_cleanly`); vector `serve_status.json` (19 cases, `serve_oracle_test.go`: Go's real `serve`, the `status.json` after each step) |
-| (none: Go has no process-wide memory bound) | `governor` (Rust only, Task M: `Governor`, `Charge`, `Role`, `Config`, `GOVERNOR_BUDGET` and the floors / costs; charged in `netstack::Inner::add_tcp`, `link::connect::splice`, the edge's stage / permit / session) (section "Memory governor (Task M)") | `governor::tests` (6), `tests/governor.rs`, `tests/link.rs::governor_charges_each_stream_and_refuses_as_dial`, `tests/serve.rs::serve_roles_share_one_governor`, the ignored container runs in `tests/saturation.rs`; deny-side `accepted/process_memory_budget.json` |
+| (none: Go has no process-wide memory bound) | `governor` (Rust only, Task M: `Governor`, `Charge`, `Role`, `Config`, `GOVERNOR_BUDGET` and the floors / costs; charged in `netstack::Inner::add_tcp`, `link::connect::splice`, the edge's stage / permit / session) (section "Memory governor (Task M)") | `governor::tests` (9), `tests/governor.rs`, `tests/netstack.rs::governor_refused_counts_admissions_not_packets`, `tests/link.rs::governor_charges_each_stream_and_refuses_as_dial`, `tests/serve.rs::serve_roles_share_one_governor`, the ignored container runs in `tests/saturation.rs`; deny-side `accepted/process_memory_budget.json` |
 | Helpers not named above: edge.go `addrPortOf`, `dropClient` / `dropProvider` / `dropUser`, `Sessions`; vpndoc.go `SetClock`, `serverAddr`, `SubnetPrefix`, `Prefixes`, `contains`, `indexOf`; tunnel.go `parsePeers`; resolver.go `isServer`; link.go `docsLocked`; connect.go `closeWrite`, `parseRelayTarget`; metrics.go `Describe`, `forgedServer`; link_role.go `setLnErr`; statusport.go `slotConn.SetDeadline` / `SetWriteDeadline`; diffharness.go `diffClock`; internal/oracle (`WriteVectors`, `vectorPath`, `committedPath`, `decodeVector`, `stableJSON`, `vectorDiffNames`) | the accepted stream's `SocketAddr` (no conversion); `edge::caps::Held`'s drop; `Edge::sessions`; the caller's `now` (no global clock, see vpndoc above); `vpndoc::server_addr`, `Builtin::subnet_prefix`, `Provider::{prefixes, contains}`, `indexOf` = the shape check's key lookup in `vpndoc`; none (`Stack::peers` reads the peer table, no `IpcGet` text); `resolver::rewrite`'s `is_server`; `Link::docs`; the splice's `shutdown` (`netstack::tcp` `close_write`); `link::parse_relay_target`; `SwapCollector` / the peer collector's `describe`; `link::agent::gather::forged_server`; `link_role`'s `set_ln_err`; gocompat `per_conn_deadline` (G-W1); `clock::diff_clock`; n/a: the oracle frame is Go test tooling (the Rust side reads vectors through `tests/support`) | the rows above |
 
 ## Go test → Rust test mapping
@@ -889,7 +889,13 @@ made it fit are in "Edge memory", *Task M trims*.
     48 providers × 18 816 B + 16 header-stage places × 47 ports × 5 632 B
     + 8 header permits × 47 × 5 632 B). The rest is the shared `POOL`:
     107.875 − 45.5 = **62.375 MiB**; one edge provider's `POOL_SHARE` =
-    a quarter of it (15.59 MiB) under pressure.
+    a third of it (20.79 MiB) under pressure (fix round 1, I1: a quarter
+    refused a lone provider at about 976 sessions while the link held
+    1 030 streams, below Go's per-provider cap of 1 024 with half the
+    budget free). `const` asserts: `PROVIDER_CAP_SESSIONS` (1 024, tied to
+    `edge::DEFAULT_MAX_PER_PROVIDER`) × 18 816 B ≤ `POOL_SHARE` + the
+    provider's 16 reserved sessions, and fits beside another role holding
+    half the pool.
   - Costs (measured after the trims, release, the pinned image, alone
     under `--memory 128m`, minus the test side's kernel sockets):
     `LINK_STREAM_COST` 6 592 B (a spliced link stream outside the
@@ -928,8 +934,15 @@ made it fit are in "Edge memory", *Task M trims*.
     provider "builtin".
   - The ledger: a charge takes the role's reserve first (only if the
     admission came from a reserve), then the rest of its floor, then the
-    pool. Under pressure (the pool more than half taken after the charge)
-    an edge provider's pool bytes stay ≤ `POOL_SHARE`. The link and the
+    pool — by the role's totals, not per charge (fix round 1, minor 3: a
+    role's pool use is `max(0, its bytes outside the reserve − its free
+    floor)`, so bytes given back from the floor move the role's pool bytes
+    back into it; before, a charge kept the part it was first given and up
+    to a role's free floor of pool bytes could stay taken while the floor
+    sat empty — `a_freed_floor_takes_the_roles_pool_bytes_back`, RED on
+    the old ledger). Under pressure (the pool more than half taken after
+    the charge) an edge provider's bytes outside its reserves stay ≤
+    `POOL_SHARE` + the edge's free floor (1.66 MiB). The link and the
     people role are one tenant each, bounded by their own budgets; the
     per-(provider, user), per-user, per-client, per-person and per-peer
     caps work unchanged inside it.
@@ -942,7 +955,15 @@ made it fit are in "Edge memory", *Task M trims*.
   Traefik), the link CONNECT `502` with `rejected{path,dial}` before its
   dial, a netstack dial `DialError::Refused` at once and, on a
   listener, no listening socket refilled (`netstack::pool`: a SYN finds no
-  free one, as at the stack's own budget).
+  free one, as at the stack's own budget). Only admissions are counted
+  (fix round 1, minor 2): a dial, and a SYN's refill when it finds no
+  listening socket; the listen pools' upkeep after every packet asks
+  `Inner::fits_tcp` (`Charge::would_fit`, changing and counting nothing)
+  before it builds a socket, so a governor out of room neither allocates
+  a socket per packet nor counts one
+  (`tests/netstack.rs::governor_refused_counts_admissions_not_packets`:
+  200 echo requests count 0, the third SYN on two listening sockets 1;
+  RED with the upkeep counted: 206).
 - **Metrics** (`Governor::collector`, registered by `serve::start_state`
   on the process's registry: `Metrics::new`'s pinned family list is
   unchanged): `wg_governor_bytes{role}` (gauge), `wg_governor_shared_bytes`
@@ -952,12 +973,21 @@ made it fit are in "Edge memory", *Task M trims*.
   (`Edge::with_governor`), the people netstack (`people_stack` and its
   rebuild in `people_unit`), the link role (`link_role::start_governed` →
   the link netstack's lease and `Link::set_governor`, kept across the
-  role's restarts). `link_role::start` / `start_with` and the plain
-  `attach_netstack` / `attach_packets` pass no governor (tests).
+  role's restarts). The governed constructors take the governor (or the
+  lease) as a required argument (`link_role::start_governed` /
+  `start_with_governor`: `Arc<Governor>`; `Stack::attach_netstack_governed`
+  / `Net::attach_packets_governed`: a `Charge`); the ungoverned
+  `link_role::start` / `start_with` and `attach_netstack` /
+  `attach_packets` exist only under `cfg(any(test, feature =
+  "test-hooks"))` (fix round 1, minor 4), so no release build can make an
+  ungoverned role.
 - **Tests.** `governor::tests` (the production numbers, floors kept
   whatever the others take, a provider bounded in the pool under
   pressure, charges and refunds balance — grow / shrink / drop, unwind
-  included —, an overflow refuses, a poisoned ledger refuses);
+  included —, an overflow refuses, a poisoned ledger refuses; fix round
+  1: a provider at Go's cap fits beside half the pool, a freed floor
+  takes the role's pool bytes back, `would_fit` changes and counts
+  nothing);
   `tests/governor.rs` (the pin, its stale check, and each role alone at
   every bound through the cost model: link 3 072 streams, the people
   netstack's 40 MiB, the edge's 2 816 sessions + 2 048 at the stage + 1 024
@@ -970,7 +1000,11 @@ made it fit are in "Edge memory", *Task M trims*.
   `deny_side_process_memory_budget_pinned` — "every charge back" — and
   the link test fail), the link stream's charge skipped (the link test
   fails), a provider draining the pool (no share check:
-  `a_provider_is_bounded_in_the_pool_under_pressure` fails). (The unit
+  `a_provider_is_bounded_in_the_pool_under_pressure` fails); fix round 1:
+  `POOL_SHARE` back to `POOL / 4` (the `const` assert fails the build;
+  with it disabled, `a_provider_at_gos_cap_fits_beside_half_the_pool` and
+  the pin's `one_provider_at_1024_sessions_while_the_link_holds_half_the_pool`
+  fail at session 961, and the stale-pin check). (The unit
   tests were written with the module, not seen failing before it
   compiled; the mutations are their RED evidence.)
 - **Container runs** (`tests/saturation.rs`, ignored, two tests: the
@@ -982,29 +1016,45 @@ made it fit are in "Edge memory", *Task M trims*.
   end and never read. Every run: `memory.events` `oom 0 oom_kill 0`,
   every attempt ended in its role's form, the process served each role
   afterwards (a link CONNECT 200, a people redirect, an edge session),
-  every charge back (`wg_governor_shared_bytes` 0, link / edge 0):
+  every charge back (`wg_governor_shared_bytes` 0, link / edge 0). The
+  code after fix round 1 (`POOL / 3`, the per-role pool, refusals counted
+  per admission):
 
   | Run | Admitted | Refused | `wg_governor_bytes` at the peak | governor refused | memory.peak |
   |---|---|---|---|---|---|
-  | link alone | 3 072 streams (35 resets at the load's own worker, its 8 listening sockets, retried) | — | link 73 728 000 = `LINK_FULL` | 0 | 84.66 MiB |
-  | people alone | 943 sessions on 443 + 329 on 80 (the rest of the 1 280 sockets listening) | 168 dials at the netstack's own 40 MiB | people 43 253 760 = `PEOPLE_FULL` | 0 | 58.23 MiB |
-  | edge alone | 2 800 hook + 16 built-in sessions = 2 816; 2 048 at the header stage | 20 sessions `busy` FIN (the slots), 20 at the stage RST (its cap) | edge 70 287 360 = `EDGE_FULL` | 0 | 57.02 MiB |
-  | all three, each past its bounds (3 300 CONNECTs, 1 100 + 400 people, 47 × 64 sessions, 47 × 47 stallers) | 587 streams, 131 + 106 people, 2 685 sessions, 378 at the stage | 2 713 × 502 `dial`; 929 people sessions FIN + 334 dials; 323 sessions FIN; 1 831 stage RST | edge 57 243 648, link 14 088 000, people 39 671 808; pool 65 399 616 of 65 404 928 | link 2 713, people 2 099, edge 1 831 | 81.22 MiB |
+  | link alone | 3 072 streams (27 resets at the load's own worker, its 8 listening sockets, retried) | — | link 73 728 000 = `LINK_FULL` | 0 | 84.74 MiB |
+  | people alone | 1 001 sessions on 443 + 271 on 80 (the rest of the 1 280 sockets listening) | 168 dials at the netstack's own 40 MiB | people 43 253 760 = `PEOPLE_FULL` | 0 | 58.77 MiB |
+  | edge alone | 2 800 hook + 16 built-in sessions = 2 816; 2 048 at the header stage | 20 sessions `busy` FIN (the slots), 20 at the stage RST (its cap) | edge 70 287 360 = `EDGE_FULL` | 0 | 55.65 MiB |
+  | all three, each past its bounds (3 300 CONNECTs, 1 100 + 400 people, 47 × 64 sessions, 47 × 47 stallers) | 564 streams, 136 + 116 people, 2 680 sessions, 380 at the stage | 2 736 × 502 `dial`; 924 people sessions FIN + 324 dials; 328 sessions FIN; 1 829 stage RST | edge 57 266 176, link 13 536 000, people 40 212 480; pool 65 399 552 of 65 404 928 | link 2 704, people 928, edge 1 829 | 80.81 MiB |
 
 - **Not covered: the kernel's socket queues.** The governor charges
   wg's own state and buffers; the kernel's send and receive queues of
-  wg's TCP sockets (the Hub's CONNECT connections, gateway and Traefik
-  connections) are charged to the same cgroup and grow with autotuning
-  when a peer keeps writing into a stream whose other end doesn't read.
-  With `SAT_FILL` 256 KiB the link alone was OOM-killed (exit 137): at
-  1 000 streams `memory.current` reached 105.6 MiB, 83.6 MiB of it
-  `sock`, within a second; the saturation run with that fill was killed
-  too. Go has the same queues (and gVisor's larger buffers), so this is
-  no difference from Go; it is outside what the governor can bound
-  without capping wg's socket buffers (`SO_RCVBUF` / `SO_SNDBUF`, which
-  would have to be charged too and would cut the ruled capacities) or
-  per-namespace `net.ipv4.tcp_rmem` / `tcp_wmem` (a `sysctls:` entry wg
-  never has). Open for a ruling (Task M report).
+  wg's own TCP sockets are charged to the same cgroup and grow when a
+  peer keeps writing into a stream whose other end doesn't read: the
+  receive queue up to the autotuned `tcp_rmem[2]`, the send queue up to
+  `tcp_wmem[2]`. The vectors: on the link, the Hub's and the relays'
+  CONNECT connections (both directions: the Hub or a relay uploading
+  into a worker that doesn't read, a worker sending to a Hub or relay
+  that doesn't read); on the edge, a gateway that doesn't read its
+  downloads (wg's send queue toward it grows toward `tcp_wmem[2]`) and
+  Traefik's side. The kernel's floors are small (`SOCK_MIN_RCVBUF` about
+  2.3 KB, `SOCK_MIN_SNDBUF` about 4.6 KB), but a capped socket still
+  holds one tail segment of up to the size goal (64 KiB on loopback)
+  past `TCP_NOTSENT_LOWAT`. With `SAT_FILL` 256 KiB (the load writing
+  256 KiB into each admitted stream from both ends, reading nothing) the
+  link alone was OOM-killed (exit 137): at 1 000 streams
+  `memory.current` reached 105.6 MiB, 83.6 MiB of it `sock`, within a
+  second; the run of all three roles with that fill was killed too. Go
+  has the same queues (and gVisor's larger buffers), so this is no
+  allow-side difference from Go. Fix round 1 tried the ruled mitigation
+  (SO_RCVBUF + TCP_NOTSENT_LOWAT 8 KiB on the link's accepted sockets and
+  the Traefik dials, TCP_NOTSENT_LOWAT 16 KiB on gateway connections,
+  not charged): the link alone at 3 072 streams and all three roles were
+  still OOM-killed at 256 KiB (the link: `sock` 85.8 MiB, `anon`
+  31.7 MiB at the kill; per socket a median send queue of 49.7 KiB — the
+  tail segment — and receive queue of 4 KiB), and the edge's local bulk
+  echo fell from about 1 050 to 550 MiB/s, so it is not shipped. Open for
+  a ruling (Task M report, fix round 1).
 
 ## Deny-side classes
 
@@ -1541,7 +1591,8 @@ Task 10 (the edge):
     header permit, its session; a link CONNECT; a people or link netstack
     dial or accept — while the process-wide budget has no room for its
     charge: its role's floor spent and the shared pool spent (or, for an
-    edge provider under pressure, its pool share held), an overflow, or a
+    edge provider under pressure, its pool share held — never below Go's
+    per-provider cap), an overflow, or a
     poisoned ledger.
   - *Go:* admits it (no process-wide bound; each role only has its own
     caps) and grows; with every role saturated at once the 128 MiB limit
@@ -1556,12 +1607,14 @@ Task 10 (the edge):
   - *Why:* the user's ruling — only simultaneous saturation may be
     refused, and refusing some new connections beats an OOM kill of all.
   - *Pinned:* `tests/vectors/accepted/process_memory_budget.json` (the
-    governor's 19 constants; 6 refused cases with Go's outcome `admit`,
+    governor's 20 constants; 6 refused cases with Go's outcome `admit`,
     each giving its role exactly the named costs as room: edge stage,
-    permit, session, link CONNECT, link and people netstack; 5
+    permit, session, link CONNECT, link and people netstack; 6
     `not_refused`: an edge session and a netstack socket with room, the
     link alone at 3 072 streams, the people netstack alone at 40 MiB,
-    the edge alone at every bound with its tenant counts), replayed by
+    the edge alone at every bound with its tenant counts, one provider at
+    Go's 1 024 sessions while the link holds its floor and half the pool),
+    replayed by
     `tests/governor.rs` (`deny_side_process_memory_budget_pinned`;
     `the_pin_holds_the_governor_constants` fails on a stale pin) and
     `tests/link.rs::governor_charges_each_stream_and_refuses_as_dial`.

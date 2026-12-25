@@ -19,16 +19,21 @@
 //!   [`Charge`] (its lease) for all its sockets; dropping the stack gives
 //!   back whatever it still held.
 //! - **Floors.** A charge takes from its role's floor first, then from the
-//!   shared pool. The edge's floor keeps [`EDGE_RESERVE`] for charges made
+//!   shared pool; which is the role's total's, not the charge's: a role's
+//!   pool use is its bytes past its floor, so bytes given back from the
+//!   floor move the role's pool bytes back into it (no pool byte is held
+//!   while the role's floor has room). The edge's floor keeps [`EDGE_RESERVE`] for charges made
 //!   on one of its per-provider reserves (a session slot, a header-stage
 //!   place or a header permit taken from the provider's own reserve), so a
 //!   provider holding nothing is always admitted however the others and
 //!   the other roles fill the rest (the edge budget's finding 1, kept
 //!   across roles).
 //! - **Fairness.** Under pressure (more than half the pool taken), an edge
-//!   provider's use of the pool is bounded by [`POOL_SHARE`] (a quarter of
-//!   the pool, as the edge's own shared slots), so one provider can't drain
-//!   it for the others. The link and the people netstack are one tenant
+//!   provider's bytes outside its reserves are bounded by [`POOL_SHARE`]
+//!   (a third of the pool) plus the edge's free floor, so one provider
+//!   can't drain the pool for the others, while a provider at Go's
+//!   per-provider cap ([`PROVIDER_CAP_SESSIONS`]) always fits (checked when
+//!   the crate builds). The link and the people netstack are one tenant
 //!   each, bounded by their own budgets (the link's per-peer caps, the
 //!   people role's per-person caps work unchanged inside it).
 //! - **Fail closed.** A charge that can't be made (the pool spent, an
@@ -75,8 +80,17 @@ pub const EDGE_FLOOR: usize = 21 * MIB + 512 * KIB;
 pub const LINK_FLOOR: usize = 8 * MIB;
 /// The shared pool: `107.875 − 8 − 16 − 21.5 = 62.375 MiB`.
 pub const POOL: usize = GOVERNOR_BUDGET - LINK_FLOOR - PEOPLE_FLOOR - EDGE_FLOOR;
-/// One edge provider's most of the pool under pressure.
-pub const POOL_SHARE: usize = POOL / 4;
+/// One edge provider's most of the pool under pressure (beside its
+/// reserve and the edge's free floor): a third, so that a provider at
+/// Go's per-provider cap fits while another role holds half the pool (fix
+/// round 1, I1; [`PROVIDER_CAP_SESSIONS`]).
+pub const POOL_SHARE: usize = POOL / 3;
+
+/// Go's default per-provider session cap
+/// ([`crate::edge::DEFAULT_MAX_PER_PROVIDER`]) as a count.
+pub const PROVIDER_CAP_SESSIONS: usize = 1024;
+#[allow(clippy::as_conversions, clippy::cast_possible_wrap)]
+const _: () = assert!(PROVIDER_CAP_SESSIONS as i64 == crate::edge::DEFAULT_MAX_PER_PROVIDER);
 
 /// A spliced link stream outside the netstack, measured (Task M, release,
 /// `link::per_stream_overhead` alone under `--memory 128m`, after the
@@ -139,6 +153,16 @@ const _: () = assert!(EDGE_RESERVE <= EDGE_FLOOR);
 const _: () = assert!(LINK_FULL <= LINK_FLOOR + POOL);
 const _: () = assert!(PEOPLE_FULL <= PEOPLE_FLOOR + POOL);
 const _: () = assert!(EDGE_FULL <= EDGE_FLOOR + POOL);
+// A provider at Go's per-provider cap always fits under pressure: its
+// sessions past its own reserve within its share of the pool.
+const _: () = assert!(
+    PROVIDER_CAP_SESSIONS * EDGE_SESSION_CHARGE
+        <= POOL_SHARE + PROVIDER_RESERVE * EDGE_SESSION_CHARGE
+);
+// And beside another role holding half the pool, the pool has room for it.
+const _: () = assert!(
+    POOL / 2 + PROVIDER_CAP_SESSIONS * EDGE_SESSION_CHARGE <= POOL + EDGE_FLOOR - EDGE_RESERVE
+);
 
 /// A role the governor charges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,33 +221,31 @@ impl Default for Config {
 struct Parts {
     /// The role's floor, its reserved part.
     reserve: usize,
-    /// The role's floor, the rest.
-    free: usize,
-    /// The shared pool.
-    pool: usize,
+    /// The rest: the role's free floor first, then the shared pool. Which
+    /// of the two is the role's total, not the charge's (fix round 1,
+    /// minor 3): a role's pool use is `max(0, rest − free floor)`, so a
+    /// charge given back from the floor moves the role's pool bytes back
+    /// into its floor.
+    rest: usize,
 }
 
 impl Parts {
     fn total(&self) -> usize {
-        self.reserve
-            .saturating_add(self.free)
-            .saturating_add(self.pool)
+        self.reserve.saturating_add(self.rest)
     }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 struct RoleLedger {
     reserve_used: usize,
-    free_used: usize,
-    pool_used: usize,
+    rest_used: usize,
 }
 
 #[derive(Debug)]
 struct Ledger {
     cfg: Config,
     roles: [RoleLedger; 3],
-    pool_used: usize,
-    /// Each edge provider's bytes of the pool (no zero entries).
+    /// Each edge provider's bytes outside its reserves (no zero entries).
     tenants: BTreeMap<Arc<str>, usize>,
 }
 
@@ -232,34 +254,59 @@ impl Ledger {
         self.roles.get_mut(r.index())
     }
 
+    /// Role `i`'s floor without its reserve, and its reserve.
+    fn floor_parts(&self, i: usize) -> Option<(usize, usize)> {
+        let floor = *self.cfg.floors.get(i)?;
+        let reserve = (*self.cfg.reserves.get(i)?).min(floor);
+        Some((floor.saturating_sub(reserve), reserve))
+    }
+
+    /// The pool bytes `rest` bytes of role `i` take.
+    fn over(&self, i: usize, rest: usize) -> usize {
+        let free = self.floor_parts(i).map_or(0, |(f, _)| f);
+        rest.saturating_sub(free)
+    }
+
+    /// The pool's bytes taken now: every role's bytes past its free floor.
+    fn pool_used(&self) -> usize {
+        self.roles
+            .iter()
+            .enumerate()
+            .map(|(i, rl)| self.over(i, rl.rest_used))
+            .fold(0usize, usize::saturating_add)
+    }
+
     /// The parts `n` more bytes of `r` (for `tenant`) would take, or None.
     fn plan(&self, r: Role, tenant: Option<&Arc<str>>, n: usize, reserved: bool) -> Option<Parts> {
         let i = r.index();
         let rl = self.roles.get(i)?;
-        let floor = *self.cfg.floors.get(i)?;
-        let reserve = (*self.cfg.reserves.get(i)?).min(floor);
-        let free = floor.saturating_sub(reserve);
-        let mut left = n;
+        let (free, reserve) = self.floor_parts(i)?;
         let mut p = Parts::default();
         if reserved {
-            p.reserve = reserve.saturating_sub(rl.reserve_used).min(left);
-            left = left.checked_sub(p.reserve)?;
+            p.reserve = reserve.saturating_sub(rl.reserve_used).min(n);
         }
-        p.free = free.saturating_sub(rl.free_used).min(left);
-        left = left.checked_sub(p.free)?;
-        if left > 0 {
-            let after = self.pool_used.checked_add(left)?;
+        p.rest = n.checked_sub(p.reserve)?;
+        if p.rest == 0 {
+            return Some(p);
+        }
+        let rest_after = rl.rest_used.checked_add(p.rest)?;
+        let grows = self
+            .over(i, rest_after)
+            .checked_sub(self.over(i, rl.rest_used))?;
+        if grows > 0 {
+            let after = self.pool_used().checked_add(grows)?;
             if after > self.cfg.pool {
                 return None;
             }
+            // Under pressure a provider holds at most its share of the
+            // pool, plus the role's free floor (which it may hold alone).
             if let Some(t) = tenant {
                 let had = self.tenants.get(t).copied().unwrap_or(0);
                 let pressure = after > self.cfg.pool / 2;
-                if pressure && had.checked_add(left)? > self.cfg.share {
+                if pressure && had.checked_add(p.rest)? > self.cfg.share.saturating_add(free) {
                     return None;
                 }
             }
-            p.pool = left;
         }
         Some(p)
     }
@@ -267,17 +314,13 @@ impl Ledger {
     fn apply(&mut self, r: Role, tenant: Option<&Arc<str>>, p: Parts) -> Option<()> {
         let rl = self.role(r)?;
         let reserve_used = rl.reserve_used.checked_add(p.reserve)?;
-        let free_used = rl.free_used.checked_add(p.free)?;
-        let role_pool = rl.pool_used.checked_add(p.pool)?;
-        let pool_used = self.pool_used.checked_add(p.pool)?;
+        let rest_used = rl.rest_used.checked_add(p.rest)?;
         let rl = self.role(r)?;
         rl.reserve_used = reserve_used;
-        rl.free_used = free_used;
-        rl.pool_used = role_pool;
-        self.pool_used = pool_used;
-        if let (Some(t), true) = (tenant, p.pool > 0) {
+        rl.rest_used = rest_used;
+        if let (Some(t), true) = (tenant, p.rest > 0) {
             let e = self.tenants.entry(t.clone()).or_insert(0);
-            *e = e.saturating_add(p.pool);
+            *e = e.saturating_add(p.rest);
         }
         Some(())
     }
@@ -285,13 +328,11 @@ impl Ledger {
     fn release(&mut self, r: Role, tenant: Option<&Arc<str>>, p: Parts) {
         if let Some(rl) = self.role(r) {
             rl.reserve_used = rl.reserve_used.saturating_sub(p.reserve);
-            rl.free_used = rl.free_used.saturating_sub(p.free);
-            rl.pool_used = rl.pool_used.saturating_sub(p.pool);
+            rl.rest_used = rl.rest_used.saturating_sub(p.rest);
         }
-        self.pool_used = self.pool_used.saturating_sub(p.pool);
-        if let (Some(t), true) = (tenant, p.pool > 0) {
+        if let (Some(t), true) = (tenant, p.rest > 0) {
             if let Some(e) = self.tenants.get_mut(t) {
-                *e = e.saturating_sub(p.pool);
+                *e = e.saturating_sub(p.rest);
                 if *e == 0 {
                     self.tenants.remove(t);
                 }
@@ -319,7 +360,6 @@ impl Governor {
             ledger: Mutex::new(Ledger {
                 cfg,
                 roles: [RoleLedger::default(); 3],
-                pool_used: 0,
                 tenants: BTreeMap::new(),
             }),
             refused: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
@@ -367,6 +407,14 @@ impl Governor {
         Some(p)
     }
 
+    /// Whether `n` more bytes of `r` would be admitted now (outside the
+    /// reserves), changing nothing and counting nothing (the netstack's
+    /// listen-pool refill asks before it builds a socket).
+    pub fn would_fit(&self, r: Role, tenant: Option<&Arc<str>>, n: usize) -> bool {
+        self.lock()
+            .is_some_and(|l| l.plan(r, tenant, n, false).is_some())
+    }
+
     /// An empty charge of `r` that grows and shrinks (a netstack's lease).
     pub fn lease(self: &Arc<Self>, r: Role) -> Charge {
         Charge {
@@ -381,21 +429,20 @@ impl Governor {
     pub fn used(&self, r: Role) -> usize {
         self.lock()
             .and_then(|l| {
-                l.roles.get(r.index()).map(|x| {
-                    x.reserve_used
-                        .saturating_add(x.free_used)
-                        .saturating_add(x.pool_used)
-                })
+                l.roles
+                    .get(r.index())
+                    .map(|x| x.reserve_used.saturating_add(x.rest_used))
             })
             .unwrap_or(0)
     }
 
     /// The pool's bytes taken now.
     pub fn shared_used(&self) -> usize {
-        self.lock().map(|l| l.pool_used).unwrap_or(0)
+        self.lock().map(|l| l.pool_used()).unwrap_or(0)
     }
 
-    /// The pool's bytes `provider` holds now.
+    /// The bytes `provider` holds outside its reserves now (its free-floor
+    /// and pool bytes).
     pub fn tenant_used(&self, provider: &str) -> usize {
         self.lock()
             .and_then(|l| l.tenants.get(provider).copied())
@@ -471,30 +518,40 @@ impl Charge {
     /// `n` more bytes (never from a reserve); false: refused (counted),
     /// nothing changed.
     pub fn grow(&mut self, n: usize) -> bool {
+        self.grow_as(n, true)
+    }
+
+    /// [`Charge::grow`], a refusal counted only when `counted` (the
+    /// netstack's own upkeep refills aren't admissions: fix round 1,
+    /// minor 2).
+    pub fn grow_as(&mut self, n: usize, counted: bool) -> bool {
         let Some(p) = self.gov.take(self.role, self.tenant.as_ref(), n, false) else {
-            self.gov.refuse(self.role);
+            if counted {
+                self.gov.refuse(self.role);
+            }
             return false;
         };
         self.parts.reserve = self.parts.reserve.saturating_add(p.reserve);
-        self.parts.free = self.parts.free.saturating_add(p.free);
-        self.parts.pool = self.parts.pool.saturating_add(p.pool);
+        self.parts.rest = self.parts.rest.saturating_add(p.rest);
         true
     }
 
-    /// Gives `n` of its bytes back (the pool's first, then the floor's).
+    /// Whether [`Charge::grow`] of `n` would succeed now; changes and
+    /// counts nothing.
+    pub fn would_fit(&self, n: usize) -> bool {
+        self.gov.would_fit(self.role, self.tenant.as_ref(), n)
+    }
+
+    /// Gives `n` of its bytes back (outside the reserve first).
     pub fn shrink(&mut self, n: usize) {
         let left = n.min(self.parts.total());
-        let pool = self.parts.pool.min(left);
-        let left = left.saturating_sub(pool);
-        let free = self.parts.free.min(left);
-        let left = left.saturating_sub(free);
+        let rest = self.parts.rest.min(left);
+        let left = left.saturating_sub(rest);
         let back = Parts {
             reserve: self.parts.reserve.min(left),
-            free,
-            pool,
+            rest,
         };
-        self.parts.pool = self.parts.pool.saturating_sub(back.pool);
-        self.parts.free = self.parts.free.saturating_sub(back.free);
+        self.parts.rest = self.parts.rest.saturating_sub(back.rest);
         self.parts.reserve = self.parts.reserve.saturating_sub(back.reserve);
         if let Some(mut l) = self.gov.lock() {
             l.release(self.role, self.tenant.as_ref(), back);
@@ -673,9 +730,58 @@ mod tests {
             g.charge(Role::Edge, Some(&p("b")), 41, false).is_some(),
             "b has its own share"
         );
-        assert_eq!(g.tenant_used("a"), 60);
+        assert_eq!(g.tenant_used("a"), 110);
         drop(x);
         assert_eq!(g.tenant_used("a"), 0);
+    }
+
+    // Fix round 1, I1: a lone provider at Go's per-provider cap (its 16
+    // reserved sessions, then the rest) is admitted while the link holds
+    // its floor and half the pool: only simultaneous saturation refuses.
+    #[test]
+    fn a_provider_at_gos_cap_fits_beside_half_the_pool() {
+        let g = Governor::new();
+        let mut link = g.lease(Role::Link);
+        assert!(link.grow(LINK_FLOOR + POOL / 2));
+        let v = p("v");
+        let mut held = Vec::new();
+        for i in 0..PROVIDER_CAP_SESSIONS {
+            let reserved = i < crate::edge::PROVIDER_RESERVE;
+            held.push(
+                g.charge(Role::Edge, Some(&v), EDGE_SESSION_CHARGE, reserved)
+                    .unwrap_or_else(|| panic!("session {i} refused")),
+            );
+        }
+        assert_eq!(g.refused(Role::Edge), 0);
+        assert!(g.shared_used() > POOL / 2, "under pressure");
+        drop(held);
+        drop(link);
+        assert_eq!(g.shared_used(), 0);
+    }
+
+    // Fix round 1, minor 3: bytes given back from a role's floor move its
+    // pool bytes back into the floor.
+    #[test]
+    fn a_freed_floor_takes_the_roles_pool_bytes_back() {
+        let g = small();
+        let floor = g.charge(Role::Link, None, 100, false).unwrap();
+        let over = g.charge(Role::Link, None, 50, false).unwrap();
+        assert_eq!(g.shared_used(), 50);
+        drop(floor);
+        assert_eq!(g.shared_used(), 0, "the 50 now sit in the link's floor");
+        assert_eq!(g.used(Role::Link), 50);
+        drop(over);
+        assert_eq!(g.used(Role::Link), 0);
+    }
+
+    #[test]
+    fn would_fit_changes_and_counts_nothing() {
+        let g = small();
+        let lease = g.lease(Role::People);
+        assert!(lease.would_fit(500));
+        assert!(!lease.would_fit(501));
+        assert_eq!(g.used(Role::People), 0);
+        assert_eq!(g.refused(Role::People), 0);
     }
 
     #[test]

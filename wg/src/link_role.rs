@@ -216,20 +216,23 @@ impl std::fmt::Debug for LinkRole {
 }
 
 /// Go `startLink`: None while the role is off. Must run inside a tokio
-/// runtime.
+/// runtime. Ungoverned: tests only (fix round 1, minor 4: production
+/// starts the role with [`start_governed`]).
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn start(cfg: &Config, metrics: &Arc<Metrics>) -> Option<LinkRole> {
-    start_governed(cfg, metrics, None)
+    let lc = LinkConfig::of(cfg)?;
+    Some(start_opt(&lc, metrics, None))
 }
 
-/// [`start`] charging the role's streams and netstack sockets with `gov`
-/// (Task M; serve's one governor).
+/// Go `startLink` charging the role's streams and netstack sockets with
+/// `gov` (Task M; serve's one governor).
 pub fn start_governed(
     cfg: &Config,
     metrics: &Arc<Metrics>,
-    gov: Option<Arc<Governor>>,
+    gov: Arc<Governor>,
 ) -> Option<LinkRole> {
     let lc = LinkConfig::of(cfg)?;
-    Some(start_with_governor(&lc, metrics, gov))
+    Some(start_opt(&lc, metrics, Some(gov)))
 }
 
 /// What a failed restart keeps to try again (D24).
@@ -270,17 +273,23 @@ fn failed(msg: String, reg: Option<Arc<Registration>>, retry: Option<Retry>) -> 
     }
 }
 
-/// [`start`] with the link settings (ungoverned).
+/// The role on the link settings, ungoverned: tests only (fix round 1,
+/// minor 4).
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn start_with(cfg: &LinkConfig, metrics: &Arc<Metrics>) -> LinkRole {
-    start_with_governor(cfg, metrics, None)
+    start_opt(cfg, metrics, None)
 }
 
-/// [`start_with`] charging with `gov`.
+/// The role on the link settings, charging with `gov`.
 pub fn start_with_governor(
     cfg: &LinkConfig,
     metrics: &Arc<Metrics>,
-    gov: Option<Arc<Governor>>,
+    gov: Arc<Governor>,
 ) -> LinkRole {
+    start_opt(cfg, metrics, Some(gov))
+}
+
+fn start_opt(cfg: &LinkConfig, metrics: &Arc<Metrics>, gov: Option<Arc<Governor>>) -> LinkRole {
     let key = match load_link_key(&cfg.key) {
         Ok(k) => k,
         Err(e) => {
@@ -316,7 +325,7 @@ fn start_registered(
     .and_then(|s| {
         let l = crate::link::Limits::default();
         let lease = gov.as_ref().map(|g| g.lease(crate::governor::Role::Link));
-        s.attach_netstack_governed(
+        s.attach_netstack_opt(
             NetConfig::link(l.max_control_streams, l.max_data_streams),
             lease,
         )
