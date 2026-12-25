@@ -2362,8 +2362,26 @@ fn invite_pages_have_no_inline_style_or_script() {
             .match_indices("<link ")
             .map(|(i, _)| &b[i..i + b[i..].find('>').unwrap()])
             .collect();
+        // R11: the gate's favicon as a data: URI (img-src data:), then the
+        // three sheets.
+        let icon = gate_favicon_link();
+        assert_eq!(links.first().copied(), icon.strip_suffix('>'), "{name}");
+        assert!(
+            links[0].starts_with(
+                "<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml;base64,"
+            ),
+            "{name}"
+        );
+        let head = &b[..b.find("</head>").unwrap()];
+        assert!(head.contains(&icon), "{name}: the icon in the head");
+        let v = html_view::project(&w.body);
         assert_eq!(
-            links,
+            v.links.iter().filter(|l| l.starts_with("data:")).count(),
+            1,
+            "{name}: one data: icon link"
+        );
+        assert_eq!(
+            links[1..],
             [
                 "<link rel=\"stylesheet\" href=\"/invite/_assets/portcullis-tokens.css\"",
                 "<link rel=\"stylesheet\" href=\"/invite/_assets/portcullis-base.css\"",
@@ -2385,6 +2403,31 @@ fn invite_pages_have_no_inline_style_or_script() {
         assert!(!b.contains(tok.as_str()), "{name}: the token in the body");
         assert!(!b.contains("{{"), "{name}");
     }
+}
+
+/// group-gate's `FAVICON_LINK` (R11), rebuilt from the gate's own source:
+/// `FAVICON_SVG`'s bytes, standard base64 with padding, in the gate's
+/// `<link rel="icon" …>` shape. The invite page must carry exactly this.
+fn gate_favicon_link() -> String {
+    let src = std::fs::read_to_string("../group-gate/src/pages.rs").unwrap();
+    let start = "pub const FAVICON_SVG: &str = r##\"";
+    let at = src.find(start).expect("FAVICON_SVG in group-gate") + start.len();
+    let svg = &src[at..at + src[at..].find("\"##;").unwrap()];
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::new();
+    for c in svg.as_bytes().chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for (k, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            b64.push(if k <= c.len() {
+                char::from(A[((n >> shift) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    format!("<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml;base64,{b64}\">")
 }
 
 /// TestInvitePageEscapes: a user name with `<b>"'&` is escaped in the
@@ -2415,6 +2458,39 @@ fn invite_page_escapes() {
         "{:?}",
         v.text
     );
+    // The Domain: the brand bar (which the projection leaves out, R3) and
+    // the greeting both escape it.
+    let (body, _) = enroll::pages::render_invite(&enroll::pages::PageData {
+        user: b"alice",
+        domain: b"<b>\"'&x",
+        expires: b"2026-12-25 10:00 UTC",
+        ..Default::default()
+    })
+    .unwrap();
+    let b = String::from_utf8(body).unwrap();
+    assert!(!b.contains("<b>\"'&x"), "raw domain");
+    assert_eq!(
+        b.matches("&lt;b&gt;&#34;&#39;&amp;x").count(),
+        2,
+        "the brand bar and the greeting: {b}"
+    );
+    assert!(
+        b.contains("</svg>&lt;b&gt;&#34;&#39;&amp;x</span></header>"),
+        "the brand bar: {b}"
+    );
+    assert!(
+        b.contains("for <strong>&lt;b&gt;&#34;&#39;&amp;x</strong>:"),
+        "the greeting: {b}"
+    );
+    // An error page shows it once (the brand bar only).
+    let (body, _) = enroll::pages::render_invite(&enroll::pages::PageData {
+        domain: b"<b>\"'&x",
+        ..enroll::pages::PageData::error(b"gone", enroll::pages::ErrorTone::Danger, false)
+    })
+    .unwrap();
+    let b = String::from_utf8(body).unwrap();
+    assert!(!b.contains("<b>\"'&x"), "raw domain on an error page");
+    assert_eq!(b.matches("&lt;b&gt;&#34;&#39;&amp;x").count(), 1, "{b}");
 }
 
 /// The refusal table (Plan 10c Task 3/4): gone, administrator and not

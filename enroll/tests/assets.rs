@@ -101,6 +101,27 @@ fn invite_assets_served() {
             Some(file.len().to_string().as_bytes()),
             "{name}"
         );
+        // R10: no Referer from the font CSS's own requests.
+        assert_eq!(
+            r.header("Referrer-Policy"),
+            Some(&b"no-referrer"[..]),
+            "{name}"
+        );
+        // Go's sorted header order, then the server's.
+        let names: Vec<&str> = r.headers.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Cache-Control",
+                "Content-Length",
+                "Content-Type",
+                "Referrer-Policy",
+                "X-Content-Type-Options",
+                "Date",
+                "Connection",
+            ],
+            "{name}"
+        );
         assert_eq!(r.header("Transfer-Encoding"), None, "{name}");
         assert_eq!(r.header("Set-Cookie"), None, "{name}");
         // Plan 10c Task 3: the CSP is the pages' alone.

@@ -74,7 +74,8 @@ pub fn lookup(name: &[u8]) -> Option<(&'static str, &'static [u8])> {
 
 /// The answer to `GET /invite/_assets/<name>` (`name` = the wildcard's
 /// value): 200 with the file, `Cache-Control: public, max-age=3600`,
-/// `X-Content-Type-Options: nosniff`, its fixed content type and an
+/// `Referrer-Policy: no-referrer` (R10), `X-Content-Type-Options:
+/// nosniff`, its fixed content type and an
 /// explicit Content-Length (as `http.ServeContent` sets; no chunking);
 /// anything else 404 `not found\n`.
 pub fn serve(name: &[u8]) -> Reply {
@@ -85,6 +86,10 @@ pub fn serve(name: &[u8]) -> Reply {
     header.set(b"Cache-Control", b"public, max-age=3600");
     header.set(b"Content-Length", bytes.len().to_string().as_bytes());
     header.set(b"Content-Type", content_type.as_bytes());
+    // R10: the fonts are fetched by fonts/portcullis-fonts.css under the
+    // stylesheet's own referrer policy (not the page's meta tag), so
+    // without this a font request would send the CSS URL as Referer.
+    header.set(b"Referrer-Policy", b"no-referrer");
     header.set(b"X-Content-Type-Options", b"nosniff");
     Answer {
         status: 200,

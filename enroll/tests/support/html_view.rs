@@ -11,8 +11,14 @@
 //! [`compare_html_headers`]: byte for byte, in order, but for exactly the
 //! ruled exceptions. Every other answer stays byte-exact.
 //!
-//! Differences from the gate's (the controller's rulings R3, R5, R6):
-//! - no style-hash swap (enroll's pages have no CSP today);
+//! Differences from the gate's (the controller's rulings R3, R5, R6, R11):
+//! - no style-hash swap (that exception is the gate's alone: enroll's
+//!   pages have no `<style>`, so their CSP holds no style hash);
+//! - [`ICON_PREFIX`] (R11): the live page's head may carry exactly one
+//!   `link[rel=icon]` with a `data:image/svg+xml` href (the gate's
+//!   favicon), left out of the live projection; a recorded page holding an
+//!   icon link, a second live icon, one outside the head or another href
+//!   is an error;
 //! - [`NEW_PARTS`] (`ol.pc-steps`, `#invite-retry`): the whole subtree
 //!   contributes nothing (text, ids, links, forms, autofocus, hooks), and a
 //!   recorded page holding one is an error;
@@ -96,7 +102,21 @@ struct Walk {
     run: String,
     /// Index in `p.forms` of the <form> being walked.
     form: Option<usize>,
+    /// Every `<link rel=icon>` met, in order (R11).
+    icons: Vec<Icon>,
 }
+
+/// One `<link rel=icon>` (R11): its href, whether it sits in the head
+/// (outside <body>), and its index in the projection's links.
+struct Icon {
+    href: Option<String>,
+    in_head: bool,
+    link: Option<usize>,
+}
+
+/// R11: the one live-only head icon link's href starts with one of these
+/// (a `data:` SVG; the gate's favicon is `data:image/svg+xml;base64,…`).
+pub const ICON_PREFIX: [&str; 2] = ["data:image/svg+xml;base64,", "data:image/svg+xml,"];
 
 /// Elements whose text never shows: the document head, style and script
 /// bodies, drawings (an `<svg><title>` is the drawing's, not the page's).
@@ -155,6 +175,12 @@ impl Walk {
                     .any(|t| t.eq_ignore_ascii_case("icon"))
             })
         {
+            // An icon link without an href is still an icon link (R11).
+            self.icons.push(Icon {
+                href: v.attr("href").map(str::to_string),
+                in_head: !in_body,
+                link: v.attr("href").map(|_| self.p.links.len()),
+            });
             if let Some(href) = v.attr("href") {
                 self.p.links.push(href.to_string());
             }
@@ -212,7 +238,7 @@ impl Walk {
     }
 }
 
-fn walk(html: &[u8]) -> (Projection, usize) {
+fn walk(html: &[u8]) -> (Projection, usize, Vec<Icon>) {
     let text = String::from_utf8_lossy(html);
     let doc = Html::parse_document(&text);
     let sel = |list: &[&str]| -> Vec<Selector> {
@@ -234,10 +260,40 @@ fn walk(html: &[u8]) -> (Projection, usize) {
         new_parts: 0,
         run: String::new(),
         form: None,
+        icons: Vec::new(),
     };
     w.element(doc.root_element(), false, false, false);
     w.flush();
-    (w.p, w.new_parts)
+    (w.p, w.new_parts, w.icons)
+}
+
+/// R11: a live page may carry exactly one icon link, in the head, whose
+/// href starts with an [`ICON_PREFIX`]; it is left out of `have.links`.
+/// None is fine (redirect bodies); anything else is an error.
+fn drop_live_icon(have: &mut Projection, icons: &[Icon]) -> Result<(), String> {
+    let [icon] = icons else {
+        if icons.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "the live body holds {} icon links, R11 allows one",
+            icons.len()
+        ));
+    };
+    let href = icon.href.as_deref().unwrap_or("");
+    if !icon.in_head {
+        return Err("the live icon link is outside the head (R11)".into());
+    }
+    if !ICON_PREFIX.iter().any(|p| href.starts_with(p)) {
+        return Err(format!(
+            "the live icon link's href isn't a data:image/svg+xml URI (R11): {:?}",
+            shorten(href.to_string())
+        ));
+    }
+    if let Some(i) = icon.link {
+        have.links.remove(i);
+    }
+    Ok(())
 }
 
 /// What `html` shows (parsed as a whole document, as a browser does; bytes
@@ -327,13 +383,20 @@ pub fn compare_bodies(
             recorded.len()
         ));
     }
-    let (want, parts) = walk(recorded);
+    let (want, parts, recorded_icons) = walk(recorded);
     if parts != 0 {
         return Err(format!(
             "the recorded body holds {parts} of the restyle's new parts ({NEW_PARTS:?})"
         ));
     }
-    let have = project(got);
+    if !recorded_icons.is_empty() {
+        return Err(format!(
+            "the recorded body holds {} icon link(s): R11 allows only a live-only one",
+            recorded_icons.len()
+        ));
+    }
+    let (mut have, _, icons) = walk(got);
+    drop_live_icon(&mut have, &icons)?;
     match projection_diff(&have, &want) {
         None => Ok(()),
         Some(d) => Err(format!("page shows something else: {d}")),

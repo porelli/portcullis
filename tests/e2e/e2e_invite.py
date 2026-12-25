@@ -414,13 +414,26 @@ def pages(pw) -> None:
 
     for engines, ignore in ((("chromium",), False), (("webkit",), IGNORE_HTTPS)):
         try:
-            for engine, (w, _h), scheme, ctx in pagecheck.matrix(pw, engines=engines, ignore_https_errors=ignore):
-                ctx.set_default_timeout(30_000)
-                rec = Recorder(ctx)
+            for engine, (w, h), scheme, ctx in pagecheck.matrix(pw, engines=engines, ignore_https_errors=ignore):
                 label = f"pages: {engine} {w} {scheme}:"
-                one(ctx, rec, label, "invite-landing", LINK, 200, landing_facts)
-                one(ctx, rec, label, "invite-404", UNKNOWN, 404, unknown_facts)
-                rec.no_token_in_console(f"pages: {engine} {w} {scheme}")
+                # Each page in a fresh context (an empty cache: the assets
+                # answer max-age=3600, so a second page in one context could
+                # take its CSS from the memory cache without a request), so
+                # each page proves its own asset loads. The first uses the
+                # matrix's context, the 404 one made the same way.
+                for i, (name, url, want, facts) in enumerate((
+                        ("invite-landing", LINK, 200, landing_facts),
+                        ("invite-404", UNKNOWN, 404, unknown_facts))):
+                    c = ctx if i == 0 else ctx.browser.new_context(
+                        viewport={"width": w, "height": h}, color_scheme=scheme, ignore_https_errors=ignore)
+                    try:
+                        c.set_default_timeout(30_000)
+                        rec = Recorder(c)
+                        one(c, rec, label, name, url, want, facts)
+                        rec.no_token_in_console(f"pages: {engine} {w} {scheme} {name}")
+                    finally:
+                        if c is not ctx:
+                            c.close()
         except PWError as e:  # a browser that doesn't start
             expect(False, f"pages: the {engines[0]} matrix: {type(e).__name__}: {str(e)[:300]}")
 

@@ -112,6 +112,81 @@ fn projection_sees_an_href_change() {
     );
 }
 
+/// R11: exactly one live-only head icon link with a data:image/svg+xml
+/// href is accepted; a recorded one, a second, one in the body, one
+/// without that href, still fail.
+#[test]
+fn live_only_data_icon_link() {
+    let h = hs(&[CT]);
+    let rec = "<html><head><title>t</title></head><body><p>x</p><a href=\"/a\">a</a></body></html>";
+    let live = |head: &str, body: &str| {
+        format!("<html><head><title>t</title>{head}</head><body><p>x</p><a href=\"/a\">a</a>{body}</body></html>")
+    };
+    let icon =
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml;base64,PHN2Zy8+\">";
+    let icon_plain = "<link rel=\"icon\" href=\"data:image/svg+xml,%3Csvg/%3E\">";
+    // Accepted: none, the gate's base64 form, the plain form.
+    for got in [live("", ""), live(icon, ""), live(icon_plain, "")] {
+        assert_eq!(
+            compare_bodies(&h, rec.as_bytes(), got.as_bytes()),
+            Ok(()),
+            "{got}"
+        );
+    }
+    // A recorded page with one fails, even with the same live icon.
+    let rec_icon = live(icon, "");
+    let e = compare_bodies(&h, rec_icon.as_bytes(), rec_icon.as_bytes()).unwrap_err();
+    assert!(e.contains("recorded body holds 1 icon"), "{e}");
+    // A second icon, an icon without a data: SVG href, one in the body,
+    // one without an href: all fail.
+    let two = live(&format!("{icon}{icon_plain}"), "");
+    let fails = [
+        (two.as_str(), "2 icon links"),
+        (
+            &*live("<link rel=\"icon\" href=\"/favicon.ico\">", ""),
+            "isn't a data:image/svg+xml",
+        ),
+        (
+            &*live(
+                "<link rel=\"icon\" href=\"data:image/png;base64,AA==\">",
+                "",
+            ),
+            "isn't a data:image/svg+xml",
+        ),
+        (
+            &*live(
+                "<link rel=\"shortcut icon\" href=\"https://x.example/i.svg\">",
+                "",
+            ),
+            "isn't a data:image/svg+xml",
+        ),
+        (
+            &*live("<link rel=\"icon\">", ""),
+            "isn't a data:image/svg+xml",
+        ),
+        (&*live("", icon), "outside the head"),
+    ];
+    for (got, want) in fails {
+        let e = compare_bodies(&h, rec.as_bytes(), got.as_bytes()).unwrap_err();
+        assert!(e.contains(want), "{got}: {e}");
+    }
+    // Only the icon is left out: any other live difference still shows.
+    let e = compare_bodies(
+        &h,
+        rec.as_bytes(),
+        live(icon, "<a href=\"/b\">b</a>").as_bytes(),
+    )
+    .unwrap_err();
+    assert!(e.contains("page shows something else"), "{e}");
+    let e = compare_bodies(
+        &h,
+        rec.as_bytes(),
+        live(icon, "").replace("/a", "/b").as_bytes(),
+    )
+    .unwrap_err();
+    assert!(e.contains("links differ"), "{e}");
+}
+
 #[test]
 fn projection_sees_form_action_method_enctype() {
     let form = |action: &str, method: &str, enctype: &str| {
