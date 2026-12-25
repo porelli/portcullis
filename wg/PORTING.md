@@ -3385,28 +3385,38 @@ requests without a failure and a p99, all 20 fresh-key handshakes,
 startup / idle / peak RSS measured. A Go that never started or never
 handshook is a broken harness: exit 2, no measurement.
 
-Local, Docker Desktop arm64 (a VM), **not the reference**; two runs, ranges
-(2026-12-24, before the governor). To be replaced by CI run <id> (the
-wg-replay job's table, with its run id).
+The reference: CI `wg-replay` on GitHub's x86_64 runners, the people
+buffers at 16 KiB each way (W6), three runs, ranges (51728044586,
+51730329200, 51739413015; 2026-12-25, with the governor).
 
 | metric | Go | Rust |
 |---|---|---|
-| image size (MB) | 32.07 | 13.07 |
-| startup (s) | 0.08–0.42 | 0.11–0.41 |
-| idle RSS (MiB) | 16.7–24.7 | 3.2–4.6 |
-| peak RSS (MiB) | 25.0 (last sample before the kill) | 17.1 |
-| RSS, 1024 edge conns (MiB) | – (dead) | 16.9 |
-| edge conns admitted | 0 (dead) | 1024 |
-| CPU, bulk up+down (s) | – | 1.66–1.84 |
-| bulk up, 1 stream (MB/s) | 386–392 | 89–91 |
-| bulk down, 1 stream (MB/s) | 0 (OOM-killed) | 67–77 |
-| bulk down, 8 streams (MB/s) | 0 | 68–71 |
-| p50, 100 requests (ms) | – | 0.34 |
-| p99, 100 requests (ms) | – | 0.50–0.60 |
-| handshakes/s (fresh keys) | – | 211–213 |
-| oom_kill | **1** | 0 |
+| image size (MB) | 22.74 | 10.07 |
+| startup (s) | 0.06–0.07 | 0.06–0.07 |
+| idle RSS (MiB) | 6.0–6.2 | 2.7–2.9 |
+| peak RSS (MiB) | 6.2–128 (OOM-killed) | 14.2–14.5 |
+| RSS, 1024 edge conns (MiB) | – | 13.9–14.1 |
+| edge conns admitted | – (dead) | 1024 |
+| CPU, bulk up+down (s) | 2.5–3.7 | 2.5–3.8 |
+| bulk up, 1 stream (MB/s) | 124–171 | 46–62 (**floor missed**) |
+| bulk down, 1 stream (MB/s) | 0–75 | 36–59 |
+| bulk down, 8 streams (MB/s) | 0 (OOM-killed) | 43–66 |
+| p50 / p99, 100 requests (ms) | – | 0.43–0.59 / 0.66–0.79 |
+| handshakes/s (fresh keys) | – | 164–172 |
+| oom_kill | **1** (every run, exit 137) | 0 |
 
-Go's wg was OOM-killed at 128m during the 64 MiB bulk download in both
-runs (exit 137, the engine's `oom` event), so bulk down, p99, edge and
-handshakes have no Go baseline there. Rust bulk up was ~23 % of Go's: a
-miss of the 50 % floor, escalated; the x86 CI run is the reference.
+The bulk-up miss is the people netstack's receive window: a measurement
+run with the people buffers at 64 KiB each way (51738817636, never
+merged) gave Rust 78.6 MB/s against Go's 129.8 (60 %, the floor held)
+with bulk down unchanged, at the cost of the socket count in the 40 MiB
+budget (1280 at 16 + 16 KiB, 320 at 64 + 64). Which trade to take is
+the user's decision (reported to the controller); until then the
+buffers stay at W6's 16 KiB and the miss stands.
+
+Earlier, local (Docker Desktop arm64, a VM, not the reference, before
+the governor): Rust bulk up 89–91 MB/s against Go's 386–392, the same
+OOM kill of Go at 128m.
+
+Go's wg was OOM-killed at 128m in every run (exit 137, the engine's
+`oom` event), so the floors Go has no value for (p99, edge admitted,
+some bulk-down runs) are `no_baseline`, neither a pass nor a miss.
