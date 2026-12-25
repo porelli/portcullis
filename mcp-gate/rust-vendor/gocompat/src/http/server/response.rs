@@ -56,6 +56,15 @@ pub(crate) struct RespState {
     /// `Reply::whole_body`: `w.w` holds every write until `finishRequest`
     /// (no 2048-byte limit), so the body is framed as a short one is.
     pub(crate) whole_body: bool,
+    /// The handler took its [`ResponseWriter`] (`Body::writer`).
+    pub(crate) streamed: bool,
+    /// The handler's Go panic through its [`ResponseWriter`] (an invalid
+    /// `WriteHeader` code): the server logs it and closes, as Go's
+    /// recovering `conn.serve` does.
+    pub(crate) panicked: Option<String>,
+    /// `w.w.err`: `w.w`'s sticky error (a write to the chunkWriter
+    /// failed).
+    wbuf_err: bool,
 }
 
 impl RespState {
@@ -81,6 +90,9 @@ impl RespState {
             trailers: Vec::new(),
             wbuf: Zeroizing::new(Vec::with_capacity(BUFFER_BEFORE_CHUNKING_SIZE)),
             whole_body: false,
+            streamed: false,
+            panicked: None,
+            wbuf_err: false,
         }
     }
 }
@@ -298,8 +310,18 @@ impl W<'_> {
         Ok(())
     }
 
-    /// Go `response.Write` (server.go:1674).
+    /// Go `response.Write` (server.go:1674) as the server's replay uses
+    /// it: the Go error is not needed there.
     pub(crate) async fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        self.write_go(data).await.map(|_| ())
+    }
+
+    /// Go `response.Write` (server.go:1674): Err = Go's panic (an invalid
+    /// implicit `WriteHeader`, never: 200), Ok = Go's `(n, err)`.
+    pub(crate) async fn write_go(
+        &mut self,
+        data: &[u8],
+    ) -> Result<Result<usize, WriteError>, String> {
         if self.ex.can_write_continue {
             // Body reader wants to write 100 Continue but hasn't yet.
             // Tell it not to.
@@ -309,30 +331,33 @@ impl W<'_> {
             self.write_header(200).await?;
         }
         if data.is_empty() {
-            return Ok(());
+            return Ok(Ok(0));
         }
         if !body_allowed_for_status(self.ex.resp.status) {
-            return Ok(()); // ErrBodyNotAllowed
+            return Ok(Err(WriteError::BodyNotAllowed));
         }
         let r = self.r();
         r.written = r
             .written
             .saturating_add(i64::try_from(data.len()).unwrap_or(i64::MAX));
         if r.content_length != -1 && r.written > r.content_length {
-            return Ok(()); // ErrContentLength
+            return Ok(Err(WriteError::ContentLength));
         }
         // bufio.Writer.Write (bufio.go:665)
         let mut p = data;
         // Reply::whole_body: everything stays buffered until finishRequest
         // (the loop never runs, so nothing reaches the chunkWriter early).
         while !self.ex.resp.whole_body
+            && !self.ex.resp.wbuf_err
             && p.len() > BUFFER_BEFORE_CHUNKING_SIZE.saturating_sub(self.ex.resp.wbuf.len())
         {
             let n;
             if self.ex.resp.wbuf.is_empty() {
                 // Large write, empty buffer. Write directly from p to
                 // avoid copy.
-                self.cw_write(p).await;
+                if !self.cw_write(p).await {
+                    self.ex.resp.wbuf_err = true;
+                }
                 n = p.len();
             } else {
                 n = BUFFER_BEFORE_CHUNKING_SIZE.saturating_sub(self.ex.resp.wbuf.len());
@@ -342,40 +367,53 @@ impl W<'_> {
             }
             p = p.get(n..).unwrap_or_default();
         }
+        if self.ex.resp.wbuf_err {
+            return Ok(Err(WriteError::Conn));
+        }
         zeroizing_extend(&mut self.ex.resp.wbuf, p);
-        Ok(())
+        Ok(Ok(data.len()))
     }
 
-    /// `w.w.Flush()`.
-    async fn flush_w(&mut self) {
+    /// `w.w.Flush()`: false once `w.w` holds an error (sticky).
+    async fn flush_w(&mut self) -> bool {
+        if self.ex.resp.wbuf_err {
+            return false;
+        }
         if self.ex.resp.wbuf.is_empty() {
-            return;
+            return true;
         }
         let buf = std::mem::replace(
             &mut self.ex.resp.wbuf,
             Zeroizing::new(Vec::with_capacity(BUFFER_BEFORE_CHUNKING_SIZE)),
         );
-        self.cw_write(&buf).await;
+        if !self.cw_write(&buf).await {
+            self.ex.resp.wbuf_err = true;
+        }
         // buf drops here, zeroed.
+        !self.ex.resp.wbuf_err
     }
 
-    /// Go `chunkWriter.Write` (server.go:377).
-    async fn cw_write(&mut self, p: &[u8]) {
+    /// Go `chunkWriter.Write` (server.go:377): false = its error (the
+    /// connection's write failed).
+    async fn cw_write(&mut self, p: &[u8]) -> bool {
         if !self.ex.resp.cw_wrote_header {
             self.cw_write_header(p).await;
         }
         if self.ex.resp.method == b"HEAD" {
-            // Eat writes.
-            return;
+            // Eat writes (`len(p), nil`, whatever the head's write did).
+            self.io.flush_due().await;
+            return true;
         }
         let chunking = self.ex.resp.chunking;
         if chunking {
             self.io.out_write(format!("{:x}\r\n", p.len()).as_bytes());
         }
-        self.io.out_write(p);
+        self.io.out_write_bytes(p);
         if chunking {
             self.io.out_write(b"\r\n");
         }
+        self.io.flush_due().await;
+        !self.io.werr
     }
 
     /// Go `chunkWriter.close` (server.go:409).
@@ -393,6 +431,26 @@ impl W<'_> {
             // final blank line after the trailers (whether present or not)
             self.io.out_write(b"\r\n");
         }
+        self.io.flush_due().await;
+    }
+
+    /// Go `response.FlushError` (server.go:1784) with `chunkWriter.flush`
+    /// (:402): the implicit `WriteHeader(200)`, `w.w` to the chunkWriter,
+    /// the header if none went out (no body seen: no Content-Length,
+    /// chunked on HTTP/1.1), then `conn.bufw` to the socket.
+    pub(crate) async fn flush_go(&mut self) -> Result<Result<(), WriteError>, String> {
+        if !self.ex.resp.wrote_header {
+            self.write_header(200).await?;
+        }
+        let ok = self.flush_w().await;
+        if !self.ex.resp.cw_wrote_header {
+            self.cw_write_header(&[]).await;
+        }
+        self.io.flush().await;
+        if !ok || self.io.werr {
+            return Ok(Err(WriteError::Conn));
+        }
+        Ok(Ok(()))
     }
 
     /// Go `response.finalTrailers` (server.go:531).
@@ -715,5 +773,151 @@ impl W<'_> {
     /// Go `response.closedRequestBodyEarly` (server.go:1776).
     pub(crate) fn closed_request_body_early(&self) -> bool {
         self.ex.body.as_ref().is_some_and(|b| b.early_close)
+    }
+}
+
+/// The errors of [`ResponseWriter::write`] / [`ResponseWriter::flush`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteError {
+    /// Go `http.ErrBodyNotAllowed` (HEAD aside: a 1xx, 204 or 304 status).
+    BodyNotAllowed,
+    /// Go `http.ErrContentLength`: more than the declared Content-Length.
+    ContentLength,
+    /// Go `http.ErrHijacked`.
+    Hijacked,
+    /// The connection's write failed (Go's `*net.OpError`, sticky).
+    Conn,
+    /// The handler's earlier call was a Go panic (an invalid
+    /// `WriteHeader` code): Go's handler would not have run on; nothing is
+    /// written, and the server closes the connection once it returns.
+    Panicked,
+}
+
+impl WriteError {
+    /// Go's `err.Error()` for the first three; the last two are this
+    /// port's (Go's carries the socket error's text / is a panic).
+    pub fn text(self) -> &'static str {
+        match self {
+            WriteError::BodyNotAllowed => {
+                "http: request method or response status code does not allow body"
+            }
+            WriteError::ContentLength => "http: wrote more than the declared Content-Length",
+            WriteError::Hijacked => "http: connection has been hijacked",
+            WriteError::Conn => "http: connection write failed",
+            WriteError::Panicked => "http: handler panicked",
+        }
+    }
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+/// A handler's `http.ResponseWriter` for an answer it writes as it goes
+/// ([`super::Body::writer`]): Go's `Header()`, `WriteHeader`, `Write`,
+/// `Flush` (`http.Flusher` / `ResponseController.Flush`) and
+/// `ResponseController.SetReadDeadline`, on the connection itself, with
+/// Go's framing (a Flush before any body: no Content-Length, chunked on
+/// HTTP/1.1), the header snapshot at `WriteHeader` (explicit or the first
+/// Write's), the 2048-byte `w.w` and `conn.bufw`'s 4 KiB flushes.
+pub struct ResponseWriter<'b> {
+    w: W<'b>,
+}
+
+impl std::fmt::Debug for ResponseWriter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ResponseWriter")
+    }
+}
+
+impl<'b> ResponseWriter<'b> {
+    pub(crate) fn new(io: &'b mut ConnIo, ex: &'b mut Exchange) -> Self {
+        ResponseWriter { w: W { io, ex } }
+    }
+
+    fn panicked(&self) -> bool {
+        self.w.ex.resp.panicked.is_some()
+    }
+
+    /// Go `w.Header()`: the handler's header map. What is set after the
+    /// header went out (`WriteHeader`, explicit or implicit) is not sent,
+    /// except trailers (`Trailer:`-prefixed keys, and the keys the
+    /// `Trailer` header declared).
+    pub fn header(&mut self) -> &mut Header {
+        &mut self.w.ex.resp.handler_header
+    }
+
+    /// Go `w.WriteHeader(code)` (server.go:1198): a code outside 100-999
+    /// is Go's panic (see [`WriteError::Panicked`]).
+    pub async fn write_header(&mut self, code: u16) {
+        if self.panicked() {
+            return;
+        }
+        if self.w.ex.hijack.is_some() {
+            self.w
+                .io
+                .logf("http: response.WriteHeader on hijacked connection");
+            return;
+        }
+        if let Err(msg) = self.w.write_header(code).await {
+            self.w.ex.resp.panicked = Some(msg);
+        }
+    }
+
+    /// Go `w.Write(p)` (server.go:1674): `Ok(len)` or Go's error.
+    pub async fn write(&mut self, p: &[u8]) -> Result<usize, WriteError> {
+        if self.panicked() {
+            return Err(WriteError::Panicked);
+        }
+        if self.w.ex.hijack.is_some() {
+            if !p.is_empty() {
+                self.w
+                    .io
+                    .logf("http: response.Write on hijacked connection");
+            }
+            return Err(WriteError::Hijacked);
+        }
+        match self.w.write_go(p).await {
+            Ok(r) => r,
+            Err(msg) => {
+                self.w.ex.resp.panicked = Some(msg);
+                Err(WriteError::Panicked)
+            }
+        }
+    }
+
+    /// Go `ResponseController.Flush()` = `response.FlushError`
+    /// (server.go:1784); `http.Flusher.Flush()` is the same call with the
+    /// error dropped.
+    pub async fn flush(&mut self) -> Result<(), WriteError> {
+        if self.panicked() {
+            return Err(WriteError::Panicked);
+        }
+        if self.w.ex.hijack.is_some() {
+            return Err(WriteError::Hijacked);
+        }
+        match self.w.flush_go().await {
+            Ok(r) => r,
+            Err(msg) => {
+                self.w.ex.resp.panicked = Some(msg);
+                Err(WriteError::Panicked)
+            }
+        }
+    }
+
+    /// Go `ResponseController.SetReadDeadline(t)` =
+    /// `c.rwc.SetReadDeadline(t)` (server.go:501; None = the zero time,
+    /// no deadline), clamped like every deadline of the connection. It
+    /// holds for the handler's next body reads and for a background read
+    /// already started (past it, that read fails and cancels the
+    /// request's context: [`super::Request::client_gone`]).
+    pub fn set_read_deadline(&mut self, t: Option<tokio::time::Instant>) {
+        if self.panicked() {
+            return;
+        }
+        self.w.io.set_read_deadline(t);
+        super::body::post_bg_deadline(&self.w.ex.bg_deadline, self.w.io.cr.deadline);
     }
 }

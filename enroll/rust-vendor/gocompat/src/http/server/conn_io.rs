@@ -60,6 +60,19 @@ pub(crate) const BUF_SIZE: usize = 4096;
 /// Go `maxConsecutiveEmptyReads` (bufio.go:45).
 const MAX_CONSECUTIVE_EMPTY_READS: usize = 100;
 
+/// The size of `conn.bufw` (server.go:2060, `4<<10`).
+const BUFW_SIZE: usize = 4096;
+
+/// Go `syscall.Errno.Timeout` (syscall_unix.go:138): EAGAIN (=
+/// EWOULDBLOCK) and ETIMEDOUT.
+fn errno_timeout(e: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    const T: [i32; 2] = [11, 110];
+    #[cfg(not(target_os = "linux"))]
+    const T: [i32; 2] = [35, 60];
+    T.contains(&e)
+}
+
 /// An error from the connection or from the request parser, as the Go
 /// value it stands for (the serve loop tells them apart like Go does:
 /// `errTooLarge`, `isUnsupportedTEError`, `isCommonNetReadError`,
@@ -75,7 +88,8 @@ pub enum Err {
     /// `io.ErrNoProgress`.
     NoProgress,
     /// A socket read's `*net.OpError` (Op "read"): its text, and whether
-    /// it is a timeout (the read deadline).
+    /// it is a timeout (`Timeout()`: the read deadline, or an errno whose
+    /// `Errno.Timeout` is true).
     Net { text: String, timeout: bool },
     /// textproto's `errMessageTooLarge` ("message too large").
     MessageTooLarge,
@@ -249,7 +263,7 @@ impl ConnReader {
             // os.NewSyscallError("read", errno) inside the OpError.
             Some(errno) => self.net_err(
                 &format!("read: {}", crate::syscall::errno_text(errno)),
-                false,
+                errno_timeout(errno),
             ),
             None => self.net_err(&e.to_string(), false),
         }
@@ -338,6 +352,16 @@ pub(crate) struct ConnIo {
     last_byte: Option<u8>,
     // conn.bufw: zeroed after every flush (answer bodies can be secrets).
     out: Zeroizing<Vec<u8>>,
+    /// `conn.bufw`'s 4 KiB flushes kept (a handler that streams,
+    /// [`super::ResponseWriter`]): `out` holds what Go's buffer holds plus
+    /// the first `due` bytes, which Go's `bufio.Writer` has already handed
+    /// to the socket; [`ConnIo::flush_due`] writes them. Off (a replayed
+    /// answer), everything goes out at the next flush, as before.
+    pub(crate) bufw: bool,
+    /// The bytes Go's 4 KiB buffer holds now (`bufw.Buffered()`).
+    vb: usize,
+    /// How many leading bytes of `out` Go would have written already.
+    due: usize,
     /// `conn.werr != nil`: a write to the socket failed.
     pub(crate) werr: bool,
     /// The socket's write deadline (`SetWriteDeadline`; None = zero time).
@@ -376,6 +400,9 @@ impl ConnIo {
             err: None,
             last_byte: None,
             out: Zeroizing::new(Vec::with_capacity(BUF_SIZE)),
+            bufw: false,
+            vb: 0,
+            due: 0,
             werr: false,
             write_deadline: end,
             end,
@@ -680,12 +707,95 @@ impl ConnIo {
         (line, false, None)
     }
 
-    /// `conn.bufw.Write` / `WriteString`: buffered until the next flush
-    /// (dropped once a write failed: bufio's sticky error).
+    /// `conn.bufw.WriteString` (and the short `Write`s of the head):
+    /// buffered until the next flush (dropped once a write failed: bufio's
+    /// sticky error). With [`ConnIo::bufw`], Go's `Writer.WriteString`
+    /// (bufio.go:745; `checkConnErrorWriter` is no `StringWriter`): the
+    /// buffer is filled and flushed 4 KiB at a time.
     pub(crate) fn out_write(&mut self, p: &[u8]) {
-        if !self.werr {
-            zeroizing_extend(&mut self.out, p);
+        if self.werr {
+            return;
         }
+        let start = self.out.len();
+        zeroizing_extend(&mut self.out, p);
+        if self.bufw {
+            self.note(start, p.len(), false);
+        }
+    }
+
+    /// `conn.bufw.Write(p)` of body bytes: as [`ConnIo::out_write`], but
+    /// with [`ConnIo::bufw`] Go's `Writer.Write` (bufio.go:665): a write
+    /// larger than what is left goes to the socket straight from `p` once
+    /// the buffer is empty.
+    pub(crate) fn out_write_bytes(&mut self, p: &[u8]) {
+        if self.werr {
+            return;
+        }
+        let start = self.out.len();
+        zeroizing_extend(&mut self.out, p);
+        if self.bufw {
+            self.note(start, p.len(), true);
+        }
+    }
+
+    /// Where Go's 4 KiB `bufio.Writer` flushes for a write of `n` bytes
+    /// that now sits at `out[start..]`.
+    fn note(&mut self, start: usize, n: usize, direct: bool) {
+        let mut pos = start;
+        let mut rem = n;
+        while rem > BUFW_SIZE.saturating_sub(self.vb) {
+            let k = if direct && self.vb == 0 {
+                rem
+            } else {
+                BUFW_SIZE.saturating_sub(self.vb)
+            };
+            pos = pos.saturating_add(k);
+            rem = rem.saturating_sub(k);
+            self.vb = 0;
+            self.due = pos;
+        }
+        self.vb = self.vb.saturating_add(rem);
+    }
+
+    /// Turns on Go's 4 KiB flushes ([`ConnIo::bufw`]).
+    pub(crate) fn keep_bufw_flushes(&mut self) {
+        if !self.bufw {
+            self.bufw = true;
+            self.vb = self.out.len().min(BUFW_SIZE);
+            self.due = 0;
+        }
+    }
+
+    /// Writes the bytes Go's `bufio.Writer` would have handed to the
+    /// socket by now (with [`ConnIo::bufw`]; a no-op otherwise), keeping
+    /// the rest buffered. Errors as [`ConnIo::flush`].
+    pub(crate) async fn flush_due(&mut self) {
+        let due = self.due.min(self.out.len());
+        self.due = 0;
+        if due == 0 {
+            return;
+        }
+        if !self.werr {
+            let head = self.out.get(..due).unwrap_or_default();
+            if write_all(&self.cr.stream, head, self.write_deadline)
+                .await
+                .is_err()
+            {
+                self.werr = true;
+                self.cr.ctx.cancel();
+            }
+        }
+        if self.werr {
+            self.out.zeroize();
+            self.out.clear();
+            self.vb = 0;
+            return;
+        }
+        let tail = self.out.get(due..).unwrap_or_default();
+        let mut rest = Zeroizing::new(Vec::with_capacity(BUF_SIZE.max(tail.len())));
+        rest.extend_from_slice(tail);
+        // The old buffer, written bytes included, is zeroed as it drops.
+        self.out = rest;
     }
 
     /// `conn.bufw.Flush()` through `checkConnErrorWriter` (server.go:4282):
@@ -701,6 +811,8 @@ impl ConnIo {
         }
         self.out.zeroize();
         self.out.clear();
+        self.vb = 0;
+        self.due = 0;
     }
 
     /// `fmt.Fprintf(c.rwc, …)`: straight to the socket, the error ignored.
