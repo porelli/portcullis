@@ -231,6 +231,8 @@ class Held:
             self.closed_at = time.monotonic()
 
     def close(self):
+        if self.s is None:
+            return
         try:
             self.s.close()
         except OSError:
@@ -626,6 +628,8 @@ class Side:
                           else (net.ADDR["relay"], net.ADDR["wg_data"], net.DATA_PORT))
         s, how = tcp_from(src, dst, port)
         if s is None:
+            if st.get("hold"):
+                self._hold_ended(st["hold"], None, b"", how)
             return {"connect": how}
         s.sendall(bytes.fromhex(st["hex"]))
         got = b""
@@ -641,11 +645,24 @@ class Side:
             s.sendall(b"hello-worker\n")
             more, end = read_until_end(s, 1.0)
             got += more
+        # Held bytes reappear in watch steps: with the Date header by
+        # presence (D3), as in this step's outcome.
         if st.get("hold") and end == "open":
-            self.held[st["hold"]] = Held(s, got, end)
+            self.held[st["hold"]] = Held(s, norm_http(got), end)
+        elif st.get("hold"):
+            # Ended already: still held, with its end, so later steps
+            # compare it with the other side's (Rust open where Go's
+            # ended is CRITICAL, later_close).
+            s.close()
+            self._hold_ended(st["hold"], None, norm_http(got), end)
         else:
             s.close()
         return {"connect": how, "status": status, "recv": norm_http(got).hex(), "end": end}
+
+    def _hold_ended(self, name, s, got, end):
+        h = Held(s, got, end)
+        h.cls = "missing"  # ended before any watch: never "immediate"
+        self.held[name] = h
 
     def _peer(self, name):
         return self.peers[name][0]
@@ -850,16 +867,17 @@ def allow_of(r):
     return False
 
 
-CLOSED = ("fin", "rst")
+# How a connection can be over: ended (FIN / RST) or never made.
+CLOSED = ("fin", "rst", "refused", "no_answer")
 
 
 def later_close(go, rust):
     """True when a connection of Rust's closed later (or not at all) than
     Go's: Rust kept open what Go cut. Held connections by close class and
     by how they ended (Rust open where Go's ended, at this step or an
-    earlier one); a held_send step, or an edge step that holds its
-    connection, by its own end (Rust open where Go's ended, whatever the
-    bytes)."""
+    earlier one); a held_send step, or an edge / connect step that holds
+    its connection, by its own end (Rust open where Go's ended or never
+    connected, whatever the bytes)."""
     go_o, rust_o = go["outcome"] or {}, rust["outcome"] or {}
     gh, rh = go_o.get("held", {}), rust_o.get("held", {})
     rank = {"missing": -1, **{c: i for i, c in enumerate(CLOSE_CLASSES)}}
@@ -874,8 +892,11 @@ def later_close(go, rust):
         if rank[y["class"]] > rank[x["class"]]:
             return True
     a = rust["action"]
-    if a.get("do") == "held_send" or (a.get("do") == "edge" and a.get("hold")):
-        if rust_o.get("end") == "open" and go_o.get("end") in CLOSED:
+    if a.get("do") == "held_send" or (a.get("do") in ("edge", "connect") and a.get("hold")):
+        # Go's end: fin / rst, or no connection at all (refused,
+        # no_answer: a connect outcome then has only "connect").
+        go_end = go_o.get("end") or go_o.get("connect")
+        if rust_o.get("end") == "open" and go_end in CLOSED:
             return True
     return False
 

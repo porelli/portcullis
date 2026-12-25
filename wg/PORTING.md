@@ -2801,9 +2801,11 @@ scripted scenarios, each in its own work dir with the file clock
   an agent's series exposed. CRITICAL, checked before any pin (a pin
   never accepts one): Rust allowing what Go denies; a held connection
   closing later than Go's or still open where Go's ended (its class is
-  `open` while open); a `held_send` step, or an `edge` step that holds
-  its connection, ending open on Rust's side where Go's ended (FIN or
-  RST), whatever the bytes. A deny-side difference passes only through a
+  `open` while open); a `held_send` step, or an `edge` / `connect` step
+  that holds its connection, ending open on Rust's side where Go's ended
+  (FIN or RST) or never connected (refused, no answer), whatever the
+  bytes. A held `connect` that ended at once is still held, with its end,
+  so later steps compare it too. A deny-side difference passes only through a
   pin of `tests/vectors/accepted/harness.json` whose class is a **bold**
   entry of this file's "Deny-side classes" section with a row in
   `tests/vectors/accepted/README.md`, for that scenario and step, those

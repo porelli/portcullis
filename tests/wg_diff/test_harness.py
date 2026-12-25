@@ -129,6 +129,44 @@ class Decision(unittest.TestCase):
         self.assertEqual(st["b"], {"end": "fin", "class": "immediate"})
         self.assertEqual(st["c"], {"end": "rst", "class": None})
 
+    def test_connect_hold_rust_open_where_go_closed_is_critical(self):
+        act = {"path": "control", "hex": "00", "hold": "c1"}
+        rust = result(do="connect", action=act, outcome={"connect": "connected", "status": 403, "recv": "",
+                                                         "end": "open"})
+        p = pin(rust={"outcome": {"end": "open"}})
+        for go_o in ({"connect": "connected", "status": 403, "recv": "", "end": "fin"},
+                     {"connect": "connected", "status": 403, "recv": "", "end": "rst"},
+                     {"connect": "refused"}, {"connect": "no_answer"}):
+            go = result(do="connect", action=act, outcome=go_o)
+            self.assertEqual(run.compare_step("sc", go, rust, [])["kind"], "CRITICAL", go_o)
+            self.assertEqual(run.compare_step("sc", go, rust, [p])["kind"], "CRITICAL", go_o)
+        self.assertEqual(p["_used"], 0)
+        # Without hold the connection is the harness's to close: a deny.
+        nohold = {"path": "control", "hex": "00"}
+        go = result(do="connect", action=nohold, outcome={"connect": "connected", "status": 403, "recv": "",
+                                                          "end": "fin"})
+        rust2 = result(do="connect", action=nohold, outcome=dict(rust["outcome"]))
+        self.assertEqual(run.compare_step("sc", go, rust2, [])["kind"], "unpinned_deny")
+
+    def test_connect_hold_ended_is_still_held(self):
+        # Go's connection ended at the connect: recorded with its end, so a
+        # later step's held state compares it with Rust's still-open one.
+        side = type("S", (), {})()
+        side.held = {}
+        run.Side._hold_ended(side, "c1", None, b"", "fin")
+        run.Side._hold_ended(side, "c2", None, b"", "refused")
+        st = run.Side.held_state(side, 0)
+        self.assertEqual(st, {"c1": {"end": "fin", "class": None}, "c2": {"end": "refused", "class": None}})
+        w = run.Side.watch(side, ["c1"], 0.1)["held"]["c1"]
+        self.assertEqual((w["end"], w["class"]), ("fin", "missing"))
+        go = result(do="vpn_doc", outcome={"held": st})
+        rust = result(do="vpn_doc", outcome={"held": {"c1": {"end": "open", "class": "open"},
+                                                      "c2": {"end": "open", "class": "open"}}})
+        p = pin(rust={"outcome": rust["outcome"]})
+        self.assertEqual(run.compare_step("sc", go, rust, [])["kind"], "CRITICAL")
+        self.assertEqual(run.compare_step("sc", go, rust, [p])["kind"], "CRITICAL")
+        side.held["c1"].close()
+
     def test_rust_held_send_open_where_go_closed_is_critical(self):
         for do, action in (("held_send", {"hold": "a", "hex": "00"}), ("edge", {"hold": "a"})):
             go = result(do=do, action=action, outcome={"recv": "", "end": "fin"})

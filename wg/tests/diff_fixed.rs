@@ -1130,6 +1130,12 @@ mod linux {
                 "{name}: a secret (raw, hex or base64) in the log, /metrics or status.json"
             );
         }
+        for l in key_lines(&work.join("keys")) {
+            assert!(
+                !side.raw_scan.windows(l.len()).any(|w| w == l.as_slice()),
+                "{name}: a line of a key file in the log, /metrics or status.json"
+            );
+        }
         drop(rt);
         let _ = std::fs::remove_dir_all(&work);
     }
@@ -1219,6 +1225,31 @@ mod linux {
             }
         }
         forms
+    }
+
+    /// run.py pem_lines over every `*.key` the replay gives wg (its keys
+    /// dir; the TLS keys run.py scans are the link profile's, which isn't
+    /// replayed, so any a replayed profile gets is scanned the same way):
+    /// each non-armour line of 16 characters or more.
+    fn key_lines(dir: &Path) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return out;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "key"))
+            .collect();
+        files.sort();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            for l in text.lines() {
+                if l.len() >= 16 && !l.starts_with("-----") {
+                    out.push(l.as_bytes().to_vec());
+                }
+            }
+        }
+        out
     }
 
     fn scan_forms() -> Vec<Vec<u8>> {
