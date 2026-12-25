@@ -524,16 +524,25 @@ impl InviteService {
         crate::pages::page(status, &data)
     }
 
-    fn error_page(&self, (status, text): (u16, &'static [u8])) -> Reply {
-        self.page(status, crate::pages::PageData::error(text))
+    /// An error page with its tone and "Try again" (Plan 10c Task 3: set
+    /// here, per refusal, never from input).
+    fn error_page(
+        &self,
+        (status, text): (u16, &'static [u8]),
+        tone: crate::pages::ErrorTone,
+        retry: bool,
+    ) -> Reply {
+        self.page(status, crate::pages::PageData::error(text, tone, retry))
     }
 
-    /// Go `refuseProtected` (invite.go:487).
+    /// Go `refuseProtected` (invite.go:487). The directory down is the one
+    /// that may pass on a retry (warn, Try again); the others stay.
     fn refuse_protected(&self, err: &InviteError) -> Reply {
+        use crate::pages::ErrorTone::{Danger, Warn};
         match err {
-            InviteError::NameNotEligible => self.error_page(PAGE_NOT_ELIGIBLE),
-            InviteError::GroupCheck => self.error_page(PAGE_DIRECTORY),
-            _ => self.error_page(PAGE_ADMIN),
+            InviteError::NameNotEligible => self.error_page(PAGE_NOT_ELIGIBLE, Danger, false),
+            InviteError::GroupCheck => self.error_page(PAGE_DIRECTORY, Warn, true),
+            _ => self.error_page(PAGE_ADMIN, Danger, false),
         }
     }
 
@@ -546,7 +555,7 @@ impl InviteService {
             b" reason=",
             gocompat::strconv::quote(why).as_bytes(),
         ]);
-        self.error_page(PAGE_GONE)
+        self.error_page(PAGE_GONE, crate::pages::ErrorTone::Danger, false)
     }
 
     fn too_many() -> Reply {
@@ -573,6 +582,7 @@ impl InviteService {
             crate::pages::PageData {
                 user: &inv.user,
                 expires: expires.as_bytes(),
+                authenticator: inv.authenticator,
                 ..Default::default()
             },
         )
@@ -612,7 +622,7 @@ impl InviteService {
                     b": keycloak: ",
                     &e.text(),
                 ]);
-                return self.error_page(PAGE_KEYCLOAK);
+                return self.error_page(PAGE_KEYCLOAK, crate::pages::ErrorTone::Warn, true);
             }
         }
         let Some(inv) = self.consume(token) else {

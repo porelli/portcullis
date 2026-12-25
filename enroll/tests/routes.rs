@@ -43,10 +43,16 @@ fn listener(name: &str) -> Listener {
     *Listener::ALL.iter().find(|l| l.name() == name).unwrap()
 }
 
-/// A pattern's method and a path it matches (`{token}` / `{hg}` filled).
+/// A pattern's method and a path it matches (`{token}` / `{hg}` /
+/// `{name...}` filled).
 fn pattern_request(p: &str) -> (&str, String) {
     let (m, path) = p.split_once(' ').unwrap();
-    (m, path.replace("{token}", "tok").replace("{hg}", "hg-1"))
+    (
+        m,
+        path.replace("{token}", "tok")
+            .replace("{hg}", "hg-1")
+            .replace("{name...}", "portcullis-base.css"),
+    )
 }
 
 // ---------------------------------------------------------------- Go's test
@@ -115,22 +121,64 @@ fn public_mux_only_invite() {
     );
     assert!(w.fp.calls().is_empty(), "{:?}", w.fp.calls());
     assert_eq!(w.ldap_conns(), 0);
-    // Only invite.html is left of enroll's pages: the one file the crate
-    // embeds (Go embeds web/*).
-    let web: Vec<String> = std::fs::read_dir("web")
+    // Only invite.html is left of enroll's pages, beside the shared CSS
+    // and fonts of /invite/_assets/ (plan 10c; tests/assets.rs): the
+    // files the crate embeds (Go embeds web/*). The licence files ship
+    // in web/fonts/ but aren't embedded.
+    let mut web: Vec<String> = std::fs::read_dir("web")
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(web, vec!["invite.html".to_string()]);
+    web.sort();
+    assert_eq!(
+        web,
+        [
+            "fonts",
+            "invite.html",
+            "portcullis-base.css",
+            "portcullis-tokens.css"
+        ]
+    );
+    let mut fonts: Vec<String> = std::fs::read_dir("web/fonts")
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    fonts.sort();
+    assert_eq!(
+        fonts,
+        [
+            "LICENSE-Inter.txt",
+            "LICENSE-JetBrainsMono.txt",
+            "inter-latin-wght-normal.woff2",
+            "jetbrains-mono-latin-wght-normal.woff2",
+            "portcullis-fonts.css",
+        ]
+    );
+    let mut embeds = vec!["include_bytes!(\"../web/invite.html\")".to_string()];
+    for a in &enroll::assets::ASSETS {
+        embeds.push(format!("include_bytes!(\"../web/{}\")", a.name));
+    }
     for (path, src) in sources() {
         for needle in ["include_bytes!", "include_str!"] {
             for (i, _) in src.match_indices(needle) {
                 assert!(
-                    src[i..].starts_with("include_bytes!(\"../web/invite.html\")"),
+                    embeds.iter().any(|e| src[i..].starts_with(e.as_str())),
                     "{path}: another embedded file"
                 );
             }
         }
+    }
+    // The pages are in src/pages.rs, the assets in src/assets.rs.
+    for (path, src) in sources() {
+        let n = src.matches("include_bytes!(\"../web/").count();
+        let want = if path.ends_with("pages.rs") {
+            1
+        } else if path.ends_with("assets.rs") {
+            enroll::assets::ASSETS.len()
+        } else {
+            0
+        };
+        assert_eq!(n, want, "{path}");
     }
 }
 
@@ -215,12 +263,18 @@ fn routes_match_go() {
     let muxes = obj["muxes"].as_object().unwrap();
     let mut handlers = BTreeMap::new();
     for l in Listener::ALL {
-        let want: Vec<&str> = muxes[l.name()]
+        let mut want: Vec<&str> = muxes[l.name()]
             .as_array()
             .unwrap()
             .iter()
             .map(|p| p.as_str().unwrap())
             .collect();
+        // Plan 10c's one route after Go's (the vectors are fixed and
+        // predate it; none of their records is under /invite/_assets/,
+        // asserted below, so every record still routes as in Go).
+        if l == Listener::Public {
+            want.push(enroll::assets::ROUTE_ASSET);
+        }
         assert_eq!(l.patterns(), want.as_slice(), "{} patterns", l.name());
         let h = server::listener_handler(&w.state, l).unwrap();
         assert_eq!(h.patterns(), want.as_slice());
@@ -238,6 +292,12 @@ fn routes_match_go() {
             continue; // the synthetic "extra" mux
         };
         let (method, uri, host) = (xb(f[1]), xb(f[2]), xb(f[3]));
+        assert!(
+            !uri.to_ascii_lowercase()
+                .windows(b"_assets".len())
+                .any(|w| w == b"_assets"),
+            "a Go record under the new route: {rec}"
+        );
         let prefix = f[..4].join(" ");
         let got = match read_request(&method, &uri, &host) {
             Err(e) => format!("{prefix} E {}", xf(e.as_bytes())),

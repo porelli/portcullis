@@ -2163,7 +2163,7 @@ jobs:
       || contains(format(' ,{0}, ', inputs.jobs), ',e2e,') || contains(format(' ,{0}, ', inputs.jobs), ',e2e ') || contains(format(' ,{0}, ', inputs.jobs), ' e2e,') || contains(format(' ,{0}, ', inputs.jobs), ' e2e ')
     # Playwright's install-deps resolves its packages on 24.04 (26.04 lacks its font packages).
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 30 # 30: the gate page matrix (two engines)
+    timeout-minutes: 35 # 35: the gate and invite page matrices (two engines)
     env:
       E2E_DOMAIN: portcullis.local
       E2E_ARTIFACTS: e2e-artifacts
@@ -2368,6 +2368,11 @@ jobs:
           /tmp/e2e-venv/bin/python tests/e2e/e2e_invite.py "$(./portcullis invite e2e-lost --json | jq -r .url)" https://portcullis.local/ \
             --reinvite-cmd "./portcullis invite e2e-lost --replace-keys --json" --replaced --expect-amr hwk
 
+      - name: Invite pages (WebKit form-action chain + the invite page matrix)
+        if: success() || failure()
+        timeout-minutes: 10
+        run: bash .github/ci/e2e-invite-pages.sh
+
       - name: Monitoring (targets up, probes, rules, alerts, Grafana behind forward-auth)
         run: |
           ./portcullis backup >/dev/null
@@ -2451,7 +2456,7 @@ jobs:
           path: e2e-artifacts/
           retention-days: 7
 
-      # A green run: the gate page matrix's screenshots only (never traces or logs).
+      # A green run: the gate and invite page matrices' screenshots only (never traces or logs).
       - name: Upload the gate page screenshots
         timeout-minutes: 10
         if: success()

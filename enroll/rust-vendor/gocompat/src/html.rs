@@ -3,22 +3,26 @@
 //! `$(GOTOOLCHAIN=go1.27.4 go env GOROOT)/src/html/template/`.
 //!
 //! The contextual escaper (escape.go `escapeAction`, :172) gives each
-//! `{{…}}` output a chain by its context. invite.html has four outputs and
-//! one condition, all in HTML text (`stateText`, `delimNone`: element
-//! content of `<p>` / `<strong>`, outside any tag, attribute, `<script>`,
-//! `<style>`, `<title>` or comment):
+//! `{{…}}` output a chain by its context. invite.html (Plan 10c) has five
+//! outputs (Domain twice) and four conditions, all in HTML text
+//! (`stateText`, `delimNone`: element content of `<span>` / `<p>` /
+//! `<strong>`, outside any tag, attribute, `<script>`, `<style>`, `<title>`
+//! or comment):
 //!
 //! | site | context | chain (escape.go:252) |
 //! |---|---|---|
-//! | `{{if .Error}}` | a condition, not an output | none |
-//! | `<p class="error" role="alert">{{.Error}}</p>` | text | `_html_template_htmlescaper` |
-//! | `<strong>{{.User}}</strong>` | text | `_html_template_htmlescaper` |
+//! | `{{if .Error}}`, `{{if eq .ErrorTone "danger"}}`, `{{if .Retry}}`, `{{if .Authenticator}}` | conditions, not outputs | none |
+//! | `<span class="pc-brand">…{{.Domain}}</span>` (the brand bar) | text | `_html_template_htmlescaper` |
+//! | `<p>{{.Error}}</p>` (in the alert) | text | `_html_template_htmlescaper` |
+//! | `<strong class="pc-mono">{{.User}}</strong>` | text | `_html_template_htmlescaper` |
 //! | `<strong>{{.Domain}}</strong>` | text | `_html_template_htmlescaper` |
-//! | `expires {{.Expires}}.` (in `<p class="muted">`) | text | `_html_template_htmlescaper` |
+//! | `<span class="pc-mono">{{.Expires}}</span>` | text | `_html_template_htmlescaper` |
 //!
 //! The oracle (enroll's oracle_url_test.go, now deleted: `generateHTMLEscape`) checked the
-//! escaped tree had exactly these pipelines before it wrote a vector, so a
-//! new site or context in invite.html failed it. Only the text escaper is
+//! escaped tree of the pre-restyle template had exactly its four text
+//! pipelines before it wrote a vector; the restyle added only text sites
+//! (enroll's `pages::render_invite` escapes each; `tests/invite.rs`
+//! `invite_page_escapes`). Only the text escaper is
 //! ported: no attribute, URL, JS or CSS site exists. Every value enroll
 //! passes there is a Go `string` (invite.go:462–530), so `stringify`
 //! (content.go:151) gives `contentTypePlain` and `htmlEscaper` (html.go:45)

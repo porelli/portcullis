@@ -40,6 +40,17 @@
 //! export's `exact`; the bound transcript has `N` / `${LEN}`). The recorded
 //! `rust` keys must be exactly the known set (an unknown one fails).
 //!
+//! HTML answers (the user's rulings 4/5 of 2026-12-22, Plan 10c Task 3a):
+//! a recorded answer with `Content-Type: text/html; charset=utf-8` exactly
+//! (`html_view::is_html`) is compared by what it shows: its body by
+//! `html_view`'s projection, its headers (the final head's in `heads` too)
+//! by `compare_html_headers` — byte for byte, in order, but the live
+//! body's Content-Length and, once `expected_csp` says so, the invite CSP
+//! gained by a non-3xx page — and its framing / `exact` digits by the same
+//! Content-Length (`compare_framing`: `length:N` stays `length:`, a cut
+//! stays cut). Status, cookies, Location, the connection end, transcripts,
+//! logs, counts and every other answer stay exact.
+//!
 //! `tests/fixed/diff_fixed.json.gz` is the (merged) export of the last
 //! green CI run of the harness against Go (run 51540905573), fixed and
 //! never regenerated; `PINNED` pins its run id, counts and the sha256 of
@@ -61,6 +72,8 @@
     clippy::string_slice
 )]
 
+#[path = "support/html_view.rs"]
+mod html_view;
 #[path = "support/replay/mod.rs"]
 mod replay;
 
@@ -195,6 +208,13 @@ const OPAQUE_KINDS: [&str; 5] = ["VTOKEN", "ACCESSOR", "ENTITY", "REQID", "LEASE
 /// time after (run.py `settle`'s min_s): anything more is a difference.
 const STEP_WAIT: Duration = Duration::from_secs(40);
 const QUIET: Duration = Duration::from_millis(150);
+
+/// The CSP every recorded non-3xx HTML answer must gain (ruling R6): the
+/// invite CSP for the export's domain (its start lines: "Domain:
+/// example.org").
+fn expected_csp() -> Option<String> {
+    Some(enroll::pages::invite_csp(b"example.org"))
+}
 
 fn fix(name: &str) -> &'static str {
     FIX.iter()
@@ -1198,6 +1218,15 @@ impl Run<'_> {
                 );
             }
         }
+        // A recorded HTML answer: its heads, headers, body, framing and
+        // exact by the HTML view (the module doc); the rest below.
+        let html = header_pairs(&want["headers"]).is_some_and(|h| html_view::is_html(&h));
+        let by_view: &[&str] = if html {
+            self.compare_html(step, want, got);
+            &["heads", "headers", "body", "framing", "exact"]
+        } else {
+            &[]
+        };
         for k in [
             "status",
             "heads",
@@ -1216,6 +1245,9 @@ impl Run<'_> {
             "id_tokens",
             "exact",
         ] {
+            if by_view.contains(&k) {
+                continue;
+            }
             let (w, g) = (
                 want.get(k).unwrap_or(&Value::Null),
                 got.get(k).unwrap_or(&Value::Null),
@@ -1254,6 +1286,165 @@ impl Run<'_> {
         if ws != gs {
             self.fail(step, "the new PEM placeholders", &json!(ws), &json!(gs));
         }
+    }
+
+    /// A recorded HTML answer's heads, headers, body, framing and exact
+    /// (rulings 4/5, R3–R6): `got["html_live"]` carries the live final
+    /// body's length (raw, before binding) and whether the request was a
+    /// HEAD.
+    fn compare_html(&mut self, step: &str, want: &Value, got: &Value) {
+        let csp = expected_csp();
+        for d in html_step_diffs(want, got, csp.as_deref()) {
+            // Each difference is "<key> (<why>)": the key's two values go
+            // with it (the whole step without a live answer).
+            let key = d.split(' ').next().unwrap_or("").to_string();
+            let (w, g) = if HTML_KEYS.contains(&key.as_str()) {
+                (&want[key.as_str()], &got[key.as_str()])
+            } else {
+                (want, got)
+            };
+            self.fail(step, &d, w, g);
+        }
+    }
+}
+
+/// The recorded keys `html_step_diffs` compares for an HTML answer.
+const HTML_KEYS: [&str; 5] = ["heads", "headers", "body", "framing", "exact"];
+
+/// A recorded HTML answer's heads, headers, body, framing and exact against
+/// the live step (rulings 4/5, R3–R6), every difference worded as
+/// "<key> (<why>)"; empty = equal. `got["html_live"]` carries the live
+/// final body's length (raw, before binding) and whether the request was a
+/// HEAD; without it the step differs.
+fn html_step_diffs(want: &Value, got: &Value, csp: Option<&str>) -> Vec<String> {
+    let live = &got["html_live"];
+    let (Some(len), Some(head)) = (live["len"].as_u64(), live["head"].as_bool()) else {
+        return vec!["the live HTML answer (none)".to_string()];
+    };
+    let len = len as usize;
+    let mut diffs = Vec::new();
+    let status = want["status"].as_u64().unwrap_or(0) as u16;
+    let rec_h = header_pairs(&want["headers"]).unwrap_or_default();
+    let headers_rule = |g: &Value| -> Result<(), String> {
+        let got_h = header_pairs(g).ok_or("no live headers")?;
+        html_view::compare_html_headers(&rec_h, &got_h, len, head, status, csp)
+    };
+    if let Err(e) = headers_rule(&got["headers"]) {
+        diffs.push(format!("headers ({e})"));
+    }
+    // heads: every earlier head (a 1xx) exact, the final one's status line
+    // exact and its headers by the rule.
+    let heads_ok = match (want["heads"].as_array(), got["heads"].as_array()) {
+        (Some(w), Some(g)) if w.len() == g.len() && !w.is_empty() => {
+            let n = w.len() - 1;
+            if w[..n] != g[..n] || w[n][0] != g[n][0] {
+                Err("an earlier head or the status line differs".to_string())
+            } else {
+                headers_rule(&g[n][1])
+            }
+        }
+        _ => Err("a different number of heads".to_string()),
+    };
+    if let Err(e) = heads_ok {
+        diffs.push(format!("heads ({e})"));
+    }
+    let body = |v: &Value| v.as_str().map(bound_bytes).unwrap_or_default();
+    if let Err(e) = html_view::compare_bodies(&rec_h, &body(&want["body"]), &body(&got["body"])) {
+        diffs.push(format!("body ({e})"));
+    }
+    let live_cl = header_pairs(&got["headers"]).and_then(|h| {
+        match html_view::header_values(&h, "Content-Length").as_slice() {
+            [v] => Some(v.to_string()),
+            _ => None,
+        }
+    });
+    let framing = match (want["framing"].as_str(), got["framing"].as_str()) {
+        (Some(w), Some(g)) => html_view::compare_framing(w, g, live_cl.as_deref()),
+        _ if want["framing"] == got["framing"] => Ok(()),
+        _ => Err("framing differs".to_string()),
+    };
+    if let Err(e) = framing {
+        diffs.push(format!("framing ({e})"));
+    }
+    if let Err(e) = exact_html(&want["exact"], &got["exact"], len, head) {
+        diffs.push(format!("exact ({e})"));
+    }
+    diffs
+}
+
+/// A recorded `[[name, value], …]` header list (None: not one).
+fn header_pairs(v: &Value) -> Option<Vec<(String, String)>> {
+    v.as_array()?
+        .iter()
+        .map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string())))
+        .collect()
+}
+
+/// A bound body (latin-1 text with ASCII placeholders) as bytes again.
+fn bound_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        match u8::try_from(u32::from(c)) {
+            Ok(b) => out.push(b),
+            Err(_) => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    out
+}
+
+/// A proxy scenario's `exact` of an HTML answer: exception 1 on the final
+/// head's framing digits and Content-Length as sent (the live body's
+/// length; any decimal on a HEAD), everything else equal. A script
+/// scenario's (null) equal.
+fn exact_html(want: &Value, got: &Value, len: usize, head: bool) -> Result<(), String> {
+    if want.is_null() || want == got {
+        return if want == got {
+            Ok(())
+        } else {
+            Err("exact differs".into())
+        };
+    }
+    let mut w = want.clone();
+    let last = |v: &Value, k: &str| v[k].as_array().and_then(|a| a.last().cloned());
+    // The final head's Content-Length as sent.
+    let (wc, gc) = (last(want, "content_length"), last(got, "content_length"));
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let live_cl = match (&wc, &gc) {
+        (Some(Value::Array(wv)), Some(Value::Array(gv))) => match (wv.as_slice(), gv.as_slice()) {
+            ([Value::String(wd)], [Value::String(gd)]) if decimal(wd) => {
+                let ok = if head {
+                    decimal(gd)
+                } else {
+                    *gd == len.to_string()
+                };
+                if !ok {
+                    return Err(format!("Content-Length {gd:?} with a {len}-byte body"));
+                }
+                Some(gd.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if let (Some(gc), Some(a)) = (&gc, w["content_length"].as_array_mut()) {
+        if live_cl.is_some() {
+            if let Some(x) = a.last_mut() {
+                *x = gc.clone();
+            }
+        }
+    }
+    if let (Some(Value::String(wf)), Some(Value::String(gf))) =
+        (last(want, "framing"), last(got, "framing"))
+    {
+        html_view::compare_framing(&wf, &gf, live_cl.as_deref())?;
+        if let Some(x) = w["framing"].as_array_mut().and_then(|a| a.last_mut()) {
+            *x = json!(gf);
+        }
+    }
+    if &w == got {
+        Ok(())
+    } else {
+        Err("exact differs beyond the final head's length".into())
     }
 }
 
@@ -1662,6 +1853,19 @@ fn replay_scenario(scen: &Value, steps: &[&Value], forms: &[Vec<u8>]) -> Vec<Str
         got["captured"] = json!(run.binder.capture(since, &rec["capture"]));
         got["exact"] = run.exact(Some(&raw), head);
         got["id_tokens"] = run.id_tokens(sname, &raw);
+        // For an HTML answer's view (compare_html): the final body's raw
+        // length, and whether the request was a HEAD (a raw HEAD request
+        // is read as a GET: its answer is `length:N:cut`).
+        let raw_head = head
+            || rec["request"]
+                .get("raw")
+                .is_some_and(|r| text_of(r).starts_with("HEAD "));
+        let live_len = if raw.is_empty() {
+            None
+        } else {
+            parse_answers(&raw, head).0.last().map(|h| h.body.len())
+        };
+        got["html_live"] = json!({"len": live_len, "head": raw_head});
         run.compare(sname, &rec["rust"], &got);
         run.vault_left(sname, rec);
     }
@@ -1944,6 +2148,183 @@ fn recorded_keys_are_exactly_the_known_set() {
     want.remove("future_field");
     want.remove("exact");
     assert!(rust_keys(&Value::Object(want)).is_err(), "a missing key");
+}
+
+/// The export's recorded header lists are what `compare` takes for an HTML
+/// answer (`header_pairs` + `is_html`); the 429's plain text isn't one.
+#[test]
+fn recorded_html_headers_take_the_view() {
+    let page = json!([
+        ["Cache-Control", "no-store"],
+        ["Content-Type", "text/html; charset=utf-8"],
+        ["Referrer-Policy", "no-referrer"],
+        ["X-Robots-Tag", "noindex"],
+        ["Date", "<date>"],
+        ["Content-Length", "1332"],
+        ["Connection", "close"]
+    ]);
+    let h = header_pairs(&page).unwrap();
+    assert!(html_view::is_html(&h));
+    let mut live = h.clone();
+    live[5].1 = "2900".into();
+    assert_eq!(
+        html_view::compare_html_headers(&h, &live, 2900, false, 404, None),
+        Ok(())
+    );
+    let too_many = json!([
+        ["Content-Type", "text/plain; charset=utf-8"],
+        ["X-Content-Type-Options", "nosniff"],
+        ["Date", "<date>"],
+        ["Content-Length", "41"],
+        ["Connection", "close"]
+    ]);
+    assert!(!html_view::is_html(&header_pairs(&too_many).unwrap()));
+    assert!(header_pairs(&Value::Null).is_none());
+}
+
+/// `html_step_diffs` on a hand-built recorded step and its live twin:
+/// equal only as the rules allow, each part checked on its own.
+#[test]
+fn html_step_diffs_catch_every_change() {
+    const CSP: &str = "default-src 'none'";
+    let body = "<!DOCTYPE html><html><body><main><h1>Setup link not usable</h1>\
+        <p class=\"error\" role=\"alert\">Try again in a minute.</p></main></body></html>";
+    let n = body.len().to_string();
+    let headers = json!([
+        ["Cache-Control", "no-store"],
+        ["Content-Type", "text/html; charset=utf-8"],
+        ["Referrer-Policy", "no-referrer"],
+        ["X-Robots-Tag", "noindex"],
+        ["Date", "<date>"],
+        ["Content-Length", n],
+        ["Connection", "close"]
+    ]);
+    let want = json!({"status": 503, "heads": [["HTTP/1.1 503 Service Unavailable", headers]],
+        "headers": headers, "body": body, "framing": format!("length:{n}"), "end": "fin",
+        "extra": "", "exact": null});
+    let mut twin = want.clone();
+    twin["html_live"] = json!({"len": body.len(), "head": false});
+    let keys = |d: Vec<String>| -> Vec<String> {
+        d.iter()
+            .map(|x| x.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    // The identical twin: equal with None, and must gain the CSP with Some.
+    assert_eq!(html_step_diffs(&want, &twin, None), Vec::<String>::new());
+    assert_eq!(
+        keys(html_step_diffs(&want, &twin, Some(CSP))),
+        ["headers", "heads"]
+    );
+    // What the rules allow: other markup, another length (header, final
+    // head and framing together).
+    let mut restyled = twin.clone();
+    let page = "<!DOCTYPE html><html><body><header class=\"pc-top\"><span class=\"pc-brand\">\
+        Portcullis</span></header><div><h1>Setup link not usable</h1><div role=\"alert\">\
+        Try again in a minute.</div><p><a id=\"invite-retry\" href=\"/invite/x\">Try again</a>\
+        </p></div></body></html>";
+    let m = page.len().to_string();
+    restyled["body"] = json!(page);
+    restyled["headers"][5][1] = json!(m);
+    restyled["heads"][0][1][5][1] = json!(m);
+    restyled["framing"] = json!(format!("length:{m}"));
+    restyled["html_live"]["len"] = json!(page.len());
+    assert_eq!(
+        html_step_diffs(&want, &restyled, None),
+        Vec::<String>::new()
+    );
+    // Each of these fails, on the part it touches.
+    let check = |f: &dyn Fn(&mut Value), want_keys: &[&str]| {
+        let mut g = twin.clone();
+        f(&mut g);
+        assert_eq!(keys(html_step_diffs(&want, &g, None)), want_keys);
+    };
+    check(
+        &|g| g["body"] = json!(body.replace("in a minute", "in an hour")),
+        &["body"],
+    );
+    let extra = |h: &mut Value| {
+        h.as_array_mut()
+            .unwrap()
+            .insert(3, json!(["X-Frame-Options", "DENY"]))
+    };
+    check(&|g| extra(&mut g["headers"]), &["headers"]);
+    check(&|g| extra(&mut g["heads"][0][1]), &["heads"]);
+    let reorder = |h: &mut Value| h.as_array_mut().unwrap().swap(2, 3);
+    check(&|g| reorder(&mut g["headers"]), &["headers"]);
+    check(&|g| reorder(&mut g["heads"][0][1]), &["heads"]);
+    let csp = |h: &mut Value| {
+        h.as_array_mut()
+            .unwrap()
+            .insert(1, json!(["Content-Security-Policy", CSP]))
+    };
+    check(&|g| csp(&mut g["headers"]), &["headers"]);
+    check(&|g| csp(&mut g["heads"][0][1]), &["heads"]);
+    check(
+        &|g| g["heads"][0][0] = json!("HTTP/1.1 503 Busy"),
+        &["heads"],
+    );
+    check(
+        &|g| g["framing"] = json!(format!("chunked:{n},0")),
+        &["framing"],
+    );
+    check(
+        &|g| {
+            g.as_object_mut().unwrap().remove("html_live");
+        },
+        &["the"],
+    );
+    check(
+        &|g| g["html_live"]["len"] = json!(body.len() + 1),
+        &["headers", "heads"],
+    );
+    // A changed earlier head (a 100 Continue before the answer).
+    let mut want2 = want.clone();
+    let cont = json!(["HTTP/1.1 100 Continue", []]);
+    want2["heads"].as_array_mut().unwrap().insert(0, cont);
+    let mut twin2 = want2.clone();
+    twin2["html_live"] = twin["html_live"].clone();
+    assert_eq!(html_step_diffs(&want2, &twin2, None), Vec::<String>::new());
+    twin2["heads"][0][0] = json!("HTTP/1.1 102 Processing");
+    assert_eq!(keys(html_step_diffs(&want2, &twin2, None)), ["heads"]);
+    // A proxy scenario's exact digits must follow the live length only.
+    let mut want3 = want.clone();
+    want3["exact"] = json!({"framing": [format!("length:{n}")], "content_length": [[n]], "vault_content_length": []});
+    let mut twin3 = want3.clone();
+    twin3["html_live"] = twin["html_live"].clone();
+    assert_eq!(html_step_diffs(&want3, &twin3, None), Vec::<String>::new());
+    twin3["exact"]["vault_content_length"] = json!([["5"]]);
+    assert_eq!(keys(html_step_diffs(&want3, &twin3, None)), ["exact"]);
+}
+
+/// A proxy scenario's `exact` of an HTML answer: only the final head's
+/// length digits follow the live body; the rest stays equal.
+#[test]
+fn exact_html_follows_the_live_length_only() {
+    let ex = |f: &str, cl: &str, v: &str| json!({"framing": ["length:5", f], "content_length": [["5"], [cl]], "vault_content_length": [[v]]});
+    let want = ex("length:1332", "1332", "12");
+    assert_eq!(
+        exact_html(&want, &ex("length:2900", "2900", "12"), 2900, false),
+        Ok(())
+    );
+    // The digits must be the live body's length.
+    assert!(exact_html(&want, &ex("length:2900", "2900", "12"), 2901, false).is_err());
+    assert!(exact_html(&want, &ex("length:2900", "2901", "12"), 2900, false).is_err());
+    // A chunked live answer, an earlier head or a Vault request changed.
+    assert!(exact_html(&want, &ex("chunked:2900,0", "2900", "12"), 2900, false).is_err());
+    let mut early = ex("length:2900", "2900", "12");
+    early["framing"][0] = json!("length:6");
+    assert!(exact_html(&want, &early, 2900, false).is_err());
+    assert!(exact_html(&want, &ex("length:2900", "2900", "13"), 2900, false).is_err());
+    // HEAD: any decimal, the cut kept.
+    let head = ex("length:1696:cut", "1696", "12");
+    assert_eq!(
+        exact_html(&head, &ex("length:20:cut", "20", "12"), 0, true),
+        Ok(())
+    );
+    assert!(exact_html(&head, &ex("length:20", "20", "12"), 0, true).is_err());
+    // A script scenario's null stays null.
+    assert_eq!(exact_html(&Value::Null, &Value::Null, 1, false), Ok(()));
+    assert!(exact_html(&Value::Null, &want, 1, false).is_err());
 }
 
 #[test]
