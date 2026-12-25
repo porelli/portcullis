@@ -5,6 +5,8 @@ package main
 // TestOracleGocompatJSON pins gocompat::json's three decode modes (ruling
 // MG4 / spec M9) on one mutation corpus:
 //
+// (each written as gocompat/<name>.json.gz, ruling D21):
+//
 //   - gocompat/json_segmentio: go-sdk v1.9.1's internal/json (segmentio
 //     encoding v0.5.4 with DontMatchCaseInsensitiveStructFields, the depth
 //     check, first value only). internal/json can't be imported, so
@@ -638,7 +640,7 @@ func TestOracleGocompatJSON(t *testing.T) {
 		}
 		std = append(std, st)
 	}
-	writeVectors(t, "gocompat/json_segmentio", map[string]any{"seed": seed, "cases": seg})
-	writeVectors(t, "gocompat/json_jose16", map[string]any{"seed": seed, "cases": jose})
-	writeVectors(t, "gocompat/json_stdlib_mcp", map[string]any{"seed": seed, "cases": std})
+	writeVectors(t, "gocompat/json_segmentio.json.gz", map[string]any{"seed": seed, "cases": seg})
+	writeVectors(t, "gocompat/json_jose16.json.gz", map[string]any{"seed": seed, "cases": jose})
+	writeVectors(t, "gocompat/json_stdlib_mcp.json.gz", map[string]any{"seed": seed, "cases": std})
 }
