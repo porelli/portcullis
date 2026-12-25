@@ -33,8 +33,12 @@ package main
 // trimmed, the excluded keys, Accept-Encoding absent under
 // DisableCompression), Go's refusal of header names and values for every
 // byte 0x00-0xff (in a name; in a value, alone and at both ends: Review
-// Focus 4), redirects never followed, the response framings and their
-// faults, 1xx answers, ResponseHeaderTimeout, and connection reuse.
+// Focus 4), redirects never followed (and redirectBehavior's 307 / 308
+// without GetBody), the response framings and their faults (the 10 MiB
+// header limit, chunk sizes, chunk extensions), 1xx answers,
+// ResponseHeaderTimeout, connection reuse, the reused-connection retry
+// (shouldRetryRequest / isReplayable), and a dial to a closed port (its
+// errno text is the OS's: the Rust replay compares it up to "connect: ").
 
 import (
 	"bufio"
@@ -66,7 +70,19 @@ type hcCase struct {
 	close     bool   // the server closes after answering
 	stallMs   int
 	repeat    int
+	// dropSecond: each connection answers its first request, then reads
+	// the second to its end and closes without answering (a pooled
+	// connection the server dropped: the reused-connection retry).
+	dropSecond bool
+	// fill: response's hcFill marker replaced by fill 'a' bytes (the
+	// header limit without a 10 MiB string in the vector).
+	fill int
+	// dialClosed: the listener is closed before the requests (a dial to a
+	// closed loopback port).
+	dialClosed bool
 }
+
+const hcFill = "<FILL>"
 
 func hcTransport(name string) *http.Transport {
 	tr := &http.Transport{
@@ -179,20 +195,21 @@ func hcServe(ln net.Listener, c hcCase, mu *sync.Mutex, seen *[]hcSeen, wg *sync
 			defer conn.Close()
 			_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 			br := bufio.NewReader(conn)
-			for {
+			response := strings.Replace(c.response, hcFill, strings.Repeat("a", c.fill), 1)
+			for i := 0; ; i++ {
 				raw, err := hcReadRequest(br)
 				if len(raw) > 0 {
 					mu.Lock()
 					*seen = append(*seen, hcSeen{conn: id, raw: raw})
 					mu.Unlock()
 				}
-				if err != nil {
+				if err != nil || (c.dropSecond && i == 1) {
 					return
 				}
 				if c.stallMs > 0 {
 					time.Sleep(time.Duration(c.stallMs) * time.Millisecond)
 				}
-				if _, err := io.WriteString(conn, c.response); err != nil || c.close {
+				if _, err := io.WriteString(conn, response); err != nil || c.close {
 					return
 				}
 			}
@@ -210,8 +227,12 @@ func hcRun(t *testing.T, c hcCase) map[string]any {
 	var mu sync.Mutex
 	var seen []hcSeen
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go hcServe(ln, c, &mu, &seen, &wg)
+	if c.dialClosed {
+		ln.Close()
+	} else {
+		wg.Add(1)
+		go hcServe(ln, c, &mu, &seen, &wg)
+	}
 	tr := hcTransport(c.transport)
 	client := &http.Client{
 		Transport:     tr,
@@ -249,6 +270,9 @@ func hcRun(t *testing.T, c hcCase) map[string]any {
 		"close":        c.close,
 		"stall_ms":     c.stallMs,
 		"repeat":       repeat,
+		"drop_second":  c.dropSecond,
+		"fill":         c.fill,
+		"dial_closed":  c.dialClosed,
 		"requests":     reqs,
 		"results":      results,
 	}
@@ -429,6 +453,66 @@ func hcCases() []hcCase {
 		hcCase{name: "reuse_http10_plain", transport: "hubapi", method: "GET", path: "/", response: "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok", close: true, repeat: 3},
 		hcCase{name: "reuse_head", transport: "proxy", method: "HEAD", path: "/", response: "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n", repeat: 2},
 		hcCase{name: "reuse_204", transport: "proxy", method: "DELETE", path: "/mcp", response: "HTTP/1.1 204 No Content\r\n\r\n", repeat: 2},
+	)
+	// The reused-connection retry (shouldRetryRequest / isReplayable): the
+	// second request goes out on the pooled connection, which the server
+	// reads and drops; Go re-sends it on a new connection only when the
+	// body can be rewound (none, or GetBody) and the request is replayable.
+	drop := func(name, method, body, mode string, header [][2]string) hcCase {
+		return hcCase{name: name, transport: "proxy", method: method, path: "/mcp", header: header, body: body, bodyMode: mode, response: hcOK, repeat: 2, dropSecond: true}
+	}
+	idem := [][2]string{{"Idempotency-Key", "k1"}}
+	head := drop("retry_head_none", "HEAD", "", "", nil)
+	head.response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+	cs = append(cs,
+		drop("retry_get_none", "GET", "", "", nil),
+		head,
+		drop("retry_get_sized", "GET", "abc", "sized", nil),
+		drop("retry_get_chunked", "GET", "abc", "chunked", nil),
+		drop("retry_get_chunked_empty", "GET", "", "chunked", nil),
+		drop("retry_delete_none", "DELETE", "", "", nil),
+		drop("retry_post_none", "POST", "", "", nil),
+		drop("retry_post_sized", "POST", "{}", "sized", nil),
+		drop("retry_post_chunked", "POST", "{}", "chunked", nil),
+		drop("retry_post_idempotency_key", "POST", "{}", "sized", idem),
+		drop("retry_post_x_idempotency_key", "POST", "{}", "sized", [][2]string{{"X-Idempotency-Key", "k2"}}),
+		drop("retry_post_idempotency_key_empty", "POST", "{}", "sized", [][2]string{{"Idempotency-Key", ""}}),
+		drop("retry_post_idempotency_key_lower", "POST", "{}", "sized", [][2]string{{"idempotency-key", "k3"}}),
+		drop("retry_post_chunked_idempotency_key", "POST", "{}", "chunked", idem),
+		drop("retry_put_none_idempotency_key", "PUT", "", "", idem),
+	)
+	// redirectBehavior: a 307 / 308 for a body without GetBody is returned
+	// as it is (its Location never parsed); 301-303 and a rewindable body
+	// parse it.
+	redir := func(name, method, body, mode, status string) hcCase {
+		return hcCase{name: name, transport: "proxy", method: method, path: "/mcp", body: body, bodyMode: mode, response: "HTTP/1.1 " + status + "\r\nLocation: http://[::1\r\nContent-Length: 0\r\n\r\n"}
+	}
+	cs = append(cs,
+		redir("redirect_307_chunked_bad_location", "POST", "{}", "chunked", "307 Temporary Redirect"),
+		redir("redirect_308_chunked_bad_location", "PUT", "x", "chunked", "308 Permanent Redirect"),
+		redir("redirect_307_chunked_empty_bad_location", "GET", "", "chunked", "307 Temporary Redirect"),
+		redir("redirect_307_sized_bad_location", "POST", "{}", "sized", "307 Temporary Redirect"),
+		redir("redirect_308_none_bad_location", "POST", "", "", "308 Permanent Redirect"),
+		redir("redirect_302_chunked_bad_location", "POST", "{}", "chunked", "302 Found"),
+	)
+	// The response header limit (10 MiB, 1xx heads included: no trace, so
+	// no reset), chunk sizes past 16 hex digits, chunk extensions past the
+	// non-data budget, a lone unsupported Transfer-Encoding, and a dial to
+	// a closed port.
+	ext := ""
+	for i := 0; i < 8; i++ {
+		ext += "1;e=" + strings.Repeat("x", 4000) + "\r\na\r\n"
+	}
+	cs = append(cs,
+		hcCase{name: "resp_header_over_limit", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nX-Big: " + hcFill + "\r\nContent-Length: 2\r\n\r\nok", fill: 11 << 20, close: true},
+		hcCase{name: "resp_1xx_under_limit", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 100 Continue\r\nX-Big: " + hcFill + "\r\n\r\n" + hcOK, fill: 10<<20 - 200},
+		hcCase{name: "resp_1xx_over_limit", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 100 Continue\r\nX-Big: " + hcFill + "\r\n\r\n" + hcOK, fill: 10<<20 + 10, close: true},
+		get("resp_chunk_size_17_digits", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n10000000000000000\r\nab\r\n0\r\n\r\n"),
+		get("resp_chunk_size_16_digits", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000002\r\nok\r\n0\r\n\r\n"),
+		hcCase{name: "resp_chunk_too_much_non_data", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + ext + "0\r\n\r\n", close: true},
+		get("resp_te_gzip", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n"),
+		get("resp_te_identity", "HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\nContent-Length: 2\r\n\r\nok"),
+		hcCase{name: "dial_closed_port", transport: "proxy", method: "GET", path: "/", response: hcOK, dialClosed: true},
 	)
 	return cs
 }
