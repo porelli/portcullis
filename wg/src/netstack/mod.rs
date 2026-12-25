@@ -87,9 +87,11 @@ pub const PEOPLE_RX_BOOST: usize = PEOPLE_RX_LARGE - pool::RX_BUFFER;
 /// (smoltcp can't shrink a live buffer), so under simultaneous
 /// saturation the people role holds up to this many bytes' worth of
 /// 16 KiB sockets fewer; at 8 MiB that was 234 people sessions against
-/// base's 307–394 (local SAT_MODE=all), at 2 MiB it is within base's
-/// run-to-run spread (PORTING.md, *Adaptive people RX*). When it (or the
-/// governor) has no room, a new socket gets 16 KiB.
+/// base's 307–394 (local SAT_MODE=all); at 2 MiB the people sessions are
+/// at or just under base's lowest run (274, 306 against 307–394) and the
+/// link streams 410, 422 against base's 438 (PORTING.md, *Adaptive
+/// people RX*). When it (or the governor) has no room, a new socket gets
+/// 16 KiB.
 pub const PEOPLE_RX_BOOST_BUDGET: usize = 2 * MIB;
 // The large RX keeps window shift 0 (closing.rs reads unscaled windows).
 const _: () = assert!(PEOPLE_RX_LARGE < 1 << 16);

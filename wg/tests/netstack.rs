@@ -3041,6 +3041,74 @@ async fn people_rx_window_reaches_64_kib() {
     assert_eq!(g.refused(Role::People), 0);
 }
 
+// Task ARX fix round 2, N1: smoltcp puts a socket reset during its
+// handshake back to listening, so SYN → RST cycles would leave a port
+// with its refills on top of its pool. After every upkeep a port holds at
+// most `POOL` (8) idle listeners, at most `POOL_LARGE` (2) of them with
+// the large RX: the surplus is removed, its charge back exactly once,
+// nothing counted as a refusal.
+#[tokio::test]
+async fn reset_handshakes_never_pile_up_idle_listeners() {
+    use wg::governor::{Governor, Role, NETSTACK_SOCKET_COST};
+    let large = wg::netstack::PEOPLE_RX_LARGE + 16 * KIB + NETSTACK_SOCKET_COST;
+    let small = 2 * 16 * KIB + NETSTACK_SOCKET_COST;
+    // The pool at rest: 2 large listeners and 6 at 16 KiB.
+    let idle = 2 * large + 6 * small;
+    let g = Governor::new();
+    let (to_net, rx) = mpsc::channel(1024);
+    let (tx, from_net) = mpsc::channel(1024);
+    let net = Net::attach_packets_governed(
+        Packets { rx: rx.into(), tx },
+        ip("10.213.0.1"),
+        1280,
+        NetConfig::people(1024),
+        g.lease(Role::People),
+    )
+    .unwrap();
+    let mut r = Raw {
+        net: Arc::new(net),
+        to_net,
+        from_net,
+    };
+    let _ln = r.net.listen_tcp(443).unwrap();
+    assert_eq!(g.used(Role::People), idle, "the pool at rest");
+    let own = r.net.address();
+    let src = ip("10.213.0.5");
+    for cycle in 0..4u16 {
+        // Eight handshakes at once take the whole pool; its refills
+        // replace them (2 of them large again).
+        let ports: Vec<u16> = (0..8).map(|k| 41000 + cycle * 16 + k).collect();
+        for &sp in &ports {
+            r.send(pk::syn_wscale(src, own, sp, 443, 1000, 7)).await;
+            r.expect(&pk::tcp_key(own, 443, sp), "tcp SA", Duration::from_secs(2))
+                .await
+                .unwrap_or_else(|| panic!("cycle {cycle}: no SYN-ACK on {sp}"));
+        }
+        assert!(g.used(Role::People) > idle, "cycle {cycle}: refilled");
+        // Each reset: back to listening, on top of the refills.
+        for &sp in &ports {
+            r.send(pk::tcp(src, own, sp, 443, pk::RST, 1001, 0, false))
+                .await;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while g.used(Role::People) != idle && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            g.used(Role::People),
+            idle,
+            "cycle {cycle}: 2 large + 6 small idle listeners, the rest given back"
+        );
+    }
+    // The port still answers (whichever listener the SYN lands on).
+    let (syn_ack, _) = windows_seen(&mut r, 42000).await;
+    assert!(
+        [(65535, Some(0)), (16384, Some(0))].contains(&syn_ack),
+        "{syn_ack:?}"
+    );
+    assert_eq!(g.refused(Role::People), 0);
+}
+
 /// The Go generator's packet builders and classifier
 /// (wg/internal/tunnel/oracle_test.go), byte for byte.
 mod pk {

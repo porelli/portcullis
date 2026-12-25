@@ -962,11 +962,19 @@ made it fit are in "Edge memory", *Task M trims*.
     their size, the socket cap, `ESTABLISHED_PER_SOURCE`, the half-open
     limits and `pending_limit` (the base budget's quarter / 32 KiB, 320,
     or the cap's quarter) are unchanged. Listening sockets made large wait
-    charged at that size: at most `POOL_LARGE` (2) of a port's 8 (the
-    others 16 KiB, so idle listeners hold at most 2 × 49 151 B of boost a
-    port; a SYN takes one, the refill makes a large one again while there
-    is room), within the boost budget; under pressure they come up at
-    16 KiB. Once the governor's pool is more than half taken every new
+    charged at that size: after every upkeep at most `POOL_LARGE` (2) of
+    a port's at most `POOL` (8) idle listeners (the others 16 KiB, so
+    idle listeners hold at most 2 × 49 151 B of boost a port; a SYN takes
+    one, the refill makes a large one again while there is room), within
+    the boost budget; under pressure they come up at 16 KiB. smoltcp puts
+    a socket reset during its handshake back to listening, on top of its
+    refill, so `Pool::upkeep` removes the surplus idle listeners (a large
+    one past `POOL_LARGE`, any past `POOL`) silently, each charge back
+    once in `remove_tcp`, nothing counted as a refusal (fix round 2, N1;
+    before, a port could keep idle listeners past `POOL` that way;
+    `tests/netstack.rs::reset_handshakes_never_pile_up_idle_listeners`:
+    four cycles of 8 SYNs then 8 RSTs, the port's charge back to 2 large +
+    6 small listeners each time). Once the governor's pool is more than half taken every new
     people socket is 16 KiB (the brief's first rule, large whenever the
     lease fits, cut the people sessions of the local `SAT_MODE=all` run
     from 394 to 154: large sockets spent the bytes of the small ones).
@@ -975,15 +983,18 @@ made it fit are in "Edge memory", *Task M trims*.
     saturation the people role can still hold up to the boost budget's
     worth of 16 KiB sockets fewer than before while they live: at most
     2 MiB, about 62 sockets of 33 KiB (*Saturation* below; fix round 1,
-    I2: 8 MiB cost 73–160 people sessions there, so it is 2 MiB, inside
-    the base's run-to-run spread). The people role alone at every bound
+    I2: 8 MiB cost 73–160 people sessions there, so it is 2 MiB: the
+    people sessions at or just under base's lowest run, 274 and 306
+    against 307–394, the link streams 410 and 422 against 438). The
+    people role alone at every bound
     stays within half the pool (27.25 of 31.19 MiB, a const assert), so
     on its own it never makes the pressure: with the other roles idle a
     freed large RX is large again.
   - *One source.* One device can take every large RX (its 256
     established sockets, or half-open ones, are more than 42), and the
-    rest of the people then get 16 KiB until those sockets close or time
-    out. A per-source cap on the boost isn't possible: the size is fixed
+    rest of the people then get 16 KiB until those sockets close, time
+    out or are reset (a reset half-open one back to listening is removed
+    past the port's `POOL_LARGE`, so the boost comes back). A per-source cap on the boost isn't possible: the size is fixed
     when the listener is made, before any SYN says where it comes from
     (smoltcp's listener is the connection). It costs the others
     throughput only, never memory, since every byte stays within the
@@ -1009,9 +1020,11 @@ made it fit are in "Edge memory", *Task M trims*.
     and the floors are unchanged.
   - *Boost size.* 2 MiB (fix round 1, I2; 8 MiB before): 42 large
     windows at once, still more than the concurrent bulk transfers of
-    wg-replay's perf (1 and 8 streams), with a displacement of 16 KiB
-    sockets under simultaneous saturation inside the base's run-to-run
-    spread.
+    wg-replay's perf (1 and 8 streams); under simultaneous saturation the
+    people sessions are at or just under base's lowest run (274, 306
+    against 307–394) and the link streams 410, 422 against base's 438
+    (the boost still alive at the peak, 0.4–0.7 MiB; CI x86 decides the
+    size).
   - *Saturation* (local, Docker Desktop arm64, `wg-replay.sh
     saturation`, `SAT_MODE=all` under `--memory 128m`; CI x86 is the
     authority): every run `oom_kill 0`, PASS, every role still serving
@@ -1051,7 +1064,8 @@ made it fit are in "Edge memory", *Task M trims*.
     unchanged; link never adapts),
     `governor::tests::would_fit_at_ease_is_within_half_the_pool`,
     `tests/governor.rs::a_people_dial_adapts_its_receive_buffer`, the
-    window test above, and the pin's `people_rx_boost` /
+    window test above, `reset_handshakes_never_pile_up_idle_listeners`
+    (the surplus listeners), and the pin's `people_rx_boost` /
     `people_rx_boost_budget` constants and its
     `people_alone_40_mib_and_its_rx_boost` case (1 280 sockets + 42
     boosts on the production governor, never refused).

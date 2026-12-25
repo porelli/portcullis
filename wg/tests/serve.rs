@@ -519,13 +519,14 @@ async fn serve_roles_share_one_governor() {
             "{scrape}"
         );
     }
-    // The exact line, in Go's `'g', -1` form (7 digits and more as
-    // 1.990632e+06: the people pools can pass 10^6 with the adaptive RX).
+    // The exact line, in Go's `'g', -1` form of the same value (7 digits
+    // and more with an exponent, e.g. 1.990632e+06: the people pools can
+    // pass 10^6 with the adaptive RX).
     let shown = wg::goport::prom::expose::format_float(people as f64);
-    if people >= 1_000_000 {
-        assert!(shown.contains("e+06"), "Go's exponent form: {shown}");
-    } else {
+    if people < 1_000_000 {
         assert_eq!(shown, people.to_string());
+    } else {
+        assert!(shown.contains("e+"), "Go's exponent form: {shown}");
     }
     assert!(
         scrape.contains(&format!("wg_governor_bytes{{role=\"people\"}} {shown}\n")),

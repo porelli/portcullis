@@ -34,7 +34,10 @@ pub(crate) const POOL: usize = 8;
 /// A port's idle listeners with the large RX at most (Task ARX, fix
 /// round 1, I2): the others are made at 16 KiB, so idle listeners don't
 /// hold the boost budget. One a SYN takes is replaced by a large one
-/// again while the budget and the governor have room.
+/// again while the budget and the governor have room; one a RST puts
+/// back to listening past this bound (or past `POOL`) is removed by the
+/// next upkeep (fix round 2, N1), so after every upkeep a port holds at
+/// most `POOL` idle listeners, at most `POOL_LARGE` of them large.
 pub(crate) const POOL_LARGE: usize = 2;
 const _: () = assert!(POOL_LARGE <= POOL);
 /// Per-socket buffers of accepted connections (W6: 16 KiB each way).
@@ -136,8 +139,16 @@ impl Pool {
         let mut large = 0usize;
         for (h, since) in std::mem::take(&mut self.pending) {
             let boosted = inner.boosted.contains(&h);
+            // An idle listener past the bounds (fix round 2, N1): smoltcp
+            // puts a socket reset during its handshake back to listening,
+            // so a port can hold more than `POOL` idle listeners, or more
+            // than `POOL_LARGE` large ones, after its refills; the
+            // surplus goes, silently (a listener has no peer), its charge
+            // back once in `remove_tcp`, nothing counted as a refusal.
+            let surplus = listening >= POOL || (boosted && large >= POOL_LARGE);
             let s = inner.sockets.get_mut::<tcp::Socket>(h);
             match s.state() {
+                State::Listen | State::Closed if surplus => inner.remove_tcp(h),
                 State::Listen => {
                     listening = listening.saturating_add(1);
                     large = large.saturating_add(usize::from(boosted));
