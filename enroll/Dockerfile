@@ -42,7 +42,8 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && : > src/lib.rs && \
     rm -rf src
 
 COPY src/ src/
-# pages.rs embeds web/invite.html (include_bytes!).
+# pages.rs embeds web/invite.html and assets.rs the shared CSS and fonts
+# under web/ and web/fonts/ (include_bytes!; COPY is recursive).
 COPY web/ web/
 # touch: COPY keeps the context's mtimes, which can be older than the
 # empty crate's build above; cargo must rebuild enroll from the real src.

@@ -10,7 +10,7 @@
 //!
 //! | listener | address | patterns | CrossOriginProtection |
 //! |---|---|---|---|
-//! | public | `LISTEN_ADDR` (:8443) | `GET /healthz`, `GET /invite/authorize`, `GET /invite/{token}`, `POST /invite/{token}` | yes |
+//! | public | `LISTEN_ADDR` (:8443) | `GET /healthz`, `GET /invite/authorize`, `GET /invite/{token}`, `POST /invite/{token}`, `GET /invite/_assets/{name...}` | yes |
 //! | oidc (Keycloak's back channel) | `INVITE_OIDC_ADDR` (:8445) | `POST /oidc/token`, `GET /oidc/jwks` | no |
 //! | api (the Hub, bearer) | :8444 | `POST /internal/invites` and the 13 certificate / SSH / node routes | no |
 //! | local (`enroll invite`) | 127.0.0.1:8446 | `POST /internal/invites` (no bearer) | no |
@@ -61,6 +61,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
+use crate::assets;
 use crate::certapi::{self, CertApi, CertConfig, CertOps};
 use crate::config::{Config as EnrollConfig, SecretBytes, StartupError};
 use crate::invite::crypto::RustCrypto;
@@ -548,12 +549,15 @@ fn backlog() -> i32 {
 /// main.go `publicMux`'s own route (`srv.handleHealthz`).
 pub const ROUTE_HEALTHZ: &str = "GET /healthz";
 
-/// main.go `publicMux`: /healthz, then `inv.register` (invite.go:870).
-pub const PUBLIC_ROUTES: [&str; 4] = [
+/// main.go `publicMux`: /healthz, then `inv.register` (invite.go:870),
+/// then plan 10c's shared CSS and fonts ([`assets::ROUTE_ASSET`]; not in
+/// Go's mux vectors, which predate it).
+pub const PUBLIC_ROUTES: [&str; 5] = [
     ROUTE_HEALTHZ,
     invite::ROUTE_AUTHORIZE,
     invite::ROUTE_SHOW,
     invite::ROUTE_REDEEM,
+    assets::ROUTE_ASSET,
 ];
 
 /// invite.go `internalHandler` (:876).
@@ -831,6 +835,10 @@ impl State {
         let p = m.pattern;
         let r = match l {
             Listener::Public if p == ROUTE_HEALTHZ => Some(healthz()),
+            // Stateless: never reaches the invite service (its limiter).
+            Listener::Public if p == assets::ROUTE_ASSET => {
+                Some(assets::serve(m.path_value("name")))
+            }
             Listener::Public | Listener::Oidc => {
                 s.invite
                     .dispatch(p, m.path_value("token"), req, body, false)
