@@ -35,6 +35,7 @@ use zeroize::Zeroizing;
 
 use crate::config::Config;
 use crate::goport::prom::{Collector, ConstMetric, Desc, Gathered, Gatherer};
+use crate::governor::Governor;
 use crate::link::agent::{AgentGatherer, AGENT_TIMEOUT};
 use crate::link::{Link, MTU};
 use crate::linkdoc::{self, Doc};
@@ -174,6 +175,8 @@ struct RoleInner {
     /// The key read at the first start: a restart never reads link.key
     /// again (the key the role ran with, as the people role's).
     key: Option<Zeroizing<[u8; 32]>>,
+    /// Task M: the process-wide governor a restart charges with too.
+    gov: Option<Arc<Governor>>,
     public_key: String,
     port: i64,
     st: Mutex<RoleState>,
@@ -215,8 +218,18 @@ impl std::fmt::Debug for LinkRole {
 /// Go `startLink`: None while the role is off. Must run inside a tokio
 /// runtime.
 pub fn start(cfg: &Config, metrics: &Arc<Metrics>) -> Option<LinkRole> {
+    start_governed(cfg, metrics, None)
+}
+
+/// [`start`] charging the role's streams and netstack sockets with `gov`
+/// (Task M; serve's one governor).
+pub fn start_governed(
+    cfg: &Config,
+    metrics: &Arc<Metrics>,
+    gov: Option<Arc<Governor>>,
+) -> Option<LinkRole> {
     let lc = LinkConfig::of(cfg)?;
-    Some(start_with(&lc, metrics))
+    Some(start_with_governor(&lc, metrics, gov))
 }
 
 /// What a failed restart keeps to try again (D24).
@@ -224,6 +237,7 @@ struct Retry {
     cfg: LinkConfig,
     metrics: Arc<Metrics>,
     key: Zeroizing<[u8; 32]>,
+    gov: Option<Arc<Governor>>,
 }
 
 fn failed(msg: String, reg: Option<Arc<Registration>>, retry: Option<Retry>) -> LinkRole {
@@ -231,9 +245,9 @@ fn failed(msg: String, reg: Option<Arc<Registration>>, retry: Option<Retry>) -> 
         *r.peers.cur.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *r.agent.cur.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
-    let (cfg, metrics, key) = match retry {
-        Some(r) => (Some(r.cfg), Some(r.metrics), Some(r.key)),
-        None => (None, None, None),
+    let (cfg, metrics, key, gov) = match retry {
+        Some(r) => (Some(r.cfg), Some(r.metrics), Some(r.key), r.gov),
+        None => (None, None, None, None),
     };
     LinkRole {
         inner: Arc::new(RoleInner {
@@ -244,6 +258,7 @@ fn failed(msg: String, reg: Option<Arc<Registration>>, retry: Option<Retry>) -> 
             metrics,
             reg,
             key,
+            gov,
             public_key: String::new(),
             port: 0,
             st: Mutex::new(RoleState {
@@ -255,8 +270,17 @@ fn failed(msg: String, reg: Option<Arc<Registration>>, retry: Option<Retry>) -> 
     }
 }
 
-/// [`start`] with the link settings.
+/// [`start`] with the link settings (ungoverned).
 pub fn start_with(cfg: &LinkConfig, metrics: &Arc<Metrics>) -> LinkRole {
+    start_with_governor(cfg, metrics, None)
+}
+
+/// [`start_with`] charging with `gov`.
+pub fn start_with_governor(
+    cfg: &LinkConfig,
+    metrics: &Arc<Metrics>,
+    gov: Option<Arc<Governor>>,
+) -> LinkRole {
     let key = match load_link_key(&cfg.key) {
         Ok(k) => k,
         Err(e) => {
@@ -264,7 +288,7 @@ pub fn start_with(cfg: &LinkConfig, metrics: &Arc<Metrics>) -> LinkRole {
             return failed(e, None, None);
         }
     };
-    match start_registered(cfg, metrics, None, key) {
+    match start_registered(cfg, metrics, None, key, gov) {
         Ok(r) => r,
         Err(e) => {
             gocompat::log::printf(&format!("wg: link: {e}"));
@@ -281,6 +305,7 @@ fn start_registered(
     metrics: &Arc<Metrics>,
     reg: Option<Arc<Registration>>,
     key: Zeroizing<[u8; 32]>,
+    gov: Option<Arc<Governor>>,
 ) -> Result<LinkRole, String> {
     let stack = Stack::new(StackConfig {
         private_key: key.clone(),
@@ -290,8 +315,12 @@ fn start_registered(
     })
     .and_then(|s| {
         let l = crate::link::Limits::default();
-        s.attach_netstack(NetConfig::link(l.max_control_streams, l.max_data_streams))
-            .map_err(|e| format!("link: {e}"))?;
+        let lease = gov.as_ref().map(|g| g.lease(crate::governor::Role::Link));
+        s.attach_netstack_governed(
+            NetConfig::link(l.max_control_streams, l.max_data_streams),
+            lease,
+        )
+        .map_err(|e| format!("link: {e}"))?;
         Ok(s)
     });
     let stack = Arc::new(stack?);
@@ -322,6 +351,9 @@ fn start_registered(
     };
     let link = Link::with_metrics(stack.clone(), source, reg.metrics.clone());
     link.count_panics_in(metrics.clone());
+    if let Some(g) = &gov {
+        link.set_governor(g.clone());
+    }
     let gatherer = Arc::new(AgentGatherer {
         link: Arc::new(link.clone()),
         cert_file: cfg.tls_cert.clone(),
@@ -339,6 +371,7 @@ fn start_registered(
         metrics: Some(metrics.clone()),
         reg: Some(reg),
         key: Some(key),
+        gov,
         public_key: stack.public_key(),
         port: i64::from(cfg.port),
         st: Mutex::new(RoleState {
@@ -524,7 +557,7 @@ impl LinkRole {
         let i = &self.inner;
         let (cfg, metrics, key) = (i.cfg.as_ref()?, i.metrics.as_ref()?, i.key.as_ref()?);
         Some(
-            match start_registered(cfg, metrics, i.reg.clone(), key.clone()) {
+            match start_registered(cfg, metrics, i.reg.clone(), key.clone(), i.gov.clone()) {
                 Ok(r) => r,
                 Err(e) => failed(
                     e,
@@ -533,6 +566,7 @@ impl LinkRole {
                         cfg: cfg.clone(),
                         metrics: metrics.clone(),
                         key: key.clone(),
+                        gov: i.gov.clone(),
                     }),
                 ),
             },

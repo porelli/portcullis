@@ -73,6 +73,9 @@ pub use splice::SPLICE_BUFFER;
 
 use crate::config::Config;
 use crate::goport::prom::Collector;
+use crate::governor::{
+    Charge, Governor, Role as GovRole, EDGE_SESSION_CHARGE, HEADER_PERMIT_COST, HEADER_STAGE_COST,
+};
 pub use crate::metrics::EdgeCounters;
 use crate::netstack::TunnelStream;
 use crate::vpndoc::Doc;
@@ -242,6 +245,8 @@ pub struct Edge {
     stage: headers::HeaderStage,
     /// D24: where a connection's panic is counted.
     panics: std::sync::OnceLock<Arc<crate::metrics::Metrics>>,
+    /// Task M: the process-wide memory governor (None: ungoverned).
+    governor: Option<Arc<Governor>>,
     #[cfg(feature = "test-hooks")]
     header_hook: Mutex<Option<HeaderHook>>,
     #[cfg(feature = "test-hooks")]
@@ -306,6 +311,8 @@ impl Drop for Registered {
 struct Guards {
     _registered: Registered,
     _slot: budget::Slot,
+    /// Task M: the session's charge with the governor.
+    _charge: Option<Charge>,
     _provider_user: caps::Held,
     _user: caps::Held,
     _client: caps::Held,
@@ -386,6 +393,7 @@ impl Edge {
             headers: headers::HeaderPool::new(limits.header_pool),
             stage: headers::HeaderStage::new(limits.header_stage),
             panics: std::sync::OnceLock::new(),
+            governor: None,
             #[cfg(feature = "test-hooks")]
             header_hook: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
@@ -511,6 +519,37 @@ impl Edge {
     pub fn with_counters(mut self, counters: EdgeCounters) -> Edge {
         self.counters = counters;
         self
+    }
+
+    /// Task M: every header-stage place, header permit and session is
+    /// charged its measured cost with `g` (deny side
+    /// `process-memory-budget`: refused `busy`, closed as that stage
+    /// closes today).
+    pub fn with_governor(mut self, g: Arc<Governor>) -> Edge {
+        self.governor = Some(g);
+        self
+    }
+
+    /// The governor it charges (None: ungoverned).
+    pub fn governor(&self) -> Option<&Arc<Governor>> {
+        self.governor.as_ref()
+    }
+
+    /// `bytes` for `provider` (`reserved`: taken from its own reserve):
+    /// Ok(None) ungoverned, Err(()) refused.
+    fn charge(
+        &self,
+        provider: &Arc<str>,
+        bytes: usize,
+        reserved: bool,
+    ) -> Result<Option<Charge>, ()> {
+        match &self.governor {
+            None => Ok(None),
+            Some(g) => g
+                .charge(GovRole::Edge, Some(provider), bytes, reserved)
+                .map(Some)
+                .ok_or(()),
+        }
     }
 
     /// Go `Collectors()`.
@@ -726,9 +765,17 @@ impl Edge {
         // place at the header stage, tried without waiting; none is Go's
         // accept-stage busy (a reset). Held until the header permit goes
         // back (it moves into the permit), or the connection ends.
-        let Some(stage) = self.stage.try_enter(provider.clone()) else {
+        let Some(mut stage) = self.stage.try_enter(provider.clone()) else {
             return self.reject_reset(c, provider, Reason::Busy);
         };
+        // Task M (deny side `process-memory-budget`): the connection's
+        // place at the stage charged with the governor, refused as the
+        // stage's own busy.
+        match self.charge(provider, HEADER_STAGE_COST, stage.reserved()) {
+            Ok(Some(ch)) => stage.hold(ch),
+            Ok(None) => {}
+            Err(()) => return self.reject_reset(c, provider, Reason::Busy),
+        }
         let local_port = port_override.or_else(|| c.local_addr().ok().map(|a| a.port()));
         // Go caches RemoteAddr at accept; a socket already reset here has
         // none, and gateway_stage refuses it as wrong_gateway (PORTING.md).
@@ -750,9 +797,16 @@ impl Edge {
         // Rust only (deny side, PORTING.md `edge-header-pool`): no header
         // reader without a permit; none within the deadline is Go's
         // slow_header (a reset, as Go's slow_header on its TCPConn).
-        let Some(permit) = self.headers.acquire_entered(stage, deadline).await else {
+        let Some(mut permit) = self.headers.acquire_entered(stage, deadline).await else {
             return self.reject_reset(c, provider, Reason::SlowHeader);
         };
+        // Task M: the header reader charged with the governor before it
+        // is allocated; refused `busy`, a reset as at the stage.
+        match self.charge(provider, HEADER_PERMIT_COST, permit.reserved()) {
+            Ok(Some(ch)) => permit.hold(ch),
+            Ok(None) => {}
+            Err(()) => return self.reject_reset(c, provider, Reason::Busy),
+        }
         let rest = self.read_header(c, held, permit, deadline, provider, local_port, peer);
         let Some(spliced) = Box::pin(rest).await else {
             return;
@@ -905,6 +959,18 @@ impl Edge {
         else {
             return reject(c, Reason::Busy);
         };
+        // Task M (deny side `process-memory-budget`): the session's state
+        // and buffers charged with the governor; refused as the slot's
+        // own busy (a plain close).
+        let tenant: Arc<str> = match &header {
+            Some(p) => p.provider().clone(),
+            None => Arc::from(provider),
+        };
+        let charge = match self.charge(&tenant, EDGE_SESSION_CHARGE, slot.reserved()) {
+            Ok(ch) => ch,
+            Err(()) => return reject(c, Reason::Busy),
+        };
+        drop(tenant);
         // The slot covers the session's buffers (the leftover included)
         // from here: the header reader's permit goes back.
         drop(header);
@@ -968,6 +1034,7 @@ impl Edge {
             _guards: Guards {
                 _registered: registered,
                 _slot: slot,
+                _charge: charge,
                 _provider_user: provider_user_held,
                 _user: user_held,
                 _client: client_held,

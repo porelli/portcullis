@@ -42,6 +42,7 @@ use zeroize::Zeroizing;
 use crate::config::Config;
 use crate::edge::{self, Clock, Edge};
 use crate::edge_listeners::EdgeListeners;
+use crate::governor::{Governor, Role as GovRole};
 use crate::link_role::{self, LinkRole};
 use crate::metrics::{self, Metrics};
 use crate::netstack::NetConfig;
@@ -126,6 +127,8 @@ struct Inner {
     hooks: Hooks,
     reserved: Reserved,
     metrics: Arc<Metrics>,
+    /// Task M: the process-wide memory governor every role charges.
+    governor: Arc<Governor>,
     edge: Arc<Edge>,
     listeners: EdgeListeners,
     /// Go's `doc` / `docErr` (the edge's source reads it too).
@@ -218,6 +221,7 @@ fn people_stack(
     cfg: &Config,
     key: &Zeroizing<[u8; 32]>,
     now: Clock,
+    gov: &Arc<Governor>,
 ) -> Result<(Arc<Stack>, Arc<PeopleRole>), String> {
     let s = Stack::new(StackConfig {
         private_key: key.clone(),
@@ -225,7 +229,8 @@ fn people_stack(
         address: self_addr(cfg),
         mtu: PEOPLE_MTU,
     })?;
-    s.attach_netstack(people_net(cfg))
+    // Task M: every people netstack socket charged with the governor.
+    s.attach_netstack_governed(people_net(cfg), Some(gov.lease(GovRole::People)))
         .map_err(|e| format!("tunnel: up: {e}"))?;
     let s = Arc::new(s);
     let role = Arc::new(PeopleRole::new(s.clone(), cfg.subnet.clone(), now));
@@ -238,6 +243,12 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
     tokio::runtime::Handle::try_current().map_err(|_| "serve: no runtime".to_string())?;
     let reserved = Reserved::new(&cfg.core_subnets);
     let metrics = Arc::new(Metrics::new());
+    // Task M: one process-wide memory governor for every role (and every
+    // rebuild of one), its families on /metrics.
+    let gov = Governor::new();
+    if let Err(e) = metrics.register(gov.collector()) {
+        gocompat::log::printf(&format!("wg: governor: metrics: {e}"));
+    }
     let doc: Arc<Mutex<(Option<Arc<Doc>>, String)>> =
         Arc::new(Mutex::new((None, "vpn.json: not read yet".to_string())));
     let source: edge::DocSource = {
@@ -251,7 +262,8 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
         hooks.now.clone(),
         edge::Limits::from_config(&cfg),
     )
-    .with_counters(metrics.edge_counters());
+    .with_counters(metrics.edge_counters())
+    .with_governor(gov.clone());
     let e = Arc::new(e);
     e.count_panics_in(metrics.clone());
     metrics.set_mode(&cfg.mode);
@@ -267,7 +279,7 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
             }
             Ok(Some(key)) => {
                 people_on = true;
-                match people_stack(&cfg, &key, hooks.now.clone()) {
+                match people_stack(&cfg, &key, hooks.now.clone(), &gov) {
                     Ok((s, r)) => {
                         p.stack = Some(s);
                         p.role = Some(r);
@@ -279,12 +291,13 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
             Ok(None) => {}
         }
     }
-    let link = link_role::start(&cfg, &metrics).map(Arc::new);
+    let link = link_role::start_governed(&cfg, &metrics, Some(gov.clone())).map(Arc::new);
     Ok(State(Arc::new(Inner {
         cfg,
         hooks,
         reserved,
         metrics,
+        governor: gov,
         edge: e,
         listeners,
         doc,
@@ -306,6 +319,11 @@ impl State {
     /// The edge.
     pub fn edge(&self) -> &Arc<Edge> {
         &self.0.edge
+    }
+
+    /// The process-wide memory governor (Task M).
+    pub fn governor(&self) -> &Arc<Governor> {
+        &self.0.governor
     }
 
     /// The people stack now (None while the role is off or failed).
@@ -555,7 +573,7 @@ async fn people_unit(st: State, fw: Arc<Forwarder>) {
         let Some(key) = lock(&i.people).key.clone() else {
             return;
         };
-        match people_stack(&i.cfg, &key, i.hooks.now.clone()) {
+        match people_stack(&i.cfg, &key, i.hooks.now.clone(), &i.governor) {
             Ok((s, r)) => {
                 // Under the people lock (see `Inner::doc`): a document
                 // that on_doc stores meanwhile waits for this lock and then

@@ -251,10 +251,12 @@ fn admit_data(inner: &Inner, req: &Request) -> Result<Admitted, Reply> {
     })
 }
 
-/// Go's `defer l.drop(s)`.
+/// Go's `defer l.drop(s)`, and the stream's charge with the governor
+/// (given back with it).
 struct Guard {
     inner: Arc<Inner>,
     s: Arc<Stream>,
+    _charge: Option<crate::governor::Charge>,
 }
 
 impl Drop for Guard {
@@ -331,10 +333,22 @@ async fn write_unless_closed(s: &Stream, slot: Slot, data: &[u8]) -> io::Result<
 async fn splice(inner: Arc<Inner>, a: Admitted, body: &mut Body<'_>) -> Reply {
     let Admitted { s, to, preamble } = a;
     let path = s.path;
-    let guard = Guard {
+    let mut guard = Guard {
         inner: inner.clone(),
         s: s.clone(),
+        _charge: None,
     };
+    // Task M (deny side `process-memory-budget`): the stream's own state
+    // is charged with the process-wide governor before the dial (its
+    // netstack socket is charged by the netstack); refused as a dial
+    // that failed.
+    if let Some(g) = inner.governor.get() {
+        let cost = crate::governor::LINK_STREAM_COST;
+        match g.charge(crate::governor::Role::Link, None, cost, false) {
+            Some(c) => guard._charge = Some(c),
+            None => return reject(&inner, path, "dial", 502),
+        }
+    }
     let lim = inner.lock().limits;
     let dial = inner.stack.clone().dial(to, lim.dial_timeout);
     let r = tokio::select! {

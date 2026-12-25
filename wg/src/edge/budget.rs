@@ -285,6 +285,13 @@ impl Drop for Slot {
     }
 }
 
+impl Slot {
+    /// Taken from its provider's own reserve.
+    pub(crate) fn reserved(&self) -> bool {
+        self.kind == Kind::Reserve
+    }
+}
+
 /// The session buffers' budget (see the module docs).
 #[derive(Debug, Clone)]
 pub(crate) struct Budget {

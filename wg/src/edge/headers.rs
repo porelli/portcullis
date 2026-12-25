@@ -307,6 +307,25 @@ pub(crate) struct Permit {
     /// None only for a permit taken without the stage's cap (tests, the
     /// memory sum's sizes).
     _stage: Option<Entry>,
+    /// Task M: the permit's charge with the governor (given back with it).
+    charge: Option<crate::governor::Charge>,
+}
+
+impl Permit {
+    /// Taken from its provider's own reserve.
+    pub(crate) fn reserved(&self) -> bool {
+        self.kind == Kind::Reserve
+    }
+
+    /// The provider it was taken for.
+    pub(crate) fn provider(&self) -> &Arc<str> {
+        &self.provider
+    }
+
+    /// Holds `c` until the permit goes back.
+    pub(crate) fn hold(&mut self, c: crate::governor::Charge) {
+        self.charge = Some(c);
+    }
 }
 
 impl std::fmt::Debug for Permit {
@@ -342,6 +361,21 @@ pub(crate) struct Entry {
     inner: Arc<StageInner>,
     provider: Arc<str>,
     kind: Kind,
+    /// Task M: the connection's charge with the governor while it is at
+    /// the stage (given back with the entry).
+    charge: Option<crate::governor::Charge>,
+}
+
+impl Entry {
+    /// Taken from its provider's own reserve.
+    pub(crate) fn reserved(&self) -> bool {
+        self.kind == Kind::Reserve
+    }
+
+    /// Holds `c` until the entry goes back.
+    pub(crate) fn hold(&mut self, c: crate::governor::Charge) {
+        self.charge = Some(c);
+    }
 }
 
 impl Drop for Entry {
@@ -392,6 +426,7 @@ impl HeaderStage {
             inner: self.inner.clone(),
             provider,
             kind,
+            charge: None,
         })
     }
 
@@ -473,6 +508,7 @@ impl HeaderPool {
             provider,
             kind,
             _stage: None,
+            charge: None,
         }
     }
 

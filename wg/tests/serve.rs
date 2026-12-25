@@ -453,6 +453,92 @@ async fn netstack_panic_restarts_role() {
     run.stop().await;
 }
 
+/// Task M: serve builds one memory governor and every role charges it —
+/// the edge, the link role (its streams and its netstack) and the people
+/// netstack, a rebuilt one included (the old stack's charge given back,
+/// the new one's taken) — and `/metrics` shows its families with the
+/// fixed `role` set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_roles_share_one_governor() {
+    use wg::governor::Role;
+    log();
+    let _one = PEOPLE_TRIPS.lock().await;
+    let dir = TempDir::new();
+    let (srv_key, cli_key, link_key) = (new_key(), new_key(), new_key());
+    std::fs::write(
+        dir.path("people.key"),
+        format!("{}\n", tunnel::key_string(&srv_key)),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path("link.key"),
+        format!("{}\n", tunnel::key_string(&link_key)),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path("vpn.json"),
+        e2e_doc(&pub_of(&srv_key), &pub_of(&cli_key)),
+    )
+    .unwrap();
+    let mut env = base_env(&dir);
+    for (k, v) in [
+        ("WG_PEOPLE", "on".to_string()),
+        ("WG_PORT", free_udp().to_string()),
+        ("WG_LINK", "on".to_string()),
+        ("WG_LINK_KEY", dir.path("link.key").display().to_string()),
+        ("WG_LINK_FILE", dir.path("link.json").display().to_string()),
+        ("WG_LINK_PORT", free_udp().to_string()),
+        ("WG_LINK_CONTROL_ADDR", LINK_CONTROL.to_string()),
+        ("WG_LINK_DATA_ADDR", LINK_DATA.to_string()),
+    ] {
+        env.insert(k.to_string(), v);
+    }
+    let mln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mp = mln.local_addr().unwrap().port();
+    let run = start(&env, hooks(None, Duration::from_millis(200)), Some(mln));
+    let file = dir.path("status.json");
+    wait_for("people ok", 10, || {
+        status_doc(&file).is_some_and(|d| d.people.is_some_and(|p| p.role.ok))
+    })
+    .await;
+    let g = run.state.governor().clone();
+    assert!(Arc::ptr_eq(run.state.edge().governor().unwrap(), &g));
+    let link = run.state.link_role().unwrap();
+    assert!(Arc::ptr_eq(link.link().unwrap().governor().unwrap(), &g));
+    // The people role's listening pools are charged to the governor.
+    wait_for("the people pools charged", 10, || g.used(Role::People) > 0).await;
+    let people = g.used(Role::People);
+    let scrape = http_get(mp, "/metrics").await;
+    for r in ["link", "people", "edge"] {
+        assert!(
+            scrape.contains(&format!("wg_governor_refused_total{{role=\"{r}\"}} 0\n")),
+            "{scrape}"
+        );
+        assert!(
+            scrape.contains(&format!("wg_governor_bytes{{role=\"{r}\"}} ")),
+            "{scrape}"
+        );
+    }
+    assert!(scrape.contains(&format!("wg_governor_bytes{{role=\"people\"}} {people}\n")));
+    assert!(scrape.contains("# TYPE wg_governor_shared_bytes gauge\nwg_governor_shared_bytes "));
+    // A rebuilt people stack charges the same governor; the old one's
+    // charge went back with it.
+    let old = run.state.people_stack().unwrap();
+    old.panic_netstack_next();
+    wait_for("a new people stack", 10, || {
+        run.state
+            .people_stack()
+            .is_some_and(|s| !Arc::ptr_eq(&s, &old))
+    })
+    .await;
+    drop(old);
+    wait_for("the new pools charged, the old ones back", 10, || {
+        g.used(Role::People) == people
+    })
+    .await;
+    run.stop().await;
+}
+
 /// Review fix round 1 (6): a people rebuild that fails (its UDP port taken
 /// while the old stack closed) is retried every second, logged once for
 /// the same error, and the role comes back once the port is free.

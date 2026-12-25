@@ -1858,6 +1858,79 @@ fn link_peers_have_no_endpoint_or_keepalive() {
     }
 }
 
+/// Task M (deny side `process-memory-budget`): a spliced stream is
+/// charged `LINK_STREAM_COST` with the process-wide governor before its
+/// dial and gives it back when it ends; with nothing left for the link the
+/// CONNECT is refused as a failed dial (502, `rejected{control,dial}`), no
+/// dial made. RED with the charge skipped: the governor holds nothing and
+/// the second CONNECT is admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn governor_charges_each_stream_and_refuses_as_dial() {
+    use wg::governor::{Config, Governor, Role, LINK_STREAM_COST};
+    let log = Arc::new(AgentLog::default());
+    let stack = FakeStack::new(echo_dial(log.clone()));
+    let doc = one_peer_doc(&[]);
+    let d2 = doc.clone();
+    let l = Link::new(stack.clone(), Arc::new(move || Some(d2.clone())));
+    l.reload(Some(doc));
+    // Room for one stream's own state and nothing else.
+    let g = Governor::with_config(Config {
+        floors: [LINK_STREAM_COST, 0, 0],
+        reserves: [0; 3],
+        pool: 0,
+        share: 0,
+    });
+    l.set_governor(g.clone());
+    let (ctl, _) = serve_link(&l).await;
+    let req = b"CONNECT 10.214.0.10:7443 HTTP/1.1\r\nHost: 10.214.0.10:7443\r\n\r\n";
+    let mut a = TcpStream::connect(ctl).await.unwrap();
+    a.write_all(req).await.unwrap();
+    assert_eq!(
+        read_head(&mut a).await.unwrap(),
+        b"HTTP/1.1 200 Connection established\r\n\r\n"
+    );
+    assert_eq!(g.used(Role::Link), LINK_STREAM_COST);
+    let dials = stack.dials.lock().unwrap().len();
+    let mut b = TcpStream::connect(ctl).await.unwrap();
+    b.write_all(req).await.unwrap();
+    // The pin's link case (accepted/process_memory_budget.json).
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/process_memory_budget")).unwrap();
+    let case = pin["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["at"] == "link_connect")
+        .unwrap();
+    assert_eq!(case["room"], serde_json::json!(["link_stream_cost"]));
+    assert_eq!(case["held"], 1);
+    let head = String::from_utf8(read_head(&mut b).await.unwrap()).unwrap();
+    let want = case["rust"]["reply"].as_str().unwrap();
+    assert!(head.starts_with(&format!("{want}\r\n")), "{head}");
+    let reason = case["rust"]["reason"].as_str().unwrap();
+    assert_eq!(rejected(&l, "control", reason), 1.0);
+    assert_eq!(g.refused(Role::Link), 1);
+    assert_eq!(
+        stack.dials.lock().unwrap().len(),
+        dials,
+        "no dial for the refused stream"
+    );
+    assert_eq!(l.open_streams(), 1);
+    drop(a);
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while (l.open_streams() != 0 || g.used(Role::Link) != 0) && tokio::time::Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!((l.open_streams(), g.used(Role::Link)), (0, 0));
+    // The charge is back: the next stream is admitted.
+    let mut c = TcpStream::connect(ctl).await.unwrap();
+    c.write_all(req).await.unwrap();
+    assert_eq!(
+        read_head(&mut c).await.unwrap(),
+        b"HTTP/1.1 200 Connection established\r\n\r\n"
+    );
+}
+
 /// The measured per-stream overhead (PORTING.md "D12"): idle spliced
 /// streams with a tunnel side that holds no buffer. Linux only (RSS from
 /// /proc/self/statm); run by hand: `cargo test --test link --

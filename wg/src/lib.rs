@@ -23,6 +23,7 @@ pub mod config;
 pub mod edge;
 pub mod edge_listeners;
 pub mod goport;
+pub mod governor;
 pub mod link;
 pub mod link_role;
 pub mod linkdoc;

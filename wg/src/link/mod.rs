@@ -201,6 +201,8 @@ pub(crate) struct Inner {
     metrics: LinkMetrics,
     /// D24: where a recovered handler panic is counted.
     panics: OnceLock<Arc<Metrics>>,
+    /// Task M: the process-wide memory governor (unset: ungoverned).
+    governor: OnceLock<Arc<crate::governor::Governor>>,
     #[cfg(feature = "test-hooks")]
     panic_next: std::sync::atomic::AtomicBool,
 }
@@ -344,6 +346,7 @@ impl Link {
                 }),
                 metrics,
                 panics: OnceLock::new(),
+                governor: OnceLock::new(),
                 #[cfg(feature = "test-hooks")]
                 panic_next: std::sync::atomic::AtomicBool::new(false),
             }),
@@ -363,6 +366,18 @@ impl Link {
     /// tasks `link_control` / `link_data`).
     pub fn count_panics_in(&self, m: Arc<Metrics>) {
         let _ = self.inner.panics.set(m);
+    }
+
+    /// Task M: every spliced stream is charged
+    /// [`crate::governor::LINK_STREAM_COST`] with `g` before its dial
+    /// (refused: `dial` 502); set once, before the link serves.
+    pub fn set_governor(&self, g: Arc<crate::governor::Governor>) {
+        let _ = self.inner.governor.set(g);
+    }
+
+    /// The governor it charges (None: ungoverned).
+    pub fn governor(&self) -> Option<&Arc<crate::governor::Governor>> {
+        self.inner.governor.get()
     }
 
     /// Go `Reload`: applies `d` (None: no document). The stack's peers

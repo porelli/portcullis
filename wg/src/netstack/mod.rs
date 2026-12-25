@@ -208,6 +208,12 @@ pub(crate) struct Inner {
     /// The start of smoltcp's monotonic clock (`smol_now`).
     origin: std::time::Instant,
     next_port: u16,
+    /// Task M: the role's charge with the process-wide governor (None:
+    /// ungoverned, tests and the test clients): every TCP socket's
+    /// buffers + [`crate::governor::NETSTACK_SOCKET_COST`], taken in
+    /// `add_tcp` and given back in `remove_tcp` (the rest when the stack
+    /// goes).
+    lease: Option<crate::governor::Charge>,
     /// The fuzz harness's record of a manually driven netstack (test-only,
     /// `Net::manual`; None everywhere else).
     #[cfg(feature = "test-hooks")]
@@ -261,13 +267,20 @@ fn socket_key(s: &stcp::Socket<'_>) -> Option<DialKey> {
 }
 
 impl Inner {
-    /// A TCP socket counted against the cap and charged to the budget
-    /// (None when either would be exceeded).
+    /// A TCP socket counted against the cap and charged to the budget and
+    /// the governor (None when any would be exceeded: refused as at the
+    /// budget).
     pub(crate) fn add_tcp(&mut self, s: stcp::Socket<'static>) -> Option<SocketHandle> {
         let bytes = socket_bytes(&s);
         let total = self.buf_bytes.checked_add(bytes)?;
         if self.tcp_count >= self.cap || total > self.budget {
             return None;
+        }
+        if let Some(l) = self.lease.as_mut() {
+            let cost = bytes.checked_add(crate::governor::NETSTACK_SOCKET_COST)?;
+            if !l.grow(cost) {
+                return None;
+            }
         }
         self.tcp_count = self.tcp_count.saturating_add(1);
         self.buf_bytes = total;
@@ -282,6 +295,9 @@ impl Inner {
         self.sockets.remove(h);
         self.tcp_count = self.tcp_count.saturating_sub(1);
         self.buf_bytes = self.buf_bytes.saturating_sub(bytes);
+        if let Some(l) = self.lease.as_mut() {
+            l.shrink(bytes.saturating_add(crate::governor::NETSTACK_SOCKET_COST));
+        }
         if let Some([r, w]) = self.wakers.remove(&h) {
             r.into_iter().chain(w).for_each(Waker::wake);
         }
@@ -594,6 +610,18 @@ impl Net {
         mtu: u16,
         cfg: NetConfig,
     ) -> Result<Net, NetError> {
+        Net::attach_packets_governed(packets, addr, mtu, cfg, None)
+    }
+
+    /// [`Net::attach_packets`] charging every TCP socket to `lease`
+    /// (Task M).
+    pub fn attach_packets_governed(
+        packets: Packets,
+        addr: Ipv4Addr,
+        mtu: u16,
+        cfg: NetConfig,
+        lease: Option<crate::governor::Charge>,
+    ) -> Result<Net, NetError> {
         let seed = random_seed()?;
         Ok(Net::with_seed(
             packets,
@@ -602,6 +630,7 @@ impl Net {
             cfg,
             seed,
             Tripwire::new(),
+            lease,
         ))
     }
 
@@ -614,8 +643,10 @@ impl Net {
         cfg: NetConfig,
         seed: u64,
         wire: Tripwire,
+        lease: Option<crate::governor::Charge>,
     ) -> Net {
         let shared = Net::shared_with_seed(addr, mtu, cfg, seed);
+        lock(&shared.inner).lease = lease;
         let task = spawn_watched("netstack", wire, run(shared.clone(), packets));
         Net {
             shared,
@@ -661,6 +692,7 @@ impl Net {
             closing: closing::Tracker::default(),
             origin,
             next_port: EPHEMERAL_FIRST.saturating_add(start),
+            lease: None,
             #[cfg(feature = "test-hooks")]
             hook: None,
         };
@@ -772,6 +804,16 @@ impl Stack {
     /// Attaches the role's netstack to the stack's packets (once), with the
     /// stack's address and MTU.
     pub fn attach_netstack(&self, cfg: NetConfig) -> Result<(), NetError> {
+        self.attach_netstack_governed(cfg, None)
+    }
+
+    /// [`Stack::attach_netstack`] charging every TCP socket to `lease`
+    /// (Task M: the role's lease with the process-wide governor).
+    pub fn attach_netstack_governed(
+        &self,
+        cfg: NetConfig,
+        lease: Option<crate::governor::Charge>,
+    ) -> Result<(), NetError> {
         // Before the packets are taken: a refusal leaves the stack as it was.
         let seed = random_seed()?;
         let packets = self.packets().ok_or(NetError::AlreadyAttached)?;
@@ -782,6 +824,7 @@ impl Stack {
             cfg,
             seed,
             self.wire().clone(),
+            lease,
         );
         self.set_net(net).map_err(|_| NetError::AlreadyAttached)
     }
