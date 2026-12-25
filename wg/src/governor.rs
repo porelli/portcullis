@@ -144,14 +144,20 @@ pub const EDGE_FULL: usize = crate::edge::EDGE_SPLICE_BUDGET / SLOT_BYTES * EDGE
     + crate::edge::HEADER_POOL * HEADER_PERMIT_COST;
 /// The link at its 3072 dials, every one a stream.
 pub const LINK_FULL: usize = crate::netstack::LINK_TUNNEL_SOCKETS * LINK_STREAM_CHARGE;
-/// The people netstack at its 40 MiB of buffers: every socket the budget
-/// allows (`POOL_SOCKET_BYTES` each, 1280 of 2 × 16 KiB today), its
-/// buffers plus `NETSTACK_SOCKET_COST`. Derived from the socket size, so
-/// smaller buffers (more sockets in the budget) raise the per-socket
+/// The people netstack at every bound: its 40 MiB of buffers, every
+/// socket the budget allows (`POOL_SOCKET_BYTES` each, 1280 of 2 × 16 KiB
+/// today) with `NETSTACK_SOCKET_COST`, and the adaptive RX's boost budget
+/// (Task ARX: the large RXs' bytes past 16 KiB, charged apart, so the
+/// 1280 sockets fit whatever their size). Derived from the socket size,
+/// so smaller buffers (more sockets in the budget) raise the per-socket
 /// charges counted here.
 pub const PEOPLE_FULL: usize = crate::netstack::PEOPLE_BUFFER_BUDGET
     + crate::netstack::PEOPLE_BUFFER_BUDGET / crate::netstack::POOL_SOCKET_BYTES
-        * NETSTACK_SOCKET_COST;
+        * NETSTACK_SOCKET_COST
+    + crate::netstack::PEOPLE_RX_BOOST_BUDGET;
+/// The large people RXs the boost budget holds at once (170).
+pub const PEOPLE_BOOSTED: usize =
+    crate::netstack::PEOPLE_RX_BOOST_BUDGET / crate::netstack::PEOPLE_RX_BOOST;
 /// The people sockets the buffer budget allows.
 const PEOPLE_SOCKETS: usize =
     crate::netstack::PEOPLE_BUFFER_BUDGET / crate::netstack::POOL_SOCKET_BYTES;
@@ -177,6 +183,26 @@ const _: () = assert!(
 // And beside another role holding half the pool, the pool has room for it.
 const _: () = assert!(
     POOL / 2 + PROVIDER_CAP_SESSIONS * EDGE_SESSION_CHARGE <= POOL + EDGE_FLOOR - EDGE_RESERVE
+);
+// The adaptive people RX (Task ARX), its worst case: every people socket
+// the budget allows (1280) with PEOPLE_BOOSTED (170) of them large is
+// within PEOPLE_FULL, whose fit beside the other floors is asserted above
+// (49.25 MiB of the people floor + pool's 78.375 MiB). Past the boost
+// budget a socket is made at 16 KiB, so no mix of sizes passes it.
+const _: () = assert!(
+    PEOPLE_SOCKETS * (crate::netstack::POOL_SOCKET_BYTES + NETSTACK_SOCKET_COST)
+        + PEOPLE_BOOSTED * crate::netstack::PEOPLE_RX_BOOST
+        <= PEOPLE_FULL
+);
+// Clear margin for the people role alone: at least 16 MiB under its floor
+// + the pool.
+const _: () = assert!(PEOPLE_FULL + 16 * MIB <= PEOPLE_FLOOR + POOL);
+// And the people role at every bound, boost included, still leaves the
+// pool room for one edge provider at Go's per-provider cap (the boost
+// budget is 8 MiB of at most 20.4 for this).
+const _: () = assert!(
+    PEOPLE_FULL - PEOPLE_FLOOR + PROVIDER_CAP_SESSIONS * EDGE_SESSION_CHARGE
+        <= POOL + EDGE_FLOOR - EDGE_RESERVE
 );
 
 /// A role the governor charges.
@@ -437,6 +463,23 @@ impl Governor {
             .is_some_and(|l| l.plan(r, tenant, n, false).is_some())
     }
 
+    /// [`Governor::would_fit`], and the pool at most half taken with it
+    /// (no pressure, the fairness rule's threshold): the adaptive people
+    /// RX's headroom (Task ARX). Changes and counts nothing.
+    pub fn would_fit_at_ease(&self, r: Role, n: usize) -> bool {
+        self.lock().is_some_and(|l| {
+            let i = r.index();
+            let (Some(p), Some(rl)) = (l.plan(r, None, n, false), l.roles.get(i)) else {
+                return false;
+            };
+            rl.rest_used
+                .checked_add(p.rest)
+                .and_then(|after| l.over(i, after).checked_sub(l.over(i, rl.rest_used)))
+                .and_then(|grows| l.pool_used().checked_add(grows))
+                .is_some_and(|used| used <= l.cfg.pool / 2)
+        })
+    }
+
     /// An empty charge of `r` that grows and shrinks (a netstack's lease).
     pub fn lease(self: &Arc<Self>, r: Role) -> Charge {
         Charge {
@@ -563,6 +606,12 @@ impl Charge {
     /// counts nothing.
     pub fn would_fit(&self, n: usize) -> bool {
         self.gov.would_fit(self.role, self.tenant.as_ref(), n)
+    }
+
+    /// [`Governor::would_fit_at_ease`] for this charge's role (a lease:
+    /// no tenant).
+    pub fn would_fit_at_ease(&self, n: usize) -> bool {
+        self.tenant.is_none() && self.gov.would_fit_at_ease(self.role, n)
     }
 
     /// Gives `n` of its bytes back (outside the reserve first).
@@ -795,6 +844,33 @@ mod tests {
         assert_eq!(g.used(Role::Link), 50);
         drop(over);
         assert_eq!(g.used(Role::Link), 0);
+    }
+
+    // Task ARX: "headroom" for the adaptive people RX is a charge that
+    // fits and leaves the pool at most half taken (no pressure).
+    #[test]
+    fn would_fit_at_ease_is_within_half_the_pool() {
+        let g = small();
+        let mut lease = g.lease(Role::People);
+        assert!(
+            lease.would_fit_at_ease(100 + 200),
+            "the floor + half the pool"
+        );
+        assert!(!lease.would_fit_at_ease(100 + 201));
+        assert!(lease.grow(100 + 150));
+        assert!(lease.would_fit_at_ease(50));
+        assert!(!lease.would_fit_at_ease(51), "past half the pool");
+        assert!(lease.would_fit(51), "while it still fits");
+        let link = g.charge(Role::Link, None, 100, false).unwrap();
+        assert!(
+            lease.would_fit_at_ease(50),
+            "another role's floor isn't pool"
+        );
+        let more = g.charge(Role::Link, None, 1, false).unwrap();
+        assert!(!lease.would_fit_at_ease(50), "nor are its pool bytes ours");
+        assert_eq!(g.used(Role::People), 250);
+        assert_eq!(g.refused(Role::People), 0);
+        drop((link, more, lease));
     }
 
     #[test]

@@ -519,7 +519,13 @@ async fn serve_roles_share_one_governor() {
             "{scrape}"
         );
     }
-    assert!(scrape.contains(&format!("wg_governor_bytes{{role=\"people\"}} {people}\n")));
+    // Parsed: Go's exposition writes 7 digits and more as 1.990632e+06
+    // (the people pools at the adaptive RX's large size pass 10^6).
+    let shown = scrape
+        .lines()
+        .find_map(|l| l.strip_prefix("wg_governor_bytes{role=\"people\"} "))
+        .and_then(|v| v.parse::<f64>().ok());
+    assert_eq!(shown, Some(people as f64), "{scrape}");
     assert!(scrape.contains("# TYPE wg_governor_shared_bytes gauge\nwg_governor_shared_bytes "));
     // A rebuilt people stack charges the same governor; the old one's
     // charge went back with it.

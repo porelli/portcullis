@@ -26,7 +26,7 @@ use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::Notify;
 
-use super::pool::{new_socket, Pool};
+use super::pool::Pool;
 use super::{lock, Dial, DialKey, NetError, Shared};
 
 /// Why a dial failed (Go: the context's deadline, a refusal, or the stack
@@ -475,9 +475,9 @@ pub(crate) async fn dial(
         }
         let port = g.ephemeral_port().ok_or(DialError::Refused)?;
         let size = g.dial_buffer;
-        let h = g
-            .add_tcp(new_socket(size, size))
-            .ok_or(DialError::Refused)?;
+        // The adaptive RX (Task ARX): a people dial's RX is large while
+        // there is room, as an accepted socket's; a link dial's is fixed.
+        let h = g.new_tcp(size, size, true).ok_or(DialError::Refused)?;
         let remote = IpEndpoint::new((*to.ip()).into(), to.port());
         let local = IpListenEndpoint {
             addr: Some(sh.addr.into()),

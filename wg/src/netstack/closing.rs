@@ -23,8 +23,10 @@
 //! the same poll) nothing is known and every segment goes to smoltcp. The
 //! orphan has no reader, so nothing it acknowledges is ever delivered.
 //! smoltcp advertises unscaled windows for every buffer here (its window
-//! shift is log2(receive capacity) − 16, 0 up to 64 KiB, `RX_BUFFER` and
-//! the dial buffers are smaller).
+//! shift is `bits(receive capacity) − 16`, 0 up to 65 535 bytes and 1 from
+//! 65 536: `RX_BUFFER`, the dial buffers and the people role's large RX,
+//! `PEOPLE_RX_LARGE` = 64 KiB − 1, all stay at 0; a larger buffer would
+//! need the shift applied to the window read here).
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;

@@ -49,6 +49,8 @@ const CLIENT_CAP: NetConfig = NetConfig {
     buffer_budget: 256 * 32 * KIB,
     dial_buffer: 16 * KIB,
     per_source: None,
+    rx_boost: 0,
+    rx_boost_budget: 0,
 };
 
 /// A test config: `n` sockets, a budget of `n` × 32 KiB, 16 KiB dials,
@@ -59,6 +61,8 @@ fn cap_only(n: usize) -> NetConfig {
         buffer_budget: n * 32 * KIB,
         dial_buffer: 16 * KIB,
         per_source: None,
+        rx_boost: 0,
+        rx_boost_budget: 0,
     }
 }
 
@@ -522,6 +526,8 @@ async fn buffer_budget_refuses_dials() {
             buffer_budget: 4 * 32 * KIB,
             dial_buffer: 16 * KIB,
             per_source: None,
+            rx_boost: 0,
+            rx_boost_budget: 0,
         },
     );
     let mut held = Vec::new();
@@ -2925,6 +2931,116 @@ async fn surface_matches_go_link() {
     surface("link").await;
 }
 
+/// The window field and the window-scale option (None: absent) of a TCP
+/// header.
+fn window_of(t: &[u8]) -> (u16, Option<u8>) {
+    let win = u16::from_be_bytes([t[14], t[15]]);
+    let hl = usize::from(t[12] >> 4) * 4;
+    let mut i = 20;
+    let mut ws = None;
+    while i < hl {
+        match t[i] {
+            0 => break,
+            1 => i += 1,
+            kind => {
+                let len = usize::from(t[i + 1]).max(2);
+                if kind == 3 {
+                    ws = Some(t[i + 2]);
+                }
+                i += len;
+            }
+        }
+    }
+    (win, ws)
+}
+
+/// A handshake from a peer offering window scaling (shift 7, as Linux)
+/// and 1000 bytes it sends unread: (the SYN-ACK's window and scale, the
+/// window of the data's ACK).
+async fn windows_seen(r: &mut Raw, sport: u16) -> ((u16, Option<u8>), u16) {
+    let own = r.net.address();
+    let src = ip("10.213.0.5");
+    r.send(pk::syn_wscale(src, own, sport, 443, 1000, 7)).await;
+    let sa = r
+        .expect(
+            &pk::tcp_key(own, 443, sport),
+            "tcp SA",
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("no SYN-ACK");
+    let syn_ack = window_of(th(&sa));
+    let next = seq_of(&sa).wrapping_add(1);
+    r.send(pk::tcp(src, own, sport, 443, pk::ACK, 1001, next, false))
+        .await;
+    r.send(pk::tcp_data(
+        src,
+        own,
+        sport,
+        443,
+        pk::PSH | pk::ACK,
+        1001,
+        next,
+        &[7u8; 1000],
+    ))
+    .await;
+    let ack = r
+        .expect(
+            &pk::tcp_key(own, 443, sport),
+            "tcp A",
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("no ACK of the data");
+    (syn_ack, window_of(th(&ack)).0)
+}
+
+// Task ARX (user ruling (c), 2026-12-25): with room, an accepted people
+// socket has the large receive buffer (64 KiB − 1): its SYN-ACK
+// advertises 65535 with window shift 0 to a peer that offers scaling (so
+// every window it sends is unscaled, as closing.rs reads them), and with
+// 1000 bytes unread its ACK still advertises 64535. Without room for the
+// large buffer the socket has 16 KiB, as before.
+#[tokio::test]
+async fn people_rx_window_reaches_64_kib() {
+    let mut r = raw("10.213.0.1", 1280, NetConfig::people(1024));
+    let _ln = r.net.listen_tcp(443).unwrap();
+    let (syn_ack, ack) = windows_seen(&mut r, 40000).await;
+    assert_eq!(syn_ack, (65535, Some(0)), "the large RX's SYN-ACK");
+    assert_eq!(ack, 65535 - 1000, "the large RX's window, unscaled");
+
+    // A governor with room for two sockets at 16 KiB, less than one large.
+    use wg::governor::{Config, Governor, Role, NETSTACK_SOCKET_COST};
+    let small = 2 * 16 * KIB + NETSTACK_SOCKET_COST;
+    let g = Governor::with_config(Config {
+        floors: [0, 2 * small, 0],
+        reserves: [0; 3],
+        pool: 0,
+        share: 0,
+    });
+    let (to_net, rx) = mpsc::channel(1024);
+    let (tx, from_net) = mpsc::channel(1024);
+    let net = Net::attach_packets_governed(
+        Packets { rx: rx.into(), tx },
+        ip("10.213.0.1"),
+        1280,
+        NetConfig::people(1024),
+        g.lease(Role::People),
+    )
+    .unwrap();
+    let mut r = Raw {
+        net: Arc::new(net),
+        to_net,
+        from_net,
+    };
+    let _ln = r.net.listen_tcp(443).unwrap();
+    assert_eq!(g.used(Role::People), 2 * small, "two 16 KiB listeners");
+    let (syn_ack, ack) = windows_seen(&mut r, 40001).await;
+    assert_eq!(syn_ack, (16384, Some(0)), "the 16 KiB RX's SYN-ACK");
+    assert_eq!(ack, 16384 - 1000);
+    assert_eq!(g.refused(Role::People), 0);
+}
+
 /// The Go generator's packet builders and classifier
 /// (wg/internal/tunnel/oracle_test.go), byte for byte.
 mod pk {
@@ -3072,6 +3188,26 @@ mod pk {
         let c = csum(&t, pseudo(src, dst, 6, t.len()));
         t[16..18].copy_from_slice(&c.to_be_bytes());
         t
+    }
+
+    /// A SYN with the MSS and a window-scale option of `shift` (not one
+    /// of the Go generator's builders: the adaptive RX's window test).
+    pub fn syn_wscale(
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        sp: u16,
+        dp: u16,
+        seq: u32,
+        shift: u8,
+    ) -> Vec<u8> {
+        let mut t = tcp_segment(src, dst, sp, dp, SYN, seq, 0, true);
+        t.extend_from_slice(&[1, 3, 3, shift]);
+        t[12] = ((t.len() / 4) as u8) << 4;
+        t[16] = 0;
+        t[17] = 0;
+        let c = csum(&t, pseudo(src, dst, 6, t.len()));
+        t[16..18].copy_from_slice(&c.to_be_bytes());
+        ipv4(src, dst, 6, 1, 0, 64, &[], &t)
     }
 
     #[allow(clippy::too_many_arguments)]

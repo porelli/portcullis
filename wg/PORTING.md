@@ -915,18 +915,123 @@ made it fit are in "Edge memory", *Task M trims*.
     boxed `read_header` frame (1 472 B, rounded to 1 536).
   - Each role alone at every one of its own bounds fits in its floor + the
     pool: `LINK_FULL` = 3 072 × 24 000 B = 70.31 MiB ≤ 70.375;
-    `PEOPLE_FULL` = 40 MiB + 1 280 sockets × 1 024 B = 41.25 MiB ≤ 78.375
-    (the socket count = the budget / `netstack::POOL_SOCKET_BYTES`, so
+    `PEOPLE_FULL` = 40 MiB + 1 280 sockets × 1 024 B + the adaptive RX's
+    8 MiB boost budget = 49.25 MiB ≤ 78.375 (41.25 MiB before Task ARX;
+    the socket count = the budget / `netstack::POOL_SOCKET_BYTES`, so
     smaller buffers raise it; a compile-time assert holds that count's
     buffers within the budget);
     `EDGE_FULL` = 2 816 sessions × 18 816 B + 2 048 × 5 632 B + 1 024 ×
     5 632 B = 67.03 MiB ≤ 83.875. All three at once (178.6 MiB of
     charges) don't: that is what it refuses.
+- **Adaptive people RX (Task ARX, user ruling (c), 2026-12-25).** The
+  people netstack's receive buffer adapts to the room left: a socket's
+  RX is `PEOPLE_RX_LARGE` (64 KiB − 1 = 65 535 B) when there is room,
+  16 KiB under pressure; its TX stays 16 KiB; link and edge don't adapt
+  (link dials stay `LINK_DIAL_BUFFER` 8 KiB: `NetConfig::link` has no
+  boost). Why: CI wg-replay's bulk up through the people netstack was
+  37–39 % of Go's at 16 KiB (floor 50 %); the 64/64 KiB experiment
+  (51738817636) reached 60 %.
+  - *The rule.* The size is decided once, where the socket is made
+    (`netstack::Inner::new_tcp`: the listen pool's refill in
+    `Pool::upkeep`, so an accepted connection keeps its listener's size,
+    and a dial): large when the cap, the 40 MiB buffer budget and the
+    boost budget take the large socket now and the governor is at ease
+    with it (`Charge::would_fit_at_ease`: it fits and the shared pool
+    stays at most half taken, the fairness rule's pressure threshold;
+    checked, nothing counted), else 16 KiB; when 16 KiB doesn't fit
+    either, the existing refusal, unchanged (the buffer budget's, or the
+    governor's, counted only for an admission as before). smoltcp fixes
+    the buffers at `tcp::Socket::new`, so a live socket is never resized.
+  - *Charging.* Every byte at its actual size: the 16 KiB RX + 16 KiB TX
+    of every socket to `PEOPLE_BUFFER_BUDGET` (unchanged), a large RX's
+    other `PEOPLE_RX_BOOST` = 49 151 B to the separate
+    `PEOPLE_RX_BOOST_BUDGET` (8 MiB), the whole socket (81 919 B +
+    `NETSTACK_SOCKET_COST`) to the governor's people lease;
+    `remove_tcp` gives back exactly what was taken, once (`boosted`
+    holds the large sockets' handles: the handle leaves it there and
+    nowhere else).
+  - *Capacity.* Large sockets never take the 16 KiB sockets' capacity:
+    the base budget still allows 1 280 sockets (40 MiB / 32 KiB) whatever
+    their size, the socket cap, `ESTABLISHED_PER_SOURCE`, the half-open
+    limits and `pending_limit` (the base budget's quarter / 32 KiB, 320,
+    or the cap's quarter) are unchanged. Listening sockets made large wait
+    charged at that size: at most `POOL` (8) per open port and
+    `pending_limit` in all, within the boost budget; under pressure they
+    come up at 16 KiB. Once the governor's pool is more than half taken
+    every new people socket is 16 KiB (the brief's first rule, large
+    whenever the lease fits, cut the people sessions of the local
+    `SAT_MODE=all` run from 394 to 154: large sockets spent the bytes of
+    the small ones). Large sockets made before the pressure keep their
+    bytes until they close (at most 170, the boost budget), so under
+    simultaneous saturation the people role can still hold up to the
+    boost budget's worth of 16 KiB sockets fewer than before while they
+    live (*Saturation* below; that is why the boost budget is 8 MiB, not
+    16).
+  - *The window.* smoltcp's window shift is `bits(capacity) − 16`: 0 up
+    to 65 535 B, 1 at 65 536. At 65 535 the shift stays 0 even to a peer
+    offering window scaling, so every advertised window is the raw
+    16-bit field `closing.rs` reads (R7's reset of data after a full
+    close unchanged) and it reaches 65 535
+    (`tests/netstack.rs::people_rx_window_reaches_64_kib`: the SYN-ACK
+    advertises 65 535 with wscale 0, an ACK with 1 000 bytes unread
+    64 535; 16 384 at 16 KiB under pressure). A const assert keeps
+    `PEOPLE_RX_LARGE` < 65 536.
+  - *Worst case* (const asserts in `governor.rs`): 1 280 sockets × (32 KiB
+    + 1 024 B) + 170 (`PEOPLE_BOOSTED` = 8 MiB / 49 151 B) × 49 151 B =
+    49.22 MiB ≤ `PEOPLE_FULL` 49.25 MiB ≤ `PEOPLE_FLOOR` + `POOL`
+    78.375 MiB, with at least 16 MiB to spare (29.1 MiB); and the people
+    role at `PEOPLE_FULL` still leaves the pool room for one edge
+    provider at Go's per-provider cap (33.25 MiB of pool + 1 024 × 18 816
+    B = 51.6 MiB ≤ the pool + the edge's free floor, 64.0 MiB; above a
+    20.4 MiB boost budget that assert fails). 128 MiB, `GOVERNOR_BUDGET`
+    and the floors are unchanged.
+  - *Boost size.* 8 MiB: 170 large windows at once, far more than the
+    concurrent bulk transfers the window is for, and half the worst-case
+    displacement of 16 KiB sockets under simultaneous saturation of a
+    16 MiB budget (both fit the asserts above).
+  - *Saturation* (local, Docker Desktop arm64, `wg-replay.sh
+    saturation`, `SAT_MODE=all` under `--memory 128m`; CI x86 is the
+    authority): every run `oom_kill 0`, PASS, every role still serving
+    and every charge back.
+
+    | code | memory.peak (MiB) | people sessions admitted (443 + 80) | link streams | people governor refusals |
+    |---|---|---|---|---|
+    | base (1e0afbab), 2 runs | 77.26, 77.30 | 394, 307 | 438, 439 | 0, 711 |
+    | large whenever the lease fits, 16 MiB | 72.23 | 154 | 286 | 1 983 |
+    | at ease only, 16 MiB, 2 runs | 68.63, 69.24 | 234, 240 | 320, 349 | 1 473, 1 599 |
+    | at ease only, 8 MiB (shipped) | 70.74 | 234 | 357 | 1 254 |
+
+    Under all three roles at once the people role now reaches the
+    governor's pool before its own 40 MiB (45.2–45.4 MiB charged at the
+    peak against 43.2), so fewer of its sessions are admitted; Go has no
+    bound there at all (OOM-killed).
+  - *Go:* gVisor's TCP receive buffer starts at 1 MiB and auto-tunes
+    (tcp/protocol.go:50 `DefaultReceiveBufferSize` 1 MiB, :53
+    `MaxBufferSize` 4 MiB, :587 `moderateReceiveBuffer: true`;
+    wireguard-go's netstack only turns SACK on) with window scaling; it
+    has no budget. Rust's large RX is still far smaller, so
+    this is no deny-side change (same caps; the only fallback is the
+    size) and no allow-side one.
+  - *Tests:* `netstack::adaptive_rx` (the sizes; the pool large and
+    charged at its size with headroom; under pressure 16 KiB, then the
+    existing refusal; the boost budget running out at 170, 16 KiB
+    sockets up to 1 280, the 1 281st refused at the buffer budget,
+    five large freed giving back exactly their bytes, the next one 16 KiB
+    while the people role holds more than half the pool and, 350 small
+    ones freed, the next five large again; the governor's pressure
+    keeping new sockets small; the pending limit unchanged; link never
+    adapts), `governor::tests::would_fit_at_ease_is_within_half_the_pool`,
+    `tests/governor.rs::a_people_dial_adapts_its_receive_buffer`, the
+    window test above, and the pin's `people_rx_boost` /
+    `people_rx_boost_budget` constants and its
+    `people_alone_40_mib_and_its_rx_boost` case (1 280 sockets + 170
+    boosts on the production governor, never refused).
 - **Charge points** (each before the item is used; a `Charge` gives it
   back on drop — every exit path, an unwind and a dropped future
   included):
-  - netstack (people and link): `netstack::Inner::add_tcp`, the single
-    chokepoint every dial and accept goes through, grows the stack's lease
+  - netstack (people and link): `netstack::Inner::new_tcp` →
+    `add_tcp_sized`, the single chokepoint every dial and accept goes
+    through (Task ARX: it also picks the people RX size), grows the stack's lease
     (`Governor::lease(role)`, held by the stack, given to
     `Net::attach_packets_governed` / `Stack::attach_netstack_governed`) by
     the socket's buffers + `NETSTACK_SOCKET_COST` after the stack's own
@@ -3409,13 +3514,24 @@ The bulk-up miss is the people netstack's receive window: a measurement
 run with the people buffers at 64 KiB each way (51738817636, never
 merged) gave Rust 78.6 MB/s against Go's 129.8 (60 %, the floor held)
 with bulk down unchanged, at the cost of the socket count in the 40 MiB
-budget (1280 at 16 + 16 KiB, 320 at 64 + 64). Which trade to take is
-the user's decision (reported to the controller); until then the
-buffers stay at W6's 16 KiB and the miss stands.
+budget (1280 at 16 + 16 KiB, 320 at 64 + 64). The user ruled (c)
+(2026-12-25): the people RX adapts, 64 KiB − 1 with headroom and 16 KiB
+under pressure, the TX stays 16 KiB, the 1280 sockets kept ("Memory
+governor (Task M)", *Adaptive people RX*). The CI numbers with it go
+here after its CI run.
 
 Earlier, local (Docker Desktop arm64, a VM, not the reference, before
 the governor): Rust bulk up 89–91 MB/s against Go's 386–392, the same
 OOM kill of Go at 128m.
+
+Adaptive RX, local (Docker Desktop arm64, a VM, not the reference;
+2026-12-25, `perf.py`, one run each but two for ARX; the bulk-up floor
+still missed locally, where Go runs far faster than on CI's x86):
+
+| build | bulk up Rust / Go (MB/s) | bulk down | 8 streams | p99 (ms) | hs/s | peak RSS (MiB) |
+|---|---|---|---|---|---|---|
+| base (16 KiB RX) | 105.2 / 408.0 (26 %) | 80.0 | 75.0 | 0.42 | 233 | 15.4 |
+| adaptive RX | 161.3–184.0 / 403.3–417.6 (39–46 %) | 76.1–79.9 | 72.4–73.3 | 0.43–0.44 | 227–242 | 15.6 |
 
 Go's wg was OOM-killed at 128m in every run (exit 137, the engine's
 `oom` event), so the floors Go has no value for (p99, edge admitted,

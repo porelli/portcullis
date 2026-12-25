@@ -432,6 +432,8 @@ fn netcfg() -> NetConfig {
         buffer_budget: 1 << 30,
         dial_buffer: 16 * 1024,
         per_source: None,
+        rx_boost: 0,
+        rx_boost_budget: 0,
     }
 }
 

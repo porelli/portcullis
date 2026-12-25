@@ -20,8 +20,10 @@
     "header_stage_cost": 5632,
     "header_permit_cost": 5632,
     "link_full": 73728000,
-    "people_full": 43253760,
-    "edge_full": 70287360
+    "people_full": 51642368,
+    "edge_full": 70287360,
+    "people_rx_boost": 49151,
+    "people_rx_boost_budget": 8388608
   },
   "cases": [
     {
@@ -102,6 +104,14 @@
       "at": "alone",
       "role": "people",
       "items": [[1280, "people_socket"]],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    },
+    {
+      "name": "people_alone_40_mib_and_its_rx_boost",
+      "at": "alone",
+      "role": "people",
+      "items": [[1280, "people_socket"], [170, "people_rx_boost"]],
       "go": {"outcome": "admit"},
       "rust": {"outcome": "admit"}
     },

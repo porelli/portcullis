@@ -193,6 +193,20 @@ struct Loose {
 }
 
 fn loose(lease: Charge) -> Loose {
+    loose_with(
+        lease,
+        NetConfig {
+            tcp_sockets: 1000,
+            buffer_budget: 1 << 30,
+            dial_buffer: wg::netstack::LINK_DIAL_BUFFER,
+            per_source: None,
+            rx_boost: 0,
+            rx_boost_budget: 0,
+        },
+    )
+}
+
+fn loose_with(lease: Charge, cfg: NetConfig) -> Loose {
     let (in_tx, in_rx) = mpsc::channel(64);
     let (out_tx, out_rx) = mpsc::channel(64);
     let net = Net::attach_packets_governed(
@@ -202,12 +216,7 @@ fn loose(lease: Charge) -> Loose {
         },
         Ipv4Addr::new(10, 214, 0, 1),
         1380,
-        NetConfig {
-            tcp_sockets: 1000,
-            buffer_budget: 1 << 30,
-            dial_buffer: wg::netstack::LINK_DIAL_BUFFER,
-            per_source: None,
-        },
+        cfg,
         lease,
     )
     .unwrap();
@@ -301,6 +310,11 @@ fn the_pin_holds_the_governor_constants() {
         ("link_full", LINK_FULL),
         ("people_full", PEOPLE_FULL),
         ("edge_full", EDGE_FULL),
+        ("people_rx_boost", wg::netstack::PEOPLE_RX_BOOST),
+        (
+            "people_rx_boost_budget",
+            wg::netstack::PEOPLE_RX_BOOST_BUDGET,
+        ),
     ] {
         assert_eq!(
             k[name].as_u64(),
@@ -310,7 +324,7 @@ fn the_pin_holds_the_governor_constants() {
     }
     assert_eq!(
         k.as_object().unwrap().len(),
-        20,
+        22,
         "every pinned constant is checked"
     );
 }
@@ -372,6 +386,8 @@ fn alone_case(c: &Value) {
         let tenants = item.get(3).and_then(Value::as_u64).unwrap_or(1) as usize;
         let bytes = match what {
             "people_socket" => 2 * 16 * 1024 + NETSTACK_SOCKET_COST,
+            // A large RX's bytes past 16 KiB (Task ARX).
+            "people_rx_boost" => wg::netstack::PEOPLE_RX_BOOST,
             "link_stream" => LINK_STREAM_CHARGE,
             other => cost(other),
         };
@@ -426,4 +442,63 @@ async fn a_poisoned_governor_refuses_netstack_admission() {
     assert_eq!(e, DialError::Refused);
     assert!(t.elapsed() < Duration::from_secs(1), "refused at once");
     assert_eq!(g.refused(Role::Link), 1);
+}
+
+// ------------------------------------------- the adaptive people RX (ARX)
+
+/// A people dial held until the governor saw its socket: (the bytes
+/// charged, the dial's error when it ended at once).
+async fn people_dial_charge(g: &Arc<Governor>) -> (usize, Option<DialError>) {
+    let l = loose_with(g.lease(Role::People), NetConfig::people(1024));
+    let n = l.net.clone();
+    let task = tokio::spawn(async move {
+        n.dial_tcp(
+            SocketAddrV4::new(Ipv4Addr::new(10, 214, 0, 10), 9000),
+            Duration::from_secs(30),
+        )
+        .await
+    });
+    let end = tokio::time::Instant::now() + Duration::from_millis(500);
+    while g.used(Role::People) == 0 && !task.is_finished() && tokio::time::Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let used = g.used(Role::People);
+    let err = if task.is_finished() {
+        task.await.unwrap().err()
+    } else {
+        task.abort();
+        let _ = task.await;
+        None
+    };
+    drop(l);
+    (used, err)
+}
+
+// Task ARX (user ruling (c)): a people dial's socket is sized when it is
+// made, as an accepted one: with room its RX is the large one (64 KiB − 1)
+// and it is charged that and its 16 KiB TX; with room for 16 KiB each way
+// only it is made at 16 KiB (no refusal counted); without that the dial is
+// refused at once through the usual path.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_people_dial_adapts_its_receive_buffer() {
+    use wg::netstack::PEOPLE_RX_LARGE;
+    let large = PEOPLE_RX_LARGE + 16 * 1024 + NETSTACK_SOCKET_COST;
+    let small = 2 * 16 * 1024 + NETSTACK_SOCKET_COST;
+    let g = Governor::new();
+    assert_eq!(people_dial_charge(&g).await, (large, None), "with headroom");
+    assert_eq!(g.used(Role::People), 0, "given back");
+    let g = only(Role::People, large - 1);
+    assert_eq!(
+        people_dial_charge(&g).await,
+        (small, None),
+        "under pressure"
+    );
+    assert_eq!(g.refused(Role::People), 0, "the fallback is no refusal");
+    let g = only(Role::People, small - 1);
+    assert_eq!(
+        people_dial_charge(&g).await,
+        (0, Some(DialError::Refused)),
+        "no room for 16 KiB"
+    );
+    assert_eq!(g.refused(Role::People), 1);
 }

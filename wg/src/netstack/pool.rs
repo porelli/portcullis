@@ -164,13 +164,19 @@ impl Pool {
             if !counted && !inner.fits_tcp(POOL_SOCKET_BYTES) {
                 break;
             }
-            let mut s = new_socket(RX_BUFFER, TX_BUFFER);
-            if s.listen(ep).is_err() {
-                break;
-            }
-            let Some(h) = inner.add_tcp_as(s, counted) else {
+            // Sized now, for the connection it becomes (Task ARX): the
+            // large RX while the boost budget and the governor have room,
+            // else 16 KiB. A large listener waiting is charged its size;
+            // they are at most `POOL` per port and `pending_limit` in all
+            // (the base budget's quarter, as before), and under pressure
+            // new ones come up at 16 KiB.
+            let Some(h) = inner.new_tcp(RX_BUFFER, TX_BUFFER, counted) else {
                 break;
             };
+            if inner.sockets.get_mut::<tcp::Socket>(h).listen(ep).is_err() {
+                inner.remove_tcp(h);
+                break;
+            }
             self.pending.push((h, None));
             listening = listening.saturating_add(1);
         }
