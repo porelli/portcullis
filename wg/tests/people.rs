@@ -208,6 +208,38 @@ fn test_load_key() {
     );
 }
 
+/// Go `loadLinkKey` (B-m2: now through the people key's zeroed reader and
+/// decoder; the same answers as before).
+#[test]
+fn test_load_link_key() {
+    use wg::link_role::load_link_key;
+    let dir = TempDir::new("loadlinkkey");
+    let p = dir.0.join("link.key");
+    std::fs::write(&p, b" \n").unwrap();
+    assert_eq!(
+        load_link_key(&p).unwrap_err(),
+        "link: no key (run ./portcullis link init)"
+    );
+    let k = tunnel::generate_key().unwrap();
+    let ks = tunnel::key_string(&k);
+    let (h, t) = ks.split_at(20);
+    std::fs::write(&p, format!("\u{a0}{h}\r\n{t}\n")).unwrap();
+    assert_eq!(*load_link_key(&p).unwrap(), *k);
+    for bad in [&b"garbage\n"[..], b"\xff\xfe", b"AAAA"] {
+        std::fs::write(&p, bad).unwrap();
+        assert_eq!(
+            load_link_key(&p).unwrap_err(),
+            "link: the key file holds no WireGuard key"
+        );
+    }
+    for gone in [dir.0.join("none"), dir.0.clone()] {
+        assert_eq!(
+            load_link_key(&gone).unwrap_err(),
+            "link: the key file is unreadable"
+        );
+    }
+}
+
 /// Go `TestPeersDroppedAtValidUntil`: past valid_until every peer is
 /// removed and the role says why, although no peer expired.
 #[tokio::test]

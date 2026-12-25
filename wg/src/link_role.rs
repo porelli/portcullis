@@ -85,19 +85,16 @@ impl LinkConfig {
 }
 
 /// Go `loadLinkKey`: the role's WireGuard key; an empty file is an error
-/// here (`WG_LINK=on` without `./portcullis link init`).
+/// here (`WG_LINK=on` without `./portcullis link init`). The file's bytes
+/// and the decoded key live only in zeroed buffers (as `people::load_key`).
 pub fn load_link_key(path: &std::path::Path) -> Result<Zeroizing<[u8; 32]>, String> {
-    let b = Zeroizing::new(
-        std::fs::read(path).map_err(|_| "link: the key file is unreadable".to_string())?,
-    );
+    let b = crate::people::read_secret(path)
+        .map_err(|()| "link: the key file is unreadable".to_string())?;
     let s = gocompat::strings::trim_space(&b);
     if s.is_empty() {
         return Err("link: no key (run ./portcullis link init)".to_string());
     }
-    std::str::from_utf8(s)
-        .ok()
-        .and_then(|s| crate::vpndoc::parse_key(s).ok())
-        .map(Zeroizing::new)
+    crate::people::decode_secret_key(s)
         .ok_or_else(|| "link: the key file holds no WireGuard key".to_string())
 }
 

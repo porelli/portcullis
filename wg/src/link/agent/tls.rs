@@ -77,7 +77,8 @@ fn pem_blocks(mut data: &[u8]) -> Vec<gocompat::pem::Block> {
 /// parsers accept (an RSA or P-521 key: refused, deny side).
 fn load_key(der: &[u8]) -> Option<Arc<dyn rustls::sign::SigningKey>> {
     let p = pkcs8::parse(der);
-    let key = match p {
+    // The DER copy rustls parses is zeroed once it has (PORTING "Key file").
+    let key = Zeroizing::new(match p {
         pkcs8::Parsed::P256(_) | pkcs8::Parsed::OtherKey => {
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.to_vec()))
         }
@@ -87,8 +88,9 @@ fn load_key(der: &[u8]) -> Option<Arc<dyn rustls::sign::SigningKey>> {
             }
             pkcs8::Parsed::Invalid => return None,
         },
-    };
+    });
     let k = rustls::crypto::ring::sign::any_supported_type(&key).ok()?;
+    drop(key);
     // pkcs8's OtherKey covers RSA envelopes whose PKCS#1 Go may refuse.
     (k.algorithm() != rustls::SignatureAlgorithm::RSA).then_some(k)
 }

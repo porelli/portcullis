@@ -71,23 +71,31 @@ pub fn load_key(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
     if s.is_empty() {
         return Ok(None);
     }
+    decode_secret_key(s)
+        .map(Some)
+        .ok_or_else(|| NO_KEY.to_string())
+}
+
+/// vpndoc's strict standard base64 of exactly 32 bytes (Go `ParseKey`),
+/// decoded into a zeroed buffer and copied straight into a zeroed key.
+pub(crate) fn decode_secret_key(s: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
     let d = Zeroizing::new(
         gocompat::base64::Encoding::STD
             .strict()
             .decode_string(s)
-            .map_err(|_| NO_KEY.to_string())?,
+            .ok()?,
     );
     let mut k = Zeroizing::new([0u8; 32]);
     if d.len() != k.len() {
-        return Err(NO_KEY.to_string());
+        return None;
     }
     k.copy_from_slice(&d);
-    Ok(Some(k))
+    Some(k)
 }
 
 /// The whole file in a zeroed buffer that grows by copying (the old one
 /// zeroed on drop), never by `Vec`'s own reallocation.
-fn read_secret(path: &Path) -> Result<Zeroizing<Vec<u8>>, ()> {
+pub(crate) fn read_secret(path: &Path) -> Result<Zeroizing<Vec<u8>>, ()> {
     let mut f = File::open(path).map_err(|_| ())?;
     let mut buf = Zeroizing::new(vec![0u8; 256]);
     let mut n = 0usize;

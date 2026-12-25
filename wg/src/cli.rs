@@ -136,12 +136,23 @@ pub fn run(
             if !rest.is_empty() {
                 return usage(stderr, "usage: wg qr < text\n");
             }
-            let mut b = Vec::new();
-            let limit = u64::try_from(MAX_QR).unwrap_or(u64::MAX).saturating_add(1);
-            if stdin.take(limit).read_to_end(&mut b).is_err() {
-                let _ = stderr.write_all(b"wg qr: stdin unreadable\n");
-                return 1;
+            // The text is a device config with its private key: read into
+            // one pre-sized zeroed buffer (MAX_QR + 1 detects too long),
+            // never grown by reallocation.
+            let mut b = Zeroizing::new(vec![0u8; MAX_QR.saturating_add(1)]);
+            let mut n = 0usize;
+            while let Some(room) = b.get_mut(n..).filter(|r| !r.is_empty()) {
+                match stdin.read(room) {
+                    Ok(0) => break,
+                    Ok(m) => n = n.saturating_add(m),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        let _ = stderr.write_all(b"wg qr: stdin unreadable\n");
+                        return 1;
+                    }
+                }
             }
+            b.truncate(n);
             if b.len() > MAX_QR || b.is_empty() {
                 let _ = writeln!(stderr, "wg qr: 1–{MAX_QR} bytes on stdin");
                 return 2;

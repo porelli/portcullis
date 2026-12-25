@@ -462,7 +462,14 @@ Go's recorded head with exactly that line removed, SNI
   keys give no config, `agent-tls-client-key`) and rustls signs only with
   a scheme the server offered, else the handshake fails (fail closed).
 - **Key file.** Every PEM block of the key file is held in `Zeroizing`
-  buffers, not only the key's.
+  buffers, not only the key's. The DER copy handed to rustls
+  (`PrivateKeyDer`) is zeroed as soon as `any_supported_type` has parsed
+  it (pki-types' `Zeroize`, already in the lock through rustls' `std`).
+  Residual: ring keeps its own parsed form of the key (the scalar, and
+  for Ed25519 the seed) inside the signing key for the process's life,
+  not zeroed on drop; rustls offers no way around it. The link role's
+  and the people role's WireGuard keys are read and decoded only into
+  zeroed buffers (`people::read_secret`, `people::decode_secret_key`).
 - **TLS equal-or-stricter.** Go's checks (validity of every certificate
   with the anchor's, CA + keyCertSign on issuers, path length, the
   server EKU rule, Go's `matchHostnames`) run on the one path
@@ -1819,11 +1826,17 @@ listed here. Each delivers or answers no more than Go.
      workers drain it, one per CPU). Rust has no queue (each datagram is
      handled as it arrives), so the same 128 is a rate: 128 handshake-typed
      messages within a fixed one-second window (`UNDER_LOAD_MESSAGES`).
-     A Go device on a fast host drains 128 queued messages well within a
-     second, so Rust's rate trips at or below the load that fills Go's
-     queue: it asks for cookies at least as early (stricter). On a slow
-     host Go may trip first; both then refuse only by asking for a cookie,
-     which a real peer answers at once.
+     What the fixed window guarantees: the window starts at the first
+     message after the previous one ended, and the device is under load
+     from the 128th message counted in one window (and for 1 s after).
+     So a sustained rate of 128 or more per second always trips it within
+     its first window; a burst that straddles a window's end can carry up
+     to 2 × 127 = 254 messages within one second without tripping (127 at
+     the end of one window, 127 at the start of the next). It is not "at
+     least as early" as Go in every case: Go trips on queue depth (128
+     waiting), which on a fast host means more than 128 per second and on
+     a slow host fewer; either may trip first. Both then refuse only by
+     asking for a cookie, which a real peer answers at once.
   2. *What counts.* As in Go's queue: every datagram of type 1 / 2 / 3 with
      its exact size, before mac1 (Go enqueues before `CheckMAC1`). Go's
      full queue also drops (receive.go:211-220, `default:`); Rust drops

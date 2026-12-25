@@ -44,7 +44,7 @@
 //!   `process-memory-budget`, PORTING.md).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::edge::{
@@ -55,6 +55,9 @@ use crate::goport::prom::{Collector, ConstMetric, Desc, ValueType};
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
+
+/// Whether the poisoned ledger was logged (once per process).
+static POISON_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// The container's memory limit (user ruling: never raised).
 pub const MEM_LIMIT: usize = 128 * MIB;
@@ -375,7 +378,14 @@ impl Governor {
 
     /// Takes the ledger; None (refuse) once a panic poisoned it.
     fn lock(&self) -> Option<std::sync::MutexGuard<'_, Ledger>> {
-        self.ledger.lock().ok()
+        let l = self.ledger.lock().ok();
+        if l.is_none() && !POISON_LOGGED.swap(true, Ordering::Relaxed) {
+            // Once per process: every charge is refused from now on.
+            gocompat::log::printf(
+                "wg: ERROR: memory governor poisoned by a panic: refusing every charge",
+            );
+        }
+        l
     }
 
     /// `bytes` charged to `r` (`tenant`: the edge provider; `reserved`:

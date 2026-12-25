@@ -318,9 +318,14 @@ impl Inner {
     }
 
     /// Removes a TCP socket silently (nothing more is sent for it) and
-    /// refunds its cap slot and bytes.
+    /// refunds its cap slot and bytes; a reset of ours it never sent is
+    /// forgotten with it (`aborting`).
     pub(crate) fn remove_tcp(&mut self, h: SocketHandle) {
-        let bytes = socket_bytes(self.sockets.get::<stcp::Socket>(h));
+        let s = self.sockets.get::<stcp::Socket>(h);
+        let bytes = socket_bytes(s);
+        if let Some(key) = socket_key(s) {
+            self.aborting.remove(&key);
+        }
         self.closing.forget(h);
         self.sockets.remove(h);
         self.tcp_count = self.tcp_count.saturating_sub(1);
@@ -919,5 +924,45 @@ impl Stack {
             Some(n) => n.dial_tcp(to, timeout).await,
             None => Err(DialError::Cancelled),
         }
+    }
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    // A-m2: a socket removed before its one RST went out takes its key
+    // out of `aborting` with it, so the set never grows and a later
+    // socket on the same 4-tuple can't send a timeout RST through it.
+    #[test]
+    fn remove_tcp_forgets_the_abort_key() {
+        let addr = Ipv4Addr::new(10, 0, 0, 1);
+        let net = Net::manual(addr, 1420, NetConfig::people(8), 7);
+        let mut g = lock(&net.shared.inner);
+        let h = g
+            .add_tcp(pool::new_socket(POOL_SOCKET_BYTES, POOL_SOCKET_BYTES))
+            .unwrap();
+        let inner = &mut *g;
+        let cx = inner.iface.context();
+        inner
+            .sockets
+            .get_mut::<stcp::Socket>(h)
+            .connect(
+                cx,
+                smoltcp::wire::IpEndpoint::new(Ipv4Addr::new(10, 0, 0, 2).into(), 80),
+                smoltcp::wire::IpListenEndpoint {
+                    addr: Some(addr.into()),
+                    port: 40000,
+                },
+            )
+            .unwrap();
+        g.orphan(h, true);
+        assert_eq!(g.aborting.len(), 1, "the abort's key");
+        g.orphans.clear();
+        g.remove_tcp(h);
+        assert!(g.aborting.is_empty(), "the key went with the socket");
+        assert_eq!(g.tcp_count, 0);
     }
 }

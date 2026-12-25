@@ -298,15 +298,15 @@ impl Inner {
 }
 
 /// A header reader's permit (RAII: given back on drop, also when its task
-/// unwinds), with the connection's header-stage [`Entry`] (given back
-/// right after the permit).
+/// unwinds), with the connection's header-stage [`Entry`] (its governor
+/// charge and the entry given back just before the permit itself).
 pub(crate) struct Permit {
     inner: Arc<Inner>,
     provider: Arc<str>,
     kind: Kind,
     /// None only for a permit taken without the stage's cap (tests, the
     /// memory sum's sizes).
-    _stage: Option<Entry>,
+    stage: Option<Entry>,
     /// Task M: the permit's charge with the governor (given back with it).
     charge: Option<crate::governor::Charge>,
 }
@@ -339,6 +339,11 @@ impl std::fmt::Debug for Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
+        // The governor charge and the stage entry go back first, so the
+        // waiter handed this permit (woken inside `release`) never meets
+        // bytes or a stage place that are already on their way back.
+        drop(self.charge.take());
+        drop(self.stage.take());
         self.inner.lock().release(&self.provider, self.kind);
     }
 }
@@ -507,7 +512,7 @@ impl HeaderPool {
             inner: self.inner.clone(),
             provider,
             kind,
-            _stage: None,
+            stage: None,
             charge: None,
         }
     }
@@ -576,7 +581,7 @@ impl HeaderPool {
         deadline: Option<tokio::time::Instant>,
     ) -> Option<Permit> {
         let mut p = self.acquire(stage.provider.clone(), deadline).await?;
-        p._stage = Some(stage);
+        p.stage = Some(stage);
         Some(p)
     }
 
@@ -932,5 +937,66 @@ mod tests {
         drop((x, big, held));
         assert_eq!(p.in_use(), 0);
         assert_eq!(p.entries(), 0);
+    }
+
+    /// What the waiter's waker saw when it was woken (the permit handed
+    /// to it, inside the old permit's drop).
+    struct Seen {
+        gov: Arc<crate::governor::Governor>,
+        stage: HeaderStage,
+        at_wake: Mutex<Option<(usize, usize)>>,
+    }
+    impl Wake for Seen {
+        fn wake(self: Arc<Self>) {
+            let now = (
+                self.gov.used(crate::governor::Role::Edge),
+                self.stage.in_use(),
+            );
+            *self.at_wake.lock().unwrap() = Some(now);
+        }
+    }
+
+    // A-m1: a permit handed to the next waiter carries none of the old
+    // holder's governor charge or stage entry: both are given back
+    // before the waiter is woken, so its own permit charge (edge/mod.rs)
+    // is never refused by bytes that are already going back.
+    #[test]
+    fn a_handed_permit_frees_the_holders_charge_and_stage_first() {
+        use crate::governor::{Governor, Role};
+        let gov = Governor::new();
+        let p = HeaderPool::new(1); // no reserve, 1 shared
+        let stage = HeaderStage::new(0);
+        let a: Arc<str> = Arc::from("a");
+        let mut entry = stage.try_enter(a.clone()).unwrap();
+        entry.hold(gov.charge(Role::Edge, Some(&a), 1000, false).unwrap());
+        let mut held = take(&p, "a").unwrap();
+        held.stage = Some(entry);
+        held.hold(gov.charge(Role::Edge, Some(&a), 5000, false).unwrap());
+        assert_eq!(gov.used(Role::Edge), 6000);
+        assert_eq!(stage.in_use(), 1);
+
+        let seen = Arc::new(Seen {
+            gov: gov.clone(),
+            stage: stage.clone(),
+            at_wake: Mutex::new(None),
+        });
+        let waker = Waker::from(seen.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = Box::pin({
+            let p = p.clone();
+            async move { p.acquire("b", None).await }
+        });
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        assert_eq!(
+            *seen.at_wake.lock().unwrap(),
+            Some((0, 0)),
+            "(governor edge bytes, stage entries) when the waiter was woken"
+        );
+        let Poll::Ready(Some(b)) = fut.as_mut().poll(&mut cx) else {
+            panic!("b was handed the permit");
+        };
+        drop(b);
+        assert_eq!(p.in_use(), 0);
     }
 }

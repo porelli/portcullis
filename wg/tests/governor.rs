@@ -389,3 +389,40 @@ fn alone_case(c: &Value) {
     assert_eq!(g.used(role), 0, "{name}");
     assert_eq!(g.shared_used(), 0, "{name}");
 }
+
+// ------------------------------------------------- a poisoned governor (A-m3)
+
+// A panic that poisoned the ledger fails closed at the edge: the session
+// is refused busy (a reset) before anything reaches Traefik.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poisoned_governor_refuses_edge_admission() {
+    let g = Governor::new();
+    g.poison();
+    let f = gw(g.clone()).await;
+    let (got, close) = refused(f.addr).await;
+    assert!(got.is_empty(), "nothing answered");
+    assert_eq!(close, "rst");
+    assert_eq!(rejected_count(&f.edge, "hs", "busy"), 1.0);
+    assert_eq!(accepted_count(&f.edge, "hs"), 0.0, "nothing to Traefik");
+    assert!(g.refused(Role::Edge) >= 1, "the governor refused it");
+}
+
+// ... and in the netstack: a dial's socket is refused at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poisoned_governor_refuses_netstack_admission() {
+    let g = Governor::new();
+    let l = loose(g.lease(Role::Link));
+    g.poison();
+    let t = tokio::time::Instant::now();
+    let e = l
+        .net
+        .dial_tcp(
+            SocketAddrV4::new(Ipv4Addr::new(10, 214, 0, 10), 9),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e, DialError::Refused);
+    assert!(t.elapsed() < Duration::from_secs(1), "refused at once");
+    assert_eq!(g.refused(Role::Link), 1);
+}
