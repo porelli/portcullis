@@ -73,7 +73,21 @@ const EDGE_ADDR: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 /// Hook providers, one per edge port (9001–9047).
 const PROVIDERS: u16 = 47;
 const CAP: &str = "4096";
+/// The people clients' first address (alice's devices 10.213.0.5..).
 const PEOPLE_IP: Ipv4Addr = Ipv4Addr::new(10, 213, 0, 5);
+/// People client devices carrying the load: spread over them so that no
+/// device passes the people netstack's per-source cap
+/// (`ESTABLISHED_PER_SOURCE`, people-per-source-cap): 1500 sessions at
+/// most, 188 per device.
+const PEOPLE_CLIENTS: u8 = 8;
+/// One more device that carries no load: the check after the release
+/// dials from it, since the loaded devices' server sockets count against
+/// their cap until freed (closing / orphaned, up to the 60 s linger).
+const PEOPLE_DEVICES: u8 = PEOPLE_CLIENTS + 1;
+
+fn people_ip(k: u8) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(PEOPLE_IP) + u32::from(k))
+}
 const PEOPLE_SERVER: Ipv4Addr = Ipv4Addr::new(10, 213, 0, 1);
 const WORKER_IP: Ipv4Addr = Ipv4Addr::new(10, 214, 0, 10);
 const LINK_IP: Ipv4Addr = Ipv4Addr::new(10, 214, 0, 1);
@@ -90,15 +104,17 @@ fn provider_device(i: u16) -> Ipv4Addr {
     Ipv4Addr::new(100, 64, i as u8, 10)
 }
 
-/// The vpn.json: the built-in role (the people client at 10.213.0.5,
-/// alice) and 47 hook providers p1..p47 on edge ports 9001.., gateway
-/// 127.0.0.1, each with one device 100.64.<i>.10 of user u<i>.
-fn vpn_doc(server_pub: &str, peer_pub: &str) -> String {
+/// The vpn.json: the built-in role (the people clients at 10.213.0.5..,
+/// alice's devices d1..) and 47 hook providers p1..p47 on edge ports
+/// 9001.., gateway 127.0.0.1, each with one device 100.64.<i>.10 of user
+/// u<i>.
+fn vpn_doc(server_pub: &str, peer_pubs: &[String]) -> String {
     let now = SystemTime::now();
     let until = rfc(now + Duration::from_secs(3600));
     let refreshed = rfc(now - Duration::from_secs(10));
     // vpn.json allows at most 30 min between the two: a run takes less.
     let stale_after = rfc(now + Duration::from_secs(25 * 60));
+    let (peers, people) = people_entries(peer_pubs);
     let mut provs = String::new();
     let mut devs = String::new();
     for i in 1..=PROVIDERS {
@@ -114,10 +130,28 @@ fn vpn_doc(server_pub: &str, peer_pub: &str) -> String {
     format!(
         r#"{{"version":2,"valid_until":"{until}",
  "builtin":{{"subnet":"10.213.0.0/22","server_public_key":"{server_pub}","domains":[],
-  "peers":[{{"ip":"10.213.0.5","public_key":"{peer_pub}","device_id":"d1","expires":null}}]}},
+  "peers":[{peers}]}},
  "providers":[{{"id":"builtin","source":"builtin","ranges":["10.213.0.0/22"],"edge_port":0,"gateway_ip":"","stale":false}}{provs}],
- "devices":[{{"ip":"10.213.0.5","provider":"builtin","user":"alice","device_id":"d1","name":"p","expires":null}}{devs}]}}"#
+ "devices":[{people}{devs}]}}"#
     )
+}
+
+/// The built-in peers and alice's devices for `peer_pubs`
+/// (10.213.0.5.., d1..).
+fn people_entries(peer_pubs: &[String]) -> (String, String) {
+    let mut peers = Vec::new();
+    let mut devices = Vec::new();
+    for (k, p) in peer_pubs.iter().enumerate() {
+        let ip = people_ip(k as u8);
+        let d = k + 1;
+        peers.push(format!(
+            r#"{{"ip":"{ip}","public_key":"{p}","device_id":"d{d}","expires":null}}"#
+        ));
+        devices.push(format!(
+            r#"{{"ip":"{ip}","provider":"builtin","user":"alice","device_id":"d{d}","name":"p{d}","expires":null}}"#
+        ));
+    }
+    (peers.join(","), devices.join(","))
 }
 
 fn link_doc(worker: [u8; 32]) -> String {
@@ -145,7 +179,9 @@ fn mib(b: u64) -> String {
 async fn saturation_server() {
     let x = sat_dir();
     let dir = TempDir::new();
-    let (srv, cli, lk, wk) = (new_key(), new_key(), new_key(), new_key());
+    let (srv, lk, wk) = (new_key(), new_key(), new_key());
+    let clis: Vec<_> = (0..PEOPLE_DEVICES).map(|_| new_key()).collect();
+    let cli_pubs: Vec<String> = clis.iter().map(pub_of).collect();
     std::fs::write(
         dir.path("people.key"),
         format!("{}\n", tunnel::key_string(&srv)),
@@ -156,7 +192,7 @@ async fn saturation_server() {
         format!("{}\n", tunnel::key_string(&lk)),
     )
     .unwrap();
-    std::fs::write(dir.path("vpn.json"), vpn_doc(&pub_of(&srv), &pub_of(&cli))).unwrap();
+    std::fs::write(dir.path("vpn.json"), vpn_doc(&pub_of(&srv), &cli_pubs)).unwrap();
     let wpub = tunnel::public_key_of(&wk).unwrap();
     std::fs::write(dir.path("link.json"), link_doc(wpub)).unwrap();
     let mut env = base_env(&dir);
@@ -230,11 +266,15 @@ async fn saturation_server() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
+    let cli_lines: String = clis
+        .iter()
+        .enumerate()
+        .map(|(k, c)| format!("cli{k}={}\n", tunnel::key_string(c)))
+        .collect();
     std::fs::write(
         x.join("keys"),
         format!(
-            "cli={}\nworker={}\npeople_pub={}\nlink_pub={}\n",
-            tunnel::key_string(&cli),
+            "{cli_lines}worker={}\npeople_pub={}\nlink_pub={}\n",
             tunnel::key_string(&wk),
             pub_of(&srv),
             pub_of(&lk)
@@ -391,6 +431,7 @@ fn netcfg() -> NetConfig {
         tcp_sockets: 20_000,
         buffer_budget: 1 << 30,
         dial_buffer: 16 * 1024,
+        per_source: None,
     }
 }
 
@@ -531,9 +572,10 @@ async fn worker(key: [u8; 32], link_pub: [u8; 32], held: Held, fill_n: usize) ->
 }
 
 /// `n443` people sessions (through the built-in edge to the fake
-/// Traefik) and `n80` keep-alive requests to port 80, all held.
+/// Traefik) and `n80` keep-alive requests to port 80, all held, spread
+/// round robin over the client devices `clis`.
 async fn people_load(
-    cli: Arc<Stack>,
+    clis: Vec<Arc<Stack>>,
     n443: usize,
     n80: usize,
     tally: Arc<Tally>,
@@ -543,7 +585,8 @@ async fn people_load(
     let sem = Arc::new(Semaphore::new(64));
     let mut js = JoinSet::new();
     for i in 0..n443 + n80 {
-        let (sem, tally, held, cli) = (sem.clone(), tally.clone(), held.clone(), cli.clone());
+        let cli = clis[i % clis.len()].clone();
+        let (sem, tally, held) = (sem.clone(), tally.clone(), held.clone());
         js.spawn(async move {
             let _p = sem.acquire_owned().await.unwrap();
             let port = if i < n443 { 443 } else { 80 };
@@ -745,14 +788,21 @@ async fn saturation_load() {
     fake_traefik(held.clone(), fill_n).await;
     let people_pub = key_of(&keys["people_pub"]);
     let link_pub = key_of(&keys["link_pub"]);
-    let cli = client_stack(
-        key_of(&keys["cli"]),
-        PEOPLE_IP,
-        people_pub,
-        PEOPLE_SERVER,
-        PEOPLE_PORT,
-    );
-    wait_handshake(&cli, &keys["people_pub"]).await;
+    let mut clis = Vec::new();
+    for k in 0..PEOPLE_DEVICES {
+        let c = client_stack(
+            key_of(&keys[&format!("cli{k}")]),
+            people_ip(k),
+            people_pub,
+            PEOPLE_SERVER,
+            PEOPLE_PORT,
+        );
+        wait_handshake(&c, &keys["people_pub"]).await;
+        clis.push(c);
+    }
+    // The last device carries no load: the check after the release.
+    let cli = clis.pop().unwrap();
+    assert_eq!(clis.len(), usize::from(PEOPLE_CLIENTS));
     let w = worker(key_of(&keys["worker"]), link_pub, held.clone(), fill_n).await;
     println!("SAT load: mode {mode}, fill {fill_n} B, tunnels up");
 
@@ -783,7 +833,7 @@ async fn saturation_load() {
         fill_n,
     ));
     js.spawn(people_load(
-        cli.clone(),
+        clis.clone(),
         p443,
         p80,
         tally.clone(),

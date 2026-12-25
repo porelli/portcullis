@@ -34,6 +34,7 @@ use smoltcp::time::Instant;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
+use crate::goport::prom::CounterVec;
 use crate::supervise::{spawn_watched, Tripwire};
 use crate::tunnel::{Packets, Stack};
 
@@ -43,7 +44,10 @@ pub use udp::{TunnelUdp, UDP_MAX_PAYLOAD};
 use iface::{
     admit, icmp_unreachable_tcp, ip_options_to, outbound_syn, tcp_rst, tcp_syn, Dev, IcmpLimiter,
 };
-use pool::{Pool, HALF_OPEN_PER_PORT, HALF_OPEN_PER_SOURCE, POOL, POOL_SOCKET_BYTES};
+/// The bytes of one people socket's buffers (the governor's
+/// `PEOPLE_FULL` is derived from it).
+pub(crate) use pool::POOL_SOCKET_BYTES;
+use pool::{Pool, HALF_OPEN_PER_PORT, HALF_OPEN_PER_SOURCE, POOL};
 use reasm::Reassembly;
 
 /// Packets taken from the tunnel per poll round.
@@ -68,37 +72,62 @@ pub const LINK_DIAL_BUFFER: usize = 8 * 1024;
 /// The link role's TCP buffer budget.
 pub const LINK_BUFFER_BUDGET: usize = LINK_TUNNEL_SOCKETS * 2 * LINK_DIAL_BUFFER;
 
+/// The people netstack's accepted TCP sockets per source address (the
+/// deny-side class `people-per-source-cap`): every socket past its SYN
+/// (established, in a listener's accept queue, accepted, closing or
+/// orphaned) from one tunnel IPv4 address, all its ports together, until
+/// the socket is freed. A SYN that would pass it gets an RST at once (as
+/// a closed port's), so one device can't hold every people socket and
+/// starve the others. Go (gVisor) has no such cap, only the stack total.
+pub const ESTABLISHED_PER_SOURCE: usize = 256;
+
 /// The role's netstack settings: the TCP socket cap (D12, counting every
 /// TCP socket of the stack: listening pools, accepted, dialled, closing),
-/// the bytes all TCP socket buffers may take together, and a dial's
-/// buffer size each way.
+/// the bytes all TCP socket buffers may take together, a dial's buffer
+/// size each way, and the accepted sockets one source address may hold
+/// (None: no per-source cap, the link role's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetConfig {
     pub tcp_sockets: usize,
     pub buffer_budget: usize,
     pub dial_buffer: usize,
+    pub per_source: Option<usize>,
 }
 
 impl NetConfig {
-    /// people: `MaxPerProvider` + 64 (D12: bounded by the edge caps).
+    /// people: `MaxPerProvider` + 64 (D12: bounded by the edge caps), at
+    /// most [`ESTABLISHED_PER_SOURCE`] accepted sockets per source.
     pub fn people(max_per_provider: usize) -> NetConfig {
         NetConfig {
             tcp_sockets: max_per_provider.saturating_add(64),
             buffer_budget: PEOPLE_BUFFER_BUDGET,
             dial_buffer: pool::RX_BUFFER,
+            per_source: Some(ESTABLISHED_PER_SOURCE),
         }
     }
 
     /// link: `MaxControlStreams + MaxDataStreams + 2000` (the agent
     /// scrapes), within `LINK_BUFFER_BUDGET` (so `LINK_TUNNEL_SOCKETS`
-    /// dials at once).
+    /// dials at once); no per-source cap.
     pub fn link(max_control: usize, max_data: usize) -> NetConfig {
         NetConfig {
             tcp_sockets: max_control.saturating_add(max_data).saturating_add(2000),
             buffer_budget: LINK_BUFFER_BUDGET,
             dial_buffer: LINK_DIAL_BUFFER,
+            per_source: None,
         }
     }
+}
+
+/// What the poll loop does with an inbound SYN (`Inner::syn_room`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Syn {
+    /// It reaches smoltcp.
+    Feed,
+    /// Dropped silently (the client retransmits).
+    Drop,
+    /// Answered with an RST (the per-source cap).
+    Reset,
 }
 
 /// Why a netstack call was refused.
@@ -214,6 +243,20 @@ pub(crate) struct Inner {
     /// `add_tcp` and given back in `remove_tcp` (the rest when the stack
     /// goes).
     lease: Option<crate::governor::Charge>,
+    /// The per-source cap on accepted sockets (`NetConfig::per_source`).
+    per_source_cap: Option<usize>,
+    /// Every counted accepted socket and its source address, and the
+    /// count per source (entries only above 0). Both are bounded by the
+    /// stack's TCP socket cap: an entry exists only for a live socket of
+    /// the set, and goes in `remove_tcp`, the one place a TCP socket is
+    /// freed. Not charged to the governor on their own: like the wakers'
+    /// entries, they are inside `NETSTACK_SOCKET_COST`'s margin over
+    /// smoltcp's 440 B socket (the half-open per-source counts aren't a
+    /// map at all: `Pool::half_open` scans the pool).
+    accepted: BTreeMap<SocketHandle, Ipv4Addr>,
+    per_source: BTreeMap<Ipv4Addr, usize>,
+    /// `wg_netstack_refused_total{reason}` (None: not counted).
+    refused: Option<Arc<CounterVec>>,
     /// The fuzz harness's record of a manually driven netstack (test-only,
     /// `Net::manual`; None everywhere else).
     #[cfg(feature = "test-hooks")]
@@ -327,6 +370,7 @@ impl Inner {
             self.aborting.remove(&key);
         }
         self.closing.forget(h);
+        self.forget_accepted(h);
         self.sockets.remove(h);
         self.tcp_count = self.tcp_count.saturating_sub(1);
         self.buf_bytes = self.buf_bytes.saturating_sub(bytes);
@@ -336,6 +380,60 @@ impl Inner {
         if let Some([r, w]) = self.wakers.remove(&h) {
             r.into_iter().chain(w).for_each(Waker::wake);
         }
+    }
+
+    /// A pool socket past its handshake (`Pool::upkeep`, on its way to
+    /// the accept queue): counted against its source's cap, once.
+    pub(crate) fn count_accepted(&mut self, h: SocketHandle) {
+        if self.per_source_cap.is_none() {
+            return;
+        }
+        let Some(src) = self
+            .sockets
+            .get::<stcp::Socket>(h)
+            .remote_endpoint()
+            .map(|r| tcp::v4(r.addr))
+        else {
+            return;
+        };
+        if self.accepted.insert(h, src).is_none() {
+            let n = self.per_source.entry(src).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+
+    /// A socket freed: its source's count down by one, exactly once (the
+    /// handle leaves `accepted` here and nowhere else).
+    fn forget_accepted(&mut self, h: SocketHandle) {
+        let Some(src) = self.accepted.remove(&h) else {
+            return;
+        };
+        if let Some(n) = self.per_source.get_mut(&src) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.per_source.remove(&src);
+            }
+        }
+    }
+
+    /// Accepted sockets `src` holds now.
+    fn accepted_from(&self, src: Ipv4Addr) -> usize {
+        self.per_source.get(&src).copied().unwrap_or(0)
+    }
+
+    /// Answers a SYN past the per-source cap with an RST (RST+ACK, as
+    /// smoltcp answers a closed port) and counts it.
+    fn refuse_syn(&mut self, syn: &[u8], tx: &mpsc::Sender<Vec<u8>>) {
+        // Counted only when an RST goes out (`tcp_syn` matched, so a
+        // `None` here would be a SYN smoltcp's parser refuses: dropped).
+        let Some(rst) = iface::syn_rst(syn) else {
+            return;
+        };
+        if let Some(c) = &self.refused {
+            c.inc(&["per_source"]);
+        }
+        self.dev.tx.push_back(rst);
+        self.flush(tx, false);
     }
 
     /// Hands a TCP socket to the orphan list: closed (FIN) or aborted
@@ -399,20 +497,16 @@ impl Inner {
     /// open a second one), the port is below its half-open limit, the
     /// source is below its limit over every listening port together, and
     /// a listening socket is free (made here when within the limits;
-    /// otherwise the SYN is dropped, never refused).
-    fn syn_room(&mut self, src: Ipv4Addr, sport: u16, dport: u16) -> bool {
+    /// otherwise the SYN is dropped, never refused). On a stack with a
+    /// per-source cap, a SYN whose source already holds the cap in
+    /// accepted and half-open sockets together (so a completed handshake
+    /// can never pass it) is answered with an RST (`Syn::Reset`); a
+    /// retransmitted SYN of a connection a socket holds is dropped first,
+    /// never reset.
+    fn syn_room(&mut self, src: Ipv4Addr, sport: u16, dport: u16) -> Syn {
         let Some(pool) = self.pools.get(&dport) else {
-            return true;
+            return Syn::Feed;
         };
-        let (port_n, _) = pool.half_open(&self.sockets, src);
-        let src_n = self
-            .pools
-            .values()
-            .map(|p| p.half_open(&self.sockets, src).1)
-            .fold(0usize, usize::saturating_add);
-        if port_n >= HALF_OPEN_PER_PORT || src_n >= HALF_OPEN_PER_SOURCE {
-            return false;
-        }
         let held = self.sockets.iter().any(|(_, s)| match s {
             smoltcp::socket::Socket::Tcp(t) => {
                 t.remote_endpoint()
@@ -422,16 +516,36 @@ impl Inner {
             _ => false,
         });
         if held {
-            return false;
+            return Syn::Drop;
+        }
+        let (port_n, _) = pool.half_open(&self.sockets, src);
+        let src_n = self
+            .pools
+            .values()
+            .map(|p| p.half_open(&self.sockets, src).1)
+            .fold(0usize, usize::saturating_add);
+        if let Some(cap) = self.per_source_cap {
+            if self.accepted_from(src).saturating_add(src_n) >= cap {
+                return Syn::Reset;
+            }
+        }
+        if port_n >= HALF_OPEN_PER_PORT || src_n >= HALF_OPEN_PER_SOURCE {
+            return Syn::Drop;
         }
         if pool.has_listener(&self.sockets) {
-            return true;
+            return Syn::Feed;
         }
         // A SYN's refill: a refusal here is an admission refused (counted).
         self.refill(dport, true);
-        self.pools
+        if self
+            .pools
             .get(&dport)
             .is_some_and(|p| p.has_listener(&self.sockets))
+        {
+            Syn::Feed
+        } else {
+            Syn::Drop
+        }
     }
 
     fn refill(&mut self, port: u16, counted: bool) {
@@ -560,8 +674,13 @@ impl Inner {
                 continue;
             }
             if let Some((src, sport, dport)) = tcp_syn(&p) {
-                if !self.syn_room(src, sport, dport) {
-                    continue;
+                match self.syn_room(src, sport, dport) {
+                    Syn::Feed => {}
+                    Syn::Drop => continue,
+                    Syn::Reset => {
+                        self.refuse_syn(&p, tx);
+                        continue;
+                    }
                 }
             }
             if !self.after_close(&p) {
@@ -743,6 +862,10 @@ impl Net {
             origin,
             next_port: EPHEMERAL_FIRST.saturating_add(start),
             lease: None,
+            per_source_cap: cfg.per_source,
+            accepted: BTreeMap::new(),
+            per_source: BTreeMap::new(),
+            refused: None,
             #[cfg(feature = "test-hooks")]
             hook: None,
         };
@@ -763,6 +886,17 @@ impl Net {
     /// Go `ListenTCP(port)` on the role's address.
     pub fn listen_tcp(&self, port: u16) -> Result<TunnelListener, NetError> {
         tcp::listen(&self.shared, port)
+    }
+
+    /// Counts the netstack's refusals in `c`
+    /// (`wg_netstack_refused_total{reason}`: `per_source`).
+    pub fn count_refusals_in(&self, c: Arc<CounterVec>) {
+        lock(&self.shared.inner).refused = Some(c);
+    }
+
+    /// Accepted sockets `src` holds against the per-source cap now.
+    pub fn accepted_from(&self, src: Ipv4Addr) -> usize {
+        lock(&self.shared.inner).accepted_from(src)
     }
 
     /// Go `ListenUDP(port)` on the role's address.
@@ -898,6 +1032,18 @@ impl Stack {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             n.shared.kick();
         }
+    }
+
+    /// [`Net::count_refusals_in`] on the attached netstack (none: nothing).
+    pub fn count_netstack_refusals_in(&self, c: Arc<CounterVec>) {
+        if let Some(n) = self.net() {
+            n.count_refusals_in(c);
+        }
+    }
+
+    /// [`Net::accepted_from`] (0 without a netstack).
+    pub fn netstack_accepted_from(&self, src: Ipv4Addr) -> usize {
+        self.net().map_or(0, |n| n.accepted_from(src))
     }
 
     fn netstack(&self) -> Result<&Net, NetError> {

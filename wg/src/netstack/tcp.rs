@@ -55,7 +55,7 @@ impl fmt::Display for DialError {
 
 impl std::error::Error for DialError {}
 
-fn v4(addr: IpAddress) -> Ipv4Addr {
+pub(crate) fn v4(addr: IpAddress) -> Ipv4Addr {
     match addr {
         IpAddress::Ipv4(a) => a,
     }

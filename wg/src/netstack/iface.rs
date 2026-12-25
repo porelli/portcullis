@@ -269,6 +269,46 @@ pub(crate) fn tcp_syn(p: &[u8]) -> Option<(Ipv4Addr, u16, u16)> {
     Some((src, sport, dport))
 }
 
+/// The RST+ACK answering an inbound SYN `p` (smoltcp's `rst_reply` for a
+/// closed port: from the SYN's destination to its source, sequence 0, the
+/// acknowledgment the SYN's sequence + its segment length, no window, TTL
+/// 64, checksums filled). None when `p` isn't a well-formed IPv4 TCP SYN.
+pub(crate) fn syn_rst(p: &[u8]) -> Option<Vec<u8>> {
+    use smoltcp::wire::{IpProtocol, Ipv4Packet, TcpPacket, TcpSeqNumber};
+    let ip = Ipv4Packet::new_checked(p).ok()?;
+    let syn = TcpPacket::new_checked(ip.payload()).ok()?;
+    if !syn.syn() || syn.ack() || syn.rst() {
+        return None;
+    }
+    let len = i32::try_from(syn.segment_len()).ok()?;
+    let ack = TcpSeqNumber(syn.seq_number().0.wrapping_add(len));
+    let (src, dst) = (ip.dst_addr(), ip.src_addr());
+    let mut out = vec![0u8; 40];
+    {
+        let mut t = TcpPacket::new_unchecked(out.get_mut(20..)?);
+        t.set_src_port(syn.dst_port());
+        t.set_dst_port(syn.src_port());
+        t.set_seq_number(TcpSeqNumber(0));
+        t.set_ack_number(ack);
+        t.set_header_len(20);
+        t.set_rst(true);
+        t.set_ack(true);
+        t.set_window_len(0);
+        t.set_urgent_at(0);
+        t.fill_checksum(&IpAddress::Ipv4(src), &IpAddress::Ipv4(dst));
+    }
+    let mut h = Ipv4Packet::new_unchecked(&mut out[..]);
+    h.set_version(4);
+    h.set_header_len(20);
+    h.set_total_len(40);
+    h.set_hop_limit(64);
+    h.set_next_header(IpProtocol::Tcp);
+    h.set_src_addr(src);
+    h.set_dst_addr(dst);
+    h.fill_checksum();
+    Some(out)
+}
+
 /// gVisor's ICMP rate limiter (stack/icmp_rate_limit.go: a token bucket of
 /// 1000 per second, burst 50, starting full; ipv4.go `allowICMPReply`
 /// applies it to destination unreachable — but fragmentation needed —,

@@ -144,10 +144,21 @@ pub const EDGE_FULL: usize = crate::edge::EDGE_SPLICE_BUDGET / SLOT_BYTES * EDGE
     + crate::edge::HEADER_POOL * HEADER_PERMIT_COST;
 /// The link at its 3072 dials, every one a stream.
 pub const LINK_FULL: usize = crate::netstack::LINK_TUNNEL_SOCKETS * LINK_STREAM_CHARGE;
-/// The people netstack at its 40 MiB of buffers (1280 sockets of 2 ×
-/// 16 KiB).
+/// The people netstack at its 40 MiB of buffers: every socket the budget
+/// allows (`POOL_SOCKET_BYTES` each, 1280 of 2 × 16 KiB today), its
+/// buffers plus `NETSTACK_SOCKET_COST`. Derived from the socket size, so
+/// smaller buffers (more sockets in the budget) raise the per-socket
+/// charges counted here.
 pub const PEOPLE_FULL: usize = crate::netstack::PEOPLE_BUFFER_BUDGET
-    + crate::netstack::PEOPLE_BUFFER_BUDGET / (32 * KIB) * NETSTACK_SOCKET_COST;
+    + crate::netstack::PEOPLE_BUFFER_BUDGET / crate::netstack::POOL_SOCKET_BYTES
+        * NETSTACK_SOCKET_COST;
+/// The people sockets the buffer budget allows.
+const PEOPLE_SOCKETS: usize =
+    crate::netstack::PEOPLE_BUFFER_BUDGET / crate::netstack::POOL_SOCKET_BYTES;
+// Those sockets' buffers stay within the budget PEOPLE_FULL counts.
+const _: () = assert!(
+    PEOPLE_SOCKETS * crate::netstack::POOL_SOCKET_BYTES <= crate::netstack::PEOPLE_BUFFER_BUDGET
+);
 
 // The fit, checked when the crate builds: the floors within the budget,
 // the edge's reserves within its floor, each role alone at its full

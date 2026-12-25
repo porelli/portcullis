@@ -492,6 +492,13 @@ fn no_go_or_process_series() {
     // D24: the one Rust-only series, absent until a panic.
     assert!(text.contains("# TYPE wg_panics_total counter\nwg_panics_total{task=\"people\"} 1\n"));
     assert!(!scrape_text(&*Metrics::new().gatherer(None)).contains("wg_panics_total"));
+    // people-per-source-cap: Rust-only too, absent until a refusal.
+    assert!(!text.contains("wg_netstack_refused_total"));
+    let fresh = Metrics::new();
+    fresh.netstack_refused.inc(&["per_source"]);
+    assert!(scrape_text(&*fresh.gatherer(None)).contains(
+        "# TYPE wg_netstack_refused_total counter\nwg_netstack_refused_total{reason=\"per_source\"} 1\n"
+    ));
     assert!(text.contains("wg_link_peer_handshake_age_seconds{server=\"nas\"} +Inf\n"));
     // wg_provider_stale is reset by every build.
     m.set_provider_stale(&[("q".to_string(), false)]);

@@ -48,14 +48,17 @@ const CLIENT_CAP: NetConfig = NetConfig {
     tcp_sockets: 256,
     buffer_budget: 256 * 32 * KIB,
     dial_buffer: 16 * KIB,
+    per_source: None,
 };
 
-/// A test config: `n` sockets, a budget of `n` × 32 KiB, 16 KiB dials.
+/// A test config: `n` sockets, a budget of `n` × 32 KiB, 16 KiB dials,
+/// no per-source cap.
 fn cap_only(n: usize) -> NetConfig {
     NetConfig {
         tcp_sockets: n,
         buffer_budget: n * 32 * KIB,
         dial_buffer: 16 * KIB,
+        per_source: None,
     }
 }
 
@@ -518,6 +521,7 @@ async fn buffer_budget_refuses_dials() {
             tcp_sockets: 1000,
             buffer_budget: 4 * 32 * KIB,
             dial_buffer: 16 * KIB,
+            per_source: None,
         },
     );
     let mut held = Vec::new();
@@ -1766,6 +1770,225 @@ async fn half_open_per_source_all_ports() {
     );
     // Another source still gets the second port.
     assert!(r.connect(ip("10.213.0.6"), 24200, 80).await.is_some());
+}
+
+/// The answer to one SYN from `src:sport` to `dport`: "syn-ack", "rst"
+/// (with the RST's form checked: RST+ACK, sequence 0, acknowledging the
+/// SYN) or "none" within 500 ms.
+async fn probe_syn(r: &mut Raw, src: Ipv4Addr, sport: u16, dport: u16) -> &'static str {
+    let own = r.net.address();
+    r.send(pk::tcp(src, own, sport, dport, pk::SYN, 7000, 0, true))
+        .await;
+    let key = pk::tcp_key(own, dport, sport);
+    let end = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(Some(p)) = tokio::time::timeout_at(end, r.from_net.recv()).await {
+        let (k, c) = pk::classify(&p);
+        if k != key {
+            continue;
+        }
+        if c.starts_with("tcp SA") {
+            return "syn-ack";
+        }
+        assert_eq!(c, "tcp RA", "not an RST+ACK");
+        let t = th(&p);
+        assert_eq!(seq_of(&p), 0, "the RST's sequence");
+        assert_eq!(
+            u32::from_be_bytes([t[8], t[9], t[10], t[11]]),
+            7001,
+            "the RST acknowledges the SYN"
+        );
+        return "rst";
+    }
+    "none"
+}
+
+// people-per-source-cap: the pin's cases, replayed on raw netstacks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deny_side_people_per_source_cap_pinned() {
+    use wg::goport::prom::CounterVec;
+    use wg::netstack::ESTABLISHED_PER_SOURCE;
+    assert_eq!(ESTABLISHED_PER_SOURCE, 256);
+    assert_eq!(NetConfig::people(1024).per_source, Some(256));
+    assert_eq!(NetConfig::link(256, 8192).per_source, None);
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/people_per_source_cap")).unwrap();
+    assert_eq!(pin["class"], "people-per-source-cap");
+    let mut n = 0;
+    for list in ["cases", "not_refused"] {
+        for c in pin[list].as_array().unwrap() {
+            let name = c["name"].as_str().unwrap();
+            let (addr, mtu, cfg) = match c["role"].as_str().unwrap() {
+                "people" => ("10.213.0.1", 1280u16, NetConfig::people(1024)),
+                "link" => ("10.214.0.1", 1380, NetConfig::link(256, 8192)),
+                r => panic!("{name}: role {r}"),
+            };
+            let mut r = raw(addr, mtu, cfg);
+            let refused = Arc::new(CounterVec::new("t", "t", &["reason"]));
+            r.net.count_refusals_in(refused.clone());
+            let ln = r.net.listen_tcp(443).unwrap();
+            let own = r.net.address();
+            let capped = cfg.per_source.is_some();
+            let mut nexts = BTreeMap::new();
+            // What each source holds against the cap (the link role
+            // counts nothing).
+            let mut want: BTreeMap<Ipv4Addr, usize> = BTreeMap::new();
+            for h in c["held"].as_array().unwrap() {
+                let src: Ipv4Addr = h["from"].as_str().unwrap().parse().unwrap();
+                let count = h["count"].as_u64().unwrap() as u16;
+                for i in 0..count {
+                    let sport = 30000 + i;
+                    let next = r
+                        .connect(src, sport, 443)
+                        .await
+                        .unwrap_or_else(|| panic!("{name}: held connection {i} not answered"));
+                    nexts.insert((src, sport), next);
+                }
+                *want.entry(src).or_insert(0) += if capped { usize::from(count) } else { 0 };
+            }
+            // `connect` returns once the last ACK is sent: wait until the
+            // stack has counted every handshake.
+            for (&src, &n) in &want {
+                let end = Instant::now() + Duration::from_secs(3);
+                while r.net.accepted_from(src) != n {
+                    assert!(
+                        Instant::now() < end,
+                        "{name}: {src} holds {} counted, want {n}",
+                        r.net.accepted_from(src)
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            let freed = c["freed"].as_u64().unwrap_or(0);
+            for _ in 0..freed {
+                let s = tokio::time::timeout(Duration::from_secs(2), ln.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let peer = s.peer_addr();
+                let w = want.get_mut(peer.ip()).unwrap();
+                *w -= 1;
+                let after = *w;
+                drop(s);
+                let next = nexts[&(*peer.ip(), peer.port())];
+                r.send(pk::tcp(
+                    *peer.ip(),
+                    own,
+                    peer.port(),
+                    443,
+                    pk::RST | pk::ACK,
+                    1001,
+                    next,
+                    false,
+                ))
+                .await;
+                let end = Instant::now() + Duration::from_secs(3);
+                while r.net.accepted_from(*peer.ip()) != after {
+                    assert!(
+                        Instant::now() < end,
+                        "{name}: the freed socket still counted"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            let probe: Ipv4Addr = c["probe"].as_str().unwrap().parse().unwrap();
+            let got = probe_syn(&mut r, probe, 40000, 443).await;
+            assert_eq!(got, c["rust"].as_str().unwrap(), "{name}");
+            let mut rsts = u64::from(got == "rst");
+            if let Some(then) = c.get("then_rust") {
+                // The probe's half-open socket counts with the accepted.
+                let got = probe_syn(&mut r, probe, 40001, 443).await;
+                assert_eq!(got, then.as_str().unwrap(), "{name}: then");
+                rsts += u64::from(got == "rst");
+            }
+            assert_eq!(
+                refused.value(&["per_source"]).unwrap_or(0.0),
+                rsts as f64,
+                "{name}: wg_netstack_refused_total{{reason=\"per_source\"}}"
+            );
+            // Every socket gone (the listener's close resets its queue
+            // and drops the half-open probes): every count back at 0.
+            drop(ln);
+            for src in want.keys().copied().chain([probe]) {
+                let end = Instant::now() + Duration::from_secs(3);
+                while r.net.accepted_from(src) != 0 {
+                    assert!(
+                        Instant::now() < end,
+                        "{name}: {src} still holds {} after every socket went",
+                        r.net.accepted_from(src)
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            n += 1;
+        }
+    }
+    assert_eq!(n, 5);
+}
+
+// people-per-source-cap through a real tunnel: one device at the cap gets
+// its next dial refused at once (an RST, never a timeout); another device
+// still connects; one connection closed and freed admits exactly one more
+// (the count goes down once).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_source_cap_refuses_a_tunnel_dial_at_once() {
+    let (srv, srv_pub, srv_ep) = stack("10.213.0.1", 1280, NetConfig::people(1024));
+    let (cli, cli_pub, _) = stack("10.213.0.5", 1280, cap_only(600));
+    let (cli2, cli2_pub, _) = stack("10.213.0.6", 1280, cap_only(16));
+    srv.sync_peers(&[peer(cli_pub, "10.213.0.5"), peer(cli2_pub, "10.213.0.6")])
+        .unwrap();
+    peer_with_endpoint(&cli, srv_pub, "10.213.0.1", srv_ep);
+    peer_with_endpoint(&cli2, srv_pub, "10.213.0.1", srv_ep);
+    // The server holds every connection until its client closes it.
+    let ln = srv.listen_tcp(443).unwrap();
+    tokio::spawn(async move {
+        while let Ok(mut c) = ln.accept().await {
+            tokio::spawn(async move {
+                let mut b = Vec::new();
+                let _ = c.read_to_end(&mut b).await;
+            });
+        }
+    });
+    let to = sa("10.213.0.1:443");
+    let mut held = Vec::new();
+    for i in 0..wg::netstack::ESTABLISHED_PER_SOURCE {
+        let c = cli
+            .dial_tcp(to, Duration::from_secs(10))
+            .await
+            .unwrap_or_else(|e| panic!("dial {i}: {e}"));
+        held.push(c);
+    }
+    let src = ip("10.213.0.5");
+    // The last handshake's ACK reaches the server after the dial returns.
+    let end = Instant::now() + Duration::from_secs(5);
+    while srv.netstack_accepted_from(src) != 256 {
+        assert!(Instant::now() < end, "{}", srv.netstack_accepted_from(src));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let t = Instant::now();
+    let e = cli.dial_tcp(to, Duration::from_secs(10)).await.unwrap_err();
+    assert_eq!(e, DialError::Refused);
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    // Another device isn't starved.
+    let other = cli2.dial_tcp(to, Duration::from_secs(5)).await.unwrap();
+    // One closed: its server socket freed, one more admitted, then the
+    // cap again.
+    drop(held.pop());
+    let end = Instant::now() + Duration::from_secs(5);
+    while srv.netstack_accepted_from(src) != 255 {
+        assert!(Instant::now() < end, "the closed connection still counted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    held.push(cli.dial_tcp(to, Duration::from_secs(5)).await.unwrap());
+    let end = Instant::now() + Duration::from_secs(5);
+    while srv.netstack_accepted_from(src) != 256 {
+        assert!(Instant::now() < end, "{}", srv.netstack_accepted_from(src));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let e = cli.dial_tcp(to, Duration::from_secs(10)).await.unwrap_err();
+    assert_eq!(e, DialError::Refused, "freed twice");
+    assert_eq!(srv.netstack_accepted_from(src), 256);
+    drop(other);
+    drop(held);
 }
 
 // R4: no randomness, no netstack (and the stack's packets stay untaken).

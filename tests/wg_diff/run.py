@@ -295,11 +295,17 @@ def metrics_get():
 
 
 # Families only Rust has, by design (wg/PORTING.md "Memory governor
-# (Task M)": Go has no process-wide memory bound). Exact names, never a
-# prefix, so no other family can hide here. Left out of the comparison:
-# a governor refusal still shows where it matters, in the step's outcome
-# (`busy`, the process-memory-budget class).
-RUST_ONLY_FAMILIES = ("wg_governor_bytes", "wg_governor_shared_bytes", "wg_governor_refused_total")
+# (Task M)": Go has no process-wide memory bound; the people netstack's
+# per-source cap, people-per-source-cap: Go has none). Exact names, never
+# a prefix, so no other family can hide here. Left out of the comparison:
+# a refusal still shows where it matters, in the step's outcome (`busy`,
+# the process-memory-budget class; the RST of people-per-source-cap).
+RUST_ONLY_FAMILIES = (
+    "wg_governor_bytes",
+    "wg_governor_shared_bytes",
+    "wg_governor_refused_total",
+    "wg_netstack_refused_total",
+)
 
 
 def parse_metrics(raw):

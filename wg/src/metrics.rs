@@ -50,6 +50,9 @@ pub struct Metrics {
     pub mode_restricted: Arc<Gauge>,
     /// D24: `wg_panics_total{task}`.
     pub panics: Arc<CounterVec>,
+    /// `wg_netstack_refused_total{reason}` (`per_source`: the people
+    /// netstack's per-source cap, PORTING `people-per-source-cap`).
+    pub netstack_refused: Arc<CounterVec>,
 }
 
 impl Default for Metrics {
@@ -94,8 +97,13 @@ impl Metrics {
                 "Panics wg recovered from, by task.",
                 &["task"],
             )),
+            netstack_refused: Arc::new(CounterVec::new(
+                "wg_netstack_refused_total",
+                "Connections the netstack refused with an RST, by reason.",
+                &["reason"],
+            )),
         };
-        let own: [Arc<dyn Collector>; 8] = [
+        let own: [Arc<dyn Collector>; 9] = [
             m.edge_rejected.clone(),
             m.edge_accepted.clone(),
             m.edge_closed.clone(),
@@ -104,6 +112,7 @@ impl Metrics {
             m.people_peers.clone(),
             m.mode_restricted.clone(),
             m.panics.clone(),
+            m.netstack_refused.clone(),
         ];
         for c in own {
             // Distinct names and helps: Go's MustRegister never panics here

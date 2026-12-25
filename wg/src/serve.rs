@@ -222,6 +222,7 @@ fn people_stack(
     key: &Zeroizing<[u8; 32]>,
     now: Clock,
     gov: &Arc<Governor>,
+    metrics: &Metrics,
 ) -> Result<(Arc<Stack>, Arc<PeopleRole>), String> {
     let s = Stack::new(StackConfig {
         private_key: key.clone(),
@@ -232,6 +233,8 @@ fn people_stack(
     // Task M: every people netstack socket charged with the governor.
     s.attach_netstack_governed(people_net(cfg), gov.lease(GovRole::People))
         .map_err(|e| format!("tunnel: up: {e}"))?;
+    // The per-source cap's refusals (people-per-source-cap).
+    s.count_netstack_refusals_in(metrics.netstack_refused.clone());
     let s = Arc::new(s);
     let role = Arc::new(PeopleRole::new(s.clone(), cfg.subnet.clone(), now));
     Ok((s, role))
@@ -279,7 +282,7 @@ pub fn start_state(cfg: Config, hooks: Hooks) -> Result<State, String> {
             }
             Ok(Some(key)) => {
                 people_on = true;
-                match people_stack(&cfg, &key, hooks.now.clone(), &gov) {
+                match people_stack(&cfg, &key, hooks.now.clone(), &gov, &metrics) {
                     Ok((s, r)) => {
                         p.stack = Some(s);
                         p.role = Some(r);
@@ -573,7 +576,7 @@ async fn people_unit(st: State, fw: Arc<Forwarder>) {
         let Some(key) = lock(&i.people).key.clone() else {
             return;
         };
-        match people_stack(&i.cfg, &key, i.hooks.now.clone(), &i.governor) {
+        match people_stack(&i.cfg, &key, i.hooks.now.clone(), &i.governor, &i.metrics) {
             Ok((s, r)) => {
                 // Under the people lock (see `Inner::doc`): a document
                 // that on_doc stores meanwhile waits for this lock and then

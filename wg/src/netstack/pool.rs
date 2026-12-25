@@ -151,6 +151,9 @@ impl Pool {
                     }
                 }
                 _ => {
+                    // Past its handshake: counted against its source's
+                    // cap until `remove_tcp` frees it.
+                    inner.count_accepted(h);
                     self.ready.push_back(h);
                     self.notify.notify_one();
                 }

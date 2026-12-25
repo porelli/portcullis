@@ -482,11 +482,13 @@ mod linux {
     }
 
     /// run.py RUST_ONLY_FAMILIES: the governor's families (PORTING "Memory
-    /// governor (Task M)"), exact names; Go's recorded run has none.
-    const RUST_ONLY_FAMILIES: [&str; 3] = [
+    /// governor (Task M)") and the netstack's refusals
+    /// (people-per-source-cap), exact names; Go's recorded run has none.
+    const RUST_ONLY_FAMILIES: [&str; 4] = [
         "wg_governor_bytes",
         "wg_governor_shared_bytes",
         "wg_governor_refused_total",
+        "wg_netstack_refused_total",
     ];
 
     fn parse_metrics(raw: Option<&[u8]>) -> BTreeMap<String, String> {

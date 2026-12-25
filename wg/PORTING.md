@@ -915,7 +915,10 @@ made it fit are in "Edge memory", *Task M trims*.
     boxed `read_header` frame (1 472 B, rounded to 1 536).
   - Each role alone at every one of its own bounds fits in its floor + the
     pool: `LINK_FULL` = 3 072 × 24 000 B = 70.31 MiB ≤ 70.375;
-    `PEOPLE_FULL` = 40 MiB + 1 280 sockets × 1 024 B = 41.25 MiB ≤ 78.375;
+    `PEOPLE_FULL` = 40 MiB + 1 280 sockets × 1 024 B = 41.25 MiB ≤ 78.375
+    (the socket count = the budget / `netstack::POOL_SOCKET_BYTES`, so
+    smaller buffers raise it; a compile-time assert holds that count's
+    buffers within the budget);
     `EDGE_FULL` = 2 816 sessions × 18 816 B + 2 048 × 5 632 B + 1 024 ×
     5 632 B = 67.03 MiB ≤ 83.875. All three at once (178.6 MiB of
     charges) don't: that is what it refuses.
@@ -1691,7 +1694,11 @@ Task 10 (the edge):
     asked again of the same upstream over TCP, the existing truncation
     retry (`client::UDP_OVER_CAP`); the answer is the same when the
     upstream speaks TCP, SERVFAIL where it doesn't (Go answers from the
-    UDP read): the same class.
+    UDP read): the same class. An upstream UDP datagram over 4096 bytes
+    ends the UDP wait before the id match (`src/resolver/client.rs`
+    172-174), so even a reply with another id starts the TCP retry,
+    where Go would keep waiting for the matching id: only the retry or
+    the deny side.
   - *Why:* bounds the resolver's memory, sockets and tasks per client
     and in all.
   - *Pinned:* `tests/vectors/accepted/resolver_inflight_cap.json` (2
@@ -1702,6 +1709,52 @@ Task 10 (the edge):
     `inflight_places_back_on_every_path` (answer, upstream error, upstream
     timeout, a panicking handler) and
     `upstream_udp_answer_over_4096_retried_over_tcp`.
+- **`people-per-source-cap`** (security review 2026-12-24, approved by
+  main).
+  - *Input:* a SYN to an open port of the people netstack from a tunnel
+    source address that already holds 256 accepted TCP sockets
+    (`netstack::ESTABLISHED_PER_SOURCE`) counted with its half-open
+    ones: every socket past its SYN from that IPv4 address, all its
+    ports together (established, in a listener's accept queue, accepted,
+    closing or orphaned) until the socket is freed.
+  - *Go:* no per-source bound (gVisor under wireguard-go): only the
+    stack's total, so one device can hold every people socket (about
+    1280 within the 40 MiB buffer budget) and starve the others; the SYN
+    gets its SYN-ACK.
+  - *Rust:* the SYN is answered at once with an RST+ACK (sequence 0,
+    acknowledging the SYN, as a closed port's: the client's connect
+    fails "connection refused", never a timeout), counted in
+    `wg_netstack_refused_total{reason="per_source"}` (Rust-only, absent
+    until a refusal; in run.py's and `tests/diff_fixed.rs`'s
+    `RUST_ONLY_FAMILIES`). The half-open sockets count too, so no
+    completed handshake passes the cap; a retransmitted SYN of a
+    connection a socket already holds is dropped as before, never reset.
+    A socket is counted when it leaves the listening pool past its
+    handshake (`Inner::count_accepted`) and given back exactly once when
+    it is freed (`Inner::remove_tcp`, the one place a TCP socket goes).
+    The link role has no such cap (`NetConfig::per_source` None). The
+    two maps behind it are bounded by the socket cap (an entry per live
+    socket) and ride in `NETSTACK_SOCKET_COST`'s margin, like the
+    wakers' entries.
+  - *Why:* one device can't starve the other devices of the people
+    netstack's sockets (Go has no such guard).
+  - *Cost if wrong:* a device that legitimately holds more than 256
+    concurrent connections to the people server (all its ports
+    together) gets its next ones refused until some close.
+  - *Pinned:* `tests/vectors/accepted/people_per_source_cap.json` (1
+    refused case: one source past 256; `not_refused`: one source at
+    256, a second source while the first is capped, one freed socket
+    admitting exactly one more, the link role uncapped), replayed by
+    `tests/netstack.rs::deny_side_people_per_source_cap_pinned` (the
+    RST's form and the counter too);
+    `per_source_cap_refuses_a_tunnel_dial_at_once` (through a real
+    tunnel: the 257th dial `DialError::Refused` in under 1 s, another
+    device admitted meanwhile, a closed connection admitting exactly one
+    more). The saturation run (`tests/saturation.rs`) spreads its people
+    load over 8 client devices (at most 188 each) so that none reaches
+    the cap, and checks the people server after the release from a ninth
+    device that carried no load (the loaded devices' closing sockets
+    count until freed).
 
 Not tightened (controller ruling 2026-12-23, Go already refuses or the
 ruling says keep): two link.json peers whose keys decode to the same 32
@@ -1892,7 +1945,8 @@ listed here. Each delivers or answers no more than Go.
   bytes come back when the netstack takes the packet (`InboundRx`; test
   `tunnel.rs::inbound_queue_bounded_by_bytes`). Go's channel is bounded by
   count only, so an authenticated peer could queue ~64 MiB of ~64 KiB
-  packets there; the byte bound is this class's "full queue". `Packets::tx` (toward the device): a bounded channel, so the
+  packets there; the byte bound is this class's "full queue".
+  `Packets::tx` (toward the device): a bounded channel, so the
   device never drops there itself; the sender chooses: `send().await`
   waits for room (backpressure), `try_send` returns `Full`. **Contract
   for Task 9:** the netstack's output must never block its own poll loop
@@ -2188,7 +2242,9 @@ listed here. Each delivers or answers no more than Go.
   cap and of the buffer budget (the rest stays for established
   connections and dials). A SYN past a limit, at the cap, or whose
   4-tuple already has a socket (smoltcp would otherwise open a second
-  one) is dropped, never reset. So a burst of more than 16 SYNs from one
+  one) is dropped, never reset (the one exception: the people stack's
+  per-source cap on accepted sockets, `people-per-source-cap`, answers
+  an RST). So a burst of more than 16 SYNs from one
   address waits for the client's retransmission (1 s) where Go answers at
   once. `listen_pool_absorbs_syn_burst_64`,
   `listen_pool_absorbs_16_without_retransmission`,
