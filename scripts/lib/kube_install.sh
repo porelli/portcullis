@@ -730,8 +730,9 @@ kube_image_pins() {
   done
   # One line per service: name, has build:, its image: (quotes and a
   # trailing comment dropped). Only the top-level services: block; any
-  # other non-comment line at a service key's indent (a key with a comment, an anchor, quotes)
-  # key) or a second image: stops it (exit 3, the line on stderr).
+  # other non-comment line at a service key's indent (a key with a
+  # comment, an anchor or quotes) or a second image: stops it (exit 3, the
+  # line on stderr).
   rows="$(awk '
     function emit() { if (n != "") printf "%s\t%d\t%s\n", n, b, (i == "" ? "-" : i); n = "" }
     function bad(why) { printf "image pins: docker-compose.yml:%d: %s: %s\n", NR, why, $0 > "/dev/stderr"; err = 1; exit 3 }
