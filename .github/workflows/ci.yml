@@ -495,18 +495,19 @@ jobs:
             [ "$svc:$img" != mail-cert:portcullis-domains ] || continue
             [[ "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "UNPINNED: $svc → $img"; bad=1; }
           done < /tmp/images
-          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile wg/Dockerfile.rust forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
+          for df in enroll/Dockerfile group-gate/Dockerfile pyhelper/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile wg/Dockerfile.go forwarder/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile; do
             if grep -E '^FROM ' "$df" | grep -v '@sha256:' | grep -vx 'FROM scratch'; then echo "UNPINNED base image in $df"; bad=1; fi
           done
-          # One Go builder (tag and digest) for every locally built Go service.
-          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
+          # One Go builder (tag and digest) for every locally built Go service
+          # (wg/Dockerfile.go: the harness-only Go wg until Task 24).
+          GO_DFS="enroll/Dockerfile domains/Dockerfile mcp-gate/Dockerfile wg/Dockerfile.go mailctl/Dockerfile tests/e2e/mail-fake/Dockerfile"
           # shellcheck disable=SC2086  # a list of paths
           if [ "$(grep -hE '^FROM docker.io/library/golang:' $GO_DFS | awk '{print $2}' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
             # shellcheck disable=SC2086
             echo "The Go Dockerfiles pin different golang builders:"; grep -nE '^FROM docker.io/library/golang:' $GO_DFS; bad=1
           fi
-          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, wg/Dockerfile.rust, later enroll/Dockerfile.rust).
-          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile wg/Dockerfile.rust"
+          # One Rust builder (tag and digest) for every Rust Dockerfile (group-gate/Dockerfile, forwarder/Dockerfile, wg/Dockerfile, later enroll/Dockerfile.rust).
+          RUST_DFS="group-gate/Dockerfile forwarder/Dockerfile wg/Dockerfile"
           # shellcheck disable=SC2086  # a list of paths
           if [ "$(grep -hE '^FROM (--platform=[^ ]+ )?docker.io/library/rust:' $RUST_DFS | grep -oE 'docker.io/library/rust:[^ ]+' | sort -u | wc -l | tr -d ' ')" != 1 ]; then
             # shellcheck disable=SC2086
@@ -2066,6 +2067,11 @@ jobs:
       - name: Test the VPN service (wg userspace, least privilege; vpnsecure trusts only wg's PROXY)
         timeout-minutes: 15
         run: bash .github/ci/build-and-test-vpn-service.sh
+      # The Rust wg as it runs, people and link roles on (contract §16,
+      # CLAUDE.md "VPN service wg"): its six networks, mounts, the two UDP
+      # ports only, no capability / device, 128m / 128 pids.
+      - name: Check the running wg against its container spec
+        run: bash .github/ci/rust-hardening.sh container .github/ci/container-specs/wg.json wg
 
       - name: Test signin reset-core (lockout recovery, as uid 10001)
         run: |
@@ -6336,6 +6342,8 @@ jobs:
           sbom: false
           cache-from: type=gha,scope=mcp-gate
           cache-to: ""
+      # The Rust wg (wg/Dockerfile, wg/.dockerignore); never the harness-only
+      # wg/Dockerfile.go. Cache scope wg, saved by push runs on main only.
       - name: Build the VPN service (buildx, GitHub Actions layer cache)
         timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

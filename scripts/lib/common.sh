@@ -510,7 +510,7 @@ CT_UID_GROUP_GATE=10003 # group-gate/Dockerfile (USER 10003:10003, + group 10001
 CT_UID_DOMAINS=10004  # domains/Dockerfile (USER 10004:10004)
 # shellcheck disable=SC2034  # used by mcpgate.sh / backup.sh
 CT_UID_MCP_GATE=10005 # mcp-gate/Dockerfile (USER 10005:10005, + group 10001)
-CT_UID_WG=10006      # wg/Dockerfile (USER 10006:10006; no other group)
+CT_UID_WG=10006      # wg/Dockerfile (Rust, scratch: USER 10006:10006; compose adds 10007 / 10009, never 10001)
 # vpn_doc's group (vpn.json, contract §16): the Hub (writer), wg and
 # group-gate (readers) only — never the Hub's own 10001.
 CT_GID_VPN_DOC=10007

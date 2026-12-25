@@ -1,0 +1,11 @@
+# wg/Dockerfile.go's own ignore file (BuildKit reads <Dockerfile>.dockerignore
+# before .dockerignore, which drops the Go sources for the Rust image). The
+# Go image copies go.mod, go.sum, *.go and internal/ only. Harness only;
+# deleted with Dockerfile.go in Task 24. Dockerfile.go itself matches the
+# image's `COPY *.go` (go build would compile it): ignored here.
+Dockerfile*
+target/
+rust-vendor/
+src/
+tests/
+fuzz/

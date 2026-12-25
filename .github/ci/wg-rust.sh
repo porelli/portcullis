@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# wg-rust.sh <stage> — CI wg-rust's steps (the Rust wg beside the Go one
-# until the cut-over, plan 2026-12-23-rust-wg): forwarder-rust's shape plus
+# wg-rust.sh <stage> — CI wg-rust's steps (the Rust wg, plan
+# 2026-12-23-rust-wg; the Go one stays for the harness until Task 24):
+# forwarder-rust's shape plus
 # gate-rust's hardening steps for wg. Kept out of ci.yml for its size cap
 # (tests/lint_ci_size.sh); every step stays pinned by tests/lint_rust_ci.sh
 # (the job's call of each stage and the commands below). Run from the
@@ -22,8 +23,9 @@
 #   scripts    rust-toolchains-match.sh, gocompat-copies.sh,
 #              porting-go-tests.sh --strict wg (every Go test mapped, no
 #              TODO / PARTIAL row).
-#   image      wg/Dockerfile.rust with BuildKit (wg/ is also the Go image's
-#              context: Dockerfile.rust.dockerignore), then wg-image.sh
+#   image      wg/Dockerfile with BuildKit (wg/.dockerignore; the
+#              harness-only Go wg/Dockerfile.go has its own
+#              Dockerfile.go.dockerignore), then wg-image.sh
 #              (User 10006:10006, Entrypoint ["/wg"], Cmd ["run"], only /wg
 #              and /data drwxr-s--- 10006/10001) and rust-image-check.sh
 #              (group-gate/SECURITY.md "Container"; /data=2750: the one
@@ -58,14 +60,14 @@ case "$stage" in
     bash "$ci/porting-go-tests.sh" --strict wg
     ;;
   image)
-    docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg
+    docker build -f wg/Dockerfile -t portcullis-wg:test wg
     bash "$ci/wg-image.sh" portcullis-wg:test
     RUST_IMAGE_ARGS='["run"]' bash "$ci/rust-image-check.sh" portcullis-wg:test 10006:10006 /wg /data=2750
     ;;
   buildah)
     command -v buildah >/dev/null || { echo "::error::buildah is not installed on this runner"; exit 1; }
     tar="${RUNNER_TEMP:?}/wg-buildah.tar"
-    sudo buildah bud --layers=false -f wg/Dockerfile.rust -t localhost/portcullis-wg:buildah wg
+    sudo buildah bud --layers=false -f wg/Dockerfile -t localhost/portcullis-wg:buildah wg
     sudo buildah push localhost/portcullis-wg:buildah "docker-archive:$tar:portcullis-wg:buildah"
     sudo chmod 0644 "$tar"
     docker load -i "$tar"

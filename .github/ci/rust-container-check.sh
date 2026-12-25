@@ -6,7 +6,9 @@
 # of exactly one container, <volumes.json> `docker volume inspect` of its
 # named volumes. <spec.json> (e.g. .github/ci/container-specs/group-gate.json)
 # names the user, the extra groups, the networks, the memory / pids limits,
-# the tmpfs mounts and every mount destination with its type, its source (a
+# the tmpfs mounts, the published ports (optional `ports`: container port
+# "<n>/udp" → host port; UDP only, none when absent — wg's WireGuard ports)
+# and every mount destination with its type, its source (a
 # bind's host path relative to <checkout>, default this repo's root; a
 # volume's name) and its read-write flag — an allowlist: a mount not
 # listed, or listed with another type, source or RW flag fails, and every
@@ -25,10 +27,12 @@
 # - a seccomp profile other than Docker's default, AppArmor or system paths
 #   unconfined, label=disable or a label=type: override, no masked or no
 #   read-only paths;
-# - devices or device rules, published ports or PublishAllPorts.
+# - devices or device rules, PublishAllPorts, a published port the spec
+#   doesn't list, any non-UDP published port.
 #
 # Prints every failure and exits 1; tests/test_rust_container_check.sh
-# proves each rule fails on a bad document. CI build-and-test (group-gate).
+# proves each rule fails on a bad document. CI build-and-test (group-gate,
+# wg).
 set -euo pipefail
 usage="usage: rust-container-check.sh <spec.json> <inspect.json> <volumes.json> [<checkout>]"
 spec="${1:?$usage}"
@@ -74,7 +78,14 @@ prog='
     bad($h.UsernsMode | hostish; "user namespace \($h.UsernsMode)"),
     bad($h.CgroupnsMode == "host"; "cgroup namespace host"),
     bad($h.PublishAllPorts != false; "PublishAllPorts"),
-    bad(($h.PortBindings // {} | length) != 0; "published ports \($h.PortBindings | tojson)"),
+    # Published ports: exactly those of the spec (none by default), UDP only, each
+    # on its listed host port.
+    ($h.PortBindings // {}) as $pb | ($s.ports // {}) as $sp
+    | bad(($pb | keys) != ($sp | keys); "published ports \($pb | keys | tojson), want \($sp | keys | tojson)"),
+      bad([$pb | keys[] | select(test("^[0-9]+/udp$") | not)] != []; "published non-UDP ports \([$pb | keys[] | select(test("^[0-9]+/udp$") | not)] | tojson)"),
+      ( $sp | to_entries[] | .key as $p | .value as $hp | select($pb[$p] != null)
+        | bad(($pb[$p] | length) == 0 or ([$pb[$p][] | .HostPort] | unique) != [$hp];
+              "published port \($p) on host ports \([$pb[$p][] | .HostPort] | tojson), want [\($hp | tojson)]") ),
     bad(($h.Devices // []) != []; "devices \($h.Devices | tojson)"),
     bad(($h.DeviceCgroupRules // []) != []; "device cgroup rules \($h.DeviceCgroupRules | tojson)"),
     bad($h.Memory != $s.memory; "memory limit \($h.Memory), want \($s.memory)"),

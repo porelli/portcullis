@@ -1778,36 +1778,41 @@ expect_eq "the python3-in-the-gate-image guard catches multi-line forms (shell, 
 # every test but this file and test_shell_libs.sh (their fixtures). The
 # admission probe pod is named like the gate on purpose (it tests the exec
 # guard with the Hub's own binary): reviewed, the only exception.
-gg_exec_cmds() {
-  python3 - "$1" <<'PY'
+# The same guard holds wg (wg_exec_cmds below): scratch_exec_cmds <root>
+# <service> <binary> <names it must not mistake for the service (a regex
+# after the name)> [<exec API pod prefix never flagged>].
+scratch_exec_cmds() {
+  python3 - "$@" <<'PY'
 import os, re, subprocess, sys
-root = sys.argv[1]
+root, NAME, GATE, NOT_AFTER = sys.argv[1:5]
+PROBE = sys.argv[5] if len(sys.argv) > 5 else ""
+N = re.escape(NAME)
 dirs = ["scripts", "portcullis", ".github", "charts", "tests", "kube", "monitoring", "docker-compose.yml",
         "docker-compose.podman.yml", "docker-compose.podman-selinux.yml", "docker-compose.test.yml", "docker-compose.apps.yml"]
 SKIP = {"tests/test_cli.sh", "tests/test_shell_libs.sh", "tests/admission_vectors.json"}
-GATE = "/usr/local/bin/group-gate"
-# The gate as an exec target: group-gate, quoted or not, inside a container
+# The service as an exec target: its name, quoted or not, inside a container
 # / pod name (portcullis-group-gate-1, group-gate-0, component=group-gate)
 # or a kubectl <kind>/ reference (deploy/, deployment/, statefulset/, sts/,
 # pod/, po/, pods/group-gate…); never another path (/usr/local/bin/group-gate,
-# /group-gate-data) or another file (group-gate-map.conf).
+# /group-gate-data, /wg) or another name (group-gate-map.conf, wg-metrics).
 KIND = r'(?:(?<=\bdeploy/)|(?<=\bdeployment/)|(?<=\bstatefulset/)|(?<=\bsts/)|(?<=\bpod/)|(?<=\bpo/)|(?<=\bpods/))'
-GG = r'(?:(?<![\w/.])|' + KIND + r')group-gate(?![\w.]|-map|-data|-policy)'
+GG = r'(?:(?<![\w/.])|' + KIND + r')' + N + r'(?![\w.]|' + NOT_AFTER + r')'
 TGT = r'["\']?[\w.${}:/=-]*' + GG + r'[\w.${}-]*["\']?'
 OPT = r'\s+-[\w-]+(?:=\S+|\s+(?!-)["\']?[^\s"\']+["\']?)?'
 ROPT = r'(?:\s+-i|\s+-T|\s+-e\s+\S+)*'
+PROBE_NOT = r'(?!' + re.escape(PROBE) + r'/)' if PROBE else ''
 PATS = [
     # rt_exec [-i] [-e NAME] <svc> [-e NAME] -- argv, and its two branches.
-    re.compile(r'\b(?:rt_exec|_rt[dk]_exec)\b' + ROPT + r'\s+["\']?group-gate["\']?' + ROPT + r'(?:\s+--)?\s+(\S+)'),
+    re.compile(r'\b(?:rt_exec|_rt[dk]_exec)\b' + ROPT + r'\s+["\']?' + N + r'["\']?' + ROPT + r'(?:\s+--)?\s+(\S+)'),
     # docker / podman / compose exec [options, with values] <container> argv.
     re.compile(r'\b(?:docker|podman|dc|compose)\s+(?:[^\n|;&]*?\s)?exec\b(?:' + OPT + r')*?\s+' + TGT + r'\s+(?!-)(\S+)'),
-    # kubectl-style: exec … any group-gate reference (pod name, a <kind>/
+    # kubectl-style: exec … any reference to the service (pod name, a <kind>/
     # reference, -c, a label selector) … -- argv.
     re.compile(r'\bexec\b(?:(?!\s--\s)[^\n|;&])*?' + GG + r'(?:(?!\s--\s)[^\n|;&])*?\s--\s+(\S+)'),
-    re.compile(r'pods/(?!group-gate-portcullis-admission-probe/)group-gate[^/\s]*/exec\?command=([^&"\s]+)'),
+    re.compile(r'pods/' + PROBE_NOT + N + r'[^/\s]*/exec\?command=([^&"\s]+)'),
     # argv lists: [..., "exec", ..., "group-gate…", ..., "--", "cmd"] and the
     # docker style ["exec", "-u", "0", "portcullis-group-gate-1", "cmd"].
-    re.compile(r'"exec"[^\n]*?"(?:deploy/)?group-gate[^"]*"[^\n]*?"--",\s*"([^"]+)"'),
+    re.compile(r'"exec"[^\n]*?"(?:deploy/)?' + N + r'(?![\w.]|' + NOT_AFTER + r')[^"]*"[^\n]*?"--",\s*"([^"]+)"'),
     re.compile(r'"exec",\s*(?:"-[^"]*",\s*(?:"[^"-][^"]*",\s*)?)*"[^"]*' + GG + r'[^"]*",\s*"(?!-)([^"]+)"'),
 ]
 def logical(text, py):
@@ -1874,6 +1879,25 @@ for f in sorted(set(files)):
                     print(f"{f}:{n}: {cmd}")
 PY
 }
+gg_exec_cmds() { scratch_exec_cmds "$1" group-gate /usr/local/bin/group-gate '-map|-data|-policy' group-gate-portcullis-admission-probe; }
+# wg is the Rust binary alone in a scratch image too (no shell, id, stat,
+# cat): every exec into it runs /wg <subcommand>; wg-<n> / portcullis-wg-<n>
+# are its containers and pods, wg-metrics / wg-egress / wg-quick / /wg-data
+# never are. File checks go through docker inspect or a helper container.
+wg_exec_cmds() { scratch_exec_cmds "$1" wg /wg '-(?!\d)'; }
+expect_eq "only /wg <subcommand> is ever exec'd into wg (scratch image: no shell, id, stat, cat)" \
+  "$(wg_exec_cmds "$ROOT_DIR")" ""
+WGE="$WORK/wgexec"; mkdir -p "$WGE/scripts" "$WGE/tests/e2e" "$WGE/.github/ci"
+{
+  printf '%s\n' "docker compose exec -T wg sh -c 'id -u; stat /data'" 'docker compose exec -T wg /wg status' 'docker compose exec -T wg id -u'
+  printf '%s\n' 'rt_exec wg -- cat /data/status.json' 'rt_exec -i wg -- /wg qr' 'podman exec portcullis-wg-1 stat /data'
+  printf '%s\n' 'kubectl -n x exec deploy/wg -c wg -- ls /data' 'kube_ctl exec -i deploy/wg -c wg -- /wg keypair'
+  printf '%s\n' 'docker exec hub cat /wg-data/status.json' "docker compose exec -T hub sh -c 'test -r /wg-data/status.json'" 'sudo ip netns exec wgr1 wg show'
+  printf '%s\n' 'docker compose exec -T wg-metrics sh' 'docker exec portcullis-wg-1 /wg healthcheck'
+} > "$WGE/.github/ci/a.sh"
+printf '%s\n' 'sh("docker", "compose", "exec", "-T", "wg", "cat", "/data/x")' 'sh("docker", "compose", "exec", "-T", "wg", "/wg", "status")' > "$WGE/tests/e2e/b.py"
+expect_eq "the wg-exec guard catches compose / docker / podman exec, rt_exec, kubectl exec and argv lists (not /wg, the Hub's /wg-data, other wg-* names)" \
+  "$(wg_exec_cmds "$WGE" | paste -sd' ' -)" ".github/ci/a.sh:1: sh .github/ci/a.sh:3: id .github/ci/a.sh:4: cat .github/ci/a.sh:6: stat .github/ci/a.sh:7: ls tests/e2e/b.py:1: cat"
 expect_eq "only /usr/local/bin/group-gate is ever exec'd into the gate (scratch image: no shell, rm, cat, grep, python3)" \
   "$(gg_exec_cmds "$ROOT_DIR")" ""
 GGE="$WORK/ggexec"; mkdir -p "$GGE/scripts" "$GGE/tests/e2e" "$GGE/.github/ci"

@@ -61,7 +61,7 @@ wg_need crate 'rust-crate-check.sh" wg'
 wg_need scripts 'porting-go-tests.sh" --strict wg'
 wg_need scripts 'rust-toolchains-match.sh"'
 wg_need scripts 'gocompat-copies.sh"'
-wg_need image "docker build -f wg/Dockerfile.rust -t portcullis-wg:test wg"
+wg_need image "docker build -f wg/Dockerfile -t portcullis-wg:test wg"
 wg_need image 'wg-image.sh" portcullis-wg:test'
 wg_need image 'rust-image-check.sh" portcullis-wg:test 10006:10006 /wg /data=2750'
 wg_need buildah "buildah bud"
@@ -71,6 +71,7 @@ need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need wg-fuzz "rust-hardening.sh install-fuzz"
 need wg-fuzz "rust-hardening.sh fuzz wg 60"
 need build-and-test "rust-hardening.sh container .github/ci/container-specs/group-gate.json group-gate"
+need build-and-test "rust-hardening.sh container .github/ci/container-specs/wg.json wg"
 # The clippy subcommand itself fails on any warning.
 grep -qF 'cargo clippy --locked --all-targets -- -D warnings' "$root/.github/ci/rust-hardening.sh" \
   && echo "ok: rust-hardening.sh clippy denies warnings" \

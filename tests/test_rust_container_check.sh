@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # tests/test_rust_container_check.sh — .github/ci/rust-container-check.sh
-# passes group-gate's container as compose runs it and fails each
+# passes group-gate's and wg's containers as compose runs them and fails each
 # misconfiguration on its own: one jq mutation of the good `docker inspect`
 # fixture per rule, each must fail naming the rule. No Docker needed (CI
 # unit-tests).
@@ -150,6 +150,61 @@ fi
 # seccomp=builtin is Docker's default profile named explicitly: allowed.
 jq '.[0].HostConfig.SecurityOpt += ["seccomp=builtin"]' "$tmp/good.json" > "$tmp/builtin.json"
 bash "$check" "$spec" "$tmp/builtin.json" "$tmp/vols.json" /w >/dev/null || { echo "FAIL: seccomp=builtin refused"; fails=1; }
+
+# wg (container-specs/wg.json) as `docker compose up` runs it with the
+# people and link roles on (build-and-test: vpn init, then link init): its
+# six networks, the two WireGuard UDP ports, no tmpfs, 128m / 128 pids.
+wgspec="$root/.github/ci/container-specs/wg.json"
+jq '.[0] |= (.Config.User = "10006:10006"
+  | .HostConfig.GroupAdd = ["10007", "10009"] | .HostConfig.PidsLimit = 128 | .HostConfig.Tmpfs = null
+  | .HostConfig.NetworkMode = "portcullis-vpn"
+  | .HostConfig.PortBindings = {"51820/udp": [{"HostIp": "", "HostPort": "51820"}], "51821/udp": [{"HostIp": "", "HostPort": "51821"}]}
+  | .NetworkSettings.Networks = {"portcullis-vpn": {}, "portcullis-vpn-edge": {}, "portcullis_wg-egress": {},
+      "portcullis_portcullis-metrics-wg": {}, "portcullis-link": {}, "portcullis-link-data": {}}
+  | .Mounts = [
+      {"Type": "volume", "Name": "portcullis_vpn_doc", "Source": "/var/lib/docker/volumes/portcullis_vpn_doc/_data", "Destination": "/vpn-doc", "RW": false},
+      {"Type": "volume", "Name": "portcullis_link_doc", "Source": "/var/lib/docker/volumes/portcullis_link_doc/_data", "Destination": "/link-doc", "RW": false},
+      {"Type": "volume", "Name": "portcullis_wg_data", "Source": "/var/lib/docker/volumes/portcullis_wg_data/_data", "Destination": "/data", "RW": true},
+      {"Type": "bind", "Source": "/w/secrets/wg/people.key", "Destination": "/run/portcullis/wg/people.key", "RW": false},
+      {"Type": "bind", "Source": "/w/secrets/wg/link.key", "Destination": "/run/portcullis/wg/link.key", "RW": false},
+      {"Type": "bind", "Source": "/w/secrets/wg/link-tls.key", "Destination": "/run/portcullis/wg/link-tls.key", "RW": false},
+      {"Type": "bind", "Source": "/w/secrets/wg/link-tls.crt", "Destination": "/run/portcullis/wg/link-tls.crt", "RW": false},
+      {"Type": "bind", "Source": "/w/certs/node-ca.crt", "Destination": "/run/portcullis/wg/node-ca.crt", "RW": false}])' \
+  "$tmp/good.json" > "$tmp/wg.json"
+jq '[.[0].Mounts[] | select(.Type == "volume")
+     | {Name, Driver: "local", Mountpoint: .Source, Labels: {"com.docker.compose.project": "portcullis"},
+        Options: null, Scope: "local"}]' "$tmp/wg.json" > "$tmp/wgvols.json"
+bash "$check" "$wgspec" "$tmp/wg.json" "$tmp/wgvols.json" /w >/dev/null \
+  && echo "ok: the good wg container passes" \
+  || { echo "FAIL: the good wg container is refused"; bash "$check" "$wgspec" "$tmp/wg.json" "$tmp/wgvols.json" /w || true; fails=1; }
+# Each must fail on its own, naming the rule.
+while IFS='|' read -r name want mut; do
+  [ -n "$name" ] || continue
+  jq ".[0] |= ($mut)" "$tmp/wg.json" > "$tmp/wgbad.json"
+  if out="$(bash "$check" "$wgspec" "$tmp/wgbad.json" "$tmp/wgvols.json" /w 2>&1)"; then
+    echo "FAIL: wg $name passed the check"; fails=1
+  elif ! grep -qF -- "$want" <<<"$out"; then
+    echo "FAIL: wg $name refused without '$want': $out"; fails=1
+  else
+    echo "ok: wg $name refused"
+  fi
+done <<'CASES'
+cap added|capabilities added|.HostConfig.CapAdd = ["NET_ADMIN"]
+device|devices|.HostConfig.Devices = [{"PathOnHost": "/dev/net/tun", "PathInContainer": "/dev/net/tun", "CgroupPermissions": "rwm"}]
+TCP port|published non-UDP ports|.HostConfig.PortBindings["8443/tcp"] = [{"HostIp": "", "HostPort": "8443"}]
+TCP port instead of UDP|published non-UDP ports|.HostConfig.PortBindings |= {"51820/tcp": .["51820/udp"], "51821/udp": .["51821/udp"]}
+extra UDP port|published ports|.HostConfig.PortBindings["53/udp"] = [{"HostIp": "", "HostPort": "53"}]
+other host port|published port 51820/udp on host ports|.HostConfig.PortBindings["51820/udp"] = [{"HostIp": "", "HostPort": "51999"}]
+extra mount|mount destinations|.Mounts += [{"Type": "volume", "Name": "portcullis_hub_data", "Source": "/var/lib/docker/volumes/portcullis_hub_data/_data", "Destination": "/hub-data", "RW": false}]
+extra bind|mount destinations|.Mounts += [{"Type": "bind", "Source": "/w/secrets/hub/core.env", "Destination": "/run/x", "RW": false}]
+vpn_doc writable|mount /vpn-doc read-write=true|.Mounts |= map(if .Destination == "/vpn-doc" then .RW = true else . end)
+the Hub's group|extra groups|.HostConfig.GroupAdd += ["10001"]
+extra network|networks|.NetworkSettings.Networks["portcullis"] = {}
+host network|network mode|.HostConfig.NetworkMode = "host"
+privileged|privileged|.HostConfig.Privileged = true
+memory raised|memory limit|.HostConfig.Memory = 268435456
+tmpfs|tmpfs|.HostConfig.Tmpfs = {"/tmp": ""}
+CASES
 
 [ "$fails" -eq 0 ] && echo "PASS: rust-container-check.sh"
 exit "$fails"

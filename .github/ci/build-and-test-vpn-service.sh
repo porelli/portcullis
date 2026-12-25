@@ -6,6 +6,7 @@
 set -e
 set -o pipefail
 CURL_IMG=docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+ALPINE="${ALPINE:-docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a}"
 # vpn init needs the Hub (hub vpn host-info; it waits up to 120 s for an
 # answer): show its state first.
 docker inspect --format 'Hub: {{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} restarts={{.RestartCount}}' "$(docker compose ps -q hub)" \
@@ -21,9 +22,16 @@ docker inspect "$WG_CID" | jq -e '.[0] | .Config.User == "10006:10006"
     and ([.Mounts[] | select(.Source | test("docker\\.sock|podman\\.sock"))] == [])
     and (.State.Health.Status == "healthy")' >/dev/null \
   || { echo "FAIL: wg container: $(docker inspect "$WG_CID" | jq -c '.[0] | {User: .Config.User, CapAdd: .HostConfig.CapAdd, GroupAdd: .HostConfig.GroupAdd, Health: .State.Health.Status}')"; docker compose logs --tail=40 wg; exit 1; }
-docker compose exec -T wg sh -c 'id -u; id -G; stat -c "%a %u %g" /data /data/status.json' > /tmp/wg-ids.txt
-[ "$(cat /tmp/wg-ids.txt | tr '\n' '|')" = "10006|10006 10007 10009|2750 10006 10001|640 10006 10001|" ] \
-  || { echo "FAIL: wg's ids / wg_data modes: $(cat /tmp/wg-ids.txt | tr '\n' '|')"; exit 1; }
+# wg's image is scratch (the /wg binary alone: no shell, id or stat): its
+# ids come from docker inspect (above: User 10006:10006, GroupAdd 10007 and
+# 10009 only, and no /etc/group in the image to add any), wg_data's modes
+# from a throwaway pinned alpine on wg's volumes, read-only, no network,
+# as wg's own uid (root without capabilities can't search the 2750 dir).
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --user 10006:10006 --volumes-from "$WG_CID:ro" "$ALPINE" \
+    stat -c '%a %u %g' /data /data/status.json > /tmp/wg-ids.txt
+[ "$(tr '\n' '|' < /tmp/wg-ids.txt)" = "2750 10006 10001|640 10006 10001|" ] \
+  || { echo "FAIL: wg_data modes: $(tr '\n' '|' < /tmp/wg-ids.txt)"; exit 1; }
 for i in $(seq 1 40); do
   docker compose exec -T wg /wg status | jq -e '.version == 1 and .people.ok and .edge.ok and (.people.public_key | length) == 44
       and .people.port == 51820 and .people.subnet == "10.213.0.0/22" and .people.mtu == 1280 and .link == null' >/dev/null 2>&1 && break
@@ -53,7 +61,7 @@ openssl x509 -in secrets/wg/link-tls.crt -noout -subject -nameopt RFC2253 | grep
   && openssl verify -CAfile certs/node-ca.crt -purpose sslclient secrets/wg/link-tls.crt >/dev/null \
   && ! openssl verify -CAfile certs/ca-chain.crt secrets/wg/link-tls.crt >/dev/null 2>&1 \
   || { echo "FAIL: link-tls.crt is not a link.control client cert under the node CA alone"; exit 1; }
-docker run --rm -v portcullis_link_doc:/d:ro "${ALPINE:-docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a}" stat -c '%a %u %g' /d | grep -x '2750 10001 10009' >/dev/null \
+docker run --rm -v portcullis_link_doc:/d:ro "$ALPINE" stat -c '%a %u %g' /d | grep -x '2750 10001 10009' >/dev/null \
   || { echo "FAIL: link_doc owner / mode"; exit 1; }
 ./portcullis link status --json | jq -e '.enabled and .up and .problem == false and .port == 51821' >/dev/null \
   || { echo "FAIL: link status --json: $(./portcullis link status --json)"; exit 1; }

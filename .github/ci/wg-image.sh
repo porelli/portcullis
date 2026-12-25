@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# wg-image.sh <image> — the built Rust wg image (wg/Dockerfile.rust) has
+# wg-image.sh <image> — the built Rust wg image (wg/Dockerfile) has
 # Config.User = 10006:10006, Config.Entrypoint = ["/wg"], Config.Cmd =
 # ["run"], and its layers hold exactly /wg and /data, with /data
 # drwxr-s--- 10006/10001 (2750, setgid: status.json takes the Hub's group
