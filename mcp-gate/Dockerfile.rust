@@ -53,8 +53,15 @@ RUN TARGET="$(cat /build/target-triple)" && \
     cargo build --locked --release --target "$TARGET" && \
     cp "target/$TARGET/release/mcp-gate" /usr/local/bin/mcp-gate
 
-# /data (mcp_gate_data): copied below as an empty directory.
-RUN mkdir -p /data
+# /data (mcp_gate_data): the image's empty /data, 10005:10001 0750, made
+# here and put in place only by the COPY of /rootfs/ below (wg's pattern).
+# Neither `COPY --chown --chmod=0750 /data /data` (buildah ignores --chmod
+# on a directory) nor copying the directory itself (COPY copies a
+# directory's contents: the target is a fresh 0755) keeps the mode, so the
+# builder makes it as /rootfs/data and the COPY takes /rootfs/'s entries,
+# which keep their owner and mode. CI checks it on BuildKit and buildah
+# (.github/ci/mcp-gate-image.sh).
+RUN mkdir -p /rootfs/data && chown 10005:10001 /rootfs/data && chmod 0750 /rootfs/data
 
 # Final minimal image, one per TARGETPLATFORM: the static binary and /data
 # alone (no shell, no libs, no CA bundle: design M17;
@@ -65,7 +72,7 @@ COPY --from=build /usr/local/bin/mcp-gate /usr/local/bin/mcp-gate
 # /data (mcp_gate_data): the access log, 0750 with group 10001 so the Hub
 # reads it through its read-only mount (contract §15.8); the gate re-asserts
 # the mode and group at every start and refuses to start if it can't.
-COPY --from=build --chown=10005:10001 --chmod=0750 /data /data
+COPY --from=build /rootfs/ /
 
 # HEALTHCHECK and compose's `mcp-gate keygen` find the binary by name.
 ENV PATH=/usr/local/bin
