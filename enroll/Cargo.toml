@@ -62,6 +62,10 @@ hex = "0.4.3"
 # The tests' .p12 reader (tests/support/p12.rs): PBES2 decryption on a path
 # independent of src/pkcs12's.
 pkcs5 = { version = "=0.8.1", features = ["pbes2", "alloc"] }
+# The replays compare HTML pages by what they show (tests/support/html_view.rs,
+# html5ever's parser; the user's rulings 4/5 of 2026-12-22). Tests only:
+# enroll never parses HTML. group-gate's exact pin (Plan 10a).
+scraper = { version = "=0.29.0", default-features = false }
 
 [profile.release]
 overflow-checks = true

@@ -18,6 +18,9 @@
     clippy::string_slice
 )]
 
+#[path = "support/html_view.rs"]
+mod html_view;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -43,6 +46,12 @@ use zeroize::Zeroizing;
 const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef-client-RDSECRET";
 const TEST_API_SECRET: &str = "0123456789abcdef0123456789abcdef-api-RDSECRET";
 const VERIFIER: &str = "verifier-verifier-verifier-verifier-verifier";
+
+/// The CSP every recorded non-3xx HTML answer must gain (ruling R6): None
+/// until the invite pages send one (Plan 10c Task 3 flips this, here only).
+fn expected_csp() -> Option<String> {
+    None
+}
 
 // ---------------------------------------------------------------- fakes
 
@@ -1969,23 +1978,89 @@ fn invite_page_renders_from_the_go_template() {
         expires: b"2026-12-25 10:00 UTC",
     })
     .unwrap();
+    // What the page shows (ruling R5, html_view): the hostile user name is
+    // text (escaped, so no element), NUL shown as U+FFFD.
     let s = String::from_utf8(body.clone()).unwrap();
+    let v = html_view::project(&body);
     assert!(
-        s.contains("Hello <strong>a&lt;b&amp;&#39;&#34;&#43;\u{FFFD}</strong>"),
-        "{s}"
+        v.text
+            .iter()
+            .any(|t| t.starts_with("Hello a<b&'\"+\u{FFFD}. ")),
+        "{:?}",
+        v.text
     );
     assert!(!s.contains("{{"));
     assert_eq!(writes.iter().sum::<usize>(), body.len());
-    assert_eq!(writes.len(), 9);
     let (body, writes) = enroll::pages::render_invite(&enroll::pages::PageData {
         error: b"x",
         ..Default::default()
     })
     .unwrap();
-    assert!(String::from_utf8(body)
-        .unwrap()
-        .contains("<p class=\"error\" role=\"alert\">x</p>"));
-    assert_eq!(writes.len(), 5);
+    let v = html_view::project(&body);
+    assert!(v.text.iter().any(|t| t == "x"), "{:?}", v.text);
+    assert_eq!(writes.iter().sum::<usize>(), body.len());
+}
+
+/// A wire answer's status line, headers and (dechunked) body.
+type Wire = (String, Vec<(String, String)>, Vec<u8>);
+
+fn split_wire(resp: &[u8]) -> Option<Wire> {
+    let at = resp.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&resp[..at]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.to_string();
+    let headers: Vec<(String, String)> = lines
+        .map(|l| {
+            let (k, v) = l.split_once(": ").unwrap_or((l, ""));
+            (k.to_string(), v.to_string())
+        })
+        .collect();
+    let raw = &resp[at + 4..];
+    let chunked = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("Transfer-Encoding") && v == "chunked");
+    let body = if chunked { dechunk(raw) } else { raw.to_vec() };
+    Some((status, headers, body))
+}
+
+/// invite_flow's answer comparison (`want` and `mine` masked, `got` the
+/// live answer as sent): a recorded HTML answer (html_view) by what it
+/// shows and its headers by the rule (Content-Length = the live unmasked
+/// body's length, the CSP per `expected_csp`); every other answer byte for
+/// byte. Err: the differences, worded.
+fn flow_answer(want: &[u8], mine: &[u8], got: &[u8], head: bool) -> Result<(), String> {
+    let Some((ws, wh, wb)) = split_wire(want).filter(|(_, h, _)| html_view::is_html(h)) else {
+        return if mine == want {
+            Ok(())
+        } else {
+            Err("answer bytes differ".into())
+        };
+    };
+    let (ms, mh, mb) = split_wire(mine).ok_or("no live head")?;
+    let (_, _, raw_body) = split_wire(got).ok_or("no live head")?;
+    let mut diff = Vec::new();
+    if ms != ws {
+        diff.push(format!("status {ms:?}, Go {ws:?}"));
+    }
+    let status: u16 = ws
+        .split(' ')
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let csp = expected_csp();
+    if let Err(e) =
+        html_view::compare_html_headers(&wh, &mh, raw_body.len(), head, status, csp.as_deref())
+    {
+        diff.push(format!("headers: {e}"));
+    }
+    if let Err(e) = html_view::compare_bodies(&wh, &wb, &mb) {
+        diff.push(e);
+    }
+    if diff.is_empty() {
+        Ok(())
+    } else {
+        Err(diff.join("; "))
+    }
 }
 
 // ---------------------------------------------------------------- the Go wire transcript
@@ -2043,7 +2118,8 @@ fn capture(p: &'static str, got: &[u8]) -> Option<String> {
 
 /// Go's invite_flow transcript (real Go servers on loopback) replayed on
 /// the Rust listeners: every answer byte for byte (Date and the random
-/// values masked alike) and every step's log lines.
+/// values masked alike) but the HTML pages, compared by what they show
+/// (`flow_answer`, rulings 4/5 of 2026-12-22), and every step's log lines.
 #[test]
 fn invite_flow_matches_go() {
     let v = vectors("invite_flow");
@@ -2159,9 +2235,9 @@ fn invite_flow_matches_go() {
         }
         let want = hx(&st["response"]);
         let mine = flow_mask(&got);
-        if mine != want {
+        if let Err(e) = flow_answer(&want, &mine, &got, method == "HEAD") {
             bad.push(format!(
-                "{name}: answer\n--- go\n{}\n--- rust\n{}",
+                "{name}: answer ({e})\n--- go\n{}\n--- rust\n{}",
                 String::from_utf8_lossy(&want),
                 String::from_utf8_lossy(&mine)
             ));

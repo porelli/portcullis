@@ -13,7 +13,19 @@
 //! invite.go (read from the Go source) × hostile strings in every field.
 //! Each case pins Go's body, the handler's write sizes and a Go server's
 //! whole answer (Date masked); pages over 2048 bytes are chunked by those
-//! writes, so the wire replay proves the write boundaries.
+//! writes.
+//!
+//! Every case is an HTML page (`Content-Type: text/html; charset=utf-8`),
+//! so since Plan 10c Task 3a (the user's rulings 4/5 of 2026-12-22, ruling
+//! R5) it is compared by what it shows (`html_view`'s projection, lossy
+//! UTF-8 on both sides) and its headers by `compare_html_headers` (byte
+//! for byte, in order, but the live body's Content-Length and, once
+//! `expected_csp` says so, the invite CSP); the write-size pin is dropped
+//! and the chunk sizes aren't compared (the framing header is: a chunked
+//! recorded answer must be chunked live, a length one length-framed).
+
+#[path = "support/html_view.rs"]
+mod html_view;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -112,6 +124,28 @@ fn first_diff(want: &[u8], got: &[u8]) -> String {
     )
 }
 
+/// The CSP every page must gain (ruling R6): None until the invite pages
+/// send one (Plan 10c Task 3 flips this, here only).
+fn expected_csp() -> Option<String> {
+    None
+}
+
+/// An answer's status line, headers (`Date: *` masked as recorded) and
+/// decoded body.
+fn split_answer(resp: &[u8]) -> (String, Vec<(String, String)>, Vec<u8>) {
+    let at = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&resp[..at]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status = lines.next().unwrap().to_string();
+    let headers = lines
+        .map(|l| {
+            let (k, v) = l.split_once(": ").unwrap_or((l, ""));
+            (k.to_string(), v.to_string())
+        })
+        .collect();
+    (status, headers, answer_body(resp).0)
+}
+
 fn cases() -> &'static [Value] {
     let c = vectors()["cases"].as_array().unwrap();
     assert!(c.len() > 600, "pages.json has {} cases", c.len());
@@ -139,11 +173,12 @@ fn pages_byte_identical() {
         );
         chunked += usize::from(was_chunked);
         over += usize::from(want.len() > 2048);
-        let (got, writes) = render_invite(&page_data(&d)).expect("the template cuts");
-        if got != want {
-            bad.push(format!("{name}: {}", first_diff(&want, &got)));
-        } else if writes != want_writes {
-            bad.push(format!("{name}: writes {writes:?}, Go {want_writes:?}"));
+        let (got, _writes) = render_invite(&page_data(&d)).expect("the template cuts");
+        let (_, want_h, _) = split_answer(&xf(&c["response"]));
+        assert!(html_view::is_html(&want_h), "{name}: not an HTML page");
+        // What it shows (ruling R5); no write-size pin.
+        if let Err(e) = html_view::compare_bodies(&want_h, &want, &got) {
+            bad.push(format!("{name}: {e}"));
         }
     }
     // The 2048-byte carry is exercised: pages over the buffer, chunked.
@@ -219,8 +254,28 @@ fn pages_wire_matches_go() {
         s.read_to_end(&mut got).unwrap();
         let got = date_mask(&got);
         let want = xf(&c["response"]);
-        if got != want {
-            bad.push(format!("{name}: {}", first_diff(&want, &got)));
+        let (want_status, want_h, want_body) = split_answer(&want);
+        if !html_view::is_html(&want_h) {
+            if got != want {
+                bad.push(format!("{name}: {}", first_diff(&want, &got)));
+            }
+            continue;
+        }
+        let (got_status, got_h, got_body) = split_answer(&got);
+        if got_status != want_status {
+            bad.push(format!("{name}: status {got_status:?}, Go {want_status:?}"));
+        }
+        let csp = expected_csp();
+        for e in html_view::compare_html_answer(
+            &want_h,
+            &want_body,
+            &got_h,
+            &got_body,
+            false,
+            status,
+            csp.as_deref(),
+        ) {
+            bad.push(format!("{name}: {e}"));
         }
     }
     assert!(
