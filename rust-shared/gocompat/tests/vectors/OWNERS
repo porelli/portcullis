@@ -51,3 +51,4 @@ quote.json.gz mcp-gate
 base64_mcp.json.gz mcp-gate
 fold.json.gz mcp-gate
 time_mcp.json.gz mcp-gate
+http_client_mcp.json.gz mcp-gate

@@ -1,0 +1,761 @@
+//! gocompat::http::client (feature `http-client`) pinned by Go's
+//! http.Client with the gate's transports (vectors/http_client_mcp.json.gz;
+//! generator `TestOracleGocompatHTTPClient` in
+//! mcp-gate/oracle_httpclient_test.go): every case replayed against a Rust
+//! recording raw server that reads requests as the Go one does; the bytes
+//! the server saw, the connection each came on, and per request the error
+//! text or the status, Status, ContentLength, header and body (with the
+//! read's error) must be Go's. Each case runs twice: the body read chunk
+//! by chunk (`next_chunk`, Go's ReadAll keeps the bytes before an error)
+//! and whole (`read_all`).
+//!
+//! Plus the behaviours a vector can't hold: every header byte refused as
+//! Go refuses it, no redirect followed, a body streamed chunk by chunk
+//! before the server sends the next one, and the idle pool's reuse, limits
+//! and expiry.
+
+#![cfg(feature = "http-client")]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::string_slice
+)]
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{load_obj_gz, unhex, Mismatches};
+use gocompat::http::client::{
+    Client, ClientConfig, ClientError, Request, SecretHeader, SECRET_HEADER_KEYS,
+};
+use gocompat::http::Header;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::Instant;
+use zeroize::Zeroizing;
+
+/// The gate's transports (oracle_httpclient_test.go hcTransport).
+fn config(name: &str) -> ClientConfig {
+    let mut c = ClientConfig {
+        name: "mcp-gate",
+        service: "upstream",
+        dial_timeout: Duration::from_secs(5),
+        keep_alive: Duration::from_secs(15),
+        disable_compression: true,
+        max_idle_conns: 0,
+        max_idle_conns_per_host: 0,
+        idle_conn_timeout: Duration::from_secs(90),
+        response_header_timeout: None,
+    };
+    match name {
+        "proxy" => c.max_idle_conns = 50,
+        "bridge" => c.max_idle_conns = 100,
+        "hubapi" => {
+            c.max_idle_conns = 16;
+            c.response_header_timeout = Some(Duration::from_secs(25));
+        }
+        "rht" => {
+            c.max_idle_conns = 16;
+            c.response_header_timeout = Some(Duration::from_millis(300));
+        }
+        _ => panic!("transport {name}"),
+    }
+    c
+}
+
+fn method(m: &str) -> &'static str {
+    match m {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        "HEAD" => "HEAD",
+        _ => panic!("method {m}"),
+    }
+}
+
+fn secret_key(k: &[u8]) -> Option<&'static [u8]> {
+    SECRET_HEADER_KEYS.iter().copied().find(|s| *s == k)
+}
+
+fn replace(hay: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hay.len());
+    let mut i = 0;
+    while i < hay.len() {
+        if hay[i..].starts_with(from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// One request's raw bytes, read as oracle_httpclient_test.go
+/// hcReadRequest does (Ok(None): EOF before any byte).
+async fn read_request(br: &mut BufReader<TcpStream>) -> (Vec<u8>, bool) {
+    let mut raw = Vec::new();
+    let mut cl: i64 = -1;
+    let mut chunked = false;
+    loop {
+        let mut line = Vec::new();
+        match br.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => return (raw, false),
+            Ok(_) => {}
+        }
+        raw.extend_from_slice(&line);
+        if !line.ends_with(b"\n") {
+            return (raw, false);
+        }
+        if line == b"\r\n" {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim_end_matches(['\r', '\n']);
+        if let Some((k, v)) = text.split_once(':') {
+            match k.to_ascii_lowercase().as_str() {
+                "content-length" => cl = v.trim().parse().unwrap_or(0),
+                "transfer-encoding" => chunked = v.trim().eq_ignore_ascii_case("chunked"),
+                _ => {}
+            }
+        }
+    }
+    async fn read(br: &mut BufReader<TcpStream>, n: usize) -> (Vec<u8>, bool) {
+        let mut b = vec![0u8; n];
+        let r = br.read_exact(&mut b).await;
+        (b, r.is_ok())
+    }
+    if chunked {
+        loop {
+            let mut line = Vec::new();
+            match br.read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => return (raw, false),
+                Ok(_) => {}
+            }
+            raw.extend_from_slice(&line);
+            let text = String::from_utf8_lossy(&line);
+            let size = text.trim_end_matches(['\r', '\n']);
+            let size = size.split(';').next().unwrap_or("").trim();
+            let Ok(n) = i64::from_str_radix(size, 16) else {
+                return (raw, false);
+            };
+            if n == 0 {
+                loop {
+                    let mut tl = Vec::new();
+                    match br.read_until(b'\n', &mut tl).await {
+                        Ok(0) | Err(_) => return (raw, false),
+                        Ok(_) => {}
+                    }
+                    raw.extend_from_slice(&tl);
+                    if tl == b"\r\n" {
+                        return (raw, true);
+                    }
+                }
+            }
+            let (b, ok) = read(br, n as usize + 2).await;
+            raw.extend_from_slice(&b);
+            if !ok {
+                return (raw, false);
+            }
+        }
+    }
+    if cl > 0 {
+        let (b, ok) = read(br, cl as usize).await;
+        raw.extend_from_slice(&b);
+        return (raw, ok);
+    }
+    (raw, true)
+}
+
+type Seen = Arc<Mutex<Vec<(usize, Vec<u8>)>>>;
+
+struct Server {
+    port: u16,
+    seen: Seen,
+    accept: tokio::task::JoinHandle<()>,
+    conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+/// oracle_httpclient_test.go hcServe: every connection answers its
+/// requests in turn with `response` (after `stall`), closing after it when
+/// `close`.
+async fn serve(response: Vec<u8>, close: bool, stall: Duration) -> Server {
+    let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = ln.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
+    let (seen2, conns2) = (seen.clone(), conns.clone());
+    let accept = tokio::spawn(async move {
+        let mut n = 0usize;
+        loop {
+            let Ok((s, _)) = ln.accept().await else {
+                return;
+            };
+            let id = n;
+            n += 1;
+            let (seen, response) = (seen2.clone(), response.clone());
+            let h = tokio::spawn(async move {
+                let mut br = BufReader::new(s);
+                loop {
+                    let (raw, ok) = read_request(&mut br).await;
+                    if !raw.is_empty() {
+                        seen.lock().unwrap().push((id, raw));
+                    }
+                    if !ok {
+                        return;
+                    }
+                    if !stall.is_zero() {
+                        tokio::time::sleep(stall).await;
+                    }
+                    if br.get_mut().write_all(&response).await.is_err() || close {
+                        return;
+                    }
+                }
+            });
+            conns2.lock().unwrap().push(h);
+        }
+    });
+    Server {
+        port,
+        seen,
+        accept,
+        conns,
+    }
+}
+
+impl Server {
+    /// Stops accepting and waits for every connection to end.
+    async fn finish(self) -> Vec<(usize, Vec<u8>)> {
+        self.accept.abort();
+        let _ = self.accept.await;
+        let hs: Vec<_> = std::mem::take(&mut *self.conns.lock().unwrap());
+        for h in hs {
+            let _ = tokio::time::timeout(Duration::from_secs(20), h).await;
+        }
+        let seen = self.seen.lock().unwrap().clone();
+        seen
+    }
+}
+
+fn hex_of(v: &Value, k: &str) -> Vec<u8> {
+    unhex(v[k].as_str().unwrap_or_else(|| panic!("no {k}")))
+}
+
+fn build(c: &Value, port: u16) -> Result<Request, String> {
+    let raw = [
+        format!("http://127.0.0.1:{port}").into_bytes(),
+        hex_of(c, "path_hex"),
+    ]
+    .concat();
+    let url = gocompat::url::parse(&raw)?;
+    let mut header = Header::new();
+    let mut secret_header = Vec::new();
+    for kv in c["header"].as_array().into_iter().flatten() {
+        let k = unhex(kv[0].as_str().unwrap());
+        let v = unhex(kv[1].as_str().unwrap());
+        match secret_key(&k) {
+            Some(sk) => secret_header.push(SecretHeader::new(sk, &v)),
+            None => header.add_raw(k, v),
+        }
+    }
+    let body = hex_of(c, "body_hex");
+    let mode = c["body_mode"].as_str().unwrap();
+    Ok(Request {
+        method: method(c["method"].as_str().unwrap()),
+        url,
+        host: c["host"].as_str().unwrap().as_bytes().to_vec(),
+        header,
+        secret_header,
+        // "" (the generator's default): Go's nil body.
+        body: matches!(mode, "sized" | "chunked").then(|| Zeroizing::new(body)),
+        chunked: mode == "chunked",
+    })
+}
+
+/// One request's result as the generator records it.
+async fn once(client: &Client, c: &Value, port: u16, chunks: bool) -> Value {
+    let port_text = format!("127.0.0.1:{port}");
+    let sub = |b: &[u8]| replace(b, port_text.as_bytes(), b"127.0.0.1:PORT");
+    let subs = |b: &[u8]| String::from_utf8_lossy(&sub(b)).into_owned();
+    let req = match build(c, port) {
+        Ok(r) => r,
+        Err(e) => return serde_json::json!({ "new_error": subs(e.as_bytes()) }),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let resp = match client.send(req, Some(deadline)).await {
+        Ok(r) => r,
+        Err(e) => return serde_json::json!({ "error": subs(&e.text()) }),
+    };
+    let mut header = Vec::new();
+    for (k, vs) in resp.header.iter() {
+        let vs: Vec<Value> = vs
+            .iter()
+            .map(|v| Value::from(hex::encode(sub(v))))
+            .collect();
+        header.push(serde_json::json!([hex::encode(k), vs]));
+    }
+    let (status, status_text, cl) = (resp.status, resp.status_text.clone(), resp.content_length);
+    let mut body = resp.body;
+    let mut got: Vec<u8> = Vec::new();
+    let mut berr = String::new();
+    if chunks {
+        loop {
+            match body.next_chunk(Some(deadline)).await {
+                Ok(Some(b)) => {
+                    assert!(!b.is_empty(), "next_chunk returned an empty chunk");
+                    got.extend_from_slice(&b);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    // The same error again on the next call.
+                    assert_eq!(body.next_chunk(Some(deadline)).await.err(), Some(e.clone()));
+                    berr = subs(&e.text());
+                    break;
+                }
+            }
+        }
+    } else {
+        match body.read_all(Some(deadline)).await {
+            Ok(b) => got = b.to_vec(),
+            Err(e) => berr = subs(&e.text()),
+        }
+    }
+    serde_json::json!({
+        "error": "",
+        "status": status,
+        "status_text": String::from_utf8_lossy(&status_text),
+        "content_length": cl,
+        // Go's nil slice: null when the response has no header.
+        "header": if header.is_empty() { Value::Null } else { Value::from(header) },
+        "body_hex": hex::encode(sub(&got)),
+        "body_error": berr,
+    })
+}
+
+/// Replays one case; the mismatches.
+async fn replay(c: &Value, chunks: bool) -> Vec<String> {
+    let name = c["name"].as_str().unwrap();
+    let server = serve(
+        hex_of(c, "response_hex"),
+        c["close"].as_bool().unwrap(),
+        Duration::from_millis(c["stall_ms"].as_u64().unwrap()),
+    )
+    .await;
+    let port = server.port;
+    let client = Client::new(config(c["transport"].as_str().unwrap()));
+    let mut results = Vec::new();
+    for _ in 0..c["repeat"].as_u64().unwrap() {
+        results.push(once(&client, c, port, chunks).await);
+    }
+    client.close_idle();
+    let seen = server.finish().await;
+    let port_text = format!("127.0.0.1:{port}");
+    let seen: Vec<Value> = seen
+        .iter()
+        .map(|(conn, raw)| {
+            serde_json::json!({
+                "conn": conn,
+                "raw_hex": hex::encode(replace(raw, port_text.as_bytes(), b"127.0.0.1:PORT")),
+            })
+        })
+        .collect();
+    let mut bad = Vec::new();
+    let want_reqs = c["requests"].as_array().cloned().unwrap_or_default();
+    if seen != want_reqs {
+        let show = |v: &[Value]| -> Vec<String> {
+            v.iter()
+                .map(|r| {
+                    format!(
+                        "{}:{:?}",
+                        r["conn"],
+                        String::from_utf8_lossy(&unhex(r["raw_hex"].as_str().unwrap()))
+                    )
+                })
+                .collect()
+        };
+        bad.push(format!(
+            "{name} (chunks={chunks}): requests\n    got  {:?}\n    want {:?}",
+            show(&seen),
+            show(&want_reqs)
+        ));
+    }
+    let want = c["results"].as_array().unwrap();
+    for (i, (g, w)) in results.iter().zip(want).enumerate() {
+        // read_all keeps no bytes before an error (enroll's callers use
+        // none): compare the error only.
+        let mut w = w.clone();
+        let mut g = g.clone();
+        if !chunks && w["body_error"].as_str().is_some_and(|e| !e.is_empty()) {
+            w["body_hex"] = Value::from("");
+            g["body_hex"] = Value::from("");
+        }
+        if g != w {
+            bad.push(format!(
+                "{name} (chunks={chunks}) #{i}:\n    got  {g}\n    want {w}"
+            ));
+        }
+    }
+    if results.len() != want.len() {
+        bad.push(format!(
+            "{name}: {} results, want {}",
+            results.len(),
+            want.len()
+        ));
+    }
+    bad
+}
+
+async fn replay_where(filter: impl Fn(&str) -> bool, what: &str) {
+    let v = load_obj_gz("http_client_mcp.json.gz");
+    let cases = v["cases"].as_array().unwrap();
+    let mut m = Mismatches::default();
+    for c in cases {
+        if !filter(c["name"].as_str().unwrap()) {
+            continue;
+        }
+        for chunks in [true, false] {
+            m.checked();
+            for b in replay(c, chunks).await {
+                m.add(b);
+            }
+        }
+    }
+    m.finish(what);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_client_mcp_vectors() {
+    replay_where(|_| true, "http_client_mcp").await;
+}
+
+/// The request bytes: line, Host, User-Agent, the length or chunked
+/// framing, sorted headers, no Accept-Encoding (DisableCompression).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_write_order_matches_go() {
+    replay_where(
+        |n| {
+            n.starts_with("get_")
+                || n.starts_with("post_")
+                || n.starts_with("put_")
+                || n.starts_with("delete_")
+                || n.starts_with("head")
+                || n.starts_with("user_agent")
+                || n.starts_with("host_")
+                || n == "excluded_keys"
+                || n == "accept_encoding_set"
+                || n == "hubapi_post"
+                || n == "bridge_post"
+        },
+        "request_write_order",
+    )
+    .await;
+}
+
+/// Review Focus 4: every byte 0x00-0xff in a header name and in a value
+/// (plain and in a secret slot) is refused exactly when Go refuses it,
+/// before anything is dialled, with Go's text; the refusal names the key,
+/// never the value.
+#[tokio::test]
+async fn client_refuses_what_go_refuses() {
+    // Nothing listens here: an accepted header gets as far as the dial.
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let client = Client::new(config("proxy"));
+    let url = gocompat::url::parse(format!("http://127.0.0.1:{port}/mcp").as_bytes()).unwrap();
+    let req = |header: Header, secret_header: Vec<SecretHeader>| Request {
+        method: "POST",
+        url: url.clone(),
+        host: Vec::new(),
+        header,
+        secret_header,
+        body: Some(Zeroizing::new(b"{}".to_vec())),
+        chunked: false,
+    };
+    let refused = |r: &Result<_, ClientError>, what: &str| -> Option<String> {
+        match r {
+            Err(ClientError::Text(t)) => {
+                let t = String::from_utf8_lossy(t).into_owned();
+                t.contains(what).then_some(t)
+            }
+            _ => None,
+        }
+    };
+    // Go's tables, written out independently of the port.
+    let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    let value_ok = |b: u8| b == b'\t' || (0x20..0x7f).contains(&b) || b >= 0x80;
+    for b in 0u8..=255 {
+        let mut h = Header::new();
+        let name = vec![b'X', b, b'y'];
+        h.add_raw(name.clone(), b"v".to_vec());
+        let r = client.round_trip(&req(h, vec![]), None).await.map(|_| ());
+        let got = refused(&r, "invalid header field name");
+        assert_eq!(got.is_some(), !tchar(b), "name byte {b:#04x}: {r:?}");
+        if let Some(t) = got {
+            assert_eq!(
+                t,
+                format!(
+                    "net/http: invalid header field name {}",
+                    gocompat::strconv::quote_bytes(&name)
+                )
+            );
+        }
+        for v in [vec![b'a', b, b'z'], vec![b, b'a', b], vec![b]] {
+            let mut h = Header::new();
+            h.add_raw(b"X-V".to_vec(), v.clone());
+            let r = client.round_trip(&req(h, vec![]), None).await.map(|_| ());
+            let got = refused(&r, "invalid header field value");
+            assert_eq!(got.is_some(), !value_ok(b), "value byte {b:#04x}: {r:?}");
+            if let Some(t) = got {
+                assert_eq!(t, "net/http: invalid header field value for \"X-V\"");
+            }
+            // The same value in a secret slot.
+            let s = vec![SecretHeader::new(b"Authorization", &v)];
+            let r = client
+                .round_trip(&req(Header::new(), s), None)
+                .await
+                .map(|_| ());
+            let got = refused(&r, "invalid header field value");
+            assert_eq!(got.is_some(), !value_ok(b), "secret byte {b:#04x}: {r:?}");
+            if let Some(t) = got {
+                assert_eq!(
+                    t,
+                    "net/http: invalid header field value for \"Authorization\""
+                );
+            }
+        }
+    }
+    let mut h = Header::new();
+    h.add_raw(Vec::new(), b"v".to_vec());
+    let r = client.round_trip(&req(h, vec![]), None).await.map(|_| ());
+    assert_eq!(
+        refused(&r, "invalid header field name").as_deref(),
+        Some("net/http: invalid header field name \"\"")
+    );
+    // The vector holds the same sweep through Client::send.
+    replay_where(
+        |n| n.starts_with("name_") || n.starts_with("value_") || n.starts_with("header_"),
+        "header_bytes",
+    )
+    .await;
+}
+
+/// CheckRedirect = ErrUseLastResponse: the 3xx comes back as it is and
+/// the Location is never requested.
+#[tokio::test]
+async fn no_redirect_followed() {
+    let target = serve(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    for code in [301, 302, 303, 307, 308] {
+        let resp = format!(
+            "HTTP/1.1 {code} Moved\r\nLocation: http://127.0.0.1:{}/next\r\nContent-Length: 0\r\n\r\n",
+            target.port
+        );
+        let s = serve(resp.into_bytes(), false, Duration::ZERO).await;
+        let client = Client::new(config("bridge"));
+        let req = Request {
+            method: "POST",
+            url: gocompat::url::parse(format!("http://127.0.0.1:{}/mcp", s.port).as_bytes())
+                .unwrap(),
+            host: Vec::new(),
+            header: Header::new(),
+            secret_header: Vec::new(),
+            body: Some(Zeroizing::new(b"{}".to_vec())),
+            chunked: false,
+        };
+        let r = client.send(req, None).await.unwrap();
+        assert_eq!(r.status, code);
+        assert!(r.header.get(b"Location").ends_with(b"/next"));
+        assert!(r.body.read_all(None).await.unwrap().is_empty());
+        client.close_idle();
+        assert_eq!(s.finish().await.len(), 1);
+    }
+    assert!(target.finish().await.is_empty(), "a redirect was followed");
+}
+
+async fn read_head(s: &mut TcpStream) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut b = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        assert_eq!(s.read(&mut b).await.unwrap(), 1);
+        buf.push(b[0]);
+    }
+    buf
+}
+
+/// An SSE-shaped chunked body: each chunk reaches the caller before the
+/// server sends the next one; the end puts the connection back.
+#[tokio::test]
+async fn streaming_body_chunk_by_chunk() {
+    let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = ln.local_addr().unwrap().port();
+    let (got_tx, mut got_rx) = tokio::sync::mpsc::channel::<()>(4);
+    let server = tokio::spawn(async move {
+        let (mut s, _) = ln.accept().await.unwrap();
+        read_head(&mut s).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await
+            .unwrap();
+        for ev in ["event: message\ndata: 1\n\n", "event: message\ndata: 2\n\n"] {
+            s.write_all(format!("{:x}\r\n{ev}\r\n", ev.len()).as_bytes())
+                .await
+                .unwrap();
+            // The next chunk only once the client has this one.
+            got_rx.recv().await.unwrap();
+        }
+        s.write_all(b"0\r\n\r\n").await.unwrap();
+        // Held open: the connection is pooled, not closed.
+        let mut b = [0u8; 1];
+        let _ = s.read(&mut b).await;
+    });
+    let client = Client::new(config("bridge"));
+    let req = Request {
+        method: "GET",
+        url: gocompat::url::parse(format!("http://127.0.0.1:{port}/mcp").as_bytes()).unwrap(),
+        host: Vec::new(),
+        header: Header::new(),
+        secret_header: Vec::new(),
+        body: None,
+        chunked: false,
+    };
+    let deadline = Some(Instant::now() + Duration::from_secs(10));
+    let mut r = client.send(req, deadline).await.unwrap();
+    assert_eq!(r.content_length, -1);
+    for want in ["event: message\ndata: 1\n\n", "event: message\ndata: 2\n\n"] {
+        let c = r.body.next_chunk(deadline).await.unwrap().unwrap();
+        assert_eq!(&c[..], want.as_bytes());
+        got_tx.send(()).await.unwrap();
+    }
+    assert!(r.body.next_chunk(deadline).await.unwrap().is_none());
+    assert!(r.body.next_chunk(deadline).await.unwrap().is_none());
+    assert_eq!(client.idle_count(), 1);
+    client.close_idle();
+    server.await.unwrap();
+}
+
+/// A raw keep-alive server.
+async fn ok_server() -> Server {
+    serve(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        false,
+        Duration::ZERO,
+    )
+    .await
+}
+
+/// The connections a server has seen requests on.
+fn conns(s: &Server) -> usize {
+    s.seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .max()
+        .map_or(0, |m| m + 1)
+}
+
+async fn get(client: &Client, port: u16) {
+    let req = Request {
+        method: "GET",
+        url: gocompat::url::parse(format!("http://127.0.0.1:{port}/").as_bytes()).unwrap(),
+        host: Vec::new(),
+        header: Header::new(),
+        secret_header: Vec::new(),
+        body: None,
+        chunked: false,
+    };
+    let r = client.send(req, None).await.unwrap();
+    assert_eq!(&r.body.read_all(None).await.unwrap()[..], b"ok");
+}
+
+/// IdleConnTimeout, MaxIdleConns (the oldest goes) and
+/// MaxIdleConnsPerHost (the returned one goes).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_pool_reuse_and_expiry() {
+    // Reuse, then expiry.
+    let s = ok_server().await;
+    let mut cfg = config("proxy");
+    cfg.idle_conn_timeout = Duration::from_millis(300);
+    let client = Client::new(cfg);
+    get(&client, s.port).await;
+    get(&client, s.port).await;
+    assert_eq!(conns(&s), 1, "the idle connection was not reused");
+    assert_eq!(client.idle_count(), 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    get(&client, s.port).await;
+    assert_eq!(conns(&s), 2, "an expired idle connection was reused");
+    client.close_idle();
+    s.finish().await;
+
+    // MaxIdleConns 1: the second host's connection evicts the first's.
+    let (a, b) = (ok_server().await, ok_server().await);
+    let mut cfg = config("proxy");
+    cfg.max_idle_conns = 1;
+    let client = Client::new(cfg);
+    get(&client, a.port).await;
+    get(&client, b.port).await;
+    assert_eq!(client.idle_count(), 1);
+    get(&client, a.port).await;
+    assert_eq!(conns(&a), 2, "host A's connection should have been evicted");
+    get(&client, a.port).await;
+    assert_eq!(conns(&a), 2);
+    assert_eq!(conns(&b), 1);
+    client.close_idle();
+    a.finish().await;
+    b.finish().await;
+
+    // MaxIdleConnsPerHost (0 = Go's 2): three concurrent requests, two
+    // connections kept.
+    let s = ok_server().await;
+    let port = s.port;
+    let client = Client::new(config("proxy"));
+    let reqs = (0..3).map(|_| {
+        let client = client.clone();
+        async move {
+            let req = Request {
+                method: "GET",
+                url: gocompat::url::parse(format!("http://127.0.0.1:{port}/").as_bytes()).unwrap(),
+                host: Vec::new(),
+                header: Header::new(),
+                secret_header: Vec::new(),
+                body: None,
+                chunked: false,
+            };
+            client.send(req, None).await.unwrap()
+        }
+    });
+    let resps = futures_join(reqs.collect()).await;
+    assert_eq!(conns(&s), 3);
+    for r in resps {
+        r.body.read_all(None).await.unwrap();
+    }
+    assert_eq!(client.idle_count(), 2);
+    client.close_idle();
+    s.finish().await;
+}
+
+/// Runs the futures concurrently (no futures crate).
+async fn futures_join<F: std::future::Future + Send + 'static>(fs: Vec<F>) -> Vec<F::Output>
+where
+    F::Output: Send + 'static,
+{
+    let hs: Vec<_> = fs.into_iter().map(tokio::spawn).collect();
+    let mut out = Vec::new();
+    for h in hs {
+        out.push(h.await.unwrap());
+    }
+    out
+}
