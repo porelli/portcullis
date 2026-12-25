@@ -9,10 +9,10 @@
     "effect": "go-sdk decodes the cursor in a jsonrpc2 handler goroutine with no recover: the whole Go gate process dies (net/http's recover does not cover it)"
   },
   "rust": {
-    "outcome": "refused",
-    "decode_page_token": "Err: is_go_panic(), text = Go's panic text",
-    "effect": "the list request is refused as invalid params (Task 13 maps every cursor error the way go-sdk's paginateList maps its errors); the gate keeps running"
+    "kind": "go_panic",
+    "text": "runtime error: index out of range [-9223372036854775808]",
+    "effect": "the list request is refused as invalid params (Task 13 maps every cursor error the way go-sdk's paginateList does); the gate keeps running"
   },
   "vector": "rust-shared/gocompat/tests/vectors/gob_page_token.json.gz case ign_struct_overflow_panic",
-  "test": "rust-shared/gocompat/tests/gob.rs gob_go_panic_rust_refuses"
+  "test": "rust-shared/gocompat/tests/gob.rs gob_accepted_pins, gob_go_panic_rust_refuses"
 }

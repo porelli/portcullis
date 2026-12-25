@@ -1,0 +1,17 @@
+{
+  "class": "R6",
+  "what": "the same shape with the count 2^62",
+  "recipe": {"gen": "map_spin", "k": 4611686018427387904, "m": 0},
+  "gob_len": 81,
+  "gob_fnv64a": "4631059fbcb46593",
+  "go": {
+    "outcome": "spins",
+    "detail": "Go loops 2^62 times (~8 ns a pair: about a thousand years of one CPU); the request never answers. Not in the oracle vector: the generator would never finish"
+  },
+  "rust": {
+    "kind": "budget",
+    "text": "gob: gocompat: empty map pairs budget exceeded",
+    "effect": "refused at once"
+  },
+  "test": "rust-shared/gocompat/tests/gob.rs gob_accepted_pins, gob_map_pairs_edge"
+}

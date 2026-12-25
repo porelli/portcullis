@@ -1,0 +1,19 @@
+{
+  "class": "R6",
+  "what": "a list cursor whose ignored field X (type 65 = []65) nests 10,001 slices deep, one byte per level: the first level past Rust's value-nesting bound",
+  "recipe": {"gen": "deep_value", "k": 10001, "m": 0},
+  "gob_len": 10057,
+  "gob_fnv64a": "d7c1d8f95f541e27",
+  "go": {
+    "outcome": "accepted",
+    "last_uid": "deep",
+    "cost": "0.3 ms"
+  },
+  "rust": {
+    "kind": "budget",
+    "text": "gob: gocompat: value nesting too deep",
+    "effect": "past 10,000 nested values under one field; the list request is refused as invalid params (Task 13)"
+  },
+  "vector": "rust-shared/gocompat/tests/vectors/gob_page_token.json.gz generated[gen=deep_value, k=10001]",
+  "test": "rust-shared/gocompat/tests/gob.rs gob_accepted_pins, gob_value_nesting_edge"
+}
