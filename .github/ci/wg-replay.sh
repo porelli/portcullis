@@ -123,7 +123,10 @@ saturation() {
     cargo test --locked --release --test saturation --no-run > "$tmp/sat-build.log" 2>&1; then
     tail -40 "$tmp/sat-build.log"; echo "::error::the saturation test binary didn't build"; exit 1
   fi
-  bin="$(grep -o '/target/release/deps/saturation-[0-9a-f]*' "$tmp/sat-build.log" | tail -1)"
+  # cargo names the binary on its "Executable" line (deps/ or, with the
+  # newer build-dir layout, build/wg/<hash>/out/).
+  bin="$(sed -n 's|^ *Executable tests/saturation\.rs (\(/target/release/[^ )]*/saturation-[0-9a-f]*\))$|\1|p' \
+    "$tmp/sat-build.log" | tail -1)"
   [ -n "$bin" ] || { echo "::error::the saturation test binary wasn't built"; exit 1; }
   docker run -d --rm --name "$SAT_TAG" --network none --memory 128m --memory-swap 128m \
     --ulimit nofile=65536 --cap-drop ALL --security-opt no-new-privileges \
