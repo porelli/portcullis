@@ -280,9 +280,37 @@ fn result<T: GoDecode + Default>(
         Some(o) => unmarshal_opts(data, &mut v, o),
     };
     match r {
-        Err(e) => format!("e:{}", e.text()),
+        Err(e) => {
+            let off = match (&e, opts.map(|o| o.mode)) {
+                (DecodeError::Syntax { .. } | DecodeError::Type { .. }, Some(Mode::Segmentio)) => {
+                    // segmentio's Offset is always 0: no offset here.
+                    match e.offset() {
+                        None => "|O:0".to_string(),
+                        Some(o) => format!("|O:Some({o})"),
+                    }
+                }
+                (DecodeError::Syntax { .. } | DecodeError::Type { .. }, Some(Mode::Jose16)) => {
+                    match e.offset() {
+                        Some(o) => format!("|O:{o}"),
+                        None => "|O:None".to_string(),
+                    }
+                }
+                _ => String::new(),
+            };
+            format!("e:{}{off}", e.text())
+        }
         Ok(()) => format!("ok:{}", render(&v)),
     }
+}
+
+fn render_batch(b: &Slice<RawMessage>) -> String {
+    if b.is_nil() {
+        return "lnil".to_string();
+    }
+    format!(
+        "l[{}]",
+        b.as_slice().iter().map(raw).collect::<Vec<_>>().join(",")
+    )
 }
 
 fn input(case: &serde_json::Value) -> Vec<u8> {
@@ -372,6 +400,8 @@ fn segmentio_vectors() {
         check(&mut m, &data, "jwk", &jwk, &case);
         let hdr = result::<Hdr>(&data, seg(false), render_hdr);
         check(&mut m, &data, "hdr", &hdr, &case);
+        let batch = result::<Slice<RawMessage>>(&data, seg(false), render_batch);
+        check(&mut m, &data, "batch", &batch, &case);
     }
     m.finish("json_segmentio");
 }

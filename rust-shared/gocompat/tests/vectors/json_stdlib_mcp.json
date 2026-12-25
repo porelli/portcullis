@@ -14941,6 +14941,1199 @@
       ]
     },
     {
+      "any": "ok:[{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s61},{s6a736f6e727063:s322e30,s6d6574686f64:s62}]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20207b0a20202020226964223a20312c0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a202261220a20207d2c0a20207b0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a202262220a20207d0a5d",
+      "indent_tab": "5b0a3e097b0a3e0909226964223a20312c0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a202261220a3e097d2c0a3e097b0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a202262220a3e097d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6d6574686f64",
+        "M1s62",
+        "M0d}",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:[{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s61},{s6a736f6e727063:s322e30,s6d6574686f64:s62}]}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a205b0a202020207b0a202020202020226964223a20312c0a202020202020226a736f6e727063223a2022322e30222c0a202020202020226d6574686f64223a202261220a202020207d2c0a202020207b0a202020202020226a736f6e727063223a2022322e30222c0a202020202020226d6574686f64223a202262220a202020207d0a20205d0a7d",
+      "indent_tab": "7b0a3e09226964223a205b0a3e09097b0a3e090909226964223a20312c0a3e090909226a736f6e727063223a2022322e30222c0a3e090909226d6574686f64223a202261220a3e09097d2c0a3e09097b0a3e090909226a736f6e727063223a2022322e30222c0a3e090909226d6574686f64223a202262220a3e09097d0a3e095d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a5b7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d7d",
+      "msg": "ok:{VersionTag=s,ID=[{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s61},{s6a736f6e727063:s322e30,s6d6574686f64:s62}],Method=rnil,Params=rnil,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022222c0a2020226964223a205b0a202020207b0a202020202020226964223a20312c0a202020202020226a736f6e727063223a2022322e30222c0a202020202020226d6574686f64223a202261220a202020207d2c0a202020207b0a202020202020226a736f6e727063223a2022322e30222c0a202020202020226d6574686f64223a202262220a202020207d0a20205d2c0a2020226d6574686f64223a206e756c6c0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22222c226964223a5b7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d2c226d6574686f64223a6e756c6c7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6d6574686f64",
+        "M1s62",
+        "M0d}",
+        "M0d]",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[[{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s61},{s6a736f6e727063:s322e30,s6d6574686f64:s62}]]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20205b0a202020207b0a202020202020226964223a20312c0a202020202020226a736f6e727063223a2022322e30222c0a202020202020226d6574686f64223a202261220a202020207d2c0a202020207b0a202020202020226a736f6e727063223a2022322e30222c0a202020202020226d6574686f64223a202262220a202020207d0a20205d0a5d",
+      "indent_tab": "5b0a3e095b0a3e09097b0a3e090909226964223a20312c0a3e090909226a736f6e727063223a2022322e30222c0a3e090909226d6574686f64223a202261220a3e09097d2c0a3e09097b0a3e090909226a736f6e727063223a2022322e30222c0a3e090909226d6574686f64223a202262220a3e09097d0a3e095d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b5b7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a2261227d2c7b226a736f6e727063223a22322e30222c226d6574686f64223a2262227d5d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6d6574686f64",
+        "M1s62",
+        "M0d}",
+        "M0d]",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[{s6a736f6e727063:s322e30},f3ff0000000000000,z]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b207b226a736f6e727063223a22322e30227d202c2031202c206e756c6c205d",
+        "unit": ""
+      },
+      "indent": "5b0a20207b0a20202020226a736f6e727063223a2022322e30220a20207d2c0a2020312c0a20206e756c6c0a5d",
+      "indent_tab": "5b0a3e097b0a3e0909226a736f6e727063223a2022322e30220a3e097d2c0a3e09312c0a3e096e756c6c0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b7b226a736f6e727063223a22322e30227d2c312c6e756c6c5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M0d}",
+        "M1N1",
+        "M1z",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:[{s6a736f6e727063:s322e30},f3ff0000000000000,z]}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr5b207b226a736f6e727063223a22322e30227d202c2031202c206e756c6c205d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a5b207b226a736f6e727063223a22322e30227d202c2031202c206e756c6c205d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a205b0a202020207b0a202020202020226a736f6e727063223a2022322e30220a202020207d2c0a20202020312c0a202020206e756c6c0a20205d0a7d",
+      "indent_tab": "7b0a3e09226964223a205b0a3e09097b0a3e090909226a736f6e727063223a2022322e30220a3e09097d2c0a3e0909312c0a3e09096e756c6c0a3e095d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a5b7b226a736f6e727063223a22322e30227d2c312c6e756c6c5d7d",
+      "msg": "ok:{VersionTag=s,ID=[{s6a736f6e727063:s322e30},f3ff0000000000000,z],Method=rnil,Params=rnil,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022222c0a2020226964223a205b0a202020207b0a202020202020226a736f6e727063223a2022322e30220a202020207d2c0a20202020312c0a202020206e756c6c0a20205d2c0a2020226d6574686f64223a206e756c6c0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22222c226964223a5b7b226a736f6e727063223a22322e30227d2c312c6e756c6c5d2c226d6574686f64223a6e756c6c7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b207b226a736f6e727063223a22322e30227d202c2031202c206e756c6c205d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b207b226a736f6e727063223a22322e30227d202c2031202c206e756c6c205d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M0d}",
+        "M1N1",
+        "M1z",
+        "M0d]",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[[{s6a736f6e727063:s322e30},f3ff0000000000000,z]]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b5b207b226a736f6e727063223a22322e30227d202c2031202c206e756c6c205d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20205b0a202020207b0a202020202020226a736f6e727063223a2022322e30220a202020207d2c0a20202020312c0a202020206e756c6c0a20205d0a5d",
+      "indent_tab": "5b0a3e095b0a3e09097b0a3e090909226a736f6e727063223a2022322e30220a3e09097d2c0a3e0909312c0a3e09096e756c6c0a3e095d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b5b7b226a736f6e727063223a22322e30227d2c312c6e756c6c5d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M0d}",
+        "M1N1",
+        "M1z",
+        "M0d]",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "e:invalid character ']' looking for beginning of value",
+      "cfg": "e:invalid character ']' looking for beginning of value",
+      "hdr": "e:invalid character ']' looking for beginning of value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c5d",
+        "unit": ""
+      },
+      "jwk": "e:invalid character ']' looking for beginning of value",
+      "msg": "e:invalid character ']' looking for beginning of value",
+      "valid": false,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M1e:invalid character ',' looking for beginning of value"
+      ]
+    },
+    {
+      "any": "e:invalid character ']' looking for beginning of value",
+      "cfg": "e:invalid character ']' looking for beginning of value",
+      "hdr": "e:invalid character ']' looking for beginning of value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c5d7d",
+        "unit": ""
+      },
+      "jwk": "e:invalid character ']' looking for beginning of value",
+      "msg": "e:invalid character ']' looking for beginning of value",
+      "valid": false,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "e:invalid character ']' after object key:value pair"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "e:invalid character ']' after object key:value pair"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M1e:invalid character ',' looking for beginning of value"
+      ]
+    },
+    {
+      "any": "e:invalid character ']' looking for beginning of value",
+      "cfg": "e:invalid character ']' looking for beginning of value",
+      "hdr": "e:invalid character ']' looking for beginning of value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d2c5d5d",
+        "unit": ""
+      },
+      "jwk": "e:invalid character ']' looking for beginning of value",
+      "msg": "e:invalid character ']' looking for beginning of value",
+      "valid": false,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M1e:invalid character ',' looking for beginning of value"
+      ]
+    },
+    {
+      "any": "e:unexpected end of JSON input",
+      "cfg": "e:unexpected end of JSON input",
+      "hdr": "e:unexpected end of JSON input",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d",
+        "unit": ""
+      },
+      "jwk": "e:unexpected end of JSON input",
+      "msg": "e:unexpected end of JSON input",
+      "valid": false,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M1e:unexpected end of JSON input"
+      ]
+    },
+    {
+      "any": "e:invalid character '}' after array element",
+      "cfg": "e:invalid character '}' after array element",
+      "hdr": "e:invalid character '}' after array element",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d7d",
+        "unit": ""
+      },
+      "jwk": "e:invalid character '}' after array element",
+      "msg": "e:invalid character '}' after array element",
+      "valid": false,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "e:invalid character '}' after array element"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "e:invalid character '}' after array element"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M0e:invalid character '}' after array element"
+      ]
+    },
+    {
+      "any": "e:unexpected end of JSON input",
+      "cfg": "e:unexpected end of JSON input",
+      "hdr": "e:unexpected end of JSON input",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a2261227d5d",
+        "unit": ""
+      },
+      "jwk": "e:unexpected end of JSON input",
+      "msg": "e:unexpected end of JSON input",
+      "valid": false,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s61",
+        "M0d}",
+        "M0d]",
+        "M1e:unexpected end of JSON input"
+      ]
+    },
+    {
+      "any": "ok:[[]]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b5b5d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20205b5d0a5d",
+      "indent_tab": "5b0a3e095b5d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b5b5d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d[",
+        "M0d]",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:[[]]}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr5b5b5d5d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a5b5b5d5d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a205b0a202020205b5d0a20205d0a7d",
+      "indent_tab": "7b0a3e09226964223a205b0a3e09095b5d0a3e095d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a5b5b5d5d7d",
+      "msg": "ok:{VersionTag=s,ID=[[]],Method=rnil,Params=rnil,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022222c0a2020226964223a205b0a202020205b5d0a20205d2c0a2020226d6574686f64223a206e756c6c0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22222c226964223a5b5b5d5d2c226d6574686f64223a6e756c6c7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b5b5d5d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b5b5d5d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d[",
+        "M1d[",
+        "M0d]",
+        "M0d]",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[[[]]]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b5b5b5d5d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20205b0a202020205b5d0a20205d0a5d",
+      "indent_tab": "5b0a3e095b0a3e09095b5d0a3e095d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b5b5b5d5d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d[",
+        "M1d[",
+        "M0d]",
+        "M0d]",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[s]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b22225d",
+        "unit": ""
+      },
+      "indent": "5b0a202022220a5d",
+      "indent_tab": "5b0a3e0922220a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b22225d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1s",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:[s]}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr5b22225d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a5b22225d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a205b0a2020202022220a20205d0a7d",
+      "indent_tab": "7b0a3e09226964223a205b0a3e090922220a3e095d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a5b22225d7d",
+      "msg": "ok:{VersionTag=s,ID=[s],Method=rnil,Params=rnil,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022222c0a2020226964223a205b0a2020202022220a20205d2c0a2020226d6574686f64223a206e756c6c0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22222c226964223a5b22225d2c226d6574686f64223a6e756c6c7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b22225d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "r5b22225d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d[",
+        "M1s",
+        "M0d]",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[[s]]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b5b22225d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20205b0a2020202022220a20205d0a5d",
+      "indent_tab": "5b0a3e095b0a3e090922220a3e095d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b5b22225d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d[",
+        "M1s",
+        "M0d]",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:s61e280a862e280a9633c263e}}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr31,s6a736f6e727063:pr22322e3022,s6d6574686f64:pr226d22,s706172616d73:pr7b2274223a2261e280a862e280a9633c263e227d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a7b2274223a2261e280a862e280a9633c263e227d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a20312c0a2020226a736f6e727063223a2022322e30222c0a2020226d6574686f64223a20226d222c0a202022706172616d73223a207b0a202020202274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a20207d0a7d",
+      "indent_tab": "7b0a3e09226964223a20312c0a3e09226a736f6e727063223a2022322e30222c0a3e09226d6574686f64223a20226d222c0a3e0922706172616d73223a207b0a3e09092274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a3e097d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22615c7532303238625c7532303239635c75303033635c75303032365c7530303365227d7d",
+      "msg": "ok:{VersionTag=s322e30,ID=f3ff0000000000000,Method=r226d22,Params=r7b2274223a2261e280a862e280a9633c263e227d,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022322e30222c0a2020226964223a20312c0a2020226d6574686f64223a20226d222c0a202022706172616d73223a207b0a202020202274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a20207d0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a7b2274223a22615c7532303238625c7532303239635c75303033635c75303032365c7530303365227d7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6a736f6e727063",
+        "r22322e3022",
+        "M1",
+        "s6964",
+        "r31",
+        "M1",
+        "s6d6574686f64",
+        "r226d22",
+        "M1",
+        "s706172616d73",
+        "r7b2274223a2261e280a862e280a9633c263e227d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6a736f6e727063",
+        "r22322e3022",
+        "M1",
+        "s6964",
+        "r31",
+        "M1",
+        "s6d6574686f64",
+        "r226d22",
+        "M1",
+        "s706172616d73",
+        "r7b2274223a2261e280a862e280a9633c263e227d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d{",
+        "M1s74",
+        "M1s61e280a862e280a9633c263e",
+        "M0d}",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:s61e280a862e280a9633c263e}}}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a7b2274223a2261e280a862e280a9633c263e227d7d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a7b2274223a2261e280a862e280a9633c263e227d7d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a207b0a20202020226964223a20312c0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a207b0a2020202020202274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a202020207d0a20207d0a7d",
+      "indent_tab": "7b0a3e09226964223a207b0a3e0909226964223a20312c0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a20226d222c0a3e090922706172616d73223a207b0a3e0909092274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a3e09097d0a3e097d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22615c7532303238625c7532303239635c75303033635c75303032365c7530303365227d7d7d",
+      "msg": "ok:{VersionTag=s,ID={s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:s61e280a862e280a9633c263e}},Method=rnil,Params=rnil,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022222c0a2020226964223a207b0a20202020226964223a20312c0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a207b0a2020202020202274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a202020207d0a20207d2c0a2020226d6574686f64223a206e756c6c0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22222c226964223a7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22615c7532303238625c7532303239635c75303033635c75303032365c7530303365227d7d2c226d6574686f64223a6e756c6c7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "r7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a7b2274223a2261e280a862e280a9633c263e227d7d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "r7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a7b2274223a2261e280a862e280a9633c263e227d7d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d{",
+        "M1s74",
+        "M1s61e280a862e280a9633c263e",
+        "M0d}",
+        "M0d}",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:s61e280a862e280a9633c263e}}]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a7b2274223a2261e280a862e280a9633c263e227d7d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20207b0a20202020226964223a20312c0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a207b0a2020202020202274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a202020207d0a20207d0a5d",
+      "indent_tab": "5b0a3e097b0a3e0909226964223a20312c0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a20226d222c0a3e090922706172616d73223a207b0a3e0909092274223a2022615c7532303238625c7532303239635c75303033635c75303032365c7530303365220a3e09097d0a3e097d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22615c7532303238625c7532303239635c75303033635c75303032365c7530303365227d7d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d{",
+        "M1s74",
+        "M1s61e280a862e280a9633c263e",
+        "M0d}",
+        "M0d}",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:[se280a8,se280a9,sefbfbdefbfbd]}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr31,s6a736f6e727063:pr22322e3022,s6d6574686f64:pr226d22,s706172616d73:pr5b22e280a8222c225c7532303239222c2022e280225d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a5b22e280a8222c225c7532303239222c2022e280225d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a20312c0a2020226a736f6e727063223a2022322e30222c0a2020226d6574686f64223a20226d222c0a202022706172616d73223a205b0a20202020225c7532303238222c0a20202020225c7532303239222c0a2020202022efbfbdefbfbd220a20205d0a7d",
+      "indent_tab": "7b0a3e09226964223a20312c0a3e09226a736f6e727063223a2022322e30222c0a3e09226d6574686f64223a20226d222c0a3e0922706172616d73223a205b0a3e0909225c7532303238222c0a3e0909225c7532303239222c0a3e090922efbfbdefbfbd220a3e095d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a5b225c7532303238222c225c7532303239222c22efbfbdefbfbd225d7d",
+      "msg": "ok:{VersionTag=s322e30,ID=f3ff0000000000000,Method=r226d22,Params=r5b22e280a8222c225c7532303239222c2022e280225d,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022322e30222c0a2020226964223a20312c0a2020226d6574686f64223a20226d222c0a202022706172616d73223a205b0a20202020225c7532303238222c0a20202020225c7532303239222c0a2020202022e280220a20205d0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a5b225c7532303238222c225c7532303239222c22e280225d7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6a736f6e727063",
+        "r22322e3022",
+        "M1",
+        "s6964",
+        "r31",
+        "M1",
+        "s6d6574686f64",
+        "r226d22",
+        "M1",
+        "s706172616d73",
+        "r5b22e280a8222c225c7532303239222c2022e280225d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6a736f6e727063",
+        "r22322e3022",
+        "M1",
+        "s6964",
+        "r31",
+        "M1",
+        "s6d6574686f64",
+        "r226d22",
+        "M1",
+        "s706172616d73",
+        "r5b22e280a8222c225c7532303239222c2022e280225d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d[",
+        "M1se280a8",
+        "M1se280a9",
+        "M1sefbfbdefbfbd",
+        "M0d]",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:[se280a8,se280a9,sefbfbdefbfbd]}}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a5b22e280a8222c225c7532303239222c2022e280225d7d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a5b22e280a8222c225c7532303239222c2022e280225d7d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a207b0a20202020226964223a20312c0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a205b0a202020202020225c7532303238222c0a202020202020225c7532303239222c0a20202020202022efbfbdefbfbd220a202020205d0a20207d0a7d",
+      "indent_tab": "7b0a3e09226964223a207b0a3e0909226964223a20312c0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a20226d222c0a3e090922706172616d73223a205b0a3e090909225c7532303238222c0a3e090909225c7532303239222c0a3e09090922efbfbdefbfbd220a3e09095d0a3e097d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a5b225c7532303238222c225c7532303239222c22efbfbdefbfbd225d7d7d",
+      "msg": "ok:{VersionTag=s,ID={s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:[se280a8,se280a9,sefbfbdefbfbd]},Method=rnil,Params=rnil,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022222c0a2020226964223a207b0a20202020226964223a20312c0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a205b0a202020202020225c7532303238222c0a202020202020225c7532303239222c0a20202020202022efbfbdefbfbd220a202020205d0a20207d2c0a2020226d6574686f64223a206e756c6c0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22222c226964223a7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a5b225c7532303238222c225c7532303239222c22efbfbdefbfbd225d7d2c226d6574686f64223a6e756c6c7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "r7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a5b22e280a8222c225c7532303239222c2022e280225d7d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "r7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a5b22e280a8222c225c7532303239222c2022e280225d7d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d[",
+        "M1se280a8",
+        "M1se280a9",
+        "M1sefbfbdefbfbd",
+        "M0d]",
+        "M0d}",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:[se280a8,se280a9,sefbfbdefbfbd]}]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a226d222c22706172616d73223a5b22e280a8222c225c7532303239222c2022e280225d7d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20207b0a20202020226964223a20312c0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a205b0a202020202020225c7532303238222c0a202020202020225c7532303239222c0a20202020202022efbfbdefbfbd220a202020205d0a20207d0a5d",
+      "indent_tab": "5b0a3e097b0a3e0909226964223a20312c0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a20226d222c0a3e090922706172616d73223a205b0a3e090909225c7532303238222c0a3e090909225c7532303239222c0a3e09090922efbfbdefbfbd220a3e09095d0a3e097d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b7b226964223a312c226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a5b225c7532303238222c225c7532303239222c22efbfbdefbfbd225d7d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6964",
+        "M1N1",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d[",
+        "M1se280a8",
+        "M1se280a9",
+        "M1sefbfbdefbfbd",
+        "M0d]",
+        "M0d}",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:sefbfbdefbfbd,s75:sefbfbdefbfbdefbfbd}}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6a736f6e727063:pr22322e3022,s6d6574686f64:pr226d22,s706172616d73:pr7b2274223a22fffe222c202275223a22eda080227d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22fffe222c202275223a22eda080227d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226a736f6e727063223a2022322e30222c0a2020226d6574686f64223a20226d222c0a202022706172616d73223a207b0a202020202274223a2022efbfbdefbfbd222c0a202020202275223a2022efbfbdefbfbdefbfbd220a20207d0a7d",
+      "indent_tab": "7b0a3e09226a736f6e727063223a2022322e30222c0a3e09226d6574686f64223a20226d222c0a3e0922706172616d73223a207b0a3e09092274223a2022efbfbdefbfbd222c0a3e09092275223a2022efbfbdefbfbdefbfbd220a3e097d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22efbfbdefbfbd222c2275223a22efbfbdefbfbdefbfbd227d7d",
+      "msg": "ok:{VersionTag=s322e30,ID=z,Method=r226d22,Params=r7b2274223a22fffe222c202275223a22eda080227d,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022322e30222c0a2020226d6574686f64223a20226d222c0a202022706172616d73223a207b0a202020202274223a2022fffe222c0a202020202275223a2022eda080220a20207d0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22fffe222c2275223a22eda080227d7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6a736f6e727063",
+        "r22322e3022",
+        "M1",
+        "s6d6574686f64",
+        "r226d22",
+        "M1",
+        "s706172616d73",
+        "r7b2274223a22fffe222c202275223a22eda080227d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6a736f6e727063",
+        "r22322e3022",
+        "M1",
+        "s6d6574686f64",
+        "r226d22",
+        "M1",
+        "s706172616d73",
+        "r7b2274223a22fffe222c202275223a22eda080227d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d{",
+        "M1s74",
+        "M1sefbfbdefbfbd",
+        "M1s75",
+        "M1sefbfbdefbfbdefbfbd",
+        "M0d}",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:{s6964:{s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:sefbfbdefbfbd,s75:sefbfbdefbfbdefbfbd}}}",
+      "cfg": "ok:{Resources=lnil,Meta=mnil}",
+      "hdr": "ok:m{s6964:pr7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22fffe222c202275223a22eda080227d7d}",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "7b226964223a7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22fffe222c202275223a22eda080227d7d7d",
+        "unit": ""
+      },
+      "indent": "7b0a2020226964223a207b0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a207b0a2020202020202274223a2022efbfbdefbfbd222c0a2020202020202275223a2022efbfbdefbfbdefbfbd220a202020207d0a20207d0a7d",
+      "indent_tab": "7b0a3e09226964223a207b0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a20226d222c0a3e090922706172616d73223a207b0a3e0909092274223a2022efbfbdefbfbd222c0a3e0909092275223a2022efbfbdefbfbdefbfbd220a3e09097d0a3e097d0a3e7d",
+      "jwk": "ok:{Kty=s,Kid=s,Use=s,N=s,E=s,X5c=lnil,Ext=pnil}",
+      "marshal": "7b226964223a7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22efbfbdefbfbd222c2275223a22efbfbdefbfbdefbfbd227d7d7d",
+      "msg": "ok:{VersionTag=s,ID={s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:sefbfbdefbfbd,s75:sefbfbdefbfbdefbfbd}},Method=rnil,Params=rnil,Result=rnil,Error=pnil}",
+      "msg_indent": "7b0a2020226a736f6e727063223a2022222c0a2020226964223a207b0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a207b0a2020202020202274223a2022efbfbdefbfbd222c0a2020202020202275223a2022efbfbdefbfbdefbfbd220a202020207d0a20207d2c0a2020226d6574686f64223a206e756c6c0a7d",
+      "msg_marshal": "7b226a736f6e727063223a22222c226964223a7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22efbfbdefbfbd222c2275223a22efbfbdefbfbdefbfbd227d7d2c226d6574686f64223a6e756c6c7d",
+      "valid": true,
+      "walk_obj": [
+        "d{",
+        "M1",
+        "s6964",
+        "r7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22fffe222c202275223a22eda080227d7d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_obj_num": [
+        "d{",
+        "M1",
+        "s6964",
+        "r7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22fffe222c202275223a22eda080227d7d",
+        "M0",
+        "d}",
+        "e:EOF"
+      ],
+      "walk_tokens": [
+        "M1d{",
+        "M1s6964",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d{",
+        "M1s74",
+        "M1sefbfbdefbfbd",
+        "M1s75",
+        "M1sefbfbdefbfbdefbfbd",
+        "M0d}",
+        "M0d}",
+        "M0d}",
+        "M0e:EOF"
+      ]
+    },
+    {
+      "any": "ok:[{s6a736f6e727063:s322e30,s6d6574686f64:s6d,s706172616d73:{s74:sefbfbdefbfbd,s75:sefbfbdefbfbdefbfbd}}]",
+      "cfg": "e:json: cannot unmarshal array into Go value of type main.gcCfg|F:",
+      "hdr": "e:json: cannot unmarshal array into Go value of type map[string]*jsontext.Value",
+      "in": {
+        "n": 0,
+        "post": "",
+        "pre": "5b7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22fffe222c202275223a22eda080227d7d5d",
+        "unit": ""
+      },
+      "indent": "5b0a20207b0a20202020226a736f6e727063223a2022322e30222c0a20202020226d6574686f64223a20226d222c0a2020202022706172616d73223a207b0a2020202020202274223a2022efbfbdefbfbd222c0a2020202020202275223a2022efbfbdefbfbdefbfbd220a202020207d0a20207d0a5d",
+      "indent_tab": "5b0a3e097b0a3e0909226a736f6e727063223a2022322e30222c0a3e0909226d6574686f64223a20226d222c0a3e090922706172616d73223a207b0a3e0909092274223a2022efbfbdefbfbd222c0a3e0909092275223a2022efbfbdefbfbdefbfbd220a3e09097d0a3e097d0a3e5d",
+      "jwk": "e:json: cannot unmarshal array into Go value of type main.gcJWK",
+      "marshal": "5b7b226a736f6e727063223a22322e30222c226d6574686f64223a226d222c22706172616d73223a7b2274223a22efbfbdefbfbd222c2275223a22efbfbdefbfbdefbfbd227d7d5d",
+      "msg": "e:json: cannot unmarshal array into Go value of type main.gcMsg",
+      "valid": true,
+      "walk_obj": [
+        "d["
+      ],
+      "walk_obj_num": [
+        "d["
+      ],
+      "walk_tokens": [
+        "M1d[",
+        "M1d{",
+        "M1s6a736f6e727063",
+        "M1s322e30",
+        "M1s6d6574686f64",
+        "M1s6d",
+        "M1s706172616d73",
+        "M1d{",
+        "M1s74",
+        "M1sefbfbdefbfbd",
+        "M1s75",
+        "M1sefbfbdefbfbdefbfbd",
+        "M0d}",
+        "M0d}",
+        "M0d]",
+        "M0e:EOF"
+      ]
+    },
+    {
       "any": "ok:{s6964:f3ff0000000000000,s6a736f6e727063:s322e30,s6d6574686f64:s746f6f6c732f63616c6c,s706172616d73:{s617267756d656e7473:{s6e:f4000000000000000,s74657874:s6869},s6e616d65:s6563686f}}",
       "cfg": "ok:{Resources=lnil,Meta=mnil}",
       "hdr": "ok:m{s6964:pr31,s6a736f6e727063:pr22322e3022,s6d6574686f64:pr22746f6f6c732f63616c6c22,s706172616d73:pr7b226e616d65223a226563686f222c22617267756d656e7473223a7b2274657874223a226869222c226e223a327d7d}",
