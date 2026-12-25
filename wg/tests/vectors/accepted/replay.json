@@ -1,0 +1,21 @@
+{
+ "about": "The protocol replay's accepted differences (tests/wg_replay/run.py, plan 2026-12-23-rust-wg Task 20). pins: a step whose Go and Rust outcomes differ while Rust allows nothing Go denies (the recorded transport class), accepted only for the named case and step (regular expressions, matched whole), only in the listed components (outcome, traefik, upstream, worker) and, when fields is not empty, only in those keys (everything else in the components must still be equal); each class is a bold entry of PORTING.md's \"Transport class\" section and is named on this file's README row. A step where Rust allows what Go denies is CRITICAL and never pinnable; a pin no full run uses fails the run. Written by hand, never by run.py.",
+ "pins": [
+  {
+   "class": "netstack-tcp-timestamps",
+   "case": "mtu_people",
+   "step": "mss_(443|80|53)",
+   "components": ["outcome"],
+   "fields": ["mss"],
+   "why": "the kernel client's effective MSS on a connection the people role accepted: 1228 against gVisor (it negotiates TCP timestamps, 12 option bytes per segment), 1240 against smoltcp (no timestamps); the same 1240-byte MSS option, connection, bytes and end"
+  },
+  {
+   "class": "netstack-tcp-timestamps",
+   "case": "link",
+   "step": "(control_kw1|data_kw1|control_kw1_down_1mib|control_kw1_up_1mib|data_kw1_down_1mib|hold_control_kw1|hold_data_kw1)",
+   "components": ["worker"],
+   "fields": ["mss"],
+   "why": "the kernel worker's listener sees wg's dial through the link tunnel: 1228 from gVisor (timestamps), 1240 from smoltcp; the same first bytes, port and connection"
+  }
+ ]
+}

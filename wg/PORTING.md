@@ -2177,6 +2177,21 @@ listed here. Each delivers or answers no more than Go.
   too (`tcpip.MonotonicTime`). No vector answer changes. Residual: none
   in the netstack; a wall-clock step still moves the `handshakes` times
   (as in Go, which reports wall-clock times).
+- **`netstack-tcp-timestamps`** (Task 20, found by the protocol replay).
+  gVisor negotiates the TCP timestamps option (RFC 7323) on the
+  connections it accepts and dials; smoltcp, as the netstack configures
+  it, sends none. Both advertise the same MSS option (the role's MTU − 40:
+  1240 on the people role at MTU 1280), so the peer's effective MSS
+  (`TCP_MAXSEG`, which subtracts the option bytes) is 1228 against Go and
+  1240 against Rust, on the people role's listeners and on wg's dials
+  through the link tunnel (the worker's listener sees it). Every segment
+  still fits the MTU (1240 + 40 = 1280); the same connections open, the
+  same bytes arrive and end the same way; RTT measurement and PAWS on
+  these tunnel-internal connections are smoltcp's (no timestamps), so
+  nothing is opened or delivered that Go drops. Pinned in
+  `tests/vectors/accepted/replay.json` (`mtu_people` `mss_*`, `link`'s
+  kernel-worker steps; field `mss` only). Enabling smoltcp's timestamps
+  (`set_tsval_generator`) would close it; left as recorded.
 - **`metrics-plain-tcp`** (Task 14). The metrics listener is a plain TCP
   socket (SO_REUSEADDR, backlog capped by the kernel's somaxconn); Go
   1.27's `net.Listen` asks Linux for MPTCP first and falls back to TCP.
@@ -3125,3 +3140,112 @@ scripted scenarios, each in its own work dir with the file clock
   production, the file clock under `diffharness`), so the in-process
   replay gives the watcher the recorded clock. Production is unchanged
   (`SystemTime::now`).
+
+## Protocol replay (Task 20)
+
+`tests/wg_replay/` (CI job `wg-replay`, `.github/ci/wg-replay.sh`): the
+tunnel layer, which can't be byte-replayed (ephemeral keys, TAI64N), is
+compared by what independent WireGuard clients observe. Every case runs
+first against the Go wg, then against the Rust wg: the production images
+(`wg/Dockerfile`, `wg/Dockerfile.rust`), each in `docker run --rm --memory
+128m --cap-drop ALL --read-only --security-opt no-new-privileges` on the
+harness addresses (`tests/wg_diff/net.py`), real time, a fresh work dir
+per case and side.
+
+- **Clients.** `tests/e2e/vpn-client` (wireguard-go + gVisor, a fresh
+  device per step: `--probe`, `--dns`), `tests/wg_diff/peer` (the same
+  pins as a long-lived device: TCP / UDP, bulk, a link worker with its
+  listeners) and kernel WireGuard (`kernel_wg.py`: a network namespace
+  per client with a veth to the host on CI — `sudo ip netns`,
+  wireguard-tools pinned —, a NET_ADMIN client container locally; wg
+  itself never gets a capability). The Rust test client
+  (`tests/support/client.rs`) is the cross-check in
+  `tests/replay_tunnel.rs`.
+- **Cases** (`scenarios.py`): `handshake` (configured / expired /
+  unknown keys per client kind, a removed peer silent after the reload),
+  `allowed_ip_spoofing` (kernel sources outside the peer's allowed IP,
+  rewritten by the namespace's route: TCP, UDP, ICMP silent), the
+  reachability surface of both roles (every TCP port, a UDP sample, ICMP,
+  other addresses, IPv6), `peer_sync` (an unchanged peer keeps its session
+  and open connection across a reload, an address change, a removed
+  peer's connection closed by the recheck, its next packet dropped),
+  `roaming`, `mtu_people` (the MSS, 1 MiB up and down per client kind),
+  `dns` (vpn-client and raw UDP / TCP queries, the upstream's queries),
+  `http80`, `handoff443` (the PROXY header Traefik gets: the tunnel
+  source, its port exact where the client fixed it), `link` (worker keys,
+  control and data CONNECTs to the worker's listeners, 1 MiB both ways,
+  a revoke cutting the held streams and the handshake) and `load` (2000
+  unauthenticated keys × 2 initiations with a valid mac1: alive, cookie
+  replies, nothing delivered, a configured peer still gets through).
+- **Comparison** (`run.py`): per step the client's outcome, what the fake
+  Traefik got (source, PROXY header with the source port by shape, first
+  bytes), the DNS upstream's queries (id masked) and the worker
+  listeners' records (first bytes, MSS). Rust allowing what Go denies (a
+  handshake answered, a connection made or answered — SYN-ACK, RST, ICMP,
+  echo —, a byte delivered, a 200 CONNECT, a held stream still open) is
+  CRITICAL, checked first, never pinnable. Otherwise equal, or a pin of
+  `tests/vectors/accepted/replay.json` (case, step, components, fields;
+  its class bold in "Transport class" above, its README row) with Rust's
+  allows a subset of Go's; else a failure. A pin a full run doesn't use
+  fails. Recorded: **`netstack-tcp-timestamps`** (the one difference the
+  local run found; 10 of 158 steps).
+- **Secrets.** Every key and bearer (marked, `generators.secret`) in
+  every form is searched in both sides' logs and status.json, the report,
+  the export and run.py's output; a hit fails the run and leaves a stub
+  report. Keys reach clients on stdin (vpn-client) or 0600 files.
+- **Export** `{version 1, run_id, cases:[{case, documents (built at the
+  fixed epoch 2026-12-24T00:00:00Z, public keys only), steps:[{step, go,
+  rust, class}]}], counts}`, gzipped in the artifact, none from a failed
+  run. `tests/replay_tunnel.rs` refuses an export with a failure or a
+  CRITICAL and, on Linux with the harness addresses, starts the Rust wg
+  in-process at the epoch per people case and replays its leading
+  handshake steps with the Rust test client against Go's recorded
+  answers (`WG_REPLAY_TUNNEL`, else the committed
+  `tests/vectors/replay_tunnel.json`; neither: skip).
+  `EXPECTED_RUN_ID` / `EXPECTED_SHA256` stay None until an export is
+  committed.
+- **Local run.** Docker Desktop's VM kernel has WireGuard: a holder
+  container (NET_ADMIN, the docker socket) runs `net.py up` and the
+  replay; each wg runs `--network container:<holder>`, each kernel client
+  is its own container on a bridge network routed to the holder
+  (`--kernel-mode docker --client-gw`), the work tree a named volume at
+  the same path (`--work-volume`).
+
+## Performance: Go vs Rust
+
+`tests/wg_replay/perf.py` (CI `wg-replay`, after the replay): both images
+on the same runner, both `--memory 128m` (never raised: a miss is a STOP
+for the controller, ruling Q2 as overridden), the people tunnel through
+the edge to the fake Traefik with the kernel client. Floors: Rust bulk ≥
+50 % of Go's each way, Rust p99 ≤ 2 × Go's, `oom_kill` 0, every one of the
+1024 edge connections admitted when Go admits them. The step summary and
+`wg-replay-perf.json` carry the run's table; the CI run's numbers go here
+once the controller has run the job. When Go itself is OOM-killed or dies,
+every floor Go has no value for is `no_baseline` (`go_failed: <why>`),
+neither a pass nor a miss; the exit code then rests on the floors with a
+baseline and the Rust absolutes (oom_kill 0, all 1024 edge connections).
+
+Local, Docker Desktop arm64 (a VM), **not the reference**; two runs, ranges
+(2026-12-24, before the governor):
+
+| metric | Go | Rust |
+|---|---|---|
+| image size (MB) | 32.07 | 13.07 |
+| startup (s) | 0.08–0.42 | 0.11–0.41 |
+| idle RSS (MiB) | 16.7–24.7 | 3.2–4.6 |
+| peak RSS (MiB) | 25.0 (last sample before the kill) | 17.1 |
+| RSS, 1024 edge conns (MiB) | – (dead) | 16.9 |
+| edge conns admitted | 0 (dead) | 1024 |
+| CPU, bulk up+down (s) | – | 1.66–1.84 |
+| bulk up, 1 stream (MB/s) | 386–392 | 89–91 |
+| bulk down, 1 stream (MB/s) | 0 (OOM-killed) | 67–77 |
+| bulk down, 8 streams (MB/s) | 0 | 68–71 |
+| p50, 100 requests (ms) | – | 0.34 |
+| p99, 100 requests (ms) | – | 0.50–0.60 |
+| handshakes/s (fresh keys) | – | 211–213 |
+| oom_kill | **1** | 0 |
+
+Go's wg was OOM-killed at 128m during the 64 MiB bulk download in both
+runs (exit 137, the engine's `oom` event), so bulk down, p99, edge and
+handshakes have no Go baseline there. Rust bulk up was ~23 % of Go's: a
+miss of the 50 % floor, escalated; the x86 CI run is the reference.
