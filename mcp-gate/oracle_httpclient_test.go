@@ -29,7 +29,10 @@ package main
 // text and byte string (the port is random).
 //
 // The cases: request writing (Host, User-Agent, Content-Length vs chunked
-// bodies and the probe of GET / DELETE bodies, sorted headers, values
+// bodies and the probe of GET / DELETE bodies; the body kinds: nil, an
+// in-memory reader with GetBody (empty = NoBody), proxy.go's
+// io.NopCloser with ContentLength set and no GetBody (empty = unknown
+// length), an unknown-length reader; sorted headers, values
 // trimmed, the excluded keys, Accept-Encoding absent under
 // DisableCompression), Go's refusal of header names and values for every
 // byte 0x00-0xff (in a name; in a value, alone and at both ends: Review
@@ -42,6 +45,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -65,7 +69,7 @@ type hcCase struct {
 	host      string // req.Host ("" = the URL's)
 	header    [][2]string
 	body      string
-	bodyMode  string // none | sized | chunked
+	bodyMode  string // "" (nil) | sized (strings.Reader: GetBody) | chunked (unknown length) | nopcloser (proxy.go: known length, no GetBody)
 	response  string // the server's raw answer to every request
 	close     bool   // the server closes after answering
 	stallMs   int
@@ -287,6 +291,12 @@ func hcOnce(client *http.Client, c hcCase, addr string, port func(string) string
 		// No WriterTo and no known length: ContentLength -1, the body
 		// copied through io.Copy's 32 KiB buffer.
 		body = struct{ io.Reader }{strings.NewReader(c.body)}
+	case "nopcloser":
+		// proxy.go Hub.Serve's shape: the gate's
+		// io.NopCloser(bytes.NewReader(body)) (main.go) handed to
+		// NewRequestWithContext, which gives it no GetBody, then
+		// ContentLength set from the incoming request (below).
+		body = io.NopCloser(bytes.NewReader([]byte(c.body)))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -295,6 +305,9 @@ func hcOnce(client *http.Client, c hcCase, addr string, port func(string) string
 		return map[string]any{"new_error": port(err.Error())}
 	}
 	req.Host = c.host
+	if c.bodyMode == "nopcloser" {
+		req.ContentLength = int64(len(c.body))
+	}
 	for _, kv := range c.header {
 		req.Header[kv[0]] = append(req.Header[kv[0]], kv[1])
 	}
@@ -494,6 +507,46 @@ func hcCases() []hcCase {
 		redir("redirect_307_sized_bad_location", "POST", "{}", "sized", "307 Temporary Redirect"),
 		redir("redirect_308_none_bad_location", "POST", "", "", "308 Permanent Redirect"),
 		redir("redirect_302_chunked_bad_location", "POST", "{}", "chunked", "302 Found"),
+	)
+	// proxy.go's forwarded body (nopcloser: ContentLength known, no
+	// GetBody; an empty one is outgoingLength -1) and the in-memory empty
+	// body (NoBody), written, retried and redirected.
+	nc := func(name, method, body, mode string) hcCase {
+		return hcCase{name: name, transport: "proxy", method: method, path: "/mcp", body: body, bodyMode: mode, response: hcOK}
+	}
+	headOK := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+	ncHead := func(name, body string) hcCase {
+		c := nc(name, "HEAD", body, "nopcloser")
+		c.response = headOK
+		return c
+	}
+	cs = append(cs,
+		nc("nopcloser_get", "GET", "abc", "nopcloser"),
+		nc("nopcloser_get_empty", "GET", "", "nopcloser"),
+		ncHead("nopcloser_head", "q"),
+		ncHead("nopcloser_head_empty", ""),
+		nc("nopcloser_delete", "DELETE", "abc", "nopcloser"),
+		nc("nopcloser_delete_empty", "DELETE", "", "nopcloser"),
+		nc("nopcloser_post", "POST", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "nopcloser"),
+		nc("nopcloser_post_empty", "POST", "", "nopcloser"),
+		nc("nopcloser_put_empty", "PUT", "", "nopcloser"),
+		nc("nopcloser_post_large", "POST", strings.Repeat("0123456789abcdef", 4500), "nopcloser"),
+		nc("sized_get_empty", "GET", "", "sized"),
+		nc("sized_delete_empty", "DELETE", "", "sized"),
+		nc("sized_post_empty", "POST", "", "sized"),
+		drop("retry_get_nopcloser", "GET", "abc", "nopcloser", nil),
+		drop("retry_get_nopcloser_empty", "GET", "", "nopcloser", nil),
+		drop("retry_delete_nopcloser_empty", "DELETE", "", "nopcloser", nil),
+		drop("retry_post_nopcloser", "POST", "{}", "nopcloser", nil),
+		drop("retry_post_nopcloser_idempotency_key", "POST", "{}", "nopcloser", idem),
+		drop("retry_get_sized_empty", "GET", "", "sized", nil),
+		drop("retry_post_sized_empty_idempotency_key", "POST", "", "sized", idem),
+		redir("redirect_307_nopcloser_bad_location", "POST", "{}", "nopcloser", "307 Temporary Redirect"),
+		redir("redirect_308_nopcloser_bad_location", "PUT", "x", "nopcloser", "308 Permanent Redirect"),
+		redir("redirect_307_nopcloser_empty_bad_location", "GET", "", "nopcloser", "307 Temporary Redirect"),
+		redir("redirect_308_nopcloser_empty_bad_location", "POST", "", "nopcloser", "308 Permanent Redirect"),
+		redir("redirect_302_nopcloser_bad_location", "POST", "{}", "nopcloser", "302 Found"),
+		redir("redirect_307_sized_empty_bad_location", "GET", "", "sized", "307 Temporary Redirect"),
 	)
 	// The response header limit (10 MiB, 1xx heads included: no trace, so
 	// no reset), chunk sizes past 16 hex digits, chunk extensions past the
