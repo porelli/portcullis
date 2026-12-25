@@ -416,6 +416,11 @@ def webkit_chain(pw) -> None:
 def pages(pw) -> None:
     """The invite page matrix: the landing (GET only) and an unknown token."""
     def one(ctx, rec: Recorder, label: str, name: str, url: str, want: int, facts) -> None:
+        # R16: enroll-invite's Traefik middleware rate-limit-auth (10/s, burst
+        # 20 per client address) covers /invite/_assets/ too. One page is up
+        # to 6 requests in a fresh context (nothing cached), so pace the
+        # matrix at one page a second: a person never loads 32 in a row.
+        time.sleep(1.0)
         page = ctx.new_page()
         try:
             resp = page.goto(url, wait_until="domcontentloaded")
