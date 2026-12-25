@@ -28,6 +28,10 @@ package main
 //
 // TestOracleGobPageToken pins gocompat::gob on go-sdk's pagination cursor
 // (gocompat/gob_page_token.json.gz; see the comment above it).
+//
+// TestOracleGocompatStrconv pins strconv.FormatFloat and strconv.Quote /
+// %q (gocompat/strconv_float.json.gz, gocompat/quote.json.gz; see the
+// comment above it).
 
 import (
 	"bufio"
@@ -1444,4 +1448,252 @@ func TestOracleGobPageToken(t *testing.T) {
 		}
 	}
 	writeVectors(t, "gocompat/gob_page_token.json.gz", map[string]any{"seed": seed, "cases": cases, "encode": encCases, "generated": generated})
+}
+
+// ---- TestOracleGocompatStrconv: gocompat/strconv_float.json.gz, gocompat/quote.json.gz ----
+//
+// strconv_float: strconv.FormatFloat (gocompat::strconv::format_float) on
+// float64 bit patterns: RFC 8785's Appendix B numbers and jcs's own,
+// 2^53 ± k, 2^63 / 2^64 ± k, every power of ten 1e-325..1e309 with both
+// neighbours (JCS's 1e-6 / 1e21 switch points among them), subnormals,
+// ±0, NaN / ±Inf, float32 edges, rounding ties, and seeded random bit
+// patterns, decimal-looking values, integers and subnormals. A spec is
+// "<fmt>:<prec>:<bitSize>": "short" (prec -1, jcs.NumberToJSON's
+// 'e' / 'f' among them) for every case, "fixed" for the hand cases and the
+// first sfFixedRandom random ones. 'q' is an unknown format ("%q").
+//
+// quote: strconv.Quote, which fmt's %q of a string is (checked here), on
+// Go strings of any bytes (gocompat::strconv::quote_bytes, and quote for
+// the valid UTF-8 ones), and strconv.QuoteRune: IsPrint's ranges over
+// every rune, each range boundary rune alone and in context, every escape
+// class, invalid UTF-8 and seeded random strings.
+
+var sfShort = []string{"e:-1:64", "E:-1:64", "f:-1:64", "g:-1:64", "G:-1:64", "b:-1:64", "x:-1:64", "X:-1:64",
+	"e:-1:32", "f:-1:32", "g:-1:32", "x:-1:32", "q:-1:64"}
+
+const sfFixedRandom = 600
+
+func sfFixedSpecs() []string {
+	var s []string
+	for _, f := range []string{"e", "f", "g", "G", "x"} {
+		for _, p := range []int{0, 1, 2, 3, 4, 5, 6, 8, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 30, 40, 60, 100} {
+			s = append(s, fmt.Sprintf("%s:%d:64", f, p))
+		}
+	}
+	for _, f := range []string{"e", "f", "g", "x"} {
+		for _, p := range []int{0, 3, 6, 9, 17} {
+			s = append(s, fmt.Sprintf("%s:%d:32", f, p))
+		}
+	}
+	return append(s, "E:7:64", "X:4:64", "b:5:64", "q:3:64")
+}
+
+func sfRun(bits uint64, specs []string) []string {
+	f := math.Float64frombits(bits)
+	out := make([]string, len(specs))
+	for i, sp := range specs {
+		p := strings.Split(sp, ":")
+		prec, err1 := strconv.Atoi(p[1])
+		bs, err2 := strconv.Atoi(p[2])
+		if err1 != nil || err2 != nil {
+			panic("oracle: bad float spec " + sp)
+		}
+		out[i] = strconv.FormatFloat(f, p[0][0], prec, bs)
+	}
+	return out
+}
+
+func sfHand() []uint64 {
+	var c []uint64
+	add := func(f float64) { c = append(c, math.Float64bits(f)) }
+	addNeg := func(f float64) { add(f); add(-f) }
+	for _, h := range []string{
+		// RFC 8785 Appendix B.
+		"0000000000000000", "8000000000000000", "0000000000000001", "8000000000000001",
+		"7fefffffffffffff", "ffefffffffffffff", "4340000000000000", "c340000000000000",
+		"4430000000000000", "44b52d02c7e14af5", "44b52d02c7e14af6", "44b52d02c7e14af7",
+		"444b1ae4d6e2ef4e", "444b1ae4d6e2ef4f", "444b1ae4d6e2ef50", "3eb0c6f7a0b5ed8c",
+		"3eb0c6f7a0b5ed8d", "41b3de4355555553", "41b3de4355555554", "41b3de4355555555",
+		"41b3de4355555556", "41b3de4355555557", "becbf647612f3696", "43143ff3c1cb0959",
+		"7fffffffffffffff", "7ff0000000000000", "fff0000000000000",
+		// gowebpki/jcs's es6numfmt_test.go.
+		"4340000000000001", "4340000000000002",
+		// NaN payloads.
+		"7ff8000000000000", "fff8000000000000", "7ff0000000000001", "fff0000000000001",
+		// Subnormal / normal edges.
+		"000fffffffffffff", "800fffffffffffff", "0010000000000000", "8010000000000000",
+		"0008000000000000", "0000000000000002", "0000000000000003", "0010000000000001",
+	} {
+		v, err := strconv.ParseUint(h, 16, 64)
+		if err != nil {
+			panic(err)
+		}
+		c = append(c, v)
+	}
+	for k := -40; k <= 40; k++ {
+		addNeg(float64(1<<53 + k))
+		addNeg(float64(1<<52 + k))
+		c = append(c, math.Float64bits(1<<53)+uint64(k), math.Float64bits(1<<63)+uint64(k), math.Float64bits(1<<64)+uint64(k))
+	}
+	for e := -325; e <= 309; e++ {
+		f, _ := strconv.ParseFloat(fmt.Sprintf("1e%d", e), 64)
+		add(f)
+		add(math.Nextafter(f, 0))
+		add(math.Nextafter(f, math.Inf(1)))
+	}
+	for i := uint64(1); i <= 64; i++ {
+		c = append(c, i, 1<<63|i, 0x000fffffffffffff-i)
+	}
+	// Ties and the usual suspects of fixed precision.
+	for _, f := range []float64{0.5, 1.5, 2.5, 3.5, 0.125, 0.375, 0.625, 1.25, 2.675, 1.005, 0.045, 0.1, 0.2, 0.3,
+		123456789.125, 999.9999999, 9.5, 99.5, 0.95, 0.0095, 0.00095, 0.0009, 0.0099, 0.096, 0.6, 1, 10, 100,
+		1e15, 1e16, 1e17, 123456, 1234567, 0.000123456, 1.0e-5, 1.0e-4, 5e-5, 9.999e20, 9.99999e-7,
+		math.Pi, math.E, math.MaxInt64, math.MaxUint32, 4294967296.5, 0.30000000000000004,
+		// float32 edges: MaxFloat32 and above it (to +Inf in float32), the
+		// float32 subnormals and the tie below the smallest.
+		math.MaxFloat32, math.Nextafter(math.MaxFloat32, math.Inf(1)), 3.4028235677973366e38,
+		math.Nextafter(3.4028235677973366e38, 0), math.Nextafter(3.4028235677973366e38, math.Inf(1)),
+		math.SmallestNonzeroFloat32, math.SmallestNonzeroFloat32 / 2, math.Nextafter(math.SmallestNonzeroFloat32/2, 1),
+		math.Nextafter(math.SmallestNonzeroFloat32/2, 0), 1.1754942106924411e-38, 1.1754943508222875e-38,
+		16777216, 16777217, 16777218, 16777219, 0.1 + 0.2, 1.0 / 3, 2.0 / 3,
+	} {
+		addNeg(f)
+	}
+	return c
+}
+
+func sfRandom(seed uint64) []uint64 {
+	rng := rand.New(rand.NewPCG(seed, 0x666c74))
+	var c []uint64
+	for i := 0; i < 5000; i++ {
+		c = append(c, rng.Uint64())
+	}
+	for i := 0; i < 3000; i++ {
+		n := 1 + rng.IntN(17)
+		d := make([]byte, n)
+		for j := range d {
+			d[j] = byte('0' + rng.IntN(10))
+		}
+		f, _ := strconv.ParseFloat(fmt.Sprintf("%s.%se%d", d[:1], d[1:], rng.IntN(640)-330), 64)
+		if rng.IntN(2) == 0 {
+			f = -f
+		}
+		c = append(c, math.Float64bits(f))
+	}
+	for i := 0; i < 1000; i++ {
+		c = append(c, math.Float64bits(float64(rng.Uint64N(1<<(1+rng.IntN(63))))))
+	}
+	for i := 0; i < 1000; i++ {
+		c = append(c, rng.Uint64N(1<<52)|uint64(rng.IntN(2))<<63)
+	}
+	return c
+}
+
+// qPrintRanges: the [lo, hi] runs of runes strconv.IsPrint accepts.
+func qPrintRanges() [][2]int {
+	var out [][2]int
+	lo := -1
+	for r := 0; r <= utf8.MaxRune+1; r++ {
+		p := r <= utf8.MaxRune && strconv.IsPrint(rune(r))
+		switch {
+		case p && lo < 0:
+			lo = r
+		case !p && lo >= 0:
+			out = append(out, [2]int{lo, r - 1})
+			lo = -1
+		}
+	}
+	return out
+}
+
+func qCorpus(seed uint64, ranges [][2]int) (strs []string, runes []rune) {
+	valid := func(r int) bool { return r >= 0 && r <= utf8.MaxRune && (r < 0xd800 || r > 0xdfff) }
+	seen := map[rune]bool{}
+	addRune := func(r int) {
+		if valid(r) && !seen[rune(r)] {
+			seen[rune(r)] = true
+			runes = append(runes, rune(r))
+		}
+	}
+	for r := 0; r < 0x300; r++ {
+		addRune(r)
+	}
+	var bounds []int
+	for _, rg := range ranges {
+		bounds = append(bounds, rg[0], rg[1]+1)
+	}
+	for _, b := range bounds {
+		addRune(b - 1)
+		addRune(b)
+		addRune(b + 1)
+	}
+	for _, r := range []int{0xd7ff, 0xe000, 0xfeff, 0xfffd, 0xfffe, 0xffff, 0x10000, 0x2028, 0x2029, 0xe0001, 0x10ffff, 0x1f600} {
+		addRune(r)
+	}
+	for _, r := range runes {
+		strs = append(strs, string(r), "a"+string(r)+"\x00"+string(r)+"z")
+	}
+	strs = append(strs, "", "\a\b\f\n\r\t\v", `"`, `\`, "'", "`", "\x7f", "\u00ad", "\u2028\u2029", "\ufeff", "\U0010ffff",
+		"\U000e0001", "héllo, 世界 😀", "tools/call params must be one object with distinct keys", "a\x00b", "\x1b[31m")
+	for b := 0x80; b <= 0xff; b++ {
+		strs = append(strs, string([]byte{byte(b)}), "a"+string([]byte{byte(b)})+"b")
+	}
+	strs = append(strs, "\xe2\x82", "\xf0\x9f\x98", "\xed\xa0\x80", "\xed\xbf\xbf", "\xc0\x80", "\xc1\xbf", "\xe0\x80\x80",
+		"\xf0\x80\x80\x80", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xef\xbf\xbd", "\xe2\x82\xac\xe2\x82", "\xff\xfe\xfd",
+		"ok\xe2\x82\xacok\xe2", "\xc2", "\xc2\x41", "\xe0\xa0", "\xe0\xa0\x41")
+	rng := rand.New(rand.NewPCG(seed, 0x71756f))
+	for i := 0; i < 2000; i++ {
+		var b []byte
+		for n := rng.IntN(25); n > 0; n-- {
+			switch rng.IntN(4) {
+			case 0:
+				b = append(b, byte(rng.IntN(256)))
+			case 1:
+				b = append(b, byte(rng.IntN(128)))
+			case 2:
+				r := bounds[rng.IntN(len(bounds))] + rng.IntN(3) - 1
+				if valid(r) {
+					b = utf8.AppendRune(b, rune(r))
+				}
+			default:
+				if r := rng.IntN(utf8.MaxRune + 1); valid(r) {
+					b = utf8.AppendRune(b, rune(r))
+				}
+			}
+		}
+		strs = append(strs, string(b))
+	}
+	return strs, runes
+}
+
+func TestOracleGocompatStrconv(t *testing.T) {
+	seed := oracleSeed(t)
+	fixed := sfFixedSpecs()
+	var cases []map[string]any
+	hand := sfHand()
+	random := sfRandom(seed)
+	for i, b := range append(hand, random...) {
+		c := map[string]any{"bits": fmt.Sprintf("%016x", b), "short": sfRun(b, sfShort)}
+		if i < len(hand)+sfFixedRandom {
+			c["fixed"] = sfRun(b, fixed)
+		}
+		cases = append(cases, c)
+	}
+	writeVectors(t, "gocompat/strconv_float.json.gz", map[string]any{"seed": seed, "short_specs": sfShort, "fixed_specs": fixed, "cases": cases})
+
+	ranges := qPrintRanges()
+	strs, runes := qCorpus(seed, ranges)
+	var qs []map[string]any
+	for _, s := range strs {
+		q := strconv.Quote(s)
+		if f := fmt.Sprintf("%q", s); f != q {
+			t.Fatalf("oracle: %%q of %q is %s, strconv.Quote %s", s, f, q)
+		}
+		qs = append(qs, map[string]any{"in": hex.EncodeToString([]byte(s)), "valid": utf8.ValidString(s), "q": q})
+	}
+	var qr []map[string]any
+	for _, r := range runes {
+		qr = append(qr, map[string]any{"r": int(r), "q": strconv.QuoteRune(r), "print": strconv.IsPrint(r)})
+	}
+	writeVectors(t, "gocompat/quote.json.gz", map[string]any{"seed": seed, "print_ranges": ranges, "strings": qs, "runes": qr})
 }

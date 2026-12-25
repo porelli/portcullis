@@ -37,6 +37,8 @@ Proof bar B (M2): every allow is equal byte for byte (answers, SSE event sequenc
 | gocompat addition | Commit | Used by |
 |---|---|---|
 | `gob::decode_page_token(&[u8]) -> Result<Vec<u8>, GobError>` / `encode_page_token(&str) -> Vec<u8>` (the uid is bytes: a Go string holds any bytes; `GobError::text()` / `text_bytes()` = `err.Error()`, `is_go_panic()` (E1), `is_budget()` past `WORK_BUDGET` 2^24 compile steps, past `MAX_VALUE_NESTING` 10,000 nested values or past 2^24 empty map pairs (R6); the text echoes cursor bytes (struct names): never logged or sent, Task 13 answers Go's invalid params only; the uid is returned as `Vec<u8>`, not `String` (accepted 2026-12-25): Task 13's cursor type wraps it) | `gocompat(mcp-gate): gob page tokens` | the aggregate's list cursors (Task 13) |
+| `strconv::format_float(f64, fmt: u8, prec: i32, bits: u32) -> String` (Go `FormatFloat`, every format and precision; `bits` 32 = `float32(f)`; Rust's exact digits, a shortest-digit tie broken to even as Go does) | `gocompat(mcp-gate): strconv FormatFloat, Quote vectors` | JCS numbers (`jcs.NumberToJSON`: `'e'` / `'f'`, -1, 64; Task 9 canon) |
+| `strconv::quote(&str)` / `quote_bytes(&[u8])` / `quote_rune(char)` (existing; now pinned by mcp-gate's `quote` vector = Go `%q`) | `gocompat(mcp-gate): strconv FormatFloat, Quote vectors` | `%q` in the protocol errors, config error texts and log lines |
 
 ## JSON call sites
 
@@ -65,6 +67,7 @@ All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationS
 | `TestOracleVersion` | none: an oracle generator (the frame's own `version` vector, Task 2), not a behaviour test; deleted with the Go code | oracle_version_test.go |
 | `TestOracleGocompatJSON` | none: an oracle generator (gocompat's `json_segmentio` / `json_jose16` / `json_stdlib_mcp` vectors, replayed by rust-shared/gocompat/tests/json_modes.rs; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
 | `TestOracleGobPageToken` | none: an oracle generator (gocompat's `gob_page_token` vector: go-sdk's decodeCursor / encodeCursor by go:linkname over 3520 cursors plus 21 large generated ones (recipe, length, FNV-1a 64: compile work, compile depth across the memo, value nesting, empty map pairs), replayed by rust-shared/gocompat/tests/gob.rs `gob_page_token_vectors`; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
+| `TestOracleGocompatStrconv` | none: an oracle generator (gocompat's `strconv_float` vector: FormatFloat on 12,831 float64 bit patterns — RFC 8785 Appendix B, 2^53 ± k, powers of ten and neighbours, subnormals, float32 edges, ties, seeded random — in 13 formats at prec -1 and, for the 2,831 hand cases and 600 random ones, at 139 fixed precisions; and its `quote` vector: Quote = `%q` over IsPrint's 741 ranges, 11,060 strings (every boundary rune, escapes, invalid UTF-8, seeded random), plus QuoteRune on 4,385 runes; replayed by rust-shared/gocompat/tests/strconv_mcp.rs `strconv_float_vectors` / `quote_vectors`; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
 | `TestPortcullisThroughGate` | TODO | gate_aggregate_test.go |
 | `TestPortcullisLimits` | TODO | gate_aggregate_test.go |
 | `TestAggregateThroughGate` | TODO | gate_aggregate_test.go |
