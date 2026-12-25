@@ -242,6 +242,34 @@ func gcResult[T any](data []byte, dec func([]byte, any) error) string {
 	return "ok:" + gcRender(reflect.ValueOf(&v).Elem())
 }
 
+// gcResultOff is gcResult plus "|O:<Offset>" after a segmentio or go-jose
+// SyntaxError / UnmarshalTypeError (segmentio leaves Offset 0, go-jose
+// sets the input offset).
+func gcResultOff[T any](data []byte, dec func([]byte, any) error) string {
+	var v T
+	err := dec(data, &v)
+	if err == nil {
+		return "ok:" + gcRender(reflect.ValueOf(&v).Elem())
+	}
+	var (
+		segSyn  *segjson.SyntaxError
+		typ     *stdjson.UnmarshalTypeError
+		joseSyn *josejson.SyntaxError
+		joseTyp *josejson.UnmarshalTypeError
+	)
+	switch {
+	case errors.As(err, &segSyn):
+		return "e:" + err.Error() + "|O:" + strconv.FormatInt(segSyn.Offset, 10)
+	case errors.As(err, &typ):
+		return "e:" + err.Error() + "|O:" + strconv.FormatInt(typ.Offset, 10)
+	case errors.As(err, &joseSyn):
+		return "e:" + err.Error() + "|O:" + strconv.FormatInt(joseSyn.Offset, 10)
+	case errors.As(err, &joseTyp):
+		return "e:" + err.Error() + "|O:" + strconv.FormatInt(joseTyp.Offset, 10)
+	}
+	return "e:" + err.Error()
+}
+
 // gcInput is one corpus entry: pre + unit*n + post.
 type gcInput struct {
 	Pre, Unit, Post []byte
@@ -310,6 +338,14 @@ var gcStandalone = []string{
 	`{"meta":{"m":{"tags":[1]}}}`, `{"resources":{"a":1}}`, `{"resources":[{"tags":"x"}]}`,
 	`{"meta":{"m":{"tags":["a",{}]}}}`, `{"resources":[{"name":1,"port":"p"}]}`,
 	`{"resources":[1]}`, `{"meta":[]}`, `{"meta":{"x":1}}`, `"string"`, `[{"a":1},{"a":2}]`,
+	// readBatch's []json.RawMessage (mcp/transport.go:863).
+	`[{"jsonrpc":"2.0","id":1,"method":"a"},{"jsonrpc":"2.0","method":"b"}]`, `[ {"jsonrpc":"2.0"} , 1 , null ]`,
+	`[{"jsonrpc":"2.0","id":1,"method":"a"},]`, `[{"jsonrpc":"2.0","id":1,"method":"a"}`, `[[]]`, `[""]`,
+	// U+2028 / U+2029, HTML characters and invalid UTF-8 inside a raw params
+	// (RawMessage written back by Marshal).
+	"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":{\"t\":\"a\u2028b\u2029c<&>\"}}",
+	"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":[\"\u2028\",\"\\u2029\", \"\xe2\x80\"]}",
+	"{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":{\"t\":\"\xff\xfe\", \"u\":\"\xed\xa0\x80\"}}",
 }
 
 // gcCorpus builds the mutation corpus (deterministic for a seed).
@@ -534,14 +570,16 @@ func TestOracleGocompatJSON(t *testing.T) {
 	for _, in := range corpus {
 		data := in.bytes()
 		// segmentio, as go-sdk decodes: DecodeMessage's UnmarshalUseNumber
-		// into wireDecode, Unmarshal into any / the JWK / the header.
+		// into wireDecode, Unmarshal into any / the JWK / the header, and
+		// readBatch's Unmarshal into []json.RawMessage (mcp/transport.go:863).
 		s := map[string]any{
 			"in":      in.vector(),
-			"any":     gcResult[any](data, segDecode(false)),
-			"any_num": gcResult[any](data, segDecode(true)),
-			"msg":     gcResult[gcMsg](data, segDecode(true)),
-			"jwk":     gcResult[gcJWK](data, segDecode(false)),
-			"hdr":     gcResult[gcHdr](data, segDecode(false)),
+			"any":     gcResultOff[any](data, segDecode(false)),
+			"any_num": gcResultOff[any](data, segDecode(true)),
+			"msg":     gcResultOff[gcMsg](data, segDecode(true)),
+			"jwk":     gcResultOff[gcJWK](data, segDecode(false)),
+			"hdr":     gcResultOff[gcHdr](data, segDecode(false)),
+			"batch":   gcResultOff[[]stdjson.RawMessage](data, segDecode(false)),
 		}
 		var m gcMsg
 		if err := sdkUnmarshal(data, &m, true); err != nil {
@@ -554,10 +592,10 @@ func TestOracleGocompatJSON(t *testing.T) {
 		seg = append(seg, s)
 		jose = append(jose, map[string]any{
 			"in":  in.vector(),
-			"any": gcResult[any](data, joseDecode),
-			"msg": gcResult[gcMsg](data, joseDecode),
-			"jwk": gcResult[gcJWK](data, joseDecode),
-			"hdr": gcResult[gcHdr](data, joseDecode),
+			"any": gcResultOff[any](data, joseDecode),
+			"msg": gcResultOff[gcMsg](data, joseDecode),
+			"jwk": gcResultOff[gcJWK](data, joseDecode),
+			"hdr": gcResultOff[gcHdr](data, joseDecode),
 		})
 		st := map[string]any{
 			"in":    in.vector(),
