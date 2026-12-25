@@ -1428,10 +1428,10 @@ mkdir -p "$BC_ROOT/appfiles/echo-a" "$BC_ROOT/secrets" "$BC_ROOT/certs" "$BC_ROO
 echo 'PORTCULLIS_DOMAIN=x' > "$BC_ROOT/.env"
 echo '{"version":1,"instance":"echo-a","values":{"k":"APPFILE-MARKER"}}' > "$BC_ROOT/appfiles/echo-a/data.json"
 echo k > "$BC_ROOT/secrets/k"
-mkdir -p "$BC_ROOT/secrets/domains"
+mkdir -p "$BC_ROOT/secrets/domains/relax"
 echo 198.51.99.7 > "$BC_ROOT/secrets/domains/last-public-ipv4"; echo 2a01:4f8::5 > "$BC_ROOT/secrets/domains/last-public-ipv6"
 echo s > "$BC_ROOT/secrets/domains/api-secret"
-echo RELAX_NOT_BEFORE=1 > "$BC_ROOT/secrets/domains/acme-relax.env"
+echo RELAX_NOT_BEFORE=1 > "$BC_ROOT/secrets/domains/relax/acme-relax.env"
 # shellcheck disable=SC2034  # read by backup_create
 ( PORTCULLIS_ROOT="$BC_ROOT" BACKUP_ROOT="$BC_ROOT/backups" BACKUP_FILE_VOLUMES=""
   _BACKUP_CFG='{"services":{"hub":{"image":"hub:1"}}}'
@@ -1446,7 +1446,7 @@ expect_eq "backup: last-public-ipv* never archived (host-specific), the rest of 
   "$(find "$BC_DIR/secrets/domains" -name 'last-public-*' | wc -l | tr -d ' '):$(cat "$BC_DIR/secrets/domains/api-secret"):$(jq -r '.files | keys[] | select(test("last-public"))' "$BC_DIR/MANIFEST.json")" "0:s:"
 expect_ok "backup: the live last-public-ipv* stay" test -f "$BC_ROOT/secrets/domains/last-public-ipv4"
 expect_eq "backup: the flip's settle point (acme-relax.env) never archived, the live one stays" \
-  "$([ -e "$BC_DIR/secrets/domains/acme-relax.env" ] && echo archived):$(jq -r '.files | keys[] | select(test("acme-relax"))' "$BC_DIR/MANIFEST.json"):$([ -e "$BC_ROOT/secrets/domains/acme-relax.env" ] && echo live)" "::live"
+  "$([ -e "$BC_DIR/secrets/domains/relax/acme-relax.env" ] && echo archived):$(jq -r '.files | keys[] | select(test("acme-relax"))' "$BC_DIR/MANIFEST.json"):$([ -e "$BC_ROOT/secrets/domains/relax/acme-relax.env" ] && echo live)" "::live"
 expect_fail "backup: appfiles/ not archived" sh -c "find '$BC_DIR' -path '*appfiles*' | grep -q . || grep -rq APPFILE-MARKER '$BC_DIR'"
 expect_eq "backup: appfiles/ not in the manifest" "$(jq -r '.files | keys[] | select(test("appfiles"))' "$BC_DIR/MANIFEST.json")" ""
 
@@ -1621,6 +1621,17 @@ dom domains_fix_perms >/dev/null 2>&1
 expect_eq "domains: ca.key operator-only" "$(file_mode "$E/ca.key")" 600
 expect_eq "domains: server.key 0640" "$(file_mode "$E/server.key")" 640
 expect_eq "domains: secrets/domains 0700" "$(file_mode "$DR/secrets/domains")" 700
+# The flip's settle directory (domains bind-mounts it read-only: a
+# directory, never the single file that comes and goes): 0750 group 10004.
+expect_eq "domains: secrets/domains/relax made by domains_prepare, 0750, empty" \
+  "$(file_mode "$DR/secrets/domains/relax"):$(find "$DR/secrets/domains/relax" -mindepth 1 | wc -l | tr -d ' ')" "750:0"
+expect_ok "domains: secrets/domains/relax chowned to the operator and group 10004 (domains)" \
+  grep -q -- "src=$DR/secrets/domains/relax,dst=/t/0 .* chown $(id -u):10004 /t/0" "$STUB_DIR/dom-calls"
+printf 'RELAX_NOT_BEFORE=1\n' > "$DR/secrets/domains/relax/acme-relax.env"; chmod 600 "$DR/secrets/domains/relax/acme-relax.env"
+dom domains_fix_perms >/dev/null 2>&1
+expect_eq "domains: the settle file 0644 after fix_perms; the other secrets keep their modes" \
+  "$(file_mode "$DR/secrets/domains/relax/acme-relax.env"):$(file_mode "$DR/secrets/domains"):$(file_mode "$E/ca.key"):$(file_mode "$DR/secrets/domains/age.key")" "644:700:600:640"
+rm -f "$DR/secrets/domains/relax/acme-relax.env"
 S1="$(openssl x509 -noout -serial -in "$E/server.crt")"
 RENEWED="$(dom eval 'domains_endpoint_certs >/dev/null; echo $DOMAINS_CERTS_RENEWED')"
 expect_eq "domains: valid certificates are kept" "$RENEWED $(openssl x509 -noout -serial -in "$E/server.crt")" "false $S1"
@@ -2161,14 +2172,14 @@ expect_eq "domains: service unreachable, a successful lookup updates last-*" "$(
 # A restored secrets/ (restore deleted last-*), the service down, failed
 # lookups: no address at all, never the old server's.
 # (an older backup still carrying them, restored into its own root)
-mkdir -p "$WORK/rsec-backup/secrets/domains" "$WORK/rsec-root/secrets/domains"
+mkdir -p "$WORK/rsec-backup/secrets/domains/relax" "$WORK/rsec-root/secrets/domains/relax"
 cp "$LASTD/last-public-ipv4" "$LASTD/last-public-ipv6" "$WORK/rsec-backup/secrets/domains/"
 echo keep > "$WORK/rsec-backup/secrets/domains/api-secret"
-echo RELAX_NOT_BEFORE=1 > "$WORK/rsec-backup/secrets/domains/acme-relax.env"
-echo RELAX_NOT_BEFORE=1900000000 > "$WORK/rsec-root/secrets/domains/acme-relax.env"
+echo RELAX_NOT_BEFORE=1 > "$WORK/rsec-backup/secrets/domains/relax/acme-relax.env"
+echo RELAX_NOT_BEFORE=1900000000 > "$WORK/rsec-root/secrets/domains/relax/acme-relax.env"
 (PORTCULLIS_ROOT="$WORK/rsec-root"; secrets_fix_perms() { :; }; _restore_secrets "$WORK/rsec-backup")
 expect_eq "restore: last-public-ipv* deleted, the live acme-relax.env kept (live DNS: a restore doesn't change it), the rest installed" \
-  "$(find "$WORK/rsec-root/secrets" -name 'last-public-*' | wc -l | tr -d ' '):$(cat "$WORK/rsec-root/secrets/domains/acme-relax.env"):$(cat "$WORK/rsec-root/secrets/domains/api-secret")" "0:RELAX_NOT_BEFORE=1900000000:keep"
+  "$(find "$WORK/rsec-root/secrets" -name 'last-public-*' | wc -l | tr -d ' '):$(cat "$WORK/rsec-root/secrets/domains/relax/acme-relax.env"):$(cat "$WORK/rsec-root/secrets/domains/api-secret")" "0:RELAX_NOT_BEFORE=1900000000:keep"
 # secrets/kube/ (this host's cluster state: digests, values, the setup
 # record) is never in a backup and never replaced: the live one stays, a
 # stray one in the backup never lands.
@@ -3145,12 +3156,12 @@ flip() { # flip <extra shell> — config_apply with ACME_STAGING=true after fals
   printf 'PORTCULLIS_DOMAIN=ci.example.org\nACME_STAGING=true\n' > "$FL_ROOT/.env"
   echo false > "$FL_ROOT/certs/.acme-staging-last"
   rm -f "$STUB_DIR/dt/argv" "$STUB_DIR/dt/order"
-  [ -f "$STUB_DIR/dt/keep-state" ] || rm -f "$FL_ROOT/secrets/domains/acme-relax.env"
+  [ -f "$STUB_DIR/dt/keep-state" ] || rm -f "$FL_ROOT/secrets/domains/relax/acme-relax.env"
   rm -f "$STUB_DIR/dt/traefik-up"
   (PATH="$WORK/dtbin:$WORK/cabin:$PATH" PORTCULLIS_ROOT="$FL_ROOT" bash -c ". '$WORK/dtenv.sh'; export PORTCULLIS_ROOT='$FL_ROOT' ACME_CA_SERVER=https://acme-v02.api.letsencrypt.org/directory; config_build_ca_bundle() { echo BUNDLE >> \"\$STUB_DIR/dt/argv\"; [ ! -f \"\$STUB_DIR/dt/bundle-fail\" ] || fail bundle; }; $1; config_apply" 2>&1; echo "rc=$?")
 }
 FCF='export DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123'
-RELAXF="$FL_ROOT/secrets/domains/acme-relax.env"
+RELAXF="$FL_ROOT/secrets/domains/relax/acme-relax.env"
 argn() { grep -n -m1 -e "$1" "$STUB_DIR/dt/argv" | cut -d: -f1; }
 OUT="$(flip "$FCF; dns_relax_main() { echo RELAX >> \"\$STUB_DIR/dt/argv\"; }")"
 RL="$(argn '^RELAX$')" RM="$(argn 'rm -f /acme/acme.json')"
@@ -3234,8 +3245,8 @@ echo '{"ttl": 3600}' > "$STUB_DIR/dt/out-ttl"
 T0="$(date +%s)"
 OUT="$(flip "$FCF")"
 NB="$(sed -n 's/^RELAX_NOT_BEFORE=//p' "$RELAXF" 2>/dev/null)"
-expect_eq "config apply flip: settle point saved, 0600, from the old pin's TTL" \
-  "$(file_mode "$RELAXF"):$(sed -n 's/^RELAX_OLD_TTL=//p' "$RELAXF"):$([ -n "$NB" ] && [ "$NB" -ge $((T0 + 3660)) ] && echo ok)" "600:3600:ok"
+expect_eq "config apply flip: settle point saved, 0644 (domains reads it), from the old pin's TTL" \
+  "$(file_mode "$RELAXF"):$(sed -n 's/^RELAX_OLD_TTL=//p' "$RELAXF"):$([ -n "$NB" ] && [ "$NB" -ge $((T0 + 3660)) ] && echo ok)" "644:3600:ok"
 touch "$STUB_DIR/dt/keep-state"
 WAIT_EXTRA='{"ttl":300,"settle_at":1800000360}' wait_out true false 300
 OUT="$(flip "$FCF")"
@@ -3390,6 +3401,8 @@ echo "domains dns apply: written; waiting up to 11m0s for 1.1.1.1:53 (TTL 600 s)
 echo 130 > "$STUB_DIR/dt/rc-apply"
 OUT="$(flip "$FCF")"
 expect_eq "relax: the progress line's settle point is saved even when the wait dies" "$(sed -n 's/^RELAX_NOT_BEFORE=//p' "$RELAXF" 2>/dev/null):${OUT##*rc=}" "1900000000:1"
+expect_eq "relax: the settle point is in secrets/domains/relax/ (domains reads it there), 0644 (timestamps only)" \
+  "${RELAXF#"$FL_ROOT/"}:$(file_mode "$RELAXF")" "secrets/domains/relax/acme-relax.env:644"
 # … and a failed save is a failure.
 rm -f "$RELAXF"; chmod 500 "$(dirname "$RELAXF")"
 OUT="$(flip "$FCF")"
@@ -3472,7 +3485,7 @@ SA=$(( $(date +%s) + 3660 ))
 echo "domains dns apply: written; waiting up to 15m0s for 1.1.1.1:53 (TTL 3600 s); written_at=$(date +%s) settle_at=$SA" > "$STUB_DIR/dt/err-apply"
 wait_out true true 0
 (PATH="$WORK/dtbin:$PATH" PORTCULLIS_ROOT="$FL_ROOT" bash -c ". '$WORK/dtenv.sh'; export PORTCULLIS_ROOT='$FL_ROOT'; export DNS_CAA=false DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123; dns_setup true false caa" >/dev/null 2>&1)
-expect_eq "dns setup removing a pin saves the settle point (0600)" "$(sed -n 's/^RELAX_NOT_BEFORE=//p' "$RELAXF" 2>/dev/null):$(file_mode "$RELAXF" 2>/dev/null)" "$SA:600"
+expect_eq "dns setup removing a pin saves the settle point (0644)" "$(sed -n 's/^RELAX_NOT_BEFORE=//p' "$RELAXF" 2>/dev/null):$(file_mode "$RELAXF" 2>/dev/null)" "$SA:644"
 expect_eq "dns setup: the pre-write TTL read asks for the caa set only (I1)" "$(dtin ttl '.sets | @json')" '["caa"]'
 rm -f "$STUB_DIR/dt/err-apply" "$STUB_DIR/dt/out-plan"
 touch "$STUB_DIR/dt/keep-state"
@@ -3496,8 +3509,8 @@ echo "domains dns apply: written; waiting up to 15m0s for 1.1.1.1:53 (TTL 840 s)
 setup_fl() { PATH="$WORK/dtbin:$PATH" PORTCULLIS_ROOT="$FL_ROOT" bash -c ". '$WORK/dtenv.sh'; export PORTCULLIS_ROOT='$FL_ROOT'; export DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123; rm -f '$STUB_DIR/dt/order' '$STUB_DIR/dt/argv'; dns_setup true false '$1'" 2>&1; echo "rc=$?"; }
 OUT="$(setup_fl caa)"
 NB="$(sed -n 's/^RELAX_NOT_BEFORE=//p' "$RELAXF" 2>/dev/null)"
-expect_eq "dns setup, the CAA TTL unreadable over a live pin: the 24 h settle point saved (0600), not the 840 s guess" \
-  "$([ "${NB:-0}" -ge $((T0 + 86400)) ] 2>/dev/null && echo ok):$(file_mode "$RELAXF" 2>/dev/null)" "ok:600"
+expect_eq "dns setup, the CAA TTL unreadable over a live pin: the 24 h settle point saved (0644), not the 840 s guess" \
+  "$([ "${NB:-0}" -ge $((T0 + 86400)) ] 2>/dev/null && echo ok):$(file_mode "$RELAXF" 2>/dev/null)" "ok:644"
 case "$OUT" in *"cloudflare reports no TTL"*"24 h"*) t_pass "dns setup, CAA TTL unreadable: the tool's message shown, the 24 h wait said" ;; *) t_fail "dns setup TTL unreadable: $OUT" ;; esac
 expect_eq "dns setup, CAA TTL unreadable: saved before the write, the read asks for caa only" "$(paste -sd' ' "$STUB_DIR/dt/order"):$(dtin ttl '.sets | @json')" 'plan ttl apply refresh check:["caa"]'
 # I1: no live pin replaced (only an A record changes; its TTL unreadable
@@ -3645,7 +3658,7 @@ expect_eq "status --json has runtime{}" "$(printf '%s' "$SJ" | jq -c '[.runtime.
 FD_URI="https://acme-staging-v02.api.letsencrypt.org/acme/acct/4242"
 FDF="export DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123
 _dns_frontdoor() { echo \"frontdoor \$*\" >> \"\$STUB_DIR/dt/order\"; [ ! -f \"\$STUB_DIR/dt/fd-rc\" ] || { [ \"\$(cat \"\$STUB_DIR/dt/fd-rc\")\" != 1 ] || echo '{\"refused\":\"standing by\"}'; return \"\$(cat \"\$STUB_DIR/dt/fd-rc\")\"; }; echo '{\"issued\":true,\"account_uri\":\"$FD_URI\",\"not_after\":\"2027-02-01T00:00:00Z\"}'; }"
-rm -f "$STUB_DIR/dt/out-check" "$STUB_DIR/dt/rc-apply" "$STUB_DIR/dt/fd-rc" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env" "$PORTCULLIS_ROOT/secrets/domains/main-domain.env"
+rm -f "$STUB_DIR/dt/out-check" "$STUB_DIR/dt/rc-apply" "$STUB_DIR/dt/fd-rc" "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env" "$PORTCULLIS_ROOT/secrets/domains/main-domain.env"
 echo '{"ttl": 300, "caa_relaxed": false}' > "$STUB_DIR/dt/out-ttl"
 wait_out true true 0
 OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
@@ -3657,27 +3670,28 @@ expect_eq "dns_flip_main_account: the last apply pins the front door's account; 
   "$(dtin apply '[.sets, .caa.account_uri] | @json'):$(cat "$PORTCULLIS_ROOT/secrets/domains/main-domain.env")" \
   "[[\"caa\"],\"$FD_URI\"]:DOMAINS_MAIN_ACME_ACCOUNT_URI=$FD_URI"
 expect_eq "dns_flip_main_account: the settle point stays saved after the re-pin (only a finished ACME_STAGING flip removes it)" \
-  "$([ -e "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env" ] && echo kept)" kept
+  "$([ -e "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env" ] && echo kept)" kept
 case "$OUT" in *"Relaxing the CAA of ci.example.org to CA-only (the front door registers a new ACME account)"*"pinned to $FD_URI"*) t_pass "dns_flip_main_account: the messages name the front door" ;; *) t_fail "flip messages: $OUT" ;; esac
 case "$OUT" in *tok-SECRET-123*) t_fail "dns_flip_main_account printed a credential" ;; *) t_pass "dns_flip_main_account: no credential in its output" ;; esac
 # Not settled: written, but caches may still hold the old pin → stops
 # before the order, exit 1, the settle point saved for the rerun.
-rm -f "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+rm -f "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
 wait_out false false 540 8.8.8.8:53
 echo 1 > "$STUB_DIR/dt/rc-apply"
 OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
 expect_eq "dns_flip_main_account: settle not reached → stops before issue (no order, no pin), exit 1, settle point saved" \
-  "$(paste -sd' ' "$STUB_DIR/dt/order"):${OUT##*rc=}:$([ -e "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env" ] && echo saved)" "ttl apply refresh:1:saved"
+  "$(paste -sd' ' "$STUB_DIR/dt/order"):${OUT##*rc=}:$([ -e "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env" ] && echo saved)" "ttl apply refresh:1:saved"
 case "$OUT" in *"stops before the order"*"nothing is ordered against the old pin"*) t_pass "dns_flip_main_account: unsettled → says it stops before the order" ;; *) t_fail "flip unsettled: $OUT" ;; esac
 # A saved settle point still in the future: no write at all, nothing ordered.
 rm -f "$STUB_DIR/dt/rc-apply"
 wait_out true true 0
-printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=%s\n' "$(date +%s)" "$(( $(date +%s) + 3600 ))" > "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+mkdir -p "$PORTCULLIS_ROOT/secrets/domains/relax"
+printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=%s\n' "$(date +%s)" "$(( $(date +%s) + 3600 ))" > "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
 jq '.wait.settled = false | .wait.beyond_cap = true | .wait.settle_cause = "saved"' "$STUB_DIR/dt/out-apply" > "$STUB_DIR/dt/out-apply2" && mv "$STUB_DIR/dt/out-apply2" "$STUB_DIR/dt/out-apply"
 echo 1 > "$STUB_DIR/dt/rc-apply"
 OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
 expect_eq "dns_flip_main_account: a saved settle point ahead → no order" "$(grep -c frontdoor "$STUB_DIR/dt/order" || true):${OUT##*rc=}" "0:1"
-rm -f "$STUB_DIR/dt/rc-apply" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+rm -f "$STUB_DIR/dt/rc-apply" "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
 wait_out true true 0
 # The public check refuses (a pin still live elsewhere) → no order.
 jq '.items = [{set: "caa", name: "ci.example.org", type: "CAA", want: ["x"], live: ["0 issue \"letsencrypt.org; accounturi=https://x/acct/5\""], status: "wrong", severity: "problem", fix: "auto", steps: []}] | .caa.would_issue = false' \
@@ -3685,17 +3699,17 @@ jq '.items = [{set: "caa", name: "ci.example.org", type: "CAA", want: ["x"], liv
 OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
 expect_eq "dns_flip_main_account: the public check refuses → no order, no pin, exit 1" \
   "$(grep -c frontdoor "$STUB_DIR/dt/order" || true):$(grep -c 'dns-tool apply' "$STUB_DIR/dt/argv"):${OUT##*rc=}" "0:1:1"
-rm -f "$STUB_DIR/dt/out-check" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+rm -f "$STUB_DIR/dt/out-check" "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
 # The front door refuses (standing by / another account) or fails → the
 # CAA stays CA-only (no pin), exit 1 / 3.
 for fr in 1:1 3:3; do
   echo "${fr%%:*}" > "$STUB_DIR/dt/fd-rc"
-  rm -f "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+  rm -f "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
   OUT="$(dt "$FDF; dns_flip_main_account '$FD_URI'")"
   expect_eq "dns_flip_main_account: the front door's order exits ${fr%%:*} → no re-pin, exit ${fr##*:}" \
     "$(grep -c 'dns-tool apply' "$STUB_DIR/dt/argv"):$(dtin apply '.caa.account_uri'):${OUT##*rc=}" "1::${fr##*:}"
 done
-rm -f "$STUB_DIR/dt/fd-rc" "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+rm -f "$STUB_DIR/dt/fd-rc" "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
 # CAA not managed (manual provider): no relax, no pin; the public check,
 # then the order.
 OUT="$(dt "$FDF; export DNS_PROVIDER=gcloud; dns_flip_main_account '$FD_URI'")"
@@ -3795,7 +3809,7 @@ expect_eq "config apply runs under cli_lock (fix round 1, I1)" \
 expect_eq "config apply in HA never patches the front door out of band (fix round 1, M4)" "$(grep -c 'set env' "$HERE/../scripts/lib/config.sh" || true)" 0
 # dns_flip_main_finish: a current certificate → nothing ordered, the re-pin
 # still runs (M2); kubectl's own exit 1 (no refusal JSON) is a failure (n1).
-rm -f "$PORTCULLIS_ROOT/secrets/domains/acme-relax.env"
+rm -f "$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
 wait_out true true 0
 FDC="export DNS_PROVIDER=cloudflare CLOUDFLARE_API_TOKEN=tok-SECRET-123
 _dns_frontdoor() { echo \"frontdoor \$*\" >> \"\$STUB_DIR/dt/order\"; echo '{\"issued\":false,\"current\":true,\"account_uri\":\"$FD_URI\",\"not_after\":\"2027-02-01T00:00:00Z\"}'; }"
@@ -5327,6 +5341,8 @@ kt "PORTCULLIS_ROOT='$JT'; kube_vault_join_tls_prepare" >/dev/null
 expect_eq "vault join TLS: kept on the next run (not reissued)" "$(cat "$JD"/*.crt | openssl dgst -sha256 -r)" "$SUM"
 expect_eq "vault join TLS: the CA key and the names file are never synced; the certificate and its key are" \
   "$(kt "_kube_sync_skip vault-join-tls/ca.key && echo skip; _kube_sync_skip vault-join-tls/sans && echo skip; _kube_sync_skip vault-join-tls/tls.key || echo sync" | grep -c -E '^(skip|sync)$')" 3
+expect_eq "kube sync: the ACME flip's settle point (domains/relax/) is never synced" \
+  "$(kt "_kube_sync_skip domains/relax/acme-relax.env && echo skip; _kube_sync_skip domains/age.key || echo sync" | grep -c -E '^(skip|sync)$')" 2
 # Cluster DNS in HA (controller ruling 3, fix round 2): k3s's CoreDNS one
 # per non-small node at main (never more: N-1), ours on the small nodes
 # from kube/ha/coredns/small.yaml, PreferSameNode, a PDB; reverted with HA off.
@@ -6340,6 +6356,7 @@ k15_root() {
   printf '{"root_token":"ROOT-TOKEN-XYZ"}' > "$K15/secrets/vault-init.json"
   printf 'CA-KEY-SECRET' > "$K15/secrets/domains/certs-endpoint/ca.key"
   printf 'client' > "$K15/secrets/domains/certs-endpoint/client.crt"
+  mkdir -p "$K15/secrets/domains/relax"; printf 'RELAX_NOT_BEFORE=1\n' > "$K15/secrets/domains/relax/acme-relax.env"
   : > "$K15/secrets/wg/people.key"
   printf 'cert' > "$K15/certs/ca-chain.crt"; printf 'KEY' > "$K15/certs/server.key"; printf '1a\n' > "$K15/certs/revocation/revoked-serials.txt"
   echo "PORTCULLIS_DOMAIN=k.example.org" > "$K15/.env"
@@ -6352,6 +6369,8 @@ expect_eq "sync: no secret on argv (kubectl / helm argv recorded)" \
   "$(cat "$KS/kubectl-calls" "$KS/helm-calls" 2>/dev/null | grep -cE 'SECRET-LLDAP-PW-123|PG-SECRET-777|HUB-PROXY-SECRET-555|KC-SECRET|ROOT-TOKEN-XYZ|CA-KEY-SECRET' || true)" 0
 expect_eq "sync: Secrets from secrets/ dirs (--from-file), portcullis-env, ConfigMaps; never vault-init.json or the endpoint CA key" \
   "$(grep -cE 'create secret generic secrets-hub-lldap .*--from-file=|create secret generic portcullis-env .*--from-file=|create configmap certs-revocation .*--from-file=|create secret generic secrets-certs .*--from-file=' "$KS/kubectl-calls"):$(grep -rlE 'ROOT-TOKEN-XYZ|CA-KEY-SECRET' "$KS/kubectl-stdin" 2>/dev/null | wc -l | tr -d ' ')" "4:0"
+expect_eq "sync: the ACME flip's settle directory (secrets/domains/relax: host-specific) is no Secret and never in one" \
+  "$(grep -c 'secrets-domains-relax' "$KS/kubectl-calls" || true):$(grep -rl 'RELAX_NOT_BEFORE' "$KS/kubectl-stdin" 2>/dev/null | wc -l | tr -d ' ')" "0:0"
 expect_eq "sync: the session store's HA configs (plan Task 25) as the Secret secrets-sessions-ha, the oauth2-proxies' passwords never on argv or in it" \
   "$(grep -cE 'create secret generic secrets-sessions-ha .*--from-file=' "$KS/kubectl-calls"):$(cat "$KS/kubectl-calls" "$K15/secrets/sessions-ha"/* | grep -cE 'FA-REDIS-SECRET-111|FAX-REDIS-SECRET-222' || true)" "1:0"
 expect_eq "sync: the hub-proxy-secret Middleware from stdin (jq), its secret not on argv" \
@@ -9151,8 +9170,8 @@ expect_eq "switch's certificate: a traefik/dynamic pair seeded, no account" \
   "$RC|$(printf '%s' "$OUT" | grep -c '^SRC=dynamic ')|$(cat "$HE"/k/applied.* | jq -c --arg c "$(he_b64 "$HE/le.crt")" '[(.data["tls.crt"] == $c), (.data["account-uri"] | @base64d)]')|$(grep -c 'PRIVATE' "$HE/calls")" '0|1|[true,""]|0'
 # A longer saved CAA settle point raises the floor (the 30-day pair isn't
 # enough for 40 days; a minute's slack: the floor is computed seconds later).
-rm -f "$HE"/k/applied.*; mkdir -p "$HE/root/secrets/domains"
-printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=60\nRELAX_NOT_BEFORE=%s\n' "$(date +%s)" "$(( $(date +%s) + 40 * 86400 + 60 ))" > "$HE/root/secrets/domains/acme-relax.env"
+rm -f "$HE"/k/applied.*; mkdir -p "$HE/root/secrets/domains/relax"
+printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=60\nRELAX_NOT_BEFORE=%s\n' "$(date +%s)" "$(( $(date +%s) + 40 * 86400 + 60 ))" > "$HE/root/secrets/domains/relax/acme-relax.env"
 hacli "" "$HE_SEED" status
 case "$RC:$ERR" in "1:"*"under the 47 days"*) t_pass "switch's certificate: a saved settle point further out raises the floor" ;; *) t_fail "seed floor: $RC $ERR" ;; esac
 rm -rf "$HE/root/secrets/domains" "$HE/home/traefik/dynamic/ci-certs.yml" "$HE/root/certs"

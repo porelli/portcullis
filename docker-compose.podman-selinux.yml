@@ -109,6 +109,7 @@ services:
       - {type: bind, source: ./secrets/domains/certs-endpoint/ca.crt, target: /run/portcullis/domains/certs-endpoint/ca.crt, read_only: true, bind: {selinux: z}}
       - {type: bind, source: ./secrets/domains/certs-endpoint/server.crt, target: /run/portcullis/domains/certs-endpoint/server.crt, read_only: true, bind: {selinux: Z}}
       - {type: bind, source: ./secrets/domains/certs-endpoint/server.key, target: /run/portcullis/domains/certs-endpoint/server.key, read_only: true, bind: {selinux: Z}}
+      - {type: bind, source: ./secrets/domains/relax, target: /run/portcullis/domains/relax, read_only: true, bind: {selinux: Z}}
 
   lldap:
     volumes:

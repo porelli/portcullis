@@ -1401,7 +1401,7 @@ KUBE_ENV_SECRETS="POSTGRES_PASSWORD KEYCLOAK_ADMIN_PASSWORD LLDAP_ADMIN_PASSWORD
 # the endpoint CA's key, the host-specific addresses.
 _kube_sync_skip() {
   case "$1" in
-    kube/*|vault-init.json|vault-join-tls/ca.key|vault-join-tls/sans|domains/certs-endpoint/ca.key|domains/last-public-ipv4|domains/last-public-ipv6|domains/acme-relax.env|domains/public-ips.env|domains/main-domain.env|.gitkeep|*/.gitkeep) return 0 ;;
+    kube/*|vault-init.json|vault-join-tls/ca.key|vault-join-tls/sans|domains/certs-endpoint/ca.key|domains/last-public-ipv4|domains/last-public-ipv6|domains/relax/*|domains/public-ips.env|domains/main-domain.env|.gitkeep|*/.gitkeep) return 0 ;;
   esac
   return 1
 }
@@ -1445,7 +1445,8 @@ kube_sync_stage() {
   while IFS= read -r d; do
     rel="${d#"$root/secrets"}"; rel="${rel#/}"
     [ -n "$rel" ] || continue
-    case "$rel" in kube|kube/*) continue ;; esac
+    # (domains/relax: the CLI's settle point, host-specific — not synced)
+    case "$rel" in kube|kube/*|domains/relax) continue ;; esac
     name="secrets-${rel//\//-}"
     mkdir -p "$st/$name"; chmod 700 "$st/$name"
     for f in "$d"/*; do

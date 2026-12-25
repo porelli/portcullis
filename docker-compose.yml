@@ -1495,6 +1495,12 @@ services:
       - ./secrets/domains/certs-endpoint/ca.crt:/run/portcullis/domains/certs-endpoint/ca.crt:ro
       - ./secrets/domains/certs-endpoint/server.crt:/run/portcullis/domains/certs-endpoint/server.crt:ro
       - ./secrets/domains/certs-endpoint/server.key:/run/portcullis/domains/certs-endpoint/server.key:ro
+      # The ACME flip's settle point (scripts/lib/dns.sh): read only, for
+      # the main plan's caa.relaxed_until / relaxed_cause. A directory, not
+      # the file: the file is absent outside a flip, and a missing
+      # single-file source becomes a directory (Docker) or refuses to start
+      # (Podman); stack_prepare always makes the directory (0750 group 10004).
+      - ./secrets/domains/relax:/run/portcullis/domains/relax:ro
     networks:
       - portcullis-domains
       - portcullis-certs
