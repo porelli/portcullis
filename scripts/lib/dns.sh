@@ -554,23 +554,27 @@ _dns_caa_apply() {
     _dns_apply_quiet --wait auto "${@:2}")
 }
 
-# _dns_relax_file — the pending flip's settle point (0600): when the relax
-# was first written, the old pin's TTL, and the time before which no cache
+# _dns_relax_file — the pending flip's settle point: when the relax was
+# first written, the old pin's TTL, and the time before which no cache
 # can be trusted to have dropped the old pin. It describes live DNS caches, not the host: never backed
-# up; a restore keeps the live one (backup.sh _restore_secrets).
-_dns_relax_file() { printf '%s/acme-relax.env' "$(_domains_dir)"; }
+# up; a restore keeps the live one (backup.sh _restore_secrets). In its
+# own directory secrets/domains/relax/ (domains.sh: 0750 group 10004,
+# bind-mounted read-only into domains, which reports the main plan's
+# relaxed window from it and never writes it); 0644: timestamps only.
+_dns_relax_file() { printf '%s/relax/acme-relax.env' "$(_domains_dir)"; }
 
 # _dns_relax_get <KEY> — a value of the settle point (nothing without one).
 _dns_relax_get() {
   sed -n "s/^RELAX_$1=//p" "$(_dns_relax_file)" 2>/dev/null | head -n1 || true
 }
 
-# _dns_relax_put <written_at> <old_ttl> <not_before> — (re)write it, 0600.
+# _dns_relax_put <written_at> <old_ttl> <not_before> — (re)write it, 0644
+# (domains reads it; its directory keeps everyone else out).
 _dns_relax_put() {
   local f d
   f="$(_dns_relax_file)"; d="$(dirname "$f")"
-  mkdir -p "$d"
-  (umask 077; printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=%s\nRELAX_NOT_BEFORE=%s\n' "$1" "$2" "$3" > "$f.tmp") && mv -f "$f.tmp" "$f" && chmod 600 "$f"
+  (umask 077; mkdir -p "$d")
+  (umask 022; printf 'RELAX_WRITTEN_AT=%s\nRELAX_OLD_TTL=%s\nRELAX_NOT_BEFORE=%s\n' "$1" "$2" "$3" > "$f.tmp") && mv -f "$f.tmp" "$f" && chmod 644 "$f"
 }
 
 # _dns_relax_point — the saved settle point, never earlier than any field

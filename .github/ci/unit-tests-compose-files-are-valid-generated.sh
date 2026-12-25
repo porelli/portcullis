@@ -95,7 +95,7 @@ binds() {  # <config json> — "service target read_only selinux" of every proje
 }
 [ -z "$(binds "$CFG_ALL" | awk '$4 != "-"')" ] || { echo "FAIL: docker-compose.yml relabels a bind (selinux): only the overlay may"; exit 1; }
 NBINDS="$(binds "$CFG_ALL" | wc -l | tr -d ' ')"
-[ "$NBINDS" = 52 ] || { echo "FAIL: expected 52 project binds in docker-compose.yml, got $NBINDS: update docker-compose.podman-selinux.yml (and this count)"; exit 1; }
+[ "$NBINDS" = 53 ] || { echo "FAIL: expected 53 project binds in docker-compose.yml, got $NBINDS: update docker-compose.podman-selinux.yml (and this count)"; exit 1; }
 diff <({ binds "$CFG_ALL" | grep -vx 'hub /project true -' | awk '{print $1, $2, $3}'; echo "hub /project/group-gate/group-gate-map.conf true"; echo "hub /project/monitoring/textfile true"; } | sort) \
      <(binds "$OV_ALL" | awk '{print $1, $2, $3}' | sort) \
   || { echo "FAIL: docker-compose.podman-selinux.yml must re-declare every project bind (but the Hub's /project root) with the same target / read_only, plus the Hub's map file and monitoring/textfile"; exit 1; }
@@ -302,7 +302,8 @@ echo "$CFG" | jq -e '.services.domains as $d | .services.traefik as $t | .servic
     and $d.read_only == true and $d.user == "10004:10004" and $d.group_add == ["10001"]
     and ([$d.volumes[] | select(.type == "bind") | .read_only] | all)
     and ([$d.volumes[] | select(.type == "bind") | .target] | sort == ["/run/portcullis/domains/age.key", "/run/portcullis/domains/api-secret",
-          "/run/portcullis/domains/certs-endpoint/ca.crt", "/run/portcullis/domains/certs-endpoint/server.crt", "/run/portcullis/domains/certs-endpoint/server.key"])
+          "/run/portcullis/domains/certs-endpoint/ca.crt", "/run/portcullis/domains/certs-endpoint/server.crt", "/run/portcullis/domains/certs-endpoint/server.key",
+          "/run/portcullis/domains/relax"])
     and ([$d.volumes[] | select(.type == "volume") | .source] == ["domains_data"])
     and ([.services | to_entries[] | select([.value.volumes[]? | select(.type == "volume") | .source] | index("domains_data")) | .key] == ["domains"])
     and ([$d.environment | keys[] | select(test("TOKEN|SECRET|KEY|PASSWORD"))] == [])
