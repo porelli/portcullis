@@ -388,6 +388,8 @@ impl Resp {
     }
 }
 
+/// A chunked body (no trailers, as Go's server writes it): every chunk's
+/// CRLF checked, and after the `0` chunk exactly `\r\n`.
 fn dechunk(mut b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
@@ -395,9 +397,11 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
         let n = usize::from_str_radix(std::str::from_utf8(&b[..i]).unwrap().trim(), 16).unwrap();
         b = &b[i + 2..];
         if n == 0 {
+            assert_eq!(b, b"\r\n", "chunked trailer");
             return out;
         }
         out.extend_from_slice(&b[..n]);
+        assert_eq!(&b[n..n + 2], b"\r\n", "chunk end");
         b = &b[n + 2..];
     }
 }
@@ -2006,7 +2010,8 @@ type Wire = (String, Vec<(String, String)>, Vec<u8>);
 
 fn split_wire(resp: &[u8]) -> Option<Wire> {
     let at = resp.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = String::from_utf8_lossy(&resp[..at]).into_owned();
+    // The head as latin-1 (every byte one char, as diff_fixed reads it).
+    let head: String = resp[..at].iter().map(|&c| char::from(c)).collect();
     let mut lines = head.split("\r\n");
     let status = lines.next()?.to_string();
     let headers: Vec<(String, String)> = lines

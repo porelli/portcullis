@@ -1292,73 +1292,83 @@ impl Run<'_> {
     /// body's length (raw, before binding) and whether the request was a
     /// HEAD.
     fn compare_html(&mut self, step: &str, want: &Value, got: &Value) {
-        let live = &got["html_live"];
-        let (Some(len), Some(head)) = (live["len"].as_u64(), live["head"].as_bool()) else {
-            self.fail(step, "the live HTML answer (no answer)", want, got);
-            return;
-        };
-        let len = len as usize;
-        let status = want["status"].as_u64().unwrap_or(0) as u16;
         let csp = expected_csp();
-        let csp = csp.as_deref();
-        let rec_h = header_pairs(&want["headers"]).unwrap_or_default();
-        let headers_rule = |g: &Value| -> Result<(), String> {
-            let got_h = header_pairs(g).ok_or("no live headers")?;
-            html_view::compare_html_headers(&rec_h, &got_h, len, head, status, csp)
-        };
-        if let Err(e) = headers_rule(&got["headers"]) {
-            self.fail(
-                step,
-                &format!("headers ({e})"),
-                &want["headers"],
-                &got["headers"],
-            );
-        }
-        // heads: every earlier head (a 1xx) exact, the final one's status
-        // line exact and its headers by the rule.
-        let heads_ok = match (want["heads"].as_array(), got["heads"].as_array()) {
-            (Some(w), Some(g)) if w.len() == g.len() && !w.is_empty() => {
-                let n = w.len() - 1;
-                if w[..n] != g[..n] || w[n][0] != g[n][0] {
-                    Err("an earlier head or the status line differs".to_string())
-                } else {
-                    headers_rule(&g[n][1])
-                }
-            }
-            _ => Err("a different number of heads".to_string()),
-        };
-        if let Err(e) = heads_ok {
-            self.fail(step, &format!("heads ({e})"), &want["heads"], &got["heads"]);
-        }
-        let body = |v: &Value| v.as_str().map(bound_bytes).unwrap_or_default();
-        if let Err(e) = html_view::compare_bodies(&rec_h, &body(&want["body"]), &body(&got["body"]))
-        {
-            self.fail(step, &format!("body ({e})"), &want["body"], &got["body"]);
-        }
-        let live_cl = header_pairs(&got["headers"]).and_then(|h| {
-            match html_view::header_values(&h, "Content-Length").as_slice() {
-                [v] => Some(v.to_string()),
-                _ => None,
-            }
-        });
-        let framing = match (want["framing"].as_str(), got["framing"].as_str()) {
-            (Some(w), Some(g)) => html_view::compare_framing(w, g, live_cl.as_deref()),
-            _ if want["framing"] == got["framing"] => Ok(()),
-            _ => Err("framing differs".to_string()),
-        };
-        if let Err(e) = framing {
-            self.fail(
-                step,
-                &format!("framing ({e})"),
-                &want["framing"],
-                &got["framing"],
-            );
-        }
-        let exact = exact_html(&want["exact"], &got["exact"], len, head);
-        if let Err(e) = exact {
-            self.fail(step, &format!("exact ({e})"), &want["exact"], &got["exact"]);
+        for d in html_step_diffs(want, got, csp.as_deref()) {
+            // Each difference is "<key> (<why>)": the key's two values go
+            // with it (the whole step without a live answer).
+            let key = d.split(' ').next().unwrap_or("").to_string();
+            let (w, g) = if HTML_KEYS.contains(&key.as_str()) {
+                (&want[key.as_str()], &got[key.as_str()])
+            } else {
+                (want, got)
+            };
+            self.fail(step, &d, w, g);
         }
     }
+}
+
+/// The recorded keys `html_step_diffs` compares for an HTML answer.
+const HTML_KEYS: [&str; 5] = ["heads", "headers", "body", "framing", "exact"];
+
+/// A recorded HTML answer's heads, headers, body, framing and exact against
+/// the live step (rulings 4/5, R3–R6), every difference worded as
+/// "<key> (<why>)"; empty = equal. `got["html_live"]` carries the live
+/// final body's length (raw, before binding) and whether the request was a
+/// HEAD; without it the step differs.
+fn html_step_diffs(want: &Value, got: &Value, csp: Option<&str>) -> Vec<String> {
+    let live = &got["html_live"];
+    let (Some(len), Some(head)) = (live["len"].as_u64(), live["head"].as_bool()) else {
+        return vec!["the live HTML answer (none)".to_string()];
+    };
+    let len = len as usize;
+    let mut diffs = Vec::new();
+    let status = want["status"].as_u64().unwrap_or(0) as u16;
+    let rec_h = header_pairs(&want["headers"]).unwrap_or_default();
+    let headers_rule = |g: &Value| -> Result<(), String> {
+        let got_h = header_pairs(g).ok_or("no live headers")?;
+        html_view::compare_html_headers(&rec_h, &got_h, len, head, status, csp)
+    };
+    if let Err(e) = headers_rule(&got["headers"]) {
+        diffs.push(format!("headers ({e})"));
+    }
+    // heads: every earlier head (a 1xx) exact, the final one's status line
+    // exact and its headers by the rule.
+    let heads_ok = match (want["heads"].as_array(), got["heads"].as_array()) {
+        (Some(w), Some(g)) if w.len() == g.len() && !w.is_empty() => {
+            let n = w.len() - 1;
+            if w[..n] != g[..n] || w[n][0] != g[n][0] {
+                Err("an earlier head or the status line differs".to_string())
+            } else {
+                headers_rule(&g[n][1])
+            }
+        }
+        _ => Err("a different number of heads".to_string()),
+    };
+    if let Err(e) = heads_ok {
+        diffs.push(format!("heads ({e})"));
+    }
+    let body = |v: &Value| v.as_str().map(bound_bytes).unwrap_or_default();
+    if let Err(e) = html_view::compare_bodies(&rec_h, &body(&want["body"]), &body(&got["body"])) {
+        diffs.push(format!("body ({e})"));
+    }
+    let live_cl = header_pairs(&got["headers"]).and_then(|h| {
+        match html_view::header_values(&h, "Content-Length").as_slice() {
+            [v] => Some(v.to_string()),
+            _ => None,
+        }
+    });
+    let framing = match (want["framing"].as_str(), got["framing"].as_str()) {
+        (Some(w), Some(g)) => html_view::compare_framing(w, g, live_cl.as_deref()),
+        _ if want["framing"] == got["framing"] => Ok(()),
+        _ => Err("framing differs".to_string()),
+    };
+    if let Err(e) = framing {
+        diffs.push(format!("framing ({e})"));
+    }
+    if let Err(e) = exact_html(&want["exact"], &got["exact"], len, head) {
+        diffs.push(format!("exact ({e})"));
+    }
+    diffs
 }
 
 /// A recorded `[[name, value], …]` header list (None: not one).
@@ -2169,6 +2179,120 @@ fn recorded_html_headers_take_the_view() {
     ]);
     assert!(!html_view::is_html(&header_pairs(&too_many).unwrap()));
     assert!(header_pairs(&Value::Null).is_none());
+}
+
+/// `html_step_diffs` on a hand-built recorded step and its live twin:
+/// equal only as the rules allow, each part checked on its own.
+#[test]
+fn html_step_diffs_catch_every_change() {
+    const CSP: &str = "default-src 'none'";
+    let body = "<!DOCTYPE html><html><body><main><h1>Setup link not usable</h1>\
+        <p class=\"error\" role=\"alert\">Try again in a minute.</p></main></body></html>";
+    let n = body.len().to_string();
+    let headers = json!([
+        ["Cache-Control", "no-store"],
+        ["Content-Type", "text/html; charset=utf-8"],
+        ["Referrer-Policy", "no-referrer"],
+        ["X-Robots-Tag", "noindex"],
+        ["Date", "<date>"],
+        ["Content-Length", n],
+        ["Connection", "close"]
+    ]);
+    let want = json!({"status": 503, "heads": [["HTTP/1.1 503 Service Unavailable", headers]],
+        "headers": headers, "body": body, "framing": format!("length:{n}"), "end": "fin",
+        "extra": "", "exact": null});
+    let mut twin = want.clone();
+    twin["html_live"] = json!({"len": body.len(), "head": false});
+    let keys = |d: Vec<String>| -> Vec<String> {
+        d.iter()
+            .map(|x| x.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    // The identical twin: equal with None, and must gain the CSP with Some.
+    assert_eq!(html_step_diffs(&want, &twin, None), Vec::<String>::new());
+    assert_eq!(
+        keys(html_step_diffs(&want, &twin, Some(CSP))),
+        ["headers", "heads"]
+    );
+    // What the rules allow: other markup, another length (header, final
+    // head and framing together).
+    let mut restyled = twin.clone();
+    let page = "<!DOCTYPE html><html><body><header class=\"pc-top\"><span class=\"pc-brand\">\
+        Portcullis</span></header><div><h1>Setup link not usable</h1><div role=\"alert\">\
+        Try again in a minute.</div><p><a id=\"invite-retry\" href=\"/invite/x\">Try again</a>\
+        </p></div></body></html>";
+    let m = page.len().to_string();
+    restyled["body"] = json!(page);
+    restyled["headers"][5][1] = json!(m);
+    restyled["heads"][0][1][5][1] = json!(m);
+    restyled["framing"] = json!(format!("length:{m}"));
+    restyled["html_live"]["len"] = json!(page.len());
+    assert_eq!(
+        html_step_diffs(&want, &restyled, None),
+        Vec::<String>::new()
+    );
+    // Each of these fails, on the part it touches.
+    let check = |f: &dyn Fn(&mut Value), want_keys: &[&str]| {
+        let mut g = twin.clone();
+        f(&mut g);
+        assert_eq!(keys(html_step_diffs(&want, &g, None)), want_keys);
+    };
+    check(
+        &|g| g["body"] = json!(body.replace("in a minute", "in an hour")),
+        &["body"],
+    );
+    let extra = |h: &mut Value| {
+        h.as_array_mut()
+            .unwrap()
+            .insert(3, json!(["X-Frame-Options", "DENY"]))
+    };
+    check(&|g| extra(&mut g["headers"]), &["headers"]);
+    check(&|g| extra(&mut g["heads"][0][1]), &["heads"]);
+    let reorder = |h: &mut Value| h.as_array_mut().unwrap().swap(2, 3);
+    check(&|g| reorder(&mut g["headers"]), &["headers"]);
+    check(&|g| reorder(&mut g["heads"][0][1]), &["heads"]);
+    let csp = |h: &mut Value| {
+        h.as_array_mut()
+            .unwrap()
+            .insert(1, json!(["Content-Security-Policy", CSP]))
+    };
+    check(&|g| csp(&mut g["headers"]), &["headers"]);
+    check(&|g| csp(&mut g["heads"][0][1]), &["heads"]);
+    check(
+        &|g| g["heads"][0][0] = json!("HTTP/1.1 503 Busy"),
+        &["heads"],
+    );
+    check(
+        &|g| g["framing"] = json!(format!("chunked:{n},0")),
+        &["framing"],
+    );
+    check(
+        &|g| {
+            g.as_object_mut().unwrap().remove("html_live");
+        },
+        &["the"],
+    );
+    check(
+        &|g| g["html_live"]["len"] = json!(body.len() + 1),
+        &["headers", "heads"],
+    );
+    // A changed earlier head (a 100 Continue before the answer).
+    let mut want2 = want.clone();
+    let cont = json!(["HTTP/1.1 100 Continue", []]);
+    want2["heads"].as_array_mut().unwrap().insert(0, cont);
+    let mut twin2 = want2.clone();
+    twin2["html_live"] = twin["html_live"].clone();
+    assert_eq!(html_step_diffs(&want2, &twin2, None), Vec::<String>::new());
+    twin2["heads"][0][0] = json!("HTTP/1.1 102 Processing");
+    assert_eq!(keys(html_step_diffs(&want2, &twin2, None)), ["heads"]);
+    // A proxy scenario's exact digits must follow the live length only.
+    let mut want3 = want.clone();
+    want3["exact"] = json!({"framing": [format!("length:{n}")], "content_length": [[n]], "vault_content_length": []});
+    let mut twin3 = want3.clone();
+    twin3["html_live"] = twin["html_live"].clone();
+    assert_eq!(html_step_diffs(&want3, &twin3, None), Vec::<String>::new());
+    twin3["exact"]["vault_content_length"] = json!([["5"]]);
+    assert_eq!(keys(html_step_diffs(&want3, &twin3, None)), ["exact"]);
 }
 
 /// A proxy scenario's `exact` of an HTML answer: only the final head's

@@ -134,7 +134,8 @@ fn expected_csp() -> Option<String> {
 /// decoded body.
 fn split_answer(resp: &[u8]) -> (String, Vec<(String, String)>, Vec<u8>) {
     let at = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = String::from_utf8_lossy(&resp[..at]).into_owned();
+    // The head as latin-1 (every byte one char, as diff_fixed reads it).
+    let head: String = resp[..at].iter().map(|&c| char::from(c)).collect();
     let mut lines = head.split("\r\n");
     let status = lines.next().unwrap().to_string();
     let headers = lines
