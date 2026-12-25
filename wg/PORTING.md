@@ -968,7 +968,10 @@ made it fit are in "Edge memory", *Task M trims*.
   on the process's registry: `Metrics::new`'s pinned family list is
   unchanged): `wg_governor_bytes{role}` (gauge), `wg_governor_shared_bytes`
   (gauge), `wg_governor_refused_total{role}` (counter), role ∈ link,
-  people, edge.
+  people, edge. Go has no such families: the differential harness
+  (`tests/wg_diff/run.py` `RUST_ONLY_FAMILIES`, these three exact names)
+  leaves them out of `metrics_delta`; a refusal still differs in the
+  step's outcome (`busy`).
 - **Wiring.** One `Governor` per process (`serve::start_state`): the edge
   (`Edge::with_governor`), the people netstack (`people_stack` and its
   rebuild in `people_unit`), the link role (`link_role::start_governed` →

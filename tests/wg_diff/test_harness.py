@@ -280,6 +280,21 @@ class Decision(unittest.TestCase):
                               {"a": "3", "c": "0", "#HELP c": "y", "h_bytes": "<n>", "g_seconds": "<n>"})
         self.assertEqual(d, {"a": "+2", "b": "gone", "c": "+0", "g_seconds": "new"})
 
+    def test_rust_only_families_left_out_exactly(self):
+        raw = (b"# HELP wg_governor_bytes Bytes charged.\n# TYPE wg_governor_bytes gauge\n"
+               b'wg_governor_bytes{role="link"} 24000\n'
+               b"# TYPE wg_governor_shared_bytes gauge\nwg_governor_shared_bytes 0\n"
+               b'# TYPE wg_governor_refused_total counter\nwg_governor_refused_total{role="edge"} 3\n'
+               b"# TYPE wg_governor_bytes_extra gauge\nwg_governor_bytes_extra 1\n"
+               b"# TYPE wg_edge_sessions gauge\nwg_edge_sessions 2\n")
+        m = run.parse_metrics(raw)
+        self.assertFalse([k for k in m if "wg_governor_bytes{" in k or k.endswith(" wg_governor_bytes")
+                          or "shared_bytes" in k or "refused_total" in k])
+        # Exact names only: a look-alike family is still compared.
+        self.assertEqual(m["wg_governor_bytes_extra"], "<n>")
+        self.assertEqual(m["#TYPE wg_governor_bytes_extra"], "gauge")
+        self.assertEqual(m["wg_edge_sessions"], "2")
+
     def test_secret_scan_every_form(self):
         keys = g.Keys()
         with tempfile.TemporaryDirectory() as d:

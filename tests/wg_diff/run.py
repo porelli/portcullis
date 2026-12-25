@@ -288,20 +288,31 @@ def metrics_get():
         return None
 
 
+# Families only Rust has, by design (wg/PORTING.md "Memory governor
+# (Task M)": Go has no process-wide memory bound). Exact names, never a
+# prefix, so no other family can hide here. Left out of the comparison:
+# a governor refusal still shows where it matters, in the step's outcome
+# (`busy`, the process-memory-budget class).
+RUST_ONLY_FAMILIES = ("wg_governor_bytes", "wg_governor_shared_bytes", "wg_governor_refused_total")
+
+
 def parse_metrics(raw):
-    """{sample key: value, '#HELP name': text, '#TYPE name': type}."""
+    """{sample key: value, '#HELP name': text, '#TYPE name': type}, without
+    RUST_ONLY_FAMILIES."""
     out = {}
     if raw is None:
         return {"(unreachable)": "1"}
     for line in raw.decode("utf-8", "replace").splitlines():
         if line.startswith("# HELP ") or line.startswith("# TYPE "):
             parts = line.split(" ", 3)
-            if len(parts) == 4:
+            if len(parts) == 4 and parts[2] not in RUST_ONLY_FAMILIES:
                 out["#" + parts[1] + " " + parts[2]] = parts[3]
             continue
         m = SAMPLE_RE.match(line)
         if m:
             k, v = m.group(1), m.group(2)
+            if k.split("{")[0] in RUST_ONLY_FAMILIES:
+                continue
             out[k] = "<n>" if shape_metric(k.split("{")[0]) else v
     return out
 
