@@ -12,7 +12,7 @@
 # file is core's orchestration around it:
 #
 #   - the chart guard's inputs (cnpg.dataMajor, cnpg.pinImage): every
-#     render reads the live Cluster; images.json naming a newer major than
+#     render reads the live Cluster; kube-images.json naming a newer major than
 #     the data keeps the running image (the pin), so a plain `up` /
 #     `upgrade` never starts a major upgrade, and the chart refuses any
 #     render whose image major isn't the data's;
@@ -46,7 +46,7 @@ cnpg_image_major() { [[ "$1" =~ $DB_CNPG_IMAGE_RE ]] && printf '%s' "${BASH_REMA
 # cnpg_image_flavour <ref> — what follows the tag's version (-system-trixie).
 cnpg_image_flavour() { [[ "$1" =~ $DB_CNPG_IMAGE_RE ]] && printf '%s' "${BASH_REMATCH[2]}"; return 0; }
 
-# cnpg_pg_values <cluster json ("" = no Cluster)> <images.json's pin> —
+# cnpg_pg_values <cluster json ("" = no Cluster)> <kube-images.json's pin> —
 # the chart guard's values as one JSON object {dataMajor, pinImage}:
 #   - no Cluster: dataMajor 0 (fresh: the pin's major is the data's);
 #   - the data's major (pgDataImageInfo, else the running image's) = the
@@ -59,7 +59,7 @@ cnpg_image_flavour() { [[ "$1" =~ $DB_CNPG_IMAGE_RE ]] && printf '%s' "${BASH_RE
 cnpg_pg_values() {
   local cl="$1" pin="$2" dm spec want
   want="$(cnpg_image_major "$pin")"
-  [ -n "$want" ] || { echo "charts/portcullis/images.json's postgres ($pin) isn't a CloudNativePG image by tag@digest" >&2; return 1; }
+  [ -n "$want" ] || { echo "charts/portcullis/kube-images.json's postgres ($pin) isn't a CloudNativePG image by tag@digest" >&2; return 1; }
   if [ -z "$cl" ]; then
     jq -cn '{dataMajor: 0, pinImage: ""}'
     return 0
@@ -79,7 +79,7 @@ cnpg_pg_values() {
     [ "$(cnpg_image_major "$spec")" = "$dm" ] || { echo "can't keep core's PostgreSQL $dm running: the Cluster's image ($spec) isn't a CloudNativePG $dm image by tag@digest (nothing rendered)" >&2; return 1; }
     jq -cn --argjson d "$dm" --arg p "$spec" '{dataMajor: $d, pinImage: $p}'
   else
-    echo "core's PostgreSQL data is $dm but charts/portcullis/images.json runs $want: a major is never lowered (restore a backup, or check out the matching core version; nothing rendered)" >&2
+    echo "core's PostgreSQL data is $dm but charts/portcullis/kube-images.json runs $want: a major is never lowered (restore a backup, or check out the matching core version; nothing rendered)" >&2
     return 1
   fi
 }
@@ -101,7 +101,7 @@ _cnpg_cluster_json() {
 # into the values (kube_render_values); refused = nothing rendered.
 kube_pg_guard_values() {
   local f="$1" cl pin v
-  pin="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/images.json")"
+  pin="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/kube-images.json")"
   cl="$(_cnpg_cluster_json)" || fail "can't read the CloudNativePG Cluster: its data's major is unknown (nothing rendered)"
   v="$(cnpg_pg_values "$cl" "$pin")" || exit 1
   (umask 077 && jq --argjson v "$v" '.cnpg += $v' "$f" > "$f.tmp") && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f" \
@@ -427,9 +427,9 @@ db_cnpg_preflight() {
 # under way: DB_CNPG_RESUME=true).
 db_upgrade_cnpg() {
   local assume_yes="$1" cl target to from old base srv_old="" srv_new="" st dir rc=0 users_before archive=false resume="${DB_CNPG_RESUME:-false}" state
-  target="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/images.json")"
+  target="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/kube-images.json")"
   to="$(cnpg_image_major "$target")"
-  [ -n "$to" ] || fail "charts/portcullis/images.json's postgres isn't a CloudNativePG image by tag@digest"
+  [ -n "$to" ] || fail "charts/portcullis/kube-images.json's postgres isn't a CloudNativePG image by tag@digest"
   cl="$(_cnpg_cluster_json)" && [ -n "$cl" ] || fail "no CloudNativePG Cluster $KUBE_CNPG_NS/$KUBE_PG_CLUSTER to upgrade"
   from="$(printf '%s' "$cl" | jq -r '.status.pgDataImageInfo.majorVersion // empty')"
   [ -n "$from" ] || from="$(cnpg_image_major "$(printf '%s' "$cl" | jq -r '.spec.imageName // ""')")"
@@ -446,7 +446,7 @@ db_upgrade_cnpg() {
     ok "Core's PostgreSQL is $to: nothing to upgrade."
     return 0
   fi
-  [ "$from" -lt "$to" ] || fail "core's PostgreSQL data is $from but charts/portcullis/images.json runs $to: a major is never lowered"
+  [ "$from" -lt "$to" ] || fail "core's PostgreSQL data is $from but charts/portcullis/kube-images.json runs $to: a major is never lowered"
   base="$(kube_pg_server_name)" || base=""
   [ "$(jq -r '.backup.cnpg.enabled // false' "$(kube_values_file)" 2>/dev/null)" != true ] || archive=true
   if [ "$archive" = true ]; then
@@ -582,10 +582,10 @@ _db_cnpg_resume() {
   _db_cnpg_after "$rc" "$s"
 }
 
-# db_status_cnpg — the data's major, images.json's, the Cluster's image.
+# db_status_cnpg — the data's major, kube-images.json's, the Cluster's image.
 db_status_cnpg() {
   local cl pin dm spec ph s
-  pin="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/images.json")"
+  pin="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/kube-images.json")"
   cl="$(_cnpg_cluster_json)" || fail "can't read the CloudNativePG Cluster"
   [ -n "$cl" ] || { printf 'data:      none yet (no Cluster)\nimages:    PostgreSQL %s (%s)\n' "$(cnpg_image_major "$pin")" "${pin%@*}"; return 0; }
   dm="$(printf '%s' "$cl" | jq -r '.status.pgDataImageInfo.majorVersion // "unknown"')"
@@ -602,12 +602,12 @@ db_status_cnpg() {
 }
 
 # db_check_upgrade_cnpg <skip_backup> <assume_yes> — `./portcullis
-# upgrade`'s check on Kubernetes (ruling 8): images.json's new major asks
+# upgrade`'s check on Kubernetes (ruling 8): kube-images.json's new major asks
 # to upgrade at the end (DB_UPGRADE_AFTER); the release meanwhile keeps
 # the running image (cnpg_pg_values' pin).
 db_check_upgrade_cnpg() {
   local skip_backup="$1" assume_yes="$2" cl pin dm want
-  pin="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/images.json")"
+  pin="$(jq -r '.images.postgres' "$PORTCULLIS_HOME/charts/portcullis/kube-images.json")"
   cl="$(_cnpg_cluster_json)" || fail "can't read the CloudNativePG Cluster: its data's major is unknown (nothing changed)"
   [ -n "$cl" ] || return 0
   cnpg_pg_values "$cl" "$pin" >/dev/null || exit 1

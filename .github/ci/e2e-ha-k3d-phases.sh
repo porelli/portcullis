@@ -48,8 +48,8 @@ lib() { bash -c "$CLI_LIBS"'; need_env >/dev/null
 '"$1"; }
 E2E_DOMAIN="${E2E_DOMAIN:-portcullis.local}"
 K3S_VERSION="v1.37.2+k3s1"
-# CloudNativePG's PostgreSQL 18 — core's images.json pin before 19, the
-# major existing installs run (the same flavour as images.json's 19: a
+# CloudNativePG's PostgreSQL 18 — core's kube-images.json pin before 19, the
+# major existing installs run (the same flavour as kube-images.json's 19: a
 # major upgrade stays on one distribution) — the starting point of
 # ha_db_upgrade.
 E2E_HA_PG_OLD="ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453"
@@ -160,12 +160,12 @@ init)
   export PORTCULLIS_TESTPROVIDER=1
   # Core's PostgreSQL major upgrade (tests/e2e/e2e_ha.py ha_db_upgrade):
   # the main cluster starts on CloudNativePG's PostgreSQL 18 through this
-  # checkout's images.json (the previous core version's pin); the scenario
-  # puts the file back and upgrades to images.json's 19. The sites cluster
+  # checkout's kube-images.json (the previous core version's pin); the scenario
+  # puts the file back and upgrades to kube-images.json's 19. The sites cluster
   # stays on 19.
   if [ "$ctx" = ha ] && [ "${E2E_HA_PG_START:-old}" = old ]; then
-    jq --arg p "$E2E_HA_PG_OLD" '.images.postgres = $p' charts/portcullis/images.json > /tmp/images.json.pgold
-    mv /tmp/images.json.pgold charts/portcullis/images.json
+    jq --arg p "$E2E_HA_PG_OLD" '.images.postgres = $p' charts/portcullis/kube-images.json > /tmp/kube-images.json.pgold
+    mv /tmp/kube-images.json.pgold charts/portcullis/kube-images.json
     echo "the CNPG Cluster starts on ${E2E_HA_PG_OLD%@*} (ha_db_upgrade upgrades it)"
   fi
   ./portcullis init --env-only --runtime kubernetes --kube-context "$ctx" --non-interactive --domain "$E2E_DOMAIN" \

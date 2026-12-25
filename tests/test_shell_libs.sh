@@ -7705,12 +7705,12 @@ OUT="$(kt "kube_pg_min_instances")"
 expect_eq "kube_pg_min_instances: no Cluster yet (NotFound) → 0" "$(printf '%s\n' "$OUT" | head -n1)" 0
 # A live Cluster names its image (the chart always sets it): the major
 # guard reads the data's major from it (db_cnpg.sh).
-k15_root; jq -cn --arg i "$(jq -r .images.postgres "$HERE/../charts/portcullis/images.json")" '{spec: {instances: 2, imageName: $i}}' > "$KS/kube/pg-cluster.json"
+k15_root; jq -cn --arg i "$(jq -r .images.postgres "$HERE/../charts/portcullis/kube-images.json")" '{spec: {instances: 2, imageName: $i}}' > "$KS/kube/pg-cluster.json"
 OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; kube_nonsmall_at_primary() { echo 1; }; _K_IMAGES='{}'; kube_render_values; jq -c .cnpg \"$K15/secrets/kube/values.yaml\"")"
 expect_eq "kube_render_values (HA, one main node NotReady): CNPG's input is the labelled count and its floor the live instances (no scale-down)" \
   "$(printf '%s\n' "$OUT" | head -n1 | jq -c '{nodesAtPrimary, minInstances}')" '{"nodesAtPrimary":3,"minInstances":2}'
-expect_eq "kube_render_values: the major guard's values from the live Cluster (its data on images.json's major: no pin)" \
-  "$(printf '%s\n' "$OUT" | head -n1 | jq -c '{dataMajor, pinImage}')" "{\"dataMajor\":$(jq -r .images.postgres "$HERE/../charts/portcullis/images.json" | sed -E 's|.*:([0-9]+)\..*|\1|'),\"pinImage\":\"\"}"
+expect_eq "kube_render_values: the major guard's values from the live Cluster (its data on kube-images.json's major: no pin)" \
+  "$(printf '%s\n' "$OUT" | head -n1 | jq -c '{dataMajor, pinImage}')" "{\"dataMajor\":$(jq -r .images.postgres "$HERE/../charts/portcullis/kube-images.json" | sed -E 's|.*:([0-9]+)\..*|\1|'),\"pinImage\":\"\"}"
 touch "$KS/kube/pg-nodes.fail"
 OUT="$(kt "$K15_ENV; export PORTCULLIS_HA=on; _K_IMAGES='{}'; kube_render_values" 2>&1)"
 case "$OUT" in *"can't read the nodes at main: Postgres' instance count would be a guess (nothing rendered)"*"rc=1") t_pass "kube_render_values (HA): unreadable nodes → refused" ;; *) t_fail "render pg nodes unreadable: $OUT" ;; esac
@@ -10068,13 +10068,13 @@ cl() { I="$1" D="$2" X="${3:-{\}}" jq -cn '{spec: {imageName: env.I, instances: 
   status: ({phase: "Cluster in healthy state", readyInstances: 3, currentPrimary: "portcullis-pg-1", targetPrimary: "portcullis-pg-1",
             image: env.I, pgDataImageInfo: {image: env.I, majorVersion: (env.D | tonumber)}} + (env.X | fromjson))}'; }
 expect_eq "cnpg guard: no Cluster → fresh (dataMajor 0, no pin)" "$(cnpg_pg_values "" "$PG18")" '{"dataMajor":0,"pinImage":""}'
-expect_eq "cnpg guard: the data on images.json's major → no pin" "$(cnpg_pg_values "$(cl "$PG18" 18)" "$PG18")" '{"dataMajor":18,"pinImage":""}'
-expect_eq "cnpg guard: images.json newer than the data → the running image pinned" \
+expect_eq "cnpg guard: the data on kube-images.json's major → no pin" "$(cnpg_pg_values "$(cl "$PG18" 18)" "$PG18")" '{"dataMajor":18,"pinImage":""}'
+expect_eq "cnpg guard: kube-images.json newer than the data → the running image pinned" \
   "$(cnpg_pg_values "$(cl "$PG17" 17)" "$PG18")" "{\"dataMajor\":17,\"pinImage\":\"$PG17\"}"
-expect_fail "cnpg guard: images.json older than the data → refused (never lowered)" cnpg_pg_values "$(cl "$PG18" 18)" "$PG17"
+expect_fail "cnpg guard: kube-images.json older than the data → refused (never lowered)" cnpg_pg_values "$(cl "$PG18" 18)" "$PG17"
 expect_fail "cnpg guard: an upgrade under way (spec 18, data 17) → refused" cnpg_pg_values "$(cl "$PG18" 17)" "$PG18"
 expect_fail "cnpg guard: a Cluster without a data major → refused" cnpg_pg_values '{"spec":{},"status":{}}' "$PG18"
-expect_fail "cnpg guard: images.json not a CNPG tag@digest → refused" cnpg_pg_values "" "docker.io/library/postgres:18.7@sha256:$(printf '4%.0s' $(seq 64))"
+expect_fail "cnpg guard: kube-images.json not a CNPG tag@digest → refused" cnpg_pg_values "" "docker.io/library/postgres:18.7@sha256:$(printf '4%.0s' $(seq 64))"
 expect_eq "cnpg guard: the data major from status.image when pgDataImageInfo is absent" \
   "$(cnpg_pg_values "$(I="$PG17" jq -cn '{spec: {imageName: env.I}, status: {image: env.I}}')" "$PG18" | jq -r .dataMajor)" 17
 BASE=portcullis-pg-0b0e2b3c

@@ -22,7 +22,7 @@ priorityclasses, PDBs, PVCs; get / list / watch, ClusterRole) and create
 pods/eviction in the core namespace only (Role). No events, no leases, no
 writes. Its network: the API server only, no ingress. Its pod shape is pinned
 by the admission policy portcullis-core-descheduler (kube/admission). Images by
-digest (images.descheduler: scripts/gen-images-yaml.py KUBE_ONLY; images.hub). Nothing of it without ha.enabled. */ -}}
+digest (images.descheduler: charts/portcullis/kube-images.json; images.hub). Nothing of it without ha.enabled. */ -}}
 {{- if .Values.ha.enabled }}
 {{- $ns := .Release.Namespace }}
 {{- $site := include "portcullis.primarySite" . }}

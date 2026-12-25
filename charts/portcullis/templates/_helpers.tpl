@@ -728,13 +728,13 @@ cnpg.minInstances (the live Cluster's: only `node remove` lowers it).
 portcullis.pgImage — the CNPG Cluster's imageName: images.postgres with its
 tag (CNPG's webhook refuses a digest without a tag: "can't detect
 upgrades"). The CLI resolves pinned refs to name@sha256, so the tag is
-images.json's pin, used only when its digest is the resolved one.
+kube-images.json's pin, used only when its digest is the resolved one.
 
 The major guard (database upgrades, plan 4 part B): a new major in
 spec.imageName starts CloudNativePG's in-place upgrade at once, with no
 backup, check or serverName change, so a render never changes the major.
 cnpg.dataMajor is the live Cluster's data major (the CLI's
-kube_pg_guard_values; 0 = no Cluster yet); cnpg.pinImage, when images.json
+kube_pg_guard_values; 0 = no Cluster yet); cnpg.pinImage, when kube-images.json
 names a newer major than the data, is the image the Cluster runs (a
 CloudNativePG image by tag@digest), used instead. Any image whose tag's
 major isn't dataMajor fails the render: only `./portcullis db upgrade`
@@ -753,9 +753,9 @@ backup).
 {{- else if regexMatch ":[A-Za-z0-9._-]+@sha256:" $ref -}}
 {{- $out = $ref -}}
 {{- else -}}
-{{- $pin := (.Files.Get "images.json" | fromJson).images.postgres | default "" -}}
+{{- $pin := (.Files.Get "kube-images.json" | fromJson).images.postgres | default "" -}}
 {{- if or (not (contains "@" $ref)) (not (hasSuffix (index (splitList "@" $ref) 1) $pin)) -}}
-{{- fail (printf "images.postgres %q isn't images.json's pin %q (the CNPG Cluster needs its tag)" $ref $pin) -}}
+{{- fail (printf "images.postgres %q isn't kube-images.json's pin %q (the CNPG Cluster needs its tag)" $ref $pin) -}}
 {{- end -}}
 {{- $out = $pin -}}
 {{- end -}}

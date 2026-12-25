@@ -266,6 +266,52 @@ def check_services(comp, docs):
             F.add("dns-tool: image isn't images.dns-tool")
 
 
+def check_chart_images(comp, docs):
+    """K1: compose is the one source of the chart's image pins. The CLI's
+    map (kube_image_pins, read from docker-compose.yml at render time) has
+    exactly the compose services that exist on Kubernetes plus
+    kube-images.json's Kubernetes-only images; each third-party pin is
+    compose's own line; and every image a pod of the chart runs (plain and
+    HA) is one of that map's, resolved to a digest — nodeadm's aside (its
+    own value, nodeadm.image)."""
+    pins = K.image_pins()
+    kext = json.loads((K.CHART / "kube-images.json").read_text())["images"]
+    absent = {"socket-proxy-traefik", "socket-proxy-hub", "mail", "mailctl", "mail-resolver", "mail-cert"}
+    want = {n for n in comp["services"] if n not in absent} | set(kext)
+    for k in sorted(set(pins) ^ want):
+        F.add(f"images.{k}: {'not a compose service or a kube-images.json entry' if k in pins else 'missing from the CLI image map (kube_image_pins)'}")
+    for k in sorted(set(kext) & set(comp["services"]) - {"postgres"}):
+        F.add(f"kube-images.json: {k} is a compose service (only postgres, CloudNativePG's, is replaced there)")
+    for k, ref in sorted(pins.items()):
+        if k in kext:
+            if ref != kext[k]:
+                F.add(f"images.{k}: {ref} is not kube-images.json's {kext[k]}")
+            continue
+        svc = comp["services"].get(k, {})
+        img = svc.get("image", "")
+        if "build" in svc or img.startswith("portcullis-"):
+            want = {"tag_ref": f"ghcr.io/porelli/portcullis-{img[len('portcullis-'):] if img else k}:edge"}
+        elif img.startswith("${"):
+            want = {"tag_ref": interp(img)}
+        else:
+            want = interp(img)
+        if ref != want:
+            F.add(f"images.{k}: {ref} is not docker-compose.yml's image ({want})")
+    vals = K.images_values()["images"]
+    allowed = set(vals.values())
+    ha = K.render(yaml.safe_load((K.ROOT / "tests" / "k8s-ci-values-ha.yaml").read_text()))
+    for label, rendered in (("plain", docs), ("ha", ha)):
+        for name, _ns, _labels, spec, _ann in K.pod_specs(rendered):
+            for c in spec.get("initContainers", []) + spec.get("containers", []) + spec.get("ephemeralContainers", []):
+                img = c.get("image", "")
+                if name == "nodeadm" and c["name"] == "nodeadm":
+                    continue
+                if img not in allowed:
+                    F.add(f"{label}: {name}/{c['name']} runs {img}, which isn't one of the CLI image map's (compose / kube-images.json)")
+                elif "@sha256:" not in img:
+                    F.add(f"{label}: {name}/{c['name']} runs {img} without a digest")
+
+
 def check_helper_images(comp, docs):
     """K.CLI_IMAGES (pyhelper): a compose service only for its build and
     image name (profile tools, no network, no volume, nothing published),
@@ -1157,10 +1203,10 @@ def pg_problems(docs, vals):
     s = c["spec"]
     if c["metadata"]["namespace"] != K.CNPG_NS:
         out.append(f"Cluster in {c['metadata']['namespace']} (want {K.CNPG_NS})")
-    # With its tag (CNPG refuses a bare digest), = images.json's pin.
-    pin = json.loads((K.CHART / "images.json").read_text())["images"]["postgres"]
+    # With its tag (CNPG refuses a bare digest), = kube-images.json's pin.
+    pin = json.loads((K.CHART / "kube-images.json").read_text())["images"]["postgres"]
     if s.get("imageName") != pin or ":" not in s["imageName"].split("@")[0].rsplit("/", 1)[1]:
-        out.append(f"Cluster imageName {s.get('imageName')} is not images.json's tagged pin {pin}")
+        out.append(f"Cluster imageName {s.get('imageName')} is not kube-images.json's tagged pin {pin}")
     if s.get("instances") != want_n:
         out.append(f"Cluster instances {s.get('instances')} (want {want_n})")
     sync = (s.get("postgresql") or {}).get("synchronous")
@@ -1282,16 +1328,16 @@ def check_postgres():
             if "cnpg.storageSize" not in e.stderr:
                 F.add(f"postgres: storageSize {sz} refused without naming it: {e.stderr.strip()[-200:]}")
     docs = K.render(ha_vals)
-    # The CLI's digest-only ref: the tag comes back from images.json; another
+    # The CLI's digest-only ref: the tag comes back from kube-images.json; another
     # digest is refused at render time.
-    pin = json.loads((K.CHART / "images.json").read_text())["images"]["postgres"]
+    pin = json.loads((K.CHART / "kube-images.json").read_text())["images"]["postgres"]
     repo, dig = pin.split("@")[0].rsplit(":", 1)[0], pin.split("@")[1]
     c = K.cnpg_cluster(K.render({"images": {"postgres": f"{repo}@{dig}"}}))
     if c is None or c["spec"]["imageName"] != pin:
-        F.add(f"postgres: the CLI's digest-only images.postgres doesn't render images.json's tagged pin ({(c or {}).get('spec', {}).get('imageName')})")
+        F.add(f"postgres: the CLI's digest-only images.postgres doesn't render kube-images.json's tagged pin ({(c or {}).get('spec', {}).get('imageName')})")
     try:
         K.render({"images": {"postgres": f"{repo}@sha256:{'1' * 64}"}})
-        F.add("postgres: another digest than images.json's renders (the tag would be wrong)")
+        F.add("postgres: another digest than kube-images.json's renders (the tag would be wrong)")
     except subprocess.CalledProcessError as e:
         if "the CNPG Cluster needs its tag" not in e.stderr:
             F.add(f"postgres: another digest refused without naming the tag: {e.stderr.strip()[-200:]}")
@@ -1314,7 +1360,7 @@ def check_pg_major_guard(repo, pin):
     Cluster's PostgreSQL major (a new major in imageName starts the
     operator's upgrade at once). cnpg.dataMajor = the data's (the CLI reads
     it from the live Cluster), cnpg.pinImage = the running image while
-    images.json names a newer major."""
+    kube-images.json names a newer major."""
     major = int(pin.split(":", 1)[1].split(".", 1)[0])
     flav = pin.split(":", 1)[1].split("@")[0].split(".", 1)[1].split("-", 1)[1]
     old = f"{repo}:{major - 1}.9-{flav}@sha256:{'2' * 64}"
@@ -1330,7 +1376,7 @@ def check_pg_major_guard(repo, pin):
             if want not in e.stderr:
                 F.add(f"postgres guard: {why} refused without naming it: {e.stderr.strip()[-200:]}")
     if image({"cnpg": {"dataMajor": 0}}) != pin or image({"cnpg": {"dataMajor": major}}) != pin:
-        F.add("postgres guard: images.json's pin doesn't render on a fresh Cluster or its own major")
+        F.add("postgres guard: kube-images.json's pin doesn't render on a fresh Cluster or its own major")
     if image({"cnpg": {"dataMajor": major - 1, "pinImage": old}}) != old:
         F.add("postgres guard: the pinned running image (an older major) isn't the Cluster's image")
     refused({"cnpg": {"dataMajor": major - 1}}, "a newer major than the data's", "a major changes only through ./portcullis db upgrade")
@@ -1662,6 +1708,7 @@ def main():
         F.add(f"compose has {nb} project binds, the parity map expects 53 (update this check and docker-compose.podman-selinux.yml)")
     check_services(comp, docs)
     check_helper_images(comp, docs)
+    check_chart_images(comp, docs)
     check_routers(comp)
     check_traefik(comp, docs)
     check_published()

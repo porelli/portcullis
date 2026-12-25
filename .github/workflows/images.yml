@@ -8,7 +8,7 @@ name: Core images
 # main (a push touching the service's directory, or a dispatch), cosign
 # keyless; on another branch a dispatch only builds. Release tags X.Y.Z are
 # pushed by release.yml; there is never a `latest`. The CLI resolves every
-# tag to a digest at up / upgrade (charts/portcullis/images.yaml).
+# tag to a digest at up / upgrade (kube_image_pins' tag refs).
 on:
   push:
     branches: [main]

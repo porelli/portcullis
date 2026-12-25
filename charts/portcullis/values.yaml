@@ -20,8 +20,8 @@ wgEdgeServiceIP: ""
 # except 80/443 (the hairpin to auth.<domain>).
 nodeAddresses: []
 
-# Every image by digest only (name@sha256:...): images.yaml's third-party
-# refs and the tag refs the CLI resolved (K1). Required per rendered service.
+# Every image by digest only (name@sha256:...): compose's third-party
+# pins and kube-images.json's (the CLI's kube_image_pins), and the tag refs the CLI resolved (K1). Required per rendered service.
 images: {}
 
 # The containers' uids / gids (common.sh CT_*).
@@ -179,7 +179,7 @@ cnpg:
   minInstances: 0
   # The major guard (portcullis.pgImage; the CLI sets both from the live
   # Cluster): the data's PostgreSQL major (0 = no Cluster yet) and, while
-  # images.json names a newer one, the image the Cluster runs.
+  # kube-images.json names a newer one, the image the Cluster runs.
   dataMajor: 0
   pinImage: ""
 

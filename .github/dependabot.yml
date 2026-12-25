@@ -33,8 +33,8 @@ updates:
     # left open, label major-update): core's data moves with
     # `./portcullis db upgrade` (database upgrades plan 4; ruling 10: the
     # major ignore went when the plan shipped). CloudNativePG's image
-    # (charts/portcullis/images.json, scripts/gen-images-yaml.py) is
-    # bumped by hand with it: one OS flavour, a helper image per hop.
+    # (charts/portcullis/kube-images.json, the chart's one pin with no
+    # compose service, like the descheduler's) is bumped by hand with it: one OS flavour, a helper image per hop.
 
   # Every Dockerfile's base images (golang, alpine, python, rust). One PR for
   # all of them: CI's "one golang builder" / "one rust builder" checks refuse

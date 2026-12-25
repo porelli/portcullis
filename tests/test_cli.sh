@@ -487,35 +487,76 @@ expect_eq "lint_images.sh flags short names in scripts/lib constants, workflow i
 scripts/lib/x.sh:1: alpine:3.24.3
 .github/workflows/x.yml:2: alpine:3
 .github/workflows/x.yml:4: restic/restic:0.19.1"
-# Kubernetes (K1, K3): images.yaml, the chart templates, kube/**/*.yaml.
+# Kubernetes (K1, K3): kube-images.json, the chart templates, kube/**/*.yaml.
 Z64=0000000000000000000000000000000000000000000000000000000000000000
 mkdir -p "$WORK/lint/charts/portcullis/templates" "$WORK/lint/kube/storage"
-printf 'images:\n  a: docker.io/library/postgres:18@sha256:%s\n  b: postgres:18@sha256:%s\n  c: docker.io/library/vault:2\n  d:\n    tag_ref: ghcr.io/porelli/portcullis-hub:edge\n  e:\n    tag_ref: docker.io/evil/hub:edge\n' "$Z64" "$Z64" > "$WORK/lint/charts/portcullis/images.yaml"
+printf '{"images": {"a": "docker.io/library/postgres:18@sha256:%s", "b": "postgres:18@sha256:%s", "c": "docker.io/library/vault:2", "d": "docker.io/library/vault@sha256:%s"}}\n' "$Z64" "$Z64" "$Z64" > "$WORK/lint/charts/portcullis/kube-images.json"
 printf 'spec:\n  containers:\n    - image: {{ .Values.images.vault }}\n    - image: busybox:1@sha256:%s\n' "$Z64" > "$WORK/lint/charts/portcullis/templates/x.yaml"
 printf 'spec:\n  image: docker.io/rancher/local-path-provisioner:v0.0.37\n' > "$WORK/lint/kube/storage/p.yaml"
 OUT="$("$WORK/lint/tests/lint_images.sh"; echo "rc=$?")"
-expect_eq "lint_images.sh flags an unqualified / unpinned images.yaml entry, a foreign tag_ref, and short or unpinned images in the chart templates and kube/" \
-  "$(printf '%s\n' "$OUT" | grep -E '^(charts|kube)' | sed 's/@sha256:.*//' | sort -u)" "charts/portcullis/images.yaml:3: postgres:18
-charts/portcullis/images.yaml:4: docker.io/library/vault:2 (not pinned tag@sha256)
-charts/portcullis/images.yaml:8: docker.io/evil/hub:edge (a tag_ref outside ghcr.io/porelli/portcullis-*)
+expect_eq "lint_images.sh flags an unqualified / unpinned kube-images.json entry, and short or unpinned images in the chart templates and kube/" \
+  "$(printf '%s\n' "$OUT" | grep -E '^(charts|kube)' | sed 's/@sha256:.*//' | sort -u)" "charts/portcullis/kube-images.json: b: postgres:18
+charts/portcullis/kube-images.json: c: docker.io/library/vault:2 (not pinned tag@sha256)
+charts/portcullis/kube-images.json: d: docker.io/library/vault
 charts/portcullis/templates/x.yaml:4: busybox:1
 kube/storage/p.yaml:2: docker.io/rancher/local-path-provisioner:v0.0.37"
-# images.yaml is generated from compose (K1): a stale file fails --check.
-mkdir -p "$WORK/gen/scripts" "$WORK/gen/charts/portcullis"
-cp "$HERE/../scripts/gen-images-yaml.py" "$WORK/gen/scripts/"
-cp "$HERE/../docker-compose.yml" "$WORK/gen/"
-if python3 -c 'import yaml' 2>/dev/null; then
-  python3 "$WORK/gen/scripts/gen-images-yaml.py"
-  expect_eq "gen-images-yaml.py --check: a fresh file passes" "$(python3 "$WORK/gen/scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "rc=0"
-  sed -i.bak 's/vault:2[^ ]*/vault:1/' "$WORK/gen/charts/portcullis/images.yaml"
-  expect_eq "gen-images-yaml.py --check: a stale file → exit 1" "$(python3 "$WORK/gen/scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "charts/portcullis/images.yaml is stale: run scripts/gen-images-yaml.py
-rc=1"
-  expect_eq "charts/portcullis/images.yaml is current" "$(python3 "$HERE/../scripts/gen-images-yaml.py" --check 2>&1; echo "rc=$?")" "rc=0"
-  expect_eq "images.yaml: the six core-built images (dns-tool on domains'), the Hub and Keycloak are tag_refs; no socket proxy" \
-    "$(grep -c 'tag_ref: ghcr.io/porelli/portcullis-' "$HERE/../charts/portcullis/images.yaml"):$(grep -c 'socket-proxy' "$HERE/../charts/portcullis/images.yaml"):$(grep -c 'tag_ref: ghcr.io/porelli/portcullis-pyhelper:edge$' "$HERE/../charts/portcullis/images.yaml")" "9:0:1"
-else
-  t_fail "gen-images-yaml.py: python3 has no yaml module (pip install -r tests/k8s-requirements.txt)"
-fi
+# The chart's images come from compose at render time (K1, kube_install.sh
+# kube_image_pins): no committed copy to go stale, and nothing unpinned ever
+# reaches a render.
+pins() { PORTCULLIS_HOME="$1" bash -c '. "$0/scripts/lib/kube_install.sh" && kube_image_pins' "$HERE/.."; }
+expect_eq "the committed chart copies of compose's pins are gone (no images.yaml / images.json, no generator)" \
+  "$(ls "$HERE/../charts/portcullis/images.yaml" "$HERE/../charts/portcullis/images.json" "$HERE/../scripts/gen-images-yaml.py" 2>/dev/null | wc -l | tr -d ' ')" 0
+OUT="$(pins "$HERE/.." 2>&1)"
+expect_eq "kube_image_pins on this checkout: the six core-built images (dns-tool on domains'), the Hub and Keycloak are tag_refs; no socket proxy or mail-cert; descheduler and CNPG's postgres from kube-images.json" \
+  "$(printf '%s' "$OUT" | jq -r '[([.[] | objects | .tag_ref | select(startswith("ghcr.io/porelli/portcullis-") and endswith(":edge"))] | length), (has("socket-proxy-traefik") or has("socket-proxy-hub") or has("mail-cert")), .pyhelper.tag_ref, (.descheduler == $k.descheduler and .postgres == $k.postgres)] | map(tostring) | join(" ")' --argjson k "$(jq -c .images "$HERE/../charts/portcullis/kube-images.json")")" \
+  "9 false ghcr.io/porelli/portcullis-pyhelper:edge true"
+expect_eq "kube_image_pins on this checkout: every compose service but the absent ones, plus the Kubernetes-only descheduler; every third-party ref = compose's line, pinned tag@sha256" \
+  "$(printf '%s' "$OUT" | jq -r 'keys | join(" ")'):$(printf '%s' "$OUT" | jq -r 'to_entries[] | select(.value | type == "string") | select(.key != "postgres" and .key != "descheduler") | .key + " " + .value' | while read -r k v; do
+       [[ "$v" =~ ^[a-z0-9.-]+\.[a-z]+/[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] || { echo "unpinned $k"; continue; }
+       [ "$(awk -v s="  $k:" '$0 == s {f = 1; next} f && /^    image:/ {print $2; exit} /^  [a-z]/ {f = 0}' "$HERE/../docker-compose.yml")" = "$v" ] || echo "differs $k"; done)" \
+  "$(awk '/^services:/ {s = 1; next} s && /^[^ #]/ {s = 0} s && /^  [a-z0-9][a-z0-9_.-]*:$/ {sub(/:$/, "", $1); print $1}' "$HERE/../docker-compose.yml" | grep -vxE 'socket-proxy-traefik|socket-proxy-hub|mail-cert' | { cat; echo descheduler; } | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'):"
+# A fixture install: each shape, then each refusal (exit 1, the reason, no map).
+KP="$WORK/kpins"; mkdir -p "$KP/charts/portcullis"
+kp_extra() { printf '{"images": {"postgres": "ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie@sha256:%s", "descheduler": "registry.k8s.io/descheduler/descheduler:v0.37.0@sha256:%s"}}\n' "$Z64" "$Z64" > "$KP/charts/portcullis/kube-images.json"; }
+kp_compose() { { printf 'name: x\nx-hardening: &hardening\n  cap_drop: [ALL]\nservices:\n'; printf '%s\n' "$@"; printf 'volumes:\n  data:\n'; } > "$KP/docker-compose.yml"; }
+kp_extra
+kp_compose '  vault:' "    image: \"docker.io/hashicorp/vault:2.2.2@sha256:$Z64\"  # pinned" '    <<: *hardening' '  hub:' '    image: ${HUB_IMAGE:-ghcr.io/porelli/portcullis-hub:edge}' \
+  '  enroll:' '    build:' '      context: ./enroll' '  domains:' '    build: ./domains' '    image: portcullis-domains' '  dns-tool:' '    image: portcullis-domains' \
+  '  postgres:' "    image: docker.io/library/postgres:19.0-alpine3.24@sha256:$Z64" '  socket-proxy-hub:' '    image: socket-proxy:3'
+expect_eq "kube_image_pins: a pinned ref (quotes / comment dropped), a \${VAR:-default} tag_ref, local builds by build: or image portcullis-<x>, postgres replaced by CNPG's, the Kubernetes-only descheduler, the socket proxy left out" \
+  "$(pins "$KP" 2>&1 | jq -c . | sed "s/$Z64/Z/g")" \
+  '{"descheduler":"registry.k8s.io/descheduler/descheduler:v0.37.0@sha256:Z","dns-tool":{"tag_ref":"ghcr.io/porelli/portcullis-domains:edge"},"domains":{"tag_ref":"ghcr.io/porelli/portcullis-domains:edge"},"enroll":{"tag_ref":"ghcr.io/porelli/portcullis-enroll:edge"},"hub":{"tag_ref":"ghcr.io/porelli/portcullis-hub:edge"},"postgres":"ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie@sha256:Z","vault":"docker.io/hashicorp/vault:2.2.2@sha256:Z"}'
+kp_refused() {  # <what> <expected reason> <compose service lines…>
+  local what="$1" want="$2"; shift 2; kp_compose "$@"
+  local o; o="$(pins "$KP" 2>&1; echo "rc=$?")"
+  case "$o" in "image pins: "*"$want"*"
+rc=1") t_pass "kube_image_pins refuses $what (fail closed, no map)" ;; *) t_fail "kube_image_pins $what: $o" ;; esac
+}
+kp_refused "a compose ref without a digest" "vault: docker-compose.yml's image 'docker.io/hashicorp/vault:2.2.2' isn't fully qualified and pinned tag@sha256" '  vault:' '    image: docker.io/hashicorp/vault:2.2.2'
+kp_refused "a floating :latest" "image 'docker.io/hashicorp/vault:latest'" '  vault:' '    image: docker.io/hashicorp/vault:latest'
+kp_refused "a digest without its tag" "image 'docker.io/hashicorp/vault@sha256:$Z64'" '  vault:' "    image: docker.io/hashicorp/vault@sha256:$Z64"
+kp_refused "a short name" "image 'vault:2.2.2@sha256:$Z64'" '  vault:' "    image: vault:2.2.2@sha256:$Z64"
+kp_refused "a service without an image" "x: docker-compose.yml's image 'none'" '  x:' '    command: ["x"]'
+kp_refused "a \${VAR:-default} outside our own edge tags" "image '\${X_IMAGE:-docker.io/evil/hub:edge}'" '  hub:' '    image: ${X_IMAGE:-docker.io/evil/hub:edge}'
+kp_refused "an unknown local build" "evil: a locally built image (portcullis-evil)" '  evil:' '    build: ./evil' '    image: portcullis-evil'
+V="    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
+kp_refused "a service key with a trailing comment (never another service's image)" "docker-compose.yml:7: not a bare service key:   two:  # x" '  one:' "$V" '  two:  # x' "$V"
+kp_refused "a service key with an anchor" "not a bare service key:   two: &x" '  one:' "$V" '  two: &x' "$V"
+kp_refused "a quoted service key" "not a bare service key:   'two':" '  one:' "$V" "  'two':" "$V"
+kp_refused "a second image: in one service" "a second image: in one" '  one:' "$V" '    command: ["x"]' "$V"
+kp_compose '  # a comment at the key indent is fine' '  one:' "$V"
+expect_eq "kube_image_pins: a full-line comment at the service key's indent is fine" "$(pins "$KP" 2>&1 | jq -r 'keys | join(" ")')" "descheduler one postgres"
+printf '{"images": {"traefik": "docker.io/library/traefik:v3.8.3@sha256:%s"}}\n' "$Z64" > "$KP/charts/portcullis/kube-images.json"
+kp_refused "kube-images.json replacing a compose service other than postgres" "kube-images.json names traefik, a compose service (only postgres may be replaced there)" '  traefik:' "    image: docker.io/library/traefik:v3.8.3@sha256:$Z64"
+printf '{"images": {"descheduler": "registry.k8s.io/descheduler/descheduler:v0.37.0"}}\n' > "$KP/charts/portcullis/kube-images.json"
+kp_refused "an unpinned kube-images.json entry" "kube-images.json's descheduler (registry.k8s.io/descheduler/descheduler:v0.37.0) isn't fully qualified and pinned" '  vault:' "    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
+rm -f "$KP/charts/portcullis/kube-images.json"
+kp_refused "a missing kube-images.json" "kube-images.json is unreadable" '  vault:' "    image: docker.io/hashicorp/vault:2.2.2@sha256:$Z64"
+kp_extra; rm -f "$KP/docker-compose.yml"
+OUT="$(pins "$KP" 2>&1; echo "rc=$?")"
+case "$OUT" in "image pins: "*"docker-compose.yml is unreadable"*"rc=1") t_pass "kube_image_pins refuses a missing docker-compose.yml" ;; *) t_fail "kube_image_pins no compose: $OUT" ;; esac
+expect_eq "kube_resolve_images fails closed on a pin it can't read (never a fallback)" \
+  "$(grep -c 'json="$(kube_image_pins)" || fail ' "$HERE/../scripts/lib/kube.sh")" 1
 expect_eq "the SELinux overlay adds only label=disable to security_opt (compose appends: a repeated no-new-privileges is a duplicate newer compose refuses)" \
   "$(grep -v '^[[:space:]]*#' "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml" | grep -c 'no-new-privileges'):$(grep -c '^    security_opt: \["label=disable"\]$' "$ROOT_DIR_SOCK/docker-compose.podman-selinux.yml")" "0:2"
 expect_eq "docker-compose.podman.yml sets restart: always and nothing else (podman-restart.service starts only those at boot)" \
