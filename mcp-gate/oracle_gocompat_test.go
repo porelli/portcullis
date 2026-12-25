@@ -1096,13 +1096,15 @@ func gobHandCases() []gobCase {
 		gbVal(64, gbStruct(gbF{0, gbCat(gbU(1), gbStr("k"), gbU(1), gbU(0))}, gbF{1, gbStr("m")})))
 	add("rec_self_struct_value", gbDefStruct(64, "T", gbFld{"Self", 64}, gbFld{"LastUID", 6}), gbVal(64, gbStruct(gbF{1, gbStr("self")})))
 	add("rec_undefined_deep", gbDefSlice(65, 66), gbDefSlice(66, 67), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}), gbVal(64, []byte{0}))
-	// Deep data in a self-recursive slice (one count per level).
+	// Deep data in a self-recursive slice (one count per level; levels+1
+	// nested values). Rust's bound is 10000 nested values (R6): deeper
+	// cases are the generated deep_value ones.
 	deep := func(levels int) []byte {
 		return gbCat(gbDefSlice(65, 65), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}),
 			gbVal(64, []byte{1}, bytes.Repeat([]byte{1}, levels), []byte{0}, []byte{1}, gbStr("deep"), []byte{0}))
 	}
 	add("deep_data_1000", deep(1000))
-	add("deep_data_200000", deep(200000))
+	add("deep_data_10000", deep(9999))
 	// The ignore compiler's nesting limit (10000): a chain of k slice types.
 	chain := func(k int, last int64) []byte {
 		var b []byte
@@ -1215,9 +1217,72 @@ func gobMutate(rng *rand.Rand, in []byte) []byte {
 //     (the last of string), Y_i = type 200000+i = map[Z0]Y_(i+1) (the last
 //     map[Z0]string), type 64 = struct T { F_i Y_i …; LastUID string },
 //     value LastUID = "shared". Every field walks Z again (R6).
+//
+// The compile-depth cases (ignoreDepth is decoder-wide: a nested struct's
+// fields continue at its depth). P = types 200000..200000+k-2, a chain of
+// k-1 slices, so its end sits at depth k; X = types 100000..100000+m-1 a
+// chain of m slices (the last of string); W = types 300000..300009 a
+// chain of 10 slices (the last of string). Type 64 = struct T { F0; F1;
+// LastUID string }, value LastUID only.
+//
+//   - memo_root k m: F0 = S1 struct { A X0 } (X's height remembered as a
+//     struct field's walk), F1 = P ending in S2 struct { A X0 } (X0 again
+//     as a field at depth k + 1: refused when k + m + 1 > 10000).
+//   - memo_kids k m: the same with F0 = []X0 (X's height remembered inside
+//     a walk).
+//   - submin_kids k: F0 = R = map[W0]Xs with Xs = []W0, so Xs's in-walk
+//     height is 2 (W0 already seen) but a fresh walk's is 12; F1 = P
+//     ending in Xs (at depth k: refused when k + 11 > 10000).
+//   - submin_root k: the same with P ending in S2 struct { A Xs } (Xs a
+//     struct field at depth k + 1).
+//
+// The runtime cases:
+//
+//   - deep_value k: type 65 = []65, type 64 = struct T { X 65; LastUID
+//     string }, the value k nested slices deep (one byte per level), then
+//     LastUID = "deep". Rust refuses past 10000 (R6).
+//   - map_spin k: type 66 = struct E {}, type 65 = map[E]E, type 64 =
+//     struct T { M 65; LastUID string }, the value M with count k as its
+//     last bytes (every pair reads nothing: Go spins k times; Rust refuses
+//     past 2^24 such pairs, R6).
 func gobGenerated(gen string, k, m int) []byte {
 	var b []byte
 	var fl []gbFld
+	chain := func(first int64, n int, last int64) []byte {
+		var c []byte
+		for i := 0; i < n; i++ {
+			elem := first + int64(i) + 1
+			if i == n-1 {
+				elem = last
+			}
+			c = append(c, gbDefSlice(first+int64(i), elem)...)
+		}
+		return c
+	}
+	two := func(defs []byte, f0, uid string, t0 int64, t1 int64) []byte {
+		return gbCat(defs, gbDefStruct(64, "T", gbFld{f0, t0}, gbFld{"F1", t1}, gbFld{"LastUID", 6}),
+			gbVal(64, gbStruct(gbF{2, gbStr(uid)})))
+	}
+	switch gen {
+	case "memo_root":
+		return two(gbCat(chain(100000, m, 6), gbDefStruct(65, "S1", gbFld{"A", 100000}), gbDefStruct(66, "S2", gbFld{"A", 100000}),
+			chain(200000, k-1, 66)), "F0", "memo", 65, 200000)
+	case "memo_kids":
+		return two(gbCat(chain(100000, m, 6), gbDefSlice(67, 100000), gbDefStruct(66, "S2", gbFld{"A", 100000}),
+			chain(200000, k-1, 66)), "F0", "memo", 67, 200000)
+	case "submin_kids":
+		return two(gbCat(chain(300000, 10, 6), gbDefSlice(68, 300000), gbDefMap(69, 300000, 68),
+			chain(200000, k-1, 68)), "F0", "submin", 69, 200000)
+	case "submin_root":
+		return two(gbCat(chain(300000, 10, 6), gbDefSlice(68, 300000), gbDefMap(69, 300000, 68), gbDefStruct(66, "S2", gbFld{"A", 68}),
+			chain(200000, k-1, 66)), "F0", "submin", 69, 200000)
+	case "deep_value":
+		return gbCat(gbDefSlice(65, 65), gbDefStruct(64, "T", gbFld{"X", 65}, gbFld{"LastUID", 6}),
+			gbVal(64, []byte{1}, bytes.Repeat([]byte{1}, k-1), []byte{0, 1}, gbStr("deep"), []byte{0}))
+	case "map_spin":
+		return gbCat(gbDefStruct(66, "E"), gbDefMap(65, 66, 66), gbDefStruct(64, "T", gbFld{"M", 65}, gbFld{"LastUID", 6}),
+			gbVal(64, []byte{1}, gbU(uint64(k))))
+	}
 	switch gen {
 	case "field_chain":
 		for i := 0; i < k; i++ {
@@ -1343,7 +1408,15 @@ func TestOracleGobPageToken(t *testing.T) {
 	for _, g := range []struct {
 		gen  string
 		k, m int
-	}{{"field_chain", 5800, 0}, {"field_chain", 9999, 0}, {"shared_chain", 3500, 3500}} {
+	}{
+		{"field_chain", 5800, 0}, {"field_chain", 9999, 0}, {"shared_chain", 3500, 3500},
+		{"memo_root", 4997, 5001}, {"memo_root", 4998, 5001}, {"memo_root", 4999, 5001},
+		{"memo_kids", 4997, 5001}, {"memo_kids", 4998, 5001}, {"memo_kids", 4999, 5001},
+		{"submin_kids", 9988, 0}, {"submin_kids", 9989, 0}, {"submin_kids", 9990, 0},
+		{"submin_root", 9987, 0}, {"submin_root", 9988, 0}, {"submin_root", 9989, 0},
+		{"deep_value", 10000, 0}, {"deep_value", 10001, 0},
+		{"map_spin", 1 << 24, 0}, {"map_spin", 1<<24 + 1, 0},
+	} {
 		in := gobGenerated(g.gen, g.k, g.m)
 		h := fnv.New64a()
 		h.Write(in)
