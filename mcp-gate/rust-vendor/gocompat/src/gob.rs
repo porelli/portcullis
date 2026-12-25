@@ -17,18 +17,30 @@
 //! - The input is one byte slice: a message is a sub-slice, a huge length
 //!   is compared, never allocated (Go allocates up to 10 MiB first).
 //! - Go builds closures recursively; here the ignore compiler and the
-//!   value walker run on explicit stacks, so nesting is bounded by the
-//!   input, never by a thread stack. Go's own limit (10000 nested ignored
-//!   types, "invalid nesting depth") is kept exactly.
+//!   value walker run on explicit stacks, never on a thread stack. Go's
+//!   own compile limit (10000 nested ignored types, "invalid nesting
+//!   depth") is kept exactly.
 //! - A struct's fields compile the same non-struct type again and again
 //!   (Go keeps a visited set per field); after a type's first walk its
 //!   height is remembered, so a repeat costs one step.
-//! - A map whose key and element are empty-struct-like (ignored structs)
-//!   reads nothing at the end of the buffer: Go spins through the count;
-//!   here the rest of the count is skipped (the same answer, immediately).
-//! - Fail closed on work: past [`WORK_BUDGET`] compile steps the decode is
-//!   refused ([`GobError::is_budget`]), a text Go never gives. Go spends
-//!   ~80 ns per step, so such an input costs Go over a second per cursor.
+//! - Fail closed on work (mcp-gate PORTING R6, deny-side: Rust refuses
+//!   what Go accepts), each refusal [`GobError::is_budget`] with a text Go
+//!   never gives (`gob: gocompat: …`):
+//!   - past [`WORK_BUDGET`] compile steps (ignored-type calls). Go spends
+//!     ~80 ns per step, so such an input costs Go over a second;
+//!   - past [`MAX_VALUE_NESTING`] nested composite values (slices, arrays,
+//!     maps, structs) under one ignored field. Go recurses on its goroutine
+//!     stack: it accepts a million levels (474 MB) and dies of a stack
+//!     overflow at three million;
+//!   - past [`WORK_BUDGET`] map pairs that read nothing. A map whose key
+//!     and element are ignored structs reads nothing per pair at the end of
+//!     the buffer, so Go spins through the whole count (~8 ns a pair, for
+//!     ever at 2^62). Here those pairs are skipped and their number is
+//!     charged at once to a counter of its own (not shared with the compile
+//!     steps): a total of exactly 2^24 such pairs per cursor is accepted,
+//!     one more refused. Pairs that read input are bounded by the input and
+//!     not counted; a slice or array checks the buffer per element (Go
+//!     too), so only maps spin.
 //! - A Go runtime panic inside the decoder (an ignored struct's field
 //!   number overflowing to a negative index) is an error here with Go's
 //!   panic text and [`GobError::is_go_panic`]: Go's panic escapes
@@ -45,8 +57,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::utf8;
 
-/// Compile steps (ignored-type calls) after which a decode is refused.
+/// Compile steps (ignored-type calls), and separately map pairs that read
+/// nothing, after which a decode is refused.
 pub const WORK_BUDGET: u64 = 1 << 24;
+
+/// Nested composite values under one ignored field past which a decode is
+/// refused (Go's compile limit's number; no real cursor nests at all).
+pub const MAX_VALUE_NESTING: usize = 10_000;
 
 const TOO_BIG: u64 = 1 << 33; // decoder.go tooBig on 64-bit
 const FIRST_USER_ID: i32 = 64;
@@ -65,6 +82,11 @@ enum Kind {
 
 /// A refused cursor: Go's error text (bytes: it can echo invalid UTF-8
 /// from the input).
+///
+/// The text echoes attacker-controlled bytes from the cursor (struct and
+/// field names). Never log it or send it: the caller answers what Go puts
+/// on the wire for any cursor error (go-sdk's `ErrInvalidParams`) and
+/// nothing of this text (Task 13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GobError {
     text: Vec<u8>,
@@ -102,7 +124,8 @@ impl GobError {
         self.kind == Kind::GoPanic
     }
 
-    /// Refused for [`WORK_BUDGET`]; Go would still be compiling.
+    /// Refused for [`WORK_BUDGET`] or [`MAX_VALUE_NESTING`] (R6): Go would
+    /// still be working, or would crash.
     pub fn is_budget(&self) -> bool {
         self.kind == Kind::Budget
     }
@@ -126,6 +149,17 @@ const NESTING: &str = "invalid nesting depth";
 fn errf(parts: &[&[u8]]) -> GobError {
     GobError::bytes(parts.concat())
 }
+
+fn budget(text: &str) -> GobError {
+    GobError {
+        text: text.as_bytes().to_vec(),
+        kind: Kind::Budget,
+    }
+}
+
+const BUDGET_WORK: &str = "gob: gocompat: work budget exceeded";
+const BUDGET_NESTING: &str = "gob: gocompat: value nesting too deep";
+const BUDGET_PAIRS: &str = "gob: gocompat: empty map pairs budget exceeded";
 
 /// pageToken's type definition as encodeCursor sends it (id 64: go-sdk is
 /// the gate's only gob user).
@@ -175,6 +209,7 @@ pub fn decode_page_token(data: &[u8]) -> Result<Vec<u8>, GobError> {
         ignore_cache: HashSet::new(),
         heights: HashMap::new(),
         work: 0,
+        pairs: 0,
     };
     let id = d.decode_type_sequence(false);
     if let Some(e) = d.err.take() {
@@ -390,6 +425,8 @@ struct Dec<'a> {
     ignore_cache: HashSet<i32>,
     heights: HashMap<i32, usize>,
     work: u64,
+    /// Map pairs skipped because they read nothing (Go spins through them).
+    pairs: u64,
 }
 
 impl<'a> Dec<'a> {
@@ -817,10 +854,7 @@ impl<'a> Dec<'a> {
     fn step(&mut self, depth: usize) -> Result<(), GobError> {
         self.work = self.work.saturating_add(1);
         if self.work > WORK_BUDGET {
-            return Err(GobError {
-                text: b"gob: gocompat: work budget exceeded".to_vec(),
-                kind: Kind::Budget,
-            });
+            return Err(budget(BUDGET_WORK));
         }
         if depth > MAX_IGNORE_DEPTH {
             return Err(GobError::new(NESTING));
@@ -954,7 +988,7 @@ impl<'a> Dec<'a> {
     fn ignore_value(&mut self, id: i32) -> Result<(), GobError> {
         let mut stack: Vec<RFrame> = Vec::new();
         if let Some(f) = self.ignore_op(id)? {
-            stack.push(f);
+            push_value(&mut stack, f)?;
         }
         while let Some(top) = stack.last_mut() {
             let next = match top {
@@ -1030,7 +1064,13 @@ impl<'a> Dec<'a> {
                             && self.reads_nothing_at_end(k)
                             && self.reads_nothing_at_end(e)
                         {
-                            // Every remaining pair reads nothing (Go spins).
+                            // Every remaining pair reads nothing (Go spins
+                            // through them): charge them all at once.
+                            let left = n.saturating_sub(*i).cast_unsigned();
+                            self.pairs = self.pairs.saturating_add(left);
+                            if self.pairs > WORK_BUDGET {
+                                return Err(budget(BUDGET_PAIRS));
+                            }
                             stack.pop();
                             continue;
                         }
@@ -1043,7 +1083,7 @@ impl<'a> Dec<'a> {
                 return Err(GobError::new("gob: gocompat: internal: type not compiled"));
             };
             if let Some(f) = self.ignore_op(next)? {
-                stack.push(f);
+                push_value(&mut stack, f)?;
             }
         }
         Ok(())
@@ -1144,6 +1184,15 @@ impl<'a> Dec<'a> {
         self.take(n);
         Ok(())
     }
+}
+
+/// Enters one more nested value, refused past [`MAX_VALUE_NESTING`].
+fn push_value(stack: &mut Vec<RFrame>, f: RFrame) -> Result<(), GobError> {
+    if stack.len() >= MAX_VALUE_NESTING {
+        return Err(budget(BUDGET_NESTING));
+    }
+    stack.push(f);
+    Ok(())
 }
 
 fn mismatch() -> GobError {
