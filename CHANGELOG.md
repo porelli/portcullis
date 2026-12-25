@@ -8,6 +8,9 @@ tag's version as its release notes.
 
 ## [Unreleased]
 
+### Security
+- **Signing a parent zone needs that zone named** (user ruling 2026-12-25; contract §12.2; ships with the Hub of the same release): `POST /domains/{name}/dnssec` for a domain that isn't its own zone (an added subdomain such as `team-a.<main domain>`, whose zone is the main domain's) and whose zone isn't signed yet (or whose state can't be read) is refused `409` `{"error_kind": "zone_signing_needs_confirm", "zone": "<zone>"}` unless the body carries `"confirm_zone_signing": "<zone>"`; the zone judged is stored with the request (`sign_zone`) and the records step signs only that zone (another zone found then drops the request). The plan reports `dnssec.would_sign_zone`. An older Hub's signing of such a domain is refused; a newer Hub's confirmation is refused by an older core (strict body).
+
 ### Changed
 - **Keycloak login theme on the shared design system** (`keycloak/themes/portcullis`): PatternFly CSS dropped, shared style sheets (portcullis-tokens.css, portcullis-base.css) and fonts, overridden templates (template.ftl, field.ftl, buttons.ftl, select-authenticator.ftl, login-otp.ftl, login-config-totp.ftl, login-page-expired.ftl, login-idp-link-confirm-override.ftl) with the shared `pc-*` classes and English wording overrides in messages_en.properties, and the Keycloak page matrix in Chromium and WebKit (CI job `e2e-signin`).
 

@@ -92,6 +92,9 @@ type Domain struct {
 	NoMailBeforeMail bool                 `json:"nomail_before_mail,omitempty"`
 	// SignRequested: turn DNSSEC signing on in the next records step.
 	SignRequested bool `json:"sign_requested,omitempty"`
+	// SignZone: the zone the request judged (and confirmed when it isn't
+	// the domain itself); the records step signs only that zone.
+	SignZone string `json:"sign_zone,omitempty"`
 	// Deleting: a DELETE is in progress (not persisted). No new work
 	// starts and running work commits nothing but the records it set.
 	Deleting bool `json:"-"`
