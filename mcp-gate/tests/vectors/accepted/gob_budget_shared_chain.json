@@ -1,0 +1,20 @@
+{
+  "class": "R6",
+  "what": "a list cursor whose pageToken has k = 3500 fields, field i a map[Z]Y(i+1) over one shared m = 3500 slice chain Z: compiling the ignore engines is quadratic in Rust's step count even with the option-2 memo",
+  "cursor": "too large to keep here (187929 gob bytes): rebuilt from the recipe by rust-shared/gocompat/tests/gob.rs generated(), checked by length and FNV-1a 64; the cursor is base64.URLEncoding of these bytes",
+  "recipe": {"gen": "shared_chain", "k": 3500, "m": 3500},
+  "gob_len": 187929,
+  "gob_fnv64a": "8f9d8a6e303ec32e",
+  "go": {
+    "outcome": "accepted",
+    "last_uid": "shared",
+    "cpu": "1.49 s of Go CPU for the one decode"
+  },
+  "rust": {
+    "outcome": "refused",
+    "decode_page_token": "Err: is_budget(), text = gob: gocompat: work budget exceeded (past 2^24 compile steps)",
+    "effect": "the list request is refused as invalid params (Task 13)"
+  },
+  "vector": "rust-shared/gocompat/tests/vectors/gob_page_token.json.gz generated[gen=shared_chain]",
+  "test": "rust-shared/gocompat/tests/gob.rs gob_budget_refused_r6"
+}

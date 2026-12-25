@@ -2,7 +2,7 @@
 
 This document tracks the port of the Go `mcp-gate/` component to Rust (spec `docs/superpowers/specs/2026-12-25-mcp-gate-rust-design.md`, plan `docs/superpowers/plans/2026-12-25-mcp-gate-rust.md`). The Go code is the spec (D16) and is frozen (M4): it gets no fixes, refactors or clock hooks; the only Go files added are the oracle generators (`oracle_*_test.go`, `oracle_frame_test.go`), deleted with the Go code. The Rust crate lives beside the Go code until the cut-over (Task 23) and the deletion (Task 26).
 
-Proof bar B (M2): every allow is equal byte for byte (answers, SSE event sequences, upstream / Hub / JWKS transcripts, access-log lines, state changes). A difference is allowed only on the deny side (both refuse, only the status, body text, JSON-RPC code or `deny:<x>` label differs, side effects identical), listed under "Deny-side classes" and pinned under `tests/vectors/accepted/`, or as one of the reviewed exceptions R1–R5.
+Proof bar B (M2): every allow is equal byte for byte (answers, SSE event sequences, upstream / Hub / JWKS transcripts, access-log lines, state changes). A difference is allowed only on the deny side (both refuse, only the status, body text, JSON-RPC code or `deny:<x>` label differs, side effects identical), listed under "Deny-side classes" and pinned under `tests/vectors/accepted/`, or as one of the reviewed exceptions R1–R6.
 
 ## Go → Rust mapping
 
@@ -36,7 +36,7 @@ Proof bar B (M2): every allow is equal byte for byte (answers, SSE event sequenc
 
 | gocompat addition | Commit | Used by |
 |---|---|---|
-| `gob::decode_page_token(&[u8]) -> Result<Vec<u8>, GobError>` / `encode_page_token(&str) -> Vec<u8>` (the uid is bytes: a Go string holds any bytes; `GobError::text()` / `text_bytes()` = `err.Error()`, `is_go_panic()`, `is_budget()` past `WORK_BUDGET` 2^24 compile steps — pending ruling) | `gocompat(mcp-gate): gob page tokens` | the aggregate's list cursors (Task 13) |
+| `gob::decode_page_token(&[u8]) -> Result<Vec<u8>, GobError>` / `encode_page_token(&str) -> Vec<u8>` (the uid is bytes: a Go string holds any bytes; `GobError::text()` / `text_bytes()` = `err.Error()`, `is_go_panic()` (E1), `is_budget()` past `WORK_BUDGET` 2^24 compile steps (R6); the uid is returned as `Vec<u8>`, not `String` (accepted 2026-12-25): Task 13's cursor type wraps it) | `gocompat(mcp-gate): gob page tokens` | the aggregate's list cursors (Task 13) |
 
 ## JSON call sites
 
@@ -64,7 +64,7 @@ All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationS
 |---------|-----------|---------|
 | `TestOracleVersion` | none: an oracle generator (the frame's own `version` vector, Task 2), not a behaviour test; deleted with the Go code | oracle_version_test.go |
 | `TestOracleGocompatJSON` | none: an oracle generator (gocompat's `json_segmentio` / `json_jose16` / `json_stdlib_mcp` vectors, replayed by rust-shared/gocompat/tests/json_modes.rs; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
-| `TestOracleGobPageToken` | none: an oracle generator (gocompat's `gob_page_token` vector: go-sdk's decodeCursor / encodeCursor by go:linkname over 3520 cursors, replayed by rust-shared/gocompat/tests/gob.rs `gob_page_token_vectors`; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
+| `TestOracleGobPageToken` | none: an oracle generator (gocompat's `gob_page_token` vector: go-sdk's decodeCursor / encodeCursor by go:linkname over 3520 cursors plus three large generated ones (recipe, length, FNV-1a 64), replayed by rust-shared/gocompat/tests/gob.rs `gob_page_token_vectors`; Task 3), not a behaviour test; deleted with the Go code | oracle_gocompat_test.go |
 | `TestPortcullisThroughGate` | TODO | gate_aggregate_test.go |
 | `TestPortcullisLimits` | TODO | gate_aggregate_test.go |
 | `TestAggregateThroughGate` | TODO | gate_aggregate_test.go |
@@ -238,6 +238,7 @@ All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationS
 Pre-registered (spec "Expected deny-side classes"); each gets its pinned vectors under `tests/vectors/accepted/` and a README row when its task lands. The builder adds what the harness finds. None changes an allow.
 
 1. **E1 Handler panics.** Go's `net/http` recovers a handler panic and aborts the connection (no answer); a panicking goroutine crashes the process. Rust answers `500 internal error\n` with `ERROR: request handler panicked (<route>)`, writes no access-log line (as Go) except a reserved `tools/call` slot, filled with `deny:internal` (the one line-count exception); background tasks are supervised (restart, same line); a poisoned mutex answers 503 except on the read-only metadata path. Pins: TODO.
+   - **Gob cursor panic** (Task 3): a list cursor whose ignored struct skips its field number past int64 makes encoding/gob's `ignoreStruct` index with a negative number (`runtime error: index out of range [-9223372036854775808]`). go-sdk decodes cursors inside a jsonrpc2 handler goroutine (`internal/jsonrpc2/conn.go` `handleAsync`) and nothing recovers there (the gate's only `recover()` is the aggregate's registry `add()`), so Go's whole gate process dies — not just the connection: net/http's handler recover does not cover that goroutine. Rust returns Go's panic text as an error (`GobError::is_go_panic()`), and the list is refused as invalid params (Task 13). Go mcp-gate stays frozen: no Go fix. Pinned by `tests/vectors/accepted/gob_go_panic_ign_struct_overflow.json` and rust-shared/gocompat/tests/gob.rs `gob_go_panic_rust_refuses`.
 2. **E2 RNG failure.** Go 1.24+ `crypto/rand` is fatal; Rust's `rand.Text` callers answer 503 (session create, gate state, request id) and `keygen` exits 1. Pins: TODO.
 3. **E3 Upstream protocol faults** (malformed SSE, an unknown JSON-RPC id, a non-JSON body with a JSON content type, an event over `MaxEventSize`): both refuse; only the reason label (`deny:upstream` / `deny:timeout` / `deny:too_large`) and the person's text may differ; the upstream transcript up to the fault matches. Pins: TODO.
 4. **E4 Hub faults** refused at different points by hubapi's strict decoder and Rust's: both `hub_unavailable`, only the timing class differs. Pins: TODO.
@@ -255,6 +256,7 @@ Go allows, Rust refuses; each unreachable in shipped configs. User rulings 2026-
 - **R3:** a non-UTF-8 env value is refused at start, the value never printed.
 - **R4:** `MCPGODEBUG` and `GODEBUG` are ignored (Go would change go-sdk or runtime behaviour on them).
 - **R5:** a request whose checked fields hold a case-folded decoy key is refused 400 `deny:protocol`: `protocolVersion` in initialize, `_meta` / `protocolVersion`, and `name` / `uri` under `Mcp-Name` (Go's stdlib check and the SDK's segmentio decode would read different values). Each case pinned under `tests/vectors/accepted/`.
+- **R6** (ruled by the main session 2026-12-25 (deny-side: Rust refuses what Go accepts)): a list cursor whose gob type compilation takes more than 2^24 steps (`gocompat::gob::WORK_BUDGET`) is refused (`GobError::is_budget()`); Go accepts it after seconds of CPU. Option 2: chains and trees of distinct types compile in linear work (a memo of each self-contained subtree's height), so Go's long-but-linear shapes are accepted with Go's result — 5800 fields over a slice chain (Go 1.38 s of CPU) and 9999 (Go 4.4 s), `gob_5800_field_chain_accepted` —; only super-linear shapes reach the budget: 3500 fields each reaching one shared 3500-deep chain (Go accepts in 1.49 s), `gob_budget_refused_r6` and `tests/vectors/accepted/gob_budget_shared_chain.json`. No shipped client sends such a cursor (the gate makes every cursor itself with `encode_page_token`).
 
 ## Performance
 

@@ -1,0 +1,18 @@
+{
+  "class": "E1",
+  "what": "a list cursor whose ignored struct S skips its field number past int64: encoding/gob's ignoreStruct indexes with a negative field number",
+  "cursor_b64url": "G_-BAwEBAVMB_4IAAQIBAUEBBAABAUIBBAAAACF_AwEBAVQB_4AAAQIBAVgB_4IAAQdMYXN0VUlEAQwAAAAX_4ABAgL4f_________8AAQVhZnRlcgA=",
+  "gob_hex": "1bff81030101015301ff820001020101410104000101420104000000217f030101015401ff8000010201015801ff820001074c617374554944010c00000017ff80010202f87fffffffffffffff000105616674657200",
+  "go": {
+    "outcome": "panic",
+    "panic": "runtime error: index out of range [-9223372036854775808]",
+    "effect": "go-sdk decodes the cursor in a jsonrpc2 handler goroutine with no recover: the whole Go gate process dies (net/http's recover does not cover it)"
+  },
+  "rust": {
+    "outcome": "refused",
+    "decode_page_token": "Err: is_go_panic(), text = Go's panic text",
+    "effect": "the list request is refused as invalid params (Task 13 maps every cursor error the way go-sdk's paginateList maps its errors); the gate keeps running"
+  },
+  "vector": "rust-shared/gocompat/tests/vectors/gob_page_token.json.gz case ign_struct_overflow_panic",
+  "test": "rust-shared/gocompat/tests/gob.rs gob_go_panic_rust_refuses"
+}

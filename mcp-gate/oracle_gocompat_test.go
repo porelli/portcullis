@@ -1204,6 +1204,53 @@ func gobMutate(rng *rand.Rand, in []byte) []byte {
 }
 
 // gobEncodeUIDs: the encode cases (go-sdk's encodeCursor in the child).
+// gobGenerated: the large compile-work cases, recorded as their recipe,
+// FNV-1a 64 of the bytes and Go's result (tests/gob.rs rebuilds them).
+//
+//   - field_chain k: types 65..65+k-1 a chain of slices (the last of
+//     string), type 64 = struct T { F0 65; …; F(k-1) 65+k-1; LastUID
+//     string }, value LastUID = "budget". Go walks the chain once per
+//     field: quadratic CPU (~1.4 s at k = 5800, ~4.4 s at 9999).
+//   - shared_chain k m: Z = types 100000..100000+m-1 a chain of slices
+//     (the last of string), Y_i = type 200000+i = map[Z0]Y_(i+1) (the last
+//     map[Z0]string), type 64 = struct T { F_i Y_i …; LastUID string },
+//     value LastUID = "shared". Every field walks Z again (R6).
+func gobGenerated(gen string, k, m int) []byte {
+	var b []byte
+	var fl []gbFld
+	switch gen {
+	case "field_chain":
+		for i := 0; i < k; i++ {
+			elem := int64(66 + i)
+			if i == k-1 {
+				elem = 6
+			}
+			b = append(b, gbDefSlice(int64(65+i), elem)...)
+			fl = append(fl, gbFld{fmt.Sprintf("F%d", i), int64(65 + i)})
+		}
+	case "shared_chain":
+		for j := 0; j < m; j++ {
+			elem := int64(100001 + j)
+			if j == m-1 {
+				elem = 6
+			}
+			b = append(b, gbDefSlice(int64(100000+j), elem)...)
+		}
+		for i := 0; i < k; i++ {
+			elem := int64(200001 + i)
+			if i == k-1 {
+				elem = 6
+			}
+			b = append(b, gbDefMap(int64(200000+i), 100000, elem)...)
+			fl = append(fl, gbFld{fmt.Sprintf("F%d", i), int64(200000 + i)})
+		}
+	}
+	uid := map[string]string{"field_chain": "budget", "shared_chain": "shared"}[gen]
+	fl = append(fl, gbFld{"LastUID", 6})
+	b = append(b, gbDefStruct(64, "T", fl...)...)
+	return append(b, gbVal(64, gbStruct(gbF{k, gbStr(uid)}))...)
+}
+
 var gobEncodeUIDs = []string{"", "a", "abc", "tool:name", "aggregate__gitea__list_repos", strings.Repeat("x", 63), strings.Repeat("y", 64), strings.Repeat("z", 115), strings.Repeat("q", 116), strings.Repeat("r", 200), strings.Repeat("s", 255), strings.Repeat("t", 256), strings.Repeat("p", 70000), "日本語", "\x00\x01", "é"}
 
 func TestOracleGobPageToken(t *testing.T) {
@@ -1292,6 +1339,21 @@ func TestOracleGobPageToken(t *testing.T) {
 		r["in"] = hex.EncodeToString(c.in)
 		cases = append(cases, r)
 	}
+	var generated []map[string]any
+	for _, g := range []struct {
+		gen  string
+		k, m int
+	}{{"field_chain", 5800, 0}, {"field_chain", 9999, 0}, {"shared_chain", 3500, 3500}} {
+		in := gobGenerated(g.gen, g.k, g.m)
+		h := fnv.New64a()
+		h.Write(in)
+		start := time.Now()
+		r := gobDecode(t, in)
+		t.Logf("oracle: gob generated %s k=%d m=%d (%d bytes): %v in %v", g.gen, g.k, g.m, len(in), r, time.Since(start))
+		r["gen"], r["k"], r["m"] = g.gen, g.k, g.m
+		r["len"], r["fnv64a"] = len(in), fmt.Sprintf("%016x", h.Sum64())
+		generated = append(generated, r)
+	}
 	// After every decode: the encode cases again in this process, and each
 	// encoding decodes back to its uid.
 	for i, uid := range gobEncodeUIDs {
@@ -1308,5 +1370,5 @@ func TestOracleGobPageToken(t *testing.T) {
 			t.Fatalf("oracle: decodeCursor(encodeCursor(%q)) = %v, %v", uid, tok, err)
 		}
 	}
-	writeVectors(t, "gocompat/gob_page_token.json.gz", map[string]any{"seed": seed, "cases": cases, "encode": encCases})
+	writeVectors(t, "gocompat/gob_page_token.json.gz", map[string]any{"seed": seed, "cases": cases, "encode": encCases, "generated": generated})
 }
