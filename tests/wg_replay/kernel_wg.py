@@ -514,9 +514,16 @@ def bulk(s, direction, n):
     t0 = time.monotonic()
     want = pattern(n)
     if direction == "up":
-        s.sendall(f"up {n}\n".encode())
-        for c in pattern_chunks(n):
-            s.sendall(c)
+        # A wg that dies mid-transfer (OOM) leaves a silent tunnel: no RST,
+        # so a send without a timeout would block forever.
+        s.settimeout(30)
+        try:
+            s.sendall(f"up {n}\n".encode())
+            for c in pattern_chunks(n):
+                s.sendall(c)
+        except OSError:
+            return False, time.monotonic() - t0
+        s.settimeout(None)
         got, _end = read_end(s, 120, idle=0, limit=80)
         while b"\n" not in got:
             more, end = read_end(s, 30, limit=80)

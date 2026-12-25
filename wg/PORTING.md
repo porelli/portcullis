@@ -3168,7 +3168,9 @@ per case and side.
   reachability surface of both roles (every TCP port, a UDP sample, ICMP,
   other addresses, IPv6), `peer_sync` (an unchanged peer keeps its session
   and open connection across a reload, an address change, a removed
-  peer's connection closed by the recheck, its next packet dropped),
+  peer's next handshake dropped; its already-open connection stays open
+  for at least the 4 s held step on both sides — Rust matches Go, recorded
+  and compared, not asserted as a cut),
   `roaming`, `mtu_people` (the MSS, 1 MiB up and down per client kind),
   `dns` (vpn-client and raw UDP / TCP queries, the upstream's queries),
   `http80`, `handoff443` (the PROXY header Traefik gets: the tunnel
@@ -3220,13 +3222,19 @@ the edge to the fake Traefik with the kernel client. Floors: Rust bulk ≥
 50 % of Go's each way, Rust p99 ≤ 2 × Go's, `oom_kill` 0, every one of the
 1024 edge connections admitted when Go admits them. The step summary and
 `wg-replay-perf.json` carry the run's table; the CI run's numbers go here
-once the controller has run the job. When Go itself is OOM-killed or dies,
-every floor Go has no value for is `no_baseline` (`go_failed: <why>`),
-neither a pass nor a miss; the exit code then rests on the floors with a
-baseline and the Rust absolutes (oom_kill 0, all 1024 edge connections).
+once the controller has run the job. When Go itself dies after it started
+and handshook (OOM-killed, or gone), every floor Go has no value for is
+`no_baseline` (`go_failed: <why>`), neither a pass nor a miss; the exit
+code then rests on the floors with a baseline and the Rust absolutes,
+which always count: alive, no error, oom_kill 0, all 1024 edge
+connections, every bulk run (1 and 8 streams) sha256-verified, the 100
+requests without a failure and a p99, all 20 fresh-key handshakes,
+startup / idle / peak RSS measured. A Go that never started or never
+handshook is a broken harness: exit 2, no measurement.
 
 Local, Docker Desktop arm64 (a VM), **not the reference**; two runs, ranges
-(2026-12-24, before the governor):
+(2026-12-24, before the governor). To be replaced by CI run <id> (the
+wg-replay job's table, with its run id).
 
 | metric | Go | Rust |
 |---|---|---|

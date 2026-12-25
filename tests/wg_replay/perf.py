@@ -29,11 +29,15 @@ $GITHUB_STEP_SUMMARY):
 
 Floors (exit 1 on a miss, with the numbers): Rust bulk ≥ 50 % of Go's in
 each direction, Rust p99 ≤ 2 × Go's, oom_kill 0 on both, Rust admits as
-many edge connections as Go; absolutes: Rust alive, oom_kill 0, all 1024
-edge connections admitted. When Go itself is OOM-killed / dies / errs, a
-relative floor Go has no value for is `no_baseline` with `go_failed: <why>`
-(neither a pass nor a miss); the exit code then rests on the floors that
-have a baseline and on the Rust absolutes.
+many edge connections as Go; Rust absolutes (always): alive, no error,
+oom_kill 0, all 1024 edge connections admitted, every bulk run verified,
+the requests without a failure and a p99, every fresh-key handshake,
+startup / idle / peak RSS measured. When Go dies after it started and
+handshook (OOM-killed or gone), a relative floor Go has no value for is
+`no_baseline` with `go_failed: <why>` (neither a pass nor a miss); the
+exit code then rests on the floors that have a baseline and on the Rust
+absolutes. A Go that never started or never handshook is a broken
+harness: exit 2. After a side's wg dies its remaining phases are skipped.
 
     perf.py --go docker:IMAGE --rust docker:IMAGE --peer BIN
             [--kernel-mode netns|docker ...] [--memory 128m] --out F
@@ -159,16 +163,20 @@ def mbps(n, secs):
 
 
 def measure(name, target, ctx):
+    """One side's run. A phase runs only while wg is alive: after a death
+    the rest is skipped (recorded in m["skipped"]) and the stats kept."""
     case = perf_case()
     ctx.keys.priv(40)
     for k in HS_KEYS:
         ctx.keys.priv(k)
     side = R.Side(name, target, case, ctx)
     m = {"side": name, "image_bytes": image_size(target)}
+    started = False
     try:
         if not side.start():
             m["error"] = "did not start: " + " | ".join(side.wg.lines[-4:] if side.wg else [])
             return m
+        started = True
         m["startup_s"] = side.ready_s
         time.sleep(3)
         m["idle_rss"] = side.wg.stats().get("memory_current")
@@ -176,57 +184,85 @@ def measure(name, target, ctx):
         if not box.op({"op": "handshake", "poke": sc.PEOPLE_IP, "wait_ms": 15000}).get("handshake"):
             m["error"] = "no handshake: " + " | ".join(side.wg.lines[-4:])
             return m
+        m["handshake"] = True
         dst = sc.PEOPLE_IP + ":443"
-        c0 = side.wg.stats()
-        up = box.op({"op": "bulk", "dst": dst, "dir": "up", "bytes": BULK})
-        down = box.op({"op": "bulk", "dst": dst, "dir": "down", "bytes": BULK})
-        c1 = side.wg.stats()
-        ctx.traefik.take()
-        m["bulk_up_ok"], m["bulk_down_ok"] = bool(up.get("ok")), bool(down.get("ok"))
-        m["bulk_up_mbps"] = mbps(BULK, up.get("secs")) if up.get("ok") else 0.0
-        m["bulk_down_mbps"] = mbps(BULK, down.get("secs")) if down.get("ok") else 0.0
-        if "user_usec" in c0 and "user_usec" in c1:
-            m["cpu_s"] = round((c1["user_usec"] + c1["system_usec"] - c0["user_usec"] - c0["system_usec"]) / 1e6, 3)
-        b8 = box.op({"op": "bulk_streams", "dst": dst, "dir": "down", "bytes": STREAM_BYTES, "streams": STREAMS})
-        m["bulk8_ok"] = bool(b8.get("ok"))
-        m["bulk8_down_mbps"] = mbps(b8.get("bytes", 0), b8.get("secs")) if b8.get("ok") else 0.0
-        ctx.traefik.take()
-        rr = box.op({"op": "rr", "dst": dst, "n": RR_N})
-        lat = rr.get("latencies_ms") or []
-        m["rr_fails"] = rr.get("fails")
-        m["rr_p50_ms"], m["rr_p99_ms"] = pct(lat, 50), pct(lat, 99)
-        ctx.traefik.take()
-        m["hs_per_s"], m["hs_done"] = hs_rate(box, ctx)
-        want = EDGE_USERS * EDGE_DEVICES * EDGE_PER_DEVICE
-        m["edge_admitted"], socks = hold_edge(want)
-        time.sleep(1)
-        m["edge_rss"] = side.wg.stats().get("memory_current")
-        for s in socks:
-            s.close()
-        time.sleep(1)
-        ctx.traefik.take()
-        st = side.wg.stats()
-        m["peak_rss"] = st.get("memory_peak")
-        m["oom_kill"] = st.get("oom_kill", 0 if st.get("source") == "cgroup" else None)
-        m["alive"] = side.wg.alive()
-        m["stats_source"] = st.get("source")
+
+        def bulk():
+            c0 = side.wg.stats()
+            up = box.op({"op": "bulk", "dst": dst, "dir": "up", "bytes": BULK})
+            m["bulk_up_ok"] = bool(up.get("ok"))
+            m["bulk_up_mbps"] = mbps(BULK, up.get("secs")) if up.get("ok") else 0.0
+            if not side.wg.alive():
+                return
+            down = box.op({"op": "bulk", "dst": dst, "dir": "down", "bytes": BULK})
+            c1 = side.wg.stats()
+            m["bulk_down_ok"] = bool(down.get("ok"))
+            m["bulk_down_mbps"] = mbps(BULK, down.get("secs")) if down.get("ok") else 0.0
+            if "user_usec" in c0 and "user_usec" in c1 and not c1.get("gone"):
+                m["cpu_s"] = round((c1["user_usec"] + c1["system_usec"] - c0["user_usec"] - c0["system_usec"]) / 1e6,
+                                   3)
+
+        def bulk8():
+            b8 = box.op({"op": "bulk_streams", "dst": dst, "dir": "down", "bytes": STREAM_BYTES, "streams": STREAMS})
+            m["bulk8_ok"] = bool(b8.get("ok"))
+            m["bulk8_down_mbps"] = mbps(b8.get("bytes", 0), b8.get("secs")) if b8.get("ok") else 0.0
+
+        def rr():
+            r = box.op({"op": "rr", "dst": dst, "n": RR_N})
+            lat = r.get("latencies_ms") or []
+            m["rr_fails"] = r.get("fails")
+            m["rr_p50_ms"], m["rr_p99_ms"] = pct(lat, 50), pct(lat, 99)
+
+        def hs():
+            m["hs_per_s"], m["hs_done"] = hs_rate(box, ctx)
+
+        def edge():
+            want = EDGE_USERS * EDGE_DEVICES * EDGE_PER_DEVICE
+            m["edge_admitted"], socks = hold_edge(want)
+            time.sleep(1)
+            m["edge_rss"] = side.wg.stats().get("memory_current")
+            for s in socks:
+                s.close()
+            time.sleep(1)
+
+        phases = [("bulk", bulk), ("bulk8", bulk8), ("rr", rr), ("hs", hs), ("edge", edge)]
+        for i, (pname, fn) in enumerate(phases):
+            if not side.wg.alive():
+                m["skipped"] = [n for n, _ in phases[i:]]
+                break
+            fn()
+            ctx.traefik.take()
     finally:
+        if started:
+            st = side.wg.stats()
+            m["peak_rss"] = st.get("memory_peak")
+            m["oom_kill"] = st.get("oom_kill", 0 if st.get("source") == "cgroup" else None)
+            m["alive"] = side.wg.alive()
+            m["stats_source"] = st.get("source")
         code, lines, _status = side.stop()
         m["exit"] = code
         m["log_lines"] = len(lines)
     return m
 
 
+def harness_broken(m):
+    """A side that never started or never handshook is a broken harness
+    (exit 2), not a measurement: the reason, or None."""
+    if m.get("startup_s") is None or not m.get("handshake"):
+        return f"{m.get('side', '?')}: {m.get('error') or 'never started / handshook'}"
+    return None
+
+
 def go_failure(go):
-    """Why Go's run gave no complete baseline (OOM-killed, died, or an
-    error), or None."""
+    """Why Go's run gave no complete baseline, or None. Only a real death
+    counts: Go started and handshook, then was OOM-killed or died."""
+    if harness_broken(go):
+        return None
     why = []
     if go.get("oom_kill"):
         why.append(f"oom_kill {go['oom_kill']} at the memory limit")
     if go.get("alive") is False:
         why.append(f"wg died (exit {go.get('exit')})")
-    if go.get("error"):
-        why.append(go["error"])
     return "; ".join(why) or None
 
 
@@ -276,7 +312,17 @@ def evaluate(go, rust):
             ("rust_alive", rust.get("alive") is not False, f"rust alive {rust.get('alive')}"),
             ("rust_no_error", not rust.get("error"), f"rust: {rust.get('error')}"),
             ("rust_edge_admitted", (rust.get("edge_admitted") or 0) >= want,
-             f"rust {rust.get('edge_admitted')} of {want}")):
+             f"rust {rust.get('edge_admitted')} of {want}"),
+            ("rust_bulk_up_ok", rust.get("bulk_up_ok") is True, f"rust bulk up verified {rust.get('bulk_up_ok')}"),
+            ("rust_bulk_down_ok", rust.get("bulk_down_ok") is True,
+             f"rust bulk down verified {rust.get('bulk_down_ok')}"),
+            ("rust_bulk8_ok", rust.get("bulk8_ok") is True, f"rust 8 streams verified {rust.get('bulk8_ok')}"),
+            ("rust_rr", rust.get("rr_fails") == 0 and rust.get("rr_p99_ms") is not None,
+             f"rust rr fails {rust.get('rr_fails')}, p99 {rust.get('rr_p99_ms')}"),
+            ("rust_handshakes", rust.get("hs_done") == len(HS_KEYS),
+             f"rust handshakes {rust.get('hs_done')} of {len(HS_KEYS)}"),
+            ("rust_measured", all(rust.get(k) is not None for k in ("startup_s", "idle_rss", "peak_rss")),
+             f"rust startup {rust.get('startup_s')}, idle {rust.get('idle_rss')}, peak {rust.get('peak_rss')}")):
         out.append({"floor": name, "status": "pass" if ok else "miss", "detail": detail})
     return out
 
@@ -353,8 +399,9 @@ def main(argv=None):
     results = evaluate(go, rust)
     miss = floors(go, rust)
     nob = [x for x in results if x["status"] == "no_baseline"]
+    broken = harness_broken(go)
     doc = {"run_id": args.run_id, "memory": args.memory, "floors": FLOORS, "go": go, "rust": rust,
-           "results": results, "misses": miss, "go_failed": go_failure(go)}
+           "results": results, "misses": miss, "go_failed": go_failure(go), "harness_broken": broken}
     secrets = R.Secrets(R.secret_raws(ctx.keys))
     text = json.dumps(doc, indent=1, sort_keys=True)
     if secrets.hits(text):
@@ -362,6 +409,8 @@ def main(argv=None):
         return 2
     Path(args.out).write_text(text + "\n")
     md = table(go, rust, args.run_id, args.memory)
+    if broken:
+        md += f"\nHarness broken (exit 2, no measurement): {broken}\n"
     md += ("\nFloor: **held**\n" if not miss else "\nFloor: **MISSED** (STOP, report to the controller):\n"
            + "".join(f"- {x}\n" for x in miss))
     if nob:
@@ -371,6 +420,8 @@ def main(argv=None):
     if args.summary:
         with open(args.summary, "a") as f:
             f.write(md)
+    if broken:
+        return 2
     return 0 if not miss else 1
 
 

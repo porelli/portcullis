@@ -8,8 +8,10 @@ performance floor. Stdlib unittest, no WireGuard, no root:
 
     python3 tests/wg_replay/test_replay.py
 """
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 import socket
@@ -59,6 +61,31 @@ class Compare(unittest.TestCase):
         pins = [{"class": "x", "case": ".*", "step": ".*", "components": list(R.COMPONENTS), "_used": 0}]
         self.assertEqual(R.compare("c", go, rust, pins)["kind"], "CRITICAL")
         self.assertEqual(pins[0]["_used"], 0)
+
+    def test_rust_rst_go_silent_is_critical(self):
+        """A TCP RST is an answer: Rust refusing where Go stays silent tells
+        the client the address is there."""
+        go = rec(do="tcp", outcome={"connect": "no_answer", "end": "no_answer", "recv": ""})
+        for out in ({"connect": "refused", "end": "refused", "recv": ""},
+                    {"connect": "connected", "end": "rst", "recv": ""}):
+            with self.subTest(out=out):
+                f = R.compare("spoofing", go, rec(do="tcp", outcome=dict(out)), [])
+                self.assertEqual(f["kind"], "CRITICAL")
+                self.assertIn("tcp_rst", f["why"])
+
+    def test_spoof_positive_control(self):
+        """A spoof step whose source bind failed sent nothing: never a pass."""
+        case = sc.spoofing()
+        spoof = [st["name"] for st in case["steps"] if st.get("src")]
+        self.assertGreaterEqual(len(spoof), 18)
+        ok = [rec(name=n, do="tcp", outcome={"connect": "no_answer", "end": "no_answer"}) for n in spoof]
+        self.assertEqual(R.control_problems(case, ok), [])
+        bad = copy.deepcopy(ok)
+        bad[0]["outcome"] = {"connect": "bind_failed", "end": "bind_failed"}
+        self.assertEqual(len(R.control_problems(case, bad)), 1)
+        # A step without a spoofed source isn't held to it.
+        own = [rec(name="own_source", do="tcp", outcome={"connect": "bind_failed"})]
+        self.assertEqual(R.control_problems(case, own), [])
 
     def test_rust_handshake_go_silent_is_critical(self):
         f = R.compare("handshake", rec(do="handshake", outcome={"handshake": False}),
@@ -326,7 +353,8 @@ class FakeTraefik(unittest.TestCase):
 
 class Floor(unittest.TestCase):
     GO = {"bulk_up_mbps": 100.0, "bulk_down_mbps": 120.0, "rr_p99_ms": 4.0, "oom_kill": 0, "alive": True,
-          "edge_admitted": 1024}
+          "edge_admitted": 1024, "bulk_up_ok": True, "bulk_down_ok": True, "bulk8_ok": True, "rr_fails": 0,
+          "hs_done": 20, "startup_s": 0.1, "idle_rss": 4 << 20, "peak_rss": 17 << 20, "handshake": True}
 
     def test_holds(self):
         rust = dict(self.GO, bulk_up_mbps=50.0, bulk_down_mbps=61.0, rr_p99_ms=8.0)
@@ -346,7 +374,7 @@ class Floor(unittest.TestCase):
     # The local Docker Desktop shape: Go OOM-killed during bulk down.
     GO_DEAD = {"bulk_up_mbps": 390.0, "bulk_up_ok": True, "bulk_down_mbps": 0.0, "bulk_down_ok": False,
                "rr_p99_ms": None, "rr_fails": 100, "oom_kill": 1, "alive": False, "exit": 137,
-               "edge_admitted": 0}
+               "edge_admitted": 0, "startup_s": 0.08, "handshake": True, "idle_rss": 17 << 20}
 
     def by_floor(self, go, rust):
         return {x["floor"]: x for x in perf.evaluate(go, rust)}
@@ -372,9 +400,47 @@ class Floor(unittest.TestCase):
         self.assertTrue(perf.floors(self.GO_DEAD, dict(ok, alive=False)))
         self.assertTrue(perf.floors(self.GO_DEAD, dict(ok, error="no handshake")))
 
+    def test_go_dead_rust_run_absolutes(self):
+        """I1: whatever Go did, every Rust phase must have run and verified."""
+        ok = dict(self.GO, bulk_up_mbps=200.0, rr_p99_ms=0.6)
+        self.assertEqual(perf.floors(self.GO_DEAD, ok), [])
+        bad = {"bulk_up_ok": False, "bulk_down_ok": False, "bulk8_ok": False, "rr_fails": 3,
+               "rr_p99_ms": None, "hs_done": 19, "startup_s": None, "idle_rss": None, "peak_rss": None}
+        for k, v in bad.items():
+            with self.subTest(k=k):
+                self.assertTrue(perf.floors(self.GO_DEAD, dict(ok, **{k: v})), k)
+                missing = dict(ok)
+                del missing[k]
+                self.assertTrue(perf.floors(self.GO_DEAD, missing), k + " absent")
+
+    def test_harness_broken(self):
+        """I2: only a Go that started and handshook, then died, is a real
+        death (no_baseline); a Go that never started or never handshook is a
+        broken harness (exit 2), never no_baseline."""
+        self.assertIsNone(perf.harness_broken(self.GO_DEAD))
+        self.assertIsNone(perf.harness_broken(self.GO))
+        nostart = {"side": "go", "error": "did not start: x", "alive": False, "oom_kill": 0}
+        nohs = {"side": "go", "error": "no handshake: x", "startup_s": 0.1, "alive": True, "oom_kill": 0}
+        self.assertTrue(perf.harness_broken(nostart))
+        self.assertTrue(perf.harness_broken(nohs))
+        self.assertIsNone(perf.go_failure(nostart))
+        self.assertIsNone(perf.go_failure(nohs))
+        # An OOM kill before the handshake is still a broken run, not a baseline gap.
+        self.assertTrue(perf.harness_broken(dict(nohs, oom_kill=1, alive=False)))
+
+    def test_started_at(self):
+        self.assertAlmostEqual(R.parse_started_at("2026-12-25T02:44:02.123456789Z"), 1798166642.123456789, places=5)
+        self.assertEqual(R.parse_started_at("2026-12-25T02:44:02Z"), 1798166642.0)
+        self.assertIsNone(R.parse_started_at("0001-01-01T00:00:00Z"))
+        self.assertIsNone(R.parse_started_at(""))
+
     def test_never_raised(self):
         self.assertEqual(perf.main(["--go", "x", "--rust", "y", "--peer", "z", "--out", "/dev/null",
                                     "--memory", "256m"]), 2)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(R.main(["--go", "x", "--rust", "y", "--peer", "z", "--vpn-client", "v",
+                                     "--memory", "256m"]), 2)
+        self.assertIn("never raised", err.getvalue())
 
     def test_table_and_percentiles(self):
         md = perf.table(self.GO, self.GO, "123", "128m")

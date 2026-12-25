@@ -26,6 +26,7 @@
 # root. The EXIT trap reads only globals (a `local` is gone by then).
 set -euo pipefail
 tmp="${RUNNER_TEMP:?}"
+ROOT="$(pwd -P)"
 NET_STATE="$tmp/wg-replay-net.state"
 GO_IMAGE="portcullis-wg:replay-go"
 RUST_IMAGE="portcullis-wg:replay-rust"
@@ -53,7 +54,9 @@ build() {
 }
 
 net_down() {
-  sudo python3 -I tests/wg_diff/net.py down "$NET_STATE" || true
+  # Leftover wg containers of an interrupted run (their names: wgr-<tag>-<pid>).
+  docker ps -aq --filter name='^wgr-' | xargs -r docker rm -f >/dev/null || true
+  sudo python3 -I "$ROOT/tests/wg_diff/net.py" down "$NET_STATE" || true
   for ns in $(sudo ip netns list 2>/dev/null | awk '/^wgr[0-9]/ {print $1}'); do
     sudo ip netns del "$ns" || true
   done
@@ -64,8 +67,9 @@ run() {
   export_file="$tmp/wg-replay-export.json"
   command -v wg >/dev/null || { echo "::error::wireguard-tools isn't installed"; exit 1; }
   sudo modprobe wireguard
-  sudo python3 -I tests/wg_diff/net.py up "$NET_STATE"
+  # The trap first: a net.py up that fails halfway still gets torn down.
   trap net_down EXIT
+  sudo python3 -I "$ROOT/tests/wg_diff/net.py" up "$NET_STATE"
 
   python3 -I tests/wg_replay/test_replay.py
   python3 -I tests/wg_replay/run.py --go "docker:$GO_IMAGE" --rust "docker:$RUST_IMAGE" \

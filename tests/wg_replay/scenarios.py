@@ -216,8 +216,10 @@ def reachability_link():
 def peer_sync():
     """An unchanged peer keeps its session (and its open connection) across
     a vpn.json reload; an address change keeps the session; a removed
-    peer's next packet is dropped and its open connection is closed by the
-    edge's recheck."""
+    peer's next handshake is dropped. Observed on both Go and Rust: the
+    removed peer's already-open connection stays open for at least the
+    4 s held step (it is not cut at the reload); the replay records that
+    and compares it, it doesn't assert a cut."""
     clients = [client("k_same", "kernel", 40, "10.213.0.5"),
                client("k_move", "kernel", 41, "10.213.0.6"),
                client("k_gone", "kernel", 42, "10.213.0.7")]

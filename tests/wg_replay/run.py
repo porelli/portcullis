@@ -63,6 +63,7 @@ Linux, the addresses of tests/wg_diff/net.py (`net.py up` first), stdlib.
 """
 import argparse
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -339,6 +340,17 @@ def wg_env(profile, work):
     return env
 
 
+def parse_started_at(v):
+    """docker's RFC 3339 time with nanoseconds ("…T02:44:02.123456789Z")
+    as epoch seconds, or None."""
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z", v or "")
+    if not m or v.startswith("0001-"):
+        return None
+    base = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    frac = float("0." + m.group(2)) if m.group(2) else 0.0
+    return base.timestamp() + frac
+
+
 class WG:
     """One `wg run`: a binary as a plain process, or `docker:<image>` in a
     `--rm` container (`--memory`, `--cap-drop ALL`, read-only, no-new-
@@ -349,7 +361,6 @@ class WG:
         self.target, self.env, self.work, self.opts = target, env, work, opts
         self.lines, self.raw, self.lock = [], bytearray(), threading.Lock()
         self.name = f"wgr-{tag}-{os.getpid()}"
-        self.t0 = time.monotonic()
         self.cg = None
         self.ooms, self.events, self.last = 0, None, {}
         if target.startswith("docker:"):
@@ -376,6 +387,9 @@ class WG:
             threading.Thread(target=self._oom_events, daemon=True).start()
             time.sleep(0.3)
             subprocess.run(argv, check=True, stdout=subprocess.DEVNULL)
+            # Startup is measured from the container's start (docker run -d
+            # returns once it runs), not the engine's create work.
+            self.t0 = time.monotonic()
             self.waiter = subprocess.Popen(["docker", "wait", self.name], stdout=subprocess.PIPE,
                                            stderr=subprocess.DEVNULL)
             self.logp = subprocess.Popen(["docker", "logs", "-f", self.name], stdout=subprocess.PIPE,
@@ -387,6 +401,7 @@ class WG:
             full.update(env)
             self.p = subprocess.Popen([target, "run"], env=full, cwd=work, stdin=subprocess.DEVNULL,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.t0 = time.monotonic()
             streams = (self.p.stdout, self.p.stderr)
         for f in streams:
             threading.Thread(target=self._read, args=(f,), daemon=True).start()
@@ -396,6 +411,15 @@ class WG:
             with self.lock:
                 self.raw += line
                 self.lines.append(line.decode("utf-8", "replace").rstrip("\n"))
+
+    def started_at(self):
+        """A container's State.StartedAt as epoch seconds (None for a plain
+        process or when unreadable)."""
+        if self.p is not None:
+            return None
+        r = subprocess.run(["docker", "inspect", "-f", "{{.State.StartedAt}}", self.name], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
+        return parse_started_at(r.stdout.decode().strip())
 
     def _oom_events(self):
         for line in iter(self.events.stdout.readline, b""):
@@ -806,6 +830,15 @@ class Side:
                 return False
             time.sleep(0.02)
         self.ready_s = round(time.monotonic() - self.wg.t0, 3)
+        # A container: from the engine's start of the process to the first
+        # status.json write (the engine's create work and docker run's own
+        # return aren't wg's startup).
+        started = self.wg.started_at()
+        if started is not None:
+            try:
+                self.ready_s = round(max(0.0, f.stat().st_mtime - started), 3)
+            except OSError:
+                pass
         time.sleep(0.5)
         n = 0
         for c in self.case["clients"]:
@@ -1096,6 +1129,10 @@ def allows(rec):
         a.add("handshake")
     if o.get("connect") == "connected":
         a.add("connected")
+    # A TCP RST is an answer (the address is there): refused, or a reset end.
+    # An accepted connection answers at least as much, so it implies it.
+    if o.get("connect") in ("refused", "connected") or (rec["do"] == "tcp" and o.get("end") == "rst"):
+        a.add("tcp_rst")
     if o.get("recv") or o.get("recv_len"):
         a.add("answered")
     if o.get("replies"):
@@ -1278,6 +1315,15 @@ def preflight(args):
     return bad
 
 
+def control_problems(case, results):
+    """Positive controls: a step sending from another source address must
+    really have sent from it (a bind that failed sent nothing, so its
+    silence proves nothing about wg)."""
+    src_steps = {st["name"] for st in case["steps"] if st.get("src")}
+    return [f"{case['name']}: {r['name']}: the source address couldn't be bound"
+            for r in results if r["name"] in src_steps and (r.get("outcome") or {}).get("connect") == "bind_failed"]
+
+
 def run_case(case, ctx, targets, secrets, scan):
     """Both sides of one case: (go results, rust results) or raises."""
     out = {}
@@ -1298,6 +1344,9 @@ def run_case(case, ctx, targets, secrets, scan):
         scan.append((f"{name} {case['name']} status.json", status))
         if err:
             raise ReplayError(f"{case['name']}: {name}: {err}")
+        bad = control_problems(case, s.results)
+        if bad:
+            raise ReplayError(f"{name}: " + "; ".join(bad))
         out[name] = {"results": s.results, "exit": code, "flood": getattr(s, "flood_counts", None)}
     return out
 
@@ -1331,6 +1380,9 @@ def main(argv=None):
     ap.add_argument("--work-volume", help="a named volume mounted at --work (its mountpoint here) in every "
                                           "container (local runs)")
     args = ap.parse_args(argv)
+    if args.memory != "128m":
+        print("run.py: the limit is 128m (ruling Q2 overridden); never raised", file=sys.stderr)
+        return 2
 
     cases = sc.cases()
     bad = sc.validate(cases) + preflight(args)
