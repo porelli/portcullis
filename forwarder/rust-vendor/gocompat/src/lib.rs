@@ -8,9 +8,27 @@
 
 #![forbid(unsafe_code)]
 
+pub mod base64;
+pub mod gotime;
+pub mod html;
+pub mod http;
+pub mod json;
 pub mod log;
 pub mod net;
 pub mod netip;
+pub mod pem;
 pub mod proxyproto;
+pub mod proxyproto_read;
+pub mod regexp;
+#[cfg(feature = "ssh")]
+pub mod ssh;
 pub mod strconv;
+pub mod strings;
+pub mod subtle;
 pub mod syscall;
+pub mod unicode;
+pub mod unicode_tables;
+pub mod url;
+pub mod utf8;
+#[cfg(feature = "x509")]
+pub mod x509;

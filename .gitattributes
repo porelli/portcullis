@@ -1,3 +1,5 @@
+# The fixed export of the enroll differential harness (gzip): never diffed or merged as text.
+enroll/tests/fixed/diff_fixed.json.gz binary
 scripts/check-shared-css.sh -text
 scripts/copy-shared-css.sh -text
 keycloak/themes/portcullis/login/resources/css/portcullis-*.css -text

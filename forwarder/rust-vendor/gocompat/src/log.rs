@@ -1,6 +1,105 @@
 //! log — Go's log.Printf formatting (UTC timestamps, newline handling).
 
+use std::io::Write;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+type Output = Box<dyn Write + Send>;
+
+/// The standard logger's writer (Go `log.SetOutput`); None = stderr.
+static OUTPUT: Mutex<Option<Output>> = Mutex::new(None);
+
+/// Go `log.SetOutput(w)`: every later [`printf`] goes to `w`; None puts
+/// stderr back.
+pub fn set_output(w: Option<Output>) {
+    if let Ok(mut o) = OUTPUT.lock() {
+        *o = w;
+    }
+}
+
+/// Go `log.Printf` / `log.Print` with the standard flags: one write of
+/// [`line`] at the current time (write errors are ignored, as Go's are).
+pub fn printf(msg: &str) {
+    let l = line(SystemTime::now(), msg);
+    let mut guard = match OUTPUT.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    match guard.as_mut() {
+        Some(w) => {
+            let _ = w.write_all(l.as_bytes());
+            let _ = w.flush();
+        }
+        None => {
+            let _ = std::io::stderr().write_all(l.as_bytes());
+        }
+    }
+}
+
+/// [`printf`] for a message that is Go bytes (a Go string may hold
+/// invalid UTF-8; Go's log writes it as is).
+pub fn printf_bytes(msg: &[u8]) {
+    let l = line_bytes(SystemTime::now(), msg);
+    let mut guard = match OUTPUT.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    match guard.as_mut() {
+        Some(w) => {
+            let _ = w.write_all(&l);
+            let _ = w.flush();
+        }
+        None => {
+            let _ = std::io::stderr().write_all(&l);
+        }
+    }
+}
+
+/// [`line`] over bytes.
+pub fn line_bytes(t: SystemTime, msg: &[u8]) -> Vec<u8> {
+    let mut out = line(t, "").into_bytes();
+    // line(t, "") is the prefix and '\n'.
+    out.pop();
+    out.extend_from_slice(msg);
+    if msg.last() != Some(&b'\n') {
+        out.push(b'\n');
+    }
+    out
+}
+
+/// Go `t.UTC().Format(http.TimeFormat)` ("Mon, 02 Jan 2006 15:04:05 GMT").
+pub fn http_date(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let days = secs.checked_div(86_400).unwrap_or(0);
+    let rem = secs.checked_rem(86_400).unwrap_or(0);
+    let hour = rem.checked_div(3_600).unwrap_or(0);
+    let minute = rem
+        .checked_rem(3_600)
+        .and_then(|r| r.checked_div(60))
+        .unwrap_or(0);
+    let second = rem.checked_rem(60).unwrap_or(0);
+    let (year, month, day) = civil_from_days(i64::try_from(days).unwrap_or(i64::MAX));
+    // 1970-01-01 was a Thursday.
+    const WDAY: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MON: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let wd = days
+        .checked_rem(7)
+        .and_then(|i| WDAY.get(usize::try_from(i).ok()?))
+        .copied()
+        .unwrap_or("Thu");
+    let mn = usize::try_from(month)
+        .ok()
+        .and_then(|m| m.checked_sub(1))
+        .and_then(|i| MON.get(i))
+        .copied()
+        .unwrap_or("Jan");
+    format!("{wd}, {day:02} {mn} {year:04} {hour:02}:{minute:02}:{second:02} GMT")
+}
 
 /// line formats a log line with Go's log.LstdFlags format: "2006/01/02 15:04:05 " prefix (UTC),
 /// appending '\n' unless msg already ends with one.

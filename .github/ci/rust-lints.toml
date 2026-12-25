@@ -1,5 +1,5 @@
-# The shared security lints of every Rust crate in this repo (group-gate
-# today; enroll, wg and mcp-gate when ported). Each crate's Cargo.toml
+# The shared security lints of every Rust crate in this repo (group-gate,
+# forwarder, enroll; wg and mcp-gate when ported). Each crate's Cargo.toml
 # carries this exact [lints] table (Cargo has no lint inheritance without a
 # workspace, and each crate builds alone in its own image):
 # `.github/ci/rust-hardening.sh lints <crate-dir>` fails on any difference.

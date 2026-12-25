@@ -1386,7 +1386,8 @@ services:
     build:
       context: ./enroll
     <<: *hardening
-    # USER 10002 in enroll/Dockerfile; secrets/enroll is group 10002, 0750/0640.
+    # USER 10002 in enroll/Dockerfile (the Rust binary in scratch: nothing
+    # but `enroll …` is ever exec'd into it); secrets/enroll is group 10002, 0750/0640.
     read_only: true
     environment:
       # Extra groups treated as administrators (no invites via the API); same value as the hub.
@@ -1410,8 +1411,10 @@ services:
       KEYCLOAK_URL: http://keycloak:8080
     networks:
       - portcullis
+    # The image is the Rust binary alone (scratch: no wget, no shell): its
+    # own probe, GET http://127.0.0.1:8443/healthz, 3 s, exit 0 on 200.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8443/healthz"]
+      test: ["CMD", "/usr/local/bin/enroll", "healthcheck"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1420,7 +1423,7 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: portcullis
-      # One-time invite links (enroll/invite.go): public, no forward-auth
+      # One-time invite links (enroll/src/invite/): public, no forward-auth
       # (the user has no passkey yet). The only router on enroll.<domain>
       # (contract §5 "Core routers"): any other path there gets Traefik's
       # 404. Only /invite/* reaches enroll this way; the token / JWKS
@@ -1436,7 +1439,7 @@ services:
     volumes:
       - ./secrets/enroll:/run/secrets/portcullis-enroll:ro
       # Core-console groups (auth, hub, directory, ... entries): the Hub's
-      # invite API refuses their members like lldap_admin's (enroll/invite.go).
+      # invite API refuses their members like lldap_admin's (enroll/src/invite/).
       - ./group-gate/group-gate-map.conf:/etc/group-gate/map.conf:ro
     depends_on:
       vault:

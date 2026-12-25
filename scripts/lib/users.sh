@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 #
-# Users: one-time invite links (`portcullis invite`, enroll/invite.go), the
+# Users: one-time invite links (`portcullis invite`, enroll/src/invite/), the
 # Hub's LLDAP service account (integration contract §9.1) and the secret
 # files of both.
 #
@@ -283,7 +283,7 @@ lldap_service_account() {
 }
 
 # invite_create <user> [ttl] [landing] — prints the one-time setup link
-# (JSON from `enroll invite`, see enroll/invite.go).
+# (JSON from `enroll invite`, see enroll/src/invite/mod.rs).
 invite_create() {
   local user="$1" ttl="${2:-}" landing="${3:-}" out
   local -a args=("$user")

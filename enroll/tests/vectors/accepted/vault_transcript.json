@@ -1,0 +1,46 @@
+{
+  "about": "Recorded differences of vault_transcript.json (proof bar B). go_allows false: both Go and Rust fail, only the error text differs (a deny-side class). tests/vault.rs::vault_accepted_differences runs each case against the recording server and checks Rust's result is exactly the \"rust\" text, Go's is the \"go\" text by construction (vault/api v1.23.0 response.go:52 ResponseError.URL = r.Request.URL.String(), the redirected request's URL with its password), the requests are exactly \"requests\" (net/http's: the redirect's userinfo becomes Basic auth on the re-sent request), the connection count, and that the marker RDSECRET is in no Rust result text. The Go oracle doesn't generate these cases, since Go's output would carry the marker. Hand-written; the Go vectors themselves are never edited.",
+  "cases": [
+    {
+      "name": "redirect_userinfo_then_403",
+      "go_allows": false,
+      "input": "read a; Vault answers 307 to http://u:RDSECRET@$HOSTPORT/v1/b, then 403 {\"errors\":[\"denied\"]}",
+      "addr": "http://$HOSTPORT",
+      "token": "s.enroll-fixture-token",
+      "path": "a",
+      "answers": [
+        {
+          "close": false,
+          "segments": [
+            {
+              "data": "485454502f312e31203330372054656d706f726172792052656469726563740d0a4c6f636174696f6e3a20687474703a2f2f753a52445345435245544024484f5354504f52542f76312f620d0a436f6e74656e742d4c656e6774683a20300d0a0d0a",
+              "delay_ms": 0
+            }
+          ]
+        },
+        {
+          "close": false,
+          "segments": [
+            {
+              "data": "485454502f312e312034303320466f7262696464656e0d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a436f6e74656e742d4c656e6774683a2032310d0a0d0a7b226572726f7273223a5b2264656e696564225d7d",
+              "delay_ms": 0
+            }
+          ]
+        }
+      ],
+      "requests": [
+        "GET /v1/a HTTP/1.1\r\nHost: $HOSTPORT\r\nUser-Agent: Go-http-client/1.1\r\nX-Vault-Request: true\r\nX-Vault-Token: s.enroll-fixture-token\r\nAccept-Encoding: gzip\r\n\r\n",
+        "GET /v1/b HTTP/1.1\r\nHost: $HOSTPORT\r\nUser-Agent: Go-http-client/1.1\r\nAuthorization: Basic dTpSRFNFQ1JFVA==\r\nX-Vault-Request: true\r\nX-Vault-Token: s.enroll-fixture-token\r\nAccept-Encoding: gzip\r\n\r\n"
+      ],
+      "connections": 1,
+      "status": 403,
+      "go": [
+        "Error making API request.\n\nURL: GET http://u:RDSECRET@$HOSTPORT/v1/b\nCode: 403. Errors:\n\n* denied"
+      ],
+      "rust": [
+        "Error making API request.\n\nURL: GET http://u:***@$HOSTPORT/v1/b\nCode: 403. Errors:\n\n* denied"
+      ],
+      "why": "Defence in depth after the start-up URL refusal: every text built from a Vault URL goes through vault::url_text (goclient::strip_password, Go's own stripPassword as net/http uses it in url.Error), so a password a redirect Location carries shows as *** where vault/api prints it. Both fail with the same status after the same requests; only the password in the text differs."
+    }
+  ]
+}

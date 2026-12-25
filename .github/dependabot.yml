@@ -94,7 +94,6 @@ updates:
   # wg unit tests and e2e-vpn gate the merge): one group moves them together.
   - package-ecosystem: gomod
     directories:
-      - /enroll
       - /domains
       - /mcp-gate
       - /tests/e2e/mcpclient
@@ -140,7 +139,7 @@ updates:
         versions: [">= 1.66.1"]
 
   # Rust dependencies (Cargo.toml, Cargo.lock). One group for all crates:
-  # group-gate, forwarder (later: wg, enroll). Not rust-shared/gocompat:
+  # group-gate, forwarder, enroll (later: wg). Not rust-shared/gocompat:
   # it has dev-dependencies only, and each crate holds a byte copy
   # (rust-vendor/gocompat, .github/ci/gocompat-copies.sh), so a bump there
   # is a hand re-vendor (rust-shared/gocompat/README.md).
@@ -158,6 +157,7 @@ updates:
       - /group-gate
       - /group-gate/fuzz
       - /forwarder
+      - /enroll
     allow:
       - dependency-type: "all"
     schedule:

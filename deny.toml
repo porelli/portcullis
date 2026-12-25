@@ -1,5 +1,5 @@
-# cargo-deny policy for every Rust crate in this repo (group-gate today;
-# enroll, wg and mcp-gate when they are ported). One file at the repo root,
+# cargo-deny policy for every Rust crate in this repo (group-gate,
+# forwarder, enroll; wg and mcp-gate when they are ported). One file at the repo root,
 # shared: CI runs `.github/ci/rust-hardening.sh deny <crate-dir>`, which calls
 # `cargo deny --manifest-path <crate-dir>/Cargo.toml --locked --config deny.toml
 # check` (and the same for <crate-dir>/fuzz when the crate has fuzz targets).
@@ -43,8 +43,8 @@ ignore = []
 # This repo has no LICENSE file of its own; its dependency rule (CLAUDE.md
 # "Dependencies") is permissive or weak-copyleft only: MIT / BSD / Apache-2.0
 # / MPL-2.0, plus the equivalent permissive ISC, Zlib and Unicode-3.0
-# (unicode-ident's data) and Apache-2.0's LLVM exception (rustix, linux-raw-
-# sys). Anything else, unknown or unlicensed, fails.
+# (unicode-ident's data), 0BSD (smoltcp, managed) and Apache-2.0's LLVM
+# exception (rustix, linux-raw-sys). Anything else, unknown or unlicensed, fails.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -55,6 +55,8 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
+    # OSI-approved and more permissive than MIT; needed by smoltcp 0.14.0 and managed 0.8.0.
+    "0BSD",
 ]
 confidence-threshold = 0.93
 # Shared by several crates: a license one crate doesn't use is fine.
