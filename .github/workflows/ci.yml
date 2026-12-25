@@ -829,12 +829,12 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('forwarder/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
-      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
-      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
-      # required tests prove they ran.
+      # --all-features: tests/x509.rs, tests/ssh.rs and tests/http_client.rs
+      # are feature-gated (`#![cfg(feature = …)]`) and compile to nothing
+      # without it; the required tests prove they ran.
       - name: Format check, Clippy, Tests (gocompat)
         env:
-          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       - name: Format check, Clippy, Tests (forwarder)
         # The start-up vectors' EACCES cases fail instead of skipping.
@@ -883,12 +883,12 @@ jobs:
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('enroll/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
       # The vendored copy carries no tests/: the canonical tests run here.
-      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
-      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
-      # required tests prove they ran.
+      # --all-features: tests/x509.rs, tests/ssh.rs and tests/http_client.rs
+      # are feature-gated (`#![cfg(feature = …)]`) and compile to nothing
+      # without it; the required tests prove they ran.
       - name: Format check, Clippy, Tests (gocompat)
         env:
-          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       # The tests replay tests/fixed/diff_fixed.json.gz (38 min locally,
       # waits, not CPU): the step's own budget, the job's above it.
@@ -1007,13 +1007,13 @@ jobs:
             ~/.cargo/git/db/
           key: cargo-${{ runner.os }}-${{ hashFiles('mcp-gate/Cargo.lock', 'rust-shared/gocompat/Cargo.lock') }}
       # The vendored copy carries no tests/: the canonical tests run here.
-      # --all-features: tests/x509.rs and tests/ssh.rs are feature-gated
-      # (`#![cfg(feature = …)]`) and compile to nothing without it; the
-      # required tests prove they ran.
+      # --all-features: tests/x509.rs, tests/ssh.rs and tests/http_client.rs
+      # are feature-gated (`#![cfg(feature = …)]`) and compile to nothing
+      # without it; the required tests prove they ran.
       - name: Format check, Clippy, Tests (gocompat)
         timeout-minutes: 15
         env:
-          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set
+          RUST_CHECK_REQUIRE_TESTS: x509_csr_vectors x509_cert_vectors authorized_key_vectors small_order_list_is_dalek_weak_set http_client_mcp_vectors
         run: bash .github/ci/rust-crate-check.sh rust-shared/gocompat --all-features
       # group-gate/SECURITY.md's hardening for mcp-gate: clippy -D warnings
       # (with clippy.toml's M26 disallowed methods), [lints] =
