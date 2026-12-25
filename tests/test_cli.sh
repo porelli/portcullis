@@ -2310,7 +2310,7 @@ allowed_parameters = {
 "allow_user_certificates"  = ["true"]
 "allow_host_certificates"  = ["false"]
 "allow_user_key_ids"       = ["true"]
-"allowed_users"            = ["s:*", "sp:*", "u:*", "up:*"]
+"allowed_users"            = ["", "s:*", "sp:*", "u:*", "up:*"]
 "allowed_extensions"       = ["permit-pty", "permit-pty,permit-port-forwarding",
 "permit-pty,permit-agent-forwarding",
 "permit-pty,permit-port-forwarding,permit-agent-forwarding"]

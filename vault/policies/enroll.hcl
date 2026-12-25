@@ -184,6 +184,9 @@ path "pki_node/crl/rotate" {
 #   - allowed_user_key_lengths: not pinnable (Vault compares the policy's
 #     numbers with the request's JSON numbers by type and never matches, live);
 #     enroll accepts only the four key types itself.
+#   - allowed_users "": a host group with no principals (an empty role signs
+#     nothing, live). Vault 2.2.3 checks an empty value against the list
+#     too (2.2.2 let it through), so "" is listed.
 path "ssh_user/sign/hg-*" {
   capabilities = ["update"]
   # source-address comes from the role only; never a host certificate.
@@ -200,7 +203,7 @@ path "ssh_user/roles/hg-*" {
     "allow_user_certificates"  = ["true"]
     "allow_host_certificates"  = ["false"]
     "allow_user_key_ids"       = ["true"]
-    "allowed_users"            = ["s:*", "sp:*", "u:*", "up:*"]
+    "allowed_users"            = ["", "s:*", "sp:*", "u:*", "up:*"]
     "allowed_extensions"       = ["permit-pty", "permit-pty,permit-port-forwarding",
                                   "permit-pty,permit-agent-forwarding",
                                   "permit-pty,permit-port-forwarding,permit-agent-forwarding"]
