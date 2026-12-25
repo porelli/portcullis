@@ -1884,7 +1884,9 @@ gg_exec_cmds() { scratch_exec_cmds "$1" group-gate /usr/local/bin/group-gate '-m
 # cat): every exec into it runs /wg <subcommand>; wg-<n> / portcullis-wg-<n>
 # are its containers and pods, wg-metrics / wg-egress / wg-quick / /wg-data
 # never are. File checks go through docker inspect or a helper container.
-wg_exec_cmds() { scratch_exec_cmds "$1" wg /wg '-(?!\d)'; }
+# A Deployment's pod (wg-<replicaset hash>-<5>, the hash may start with a
+# letter: wg-bd8f9c-x2k4z) is wg too; any other wg-<word> isn't.
+wg_exec_cmds() { scratch_exec_cmds "$1" wg /wg '-(?!\d)(?![a-z0-9]{5,10}-[a-z0-9]{5}(?![\w.-]))'; }
 expect_eq "only /wg <subcommand> is ever exec'd into wg (scratch image: no shell, id, stat, cat)" \
   "$(wg_exec_cmds "$ROOT_DIR")" ""
 WGE="$WORK/wgexec"; mkdir -p "$WGE/scripts" "$WGE/tests/e2e" "$WGE/.github/ci"
@@ -1896,8 +1898,9 @@ WGE="$WORK/wgexec"; mkdir -p "$WGE/scripts" "$WGE/tests/e2e" "$WGE/.github/ci"
   printf '%s\n' 'docker compose exec -T wg-metrics sh' 'docker exec portcullis-wg-1 /wg healthcheck'
 } > "$WGE/.github/ci/a.sh"
 printf '%s\n' 'sh("docker", "compose", "exec", "-T", "wg", "cat", "/data/x")' 'sh("docker", "compose", "exec", "-T", "wg", "/wg", "status")' > "$WGE/tests/e2e/b.py"
-expect_eq "the wg-exec guard catches compose / docker / podman exec, rt_exec, kubectl exec and argv lists (not /wg, the Hub's /wg-data, other wg-* names)" \
-  "$(wg_exec_cmds "$WGE" | paste -sd' ' -)" ".github/ci/a.sh:1: sh .github/ci/a.sh:3: id .github/ci/a.sh:4: cat .github/ci/a.sh:6: stat .github/ci/a.sh:7: ls tests/e2e/b.py:1: cat"
+printf '%s\n' 'kubectl -n x exec wg-bd8f9c-x2k4z -- cat /data/status.json' 'kubectl -n x exec wg-metrics-pod -- cat /x' 'kubectl exec pod/wg-7d9f8b6c5-abcde -- /wg status' > "$WGE/.github/ci/c.sh"
+expect_eq "the wg-exec guard catches compose / docker / podman exec, rt_exec, kubectl exec (a pod hash starting with a letter too) and argv lists (not /wg, the Hub's /wg-data, other wg-* names)" \
+  "$(wg_exec_cmds "$WGE" | paste -sd' ' -)" ".github/ci/a.sh:1: sh .github/ci/a.sh:3: id .github/ci/a.sh:4: cat .github/ci/a.sh:6: stat .github/ci/a.sh:7: ls .github/ci/c.sh:1: cat tests/e2e/b.py:1: cat"
 expect_eq "only /usr/local/bin/group-gate is ever exec'd into the gate (scratch image: no shell, rm, cat, grep, python3)" \
   "$(gg_exec_cmds "$ROOT_DIR")" ""
 GGE="$WORK/ggexec"; mkdir -p "$GGE/scripts" "$GGE/tests/e2e" "$GGE/.github/ci"

@@ -1642,7 +1642,7 @@ services:
   # files and the Vault metrics token: secrets/monitoring/ (./portcullis up).
   # VPN service (contract §16; wg/): the edge — the only PROXY v2 client of
   # Traefik's vpnsecure — and the built-in people VPN, on userspace
-  # WireGuard (wireguard-go + gVisor netstack): no capability, no device, no
+  # WireGuard (the Rust wg: gotatun + a smoltcp netstack): no capability, no device, no
   # sysctl, not privileged, no engine access. Profile wg (./portcullis vpn
   # init adds it to COMPOSE_PROFILES). The people role runs only with
   # PORTCULLIS_VPN_BUILTIN=on and a key in secrets/wg/people.key (an empty
