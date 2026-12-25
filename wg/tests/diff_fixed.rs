@@ -1362,7 +1362,7 @@ mod linux {
             k.clone(),
             hex::encode(&k).into_bytes(),
             gocompat_b64(&k).into_bytes(),
-            gocompat_b64(&[b'x', b'y'].iter().chain(&k).copied().collect::<Vec<_>>())
+            gocompat_b64(&b"xy".iter().chain(&k).copied().collect::<Vec<_>>())
                 .replace('+', "-")
                 .replace('/', "_")
                 .into_bytes(),
