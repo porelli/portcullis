@@ -302,7 +302,8 @@ echo "$CFG" | jq -e '.services.domains as $d | .services.traefik as $t | .servic
     and $d.read_only == true and $d.user == "10004:10004" and $d.group_add == ["10001"]
     and ([$d.volumes[] | select(.type == "bind") | .read_only] | all)
     and ([$d.volumes[] | select(.type == "bind") | .target] | sort == ["/run/portcullis/domains/age.key", "/run/portcullis/domains/api-secret",
-          "/run/portcullis/domains/certs-endpoint/ca.crt", "/run/portcullis/domains/certs-endpoint/server.crt", "/run/portcullis/domains/certs-endpoint/server.key"])
+          "/run/portcullis/domains/certs-endpoint/ca.crt", "/run/portcullis/domains/certs-endpoint/server.crt", "/run/portcullis/domains/certs-endpoint/server.key",
+          "/run/portcullis/domains/relax"])
     and ([$d.volumes[] | select(.type == "volume") | .source] == ["domains_data"])
     and ([.services | to_entries[] | select([.value.volumes[]? | select(.type == "volume") | .source] | index("domains_data")) | .key] == ["domains"])
     and ([$d.environment | keys[] | select(test("TOKEN|SECRET|KEY|PASSWORD"))] == [])
