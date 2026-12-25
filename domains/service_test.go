@@ -2407,3 +2407,32 @@ func TestMainPlanRelaxed(t *testing.T) {
 		t.Fatalf("the service wrote into the settle directory: %v", entries)
 	}
 }
+
+// TestMainPlanRelaxedCAOnlyWanted: with no Traefik account URI the main
+// plan wants CA-only, so CA-only live is no window — until a flip's
+// settle file shows up, which the cached plan's next answer reports.
+func TestMainPlanRelaxedCAOnlyWanted(t *testing.T) {
+	relax := t.TempDir()
+	e := newEnvWith(t, false, func(c *Config) { c.RelaxDir = relax })
+	v := dnsplan.CAAValue("pebble.test", "")
+	e.zone.Set(testMain, libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issue", Value: v}.RR(),
+		libdns.CAA{Name: "@", TTL: dnsplan.TTLCAA, Tag: "issuewild", Value: v}.RR())
+	if pl := e.planOf("/main/dns?refresh=1"); pl.CAA.Relaxed || pl.CAA.RelaxedCause != "" {
+		t.Fatalf("CA-only wanted, no file: %+v", pl.CAA)
+	}
+	if err := os.WriteFile(filepath.Join(relax, dnsplan.RelaxFileName),
+		[]byte("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pl := e.planOf("/main/dns"); !pl.CAA.Relaxed || pl.CAA.RelaxedCause != dnsplan.RelaxAccountSwitch || pl.CAA.RelaxedUntil == nil {
+		t.Fatalf("CA-only wanted, settle file: %+v", pl.CAA)
+	}
+	// A settle point past year 9999: null, and the answer stays JSON.
+	if err := os.WriteFile(filepath.Join(relax, dnsplan.RelaxFileName),
+		[]byte("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=999999999999\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pl := e.planOf("/main/dns"); !pl.CAA.Relaxed || pl.CAA.RelaxedUntil != nil {
+		t.Fatalf("year > 9999: %+v", pl.CAA)
+	}
+}

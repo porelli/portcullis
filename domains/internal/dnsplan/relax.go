@@ -28,6 +28,10 @@ const (
 // (secrets/domains/relax/ on the host, mounted read-only).
 const RelaxFileName = "acme-relax.env"
 
+// maxSettleUnix is 9999-12-31T23:59:59Z: time.Time's JSON form stops
+// there, so a later settle point is unreadable (null).
+const maxSettleUnix = 253402300799
+
 // relaxFileMax bounds the read: the file is three short lines.
 const relaxFileMax = 4 << 10
 
@@ -96,14 +100,21 @@ func settleUntil(data []byte) *time.Time {
 	if p := w + t + 60; p > nb {
 		nb = p
 	}
+	if nb > maxSettleUnix {
+		return nil
+	}
 	u := time.Unix(nb, 0).UTC()
 	return &u
 }
 
-// WithSettle fills the relaxed window's end and cause from sp; nothing
-// when the live CAA isn't relaxed.
+// WithSettle decides the relaxed window from the live judgement (Build)
+// and sp: relaxed only when the live CAA is the relaxed form and there is
+// a window — the plan wants a pin (AccountURI) or a flip's settle file
+// exists; a plan that wants CA-only with CA-only live is its steady
+// state, not a window. Then the end and cause from sp.
 func (c CAAInfo) WithSettle(sp SettlePoint) CAAInfo {
 	c.RelaxedUntil, c.RelaxedCause = nil, ""
+	c.Relaxed = c.liveRelaxed && (c.AccountURI != "" || sp.Exists)
 	if !c.Relaxed {
 		return c
 	}

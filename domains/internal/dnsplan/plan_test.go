@@ -656,6 +656,9 @@ func TestPlanCAARelaxed(t *testing.T) {
 		"RELAX_WRITTEN_AT=1766400000\nRELAX_NOT_BEFORE=1766400300\n",
 		"RELAX_WRITTEN_AT=99999999999999999999\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n",
 		"RELAX_WRITTEN_AT=9223372036854775807\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n",
+		// Past year 9999: valid digits, but no JSON time (never a broken answer).
+		"RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=253402300800\n",
+		"RELAX_WRITTEN_AT=999999999999\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n",
 		"",
 	} {
 		write(bad)
@@ -717,6 +720,20 @@ func TestPlanCAARelaxed(t *testing.T) {
 	if p = Build(context.Background(), e.in); p.CAA.Relaxed || p.CAA.RelaxedCause != "" {
 		t.Fatalf("no RelaxDir: %+v", p.CAA)
 	}
+	// The plan wants CA-only (no account URI yet): CA-only live is its
+	// steady state, no window — unless a flip's settle file exists.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	e.in.RelaxDir, e.in.Spec.AccountURI = dir, ""
+	if p = Build(context.Background(), e.in); p.CAA.Relaxed || p.CAA.RelaxedCause != "" || p.CAA.RelaxedUntil != nil {
+		t.Fatalf("CA-only wanted, no file: %+v", p.CAA)
+	}
+	write("RELAX_WRITTEN_AT=1766400000\nRELAX_OLD_TTL=600\nRELAX_NOT_BEFORE=1766400300\n")
+	if p = Build(context.Background(), e.in); !p.CAA.Relaxed || p.CAA.RelaxedCause != RelaxAccountSwitch || p.CAA.RelaxedUntil == nil {
+		t.Fatalf("CA-only wanted, settle file: %+v", p.CAA)
+	}
+	e.in.RelaxDir = ""
 	// DNS_CAA=false: Portcullis has no pin of its own to relax.
 	e.in.RelaxDir, e.in.Spec.CAA = dir, false
 	if p = Build(context.Background(), e.in); p.CAA.Relaxed {

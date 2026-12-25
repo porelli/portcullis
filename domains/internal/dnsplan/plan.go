@@ -101,6 +101,10 @@ type CAAInfo struct {
 	Relaxed      bool       `json:"relaxed"`
 	RelaxedUntil *time.Time `json:"relaxed_until"`
 	RelaxedCause string     `json:"relaxed_cause,omitempty"`
+	// liveRelaxed: the live CAA is the relaxed form (set by Build with
+	// RelaxDir); Relaxed also needs a window: a wanted pin or a settle
+	// file (WithSettle). Not serialised.
+	liveRelaxed bool
 }
 
 // DNSSECInfo is the chain check with the guidance left.
@@ -467,7 +471,7 @@ func Build(ctx context.Context, in Input) Plan {
 	}
 	p.CAA.WouldIssue = wouldIssue(ctx, in.Resolvers, d, s.Issuer, s.AccountURI, caaView)
 	if in.RelaxDir != "" {
-		p.CAA.Relaxed = s.CAA && relaxedView(caaView, s.Issuer)
+		p.CAA.liveRelaxed = s.CAA && relaxedView(caaView, s.Issuer)
 		p.CAA = p.CAA.WithSettle(ReadSettlePoint(in.RelaxDir))
 	}
 	p.DNSSEC = dnssecInfo(ctx, in, d)

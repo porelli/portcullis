@@ -286,7 +286,9 @@ domains_fix_perms() {
   # reads it through its group, nothing else is under it.
   chmod 700 "$d"
   [ ! -d "$d/certs-endpoint" ] || chmod 700 "$d/certs-endpoint"
-  [ ! -d "$d/relax" ] || { chmod 750 "$d/relax"; ct_own "$(ct_operator_id):$CT_UID_DOMAINS" "$d/relax"; }
+  # (ct_own first: a root-owned dir — Docker made a missing source — can't
+  # be chmodded by a non-root operator before it is theirs again)
+  [ ! -d "$d/relax" ] || { ct_own "$(ct_operator_id):$CT_UID_DOMAINS" "$d/relax"; chmod 750 "$d/relax"; }
   [ ! -e "$d/relax/acme-relax.env" ] || chmod 644 "$d/relax/acme-relax.env"
   [ ! -e "$d/certs-endpoint/ca.key" ] || chmod 600 "$d/certs-endpoint/ca.key"
   [ ! -e "$d/certs-endpoint/ca.crt" ] || chmod 644 "$d/certs-endpoint/ca.crt"
