@@ -1,6 +1,7 @@
 # mcp-gate in Rust — design
 
-Status: draft for review (2026-12-25). This is stage 3 of the Go/Python →
+Status: approved by the user (2026-12-25, "yes to all"; the rulings are
+recorded under "User rulings (2026-12-25)" at the end). This is stage 3 of the Go/Python →
 Rust security rewrite. Stage 1 (group-gate) has shipped. Stage 2 (enroll,
 the wg service and the forwarder) follows
 `docs/superpowers/specs/2026-12-22-rust-stage2-design.md`. The forwarder
@@ -2004,3 +2005,24 @@ exception)?
 case-folded decoy keys, and refusing removes a header/body mismatch on
 the routing headers. It is deny-only: nothing Go refuses becomes allowed.
 The harness pins each case under `tests/vectors/accepted/`.
+
+## User rulings (2026-12-25)
+
+The user approved the design and answered every open question with "yes to
+all" (2026-12-25). Recorded verbatim as approved:
+
+- **Q1:** hand-port the reachable subset of go-sdk v1.9.1. No rmcp.
+- **Q2:** crates `chacha20poly1305` 0.11 and `hkdf` 0.13 are approved. If
+  either version can't be resolved, fall back to ring's AEAD.
+- **Q3:** startup strictness R1–R4 as recommended (same as enroll).
+- **Q4:** shadow Phase A on the test server may get the Traefik mirror,
+  including bearer tokens, plus age.key, hub_data and the access log
+  read-only, and may share the gate's netns. This lasts about a week and is
+  removed afterwards.
+- **Q5:** add `mcp-gate keygen --out <path>`, run from an init container,
+  with a pinned helper serving the read.
+- **Q6:** Rust refuses requests with case-insensitive decoy keys (R5,
+  deny-only reviewed exception).
+
+The user also pre-authorised execution: the implementation plan is
+self-reviewed and executed without waiting for a plan review.
