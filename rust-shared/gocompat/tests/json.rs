@@ -274,6 +274,7 @@ fn err_desc(e: &DecodeError) -> String {
         DecodeError::Type { .. } => "type",
         DecodeError::UnknownField(_) => "unknown",
         DecodeError::Method(_) => "method",
+        DecodeError::Other(_) => "other",
     };
     let off = e.offset().map_or("-".to_string(), |o| o.to_string());
     format!("err {class} {off} {}", e.text())

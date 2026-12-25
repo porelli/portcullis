@@ -188,6 +188,22 @@ impl GoTime {
     }
 }
 
+/// Go `json.RawMessage` (in Go 1.27 the alias `jsontext.Value`): nil
+/// (`None`) or a value's bytes as they came in. Every mode decodes the
+/// value's exact bytes (`null` included); a `*RawMessage` (`Option`) is
+/// nil for `null`. `json.Marshal` writes it compacted (whitespace
+/// outside strings dropped, `<` `>` `&` U+2028 U+2029 escaped in its
+/// strings, everything else verbatim), nil as `null`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawMessage(pub Option<Vec<u8>>);
+
+impl RawMessage {
+    /// The bytes (empty when nil).
+    pub fn bytes(&self) -> &[u8] {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
 /// A Go slice: nil or not, and (for decoding) the whole backing array Go
 /// keeps, of which the first `len` elements are the slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,6 +276,56 @@ impl<T> Slice<T> {
             self.buf = Vec::new();
         }
         self.len = i;
+    }
+}
+
+impl<T: Default> Slice<T> {
+    /// segmentio's `decodeSlice`: slot `i` exists in the backing array
+    /// (at `i == cap` a new array of 10, then twice the capacity, the old
+    /// elements copied, the rest zero).
+    pub(crate) fn seg_slot(&mut self, i: usize) {
+        if i < self.buf.len() {
+            return;
+        }
+        let cap = if self.buf.is_empty() {
+            10
+        } else {
+            self.buf.len().saturating_mul(2)
+        };
+        self.buf.resize_with(cap.max(add(i, 1)), T::default);
+    }
+
+    /// segmentio's end of an array of `n` elements: the backing array
+    /// kept, never nil.
+    pub(crate) fn seg_finish(&mut self, n: usize) {
+        self.nil = false;
+        self.len = n;
+    }
+
+    /// Go 1.6's `array()`: slot `i` exists (at `i == cap` a new array of
+    /// `cap + cap/2`, at least 4) and is inside the length.
+    pub(crate) fn jose_slot(&mut self, i: usize) {
+        if i >= self.buf.len() {
+            let c = self.buf.len();
+            let cap = add(c, c / 2).max(4).max(add(i, 1));
+            self.buf.resize_with(cap, T::default);
+        }
+        if i >= self.len {
+            self.len = add(i, 1);
+        }
+    }
+
+    /// Go 1.6's end of an array of `i` elements: the length cut to `i`,
+    /// none = a new empty slice.
+    pub(crate) fn jose_finish(&mut self, i: usize) {
+        self.nil = false;
+        if i == 0 {
+            self.buf = Vec::new();
+        }
+        self.len = self.len.min(i);
+        if i == 0 {
+            self.len = 0;
+        }
     }
 }
 

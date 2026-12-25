@@ -37,6 +37,7 @@ fn tok_rec(r: &Result<Token, DecodeError>) -> String {
         Ok(Token::Number(f)) => format!("n{:x}", f.to_bits()),
         Ok(Token::Bool(b)) => format!("b{}", u8::from(*b)),
         Ok(Token::Null) => "z".to_string(),
+        Ok(Token::JsonNumber(n)) => format!("N{}", n.as_str()),
     }
 }
 
