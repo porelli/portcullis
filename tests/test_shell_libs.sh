@@ -2590,10 +2590,18 @@ echo restored > "$WORK/rs-backup/secrets/domains/api-secret"
 expect_eq "docker restore: the live acme-relax.env survives emptying secrets/ (rc 3 = stopped after _restore_secrets)" \
   "$rc:$(cat "$WORK/rs-root/secrets/domains/relax/acme-relax.env" 2>/dev/null | paste -sd' ' -):$(cat "$WORK/rs-root/secrets/domains/api-secret" 2>/dev/null)" \
   "3:RELAX_WRITTEN_AT=1900000000 RELAX_OLD_TTL=3600 RELAX_NOT_BEFORE=1900003660:restored"
+# A restore that fails after emptying secrets/ (here at the first logical
+# restore) still leaves it in place: a rerun keeps it again.
+rs_setup
+mkdir -p "$WORK/rs-root/secrets/domains/relax"
+printf 'RELAX_NOT_BEFORE=1900003660\n' > "$WORK/rs-root/secrets/domains/relax/acme-relax.env"
+rs_restore; rc=$?
+expect_eq "docker restore failing after secrets/ is emptied: the live acme-relax.env is still there" \
+  "$rc:$(cat "$WORK/rs-root/secrets/domains/relax/acme-relax.env" 2>/dev/null)" "3:RELAX_NOT_BEFORE=1900003660"
 # Putting it back fails: an empty file stays (no usable point = the
 # flip waits 24 h, dns.sh), never no file (= no pending flip).
 rm -rf "$WORK/rsec2-root" "$WORK/rsec2-backup"; mkdir -p "$WORK/rsec2-root/secrets" "$WORK/rsec2-backup/secrets/domains"
-(PORTCULLIS_ROOT="$WORK/rsec2-root"; secrets_fix_perms() { :; }; _RESTORE_RELAX_KEEP="$WORK/rsec2-missing"; _restore_secrets "$WORK/rsec2-backup") >/dev/null 2>&1
+(PORTCULLIS_ROOT="$WORK/rsec2-root"; _RESTORE_RELAX_KEEP="$WORK/rsec2-missing"; _restore_relax_put) >/dev/null 2>&1
 expect_eq "restore: a settle point that can't be put back leaves an empty one (reads as lost: 24 h), not none" \
   "$([ -f "$WORK/rsec2-root/secrets/domains/relax/acme-relax.env" ] && echo file):$(wc -c < "$WORK/rsec2-root/secrets/domains/relax/acme-relax.env" 2>/dev/null | tr -d ' '):$(PORTCULLIS_ROOT="$WORK/rsec2-root"; _dns_relax_point)" "file:0:"
 
