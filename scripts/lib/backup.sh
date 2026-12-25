@@ -1069,21 +1069,43 @@ _strip_host_files() {
   rm -rf "$1/kube"
 }
 
+# _restore_relax_save / _restore_relax_put — the live settle point is
+# copied aside (_RESTORE_RELAX_KEEP) before anything replaces or empties
+# secrets/, and put back right after: it is never only in a temp file
+# while the restore can still fail (a rerun would then lose it). Fail
+# closed: one that can't be put back stays as an empty file — no usable
+# point = the next flip waits 24 h (dns.sh) —, never none.
+_restore_relax_save() {
+  local relax="$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env"
+  _RESTORE_RELAX_KEEP=""
+  [ -e "$relax" ] || return 0
+  _RESTORE_RELAX_KEEP="$(mktemp)" && cp -p "$relax" "$_RESTORE_RELAX_KEEP"
+}
+
+_restore_relax_put() {
+  local relax="$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env" keep="${_RESTORE_RELAX_KEEP:-}"
+  [ -n "$keep" ] || return 0
+  (umask 077 && mkdir -p "$(dirname "$relax")") || fail "could not make $(dirname "$relax") for the ACME flip's settle point (a copy: $keep): put it there before any ACME_STAGING flip"
+  if ! { cp -p "$keep" "$relax" && chmod 644 "$relax"; }; then
+    : > "$relax" || fail "could not put back the ACME flip's settle point ($relax; a copy: $keep): put it there before any ACME_STAGING flip"
+    warn "could not put back the ACME flip's settle point ($relax): left empty, so the next ACME_STAGING flip waits 24 h"
+  fi
+  rm -f "$keep"
+  _RESTORE_RELAX_KEEP=""
+}
+
 _restore_secrets() {
-  local dir="$1" relax="$PORTCULLIS_ROOT/secrets/domains/relax/acme-relax.env" keep="" kube="$PORTCULLIS_ROOT/secrets/kube" keepk=""
+  local dir="$1" kube="$PORTCULLIS_ROOT/secrets/kube" keepk=""
   # A pending ACME flip's settle point describes live DNS caches, which a
   # restore doesn't change: the live one is kept (I6); none is ever in a
   # backup. Likewise this host's Kubernetes state (secrets/kube: the
   # release's digests and values, the setup record) is kept as it is.
-  if [ -f "$relax" ]; then keep="$(mktemp)" && cp -p "$relax" "$keep"; fi
+  _restore_relax_save || fail "could not copy the ACME flip's settle point aside: secrets/ not restored"
   if [ -d "$kube" ]; then keepk="$(mktemp -d)" && chmod 700 "$keepk" && cp -a "$kube" "$keepk/kube"; fi
   (umask 077 && rm -rf "$PORTCULLIS_ROOT/secrets.restore-tmp" && cp -a "$dir/secrets" "$PORTCULLIS_ROOT/secrets.restore-tmp")
   rm -rf "$PORTCULLIS_ROOT/secrets" && mv "$PORTCULLIS_ROOT/secrets.restore-tmp" "$PORTCULLIS_ROOT/secrets"
   _strip_host_files "$PORTCULLIS_ROOT/secrets"
-  if [ -n "$keep" ]; then
-    (umask 077 && mkdir -p "$(dirname "$relax")") && cp -p "$keep" "$relax" && chmod 644 "$relax"
-    rm -f "$keep"
-  fi
+  _restore_relax_put
   if [ -n "$keepk" ]; then
     cp -a "$keepk/kube" "$kube" && chmod 700 "$kube"
     rm -rf "$keepk"
@@ -1446,7 +1468,10 @@ _backup_restore_docker() {
     docker volume rm -f "$full" >/dev/null 2>&1 || true
     ! docker volume inspect "$full" >/dev/null 2>&1 || fail "cannot remove volume $full (still in use? docker ps -a --filter volume=$full)"
   done
+  # The live ACME flip settle point survives the emptying (_restore_relax_put).
+  _restore_relax_save || fail "could not copy the ACME flip's settle point aside: secrets/ not touched"
   rm -rf "$PORTCULLIS_ROOT/secrets"
+  _restore_relax_put
   stack_prepare
   # shellcheck disable=SC2046  # nothing or --no-build
   dc up -d $(runtime_no_build) --no-deps postgres vault
