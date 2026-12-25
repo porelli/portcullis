@@ -481,6 +481,14 @@ mod linux {
         out
     }
 
+    /// run.py RUST_ONLY_FAMILIES: the governor's families (PORTING "Memory
+    /// governor (Task M)"), exact names; Go's recorded run has none.
+    const RUST_ONLY_FAMILIES: [&str; 3] = [
+        "wg_governor_bytes",
+        "wg_governor_shared_bytes",
+        "wg_governor_refused_total",
+    ];
+
     fn parse_metrics(raw: Option<&[u8]>) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         let Some(raw) = raw else {
@@ -490,7 +498,7 @@ mod linux {
         for line in String::from_utf8_lossy(raw).lines() {
             if line.starts_with("# HELP ") || line.starts_with("# TYPE ") {
                 let parts: Vec<&str> = line.splitn(4, ' ').collect();
-                if parts.len() == 4 {
+                if parts.len() == 4 && !RUST_ONLY_FAMILIES.contains(&parts[2]) {
                     out.insert(format!("#{} {}", parts[1], parts[2]), parts[3].to_string());
                 }
                 continue;
@@ -504,6 +512,9 @@ mod linux {
                 continue;
             }
             let name = k.split('{').next().unwrap();
+            if RUST_ONLY_FAMILIES.contains(&name) {
+                continue;
+            }
             let v = if shape_metric(name) {
                 "<n>".to_string()
             } else {
