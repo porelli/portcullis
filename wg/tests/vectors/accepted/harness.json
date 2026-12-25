@@ -42,7 +42,7 @@
       "why": "vpn.json followed by \"}\": Go's decoder stops after the first value and takes it, Rust refuses the document whole.",
       "components": ["logs", "metrics_delta"],
       "go": {"logs": []},
-      "rust": {"logs": ["wg: vpn.json: trailing data: every VPN connection is refused"]}
+      "rust": {"logs": ["wg: vpn.json: trailing data: every VPN connection is refused"], "metrics_delta": {}}
     },
     {
       "class": "vpndoc-trailing-close",

@@ -310,6 +310,134 @@ class Decision(unittest.TestCase):
             self.assertFalse(sec.hits(b"nothing secret here: " + keys.pub("people").encode()))
             self.assertEqual(sec.redact("k=" + g.b64(s)).count("<secret>") >= 1, True)
 
+    def test_a_pin_component_pinned_on_neither_side_is_refused(self):
+        """C-M1: a component a pin accepts as different must be pinned on
+        the Rust or the Go side (else any value there would pass)."""
+        with tempfile.TemporaryDirectory() as d:
+            f, porting, readme = Path(d) / "h.json", Path(d) / "P.md", Path(d) / "R.md"
+            porting.write_text("## Deny-side classes\n\n**`edge-stale-ingress`**\n\n## Next\n")
+            readme.write_text("| `edge_stale_ingress.json` | `edge-stale-ingress` | x |\n")
+            base = {"class": "edge-stale-ingress", "scenario": "s", "step": "t",
+                    "components": ["logs", "metrics_delta"], "rust": {"logs": ["x"]}}
+            f.write_text(json.dumps({"pins": [base]}))
+            with self.assertRaises(run.HarnessError) as e:
+                run.load_pins(f, porting, readme)
+            self.assertIn("metrics_delta", str(e.exception))
+            for side in ("rust", "go"):
+                p = json.loads(json.dumps(base))
+                p.setdefault(side, {})["metrics_delta"] = {}
+                f.write_text(json.dumps({"pins": [p]}))
+                self.assertEqual(len(run.load_pins(f, porting, readme)), 1, side)
+        # The committed pins all pin every component (vpndoc-trailing-close's
+        # metrics_delta added from run 51723623280's export).
+        pins = run.load_pins(run.DEFAULT_ACCEPTED)
+        tc = [p for p in pins if p["step"] == "trailing_close"]
+        self.assertEqual(tc[0]["rust"]["metrics_delta"], {})
+
+    def test_the_positive_control_file(self):
+        """C-I4: go_expected.json is run 51723623280's 21 scenarios / 458
+        steps / 133 allowed, every name a scenario's own once."""
+        x = run.load_go_expected(str(run.DEFAULT_GO_EXPECTED))
+        self.assertEqual(x["run_id"], "51723623280")
+        s = x["scenarios"]
+        self.assertEqual(len(s), 21)
+        self.assertEqual(sum(v["steps"] for v in s.values()), 458)
+        self.assertEqual(sum(len(v["go_allow"]) for v in s.values()), 133)
+        for name, v in s.items():
+            self.assertFalse(set(v["go_allow"]) & set(v["unknown"]), name)
+            self.assertEqual(v["go_allow"], sorted(set(v["go_allow"])), name)
+        import scenarios as sc
+        built = {b["name"]: [st["name"] for st in b["steps"]] for b in sc.scenarios(g.Keys(), "1")}
+        self.assertEqual(set(built), set(s), "every scenario has its entry")
+        for name, v in s.items():
+            # The harness adds start and stop around a scenario's steps.
+            self.assertEqual(v["steps"], len(built[name]) + 2, name)
+            self.assertTrue(set(v["go_allow"]) | set(v["unknown"]) <= set(built[name]), name)
+        self.assertIsNone(run.load_go_expected("none"))
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "x.json"
+            bad.write_text("{")
+            with self.assertRaises(run.HarnessError):
+                run.load_go_expected(str(bad))
+
+    def test_go_off_its_recorded_allow_set_is_a_harness_error(self):
+        """C-I4: Go is the oracle; its allow set or step count off the
+        recorded run = harness error (exit 2), unknown steps either way."""
+        exp = {"path": "go_expected.json", "run_id": "1",
+               "scenarios": {"sc": {"steps": 3, "go_allow": ["a"], "unknown": ["u"]}}}
+        go = [result("a", allow=True), result("u", allow=False), result("d")]
+        run.check_go_expected("sc", go, exp)
+        go[1]["allow"] = True
+        run.check_go_expected("sc", go, exp)
+        cases = {"denied everything": [result("a"), result("u"), result("d")],
+                 "allowed more": [result("a", allow=True), result("u"), result("d", allow=True)],
+                 "a step less": [result("a", allow=True), result("u")]}
+        for why, g_ in cases.items():
+            with self.assertRaises(run.HarnessError, msg=why) as e:
+                run.check_go_expected("sc", g_, exp)
+            self.assertIn("go_expected.json", str(e.exception))
+            self.assertIn("--go-expected", str(e.exception))
+        with self.assertRaises(run.HarnessError):
+            run.check_go_expected("other", go, exp)
+        run.check_go_expected("anything", [], None)
+
+    def test_unreachable_metrics_are_a_harness_error(self):
+        """C-I4: /metrics unanswered on either side measures nothing."""
+        ok = [result("a", metrics_delta={"x": "+1"})]
+        run.check_reachable("sc", "go", ok)
+        self.assertEqual(run.parse_metrics(None), {"(unreachable)": "1"})
+        for bad in ([result("a", metrics_delta={"(unreachable)": "1"})],
+                    [dict(result("a"), _unreachable=True)]):
+            with self.assertRaises(run.HarnessError) as e:
+                run.check_reachable("sc", "rust", bad)
+            self.assertIn("rust", str(e.exception))
+
+    def test_secret_scan_finds_a_clamped_key(self):
+        """C-I3: X25519 clamps bytes 0 and 31; the clamped scalar leaks
+        in no unclamped form, so it has forms of its own."""
+        keys = g.Keys()
+        with tempfile.TemporaryDirectory() as d:
+            sec = run.Secrets(keys, Path(d))
+            s = keys.priv["people"]
+            c = g.clamp(s)
+            self.assertNotEqual(c[:1], s[:1], "the marker's byte 0 is clamped")
+            self.assertTrue(c.startswith(b"PDSECRET"))
+            for leak in (c, c.hex().encode(), c.hex().upper().encode(), base64.b64encode(c),
+                         base64.urlsafe_b64encode(b"x" + c), base64.b64encode(b"xy" + c)):
+                self.assertTrue(sec.hits(b"scalar=" + leak), leak)
+            # Any marked secret's clamped head, not only the known keys'.
+            other = g.clamp(g.secret(77))
+            self.assertTrue(sec.hits(b"k=" + base64.b64encode(other)))
+            self.assertFalse(sec.hits(b"PublicKey = " + keys.pub("people").encode()))
+
+    def test_secret_scan_finds_a_tls_key_in_any_form(self):
+        """C-I3: a TLS key's PKCS#8 DER (hex, base64), its inner SEC1 key
+        and its raw scalar are found, not only its PEM lines."""
+        d_scalar = bytes(range(0x40, 0x60))
+        pub = b"\x04" + bytes(range(0x80, 0xC0))
+        sec1 = (b"\x30\x77\x02\x01\x01\x04\x20" + d_scalar
+                + b"\xa1\x44\x03\x42\x00" + pub)
+        sec1 = b"\x30" + bytes([len(sec1) - 2]) + sec1[2:]
+        alg = bytes.fromhex("301306072a8648ce3d020106082a8648ce3d030107")
+        inner = b"\x02\x01\x00" + alg + b"\x04" + bytes([len(sec1)]) + sec1
+        der = b"\x30\x81" + bytes([len(inner)]) + inner
+        pem = base64.encodebytes(der).decode().replace("\n", "")
+        lines = [pem[i:i + 64] for i in range(0, len(pem), 64)]
+        text = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----\n"
+        got = g.tls_key_secrets(text)
+        self.assertIn(der, got)
+        self.assertIn(sec1, got)
+        self.assertIn(d_scalar, got)
+        keys = g.Keys()
+        with tempfile.TemporaryDirectory() as dd:
+            (Path(dd) / "w1.key").write_text(text)
+            sec = run.Secrets(keys, Path(dd))
+            for leak in (der.hex(), der.hex().upper(), base64.b64encode(der).decode(), sec1.hex(),
+                         base64.b64encode(b"z" + sec1).decode(), d_scalar.hex(), base64.b64encode(d_scalar).decode()):
+                self.assertTrue(sec.hits("x " + leak), leak)
+            self.assertTrue(sec.hits(b"raw " + d_scalar))
+            self.assertFalse(sec.hits(pub.hex()), "the public key is no secret")
+
     def test_templated_export_holds_no_secret(self):
         keys = g.Keys()
         with tempfile.TemporaryDirectory() as d:
@@ -465,13 +593,15 @@ class EndToEnd(unittest.TestCase):
         (cls.dir / "pins.json").write_text(json.dumps({"pins": [{
             "class": "edge-stale-ingress", "scenario": "fake_edge", "step": "pinned_case",
             "components": ["outcome", "traefik_bytes", "metrics_delta"],
-            # How it ends (FIN, or RST with the payload unread) isn't pinned.
-            "rust": {"outcome": {"recv": ""}}}]}))
+            # How it ends (FIN, or RST with the payload unread) isn't pinned;
+            # every component is pinned on a side (load_pins, C-M1).
+            "rust": {"outcome": {"recv": ""}, "traefik_bytes": [],
+                     "metrics_delta": {'fake_total{reason="busy"}': "+1"}}}]}))
         (cls.dir / "nopins.json").write_text(json.dumps({"pins": []}))
         # Pins trying to accept Rust keeping open what Go closed.
         (cls.dir / "keep-pins.json").write_text(json.dumps({"pins": [
             {"class": "edge-stale-ingress", "scenario": "fake_edge", "step": s,
-             "components": ["outcome", "metrics_delta"], "rust": {"outcome": {"end": "open"}}}
+             "components": ["outcome"], "rust": {"outcome": {"end": "open"}}}
             for s in ("wrong_gateway", "held_wrong_gateway", "held_send")]}))
 
     def run_harness(self, mode, pins="nopins.json"):
@@ -480,6 +610,8 @@ class EndToEnd(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", str(HERE / "run.py"), "--go", str(self.dir / "wg-same"),
                             "--rust", str(self.dir / f"wg-{mode}"), "--peer", str(self.dir / "peer"),
                             "--scenarios", str(self.dir / "scen.json"), "--accepted", str(self.dir / pins),
+                            # The fake scenarios aren't the recorded run's.
+                            "--go-expected", "none",
                             "--report", str(rep), "--export", str(exp), "--work", str(self.dir / f"work-{mode}")],
                            capture_output=True, text=True, timeout=300)
         return r, json.loads(rep.read_text()) if rep.exists() else None

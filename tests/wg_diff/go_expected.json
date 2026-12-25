@@ -1,0 +1,293 @@
+{
+ "about": [
+  "wg-diff's positive control (final review C-I4): per scenario, the steps Go (the oracle) allowed and the step count, from the green export of CI run 51723623280 (21 scenarios, 458 steps, 133 allow, 325 deny, 8 pinned; the export itself is not committed). run.py stops with a harness error (exit 2) when Go's allow set or a scenario's step count differs: Go is the oracle, so a difference means the harness or its environment broke.",
+  "go_allow: every step the recorded Rust side allowed (the run had no CRITICAL, so Go allowed each of them too); among the Rust-denied steps, Go's allow is proven equal wherever every compared component was equal and allow_of reads only them.",
+  "unknown: the Rust-denied steps where the export can't prove Go's allow: the 8 pinned steps (their components differ by design) and the agent steps (allow_of reads the re-exposed series, not a compared component). Go may allow them or not; every other step must match exactly.",
+  "A deliberate scenario change regenerates this file from a green run's export; --go-expected <file> overrides it for a local run, --go-expected none skips the check."
+ ],
+ "counts": {
+  "allow": 133,
+  "critical": 0,
+  "deny": 325,
+  "failures": 0,
+  "pinned": 8,
+  "scenarios": 21,
+  "steps": 458
+ },
+ "run_id": "51723623280",
+ "scenarios": {
+  "admission_devexp": {
+   "go_allow": [],
+   "steps": 5,
+   "unknown": []
+  },
+  "admission_expired": {
+   "go_allow": [],
+   "steps": 5,
+   "unknown": []
+  },
+  "admission_gw9": {
+   "go_allow": [],
+   "steps": 5,
+   "unknown": []
+  },
+  "admission_nodoc": {
+   "go_allow": [],
+   "steps": 5,
+   "unknown": []
+  },
+  "admission_noprov": {
+   "go_allow": [],
+   "steps": 5,
+   "unknown": []
+  },
+  "admission_ok": {
+   "go_allow": [
+    "accepted",
+    "accepted_no_payload",
+    "accepted_payload_later",
+    "builtin_on_gateway",
+    "one_byte_at_a_time",
+    "split_at_01",
+    "split_at_02",
+    "split_at_03",
+    "split_at_04",
+    "split_at_05",
+    "split_at_06",
+    "split_at_07",
+    "split_at_08",
+    "split_at_09",
+    "split_at_10",
+    "split_at_11",
+    "split_at_12",
+    "split_at_13",
+    "split_at_14",
+    "split_at_15",
+    "split_at_16",
+    "split_at_17",
+    "split_at_18",
+    "split_at_19",
+    "split_at_20",
+    "split_at_21",
+    "split_at_22",
+    "split_at_23",
+    "split_at_24",
+    "split_at_25",
+    "split_at_26",
+    "split_at_27",
+    "unknown_provider",
+    "v2_dest_ignored",
+    "v2_source_port_0",
+    "v2_two_headers",
+    "v2_with_bad_tlv",
+    "v2_with_tlvs"
+   ],
+   "steps": 151,
+   "unknown": []
+  },
+  "admission_stale": {
+   "go_allow": [],
+   "steps": 5,
+   "unknown": []
+  },
+  "admission_static": {
+   "go_allow": [
+    "static_map"
+   ],
+   "steps": 5,
+   "unknown": []
+  },
+  "edge_caps": {
+   "go_allow": [
+    "a1",
+    "a2",
+    "after_close",
+    "b1",
+    "b2",
+    "d1",
+    "d2"
+   ],
+   "steps": 16,
+   "unknown": [
+    "a4_second_device"
+   ]
+  },
+  "edge_doc_writes": {
+   "go_allow": [
+    "admitted",
+    "back",
+    "expired",
+    "gateway_moved",
+    "new_gateway",
+    "reslot"
+   ],
+   "steps": 23,
+   "unknown": [
+    "rest_of_header",
+    "status_trailing",
+    "trailing_close",
+    "trailing_close_doc",
+    "watch_half"
+   ]
+  },
+  "edge_gateways": {
+   "go_allow": [
+    "hs_from_hs_gateway",
+    "tm_from_tm_gateway"
+   ],
+   "steps": 11,
+   "unknown": []
+  },
+  "edge_pressure": {
+   "go_allow": [
+    "a1",
+    "a2",
+    "b1_relieves",
+    "watch"
+   ],
+   "steps": 9,
+   "unknown": []
+  },
+  "edge_proxy_corpus": {
+   "go_allow": [
+    "v2_client_zero_port",
+    "v2_tcp4",
+    "v2_tcp4_payload_same_segment",
+    "v2_tlv_authority",
+    "v2_tlv_crc_wrong",
+    "v2_tlv_noop",
+    "v2_tlv_truncated"
+   ],
+   "steps": 32,
+   "unknown": []
+  },
+  "edge_rechecks": {
+   "go_allow": [
+    "expiring",
+    "idle_one",
+    "keep_alive",
+    "keeps",
+    "refresh_doc",
+    "revoke_doc",
+    "revoked_later",
+    "watch_revoked"
+   ],
+   "steps": 14,
+   "unknown": []
+  },
+  "edge_slow_header": {
+   "go_allow": [
+    "in_time"
+   ],
+   "steps": 7,
+   "unknown": []
+  },
+  "link": {
+   "go_allow": [
+    "worker_removed"
+   ],
+   "steps": 50,
+   "unknown": []
+  },
+  "link_agents": {
+   "go_allow": [
+    "chunked",
+    "forged_server_label",
+    "honest",
+    "label_injection",
+    "other_prefix",
+    "own_server_label"
+   ],
+   "steps": 16,
+   "unknown": [
+    "bad_syntax",
+    "empty",
+    "no_answer",
+    "not_ok",
+    "redirect",
+    "too_many",
+    "type_clash"
+   ]
+  },
+  "link_agents_gzip": {
+   "go_allow": [
+    "honest"
+   ],
+   "steps": 5,
+   "unknown": [
+    "gzip"
+   ]
+  },
+  "link_agents_help_not_utf8": {
+   "go_allow": [
+    "honest"
+   ],
+   "steps": 5,
+   "unknown": [
+    "help_not_utf8"
+   ]
+  },
+  "people": {
+   "go_allow": [
+    "edge_builtin",
+    "http_get",
+    "http_head",
+    "http_host_port",
+    "http_post",
+    "tcp_apex_a",
+    "tcp_apex_aaaa",
+    "tcp_builtin_domain_a",
+    "tcp_builtin_domain_aaaa",
+    "tcp_builtin_domain_txt",
+    "tcp_forward_a",
+    "tcp_forward_aaaa",
+    "tcp_forward_big",
+    "tcp_forward_mx",
+    "tcp_forward_nx",
+    "tcp_hub_a",
+    "tcp_people_a",
+    "tcp_sub_mixed_case",
+    "udp_apex_a",
+    "udp_apex_aaaa",
+    "udp_builtin_domain_a",
+    "udp_builtin_domain_aaaa",
+    "udp_builtin_domain_txt",
+    "udp_cd_ad_flags",
+    "udp_class_chaos",
+    "udp_edns_two_opt",
+    "udp_forward_a",
+    "udp_forward_aaaa",
+    "udp_forward_any",
+    "udp_forward_big",
+    "udp_forward_cname",
+    "udp_forward_edns",
+    "udp_forward_edns_small",
+    "udp_forward_mx",
+    "udp_forward_nx",
+    "udp_forward_ptr",
+    "udp_hub_a",
+    "udp_no_rd",
+    "udp_opcode_notify",
+    "udp_people_a",
+    "udp_root_ns",
+    "udp_sub_mixed_case",
+    "udp_trailing_bytes",
+    "udp_type_zero"
+   ],
+   "steps": 64,
+   "unknown": []
+  },
+  "status_port": {
+   "go_allow": [
+    "after_slots",
+    "big_header",
+    "fifth_waits",
+    "get",
+    "http10",
+    "two_requests"
+   ],
+   "steps": 20,
+   "unknown": []
+  }
+ }
+}

@@ -50,11 +50,15 @@ Secret scan: every key and bearer is marked RDSECRET<n> (generators.py);
 the marker (raw, hex, base64 / base64url), each secret, and the agent TLS
 keys' base64 lines must appear in neither side's logs, /metrics, status
 files, the report, the export nor this script's output. Exit 0 = proof bar
-B met; 1 = a failure (the report names each); 2 = the harness itself broke.
+B met; 1 = a failure (the report names each); 2 = the harness itself broke
+(also: Go's allow set or a scenario's step count off go_expected.json, the
+positive control from a green run; /metrics not answering on either side).
+The secret forms include each WireGuard key as X25519 clamps it and every
+TLS key's DER, inner key and scalar.
 
     run.py --go BIN --rust BIN --peer BIN [--seed N] [--report F]
            [--export F] [--accepted FILE] [--only REGEX] [--scenarios FILE]
-           [--work DIR] [--run-id ID]
+           [--work DIR] [--run-id ID] [--go-expected FILE|none]
 
 Linux, the addresses of net.py, stdlib only.
 """
@@ -97,6 +101,8 @@ STAMP_RE = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(\
 DEFAULT_ACCEPTED = ROOT / "wg" / "tests" / "vectors" / "accepted" / "harness.json"
 PORTING = ROOT / "wg" / "PORTING.md"
 README = DEFAULT_ACCEPTED.parent / "README.md"
+# The positive control (final review C-I4): what Go allowed in a green run.
+DEFAULT_GO_EXPECTED = Path(__file__).resolve().parent / "go_expected.json"
 COMPONENTS = ("outcome", "traefik_bytes", "preamble", "agent", "dns_bytes", "metrics_delta", "status_json", "logs")
 # Metric samples compared by shape (D3): real-time and transport-count
 # values (handshakes, bytes, packets) differ run to run.
@@ -800,6 +806,8 @@ class Side:
              "metrics_delta": {k: v for k, v in cur.items() if not is_tick_gauge(k)} if families else delta,
              "status_json": status,
              "logs": logs}
+        if raw is None:
+            r["_unreachable"] = True
         if st["do"] == "agent":
             r["_agent_series"] = sorted(k for k in cur if k.startswith("portcullis_agent_"))
         r["allow"] = allow_of(r)
@@ -953,6 +961,12 @@ def load_pins(path, porting_path=None, readme_path=None):
         bad = set(p["components"]) - set(COMPONENTS)
         if bad or not p["rust"]:
             raise HarnessError(f"{path}: pin {i}: bad components {sorted(bad)} or no pinned Rust answer")
+        # Final review C-M1: every component a pin accepts as different is
+        # pinned on one side at least (else any value would pass there).
+        loose = set(p["components"]) - set(p["rust"]) - set(p.get("go") or {})
+        if loose:
+            raise HarnessError(f"{path}: pin {i} ({p['class']} {p['scenario']}/{p['step']}): components "
+                               f"{sorted(loose)} pinned on neither side (rust / go)")
         p["_i"] = i
         p["_used"] = 0
         pins.append(p)
@@ -1006,6 +1020,56 @@ def side_matches(want, r):
     return True
 
 
+def load_go_expected(arg):
+    """go_expected.json's scenarios (final review C-I4), or None when the
+    check is off (`--go-expected none`)."""
+    if arg in ("none", ""):
+        return None
+    path = Path(arg)
+    try:
+        doc = json.loads(path.read_text())
+        scens = doc["scenarios"]
+        for name, x in scens.items():
+            if not (isinstance(x.get("steps"), int) and isinstance(x.get("go_allow"), list)
+                    and isinstance(x.get("unknown", []), list)):
+                raise HarnessError(f"{path}: scenario {name}: needs steps, go_allow, unknown")
+    except (OSError, ValueError, KeyError, AttributeError) as e:
+        raise HarnessError(f"{path}: the positive control is unreadable ({type(e).__name__})") from e
+    return {"path": str(path), "run_id": doc.get("run_id"), "scenarios": scens}
+
+
+def check_go_expected(scen, go, expected):
+    """Go is the oracle: its allow set and step count for scen must be the
+    recorded green run's (the steps whose Go allow that run couldn't prove,
+    `unknown`, may go either way). Anything else means the harness or its
+    environment broke: HarnessError (exit 2)."""
+    if expected is None:
+        return
+    src = f"{expected['path']} (CI run {expected.get('run_id')})"
+    hint = ("the harness or its environment broke (Go is the oracle); a deliberate scenario change "
+            "regenerates the file from a green run's export, --go-expected overrides it locally")
+    x = expected["scenarios"].get(scen)
+    if x is None:
+        raise HarnessError(f"{scen}: no entry in {src}: {hint}")
+    if len(go) != x["steps"]:
+        raise HarnessError(f"{scen}: Go ran {len(go)} steps, {src} has {x['steps']}: {hint}")
+    unknown = set(x.get("unknown", []))
+    got = {r["name"] for r in go if r["allow"]} - unknown
+    want = set(x["go_allow"]) - unknown
+    if got != want:
+        raise HarnessError(f"{scen}: Go allowed {sorted(got - want)} beyond and not {sorted(want - got)} of "
+                           f"{src}: {hint}")
+
+
+def check_reachable(scen, side, results):
+    """A step whose /metrics didn't answer measured nothing there (both
+    sides unreachable would compare equal): HarnessError (C-I4)."""
+    for r in results:
+        if r.get("_unreachable") or "(unreachable)" in (r.get("metrics_delta") or {}):
+            raise HarnessError(f"{scen}: {side}'s /metrics didn't answer at step {r['name']}: the harness "
+                               f"or its environment broke")
+
+
 def matching_pins(pins, scen, step):
     return [p for p in pins if re.fullmatch(p["scenario"], scen) and re.fullmatch(p["step"], step)]
 
@@ -1052,10 +1116,12 @@ class Secrets:
         self.raw = raw
         self.forms = set(g.marker_forms())
         for s in raw:
-            self.forms |= g.secret_forms(s)
+            self.forms |= g.key_forms(s)
         self.key_lines = []
         for f in sorted(certs.glob("*.key")):
             self.key_lines += pem_lines(f)
+            for s in g.tls_key_secrets(f.read_text()):
+                self.forms |= g.secret_forms(s)
 
     def hits(self, blob):
         if isinstance(blob, str):
@@ -1135,6 +1201,8 @@ def main(argv=None):
     ap.add_argument("--report")
     ap.add_argument("--export")
     ap.add_argument("--accepted", default=str(DEFAULT_ACCEPTED))
+    ap.add_argument("--go-expected", default=str(DEFAULT_GO_EXPECTED),
+                    help="the positive control (Go's allow set per scenario); 'none' skips it")
     ap.add_argument("--only")
     ap.add_argument("--scenarios")
     ap.add_argument("--work")
@@ -1158,6 +1226,7 @@ def main(argv=None):
     try:
         pins = load_pins(Path(args.accepted))
         norms = load_go_norms(Path(args.accepted))
+        go_expected = load_go_expected(args.go_expected)
     except HarnessError as e:
         say(f"run.py: {e}")
         return 2
@@ -1206,6 +1275,9 @@ def main(argv=None):
         go, rust = sides["go"].results, sides["rust"].results
         if [r["name"] for r in go] != [r["name"] for r in rust]:
             raise HarnessError(f"{scen['name']}: the sides ran different steps")
+        check_reachable(scen["name"], "go", go)
+        check_reachable(scen["name"], "rust", rust)
+        check_go_expected(scen["name"], go, go_expected)
         counts["scenarios"] += 1
         before = sum(p["_used"] for p in pins)
         for gr, rr in zip(go, rust):
