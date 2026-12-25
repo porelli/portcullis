@@ -329,10 +329,20 @@ enum Instr {
 
 /// A compile-time ignored-type call that descends (decIgnoreOpFor).
 enum CFrame<'a> {
+    /// Type `id`, called at depth `here`, the `entered`-th type its walk
+    /// saw. `sub_max` is the deepest call below it. `sub_min` is the
+    /// earliest-seen type its subtree found already seen. When that type
+    /// was seen at or after `id`, the subtree is the same as a fresh walk
+    /// from `id`, so its height is remembered.
     Kids {
+        id: i32,
         kids: [i32; 2],
         n: usize,
         next: usize,
+        here: usize,
+        entered: u64,
+        sub_max: usize,
+        sub_min: u64,
     },
     Fields {
         name: &'a [u8],
@@ -345,7 +355,7 @@ enum CFrame<'a> {
 /// One field's walk: its visited set (decIgnoreOpFor's inProgress), the
 /// depth it started at and the deepest call in it (structs as leaves).
 struct Seg {
-    seen: HashSet<i32>,
+    seen: HashMap<i32, u64>,
     root: i32,
     start: usize,
     max: usize,
@@ -720,7 +730,7 @@ impl<'a> Dec<'a> {
         }
         let mut stack: Vec<CFrame<'a>> = Vec::new();
         let mut segs = vec![Seg {
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             root,
             start: 0,
             max: 0,
@@ -729,14 +739,35 @@ impl<'a> Dec<'a> {
         self.ign_call(root, &mut depth, &mut stack, &mut segs)?;
         while let Some(top) = stack.last_mut() {
             match top {
-                CFrame::Kids { kids, n, next } => {
+                CFrame::Kids {
+                    id,
+                    kids,
+                    n,
+                    next,
+                    here,
+                    entered,
+                    sub_max,
+                    sub_min,
+                } => {
                     if *next < *n {
                         let kid = kids.get(*next).copied().unwrap_or(0);
                         *next = next.saturating_add(1);
                         self.ign_call(kid, &mut depth, &mut stack, &mut segs)?;
                     } else {
+                        let (id, max, min) = (*id, *sub_max, *sub_min);
+                        if min >= *entered {
+                            let h = max.saturating_sub(here.saturating_sub(1));
+                            self.heights.entry(id).or_insert(h);
+                        }
                         stack.pop();
                         depth = depth.saturating_sub(1);
+                        if let Some(CFrame::Kids {
+                            sub_max, sub_min, ..
+                        }) = stack.last_mut()
+                        {
+                            *sub_max = (*sub_max).max(max);
+                            *sub_min = (*sub_min).min(min);
+                        }
                     }
                 }
                 CFrame::Fields {
@@ -766,7 +797,7 @@ impl<'a> Dec<'a> {
                     }
                     *open = true;
                     segs.push(Seg {
-                        seen: HashSet::new(),
+                        seen: HashMap::new(),
                         root: fid,
                         start: depth,
                         max: depth,
@@ -811,11 +842,38 @@ impl<'a> Dec<'a> {
             return Ok(());
         };
         seg.max = seg.max.max(here);
-        if seg.seen.contains(&id) || (1..=7).contains(&id) {
+        // A leaf updates its caller (a Kids frame of this walk; a Fields
+        // frame on top means this is the walk's first call).
+        let hit = seg.seen.get(&id).copied();
+        if hit.is_some() || (1..=7).contains(&id) {
+            if let Some(CFrame::Kids {
+                sub_max, sub_min, ..
+            }) = stack.last_mut()
+            {
+                *sub_max = (*sub_max).max(here);
+                *sub_min = (*sub_min).min(hit.unwrap_or(u64::MAX));
+            }
             return Ok(());
         }
-        seg.seen.insert(id);
+        let entered = u64::try_from(seg.seen.len()).unwrap_or(u64::MAX);
+        seg.seen.insert(id, entered);
+        let leaf = |stack: &mut Vec<CFrame<'a>>| {
+            if let Some(CFrame::Kids { sub_max, .. }) = stack.last_mut() {
+                *sub_max = (*sub_max).max(here);
+            }
+        };
+        let kids_frame = |kids: [i32; 2], n: usize| CFrame::Kids {
+            id,
+            kids,
+            n,
+            next: 0,
+            here,
+            entered,
+            sub_max: here,
+            sub_min: u64::MAX,
+        };
         if id == T_INTERFACE {
+            leaf(stack);
             return Ok(());
         }
         let Some(w) = self.wire.get(&id) else {
@@ -825,25 +883,14 @@ impl<'a> Dec<'a> {
             ]));
         };
         let frame = if let Some((elem, _)) = w.array {
-            CFrame::Kids {
-                kids: [elem, 0],
-                n: 1,
-                next: 0,
-            }
+            kids_frame([elem, 0], 1)
         } else if let Some((key, elem)) = w.map {
-            CFrame::Kids {
-                kids: [key, elem],
-                n: 2,
-                next: 0,
-            }
+            kids_frame([key, elem], 2)
         } else if let Some(elem) = w.slice {
-            CFrame::Kids {
-                kids: [elem, 0],
-                n: 1,
-                next: 0,
-            }
+            kids_frame([elem, 0], 1)
         } else if let Some(s) = &w.strukt {
             if !self.ignore_cache.insert(id) {
+                leaf(stack);
                 return Ok(());
             }
             let fields = CFrame::Fields {
@@ -852,15 +899,14 @@ impl<'a> Dec<'a> {
                 next: 0,
                 open: false,
             };
-            stack.push(CFrame::Kids {
-                kids: [0, 0],
-                n: 0,
-                next: 0,
-            });
+            // The struct is a leaf of this walk; its fields are walks of
+            // their own (above this frame).
+            stack.push(kids_frame([0, 0], 0));
             *depth = here;
             stack.push(fields);
             return Ok(());
         } else if w.encoder {
+            leaf(stack);
             return Ok(());
         } else {
             return Err(errf(&[
