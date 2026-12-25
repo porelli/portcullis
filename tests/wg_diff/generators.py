@@ -118,6 +118,11 @@ def _der_octets(d):
     return out
 
 
+# The shortest private key DER the scan takes as one (an Ed25519 PKCS#8 is
+# 48 bytes, a P-256 SEC1 121).
+MIN_KEY_DER = 32
+
+
 def tls_key_secrets(pem_text):
     """The secrets of a PEM key file: each block's DER, every OCTET STRING
     inside it (PKCS#8's SEC1 ECPrivateKey, Ed25519's seed wrapper) and the
@@ -134,6 +139,13 @@ def tls_key_secrets(pem_text):
                     der = base64.b64decode("".join(body))
                 except ValueError:
                     # Not base64 (its PEM lines are still scanned).
+                    body = None
+                    continue
+                # Only a DER SEQUENCE of a key's size is a key (every PKCS#8
+                # / SEC1 / PKCS#1 key is): a test fixture's placeholder
+                # ("fake") would otherwise make a common word a secret
+                # form. Its PEM lines are still scanned.
+                if len(der) < MIN_KEY_DER or der[0] != 0x30:
                     body = None
                     continue
                 out.append(der)

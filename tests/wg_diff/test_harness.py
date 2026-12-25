@@ -438,6 +438,21 @@ class Decision(unittest.TestCase):
             self.assertTrue(sec.hits(b"raw " + d_scalar))
             self.assertFalse(sec.hits(pub.hex()), "the public key is no secret")
 
+    def test_a_pem_block_that_is_no_key_adds_no_form(self):
+        """The EndToEnd fixture's fake key files ("fake" in base64) must not
+        make "fake" a secret form: every scenario name, log and /metrics
+        page of fake_edge would then be a leak (CI run 51739413015). Only a
+        DER SEQUENCE of a key's size is a key."""
+        fake = "-----BEGIN X-----\nZmFrZQ==\n-----END X-----\n"
+        self.assertEqual(g.tls_key_secrets(fake), [])
+        short = base64.b64encode(b"\x30\x03\x02\x01\x00").decode()
+        self.assertEqual(g.tls_key_secrets(f"-----BEGIN X-----\n{short}\n-----END X-----\n"), [])
+        keys = g.Keys()
+        with tempfile.TemporaryDirectory() as dd:
+            (Path(dd) / "w1.key").write_text(fake)
+            sec = run.Secrets(keys, Path(dd))
+            self.assertFalse(sec.hits(b"fake_edge: 8 steps, wg_edge_rejected_total 1\n66616b65"))
+
     def test_templated_export_holds_no_secret(self):
         keys = g.Keys()
         with tempfile.TemporaryDirectory() as d:
@@ -619,23 +634,33 @@ class EndToEnd(unittest.TestCase):
     def kinds(self, rep):
         return sorted({f["kind"] for f in rep["failures"]})
 
+    def assert_no_leak(self, r, rep):
+        """A leak makes the report a stub (failure kinds only, no counts,
+        steps or diffs): say so instead of a KeyError on a missing field."""
+        self.assertIsNotNone(rep, r.stdout + r.stderr)
+        self.assertNotIn("secret_leak", self.kinds(rep), r.stdout + r.stderr)
+
     def test_same_passes(self):
         r, rep = self.run_harness("same")
+        self.assert_no_leak(r, rep)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(rep["counts"]["failures"], 0)
 
     def test_allow_difference_fails_critical(self):
         r, rep = self.run_harness("allow_wrong_gateway")
+        self.assert_no_leak(r, rep)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("CRITICAL", self.kinds(rep))
 
     def test_pinned_deny_passes(self):
         r, rep = self.run_harness("deny_pinned", pins="pins.json")
+        self.assert_no_leak(r, rep)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(rep["counts"]["pinned"], 1)
 
     def test_unpinned_deny_fails(self):
         r, rep = self.run_harness("deny_unpinned")
+        self.assert_no_leak(r, rep)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.kinds(rep), ["unpinned_deny"])
         # A failed run writes no export (diff_fixed.rs would replay it).
@@ -644,8 +669,9 @@ class EndToEnd(unittest.TestCase):
     def test_rust_keeping_open_is_critical_even_pinned(self):
         for pins in ("nopins.json", "keep-pins.json"):
             r, rep = self.run_harness("keep_open", pins=pins)
+            self.assert_no_leak(r, rep)
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-            crit = sorted(f["step"] for f in rep["failures"] if f["kind"] == "CRITICAL")
+            crit = sorted(f.get("step") for f in rep["failures"] if f["kind"] == "CRITICAL")
             self.assertEqual(crit, ["held_send", "held_wrong_gateway"], (pins, rep["failures"]))
             self.assertEqual(rep["counts"]["critical"], 2)
             self.assertEqual(rep["counts"]["pinned"], 0 if pins == "nopins.json" else 1, pins)

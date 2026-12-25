@@ -1340,6 +1340,8 @@ def main(argv=None):
         else:
             Path(args.export).write_text(exp_text + "\n")
     for f in report["failures"]:
+        if f["kind"] == "secret_leak":
+            continue  # said below, with where and how many
         say(f"FAIL {f['kind']}: {f.get('scenario', f.get('where', ''))} / {f.get('step', '')}: "
             f"{f.get('diffs', f.get('why', f.get('class', '')))}")
     if leaks:
