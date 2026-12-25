@@ -41,6 +41,8 @@ pub const MAX_QR: usize = 4096;
 
 /// The subcommands that read the environment (main.rs refuses a WG_*
 /// value that isn't UTF-8 before running them).
+/// (Shadow branch: `shadow` / `shadow-tap` stay out: the list is pinned
+/// by fixed vectors; a non-UTF-8 WG_* value reads as unset there.)
 pub const ENV_COMMANDS: [&[u8]; 5] = [b"link-csr", b"healthcheck", b"status", b"providers", b"run"];
 
 fn env_or(getenv: &dyn Fn(&str) -> Option<String>, k: &str, def: &str) -> String {
@@ -206,6 +208,19 @@ pub fn run(
                 }
                 Ok(cfg) => serve_until_signal(cfg, stderr),
             }
+        }
+        // Shadow branch only (never merged; not in USAGE, Go's text).
+        b"shadow" => {
+            if !rest.is_empty() {
+                return usage(stderr, "usage: wg shadow\n");
+            }
+            crate::shadow::cli_shadow(getenv, stderr)
+        }
+        b"shadow-tap" => {
+            if !rest.is_empty() {
+                return usage(stderr, "usage: wg shadow-tap < pcap\n");
+            }
+            crate::shadow::cli_tap(getenv, stderr)
         }
         c => {
             let _ = write!(stderr, "wg: unknown command {}\n{USAGE}", quote_bytes(c));

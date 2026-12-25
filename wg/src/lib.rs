@@ -32,6 +32,8 @@ pub mod netstack;
 pub mod people;
 pub mod resolver;
 pub mod serve;
+/// Shadow branch only (never merged): `wg shadow` / `wg shadow-tap`.
+pub mod shadow;
 pub mod status;
 pub mod statusport;
 pub mod supervise;
