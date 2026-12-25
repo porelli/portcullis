@@ -18,7 +18,9 @@
 //! reader's chunking Go's texts AND offsets can differ: see
 //! [`DecodeError::text`].
 
-use super::value::{GoMap, GoTime, Number, Slice, Value};
+pub use super::jose::JoseDecoder;
+pub use super::seg::SegDecoder;
+use super::value::{GoMap, GoTime, Number, RawMessage, Slice, Value};
 use super::wire::{self, add, NumState, WireError};
 use crate::http::io::ReadError;
 use crate::http::server::AsyncGoReader;
@@ -71,6 +73,11 @@ pub enum DecodeError {
     /// `UnmarshalText`), returned unwrapped as v1 does
     /// (ReportErrorsWithLegacySemantics, v2/arshal_time.go:197).
     Method(String),
+    /// Any other error, its text: the segmentio mode's nesting limit
+    /// ("json: exceeded maximum nesting depth of 1000"), the jose16
+    /// mode's "json: duplicate key '<k>' in object", a type a mode has no
+    /// decode for.
+    Other(String),
 }
 
 impl DecodeError {
@@ -89,7 +96,7 @@ impl DecodeError {
         match self {
             DecodeError::Eof => "EOF".to_string(),
             DecodeError::UnexpectedEof => "unexpected EOF".to_string(),
-            DecodeError::Io(t) | DecodeError::Method(t) => t.clone(),
+            DecodeError::Io(t) | DecodeError::Method(t) | DecodeError::Other(t) => t.clone(),
             DecodeError::Syntax { msg, .. } => msg.clone(),
             DecodeError::UnknownField(name) => {
                 format!("json: unknown field {}", crate::strconv::quote(name))
@@ -347,6 +354,9 @@ pub enum Token {
     Number(f64),
     String(String),
     Null,
+    /// A number as `json.Number` (its literal), after
+    /// [`Decoder::use_number`] (v2_stream.go:243).
+    JsonNumber(Number),
 }
 
 /// Poll a future that never waits (the in-memory source's) to its end;
@@ -846,9 +856,12 @@ impl<S: Src> Stream<S> {
     /// `Token()`'s value of a token `read_token` read (v2_stream.go:243):
     /// a number is `tok.Float()`, one out of float64's range an
     /// `UnmarshalTypeError` at `InputOffset` (the number's end).
-    fn token_value(&self, t: RawTok) -> Result<Token, DecodeError> {
+    fn token_value(&self, t: RawTok, use_number: bool) -> Result<Token, DecodeError> {
         let b = self.src.data().get(t.start..t.end).unwrap_or_default();
         Ok(match t.kind {
+            b'0' if use_number => {
+                Token::JsonNumber(Number::from_valid(String::from_utf8_lossy(b).into_owned()))
+            }
             b'n' => Token::Null,
             b'f' => Token::Bool(false),
             b't' => Token::Bool(true),
@@ -925,6 +938,8 @@ struct Core<S> {
     s: Stream<S>,
     opts: DecodeOpts,
     err: Option<DecodeError>,
+    /// `Decoder.UseNumber()`.
+    use_number: bool,
 }
 
 impl<S: Src> Core<S> {
@@ -945,7 +960,7 @@ impl<S: Src> Core<S> {
     async fn decode<T: GoDecode>(&mut self, v: &mut T) -> Result<(), DecodeError> {
         let (s, e) = self.read().await?;
         let b = self.s.src.data().get(s..e).unwrap_or_default();
-        unmarshal(b, v, self.opts)
+        unmarshal(b, v, self.opts, self.use_number)
     }
 
     async fn decode_raw(&mut self) -> Result<Vec<u8>, DecodeError> {
@@ -977,7 +992,7 @@ impl<S: Src> Core<S> {
             return Err(e.clone());
         }
         match self.s.read_token().await {
-            Ok(t) => self.s.token_value(t),
+            Ok(t) => self.s.token_value(t, self.use_number),
             Err(StreamErr::Syntax(WireError::UnexpectedEof, _)) => {
                 let rest = self.s.buf(self.s.prev_end);
                 if rest.iter().all(|c| b" \r\n\t,:".contains(c)) {
@@ -1011,8 +1026,16 @@ impl<'a> Decoder<'a> {
                 s: Stream::new(Mem { data, err: None }, None),
                 opts,
                 err: None,
+                use_number: false,
             },
         }
+    }
+
+    /// `UseNumber()`: [`Decoder::token`] gives numbers as
+    /// [`Token::JsonNumber`], and an `any` ([`Any`]) decodes numbers as
+    /// `json.Number` (no float64 range check).
+    pub fn use_number(&mut self) {
+        self.c.use_number = true;
     }
 
     /// A decoder whose reader gives `data`, then fails with `err_text`
@@ -1085,8 +1108,14 @@ impl<'r, R: AsyncGoReader + ?Sized> ReaderDecoder<'r, R> {
                 ),
                 opts,
                 err: None,
+                use_number: false,
             },
         }
+    }
+
+    /// `UseNumber()` (see [`Decoder::use_number`]).
+    pub fn use_number(&mut self) {
+        self.c.use_number = true;
     }
 
     /// `Decode(&v)` into a zero `T`.
@@ -1131,6 +1160,15 @@ impl<'r, R: AsyncGoReader + ?Sized> ReaderDecoder<'r, R> {
 /// Then the value is decoded into `v` (merging, the first type error
 /// reported, the rest still decoded).
 pub fn unmarshal_bytes<T: GoDecode>(data: &[u8], v: &mut T) -> Result<(), DecodeError> {
+    unmarshal_bytes_with(data, v, false)
+}
+
+/// [`unmarshal_bytes`], with `UseNumber` or not.
+fn unmarshal_bytes_with<T: GoDecode>(
+    data: &[u8],
+    v: &mut T,
+    use_number: bool,
+) -> Result<(), DecodeError> {
     let end_of_input = || DecodeError::Syntax {
         msg: "unexpected end of JSON input".to_string(),
         offset: u64::try_from(data.len()).unwrap_or(u64::MAX),
@@ -1156,16 +1194,95 @@ pub fn unmarshal_bytes<T: GoDecode>(data: &[u8], v: &mut T) -> Result<(), Decode
         data.get(start..end).unwrap_or_default(),
         v,
         DecodeOpts::default(),
+        use_number,
     )
+}
+
+/// Go `json.Valid(data)`: `data` is exactly one JSON value and
+/// whitespace (Go 1.27: `jsontext` with v1's AllowDuplicateNames and
+/// AllowInvalidUTF8, so neither a repeated name nor invalid UTF-8 makes
+/// it invalid).
+pub fn valid(data: &[u8]) -> bool {
+    let mut s = Stream::new(Mem { data, err: None }, None);
+    let Some(Ok((_, end))) = now(s.read_value()) else {
+        return false;
+    };
+    matches!(
+        now(s.skip_ws(end)),
+        Some(Err((_, ReadErr::Wire(WireError::UnexpectedEof))))
+    )
+}
+
+/// Which `Unmarshal` [`unmarshal_opts`] is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Go 1.27's `encoding/json` ([`unmarshal_bytes`]).
+    #[default]
+    Stdlib,
+    /// go-sdk v1.9.1's `internal/json.unmarshal` over segmentio/encoding
+    /// v0.5.4 (`super::seg`): the first value only (trailing bytes
+    /// ignored, but read by the nesting check), exact field names,
+    /// segmentio's error texts.
+    Segmentio,
+    /// go-jose v4.1.9's `json.Unmarshal` (Go 1.6's, `super::jose`): exact
+    /// field names, duplicate keys refused.
+    Jose16,
+}
+
+/// The options of [`unmarshal_opts`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnmarshalOpts {
+    pub mode: Mode,
+    /// `UseNumber` (go-sdk's `UnmarshalUseNumber` / `Decoder.UseNumber`):
+    /// an `any` ([`Any`]) gets numbers as `json.Number`. Segmentio and
+    /// Stdlib only (go-jose has none: refused there).
+    pub use_number: bool,
+    /// The segmentio mode's nesting bound (go-sdk's `checkMaxDepth`);
+    /// 0 = go-sdk's 1000. Ignored by the other modes (their own limit is
+    /// 10000).
+    pub max_depth: usize,
+}
+
+/// `Unmarshal(data, v)` of the mode in `opts`. Every default is
+/// [`unmarshal_bytes`] (Go 1.27's `json.Unmarshal`).
+///
+/// A type without a decode for the mode (e.g. [`GoTime`] under segmentio
+/// or jose16) fails closed with a [`DecodeError::Other`].
+pub fn unmarshal_opts<T: GoDecode>(
+    data: &[u8],
+    v: &mut T,
+    opts: UnmarshalOpts,
+) -> Result<(), DecodeError> {
+    match opts.mode {
+        Mode::Stdlib => unmarshal_bytes_with(data, v, opts.use_number),
+        Mode::Segmentio => {
+            let max = if opts.max_depth == 0 {
+                super::seg::DEFAULT_MAX_DEPTH
+            } else {
+                opts.max_depth
+            };
+            super::seg::unmarshal(data, v, opts.use_number, max)
+        }
+        Mode::Jose16 if opts.use_number => Err(DecodeError::Other(
+            "gocompat: go-jose's json has no UseNumber".to_string(),
+        )),
+        Mode::Jose16 => super::jose::unmarshal(data, v),
+    }
 }
 
 /// `jsonv2.Unmarshal(b, v, DefaultOptionsV1())` of one syntactically valid
 /// value (what `Decode` does with the value `ReadValue` returned).
-fn unmarshal<T: GoDecode>(b: &[u8], v: &mut T, opts: DecodeOpts) -> Result<(), DecodeError> {
+fn unmarshal<T: GoDecode>(
+    b: &[u8],
+    v: &mut T,
+    opts: DecodeOpts,
+    use_number: bool,
+) -> Result<(), DecodeError> {
     let mut u = Unmarshaler {
         b,
         pos: 0,
         opts,
+        use_number,
         path: Vec::new(),
         root_name: T::go_name(),
         first: None,
@@ -1184,6 +1301,8 @@ pub struct Unmarshaler<'b> {
     b: &'b [u8],
     pos: usize,
     opts: DecodeOpts,
+    /// `UseNumber`: an `any` gets `json.Number`s.
+    use_number: bool,
     path: Vec<String>,
     root_name: &'static str,
     first: Option<DecodeError>,
@@ -1436,12 +1555,50 @@ pub trait GoDecode {
     }
     /// Decode the next value into `self` (merging as Go does).
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>);
+    /// The segmentio mode's decode ([`Mode::Segmentio`]): `Err` stops
+    /// it. A type without one fails closed.
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        let _ = d;
+        Err(super::seg::unsupported())
+    }
+    /// The jose16 mode's decode ([`Mode::Jose16`]): `Err` stops it (a
+    /// saved type error is kept in `d`). A type without one fails closed.
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        let _ = d;
+        Err(super::jose::unsupported())
+    }
+}
+
+/// Go `json.RawMessage` = `jsontext.Value` (v2/arshal_methods.go): the
+/// value's exact bytes, `null` included.
+impl GoDecode for RawMessage {
+    fn go_type() -> String {
+        "jsontext.Value".to_string()
+    }
+    fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
+        let t = u.read_value();
+        self.0 = Some(u.bytes(t).to_vec());
+    }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        self.0 = Some(super::seg::decode_raw(d)?);
+        Ok(())
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        self.0 = Some(super::jose::decode_raw(d));
+        Ok(())
+    }
 }
 
 /// Go `string` (`makeStringArshaler`, v2/arshal_default.go:211).
 impl GoDecode for String {
     fn go_type() -> String {
         "string".to_string()
+    }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        super::seg::decode_string(self, d)
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        super::jose::decode_string(self, d)
     }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         let t = u.read_value();
@@ -1494,6 +1651,18 @@ impl GoDecode for i64 {
             *self = v;
         }
     }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        if let Some(v) = super::seg::decode_signed(d, "int", 64)? {
+            *self = v;
+        }
+        Ok(())
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        if let Some(v) = super::jose::decode_signed(d, "int", 64)? {
+            *self = v;
+        }
+        Ok(())
+    }
 }
 
 /// Go `int64`.
@@ -1509,6 +1678,18 @@ impl GoDecode for Int64 {
             self.0 = v;
         }
     }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        if let Some(v) = super::seg::decode_signed(d, "int64", 64)? {
+            self.0 = v;
+        }
+        Ok(())
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        if let Some(v) = super::jose::decode_signed(d, "int64", 64)? {
+            self.0 = v;
+        }
+        Ok(())
+    }
 }
 
 /// Go `int32`.
@@ -1523,6 +1704,18 @@ impl GoDecode for Int32 {
         if let Some(v) = decode_signed(u, "int32", 32) {
             self.0 = i32::try_from(v).unwrap_or(0);
         }
+    }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        if let Some(v) = super::seg::decode_signed(d, "int32", 32)? {
+            self.0 = i32::try_from(v).unwrap_or(0);
+        }
+        Ok(())
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        if let Some(v) = super::jose::decode_signed(d, "int32", 32)? {
+            self.0 = i32::try_from(v).unwrap_or(0);
+        }
+        Ok(())
     }
 }
 
@@ -1570,14 +1763,26 @@ impl GoDecode for Any {
     fn go_type() -> String {
         "interface {}".to_string()
     }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        self.0 = super::seg::decode_any(d, false)?;
+        Ok(())
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        self.0 = super::jose::decode_any(d)?;
+        Ok(())
+    }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         let t = u.read_value();
         self.0 = build_value(u, t);
+        if u.use_number {
+            return;
+        }
         // The float64 check, without recursion: (is_array, next index).
         let mut c = Unmarshaler {
             b: u.b.get(t.start..t.end).unwrap_or_default(),
             pos: 0,
             opts: u.opts,
+            use_number: u.use_number,
             path: u.path.clone(),
             root_name: u.root_name,
             first: None,
@@ -1641,6 +1846,12 @@ impl GoDecode for bool {
     fn go_type() -> String {
         "bool".to_string()
     }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        super::seg::decode_bool(self, d)
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        super::jose::decode_bool(self, d)
+    }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         let t = u.read_token();
         match t.kind {
@@ -1661,6 +1872,12 @@ impl<T: GoDecode + Default> GoDecode for Option<T> {
     fn go_type() -> String {
         format!("*{}", T::go_type())
     }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        super::seg::decode_option(self, d)
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        super::jose::decode_option(self, d)
+    }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         if u.peek_kind() == b'n' {
             u.read_token();
@@ -1677,6 +1894,12 @@ impl<T: GoDecode + Default> GoDecode for Option<T> {
 impl<T: GoDecode + Default + super::value::GoElem> GoDecode for Slice<T> {
     fn go_type() -> String {
         format!("[]{}", T::go_type())
+    }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        super::seg::decode_slice(self, d)
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        super::jose::decode_slice(self, d)
     }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         let t = u.read_token();
@@ -1713,6 +1936,16 @@ impl GoDecode for Value {
     fn go_type() -> String {
         "interface {}".to_string()
     }
+    /// segmentio's `any` with `UseNumber` (always numbers as text).
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        *self = super::seg::decode_any(d, true)?;
+        Ok(())
+    }
+    /// go-jose has no `UseNumber`: as [`Any`] (float64-checked).
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        *self = super::jose::decode_any(d)?;
+        Ok(())
+    }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         let t = u.read_value();
         *self = build_value(u, t);
@@ -1729,6 +1962,7 @@ fn build_value(u: &Unmarshaler<'_>, t: Tok) -> Value {
         b: u.b.get(t.start..t.end).unwrap_or_default(),
         pos: 0,
         opts: u.opts,
+        use_number: u.use_number,
         path: Vec::new(),
         root_name: "",
         first: None,
@@ -1810,6 +2044,12 @@ fn build_value(u: &Unmarshaler<'_>, t: Tok) -> Value {
 impl<V: GoDecode + Default> GoDecode for GoMap<V> {
     fn go_type() -> String {
         format!("map[string]{}", V::go_type())
+    }
+    fn decode_segmentio(&mut self, d: &mut SegDecoder<'_>) -> Result<(), DecodeError> {
+        super::seg::decode_map(self, d)
+    }
+    fn decode_jose16(&mut self, d: &mut JoseDecoder<'_>) -> Result<(), DecodeError> {
+        super::jose::decode_map(self, d)
     }
     fn decode_go(&mut self, u: &mut Unmarshaler<'_>) {
         let t = u.read_token();

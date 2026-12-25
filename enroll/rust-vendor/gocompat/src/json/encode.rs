@@ -6,7 +6,7 @@
 //! (OmitEmptyWithLegacySemantics), maps by sorted key, nil slices / maps
 //! / pointers as `null`, `[]byte` as standard base64; `Encode` adds "\n".
 
-use super::value::{GoMap, Number, Slice, Value};
+use super::value::{GoMap, Number, RawMessage, Slice, Value};
 use std::collections::BTreeMap;
 use zeroize::Zeroize;
 
@@ -39,6 +39,71 @@ pub fn marshal<T: GoEncode + ?Sized>(v: &T) -> Vec<u8> {
     let mut e = Encoder::default();
     v.encode_go(&mut e);
     e.buf
+}
+
+/// `json.MarshalIndent(v, prefix, indent)` (v2_encode.go:213): Marshal,
+/// then `appendIndent` (v2_indent.go:91, `jsontext.AppendFormat` with
+/// Multiline): one member or element per line, each line after the first
+/// starting with `prefix` and `indent` once per depth, `"name": value`,
+/// empty objects and arrays as `{}` / `[]`. Go accepts any characters in
+/// `prefix` / `indent` and so does this.
+pub fn marshal_indent<T: GoEncode + ?Sized>(v: &T, prefix: &str, indent: &str) -> Vec<u8> {
+    let src = marshal(v);
+    let mut out: Vec<u8> = Vec::with_capacity(src.len().saturating_mul(2));
+    let mut depth = 0usize;
+    let newline = |out: &mut Vec<u8>, depth: usize| {
+        out.push(b'\n');
+        out.extend_from_slice(prefix.as_bytes());
+        for _ in 0..depth {
+            out.extend_from_slice(indent.as_bytes());
+        }
+    };
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while let Some(&c) = src.get(i) {
+        i = i.saturating_add(1);
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == b'\\' {
+                escaped = true;
+            } else if c == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            b'"' => {
+                in_string = true;
+                out.push(c);
+            }
+            b'{' | b'[' => {
+                let close = if c == b'{' { b'}' } else { b']' };
+                out.push(c);
+                if src.get(i) == Some(&close) {
+                    out.push(close);
+                    i = i.saturating_add(1);
+                } else {
+                    depth = depth.saturating_add(1);
+                    newline(&mut out, depth);
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            b',' => {
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            b':' => out.extend_from_slice(b": "),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `json.NewEncoder(w).Encode(v)`: Marshal plus "\n".
@@ -278,6 +343,68 @@ impl<V: GoEncode> GoEncode for GoMap<V> {
     }
     fn is_empty_go(&self) -> bool {
         self.is_empty()
+    }
+}
+
+/// Go `json.RawMessage` (`jsontext.Value`, written by `WriteValue` under
+/// v1's flags: PreserveRawStrings + EscapeForHTML + EscapeForJS +
+/// AllowInvalidUTF8): whitespace outside strings dropped, `<` `>` `&`
+/// U+2028 U+2029 in strings escaped, the rest verbatim; nil = `null`.
+/// The bytes must be one valid JSON value (as every decode leaves it):
+/// Go's Marshal fails on anything else, which this doesn't check.
+impl GoEncode for RawMessage {
+    fn encode_go(&self, e: &mut Encoder) {
+        let Some(raw) = &self.0 else {
+            e.null();
+            return;
+        };
+        e.grow(raw.len().saturating_mul(6));
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut i = 0usize;
+        while let Some(&c) = raw.get(i) {
+            i = i.saturating_add(1);
+            if !in_string {
+                if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+                    continue;
+                }
+                if c == b'"' {
+                    in_string = true;
+                }
+                e.buf.push(c);
+                continue;
+            }
+            if escaped {
+                escaped = false;
+                e.buf.push(c);
+                continue;
+            }
+            match c {
+                b'\\' => {
+                    escaped = true;
+                    e.buf.push(c);
+                }
+                b'"' => {
+                    in_string = false;
+                    e.buf.push(c);
+                }
+                b'<' => e.buf.extend_from_slice(b"\\u003c"),
+                b'>' => e.buf.extend_from_slice(b"\\u003e"),
+                b'&' => e.buf.extend_from_slice(b"\\u0026"),
+                0xe2 if raw.get(i) == Some(&0x80)
+                    && matches!(raw.get(i.saturating_add(1)), Some(0xa8 | 0xa9)) =>
+                {
+                    let last = raw.get(i.saturating_add(1)).copied().unwrap_or(0);
+                    e.buf
+                        .extend_from_slice(if last == 0xa8 { b"\\u2028" } else { b"\\u2029" });
+                    i = i.saturating_add(2);
+                }
+                c => e.buf.push(c),
+            }
+        }
+    }
+    fn is_empty_go(&self) -> bool {
+        self.bytes().is_empty()
     }
 }
 

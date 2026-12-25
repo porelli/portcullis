@@ -16,19 +16,34 @@
 //!   `Option<T>` (Go `*T`), [`Value`] (Go `any`, numbers as text),
 //!   [`GoMap`] (Go `map[string]V`), [`GoTime`] (Go `time.Time`);
 //!   [`go_struct!`] implements them for a struct.
-//! - [`marshal`] / [`encode`]: `json.Marshal` / `Encoder.Encode`.
+//! - [`marshal`] / [`encode`]: `json.Marshal` / `Encoder.Encode`;
+//!   [`marshal_indent`]: `json.MarshalIndent`.
+//! - [`valid`]: `json.Valid`. [`RawMessage`]: `json.RawMessage`.
+//! - [`Decoder::use_number`]: `UseNumber` ([`Token::JsonNumber`]).
+//! - [`unmarshal_opts`] with [`UnmarshalOpts`]: the two other JSON
+//!   decoders mcp-gate's Go dependencies use, as [`Mode`]s:
+//!   [`Mode::Segmentio`] (go-sdk v1.9.1's `internal/json` over
+//!   segmentio/encoding v0.5.4, every MCP message) and [`Mode::Jose16`]
+//!   (go-jose v4.1.9's Go 1.6 fork, JWKs and JWT parts). Pinned by
+//!   `tests/vectors/json_segmentio.json`, `json_jose16.json` and
+//!   `json_stdlib_mcp.json` (mcp-gate's `oracle_gocompat_test.go`).
 
 mod decode;
 mod encode;
+mod jose;
+mod seg;
 mod value;
 mod wire;
 
 pub use decode::{
-    unmarshal_bytes, Any, DecodeError, DecodeOpts, Decoder, Float32, GoDecode, Int32, Int64,
-    ReaderDecoder, Tok, Token, Unmarshaler,
+    unmarshal_bytes, unmarshal_opts, valid, Any, DecodeError, DecodeOpts, Decoder, Float32,
+    GoDecode, Int32, Int64, JoseDecoder, Mode, ReaderDecoder, SegDecoder, Tok, Token,
+    UnmarshalOpts, Unmarshaler,
 };
-pub use encode::{encode, marshal, Bytes, Encoder, GoEncode, GoStr, GoString};
-pub use value::{grow_cap, GoElem, GoMap, GoTime, Number, Slice, Value, GO_ZERO_TIME_UNIX};
+pub use encode::{encode, marshal, marshal_indent, Bytes, Encoder, GoEncode, GoStr, GoString};
+pub use value::{
+    grow_cap, GoElem, GoMap, GoTime, Number, RawMessage, Slice, Value, GO_ZERO_TIME_UNIX,
+};
 
 /// A struct with Go's `encoding/json` behaviour: its fields in Go's order,
 /// each with its JSON tag (`"name"` or `"name,omitempty"`), and the Go
@@ -78,6 +93,26 @@ macro_rules! go_struct {
                     $($tag => $crate::json::GoDecode::decode_go(&mut self.$field, u),)*
                     _ => {}
                 });
+            }
+            fn decode_segmentio(
+                &mut self,
+                d: &mut $crate::json::SegDecoder<'_>,
+            ) -> ::std::result::Result<(), $crate::json::DecodeError> {
+                const TAGS: &[&str] = &[$($tag),*];
+                d.decode_struct($gotype, TAGS, |d, tag| match tag {
+                    $($tag => $crate::json::GoDecode::decode_segmentio(&mut self.$field, d),)*
+                    _ => ::std::result::Result::Ok(()),
+                })
+            }
+            fn decode_jose16(
+                &mut self,
+                d: &mut $crate::json::JoseDecoder<'_>,
+            ) -> ::std::result::Result<(), $crate::json::DecodeError> {
+                const TAGS: &[&str] = &[$($tag),*];
+                d.decode_struct($gotype, TAGS, |d, tag| match tag {
+                    $($tag => $crate::json::GoDecode::decode_jose16(&mut self.$field, d),)*
+                    _ => ::std::result::Result::Ok(()),
+                })
             }
         }
     };
