@@ -6,9 +6,10 @@
 # vector it regenerated and found equal; each package runs in its own test
 # binary, so only this log sees them all. Fails on:
 #   - a committed vector no generator checked: every
-#     mcp-gate/tests/vectors/oracle/<name>.json (as <name>) and every
+#     mcp-gate/tests/vectors/oracle/<name>.json (as <name>) or
+#     <name>.json.gz (as <name>.json.gz), and every
 #     rust-shared/gocompat/tests/vectors/<x>.json that OWNERS gives to
-#     mcp-gate (as gocompat/<x>);
+#     mcp-gate (as gocompat/<x>) or <x>.json.gz (as gocompat/<x>.json.gz);
 #   - a TestOracle… that skipped although the gate was set;
 #   - a log with no checked vector at all.
 # Fail closed. CI: unit-tests' mcp-gate step, right after the oracle CHECK.
@@ -29,10 +30,18 @@ trap 'rm -rf "$tmp"' EXIT
     b="${f##*/}"
     echo "${b%.json}"
   done
-  awk '{ sub(/#.*/, ""); if ($2 == "mcp-gate" && $1 ~ /\.json$/) { x = $1; sub(/\.json$/, "", x); print "gocompat/" x } }' "$owners"
+  # A gzipped vector's name is its file name (x.json.gz).
+  for f in "$top"/mcp-gate/tests/vectors/oracle/*.json.gz; do
+    [ -e "$f" ] || continue
+    echo "${f##*/}"
+  done
+  awk '{ sub(/#.*/, "")
+    if ($2 != "mcp-gate") next
+    if ($1 ~ /\.json\.gz$/) { print "gocompat/" $1; next }
+    if ($1 ~ /\.json$/) { x = $1; sub(/\.json$/, "", x); print "gocompat/" x } }' "$owners"
 } | LC_ALL=C sort -u > "$tmp/committed"
 
-sed -n 's/^[[:space:]]*[^[:space:]]*_test\.go:[0-9]*: oracle: checked \([a-z0-9_/]*\)$/\1/p' "$log" | LC_ALL=C sort -u > "$tmp/checked"
+sed -n 's/^[[:space:]]*[^[:space:]]*_test\.go:[0-9]*: oracle: checked \([a-z0-9_/.]*\)$/\1/p' "$log" | LC_ALL=C sort -u > "$tmp/checked"
 skipped="$(sed -n 's/^[[:space:]]*--- SKIP: \(TestOracle[A-Za-z0-9_]*\).*/\1/p' "$log" | LC_ALL=C sort -u)"
 
 bad=0

@@ -20,13 +20,18 @@ package signin
 // are seed 1: CHECK runs seed 1 only, and OUT = mcp-gate/ refuses any
 // other MCP_GATE_DIFF_SEED; OUT must be absolute. A vector is stable JSON:
 // sorted keys, 2-space indent, numbers as their literal text, a trailing
-// "\n". CHECK logs "oracle: checked <name>" per vector: CI runs it with
+// "\n". A name ending in ".json.gz" is that file name instead, written
+// with compress/gzip (no name or mtime in the header) and compared
+// decompressed by CHECK (ruling D21: every vector over 1 MiB and every
+// mcp-gate gocompat vector is .json.gz). CHECK logs "oracle: checked <name>" per vector: CI runs it with
 // -v and .github/ci/mcp-gate-oracle-stale.sh fails on a committed vector
 // no generator checked, or a generator that skipped.
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,7 +51,7 @@ type oracleRun struct {
 var (
 	oracleMu      sync.Mutex
 	oracleWritten = map[string]bool{} // names written by this test binary
-	oracleNameRe  = regexp.MustCompile(`^(gocompat/)?[a-z0-9][a-z0-9_]*$`)
+	oracleNameRe  = regexp.MustCompile(`^(gocompat/)?[a-z0-9][a-z0-9_]*(\.json\.gz)?$`)
 )
 
 // oracleSetup reads the gates: neither set skips the test, both set fails.
@@ -152,10 +157,17 @@ func writeVectors(t *testing.T, name string, v any) {
 	if twice {
 		t.Fatalf("oracle: vector %q written twice", name)
 	}
+	// A name ending in .json.gz is its own file name, written gzipped;
+	// any other name is <name>.json.
+	gz := strings.HasSuffix(name, ".json.gz")
+	file := name + ".json"
+	if gz {
+		file = name
+	}
 	shared := filepath.Join(filepath.Dir(r.root), "rust-shared", "gocompat", "tests", "vectors")
-	committed := filepath.Join(r.root, "tests", "vectors", "oracle", name+".json")
-	path := filepath.Join(r.out, "tests", "vectors", "oracle", name+".json")
-	if x, ok := strings.CutPrefix(name, "gocompat/"); ok {
+	committed := filepath.Join(r.root, "tests", "vectors", "oracle", file)
+	path := filepath.Join(r.out, "tests", "vectors", "oracle", file)
+	if x, ok := strings.CutPrefix(file, "gocompat/"); ok {
 		owners, err := os.ReadFile(filepath.Join(shared, "OWNERS"))
 		if err != nil {
 			t.Fatal(err)
@@ -163,24 +175,40 @@ func writeVectors(t *testing.T, name string, v any) {
 		owned := false
 		for _, line := range strings.Split(string(owners), "\n") {
 			f := strings.Fields(strings.SplitN(line, "#", 2)[0])
-			owned = owned || (len(f) >= 2 && f[0] == x+".json" && f[1] == "mcp-gate")
+			owned = owned || (len(f) >= 2 && f[0] == x && f[1] == "mcp-gate")
 		}
 		if !owned {
-			t.Fatalf("oracle: %s/OWNERS doesn't give %s.json to mcp-gate", shared, x)
+			t.Fatalf("oracle: %s/OWNERS doesn't give %s to mcp-gate", shared, x)
 		}
-		committed = filepath.Join(shared, x+".json")
-		path = filepath.Join(r.out, "gocompat", x+".json")
+		committed = filepath.Join(shared, x)
+		path = filepath.Join(r.out, "gocompat", x)
 		if r.out == r.root {
 			path = committed
 		}
 	}
 	if r.check {
-		path = filepath.Join(t.TempDir(), name+".json")
+		path = filepath.Join(t.TempDir(), file)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	stored := data
+	if gz {
+		// No name, no mtime in the header (gzip.Header's zero values).
+		var b bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		stored = b.Bytes()
+	}
+	if err := os.WriteFile(path, stored, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if !r.check {
@@ -190,6 +218,16 @@ func writeVectors(t *testing.T, name string, v any) {
 	want, err := os.ReadFile(committed)
 	if err != nil {
 		t.Fatalf("oracle: check mode: %v", err)
+	}
+	if gz {
+		// Compared decompressed: another Go's deflate can't fail CHECK.
+		zr, err := gzip.NewReader(bytes.NewReader(want))
+		if err != nil {
+			t.Fatalf("oracle: check mode: %s: %v", committed, err)
+		}
+		if want, err = io.ReadAll(zr); err != nil {
+			t.Fatalf("oracle: check mode: %s: %v", committed, err)
+		}
 	}
 	if !bytes.Equal(data, want) {
 		got, line := strings.Split(string(data), "\n"), 0
