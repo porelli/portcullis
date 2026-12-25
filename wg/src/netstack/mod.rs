@@ -76,18 +76,21 @@ pub const PEOPLE_RX_LARGE: usize = 64 * 1024 - 1;
 pub const PEOPLE_RX_BOOST: usize = PEOPLE_RX_LARGE - pool::RX_BUFFER;
 /// The people role's bytes for large RX buffers past their 16 KiB, a
 /// budget of its own beside [`PEOPLE_BUFFER_BUDGET`] (so large sockets
-/// never take the 1280 sockets' capacity of 16 KiB each way): 8 MiB, 170
-/// large windows at once, far more than concurrent bulk transfers. The
-/// governor counts it in `PEOPLE_FULL`: the people role at every bound
-/// (49.25 MiB) stays 29 MiB under its floor + the pool and still leaves
-/// room in the pool for one edge provider at Go's per-provider cap
-/// (checked in `governor.rs`; past 20.4 MiB that would no longer hold).
-/// Not more: large sockets made before the roles saturate keep their
-/// bytes, so under simultaneous saturation the people role can hold up
-/// to this many bytes' worth of 16 KiB sockets fewer (local SAT_MODE=all
-/// at 16 MiB: 234–240 people sessions against 307–394 before).
-/// When it (or the governor) has no room, a new socket gets 16 KiB.
-pub const PEOPLE_RX_BOOST_BUDGET: usize = 8 * MIB;
+/// never take the 1280 sockets' capacity of 16 KiB each way): 2 MiB, 42
+/// large windows at once, more than the concurrent bulk transfers of a
+/// people tunnel (at most `pool::POOL_LARGE` of them a port's idle
+/// listeners). The governor counts it in `PEOPLE_FULL`: the people role
+/// at every bound (43.25 MiB) stays 35 MiB under its floor + the pool and
+/// still leaves room in the pool for one edge provider at Go's
+/// per-provider cap (checked in `governor.rs`). Not more (fix round 1,
+/// I2): large sockets made before the roles saturate keep their bytes
+/// (smoltcp can't shrink a live buffer), so under simultaneous
+/// saturation the people role holds up to this many bytes' worth of
+/// 16 KiB sockets fewer; at 8 MiB that was 234 people sessions against
+/// base's 307–394 (local SAT_MODE=all), at 2 MiB it is within base's
+/// run-to-run spread (PORTING.md, *Adaptive people RX*). When it (or the
+/// governor) has no room, a new socket gets 16 KiB.
+pub const PEOPLE_RX_BOOST_BUDGET: usize = 2 * MIB;
 // The large RX keeps window shift 0 (closing.rs reads unscaled windows).
 const _: () = assert!(PEOPLE_RX_LARGE < 1 << 16);
 const _: () = assert!(PEOPLE_RX_LARGE > pool::RX_BUFFER);
@@ -308,6 +311,10 @@ pub(crate) struct Inner {
     /// `Net::manual`; None everywhere else).
     #[cfg(feature = "test-hooks")]
     hook: Option<hooks::Log>,
+    /// Unit tests: run between `new_tcp`'s at-ease check and its large
+    /// charge (another role taking the pool there, fix round 1, I1).
+    #[cfg(test)]
+    pub(crate) before_large_add: Option<Box<dyn FnMut() + Send>>,
 }
 
 pub(crate) struct Shared {
@@ -438,21 +445,37 @@ impl Inner {
     }
 
     /// A new TCP socket of `rx` / `tx` buffers added (the adaptive RX,
-    /// Task ARX): its RX is `rx` + the stack's `rx_boost` when the cap,
-    /// both budgets and the governor take that now (checked, nothing
-    /// counted), else `rx`; that one is then admitted or refused as
-    /// [`Inner::add_tcp_sized`] (a refusal counted when `counted`). The size
+    /// Task ARX): when `large_ok`, its RX is `rx` + the stack's `rx_boost`
+    /// if the cap, both budgets and the governor take that now (checked,
+    /// nothing counted); else, or if that large charge then fails (another
+    /// role took the pool in between: the governor's lock isn't this
+    /// stack's, fix round 1, I1; counted nowhere), `rx`, admitted or
+    /// refused as [`Inner::add_tcp_sized`] (a refusal counted when
+    /// `counted`). So the large RX never refuses where `rx` fits. The size
     /// is fixed here, for the socket's life: smoltcp fixes the buffers at
     /// `tcp::Socket::new`.
-    pub(crate) fn new_tcp(&mut self, rx: usize, tx: usize, counted: bool) -> Option<SocketHandle> {
+    pub(crate) fn new_tcp(
+        &mut self,
+        rx: usize,
+        tx: usize,
+        counted: bool,
+        large_ok: bool,
+    ) -> Option<SocketHandle> {
         let boost = self.rx_boost;
-        if boost > 0 {
+        if large_ok && boost > 0 {
             if let Some(large) = rx.checked_add(boost) {
                 if large
                     .checked_add(tx)
                     .is_some_and(|b| self.fits_tcp_sized(b, boost))
                 {
-                    return self.add_tcp_sized(pool::new_socket(large, tx), boost, counted);
+                    #[cfg(test)]
+                    if let Some(f) = self.before_large_add.as_mut() {
+                        f();
+                    }
+                    let s = pool::new_socket(large, tx);
+                    if let Some(h) = self.add_tcp_sized(s, boost, false) {
+                        return Some(h);
+                    }
                 }
             }
         }
@@ -979,6 +1002,8 @@ impl Net {
             refused: None,
             #[cfg(feature = "test-hooks")]
             hook: None,
+            #[cfg(test)]
+            before_large_add: None,
         };
         Arc::new(Shared {
             inner: Mutex::new(inner),
@@ -1234,6 +1259,12 @@ mod adaptive_rx {
     fn the_sizes() {
         assert_eq!(PEOPLE_RX_LARGE, 65_535, "window shift 0 (closing.rs)");
         assert_eq!(PEOPLE_RX_BOOST, PEOPLE_RX_LARGE - pool::RX_BUFFER);
+        // Fix round 1, I2: 2 MiB (42 large at once), at most 2 of them
+        // idle listeners per port.
+        assert_eq!(PEOPLE_RX_BOOST_BUDGET, 2 * MIB);
+        assert_eq!(PEOPLE_RX_BOOST_BUDGET / PEOPLE_RX_BOOST, 42);
+        assert_eq!(crate::governor::PEOPLE_BOOSTED, 42);
+        assert_eq!(pool::POOL_LARGE, 2);
         let p = NetConfig::people(1024);
         assert_eq!(p.rx_boost, PEOPLE_RX_BOOST);
         assert_eq!(p.rx_boost_budget, PEOPLE_RX_BOOST_BUDGET);
@@ -1242,9 +1273,15 @@ mod adaptive_rx {
         assert_eq!(l.dial_buffer, LINK_DIAL_BUFFER);
     }
 
-    // With headroom a listening (so an accepted) people socket has the
-    // large RX and is charged 64 KiB − 1 + 16 KiB (+ the socket's cost),
-    // its 16 KiB part to the base budget, the rest to the boost budget.
+    fn large_count(i: &Inner) -> usize {
+        rxs(i).iter().filter(|&&r| r == PEOPLE_RX_LARGE).count()
+    }
+
+    // With headroom a listening (so an accepted) people socket may have
+    // the large RX, charged 64 KiB − 1 + 16 KiB (+ the socket's cost), its
+    // 16 KiB part to the base budget, the rest to the boost budget; at
+    // most `POOL_LARGE` of a port's idle listeners are large (fix round 1,
+    // I2: idle listeners don't hold the boost), the others 16 KiB.
     #[test]
     fn with_headroom_the_pool_is_large_and_charged_its_size() {
         let g = Governor::new();
@@ -1252,10 +1289,22 @@ mod adaptive_rx {
         let mut i = lock(&sh.inner);
         let mut p = Pool::new();
         p.upkeep(&mut i, 443, 0, false);
-        assert_eq!(rxs(&i), vec![PEOPLE_RX_LARGE; POOL]);
+        let small = POOL - pool::POOL_LARGE;
+        assert_eq!(rxs(&i).len(), POOL);
+        assert_eq!(large_count(&i), pool::POOL_LARGE);
         assert_eq!(i.buf_bytes, POOL * SMALL, "the base budget: 16 + 16 KiB");
-        assert_eq!(i.boost_bytes, POOL * PEOPLE_RX_BOOST);
-        assert_eq!(g.used(Role::People), POOL * (LARGE + NETSTACK_SOCKET_COST));
+        assert_eq!(i.boost_bytes, pool::POOL_LARGE * PEOPLE_RX_BOOST);
+        let charged = pool::POOL_LARGE * (LARGE + NETSTACK_SOCKET_COST)
+            + small * (SMALL + NETSTACK_SOCKET_COST);
+        assert_eq!(g.used(Role::People), charged);
+        // Topped up again: nothing more (still 2 large listening).
+        p.upkeep(&mut i, 443, 0, false);
+        assert_eq!((rxs(&i).len(), large_count(&i)), (POOL, pool::POOL_LARGE));
+        // Another port gets its own two.
+        let mut q = Pool::new();
+        q.upkeep(&mut i, 80, POOL, false);
+        assert_eq!(large_count(&i), 2 * pool::POOL_LARGE);
+        q.shut(&mut i);
         p.shut(&mut i);
         assert_eq!((i.buf_bytes, i.boost_bytes, i.tcp_count), (0, 0, 0));
         drop(i);
@@ -1277,15 +1326,23 @@ mod adaptive_rx {
         });
         let sh = people(Some(&g));
         let mut i = lock(&sh.inner);
-        let a = i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).unwrap();
+        let a = i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+            .unwrap();
         assert_eq!(rx_of(&i, a), PEOPLE_RX_LARGE);
-        let b = i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).unwrap();
+        let b = i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+            .unwrap();
         assert_eq!(rx_of(&i, b), pool::RX_BUFFER, "16 KiB under pressure");
         assert_eq!(g.used(Role::People), per_large + per_small);
         assert_eq!(g.refused(Role::People), 0, "a fallback refuses nothing");
-        assert!(i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).is_none());
+        assert!(i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+            .is_none());
         assert_eq!(g.refused(Role::People), 1, "refused as before");
-        assert!(i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, false).is_none());
+        assert!(i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, false, true)
+            .is_none());
         assert_eq!(g.refused(Role::People), 1, "the upkeep counts nothing");
         i.remove_tcp(a);
         i.remove_tcp(b);
@@ -1294,11 +1351,10 @@ mod adaptive_rx {
         assert_eq!(g.used(Role::People), 0);
     }
 
-    // The switch: the boost budget fills (170 large sockets), new sockets
+    // The switch: the boost budget fills (42 large sockets), new sockets
     // come up at 16 KiB until the base budget's 1280 (40 MiB / 32 KiB, as
     // before), then the next is refused. Freeing large ones gives their
-    // bytes back exactly once, and once the governor is at ease again new
-    // sockets are large again.
+    // bytes back exactly once, and new sockets are large again.
     #[test]
     fn the_boost_runs_out_before_the_capacity_does() {
         let g = Governor::new();
@@ -1306,11 +1362,11 @@ mod adaptive_rx {
         let mut i = lock(&sh.inner);
         let boosted = PEOPLE_RX_BOOST_BUDGET / PEOPLE_RX_BOOST;
         let total = PEOPLE_BUFFER_BUDGET / SMALL;
-        assert_eq!((boosted, total), (170, 1280));
+        assert_eq!((boosted, total), (42, 1280));
         let mut held = Vec::new();
         for n in 0..total {
             let h = i
-                .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true)
+                .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
                 .unwrap_or_else(|| panic!("socket {n} refused"));
             let want = if n < boosted {
                 PEOPLE_RX_LARGE
@@ -1327,12 +1383,28 @@ mod adaptive_rx {
         assert!(full <= crate::governor::PEOPLE_FULL);
         // The 1281st: refused at the buffer budget, as before (not a
         // governor refusal: the governor still has room).
-        assert!(i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).is_none());
+        assert!(i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+            .is_none());
         assert_eq!(g.refused(Role::People), 0);
         assert_eq!(i.tcp_count, total);
-        // Five large ones go: their bytes back exactly. At 49 MiB the
-        // people role holds more than half the pool (pressure), so the
-        // next socket is still 16 KiB.
+        // Five small ones go: the boost is still spent, so their places
+        // come back at 16 KiB.
+        for _ in 0..5 {
+            i.remove_tcp(held.pop().unwrap());
+        }
+        for _ in 0..5 {
+            let h = i
+                .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+                .unwrap();
+            assert_eq!(rx_of(&i, h), pool::RX_BUFFER, "the boost is spent");
+            held.push(h);
+        }
+        assert_eq!(g.used(Role::People), full);
+        // Five large ones go: their bytes back exactly once. At 43.25 MiB
+        // the people role is still within half the pool (2 MiB of boost
+        // never makes the people role alone the pressure), so the next
+        // five are large again.
         for h in held.drain(..5) {
             i.remove_tcp(h);
         }
@@ -1340,25 +1412,14 @@ mod adaptive_rx {
         assert_eq!(i.boost_bytes, (boosted - 5) * PEOPLE_RX_BOOST);
         let freed = full - 5 * (LARGE + NETSTACK_SOCKET_COST);
         assert_eq!(g.used(Role::People), freed);
-        let h = i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).unwrap();
-        assert_eq!(rx_of(&i, h), pool::RX_BUFFER, "16 KiB under pressure");
-        i.remove_tcp(h);
-        assert_eq!(g.used(Role::People), freed);
-        // 350 small ones go too: below half the pool, large again.
-        for _ in 0..350 {
-            i.remove_tcp(held.pop().unwrap());
-        }
-        let freed = freed - 350 * (SMALL + NETSTACK_SOCKET_COST);
-        assert_eq!(g.used(Role::People), freed);
         for _ in 0..5 {
-            let h = i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).unwrap();
+            let h = i
+                .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+                .unwrap();
             assert_eq!(rx_of(&i, h), PEOPLE_RX_LARGE, "large again");
             held.push(h);
         }
-        assert_eq!(
-            g.used(Role::People),
-            freed + 5 * (LARGE + NETSTACK_SOCKET_COST)
-        );
+        assert_eq!(g.used(Role::People), full);
         assert_eq!(i.boost_bytes, boosted * PEOPLE_RX_BOOST);
         for h in held {
             i.remove_tcp(h);
@@ -1367,6 +1428,46 @@ mod adaptive_rx {
         assert!(i.boosted.is_empty());
         drop(i);
         assert_eq!(g.used(Role::People), 0);
+    }
+
+    // Fix round 1, I1: another role takes the pool between the at-ease
+    // check and the large charge (the governor's lock isn't the stack's).
+    // Losing that race never refuses where 16 KiB fits: the large charge
+    // counts nothing and the socket is made at 16 KiB.
+    #[test]
+    fn a_lost_race_for_the_boost_falls_back_to_16_kib() {
+        let per_large = LARGE + NETSTACK_SOCKET_COST;
+        let per_small = SMALL + NETSTACK_SOCKET_COST;
+        let pool_bytes = 4 * per_large;
+        let g = Governor::with_config(Config {
+            floors: [0; 3],
+            reserves: [0; 3],
+            pool: pool_bytes,
+            share: 0,
+        });
+        let sh = people(Some(&g));
+        let mut i = lock(&sh.inner);
+        assert!(i.fits_tcp_sized(LARGE, PEOPLE_RX_BOOST), "at ease at first");
+        let mut link = Some(g.lease(Role::Link));
+        i.before_large_add = Some(Box::new(move || {
+            if let Some(l) = link.as_mut() {
+                // All the pool but one 16 KiB socket's charge.
+                assert!(l.grow(pool_bytes - per_small));
+            }
+        }));
+        let h = i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+            .unwrap();
+        assert_eq!(rx_of(&i, h), pool::RX_BUFFER, "16 KiB, not refused");
+        assert_eq!(i.boost_bytes, 0);
+        assert!(i.boosted.is_empty());
+        assert_eq!(g.used(Role::People), per_small);
+        assert_eq!(g.refused(Role::People), 0, "the lost race counts nothing");
+        i.before_large_add = None;
+        i.remove_tcp(h);
+        drop(i);
+        assert_eq!(g.used(Role::People), 0);
+        assert_eq!(g.used(Role::Link), 0, "the link lease went with the hook");
     }
 
     // Under the governor's pressure (another role holds its floor and
@@ -1381,12 +1482,16 @@ mod adaptive_rx {
         assert!(link.grow(crate::governor::LINK_FLOOR + crate::governor::POOL / 2 + 1));
         let sh = people(Some(&g));
         let mut i = lock(&sh.inner);
-        let h = i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).unwrap();
+        let h = i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+            .unwrap();
         assert_eq!(rx_of(&i, h), pool::RX_BUFFER);
         assert_eq!(i.boost_bytes, 0);
         assert_eq!(g.used(Role::People), SMALL + NETSTACK_SOCKET_COST);
         link.shrink(crate::governor::POOL / 2);
-        let h2 = i.new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true).unwrap();
+        let h2 = i
+            .new_tcp(pool::RX_BUFFER, pool::TX_BUFFER, true, true)
+            .unwrap();
         assert_eq!(rx_of(&i, h2), PEOPLE_RX_LARGE, "no pressure: large");
         assert_eq!(g.refused(Role::People), 0);
         i.remove_tcp(h);
@@ -1414,7 +1519,9 @@ mod adaptive_rx {
             7,
         );
         let mut i = lock(&sh.inner);
-        let h = i.new_tcp(LINK_DIAL_BUFFER, LINK_DIAL_BUFFER, true).unwrap();
+        let h = i
+            .new_tcp(LINK_DIAL_BUFFER, LINK_DIAL_BUFFER, true, true)
+            .unwrap();
         assert_eq!(rx_of(&i, h), LINK_DIAL_BUFFER);
         assert_eq!(i.boost_bytes, 0);
     }

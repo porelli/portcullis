@@ -101,7 +101,7 @@ regenerated.
 | internal/link (the rest: link.go `New`, `Reload`, `CloseAll`, `Status`, `OpenStreams`, `Peers`, `newStreamLocked`, the caps and `Default*`, `peerConfigs`; connect.go `ServeControl`, `ServeData`, `handleControl`, `handleData`, `splice`, `reject`, `ParseRelayTarget`, `serviceRe`; stream.go `stream`, `attach`, `close`, `allowedBy`; metrics.go's `Collectors` / peer collector), link_role.go (`startLinkRole`, `loadLinkKey`, the watcher, the listeners' retry, `status`) | `link` (`Link`, `Limits`, `LinkStack` (implemented by `tunnel::Stack`), `UpStream`, `UpDial`, `DocSource`, `server_options`, `BufferedUp`; files `src/link/{mod,connect,stream,target}.rs`), `link::parse_relay_target` → `Preamble`, `link::control_target`, `link_role` (`start`, `start_with`, `LinkConfig`, `LinkRole::{status, link, gatherer, close}`, `load_link_key`); `TunnelStream::{poll_peek, consume, poll_send_space}` for the zero-copy splice | `tests/link.rs` (the 14 Go tests below, `link_connect_vectors`, `reload_racing_connects_no_survivor`, `preamble_write_deadline_10s`, `hijack_forwards_buffered_bytes`, `panic_in_handler_500_and_counted`, `dial_failure_is_502`, `link_peers_have_no_endpoint_or_keepalive`, `link_role_listen_errors`, the ignored `per_stream_overhead`), `tests/agent.rs::agent_metrics_relabelled`; vector `link_connect.json` (12 document variants, 223 cases) from `internal/link/oracle_test.go`; no deny-side class |
 | statusport.go (`statusPath`, `statusMax`, `statusMaxConns`, `statusDeadline`, `newStatusServer`, `serveStatusPort`, `boundedListener` / `slotConn`, `statusHandler`, `readStatus`) | `statusport` (`STATUS_PATH`, `STATUS_MAX`, `STATUS_MAX_CONNS`, `STATUS_DEADLINE`, `options` = gocompat `ServerOptions` with `max_conns` 4 and `per_conn_deadline` (the bounded listener and its clamp, G-W1), `serve`, `serve_with`, `serve_listener`, `handler`, `read_status`, `StatusReadError`) (section "Status port" below) | `tests/statusport.rs` (`status_endpoint`, `status_port_bounds`, `statusport_vectors`, `fifth_connection_waits_for_a_slot`, `read_status_states`); vector `statusport.json` (97 cases: the request corpus and 17 file states, `statusport_oracle_test.go`); the server's mechanics in gocompat's `http_server_wg.json` "status" / "status_short" cases |
 | `serve`, its `build` closure, `onDoc`, the people forwarder and the goroutines it starts, `b2f`, `newEdgeListeners` (main.go) | `serve` (`start_state`, `serve_with`, `Hooks` (`production`), `Listeners`, `State::{build, on_doc, metrics, edge, people_stack, link_role, doc}`, `b2f`; `EdgeListeners::new` / `close` (async), test-hooks `Edge::panic_accept_next`), `supervise` (Rust only, D24: `spawn`, `guard`, `catch`, `note`, `Tripwire`, `spawn_watched`, `Counted` / `rethrow_counted`, `RESTART_DELAY`); `LinkRole::{failed, stack, restart, start_error}`, `link_role::Registration` (one registration across restarts), `Stack::{wire, failed}`; section "Serve and supervisors (Task 18)" | `tests/serve.rs` (`serve_end_to_end`, `build_matches_go_status_json`, `panic_in_handler_500_and_counted`, `panic_in_task_restarts`, `netstack_panic_restarts_role`, `rebuild_takes_the_newest_document`, `link_netstack_panic_restarts_role`, `sigterm_exits_zero`, `no_secret_markers_anywhere`; fix round 1: `panic_in_spawn_closure_restarts`, `people_rebuild_retries_quietly`, `link_restart_retries_until_it_works`), `tests/edge.rs::edge_listener_panic_rebinds`, `tests/stress.rs` (`repeated_netstack_panics_restart_cleanly`); vector `serve_status.json` (19 cases, `serve_oracle_test.go`: Go's real `serve`, the `status.json` after each step) |
-| (none: Go has no process-wide memory bound) | `governor` (Rust only, Task M: `Governor`, `Charge`, `Role`, `Config`, `GOVERNOR_BUDGET` and the floors / costs; charged in `netstack::Inner::add_tcp`, `link::connect::splice`, the edge's stage / permit / session) (section "Memory governor (Task M)") | `governor::tests` (9), `tests/governor.rs`, `tests/netstack.rs::governor_refused_counts_admissions_not_packets`, `tests/link.rs::governor_charges_each_stream_and_refuses_as_dial`, `tests/serve.rs::serve_roles_share_one_governor`, the ignored container runs in `tests/saturation.rs`; deny-side `accepted/process_memory_budget.json` |
+| (none: Go has no process-wide memory bound) | `governor` (Rust only, Task M: `Governor`, `Charge`, `Role`, `Config`, `GOVERNOR_BUDGET` and the floors / costs; charged in `netstack::Inner::new_tcp` → `add_tcp_sized`, `link::connect::splice`, the edge's stage / permit / session) (section "Memory governor (Task M)") | `governor::tests` (9), `tests/governor.rs`, `tests/netstack.rs::governor_refused_counts_admissions_not_packets`, `tests/link.rs::governor_charges_each_stream_and_refuses_as_dial`, `tests/serve.rs::serve_roles_share_one_governor`, the ignored container runs in `tests/saturation.rs`; deny-side `accepted/process_memory_budget.json` |
 | Helpers not named above: edge.go `addrPortOf`, `dropClient` / `dropProvider` / `dropUser`, `Sessions`; vpndoc.go `SetClock`, `serverAddr`, `SubnetPrefix`, `Prefixes`, `contains`, `indexOf`; tunnel.go `parsePeers`; resolver.go `isServer`; link.go `docsLocked`; connect.go `closeWrite`, `parseRelayTarget`; metrics.go `Describe`, `forgedServer`; link_role.go `setLnErr`; statusport.go `slotConn.SetDeadline` / `SetWriteDeadline`; diffharness.go `diffClock`; internal/oracle (`WriteVectors`, `vectorPath`, `committedPath`, `decodeVector`, `stableJSON`, `vectorDiffNames`) | the accepted stream's `SocketAddr` (no conversion); `edge::caps::Held`'s drop; `Edge::sessions`; the caller's `now` (no global clock, see vpndoc above); `vpndoc::server_addr`, `Builtin::subnet_prefix`, `Provider::{prefixes, contains}`, `indexOf` = the shape check's key lookup in `vpndoc`; none (`Stack::peers` reads the peer table, no `IpcGet` text); `resolver::rewrite`'s `is_server`; `Link::docs`; the splice's `shutdown` (`netstack::tcp` `close_write`); `link::parse_relay_target`; `SwapCollector` / the peer collector's `describe`; `link::agent::gather::forged_server`; `link_role`'s `set_ln_err`; gocompat `per_conn_deadline` (G-W1); `clock::diff_clock`; n/a: the oracle frame is Go test tooling (the Rust side reads vectors through `tests/support`) | the rows above |
 
 ## Go test → Rust test mapping
@@ -916,7 +916,7 @@ made it fit are in "Edge memory", *Task M trims*.
   - Each role alone at every one of its own bounds fits in its floor + the
     pool: `LINK_FULL` = 3 072 × 24 000 B = 70.31 MiB ≤ 70.375;
     `PEOPLE_FULL` = 40 MiB + 1 280 sockets × 1 024 B + the adaptive RX's
-    8 MiB boost budget = 49.25 MiB ≤ 78.375 (41.25 MiB before Task ARX;
+    2 MiB boost budget = 43.25 MiB ≤ 78.375 (41.25 MiB before Task ARX;
     the socket count = the budget / `netstack::POOL_SOCKET_BYTES`, so
     smaller buffers raise it; a compile-time assert holds that count's
     buffers within the budget);
@@ -938,14 +938,21 @@ made it fit are in "Edge memory", *Task M trims*.
     boost budget take the large socket now and the governor is at ease
     with it (`Charge::would_fit_at_ease`: it fits and the shared pool
     stays at most half taken, the fairness rule's pressure threshold;
-    checked, nothing counted), else 16 KiB; when 16 KiB doesn't fit
-    either, the existing refusal, unchanged (the buffer budget's, or the
-    governor's, counted only for an admission as before). smoltcp fixes
-    the buffers at `tcp::Socket::new`, so a live socket is never resized.
+    checked, nothing counted) and, for a listener, fewer than
+    `pool::POOL_LARGE` (2) of its port's idle listeners are large; else
+    16 KiB. The large charge itself is made uncounted: when it fails
+    after the check (another role took the pool in between, the
+    governor's lock isn't the stack's; fix round 1, I1) the socket is
+    made at 16 KiB, so the large RX never refuses where 16 KiB fits
+    (`a_lost_race_for_the_boost_falls_back_to_16_kib`). When 16 KiB
+    doesn't fit either, the existing refusal, unchanged (the buffer
+    budget's, or the governor's, counted only for an admission as
+    before). smoltcp fixes the buffers at `tcp::Socket::new`, so a live
+    socket is never resized.
   - *Charging.* Every byte at its actual size: the 16 KiB RX + 16 KiB TX
     of every socket to `PEOPLE_BUFFER_BUDGET` (unchanged), a large RX's
     other `PEOPLE_RX_BOOST` = 49 151 B to the separate
-    `PEOPLE_RX_BOOST_BUDGET` (8 MiB), the whole socket (81 919 B +
+    `PEOPLE_RX_BOOST_BUDGET` (2 MiB), the whole socket (81 919 B +
     `NETSTACK_SOCKET_COST`) to the governor's people lease;
     `remove_tcp` gives back exactly what was taken, once (`boosted`
     holds the large sockets' handles: the handle leaves it there and
@@ -955,18 +962,32 @@ made it fit are in "Edge memory", *Task M trims*.
     their size, the socket cap, `ESTABLISHED_PER_SOURCE`, the half-open
     limits and `pending_limit` (the base budget's quarter / 32 KiB, 320,
     or the cap's quarter) are unchanged. Listening sockets made large wait
-    charged at that size: at most `POOL` (8) per open port and
-    `pending_limit` in all, within the boost budget; under pressure they
-    come up at 16 KiB. Once the governor's pool is more than half taken
-    every new people socket is 16 KiB (the brief's first rule, large
-    whenever the lease fits, cut the people sessions of the local
-    `SAT_MODE=all` run from 394 to 154: large sockets spent the bytes of
-    the small ones). Large sockets made before the pressure keep their
-    bytes until they close (at most 170, the boost budget), so under
-    simultaneous saturation the people role can still hold up to the
-    boost budget's worth of 16 KiB sockets fewer than before while they
-    live (*Saturation* below; that is why the boost budget is 8 MiB, not
-    16).
+    charged at that size: at most `POOL_LARGE` (2) of a port's 8 (the
+    others 16 KiB, so idle listeners hold at most 2 × 49 151 B of boost a
+    port; a SYN takes one, the refill makes a large one again while there
+    is room), within the boost budget; under pressure they come up at
+    16 KiB. Once the governor's pool is more than half taken every new
+    people socket is 16 KiB (the brief's first rule, large whenever the
+    lease fits, cut the people sessions of the local `SAT_MODE=all` run
+    from 394 to 154: large sockets spent the bytes of the small ones).
+    Large sockets made before the pressure keep their bytes until they
+    close (at most 42, the boost budget), so under simultaneous
+    saturation the people role can still hold up to the boost budget's
+    worth of 16 KiB sockets fewer than before while they live: at most
+    2 MiB, about 62 sockets of 33 KiB (*Saturation* below; fix round 1,
+    I2: 8 MiB cost 73–160 people sessions there, so it is 2 MiB, inside
+    the base's run-to-run spread). The people role alone at every bound
+    stays within half the pool (27.25 of 31.19 MiB, a const assert), so
+    on its own it never makes the pressure: with the other roles idle a
+    freed large RX is large again.
+  - *One source.* One device can take every large RX (its 256
+    established sockets, or half-open ones, are more than 42), and the
+    rest of the people then get 16 KiB until those sockets close or time
+    out. A per-source cap on the boost isn't possible: the size is fixed
+    when the listener is made, before any SYN says where it comes from
+    (smoltcp's listener is the connection). It costs the others
+    throughput only, never memory, since every byte stays within the
+    boost budget.
   - *The window.* smoltcp's window shift is `bits(capacity) − 16`: 0 up
     to 65 535 B, 1 at 65 536. At 65 535 the shift stays 0 even to a peer
     offering window scaling, so every advertised window is the raw
@@ -977,18 +998,20 @@ made it fit are in "Edge memory", *Task M trims*.
     64 535; 16 384 at 16 KiB under pressure). A const assert keeps
     `PEOPLE_RX_LARGE` < 65 536.
   - *Worst case* (const asserts in `governor.rs`): 1 280 sockets × (32 KiB
-    + 1 024 B) + 170 (`PEOPLE_BOOSTED` = 8 MiB / 49 151 B) × 49 151 B =
-    49.22 MiB ≤ `PEOPLE_FULL` 49.25 MiB ≤ `PEOPLE_FLOOR` + `POOL`
-    78.375 MiB, with at least 16 MiB to spare (29.1 MiB); and the people
+    + 1 024 B) + 42 (`PEOPLE_BOOSTED` = 2 MiB / 49 151 B) × 49 151 B =
+    43.22 MiB ≤ `PEOPLE_FULL` 43.25 MiB ≤ `PEOPLE_FLOOR` + `POOL`
+    78.375 MiB, with at least 16 MiB to spare (35.1 MiB); the people
     role at `PEOPLE_FULL` still leaves the pool room for one edge
-    provider at Go's per-provider cap (33.25 MiB of pool + 1 024 × 18 816
-    B = 51.6 MiB ≤ the pool + the edge's free floor, 64.0 MiB; above a
-    20.4 MiB boost budget that assert fails). 128 MiB, `GOVERNOR_BUDGET`
+    provider at Go's per-provider cap (27.25 MiB of pool + 1 024 × 18 816
+    B = 45.6 MiB ≤ the pool + the edge's free floor, 64.0 MiB; above a
+    20.4 MiB boost budget that assert fails); and its pool part, 27.25
+    MiB, is within half the pool (31.19 MiB). 128 MiB, `GOVERNOR_BUDGET`
     and the floors are unchanged.
-  - *Boost size.* 8 MiB: 170 large windows at once, far more than the
-    concurrent bulk transfers the window is for, and half the worst-case
-    displacement of 16 KiB sockets under simultaneous saturation of a
-    16 MiB budget (both fit the asserts above).
+  - *Boost size.* 2 MiB (fix round 1, I2; 8 MiB before): 42 large
+    windows at once, still more than the concurrent bulk transfers of
+    wg-replay's perf (1 and 8 streams), with a displacement of 16 KiB
+    sockets under simultaneous saturation inside the base's run-to-run
+    spread.
   - *Saturation* (local, Docker Desktop arm64, `wg-replay.sh
     saturation`, `SAT_MODE=all` under `--memory 128m`; CI x86 is the
     authority): every run `oom_kill 0`, PASS, every role still serving
@@ -996,15 +1019,19 @@ made it fit are in "Edge memory", *Task M trims*.
 
     | code | memory.peak (MiB) | people sessions admitted (443 + 80) | link streams | people governor refusals |
     |---|---|---|---|---|
-    | base (1e0afbab), 2 runs | 77.26, 77.30 | 394, 307 | 438, 439 | 0, 711 |
+    | base (1e0afbab), 3 runs | 77.26, 77.30, 76.45 | 394, 307, 308 | 438, 439, 438 | 0, 711, 0 |
     | large whenever the lease fits, 16 MiB | 72.23 | 154 | 286 | 1 983 |
     | at ease only, 16 MiB, 2 runs | 68.63, 69.24 | 234, 240 | 320, 349 | 1 473, 1 599 |
-    | at ease only, 8 MiB (shipped) | 70.74 | 234 | 357 | 1 254 |
+    | at ease only, 8 MiB | 70.74 | 234 | 357 | 1 254 |
+    | at ease, 2 MiB, 2 large listeners a port (shipped, fix round 1), 2 runs | 74.94, 75.30 | 274, 306 | 410, 422 | 810, 835 |
 
-    Under all three roles at once the people role now reaches the
-    governor's pool before its own 40 MiB (45.2–45.4 MiB charged at the
-    peak against 43.2), so fewer of its sessions are admitted; Go has no
-    bound there at all (OOM-killed).
+    Under all three roles at once the people role holds the boost it
+    took before the pressure (43.63–43.93 MiB charged at the peak against
+    base's 43.25; 45.2–45.4 at 8 MiB), so the pool has that much less
+    for the others: at 2 MiB the people sessions are at or just under
+    base's lowest run and the link streams 16–29 (4–6 %) under base's
+    438–439, which is the 0.4–0.7 MiB of live boost at 24 000 B a
+    stream. Go has no bound there at all (OOM-killed).
   - *Go:* gVisor's TCP receive buffer starts at 1 MiB and auto-tunes
     (tcp/protocol.go:50 `DefaultReceiveBufferSize` 1 MiB, :53
     `MaxBufferSize` 4 MiB, :587 `moderateReceiveBuffer: true`;
@@ -1012,19 +1039,21 @@ made it fit are in "Edge memory", *Task M trims*.
     has no budget. Rust's large RX is still far smaller, so
     this is no deny-side change (same caps; the only fallback is the
     size) and no allow-side one.
-  - *Tests:* `netstack::adaptive_rx` (the sizes; the pool large and
-    charged at its size with headroom; under pressure 16 KiB, then the
-    existing refusal; the boost budget running out at 170, 16 KiB
-    sockets up to 1 280, the 1 281st refused at the buffer budget,
-    five large freed giving back exactly their bytes, the next one 16 KiB
-    while the people role holds more than half the pool and, 350 small
-    ones freed, the next five large again; the governor's pressure
-    keeping new sockets small; the pending limit unchanged; link never
-    adapts), `governor::tests::would_fit_at_ease_is_within_half_the_pool`,
+  - *Tests:* `netstack::adaptive_rx` (the sizes; with headroom 2 of a
+    port's 8 listeners large and charged at their size, the others
+    16 KiB, a second port its own 2; under pressure 16 KiB, then the
+    existing refusal; a lost race for the large charge made at 16 KiB,
+    nothing refused or counted; the boost budget running out at 42,
+    16 KiB sockets up to 1 280, the 1 281st refused at the buffer
+    budget, small ones freed coming back at 16 KiB, five large freed
+    giving back exactly their bytes and the next five large again; the
+    governor's pressure keeping new sockets small; the pending limit
+    unchanged; link never adapts),
+    `governor::tests::would_fit_at_ease_is_within_half_the_pool`,
     `tests/governor.rs::a_people_dial_adapts_its_receive_buffer`, the
     window test above, and the pin's `people_rx_boost` /
     `people_rx_boost_budget` constants and its
-    `people_alone_40_mib_and_its_rx_boost` case (1 280 sockets + 170
+    `people_alone_40_mib_and_its_rx_boost` case (1 280 sockets + 42
     boosts on the production governor, never refused).
 - **Charge points** (each before the item is used; a `Charge` gives it
   back on drop — every exit path, an unwind and a dropped future
@@ -1171,8 +1200,27 @@ made it fit are in "Edge memory", *Task M trims*.
   still OOM-killed at 256 KiB (the link: `sock` 85.8 MiB, `anon`
   31.7 MiB at the kill; per socket a median send queue of 49.7 KiB — the
   tail segment — and receive queue of 4 KiB), and the edge's local bulk
-  echo fell from about 1 050 to 550 MiB/s, so it is not shipped. Open for
-  a ruling (Task M report, fix round 1).
+  echo fell from about 1 050 to 550 MiB/s, so it is not shipped.
+  **Ruling (coordinator, 2026-12-25): a documented residual.** The
+  kernel socket queues are not charged to the governor. Re-measured on
+  2026-12-25 (Task ARX, local Docker Desktop arm64, `SAT_MODE=link`,
+  `SAT_FILL` 262 144, 3 072 streams, 128m): with the mitigation patch
+  rebased the link alone was still OOM-killed (137) after about 8 s at
+  `sock` 86.7 MiB (`memory.current` 127.9 MiB); without it, killed
+  within about 1 s (`sock` 61.3 MiB at the last sample). The patch's
+  clamp only delays the kill and costs throughput (the edge echo −48 %;
+  locally on perf.py bulk down −5 %, 8 streams −3 %, p99 +10 %), so it
+  is not shipped. Parked for the hardening stage: charge the kernel
+  socket queues to the governor (sampled per socket) and refuse a link
+  stream that doesn't fit, instead of clamping. Go parity is reasoned,
+  not measured: the saturation harness runs the Rust `serve` in its own
+  process (the edge caps raised by env, the link's limits by
+  `Link::set_limits`, its own link.json and keys in the shared `/x`), so
+  Go's image can't stand in for it without a second load harness for
+  Go's link configuration; Go's link CONNECTs use the same kernel TCP
+  sockets toward the Hub, relays and Traefik, with the same queues
+  (and gVisor's larger buffers on the tunnel side), and Go has no
+  bound at all, so it would be killed there too.
 
 ## Deny-side classes
 
@@ -3525,13 +3573,15 @@ the governor): Rust bulk up 89–91 MB/s against Go's 386–392, the same
 OOM kill of Go at 128m.
 
 Adaptive RX, local (Docker Desktop arm64, a VM, not the reference;
-2026-12-25, `perf.py`, one run each but two for ARX; the bulk-up floor
-still missed locally, where Go runs far faster than on CI's x86):
+2026-12-25, `perf.py`, one run for base, two for each adaptive RX size;
+the bulk-up floor still missed locally, where Go runs far faster than on
+CI's x86; the 2 MiB boost keeps the 8 MiB one's bulk-up gain):
 
 | build | bulk up Rust / Go (MB/s) | bulk down | 8 streams | p99 (ms) | hs/s | peak RSS (MiB) |
 |---|---|---|---|---|---|---|
 | base (16 KiB RX) | 105.2 / 408.0 (26 %) | 80.0 | 75.0 | 0.42 | 233 | 15.4 |
-| adaptive RX | 161.3–184.0 / 403.3–417.6 (39–46 %) | 76.1–79.9 | 72.4–73.3 | 0.43–0.44 | 227–242 | 15.6 |
+| adaptive RX, 8 MiB boost | 161.3–184.0 / 403.3–417.6 (39–46 %) | 76.1–79.9 | 72.4–73.3 | 0.43–0.44 | 227–242 | 15.6 |
+| adaptive RX, 2 MiB boost (fix round 1), 2 runs | 171.8–181.3 / 408.5 (42 %; Go killed before bulk up in one run) | 71.3–85.6 | 68.2–70.3 | 0.44–0.48 | 229–232 | 15.1–15.5 |
 
 Go's wg was OOM-killed at 128m in every run (exit 137, the engine's
 `oom` event), so the floors Go has no value for (p99, edge admitted,

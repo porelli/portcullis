@@ -155,7 +155,7 @@ pub const PEOPLE_FULL: usize = crate::netstack::PEOPLE_BUFFER_BUDGET
     + crate::netstack::PEOPLE_BUFFER_BUDGET / crate::netstack::POOL_SOCKET_BYTES
         * NETSTACK_SOCKET_COST
     + crate::netstack::PEOPLE_RX_BOOST_BUDGET;
-/// The large people RXs the boost budget holds at once (170).
+/// The large people RXs the boost budget holds at once (42).
 pub const PEOPLE_BOOSTED: usize =
     crate::netstack::PEOPLE_RX_BOOST_BUDGET / crate::netstack::PEOPLE_RX_BOOST;
 /// The people sockets the buffer budget allows.
@@ -185,9 +185,9 @@ const _: () = assert!(
     POOL / 2 + PROVIDER_CAP_SESSIONS * EDGE_SESSION_CHARGE <= POOL + EDGE_FLOOR - EDGE_RESERVE
 );
 // The adaptive people RX (Task ARX), its worst case: every people socket
-// the budget allows (1280) with PEOPLE_BOOSTED (170) of them large is
+// the budget allows (1280) with PEOPLE_BOOSTED (42) of them large is
 // within PEOPLE_FULL, whose fit beside the other floors is asserted above
-// (49.25 MiB of the people floor + pool's 78.375 MiB). Past the boost
+// (43.25 MiB of the people floor + pool's 78.375 MiB). Past the boost
 // budget a socket is made at 16 KiB, so no mix of sizes passes it.
 const _: () = assert!(
     PEOPLE_SOCKETS * (crate::netstack::POOL_SOCKET_BYTES + NETSTACK_SOCKET_COST)
@@ -199,11 +199,15 @@ const _: () = assert!(
 const _: () = assert!(PEOPLE_FULL + 16 * MIB <= PEOPLE_FLOOR + POOL);
 // And the people role at every bound, boost included, still leaves the
 // pool room for one edge provider at Go's per-provider cap (the boost
-// budget is 8 MiB of at most 20.4 for this).
+// budget is 2 MiB of at most 20.4 for this).
 const _: () = assert!(
     PEOPLE_FULL - PEOPLE_FLOOR + PROVIDER_CAP_SESSIONS * EDGE_SESSION_CHARGE
         <= POOL + EDGE_FLOOR - EDGE_RESERVE
 );
+// The people role alone at every bound stays within half the pool (fix
+// round 1, I2): it never is the pressure itself, so with the other roles
+// idle a freed large RX is large again.
+const _: () = assert!(PEOPLE_FULL - PEOPLE_FLOOR <= POOL / 2);
 
 /// A role the governor charges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

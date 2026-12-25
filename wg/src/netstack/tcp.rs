@@ -477,7 +477,9 @@ pub(crate) async fn dial(
         let size = g.dial_buffer;
         // The adaptive RX (Task ARX): a people dial's RX is large while
         // there is room, as an accepted socket's; a link dial's is fixed.
-        let h = g.new_tcp(size, size, true).ok_or(DialError::Refused)?;
+        let h = g
+            .new_tcp(size, size, true, true)
+            .ok_or(DialError::Refused)?;
         let remote = IpEndpoint::new((*to.ip()).into(), to.port());
         let local = IpListenEndpoint {
             addr: Some(sh.addr.into()),

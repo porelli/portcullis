@@ -31,6 +31,12 @@ use super::Inner;
 
 /// Pre-created listening sockets per open port (W6).
 pub(crate) const POOL: usize = 8;
+/// A port's idle listeners with the large RX at most (Task ARX, fix
+/// round 1, I2): the others are made at 16 KiB, so idle listeners don't
+/// hold the boost budget. One a SYN takes is replaced by a large one
+/// again while the budget and the governor have room.
+pub(crate) const POOL_LARGE: usize = 2;
+const _: () = assert!(POOL_LARGE <= POOL);
 /// Per-socket buffers of accepted connections (W6: 16 KiB each way).
 pub(crate) const RX_BUFFER: usize = 16 * 1024;
 pub(crate) const TX_BUFFER: usize = 16 * 1024;
@@ -126,11 +132,15 @@ impl Pool {
         let now = Instant::now();
         let mut keep = Vec::with_capacity(self.pending.len());
         let mut listening = 0usize;
+        // Of them, those with the large RX (at most `POOL_LARGE`).
+        let mut large = 0usize;
         for (h, since) in std::mem::take(&mut self.pending) {
+            let boosted = inner.boosted.contains(&h);
             let s = inner.sockets.get_mut::<tcp::Socket>(h);
             match s.state() {
                 State::Listen => {
                     listening = listening.saturating_add(1);
+                    large = large.saturating_add(usize::from(boosted));
                     keep.push((h, None));
                 }
                 State::SynReceived => {
@@ -145,6 +155,7 @@ impl Pool {
                 State::Closed => {
                     if s.listen(ep).is_ok() {
                         listening = listening.saturating_add(1);
+                        large = large.saturating_add(usize::from(boosted));
                         keep.push((h, None));
                     } else {
                         inner.remove_tcp(h);
@@ -165,18 +176,19 @@ impl Pool {
                 break;
             }
             // Sized now, for the connection it becomes (Task ARX): the
-            // large RX while the boost budget and the governor have room,
-            // else 16 KiB. A large listener waiting is charged its size;
-            // they are at most `POOL` per port and `pending_limit` in all
-            // (the base budget's quarter, as before), and under pressure
-            // new ones come up at 16 KiB.
-            let Some(h) = inner.new_tcp(RX_BUFFER, TX_BUFFER, counted) else {
+            // large RX while fewer than `POOL_LARGE` of this port's
+            // listeners have it and the boost budget and the governor have
+            // room, else 16 KiB. A large listener waiting is charged its
+            // size; under pressure new ones come up at 16 KiB.
+            let large_ok = large < POOL_LARGE;
+            let Some(h) = inner.new_tcp(RX_BUFFER, TX_BUFFER, counted, large_ok) else {
                 break;
             };
             if inner.sockets.get_mut::<tcp::Socket>(h).listen(ep).is_err() {
                 inner.remove_tcp(h);
                 break;
             }
+            large = large.saturating_add(usize::from(inner.boosted.contains(&h)));
             self.pending.push((h, None));
             listening = listening.saturating_add(1);
         }
