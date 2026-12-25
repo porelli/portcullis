@@ -214,6 +214,17 @@ pub fn decrypt(id: &Identity, file: &[u8], max: usize) -> Result<Zeroizing<Vec<u
     stream::decrypt(&key, chunks, max)
 }
 
+/// ChaCha20-Poly1305 keyed from `key` with no plain copy of it in this
+/// frame: the `Key` array is built in a `Zeroizing`, and the cipher wipes
+/// its own copy on drop (chacha20poly1305's `zeroize` feature). Still not
+/// wiped: whatever `KeyInit::new`'s by-value move of the key leaves on
+/// its stack (PORTING.md, age row).
+fn chacha(key: &[u8; 32]) -> chacha20poly1305::ChaCha20Poly1305 {
+    let mut k = Zeroizing::new(chacha20poly1305::Key::default());
+    k.copy_from_slice(key);
+    <chacha20poly1305::ChaCha20Poly1305 as chacha20poly1305::KeyInit>::new(&k)
+}
+
 /// HKDF-SHA256 to 32 bytes (Go `hkdf.New(sha256.New, ikm, salt, info)`;
 /// a nil salt is HashLen zeros in both).
 fn hkdf32(ikm: &[u8], salt: Option<&[u8]>, info: &[u8]) -> Result<Zeroizing<[u8; 32]>, AgeError> {

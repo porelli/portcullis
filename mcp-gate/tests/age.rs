@@ -354,10 +354,10 @@ fn keygen_lines_match_go_grep() {
     assert_eq!(code, Some(0));
     assert_eq!(stderr, "");
     check_keygen_text(std::str::from_utf8(&stdout).expect("utf-8"));
-    // Go ignores later arguments.
-    let (code, stdout, _) = run(&["keygen", "extra"]);
-    assert_eq!(code, Some(0));
-    check_keygen_text(std::str::from_utf8(&stdout).expect("utf-8"));
+    // Go ignores later arguments; Rust refuses them (Q5): no key on stdout.
+    let (code, stdout, stderr) = run(&["keygen", "extra"]);
+    assert_eq!((code, stdout.len()), (Some(2), 0));
+    assert_eq!(stderr, "usage: mcp-gate [serve|keygen|healthcheck]\n");
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -439,17 +439,41 @@ fn keygen_out_atomic_0600() {
     ]);
     assert_eq!(code, Some(1));
 
-    // --out without a path: the usage line, exit 2, no key anywhere.
+    // Anything but exactly `--out <path>`: the usage line, exit 2, no key
+    // anywhere (stdout empty, nothing written at the paths named).
+    let other = d.join("other.key");
+    let o = other.to_str().expect("path");
     for args in [
         vec!["keygen", "--out"],
         vec!["keygen", "--out", ""],
         vec!["keygen", "--out=x"],
+        vec!["keygen", "x", "--out", o],
+        vec!["keygen", "-out", o],
+        vec!["keygen", "--out", o, "x"],
+        vec!["keygen", "--out", o, "--out", o],
+        vec!["keygen", "--out", "-out"],
     ] {
         let (code, stdout, stderr) = run(&args);
         assert_eq!((code, stdout.len()), (Some(2), 0), "{args:?}");
         assert_eq!(stderr, "usage: mcp-gate [serve|keygen|healthcheck]\n");
     }
+    assert!(fs::symlink_metadata(&other).is_err(), "nothing written");
+    assert_eq!(entries(&d), ["age.key", "link.key", "sub", "target"]);
     fs::remove_dir_all(&d).expect("clean");
+}
+
+/// The key-holding types wipe themselves on drop: a compile-time check
+/// (chacha20poly1305's `zeroize` feature, x25519-dalek's secrets, the
+/// `Zeroizing<Key>` built by `age::chacha`). What is still not wiped is in
+/// PORTING.md's age row.
+#[test]
+fn key_types_zeroize_on_drop() {
+    fn on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    fn wipeable<T: zeroize::Zeroize>() {}
+    on_drop::<chacha20poly1305::ChaCha20Poly1305>();
+    on_drop::<x25519_dalek::StaticSecret>();
+    on_drop::<x25519_dalek::SharedSecret>();
+    wipeable::<chacha20poly1305::Key>();
 }
 
 #[test]

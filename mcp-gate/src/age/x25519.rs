@@ -3,12 +3,12 @@
 use std::fmt;
 
 use chacha20poly1305::aead::AeadInOut;
-use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit, Nonce, Tag};
+use chacha20poly1305::{Nonce, Tag};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 use super::header::{decode_b64, Stanza};
-use super::{bech32, err, hkdf32, ErrorKind};
+use super::{bech32, chacha, err, hkdf32, ErrorKind};
 use crate::age::AgeError;
 
 const LABEL: &[u8] = b"age-encryption.org/v1/X25519";
@@ -87,7 +87,7 @@ impl Identity {
             if tag.len() != TAG_SIZE {
                 return err(ErrorKind::Header);
             }
-            let aead = ChaCha20Poly1305::new(&Key::from(*wrap));
+            let aead = chacha(&wrap);
             let tag = Tag::try_from(tag).or_else(|_| err(ErrorKind::Header))?;
             let mut file_key = Zeroizing::new([0u8; FILE_KEY_SIZE]);
             file_key.copy_from_slice(ct);

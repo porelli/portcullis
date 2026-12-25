@@ -31,21 +31,28 @@ pub enum Command {
 
 /// Picks the command from the whole argv (`args[0]` is the program). Go
 /// reads `os.Args[1]` only and matches it exactly; later arguments are
-/// ignored, except `keygen --out <path>` (Q5, Rust only): `--out` without
-/// a non-empty path, or `--out=…`, is the usage line, so a key meant for a
-/// file never goes to stdout.
+/// ignored, except after `keygen` (Q5, Rust only): bare `keygen` prints
+/// to stdout (today's callers), `keygen --out <path>` (a non-empty path
+/// not starting with `-`, nothing after it) writes the file, and any
+/// other argument list after `keygen` — an extra positional, `--out`
+/// without a path, `--out=…`, `-out`, `--out` later in the list or as
+/// the path — is the usage line, so a key meant
+/// for a file never goes to stdout.
 pub fn command(args: &[OsString]) -> Command {
     match args.get(1).map(|a| a.as_encoded_bytes()) {
         None | Some(b"serve") => Command::Serve,
-        Some(b"keygen") => match args.get(2).map(|a| a.as_encoded_bytes()) {
-            Some(b"--out") => match args.get(3) {
-                Some(p) if !p.is_empty() => Command::Keygen {
-                    out: Some(PathBuf::from(p)),
-                },
-                _ => Command::Usage,
-            },
-            Some(a) if a.starts_with(b"--out") => Command::Usage,
-            _ => Command::Keygen { out: None },
+        Some(b"keygen") => match args.get(2..).unwrap_or_default() {
+            [] => Command::Keygen { out: None },
+            [flag, path]
+                if flag.as_encoded_bytes() == b"--out"
+                    && !path.is_empty()
+                    && !path.as_encoded_bytes().starts_with(b"-") =>
+            {
+                Command::Keygen {
+                    out: Some(PathBuf::from(path)),
+                }
+            }
+            _ => Command::Usage,
         },
         Some(b"healthcheck") => Command::Healthcheck,
         Some(_) => Command::Usage,
@@ -99,6 +106,20 @@ fn check_target(path: &Path) -> io::Result<()> {
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, data, |_| {})
+}
+
+/// Where `write_atomic_with`'s test hook runs: both after the temp file
+/// is written and synced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Before the second `check_target`.
+    BeforeCheck,
+    /// After it, just before the rename.
+    BeforeRename,
+}
+
+fn write_atomic_with(path: &Path, data: &[u8], mut hook: impl FnMut(Step)) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("no file name"))?;
@@ -124,7 +145,9 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         f.set_permissions(Permissions::from_mode(0o600))?;
         f.write_all(data)?;
         f.sync_all()?;
+        hook(Step::BeforeCheck);
         check_target(path)?;
+        hook(Step::BeforeRename);
         fs::rename(&tmp, path)
     })();
     if result.is_err() {
@@ -183,14 +206,88 @@ mod tests {
             command(&argv(&["keygen", "--out", "/k/key"])),
             out("/k/key")
         );
-        assert_eq!(command(&argv(&["keygen", "--out", "k", "x"])), out("k"));
-        assert_eq!(command(&argv(&["keygen", "--out"])), Command::Usage);
-        assert_eq!(command(&argv(&["keygen", "--out", ""])), Command::Usage);
-        // Go ignores anything after keygen: so does Rust, but --out.
-        assert_eq!(
-            command(&argv(&["keygen", "x"])),
-            Command::Keygen { out: None }
-        );
-        assert_eq!(command(&argv(&["keygen", "--out=k"])), Command::Usage);
+        assert_eq!(command(&argv(&["keygen", "--out", "k"])), out("k"));
+        // Anything else after keygen is the usage line (Go would print the
+        // key on stdout).
+        for a in [
+            &["keygen", "--out"][..],
+            &["keygen", "--out", "--out"],
+            &["keygen", "--out", "-out"],
+            &["keygen", "--out", "-"],
+            &["keygen", "--out", ""],
+            &["keygen", "--out", "k", "x"],
+            &["keygen", "--out", "k", "--out", "j"],
+            &["keygen", "x"],
+            &["keygen", "x", "--out", "/k/key"],
+            &["keygen", "-out", "/k/key"],
+            &["keygen", "--out=k"],
+            &["keygen", "-out=k"],
+            &["keygen", "--OUT", "k"],
+            &["keygen", ""],
+        ] {
+            assert_eq!(command(&argv(a)), Command::Usage, "{a:?}");
+        }
+    }
+
+    #[test]
+    fn write_atomic_cleans_up_after_late_failure() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../tmp/mcp-gate-lane")
+            .canonicalize()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join(format!("cli-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).ok();
+        let key = d.join("age.key");
+        let listing = || {
+            let mut v: Vec<String> = fs::read_dir(&d)
+                .map(|r| {
+                    r.filter_map(Result::ok)
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            v.sort();
+            v
+        };
+        let temp_present = |l: &[String]| l.iter().any(|n| n.starts_with(".age.key.tmp-"));
+        // 1. A directory appears at the target once the temp file is
+        // written: the second check refuses, the temp file is removed.
+        let mut saw_temp = false;
+        let r = write_atomic_with(&key, b"RDSECRET8", |s| {
+            if s == Step::BeforeCheck {
+                saw_temp = temp_present(&listing());
+                fs::create_dir(&key).ok();
+            }
+        });
+        assert!(saw_temp, "the hook runs with the temp file in place");
+        assert!(r.is_err());
+        assert_eq!(listing(), ["age.key"], "only the directory is left");
+        assert!(fs::symlink_metadata(&key).is_ok_and(|m| m.is_dir()));
+        fs::remove_dir(&key).ok();
+        // 2. The rename fails: a non-empty directory appears after the
+        // second check passed.
+        let mut saw_temp = false;
+        let r = write_atomic_with(&key, b"RDSECRET8", |s| {
+            if s == Step::BeforeRename {
+                saw_temp = temp_present(&listing());
+                fs::create_dir(&key).ok();
+                fs::write(key.join("x"), b"x").ok();
+            }
+        });
+        assert!(saw_temp);
+        assert!(r.is_err());
+        assert_eq!(listing(), ["age.key"], "only the directory is left");
+        assert_eq!(fs::read(key.join("x")).ok().as_deref(), Some(&b"x"[..]));
+        let _ = fs::remove_dir_all(&d);
+        // 3. No hook interference: the file is written, no temp left.
+        let d2 = d.with_extension("ok");
+        let _ = fs::remove_dir_all(&d2);
+        fs::create_dir_all(&d2).ok();
+        let k2 = d2.join("age.key");
+        assert!(write_atomic_with(&k2, b"RDSECRET8", |_| {}).is_ok());
+        assert_eq!(fs::read(&k2).ok().as_deref(), Some(&b"RDSECRET8"[..]));
+        assert_eq!(fs::read_dir(&d2).map(Iterator::count).ok(), Some(1));
+        let _ = fs::remove_dir_all(&d2);
     }
 }

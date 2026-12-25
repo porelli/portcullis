@@ -2,10 +2,10 @@
 //! gate's `io.ReadAll(io.LimitReader(r, max+1))`.
 
 use chacha20poly1305::aead::AeadInOut;
-use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit, Nonce, Tag};
+use chacha20poly1305::{Nonce, Tag};
 use zeroize::Zeroizing;
 
-use super::{err, AgeError, ErrorKind};
+use super::{chacha, err, AgeError, ErrorKind};
 
 /// stream.go `ChunkSize`.
 const CHUNK_SIZE: usize = 64 << 10;
@@ -37,7 +37,7 @@ pub(super) fn decrypt(
     payload: &[u8],
     max: usize,
 ) -> Result<Zeroizing<Vec<u8>>, AgeError> {
-    let aead = ChaCha20Poly1305::new(&Key::from(**key));
+    let aead = chacha(key);
     // The plaintext is never longer than the payload, nor than max plus one
     // chunk before the bound refuses: one allocation, never moved (a moved
     // Vec would leave an unzeroed copy).
