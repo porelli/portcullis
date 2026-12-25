@@ -48,18 +48,21 @@ Every JSON decode or encode in the crate names its mode (M9, MG4) in a comment a
 
 ## go-sdk reachability
 
-Each go-sdk v1.9.1 function reachable from the gate's `main` (MG5; `.github/ci/mcp-gate-sdk-reach.sh`, callgraph `-algo vta`) is ported (file:line → Rust path) or left out with its reason.
+Each go-sdk v1.9.1 function reachable from the gate's `main` (MG5; `.github/ci/mcp-gate-sdk-reach.sh`, callgraph `-algo vta` at `CALLGRAPH_VERSION` in `.github/ci/rust-tools.env`, walked from the gate's `main` and `init`) is ported (Rust path) or left out with its reason.
 
-| go-sdk v1.9.1 function (file:line) | Rust | Left out because |
-|---|---|---|
-| (none yet) | | |
+Row format (the script parses it): `| <file>:<line> | `<function>` | <Rust path> | <left out because> |`, exactly one of the last two cells filled. `<file>:<line>` is the function's declaration relative to the go-sdk module root (`mcp/server.go:123`); `<function>` is its SSA name with `github.com/modelcontextprotocol/go-sdk/` dropped (`(*mcp.Server).AddTool`, a closure `mcp.NewServer$1`, a generic function by its origin, no type arguments); synthetic wrappers are not listed. The script prints a missing function as a row to paste, a row with neither or both cells filled, and a row no longer reachable. It is report-only (exit 0) until Task 15 sets `MCP_GATE_SDK_REACH_STRICT=1` in CI, when any of these fails.
+
+| file:line | function | Rust | Left out because |
+|---|---|---|---|
+| (none yet) | | | |
 
 ## Go test → Rust test mapping
 
-All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationShape` is in three packages and `TestConfirmRateLimit` in two, one row each covering every package) and their two literal `t.Run` subtests; no `TestOracle*` exists yet (`.github/ci/porting-go-tests.sh` skips it). The Rust cell is `TODO` until the test is ported. The table-driven subtests with non-literal names are listed after the table.
+All 160 `func Test…` of `mcp-gate/**/*_test.go` (157 names: `TestConfirmationShape` is in three packages and `TestConfirmRateLimit` in two, one row each covering every package) and their two literal `t.Run` subtests, plus the oracle generators `TestOracle<Area>` (`oracle_<area>_test.go`, ruling MG2), each a row whose Rust cell is `none: an oracle generator …` (`.github/ci/porting-go-tests.sh` skips only the exact name `TestOracle`). The Rust cell is `TODO` until the test is ported. The table-driven subtests with non-literal names are listed after the table.
 
 | Go test | Rust test | Go file |
 |---------|-----------|---------|
+| `TestOracleVersion` | none: an oracle generator (the frame's own `version` vector, Task 2), not a behaviour test; deleted with the Go code | oracle_version_test.go |
 | `TestPortcullisThroughGate` | TODO | gate_aggregate_test.go |
 | `TestPortcullisLimits` | TODO | gate_aggregate_test.go |
 | `TestAggregateThroughGate` | TODO | gate_aggregate_test.go |

@@ -531,6 +531,10 @@ jobs:
             go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('domains/go.sum', 'mcp-gate/go.sum', 'wg/go.sum', 'mailctl/go.sum', 'tests/e2e/vpn-client/go.sum') }}-
       - name: mcp-gate unit tests (config, token checks, resource metadata; contract §15)
         working-directory: mcp-gate
+        env:
+          # The step's Go (GO_VERSION) for the tests, the oracle and
+          # callgraph alike: never a toolchain switch.
+          GOTOOLCHAIN: local
         run: |
           go mod verify
           go vet ./...
@@ -539,6 +543,16 @@ jobs:
           # decoded strictly and re-encoded byte for byte by the tests.
           test -s internal/config/testdata/mcp-gate.json && test -s internal/config/testdata/mcp-credentials.json
           CGO_ENABLED=1 go test -race ./...
+          # The Rust port's Go oracle (ruling MG2): every generator
+          # regenerates its vectors into a temp dir, compared byte for
+          # byte with mcp-gate/tests/vectors/oracle/ (seed 1); the frame
+          # copies must stay equal.
+          MCP_GATE_ORACLE_CHECK=1 go test -run 'TestOracle' ./...
+          bash ../.github/ci/mcp-gate-oracle-frame.sh
+          # Every go-sdk function reachable from the gate's main is in
+          # PORTING.md's table (MG5); report-only until Task 15 sets
+          # MCP_GATE_SDK_REACH_STRICT=1.
+          bash ../.github/ci/mcp-gate-sdk-reach.sh
       - name: wg unit tests (vpn.json reader, userspace WireGuard tunnel, edge, people role, resolver; contract §16)
         working-directory: wg
         run: |

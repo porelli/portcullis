@@ -1,8 +1,11 @@
 # Which Go oracle writes each vector file here: "<file> <owner> [host=<goos>/<goarch>]".
 # forwarder = the forwarder's Go oracle, enroll = enroll's Go oracle (both
-# deleted: their files are fixed expectations), wg = wg/oracle_test.go.
+# deleted: their files are fixed expectations), wg = wg/oracle_test.go,
+# mcp-gate = mcp-gate's oracle frame (mcp-gate/**/oracle_frame_test.go:
+# its writeVectors refuses a "gocompat/<x>" not listed here as mcp-gate's).
 # Each oracle fails on a file it writes that isn't listed as its own, and
-# its CHECK on a file listed as its own (for its host) that it didn't write;
+# its CHECK on a file listed as its own (for its host) that it didn't write
+# (not mcp-gate's: its generators run in one test binary per package);
 # .github/ci/gocompat-vector-owners.sh fails on a file without a line.
 log_format.json forwarder
 net_parseip.json forwarder
