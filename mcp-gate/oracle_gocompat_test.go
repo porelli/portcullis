@@ -38,6 +38,9 @@ package main
 //
 // TestOracleGocompatFold pins Go's case mapping at every fold site
 // (gocompat/fold.json.gz; see the comment above it).
+//
+// TestOracleGocompatTime pins the gate's time.Parse / IsZero / Format
+// chain (gocompat/time_mcp.json.gz; see the comment above it).
 
 import (
 	"bufio"
@@ -1954,6 +1957,106 @@ func TestOracleGocompatFold(t *testing.T) {
 		add(ss, us)
 	}
 	writeVectors(t, "gocompat/fold.json.gz", map[string]any{"seed": seed, "runes": runeRecs, "pairs": pairs})
+}
+
+// ---- TestOracleGocompatTime: gocompat/time_mcp.json.gz ----
+//
+// The gate's time chain: the log port's from (time.Parse(RFC3339Nano),
+// refused when IsZero), accesslog.Read's rounding up to the next second
+// (Truncate(time.Second).Add(time.Second) when Nanosecond() != 0), Unix()
+// and seekTime's key t.UTC().Format(RFC3339); time.Parse(RFC3339) of the
+// access-log line time and the Hub's expires_at; the config's
+// RFC3339Nano timestamps. A record is "<hex input>\t<Parse(RFC3339Nano)>
+// \t<Parse(RFC3339)>", each "e:" + err.Error() or "ok:<Unix()>:
+// <Nanosecond()>:<zone offset>:<IsZero 0/1>:<rounded Unix()>:<rounded
+// UTC RFC3339>:<UTC RFC3339Nano>". Inputs: the zero time in every
+// spelling, year 0 / 1 / 9999 edges with offsets, fractions of 0–10
+// digits, leap seconds, lower-case t / z, commas, seeded valid times and
+// 2000 seeded mutations.
+
+func tmResult(layout, s string) string {
+	t, err := time.Parse(layout, s)
+	if err != nil {
+		return "e:" + err.Error()
+	}
+	_, off := t.Zone()
+	z := 0
+	if t.IsZero() {
+		z = 1
+	}
+	r := t
+	if r.Nanosecond() != 0 {
+		r = r.Truncate(time.Second).Add(time.Second)
+	}
+	return fmt.Sprintf("ok:%d:%d:%d:%d:%d:%s:%s", t.Unix(), t.Nanosecond(), off, z, r.Unix(),
+		r.UTC().Format(time.RFC3339), t.UTC().Format(time.RFC3339Nano))
+}
+
+func TestOracleGocompatTime(t *testing.T) {
+	seed := oracleSeed(t)
+	in := []string{
+		"0001-01-01T00:00:00Z", "0001-01-01T00:00:00.000Z", "0001-01-01T00:00:00.000000000Z", "0001-01-01T00:00:00.000000001Z",
+		"0001-01-01T01:00:00+01:00", "0000-12-31T23:00:00-01:00", "0000-12-31T23:59:59.999999999-00:00",
+		"0001-01-01T00:00:00+00:00", "0001-01-01T00:00:00-00:00", "0001-01-01T00:00:01Z", "0000-01-01T00:00:00Z",
+		"0000-01-01T00:00:00+23:59", "0000-01-01T00:00:00-23:59", "9999-12-31T23:59:59Z", "9999-12-31T23:59:59.5Z",
+		"9999-12-31T23:59:59.999999999Z", "9999-12-31T23:59:59.5-23:59", "9999-12-31T23:59:59.1+23:59",
+		"1970-01-01T00:00:00Z", "1969-12-31T23:59:59.999999999Z", "2026-12-25T10:00:00Z", "2026-12-25T10:00:00.5Z",
+		"2026-12-25T10:00:00.123456789Z", "2026-12-25T10:00:00.1234567891Z", "2026-12-25T10:00:00.Z",
+		"2026-12-25T10:00:00,5Z", "2026-12-25t10:00:00z", "2026-12-25T10:00:00z", "2026-12-25 10:00:00Z",
+		"2026-12-25T23:59:60Z", "2026-12-25T24:00:00Z", "2026-02-29T00:00:00Z", "2024-02-29T00:00:00Z",
+		"2026-12-25T10:00:00+24:00", "2026-12-25T10:00:00+05:60", "2026-12-25T10:00:00+0500", "2026-12-25T10:00:00+05",
+		"2026-12-25T10:00:00", "2026-12-25", "", " 2026-12-25T10:00:00Z", "2026-12-25T10:00:00Z ", "+2026-12-25T10:00:00Z",
+		"10000-01-01T00:00:00Z", "-0001-01-01T00:00:00Z", "2026-1-25T10:00:00Z", "2026-12-25T1:00:00Z", "2026-13-25T10:00:00Z",
+		"2026-12-32T10:00:00Z", "2026-12-25T10:00:00.000000000000000000001Z", "2026-12-25T10:00:00.5+01:00",
+		"2026-12-25T10:00:00.9999999999Z", "２026-12-25T10:00:00Z",
+	}
+	rng := rand.New(rand.NewPCG(seed, 0x74696d))
+	for i := 0; i < 1500; i++ {
+		s := fmt.Sprintf("%04d-%02d-%02dT%02d:%02d:%02d", rng.IntN(10000), 1+rng.IntN(12), 1+rng.IntN(31), rng.IntN(24), rng.IntN(60), rng.IntN(61))
+		if n := rng.IntN(11); n > 0 {
+			s += "."
+			for j := 0; j < n; j++ {
+				s += string(rune('0' + rng.IntN(10)))
+			}
+		}
+		if rng.IntN(3) == 0 {
+			s += "Z"
+		} else {
+			sign := "+"
+			if rng.IntN(2) == 0 {
+				sign = "-"
+			}
+			s += fmt.Sprintf("%s%02d:%02d", sign, rng.IntN(25), rng.IntN(61))
+		}
+		in = append(in, s)
+	}
+	seeds := append([]string(nil), in...)
+	ins := []byte("0123456789:-+.,TtZz ")
+	for i := 0; i < 2000; i++ {
+		b := []byte(seeds[rng.IntN(len(seeds))])
+		for n := 1 + rng.IntN(2); n > 0; n-- {
+			c := ins[rng.IntN(len(ins))]
+			if len(b) == 0 {
+				b = append(b, c)
+				continue
+			}
+			j := rng.IntN(len(b))
+			switch rng.IntN(3) {
+			case 0:
+				b[j] = c
+			case 1:
+				b = append(b[:j], append([]byte{c}, b[j:]...)...)
+			default:
+				b = append(b[:j], b[j+1:]...)
+			}
+		}
+		in = append(in, string(b))
+	}
+	var recs []string
+	for _, s := range in {
+		recs = append(recs, hex.EncodeToString([]byte(s))+"\t"+tmResult(time.RFC3339Nano, s)+"\t"+tmResult(time.RFC3339, s))
+	}
+	writeVectors(t, "gocompat/time_mcp.json.gz", map[string]any{"seed": seed, "records": recs})
 }
 
 func hexOrDash(s string) string {
