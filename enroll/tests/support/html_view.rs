@@ -15,8 +15,8 @@
 //! - no style-hash swap (that exception is the gate's alone: enroll's
 //!   pages have no `<style>`, so their CSP holds no style hash);
 //! - [`ICON_PREFIX`] (R11): the live page's head may carry exactly one
-//!   `link[rel=icon]` with a `data:image/svg+xml` href (the gate's
-//!   favicon), left out of the live projection; a recorded page holding an
+//!   `link[rel=icon]` with a `data:image/svg+xml` href (the gate's mark,
+//!   R14), left out of the live projection; a recorded page holding an
 //!   icon link, a second live icon, one outside the head or another href
 //!   is an error;
 //! - [`NEW_PARTS`] (`ol.pc-steps`, `#invite-retry`): the whole subtree
@@ -115,7 +115,7 @@ struct Icon {
 }
 
 /// R11: the one live-only head icon link's href starts with one of these
-/// (a `data:` SVG; the gate's favicon is `data:image/svg+xml;base64,…`).
+/// (a `data:` SVG; the invite favicon is `data:image/svg+xml;base64,…`).
 pub const ICON_PREFIX: [&str; 2] = ["data:image/svg+xml;base64,", "data:image/svg+xml,"];
 
 /// Elements whose text never shows: the document head, style and script

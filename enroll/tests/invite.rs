@@ -2362,7 +2362,7 @@ fn invite_pages_have_no_inline_style_or_script() {
             .match_indices("<link ")
             .map(|(i, _)| &b[i..i + b[i..].find('>').unwrap()])
             .collect();
-        // R11: the gate's favicon as a data: URI (img-src data:), then the
+        // R11/R14: the gate's mark, style-free, as a data: URI (img-src data:), then the
         // three sheets.
         let icon = gate_favicon_link();
         assert_eq!(links.first().copied(), icon.strip_suffix('>'), "{name}");
@@ -2405,14 +2405,44 @@ fn invite_pages_have_no_inline_style_or_script() {
     }
 }
 
-/// group-gate's `FAVICON_LINK` (R11), rebuilt from the gate's own source:
-/// `FAVICON_SVG`'s bytes, standard base64 with padding, in the gate's
-/// `<link rel="icon" …>` shape. The invite page must carry exactly this.
+/// The invite pages' favicon (R11, R14): the gate's mark (`FAVICON_SVG` in
+/// group-gate's pages.rs, the same two paths, checked below) with no
+/// `<style>` — WebKit applies the page's `style-src 'self'` to a data: SVG
+/// icon and refuses an inline sheet in it — in one colour, the light tabs'
+/// brass, as the root's `fill`.
+const INVITE_FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" width=\"32\" height=\"32\" fill=\"#c48a2c\">
+  <title>Portcullis</title>
+  <path d=\"M3 6h10v1H3z M3 9h10v1H3z M5 3h1v8H5z M7 2h2v9H7z M10 3h1v8h-1z\"/>
+  <path d=\"M1 15V8a7 7 0 0 1 14 0v7h-2V8a5 5 0 0 0-10 0v7z\"/>
+</svg>
+";
+
+/// `INVITE_FAVICON_SVG` as the gate builds its `FAVICON_LINK`: standard
+/// base64 with padding in the `<link rel="icon" …>` shape. The invite page
+/// must carry exactly this.
 fn gate_favicon_link() -> String {
+    // Same mark as the gate's: its two path `d` values, in order.
     let src = std::fs::read_to_string("../group-gate/src/pages.rs").unwrap();
     let start = "pub const FAVICON_SVG: &str = r##\"";
     let at = src.find(start).expect("FAVICON_SVG in group-gate") + start.len();
-    let svg = &src[at..at + src[at..].find("\"##;").unwrap()];
+    let gate_svg = &src[at..at + src[at..].find("\"##;").unwrap()];
+    let paths = |s: &str| -> Vec<String> {
+        s.split(" d=\"")
+            .skip(1)
+            .map(|p| p[..p.find('"').unwrap()].to_string())
+            .collect()
+    };
+    assert_eq!(
+        paths(INVITE_FAVICON_SVG),
+        paths(gate_svg),
+        "the gate's mark"
+    );
+    assert_eq!(paths(INVITE_FAVICON_SVG).len(), 2);
+    assert!(
+        !INVITE_FAVICON_SVG.contains("style"),
+        "no stylesheet or style attribute"
+    );
+    let svg = INVITE_FAVICON_SVG;
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut b64 = String::new();
     for c in svg.as_bytes().chunks(3) {
