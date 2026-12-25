@@ -374,7 +374,12 @@ def webkit_chain(pw) -> None:
         page.locator("#invite-continue").wait_for(state="visible")
         page.wait_for_load_state("load")
         try:
-            pagecheck.check_page(page, "invite-chain", gate=True)
+            # R15: no screenshot here. Playwright's screenshot injects a
+            # stylesheet, which WebKit refuses under the page's style-src and
+            # logs: that message would fail the console check below. The
+            # --pages matrix takes the screenshots (its console check runs
+            # before them, in a fresh context per page).
+            pagecheck.check_page(page, "invite-chain", gate=True, shoot=False)
             expect(True, "webkit: the setup page passes check_page")
         except AssertionError as e:
             expect(False, f"webkit: the setup page: {e}")
