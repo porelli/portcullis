@@ -66,6 +66,23 @@ wg_need image 'wg-image.sh" portcullis-wg:test'
 wg_need image 'rust-image-check.sh" portcullis-wg:test 10006:10006 /wg /data=2750'
 wg_need buildah "buildah bud"
 wg_need buildah 'wg-image.sh" portcullis-wg:buildah'
+# The saturation run (final review C-I5): its own step in wg-replay, and
+# the mode still runs the SAT_MODE=all load against a --memory 128m server
+# and checks oom_kill 0.
+need wg-replay "wg-replay.sh saturation"
+wgr="$root/.github/ci/wg-replay.sh"
+sat_body="$(awk '/^saturation\(\) \{$/ {f=1} f {print} f && /^}$/ {exit}' "$wgr" | grep -v '^ *#')"
+for s in "--memory 128m --memory-swap 128m" "saturation_server --ignored" "-e SAT_MODE=all" \
+  "saturation_load --ignored" "oom_kill 0" "SAT server PASS" "cargo test --locked --release --test saturation"; do
+  if grep -qF -- "$s" <<<"$sat_body"; then
+    echo "ok: wg-replay.sh saturation runs $s"
+  else
+    echo "FAIL: wg-replay.sh saturation no longer runs: $s"; fails=1
+  fi
+done
+grep -qF '  saturation) saturation ;;' "$wgr" \
+  && echo "ok: wg-replay.sh dispatches saturation" \
+  || { echo "FAIL: wg-replay.sh no longer dispatches saturation"; fails=1; }
 need gate-fuzz "rust-hardening.sh install-fuzz"
 need gate-fuzz "rust-hardening.sh fuzz group-gate 60"
 need wg-fuzz "rust-hardening.sh install-fuzz"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# wg-replay.sh build|run — CI job wg-replay (the protocol replay and the
+# wg-replay.sh build|run|saturation — CI job wg-replay (the protocol replay and the
 # performance floor while the Go wg exists; plan 2026-12-23-rust-wg Task 20,
 # tests/wg_replay/), two steps so each timeout covers its own work:
 #
@@ -91,8 +91,74 @@ run() {
     || { echo "::error::tests/replay_tunnel.rs didn't replay this run's export"; exit 1; }
 }
 
+# saturation (final review C-I5): tests/saturation.rs with SAT_MODE=all, the
+# three roles at once past their bounds (PORTING "Memory governor (Task M)").
+# The test binary is built (release + debug assertions, static musl) in the
+# pinned builder image of wg/Dockerfile, into a throwaway volume; the server
+# runs alone in `--network none --memory 128m --memory-swap 128m`, the load
+# in a second container on its network namespace (its memory is its own
+# cgroup's). Passes only when the server's test passed (it asserts
+# memory.events oom_kill 0 itself: an OOM kill is exit 137 or that
+# assertion), its printed memory.events says oom_kill 0 and the load
+# passed. Both containers --rm; the server's log is followed into a file.
+# CARGO_NET_OFFLINE passes through (a local run without the network).
+SAT_TAG="wg-sat-$$"
+SAT_LOGS=""
+sat_down() {
+  docker rm -f "$SAT_TAG" >/dev/null 2>&1 || true
+  if [ -n "$SAT_LOGS" ]; then kill "$SAT_LOGS" 2>/dev/null || true; fi
+  docker volume rm "$SAT_TAG-target" "$SAT_TAG-x" >/dev/null 2>&1 || true
+}
+
+saturation() {
+  local image bin code
+  image="$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \([^ ]*\) AS builder$/\1/p' wg/Dockerfile)"
+  [ -n "$image" ] || { echo "::error::no builder image in wg/Dockerfile"; exit 1; }
+  trap sat_down EXIT
+  docker volume create "$SAT_TAG-target" >/dev/null
+  docker volume create "$SAT_TAG-x" >/dev/null
+  if ! docker run --rm -v "$ROOT/wg:/src:ro" -v "$SAT_TAG-target:/target" \
+    -v "${CARGO_HOME:-$HOME/.cargo}/registry:/usr/local/cargo/registry" -e CARGO_NET_OFFLINE \
+    -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true -w /src "$image" \
+    cargo test --locked --release --test saturation --no-run > "$tmp/sat-build.log" 2>&1; then
+    tail -40 "$tmp/sat-build.log"; echo "::error::the saturation test binary didn't build"; exit 1
+  fi
+  bin="$(grep -o '/target/release/deps/saturation-[0-9a-f]*' "$tmp/sat-build.log" | tail -1)"
+  [ -n "$bin" ] || { echo "::error::the saturation test binary wasn't built"; exit 1; }
+  docker run -d --rm --name "$SAT_TAG" --network none --memory 128m --memory-swap 128m \
+    --ulimit nofile=65536 --cap-drop ALL --security-opt no-new-privileges \
+    -v "$SAT_TAG-target:/target:ro" -v "$SAT_TAG-x:/x" "$image" \
+    "$bin" saturation_server --ignored --nocapture --test-threads 1 >/dev/null
+  # Both before the load: a --rm container is gone once it exits.
+  docker logs -f "$SAT_TAG" > "$tmp/sat-server.log" 2>&1 &
+  SAT_LOGS=$!
+  docker wait "$SAT_TAG" > "$tmp/sat-code" 2>&1 &
+  local waiter=$!
+  if ! docker run --rm --network "container:$SAT_TAG" --ulimit nofile=65536 --cap-drop ALL \
+    --security-opt no-new-privileges -v "$SAT_TAG-target:/target:ro" -v "$SAT_TAG-x:/x" \
+    -e SAT_MODE=all "$image" "$bin" saturation_load --ignored --nocapture --test-threads 1 \
+    > "$tmp/sat-load.log" 2>&1; then
+    grep '^SAT' "$tmp/sat-load.log" | tail -40; tail -40 "$tmp/sat-server.log"
+    echo "::error::the saturation load failed"; exit 1
+  fi
+  grep '^SAT load' "$tmp/sat-load.log" | tail -20 || true
+  wait "$waiter" || true
+  code="$(cat "$tmp/sat-code")"
+  wait "$SAT_LOGS" || true
+  SAT_LOGS=""
+  grep '^SAT server' "$tmp/sat-server.log" || true
+  [ "$code" = 0 ] || { echo "::error::the saturation server exited $code (137: killed, OOM)"; tail -40 "$tmp/sat-server.log"; exit 1; }
+  grep -Eq '^SAT server memory.events: .*\boom_kill 0\b' "$tmp/sat-server.log" \
+    || { echo "::error::memory.events doesn't say oom_kill 0"; exit 1; }
+  grep -q '^SAT server PASS' "$tmp/sat-server.log" || { echo "::error::no SAT server PASS"; exit 1; }
+  { echo "### wg saturation (SAT_MODE=all, --memory 128m)"; echo '```'
+    grep '^SAT server \(memory.events\|peak\|governor\)' "$tmp/sat-server.log"; echo '```'; } \
+    >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
 case "${1:-}" in
   build) build ;;
   run) run ;;
-  *) echo "usage: wg-replay.sh build|run" >&2; exit 2 ;;
+  saturation) saturation ;;
+  *) echo "usage: wg-replay.sh build|run|saturation" >&2; exit 2 ;;
 esac

@@ -1053,14 +1053,15 @@ jobs:
 
   # Protocol replay + performance floor (plan 2026-12-23-rust-wg Task 20,
   # tests/wg_replay/): both wg images under --memory 128m, kernel WireGuard
-  # clients in network namespaces; logic in .github/ci/wg-replay.sh.
+  # clients in network namespaces; logic in .github/ci/wg-replay.sh. Then the
+  # SAT_MODE=all saturation run (tests/saturation.rs) under --memory 128m.
   wg-replay:
     needs: jobs-input
     if: >-
       github.event_name != 'workflow_dispatch' || inputs.jobs == '' || inputs.jobs == 'all'
       || contains(format(' ,{0}, ', inputs.jobs), ',wg-replay,') || contains(format(' ,{0}, ', inputs.jobs), ',wg-replay ') || contains(format(' ,{0}, ', inputs.jobs), ' wg-replay,') || contains(format(' ,{0}, ', inputs.jobs), ' wg-replay ')
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'builder' && fromJSON('["self-hosted","linux","x64","pc-builder"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -1087,6 +1088,9 @@ jobs:
       - name: Protocol replay, performance floor + replay
         timeout-minutes: 40
         run: bash .github/ci/wg-replay.sh run
+      - name: Saturation, all three roles at once under --memory 128m (oom_kill 0)
+        timeout-minutes: 25
+        run: bash .github/ci/wg-replay.sh saturation
       - name: Upload the report, perf and export
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
