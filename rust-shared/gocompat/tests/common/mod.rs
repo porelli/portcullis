@@ -59,6 +59,22 @@ pub fn load_obj(name: &str) -> serde_json::Map<String, serde_json::Value> {
     }
 }
 
+/// Loads a gzipped vector file (`<name>.json.gz`, ruling D21) whose top
+/// level is a JSON object, read through flate2's GzDecoder.
+pub fn load_obj_gz(name: &str) -> serde_json::Map<String, serde_json::Value> {
+    use std::io::Read;
+    let path = format!("tests/vectors/{name}");
+    let file = fs::File::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(file)
+        .read_to_string(&mut text)
+        .unwrap_or_else(|e| panic!("gunzip {path}: {e}"));
+    match serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}")) {
+        serde_json::Value::Object(m) => m,
+        _ => panic!("{path}: not a JSON object"),
+    }
+}
+
 /// The one-line records of `key` (a non-empty list of strings).
 pub fn records<'a>(obj: &'a serde_json::Map<String, serde_json::Value>, key: &str) -> Vec<&'a str> {
     let list = obj

@@ -42,6 +42,6 @@ json_token.json wg
 netip_wg.json wg
 duration_string.json wg
 proxyproto_read.json wg
-json_segmentio.json mcp-gate
-json_jose16.json mcp-gate
-json_stdlib_mcp.json mcp-gate
+json_segmentio.json.gz mcp-gate
+json_jose16.json.gz mcp-gate
+json_stdlib_mcp.json.gz mcp-gate

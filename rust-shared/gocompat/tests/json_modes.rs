@@ -2,15 +2,17 @@
 //! pinned by mcp-gate's `oracle_gocompat_test.go` (TestOracleGocompatJSON)
 //! over one corpus (case variants, duplicates, trailing data, depth
 //! 999 / 1000 / 1001 and 10000 / 10001, numbers, invalid UTF-8, BOMs,
-//! `\u` surrogates, 32 KiB windows, seeded mutations):
+//! `\u` surrogates, 32 KiB windows, seeded mutations), each vector
+//! `<name>.json.gz` (ruling D21):
 //!
-//! - `json_segmentio.json`: go-sdk v1.9.1's `internal/json.unmarshal`
+//! - `json_segmentio`: go-sdk v1.9.1's `internal/json.unmarshal`
 //!   (segmentio/encoding v0.5.4) into `any` (with and without UseNumber),
 //!   the JSON-RPC wire message (UseNumber, as `jsonrpc2.DecodeMessage`),
-//!   a JWK and a JWS header map ([`Mode::Segmentio`]).
-//! - `json_jose16.json`: go-jose v4.1.9's `json.Unmarshal` into the same
-//!   ([`Mode::Jose16`]).
-//! - `json_stdlib_mcp.json`: Go 1.27's `encoding/json`: `Unmarshal` into
+//!   a JWK, a JWS header map and readBatch's `[]json.RawMessage`
+//!   ([`Mode::Segmentio`]); error offsets (none: Go's is always 0).
+//! - `json_jose16`: go-jose v4.1.9's `json.Unmarshal` into the same
+//!   ([`Mode::Jose16`]); error offsets (Go's).
+//! - `json_stdlib_mcp`: Go 1.27's `encoding/json`: `Unmarshal` into
 //!   the same and into a config (`UnmarshalTypeError.Field`), `Valid`,
 //!   checkShape's / uniqueFoldedKeys' Token-More-Decode walk (with and
 //!   without UseNumber), canon.go's Token walk (UseNumber), `Marshal` /
@@ -29,7 +31,7 @@
 
 mod common;
 
-use common::{load_obj, unhex, Mismatches};
+use common::{load_obj_gz, unhex, Mismatches};
 use gocompat::json::{
     marshal, marshal_indent, unmarshal_bytes, unmarshal_opts, valid, Any, DecodeError, DecodeOpts,
     Decoder, GoDecode, GoElem, GoMap, Int64, Mode, Number, RawMessage, Slice, Token, UnmarshalOpts,
@@ -337,7 +339,7 @@ fn check(m: &mut Mismatches, data: &[u8], key: &str, got: &str, case: &serde_jso
 }
 
 fn cases(name: &str) -> Vec<serde_json::Value> {
-    let obj = load_obj(name);
+    let obj = load_obj_gz(name);
     let cases = obj["cases"].as_array().unwrap().clone();
     assert!(cases.len() > 2000, "{name}: {} cases", cases.len());
     cases
@@ -387,7 +389,7 @@ fn json_stdlib_mcp_vectors() {
 
 fn segmentio_vectors() {
     let mut m = Mismatches::default();
-    for case in cases("json_segmentio.json") {
+    for case in cases("json_segmentio.json.gz") {
         let data = input(&case);
         m.checked();
         let any = result::<Any>(&data, seg(false), |v| render_value(&v.0, Num::Float));
@@ -408,7 +410,7 @@ fn segmentio_vectors() {
 
 fn jose16_vectors() {
     let mut m = Mismatches::default();
-    for case in cases("json_jose16.json") {
+    for case in cases("json_jose16.json.gz") {
         let data = input(&case);
         m.checked();
         let any = result::<Any>(&data, jose(), |v| render_value(&v.0, Num::Float));
@@ -569,7 +571,7 @@ fn opt_check(
 
 fn stdlib_mcp_vectors() {
     let mut m = Mismatches::default();
-    for case in cases("json_stdlib_mcp.json") {
+    for case in cases("json_stdlib_mcp.json.gz") {
         let data = input(&case);
         m.checked();
         let any = result::<Any>(&data, None, |v| render_value(&v.0, Num::Float));
