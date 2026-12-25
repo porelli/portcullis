@@ -974,22 +974,21 @@ made it fit are in "Edge memory", *Task M trims*.
     before, a port could keep idle listeners past `POOL` that way;
     `tests/netstack.rs::reset_handshakes_never_pile_up_idle_listeners`:
     four cycles of 8 SYNs then 8 RSTs, the port's charge back to 2 large +
-    6 small listeners each time). Once the governor's pool is more than half taken every new
-    people socket is 16 KiB (the brief's first rule, large whenever the
-    lease fits, cut the people sessions of the local `SAT_MODE=all` run
-    from 394 to 154: large sockets spent the bytes of the small ones).
-    Large sockets made before the pressure keep their bytes until they
-    close (at most 42, the boost budget), so under simultaneous
-    saturation the people role can still hold up to the boost budget's
-    worth of 16 KiB sockets fewer than before while they live: at most
-    2 MiB, about 62 sockets of 33 KiB (*Saturation* below; fix round 1,
-    I2: 8 MiB cost 73–160 people sessions there, so it is 2 MiB: the
-    people sessions at or just under base's lowest run, 274 and 306
-    against 307–394, the link streams 410 and 422 against 438). The
-    people role alone at every bound
-    stays within half the pool (27.25 of 31.19 MiB, a const assert), so
-    on its own it never makes the pressure: with the other roles idle a
-    freed large RX is large again.
+    6 small listeners each time). The shedding goes by the pool's list
+    order, so a port can for a moment hold 8 idle listeners at 16 KiB and
+    no large one (the large ones shed as surplus past `POOL` before a
+    small one), until a SYN takes one and the refill makes a large one
+    again: throughput only, the bound holds. Once the governor's pool is
+    more than half taken every new people socket is 16 KiB (the brief's
+    first rule, large whenever the lease fits, cut the people sessions of
+    the local `SAT_MODE=all` run from 394 to 154: large sockets spent the
+    bytes of the small ones). Large sockets made before the pressure keep
+    their bytes until they close (at most 42, the boost budget): under
+    simultaneous saturation that is the bounded displacement below
+    (*Accepted capacity displacement*). The people role alone at every
+    bound stays within half the pool (27.25 of 31.19 MiB, a const
+    assert), so on its own it never makes the pressure: with the other
+    roles idle a freed large RX is large again.
   - *One source.* One device can take every large RX (its 256
     established sockets, or half-open ones, are more than 42), and the
     rest of the people then get 16 KiB until those sockets close, time
@@ -1020,11 +1019,11 @@ made it fit are in "Edge memory", *Task M trims*.
     and the floors are unchanged.
   - *Boost size.* 2 MiB (fix round 1, I2; 8 MiB before): 42 large
     windows at once, still more than the concurrent bulk transfers of
-    wg-replay's perf (1 and 8 streams); under simultaneous saturation the
-    people sessions are at or just under base's lowest run (274, 306
-    against 307–394) and the link streams 410, 422 against base's 438
-    (the boost still alive at the peak, 0.4–0.7 MiB; CI x86 decides the
-    size).
+    wg-replay's perf (1 and 8 streams); pinned at most 2 MiB by a const
+    assert in `governor.rs` (more changes the accepted displacement below
+    and needs a new ruling) and by the pin's `people_rx_boost_budget`
+    (`the_pin_holds_the_governor_constants` fails on any change of
+    either).
   - *Saturation* (local, Docker Desktop arm64, `wg-replay.sh
     saturation`, `SAT_MODE=all` under `--memory 128m`; CI x86 is the
     authority): every run `oom_kill 0`, PASS, every role still serving
@@ -1041,10 +1040,38 @@ made it fit are in "Edge memory", *Task M trims*.
     Under all three roles at once the people role holds the boost it
     took before the pressure (43.63–43.93 MiB charged at the peak against
     base's 43.25; 45.2–45.4 at 8 MiB), so the pool has that much less
-    for the others: at 2 MiB the people sessions are at or just under
-    base's lowest run and the link streams 16–29 (4–6 %) under base's
-    438–439, which is the 0.4–0.7 MiB of live boost at 24 000 B a
-    stream. Go has no bound there at all (OOM-killed).
+    for the others: at 2 MiB locally the people sessions are at or just
+    under base's lowest run (274, 306 against 307–394) and the link
+    streams 16–29 (4–6 %) under base's 438–439, which is the 0.4–0.7 MiB
+    of live boost at 24 000 B a stream. Go has no bound there at all
+    (OOM-killed).
+  - *Accepted capacity displacement* (a bounded capacity class; the
+    coordinator's ruling (a), 2026-12-25: accepted, inside base's own
+    spread). Under simultaneous saturation of all three roles, the large
+    RXs made before the pressure stay alive into it, so the shared pool
+    holds at most `PEOPLE_RX_BOOST_BUDGET` (2 MiB = 2 097 152 B) less for
+    the 16 KiB sockets and the other roles: at most 2 097 152 /
+    `LINK_STREAM_CHARGE` 24 000 B = 87 link streams, or 2 097 152 /
+    (`POOL_SOCKET_BYTES` 32 768 + `NETSTACK_SOCKET_COST` 1 024 = 33 792
+    B) = 62 people sockets, fewer than without the boost. Nothing else
+    changes: the people role alone still reaches its 1 280 sockets
+    (`the_boost_runs_out_before_the_capacity_does`), the per-source 256
+    (`ESTABLISHED_PER_SOURCE`) and every other cap are unchanged, and
+    every byte is charged within the budgets, so nothing can overrun
+    (`oom_kill` 0 in every run). CI x86 (`wg-replay` saturation,
+    `SAT_MODE=all`, `--memory 128m`):
+
+    | run | people sessions admitted (443 / 80) | link at the peak | people governor refusals | people bytes at the peak | memory.peak (MiB) | oom_kill |
+    |---|---|---|---|---|---|---|
+    | base 51749090068 | 308 (144 / 164) | 10 392 000 B = 433 streams | 0 | 43 253 760 | 76.93 | 0 |
+    | base 51761543725 attempt 1 | 180 (0 / 180) | 10 512 000 B = 438 streams | 0 | 43 253 760 | 74.17 | 0 |
+    | base 51761543725 attempt 2 | 308 (144 / 164) | 10 512 000 B = 438 streams | 0 | 43 253 760 | 74.40 | 0 |
+    | 2 MiB, 81e87fa2, 51820467843 | 152 (0 / 152) | 9 840 000 B = 410 streams | 816 | 43 932 630 | 74.79 | 0 |
+
+    The 2 MiB run's people sessions (152) are inside base's own spread
+    (180–308) and its link streams 23–28 under base's 433–438, within the
+    87 bound; its people bytes at the peak are 678 870 B over base's
+    (the live boost, about 28 link streams' worth).
   - *Go:* gVisor's TCP receive buffer starts at 1 MiB and auto-tunes
     (tcp/protocol.go:50 `DefaultReceiveBufferSize` 1 MiB, :53
     `MaxBufferSize` 4 MiB, :587 `moderateReceiveBuffer: true`;
@@ -3552,9 +3579,31 @@ requests without a failure and a p99, all 20 fresh-key handshakes,
 startup / idle / peak RSS measured. A Go that never started or never
 handshook is a broken harness: exit 2, no measurement.
 
-The reference: CI `wg-replay` on GitHub's x86_64 runners, the people
-buffers at 16 KiB each way (W6), three runs, ranges (51728044586,
-51730329200, 51739413015; 2026-12-25, with the governor).
+The reference: CI `wg-replay` on GitHub's x86_64 runners, with the
+adaptive people RX (Task ARX at 2 MiB of boost, 81e87fa2, run
+51820467843, 2026-12-25), both `--memory 128m`. **Floor held**: Rust
+bulk up 58.9 % of Go's (floor 50 %). Marked †: the rows whose Rust
+value left the 16 KiB runs' range below; the bulk rows are the RX
+change, the others the run's spread.
+
+| metric | Go | Rust |
+|---|---|---|
+| image size (MB) | 22.74 | 10.16 † |
+| startup (s) | 0.05 | 0.05 † |
+| idle RSS (MiB) | 6.42 | 2.69 † |
+| peak RSS (MiB) | 114.94 (OOM-killed) | 14.39 |
+| edge conns admitted | 335 | 1024 |
+| CPU, bulk up+down (s) | 1.72 | 1.32 † |
+| bulk up, 1 stream (MB/s) | 222.21 | 130.84 † (58.9 %, **floor held**) |
+| bulk down, 1 stream (MB/s) | 115.01 | 95.97 † |
+| bulk down, 8 streams (MB/s) | 127.66 | 103.04 † |
+| p50 / p99, 100 requests (ms) | 0.49 / 0.66 | 0.36 / 0.49 † |
+| handshakes/s (fresh keys) | 185.01 | 261.44 † |
+| oom_kill | **1** (exit 137) | 0 |
+
+History: the people buffers at 16 KiB each way (W6), three runs,
+ranges (51728044586, 51730329200, 51739413015; 2026-12-25, with the
+governor, before Task ARX).
 
 | metric | Go | Rust |
 |---|---|---|
@@ -3579,8 +3628,8 @@ with bulk down unchanged, at the cost of the socket count in the 40 MiB
 budget (1280 at 16 + 16 KiB, 320 at 64 + 64). The user ruled (c)
 (2026-12-25): the people RX adapts, 64 KiB − 1 with headroom and 16 KiB
 under pressure, the TX stays 16 KiB, the 1280 sockets kept ("Memory
-governor (Task M)", *Adaptive people RX*). The CI numbers with it go
-here after its CI run.
+governor (Task M)", *Adaptive people RX*): its CI run is the reference
+above, the floor held.
 
 Earlier, local (Docker Desktop arm64, a VM, not the reference, before
 the governor): Rust bulk up 89–91 MB/s against Go's 386–392, the same

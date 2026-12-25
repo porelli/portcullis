@@ -208,6 +208,16 @@ const _: () = assert!(
 // round 1, I2): it never is the pressure itself, so with the other roles
 // idle a freed large RX is large again.
 const _: () = assert!(PEOPLE_FULL - PEOPLE_FLOOR <= POOL / 2);
+// The accepted capacity displacement (coordinator ruling (a), 2026-12-25):
+// under simultaneous saturation at most the boost budget stays alive in
+// large RXs, at most 2 MiB (≤ 87 link streams or ≤ 62 people sockets).
+// The pin's `people_rx_boost_budget` holds the value too
+// (`the_pin_holds_the_governor_constants`).
+const _: () = assert!(
+    crate::netstack::PEOPLE_RX_BOOST_BUDGET <= 2 * MIB,
+    "PEOPLE_RX_BOOST_BUDGET above 2 MiB changes the accepted capacity displacement \
+     (ruling (a), 2026-12-25): it needs a new ruling"
+);
 
 /// A role the governor charges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
