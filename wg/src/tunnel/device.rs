@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -77,6 +78,11 @@ const SOCKET_BUFFER: usize = 7_340_032;
 /// awaits `send` waits for room (backpressure) and one that uses
 /// `try_send` sees `Full` (see `Packets`).
 const QUEUE: usize = 1024;
+/// Per queued packet, on top of the MTU, in the byte bound of `rx` (A-I1:
+/// `QUEUE × (MTU + QUEUE_SLACK)` bytes of decrypted packets at most, so
+/// 1,376,256 bytes for the people stack's MTU 1280 and 1,478,656 for the
+/// link's 1380; a packet that would pass it drops, as a full queue does).
+const QUEUE_SLACK: usize = 64;
 /// wireguard-go's message types (noise-protocol.go:56-59) and exact sizes
 /// (:64-68), checked as receive.go:129-208 does, on the whole 4-byte
 /// little-endian type (so the reserved bytes must be zero).
@@ -120,8 +126,101 @@ impl fmt::Debug for StackConfig {
 /// (each goes to the peer whose `/32` is its destination, or nowhere).
 #[derive(Debug)]
 pub struct Packets {
-    pub rx: mpsc::Receiver<Vec<u8>>,
+    pub rx: InboundRx,
     pub tx: mpsc::Sender<Vec<u8>>,
+}
+
+/// The receiving end of the device → netstack queue: an mpsc receiver
+/// that gives back the bytes of every packet taken to the device's byte
+/// bound (A-I1: the queue is bounded by bytes as well as by packets). A
+/// test's plain channel converts with `From` (no device counts into it).
+#[derive(Debug)]
+pub struct InboundRx {
+    rx: mpsc::Receiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl From<mpsc::Receiver<Vec<u8>>> for InboundRx {
+    fn from(rx: mpsc::Receiver<Vec<u8>>) -> InboundRx {
+        InboundRx {
+            rx,
+            queued: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl InboundRx {
+    fn taken(&self, p: &[u8]) {
+        let _ = self
+            .queued
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+                Some(q.saturating_sub(p.len()))
+            });
+    }
+
+    /// `mpsc::Receiver::recv`.
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        let p = self.rx.recv().await?;
+        self.taken(&p);
+        Some(p)
+    }
+
+    /// `mpsc::Receiver::try_recv`.
+    pub fn try_recv(&mut self) -> Result<Vec<u8>, mpsc::error::TryRecvError> {
+        let p = self.rx.try_recv()?;
+        self.taken(&p);
+        Ok(p)
+    }
+
+    /// The bytes of the packets queued now (not yet taken).
+    pub fn queued_bytes(&self) -> usize {
+        self.queued.load(Ordering::Acquire)
+    }
+}
+
+/// The device's end: `try_send` that also holds the byte bound.
+struct InboundTx {
+    tx: mpsc::Sender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+    cap: usize,
+}
+
+impl InboundTx {
+    fn pair(mtu: u16) -> (InboundTx, InboundRx) {
+        let (tx, rx) = mpsc::channel(QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let cap = QUEUE.saturating_mul(usize::from(mtu).saturating_add(QUEUE_SLACK));
+        (
+            InboundTx {
+                tx,
+                queued: queued.clone(),
+                cap,
+            },
+            InboundRx { rx, queued },
+        )
+    }
+
+    /// Queues `p` unless the queue is full by packets or by bytes (then
+    /// it drops, as a full TUN queue does).
+    fn try_send(&self, p: &[u8]) {
+        let n = p.len();
+        let cap = self.cap;
+        let reserved = self
+            .queued
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+                q.checked_add(n).filter(|t| *t <= cap)
+            });
+        if reserved.is_err() {
+            return;
+        }
+        if self.tx.try_send(p.to_vec()).is_err() {
+            let _ = self
+                .queued
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+                    Some(q.saturating_sub(n))
+                });
+        }
+    }
 }
 
 /// A UDP socket's address family.
@@ -269,7 +368,7 @@ struct Sockets {
 struct Shared {
     table: Mutex<Table>,
     sockets: Mutex<Sockets>,
-    inbound: mpsc::Sender<Vec<u8>>,
+    inbound: InboundTx,
     /// The Tunns' limiter and the mac1 check when not under load: its
     /// limit never asks for a cookie.
     normal: Arc<RateLimiter>,
@@ -336,12 +435,7 @@ pub fn message_type(data: &[u8]) -> Option<u32> {
 }
 
 impl Shared {
-    fn new(
-        secret: StaticSecret,
-        mtu: u16,
-        sockets: Sockets,
-        inbound: mpsc::Sender<Vec<u8>>,
-    ) -> Shared {
+    fn new(secret: StaticSecret, mtu: u16, sockets: Sockets, inbound: InboundTx) -> Shared {
         let public = PublicKey::from(&secret);
         Shared {
             table: Mutex::new(Table::default()),
@@ -552,7 +646,7 @@ impl Shared {
                 // A keepalive delivers nothing; anything else only from the
                 // peer's own /32 (receive.go:466-499).
                 if let Some(p) = route_inbound(ip.as_ref(), peer.cfg.ip) {
-                    let _ = self.inbound.try_send(p.to_vec());
+                    self.inbound.try_send(p);
                 }
             }
             TunnResult::Done | TunnResult::Err(_) => {}
@@ -735,7 +829,7 @@ impl Stack {
         let v4 = tokio_sock(bound.v4)?.map(Arc::new);
         let v6 = tokio_sock(bound.v6)?.map(Arc::new);
         let (has_v4, has_v6) = (v4.is_some(), v6.is_some());
-        let (in_tx, in_rx) = mpsc::channel(QUEUE);
+        let (in_tx, in_rx) = InboundTx::pair(mtu);
         let (out_tx, out_rx) = mpsc::channel(QUEUE);
         let shared = Arc::new(Shared::new(secret, mtu, Sockets { v4, v6 }, in_tx));
         let wire = Tripwire::new();
@@ -915,14 +1009,14 @@ impl Drop for Stack {
 #[cfg(feature = "test-hooks")]
 pub struct DeviceProbe {
     shared: Shared,
-    rx: mpsc::Receiver<Vec<u8>>,
+    rx: InboundRx,
 }
 
 #[cfg(feature = "test-hooks")]
 impl DeviceProbe {
     pub fn new(private_key: [u8; 32], mtu: u16) -> DeviceProbe {
-        let (tx, rx) = mpsc::channel(QUEUE);
         let mtu = if mtu == 0 { DEFAULT_MTU } else { mtu };
+        let (tx, rx) = InboundTx::pair(mtu);
         DeviceProbe {
             shared: Shared::new(StaticSecret::from(private_key), mtu, Sockets::default(), tx),
             rx,
@@ -960,6 +1054,11 @@ impl DeviceProbe {
             v.push(p);
         }
         v
+    }
+
+    /// The bytes queued toward the netstack (not yet taken).
+    pub fn queued_bytes(&self) -> usize {
+        self.rx.queued_bytes()
     }
 
     /// The configured peers (as `Stack::peers`).

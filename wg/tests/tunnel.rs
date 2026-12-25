@@ -23,10 +23,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use client::{ipv4_udp, ipv6_udp, Client, Got};
-use tokio::sync::mpsc;
 use wg::tunnel::{
     self, bind_pair_with, route_inbound, route_outbound, truncate_to_second, Family, HandshakeLoad,
-    OpenError, Packets, PeerConfig, Ratelimiter, Stack, StackConfig, UNDER_LOAD_MESSAGES,
+    InboundRx, OpenError, Packets, PeerConfig, Ratelimiter, Stack, StackConfig,
+    UNDER_LOAD_MESSAGES,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -72,7 +72,7 @@ fn server(addr: &str) -> Server {
     }
 }
 
-async fn expect_packet(rx: &mut mpsc::Receiver<Vec<u8>>, want: &[u8]) {
+async fn expect_packet(rx: &mut InboundRx, want: &[u8]) {
     let got = tokio::time::timeout(WAIT, rx.recv())
         .await
         .expect("no packet delivered")
@@ -80,7 +80,7 @@ async fn expect_packet(rx: &mut mpsc::Receiver<Vec<u8>>, want: &[u8]) {
     assert_eq!(got, want, "delivered packet differs");
 }
 
-async fn expect_none(rx: &mut mpsc::Receiver<Vec<u8>>) {
+async fn expect_none(rx: &mut InboundRx) {
     if let Ok(Some(p)) = tokio::time::timeout(QUIET, rx.recv()).await {
         panic!("a packet was delivered: {p:02x?}");
     }
@@ -1164,4 +1164,44 @@ async fn peers_report_keepalive_in_effect() {
     p.keepalive = 10;
     srv.stack.sync_peers(&[p]).unwrap();
     assert_eq!(srv.stack.peers()[0].keepalive, 10);
+}
+
+// A-I1 (final review): the device → netstack queue is bounded by bytes too
+// (1024 × (MTU + 64)), not only by its 1024 packets. An authenticated peer
+// flooding near-64 KiB packets while the netstack takes none queues at most
+// that many bytes (the rest drop, as a full queue does); once the netstack
+// takes them, the room comes back. No socket: the probe's datagram path
+// (macOS loopback caps UDP datagrams at 9216 bytes).
+#[tokio::test(flavor = "multi_thread")]
+async fn inbound_queue_bounded_by_bytes() {
+    const MTU: u16 = 1280;
+    let bound = 1024 * (usize::from(MTU) + 64);
+    let key = tunnel::generate_key().unwrap();
+    let public = tunnel::public_key_of(&key).unwrap();
+    let mut probe = tunnel::DeviceProbe::new(*key, MTU);
+    let from = SocketAddr::from((Ipv4Addr::LOCALHOST, 40_000));
+    let mut a = Client::new(public, from).await;
+    probe.sync_peers(&[peer(a.public, "10.213.0.5")]).unwrap();
+    let init = a.initiation();
+    let resp = probe.incoming(&init, from);
+    assert_eq!(resp.len(), 1, "no handshake response");
+    let Got::Network(keepalive) = a.process(&resp[0].0, from) else {
+        panic!("response not accepted");
+    };
+    probe.incoming(&keepalive, from);
+    let big = udp("10.213.0.5", "10.213.0.1", &[0x5a; 60_000]);
+    for _ in 0..200 {
+        let d = a.encapsulate(&big);
+        probe.incoming(&d, from);
+        assert!(probe.queued_bytes() <= bound, "{}", probe.queued_bytes());
+    }
+    let got = probe.delivered();
+    let bytes: usize = got.iter().map(Vec::len).sum();
+    assert!(!got.is_empty(), "nothing delivered");
+    assert!(bytes <= bound, "{bytes} bytes queued, bound {bound}");
+    assert_eq!(probe.queued_bytes(), 0, "taken packets still counted");
+    // The room is back once the netstack took them.
+    let d = a.encapsulate(&big);
+    probe.incoming(&d, from);
+    assert_eq!(probe.delivered(), vec![big]);
 }

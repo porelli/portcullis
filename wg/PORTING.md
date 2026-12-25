@@ -1798,7 +1798,14 @@ listed here. Each delivers or answers no more than Go.
   netstack queues are bounded tokio channels of 1024 packets each way.
   `Packets::rx` (decrypted, toward the netstack): the device puts with
   `try_send`, so a full queue drops the packet (as a full TUN queue
-  does). `Packets::tx` (toward the device): a bounded channel, so the
+  does). It is full by bytes too (final review A-I1, fail closed on
+  memory): at most `1024 × (MTU + 64)` bytes of queued packets, i.e.
+  1,376,256 bytes on the people stack (MTU 1280) and 1,478,656 on the link
+  (MTU 1380); a packet that would pass it drops the same way, and the
+  bytes come back when the netstack takes the packet (`InboundRx`; test
+  `tunnel.rs::inbound_queue_bounded_by_bytes`). Go's channel is bounded by
+  count only, so an authenticated peer could queue ~64 MiB of ~64 KiB
+  packets there; the byte bound is this class's "full queue". `Packets::tx` (toward the device): a bounded channel, so the
   device never drops there itself; the sender chooses: `send().await`
   waits for room (backpressure), `try_send` returns `Full`. **Contract
   for Task 9:** the netstack's output must never block its own poll loop

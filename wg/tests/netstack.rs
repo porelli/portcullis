@@ -207,7 +207,8 @@ struct Raw {
 fn raw(addr: &str, mtu: u16, cfg: NetConfig) -> Raw {
     let (to_net, rx) = mpsc::channel(1024);
     let (tx, from_net) = mpsc::channel(1024);
-    let net = Arc::new(Net::attach_packets(Packets { rx, tx }, ip(addr), mtu, cfg).unwrap());
+    let net =
+        Arc::new(Net::attach_packets(Packets { rx: rx.into(), tx }, ip(addr), mtu, cfg).unwrap());
     Raw {
         net,
         to_net,
@@ -441,7 +442,7 @@ async fn governor_refused_counts_admissions_not_packets() {
     let (tx, mut from_net) = mpsc::channel(1024);
     let own = ip("10.213.0.1");
     let net = Net::attach_packets_governed(
-        Packets { rx, tx },
+        Packets { rx: rx.into(), tx },
         own,
         1280,
         NetConfig::people(1024),
@@ -1774,8 +1775,8 @@ async fn no_randomness_refuses_to_start() {
     wg::netstack::fail_randomness(true);
     let (_to_net, rx) = mpsc::channel(8);
     let (tx, _from_net) = mpsc::channel(8);
-    let e =
-        Net::attach_packets(Packets { rx, tx }, ip("10.213.0.1"), 1280, cap_only(8)).unwrap_err();
+    let packets = Packets { rx: rx.into(), tx };
+    let e = Net::attach_packets(packets, ip("10.213.0.1"), 1280, cap_only(8)).unwrap_err();
     assert_eq!(e, NetError::NoRandomness);
     assert!(e.to_string().contains("no randomness"), "{e}");
     let key = tunnel::generate_key().unwrap();

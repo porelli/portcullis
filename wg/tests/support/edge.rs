@@ -614,7 +614,7 @@ pub fn tunnel_pair() -> TunnelPair {
     let server = Arc::new(
         Net::attach_packets(
             Packets {
-                rx: c2s_rx,
+                rx: c2s_rx.into(),
                 tx: s2c_tx,
             },
             Ipv4Addr::new(10, 213, 0, 1),
@@ -626,7 +626,7 @@ pub fn tunnel_pair() -> TunnelPair {
     let client = Arc::new(
         Net::attach_packets(
             Packets {
-                rx: s2c_rx,
+                rx: s2c_rx.into(),
                 tx: c2s_tx,
             },
             Ipv4Addr::new(10, 213, 0, 5),

@@ -977,7 +977,7 @@ async fn raw_accepted(
     let src = ip("10.213.0.5");
     let net = Arc::new(
         wg::netstack::Net::attach_packets(
-            wg::tunnel::Packets { rx, tx },
+            wg::tunnel::Packets { rx: rx.into(), tx },
             own,
             1280,
             wg::netstack::NetConfig::people(1024),

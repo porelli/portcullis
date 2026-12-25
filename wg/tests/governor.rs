@@ -197,7 +197,7 @@ fn loose(lease: Charge) -> Loose {
     let (out_tx, out_rx) = mpsc::channel(64);
     let net = Net::attach_packets_governed(
         Packets {
-            rx: in_rx,
+            rx: in_rx.into(),
             tx: out_tx,
         },
         Ipv4Addr::new(10, 214, 0, 1),
