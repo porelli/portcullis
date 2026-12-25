@@ -8,6 +8,9 @@
 //! that value into the target with `DontMatchCaseInsensitiveStructFields`
 //! and, with `use_number`, `UseNumber`.
 //!
+//! segmentio never sets an error's `Offset` (always 0 in Go), so every
+//! error here has [`NO_OFFSET`]: `DecodeError::offset` is `None`.
+//!
 //! Error texts are segmentio's: `json: <msg>: <up to 32 bytes of the input
 //! at the error>`, type errors quote those bytes (`strconv.Quote`) and
 //! accumulate the container types in `UnmarshalTypeError.Struct`. A text
@@ -17,7 +20,7 @@
 //! The parser is iterative; the typed decode recurses only through the
 //! Go type's own nesting (`any` values are built iteratively).
 
-use super::decode::{DecodeError, GoDecode};
+use super::decode::{DecodeError, GoDecode, NO_OFFSET};
 use super::value::{GoMap, Number, Slice, Value};
 use super::wire::add;
 use std::collections::BTreeMap;
@@ -92,7 +95,7 @@ fn syntax(buf: &[u8], i: usize, msg: &str) -> DecodeError {
 fn syntax_raw(buf: &[u8], i: usize, msg: &[u8]) -> DecodeError {
     DecodeError::Syntax {
         msg: go_lossy(&syntax_text(buf.get(i..).unwrap_or_default(), msg)),
-        offset: 0,
+        offset: NO_OFFSET,
     }
 }
 
@@ -105,7 +108,7 @@ fn type_err(value: String, go_type: &str) -> DecodeError {
     DecodeError::Type {
         value,
         go_type: go_type.to_string(),
-        offset: 0,
+        offset: NO_OFFSET,
         struct_name: String::new(),
         field: String::new(),
     }
@@ -725,12 +728,11 @@ impl<'b> SegDecoder<'b> {
                 "cannot decode integer from an empty input",
             ));
         }
-        let overflow = || DecodeError::Type {
-            value: format!("number {} overflows", go_lossy(&prefix(b))),
-            go_type: go_type.to_string(),
-            offset: 0,
-            struct_name: String::new(),
-            field: String::new(),
+        let overflow = || {
+            type_err(
+                format!("number {} overflows", go_lossy(&prefix(b))),
+                go_type,
+            )
         };
         let mut value: i64 = 0;
         let mut count = 0usize;
@@ -809,13 +811,10 @@ impl<'b> SegDecoder<'b> {
         if bits < 64 {
             // Only int32 is narrower here.
             if i32::try_from(v).is_err() {
-                return Err(DecodeError::Type {
-                    value: format!("number {} overflows", go_lossy(&prefix(b))),
-                    go_type: go_type.to_string(),
-                    offset: 0,
-                    struct_name: String::new(),
-                    field: String::new(),
-                });
+                return Err(type_err(
+                    format!("number {} overflows", go_lossy(&prefix(b))),
+                    go_type,
+                ));
             }
         }
         Ok(Some(v))

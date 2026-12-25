@@ -43,6 +43,9 @@ ssh = ["x509"]
 [dev-dependencies]
 hex = "0.4"
 serde_json = "1"
+# The .json.gz oracle vectors (D21 budget ≤ 25 MiB per crate): enroll's
+# pure-Rust inflate pin.
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 # test-util: tokio's paused clock (tests/http_server_wg.rs drives the
 # server's deadlines on it; no extra crate, the lock is unchanged).
 tokio = { version = "1.54.2", features = ["net", "time", "sync", "rt", "rt-multi-thread", "macros", "io-util", "test-util"] }

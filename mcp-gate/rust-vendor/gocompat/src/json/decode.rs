@@ -31,6 +31,11 @@ use zeroize::Zeroizing;
 /// Go `maxNestingDepth` (jsontext/state.go:53).
 const MAX_NESTING_DEPTH: usize = 10000;
 
+/// The `offset` of a [`DecodeError::Syntax`] / [`DecodeError::Type`]
+/// whose Go error carries no real offset (segmentio's: Go's `Offset` is
+/// always 0 there); [`DecodeError::offset`] is `None` for it.
+pub const NO_OFFSET: u64 = u64::MAX;
+
 /// The options of `json.Decoder` enroll uses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DecodeOpts {
@@ -51,7 +56,7 @@ pub enum DecodeError {
     Syntax {
         /// `SyntaxError.Error()`.
         msg: String,
-        /// `SyntaxError.Offset` (in the stream).
+        /// `SyntaxError.Offset` (in the stream), or [`NO_OFFSET`].
         offset: u64,
     },
     /// `*json.UnmarshalTypeError`.
@@ -60,7 +65,8 @@ pub enum DecodeError {
         value: String,
         /// `Type.String()`.
         go_type: String,
-        /// `Offset` (Go counts it from the start of the value).
+        /// `Offset` (Go counts it from the start of the value; go-jose
+        /// from the start of the input), or [`NO_OFFSET`].
         offset: u64,
         /// `Struct`: the root type's name.
         struct_name: String,
@@ -124,10 +130,14 @@ impl DecodeError {
         }
     }
 
-    /// `SyntaxError.Offset` / `UnmarshalTypeError.Offset`, if any.
+    /// `SyntaxError.Offset` / `UnmarshalTypeError.Offset`, if Go reports
+    /// one: `None` for an `offset` of [`NO_OFFSET`] (the segmentio mode,
+    /// whose errors leave Go's `Offset` 0 whatever the position).
     pub fn offset(&self) -> Option<u64> {
         match self {
-            DecodeError::Syntax { offset, .. } | DecodeError::Type { offset, .. } => Some(*offset),
+            DecodeError::Syntax { offset, .. } | DecodeError::Type { offset, .. } => {
+                Some(*offset).filter(|&o| o != NO_OFFSET)
+            }
             _ => None,
         }
     }
@@ -1750,6 +1760,15 @@ impl GoDecode for Float32 {
 /// v2/arshal_default.go:1798): a fresh value each time, a number is a
 /// float64, so one that overflows it is a type error ("number <literal>
 /// ... of type float64") at its own path; the value keeps numbers as text.
+///
+/// Numbers keep their literal text in every mode, also where Go holds a
+/// float64 (Stdlib and Segmentio without `UseNumber`, Jose16 always):
+/// only the range check is Go's. So marshalling an `Any` (its
+/// [`Value`]) writes the input's literals (`1.0`, `1e2`,
+/// `9007199254740993`), not Go's bytes for the float64 (`1`, `100`,
+/// `9007199254740992`): a caller that re-marshals such a value must
+/// first rewrite each number with Go's float64 formatting
+/// (`strconv.FormatFloat` / encoding/json's `AppendFloat`).
 #[derive(Default)]
 pub struct Any(pub Value);
 

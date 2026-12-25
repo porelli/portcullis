@@ -2,7 +2,9 @@
 //! (`encoding/json/v2_encode.go`, `v2_stream.go`) with v1's options:
 //! HTML-safe strings (`<`, `>`, `&`, U+2028, U+2029 escaped; EscapeForHTML
 //! and EscapeForJS are both on, enroll never calls SetEscapeHTML), invalid
-//! UTF-8 as U+FFFD per byte, structs in field order with `omitempty`
+//! UTF-8 in a Go string as U+FFFD per byte (a [`RawMessage`]'s bytes are
+//! written as they are, invalid UTF-8 included: v1's PreserveRawStrings
+//! and AllowInvalidUTF8), structs in field order with `omitempty`
 //! (OmitEmptyWithLegacySemantics), maps by sorted key, nil slices / maps
 //! / pointers as `null`, `[]byte` as standard base64; `Encode` adds "\n".
 
@@ -349,9 +351,12 @@ impl<V: GoEncode> GoEncode for GoMap<V> {
 /// Go `json.RawMessage` (`jsontext.Value`, written by `WriteValue` under
 /// v1's flags: PreserveRawStrings + EscapeForHTML + EscapeForJS +
 /// AllowInvalidUTF8): whitespace outside strings dropped, `<` `>` `&`
-/// U+2028 U+2029 in strings escaped, the rest verbatim; nil = `null`.
-/// The bytes must be one valid JSON value (as every decode leaves it):
-/// Go's Marshal fails on anything else, which this doesn't check.
+/// U+2028 U+2029 in strings escaped, the rest verbatim (invalid UTF-8
+/// inside a string included: Go writes it unchanged, pinned by
+/// json_stdlib_mcp's `msg_marshal`); nil = `null`. The bytes must be one
+/// syntactically valid JSON value (as every decode leaves them): Go's
+/// Marshal fails on a syntax error in them (or an empty non-nil value),
+/// which this doesn't check.
 impl GoEncode for RawMessage {
     fn encode_go(&self, e: &mut Encoder) {
         let Some(raw) = &self.0 else {

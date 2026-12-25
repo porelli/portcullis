@@ -55,7 +55,10 @@ pub enum Value {
     Null,
     /// `bool`.
     Bool(bool),
-    /// `json.Number`.
+    /// `json.Number`: the literal text, in every decode mode, also where
+    /// Go holds a float64 (no `UseNumber`, or go-jose). Encoding writes
+    /// that text, which for a Go float64 isn't Go's bytes: see
+    /// [`crate::json::Any`].
     Number(Number),
     /// `string` (valid UTF-8: the decoder replaces invalid bytes).
     String(String),
@@ -193,9 +196,16 @@ impl GoTime {
 /// value's exact bytes (`null` included); a `*RawMessage` (`Option`) is
 /// nil for `null`. `json.Marshal` writes it compacted (whitespace
 /// outside strings dropped, `<` `>` `&` U+2028 U+2029 escaped in its
-/// strings, everything else verbatim), nil as `null`.
+/// strings, everything else verbatim, invalid UTF-8 included:
+/// AllowInvalidUTF8 + PreserveRawStrings), nil as `null`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RawMessage(pub Option<Vec<u8>>);
+
+/// `[]json.RawMessage`'s element (a slice header).
+impl GoElem for RawMessage {
+    const GO_SIZE: usize = 24;
+    const GO_NOSCAN: bool = false;
+}
 
 impl RawMessage {
     /// The bytes (empty when nil).

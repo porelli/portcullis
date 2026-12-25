@@ -11,7 +11,9 @@
 //! a number into a string, bool, struct, slice or map, and a duplicate
 //! key; a stopping error wins over a saved one. A type error never names
 //! a field ("json: cannot unmarshal <what> into Go value of type <T>").
-//! Numbers into `any` are float64 (no `UseNumber`).
+//! Numbers into `any` are float64 (no `UseNumber`). Error offsets are
+//! go-jose's: a syntax error's is the bytes the scanner read, a type
+//! error's `d.off` (a literal's end, or just past `{` / `[`).
 
 use super::decode::{DecodeError, GoDecode};
 use super::seg::{go_unquote, parse_value};
@@ -418,12 +420,13 @@ pub struct JoseDecoder<'b> {
     saved: Option<DecodeError>,
 }
 
-/// An `UnmarshalTypeError` (no field in Go 1.6).
-fn type_err(what: &str, go_type: &str) -> DecodeError {
+/// An `UnmarshalTypeError` (no field in Go 1.6) at `d.off`: a literal's
+/// end, or just past an object's / array's opening delimiter.
+fn type_err(what: &str, go_type: &str, off: usize) -> DecodeError {
     DecodeError::Type {
         value: what.to_string(),
         go_type: go_type.to_string(),
-        offset: 0,
+        offset: u64::try_from(off).unwrap_or(u64::MAX),
         struct_name: String::new(),
         field: String::new(),
     }
@@ -468,19 +471,24 @@ impl<'b> JoseDecoder<'b> {
     /// A value of the wrong kind for `go_type`: a number stops the
     /// decode, anything else is saved and skipped (`null` is no error).
     fn mismatch(&mut self, go_type: &str) -> Result<(), DecodeError> {
-        let what = match self.peek() {
+        let (what, literal) = match self.peek() {
             b'n' => {
                 self.item();
                 return Ok(());
             }
-            b'"' => "string",
-            b't' | b'f' => "bool",
-            b'{' => "object",
-            b'[' => "array",
-            _ => return Err(type_err("number", go_type)),
+            b'"' => ("string", true),
+            b't' | b'f' => ("bool", true),
+            b'{' => ("object", false),
+            b'[' => ("array", false),
+            _ => {
+                self.item();
+                return Err(type_err("number", go_type, self.pos));
+            }
         };
+        let open = add(self.pos, 1);
         self.item();
-        self.save(type_err(what, go_type));
+        let off = if literal { self.pos } else { open };
+        self.save(type_err(what, go_type, off));
         Ok(())
     }
 
@@ -621,7 +629,8 @@ impl<'b> JoseDecoder<'b> {
         if s.parse::<f64>().ok().is_some_and(f64::is_finite) {
             return Value::Number(Number::from_valid(s));
         }
-        self.save(type_err(&format!("number {s}"), "float64"));
+        let off = self.pos;
+        self.save(type_err(&format!("number {s}"), "float64", off));
         Value::Null
     }
 }
@@ -650,9 +659,11 @@ pub(crate) fn decode_signed(
         .ok()
         .filter(|&n| bits >= 64 || i32::try_from(n).is_ok());
     if n.is_none() {
+        let off = d.pos;
         d.save(type_err(
             &format!("number {}", String::from_utf8_lossy(text)),
             go_type,
+            off,
         ));
     }
     Ok(n)
