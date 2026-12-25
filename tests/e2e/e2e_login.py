@@ -338,7 +338,8 @@ def main() -> int:
         def setup_link_signs_in():
             page.goto(invite, wait_until="domcontentloaded")
             shot(page, "setup-link")
-            assert f"<strong>{user}</strong>" in page.content(), "setup page does not name the user"
+            greeting_user = page.locator("section.pc-card p strong").first.inner_text()
+            assert greeting_user == user, f"setup page greeting names {greeting_user!r}, want {user!r}"
             stepups: list = []
             passkey_flow(page, until=HWK, label="setup", expect_stepups=1, stepups=stepups)
             shot(page, "hwk-after-setup")

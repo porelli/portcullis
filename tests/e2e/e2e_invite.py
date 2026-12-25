@@ -142,9 +142,10 @@ class Recorder:
         page.on("pageerror", lambda e: self.console.append(str(e)))
 
     def assets(self, label: str, want_css: bool = True) -> None:
-        """Every /invite/_assets/ request since the last call: no Referer,
-        200, no token in its URL. want_css: the three stylesheets were
-        among them (the page loaded its styles at all)."""
+        """Every /invite/_assets/ request since the last call: no Referer
+        (except font files from the font stylesheet per R12), 200, no token in
+        its URL. want_css: the three stylesheets were among them (the page
+        loaded its styles at all)."""
         new, self.checked = self.requests[self.checked:], len(self.requests)
         problems, names = [], set()
         for r in new:
@@ -156,8 +157,22 @@ class Recorder:
             if leaks(r.url):
                 problems.append(f"{name}: the URL carries the token")
             try:
-                if "referer" in r.all_headers():
-                    problems.append(f"{name}: sent a Referer")
+                referer = r.all_headers().get("referer", "")
+                if referer:
+                    # R12: font files (fonts/*.woff2) may carry a Referer only if it
+                    # equals exactly the font stylesheet URL; every other asset must
+                    # have no Referer.
+                    is_font = name.startswith("fonts/") and name.endswith(".woff2")
+                    allowed_font_referer = f"https://enroll.{DOMAIN}/invite/_assets/fonts/portcullis-fonts.css"
+                    if is_font and referer == allowed_font_referer:
+                        pass  # allowed
+                    elif is_font:
+                        if "/invite/" in referer and not referer.startswith(allowed_font_referer):
+                            problems.append(f"{name}: sent a Referer (page URL, not the font stylesheet)")
+                        else:
+                            problems.append(f"{name}: sent a Referer (not the font stylesheet)")
+                    else:
+                        problems.append(f"{name}: sent a Referer")
             except PWError:
                 problems.append(f"{name}: its headers can't be read")
             # Fail closed: a response that can't be read or never came (a
@@ -176,7 +191,8 @@ class Recorder:
             for css in ("portcullis-tokens.css", "portcullis-base.css", "fonts/portcullis-fonts.css"):
                 if css not in names:
                     problems.append(f"{css} not requested")
-        expect(not problems, f"{label}: {len(names)} /invite/_assets/ file(s), no Referer, all 200, no token in a URL"
+        expect(not problems, f"{label}: {len(names)} /invite/_assets/ file(s), all 200, no token in a URL, "
+               f"no Referer (fonts may carry the stylesheet Referer per R12)"
                + (f" ({'; '.join(problems)})" if problems else ""))
 
     def no_token_in_console(self, label: str) -> None:
@@ -368,7 +384,19 @@ def webkit_chain(pw) -> None:
                f"webkit: #invite-continue → Keycloak's passkey registration on {AUTH}/ "
                f"(at {page.url.split('?')[0]})")
         csp = [t for t in rec.console if "Content Security Policy" in t or "form-action" in t]
-        expect(not csp, f"webkit: no console message about the Content Security Policy or form-action ({len(csp)})")
+        if csp:
+            # Show each matching console message (scrubbed, truncated) and the
+            # page URL it came from, so the next run tells us which page/directive.
+            page_url_scrubbed = pagecheck.scrub(page.url)
+            details = []
+            for msg in csp:
+                scrubbed_msg = pagecheck.scrub(msg)
+                truncated = scrubbed_msg if len(scrubbed_msg) <= 300 else scrubbed_msg[:300] + "..."
+                details.append(f"  {truncated} (from {page_url_scrubbed})")
+            details_text = "\n".join(details)
+            expect(False, f"webkit: no console message about the Content Security Policy or form-action ({len(csp)}):\n{details_text}")
+        else:
+            expect(True, f"webkit: no console message about the Content Security Policy or form-action ({len(csp)})")
         rec.no_token_in_console("webkit")
     finally:
         b.close()
