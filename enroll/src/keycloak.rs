@@ -53,7 +53,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::config::{self, SecretBytes};
 use crate::vault_auth::Clock;
 use gocompat::http::client::{
-    self as goclient, Client, ClientConfig, ClientError as HttpError, Request, SecretHeader,
+    self as goclient, Body, Client, ClientConfig, ClientError as HttpError, Request, SecretHeader,
 };
 
 /// Go `passkeyAction`.
@@ -509,8 +509,8 @@ impl Keycloak {
             host,
             header,
             secret_header,
-            body,
-            chunked: false,
+            // resty's in-memory body (NewRequest: GetBody set).
+            body: body.map_or(Body::None, Body::InMemory),
         };
         let client_deadline = Instant::now().checked_add(CLIENT_TIMEOUT).unwrap_or(ctx);
         let client_first = client_deadline <= ctx;
@@ -859,7 +859,6 @@ fn req_clone(r: &Request) -> Request {
         // Zeroizing copies.
         secret_header: r.secret_header.clone(),
         body: r.body.clone(),
-        chunked: r.chunked,
     }
 }
 

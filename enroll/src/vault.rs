@@ -702,8 +702,10 @@ impl Vault {
                 host: host.clone(),
                 header,
                 secret_header,
-                body: body.clone(),
-                chunked: false,
+                // retryablehttp's bytes.Reader body with its GetBody.
+                body: body
+                    .clone()
+                    .map_or(goclient::Body::None, goclient::Body::InMemory),
             };
             let res = self.transport.send(req, deadline).await;
             // retryablehttp's DefaultRetryPolicy: the context first.
