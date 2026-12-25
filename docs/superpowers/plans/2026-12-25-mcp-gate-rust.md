@@ -82,9 +82,9 @@ Pins already in enroll / wg / gocompat are reused exactly.
 | Crate | Pin | Use |
 |---|---|---|
 | gocompat | path `rust-vendor/gocompat`, feature `x509` | Go semantics; x5c parsing |
-| tokio | `=1.55.0` (`rt-multi-thread`, `net`, `time`, `sync`, `macros`, `io-util`, `signal`, `fs`) | runtime |
-| socket2 | `=0.6.7` (`all`) | listeners |
-| zeroize | `=1.9.2` | secrets |
+| tokio | `1.54.2` like enroll (its lock holds 1.55.0) (`rt-multi-thread`, `net`, `time`, `sync`, `macros`, `io-util`, `signal`, `fs`) | runtime |
+| socket2 | `0.6.7` (`all`) | listeners |
+| zeroize | `1.9.1` like enroll / gocompat | secrets |
 | getrandom | `=0.4.4` | session ids, gate states, `rand.Text`, keygen |
 | p256 | `=0.14.0` (`ecdsa`, `std`, no default) | ES256 |
 | ecdsa | `=0.17.1` | ES256 |

@@ -1,0 +1,86 @@
+[package]
+name = "mcp-gate"
+version = "0.1.0"
+edition = "2021"
+# Ours, never published (deny.toml: [licenses.private] ignores its license).
+publish = false
+
+[lib]
+name = "mcp_gate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mcp-gate"
+path = "src/main.rs"
+
+[dependencies]
+# Go's semantics (the vendored copy of rust-shared/gocompat; .github/ci/
+# gocompat-copies.sh keeps it byte-identical). `x509`: the JWKS's x5c
+# certificates (go-jose's x5c check, design M5).
+gocompat = { path = "rust-vendor/gocompat", features = ["x509"] }
+# The listeners, the supervisors and the blocking pool (design M14):
+# enroll's pins.
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util", "signal", "fs"] }
+socket2 = { version = "0.6.7", features = ["all"] }
+# Bearer tokens, credentials, the Hub secret and the age identity are zeroed
+# on drop: gocompat's version.
+zeroize = "1.9.1"
+# The OS RNG: session ids, gate states, rand.Text, keygen (enroll's pin).
+getrandom = "=0.4.4"
+# JOSE verify (design M5; the user-approved RustCrypto set, 2026-12-22):
+# ES256 on P-256 and RS256, verify only. The pins gocompat's x509 feature
+# already pulls in (one copy each).
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
+ecdsa = "=0.17.1"
+rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
+sha2 = "=0.11.3"
+# age v1.4.0's X25519 recipient and STREAM payload (design M6; user ruling
+# Q2, 2026-12-25): HKDF-SHA256, HMAC-SHA256 for the header MAC,
+# ChaCha20-Poly1305. If 0.11 / 0.13 can't be resolved the AEAD and HKDF fall
+# back to ring's (the same ruling); the age module's interface stays.
+hmac = "=0.13.0"
+hkdf = "0.13"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+# wg's pin (static_secrets: the identity's scalar is a long-lived secret).
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
+
+[features]
+# Test-only hooks (Go's test `var` overrides: bodyReadTimeout, logDeadline,
+# the injected unit-test clock); refused in release builds (lib.rs).
+test-hooks = []
+
+[dev-dependencies]
+# The integration tests get the test-only hooks; `cargo build` never does
+# (dev-dependency features aren't unified into normal builds).
+mcp-gate = { path = ".", features = ["test-hooks"] }
+# The vector files (tests/vectors/*.json; byte strings as hex).
+serde_json = "1.0.157"
+hex = "0.4.3"
+# The exported harness run (tests/vectors/diff_fixed.json.gz, D21): enroll's
+# pure-Rust inflate.
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+# Paused time for the deadline and limiter tests.
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util", "signal", "fs", "test-util"] }
+
+[profile.release]
+overflow-checks = true
+panic = "unwind"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+get_unwrap = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+unchecked_time_subtraction = "deny"
+mem_forget = "deny"
+dbg_macro = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"

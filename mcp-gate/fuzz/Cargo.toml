@@ -1,0 +1,33 @@
+# cargo-fuzz targets for mcp-gate's attacker-facing parsers (design
+# "Fuzzing"; plan Task 20 adds the targets). Its own workspace and
+# Cargo.lock; built only by `cargo +<nightly> fuzz` (the pinned nightly and
+# cargo-fuzz: .github/ci/rust-tools.env). The harness, src/harness.rs, is
+# also compiled on stable by ../tests/fuzz_regressions.rs.
+[package]
+name = "mcp_gate_fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+# test-hooks: fuzz builds always run with debug assertions (`cargo fuzz … -a`),
+# which the feature needs (src/lib.rs refuses it in an optimised build).
+mcp-gate = { path = "..", features = ["test-hooks"] }
+
+[lib]
+path = "src/lib.rs"
+test = false
+doc = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+debug = 1
+overflow-checks = true
