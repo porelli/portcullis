@@ -47,7 +47,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 D="${E2E_HA_VM_DIR:-${RUNNER_TEMP:-/tmp}/ha-vm}"
-# CloudNativePG's PostgreSQL 18 (images.json's 19's flavour): the install's
+# CloudNativePG's PostgreSQL 18 (kube-images.json's 19's flavour): the install's
 # starting point for ha_vm_db_upgrade (the same pin as e2e-ha-k3d-phases.sh).
 E2E_HA_VM_PG_OLD="ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453"
 ART="${E2E_ARTIFACTS:-e2e-artifacts}"
@@ -579,8 +579,8 @@ install() {
   git archive --format=tar HEAD | vm vm1 'rm -rf ~/portcullis && mkdir ~/portcullis && tar -C ~/portcullis -xf -'
   # Core's PostgreSQL major upgrade drill (e2e_ha_vm.py ha_vm_db_upgrade):
   # the install starts on CloudNativePG's PostgreSQL 18 (the previous core
-  # version's images.json); the drill puts this checkout's file back.
-  vm vm1 "cd ~/portcullis && jq --arg p '$E2E_HA_VM_PG_OLD' '.images.postgres = \$p' charts/portcullis/images.json > /tmp/images.json.pgold && mv /tmp/images.json.pgold charts/portcullis/images.json"
+  # version's kube-images.json); the drill puts this checkout's file back.
+  vm vm1 "cd ~/portcullis && jq --arg p '$E2E_HA_VM_PG_OLD' '.images.postgres = \$p' charts/portcullis/kube-images.json > /tmp/kube-images.json.pgold && mv /tmp/kube-images.json.pgold charts/portcullis/kube-images.json"
   cli_env
   harness_patches
   # init: k3s and pcmesh first (--env-only), then nodeadm's and SNR's

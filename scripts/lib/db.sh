@@ -311,7 +311,7 @@ docker-compose.yml runs, an upgrade that stopped part-way, and the pin that
 keeps postgres on its old major until `./portcullis db upgrade`.
 
 Kubernetes: the data's major as CloudNativePG records it, the major
-charts/portcullis/images.json runs, the Cluster's image, and an upgrade
+charts/portcullis/kube-images.json runs, the Cluster's image, and an upgrade
 under way.
 EOF
 }

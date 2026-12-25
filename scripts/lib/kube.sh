@@ -1361,12 +1361,12 @@ kube_build_local() {
 }
 
 # kube_resolve_images — _K_IMAGES (JSON {svc: name@sha256:…}) for every
-# entry of charts/portcullis/images.json: pinned refs as they are, tag refs
+# entry of kube_image_pins (compose's, kube_install.sh): pinned refs as they are, tag refs
 # (the six local builds, the Hub, Keycloak; HUB_IMAGE / KEYCLOAK_IMAGE override) by the
 # registry, or the local imports (K1 local). Nothing unresolved passes.
 kube_resolve_images() {
   local json svc ref out="{}" r base
-  json="$(jq -c '.images' "$PORTCULLIS_HOME/charts/portcullis/images.json")" || fail "charts/portcullis/images.json is unreadable"
+  json="$(kube_image_pins)" || fail "the chart's image pins can't be read from docker-compose.yml (above): nothing deployed"
   while IFS=$'\t' read -r svc ref; do
     case "$svc" in
       hub) [ -z "${HUB_IMAGE:-}" ] || ref="$HUB_IMAGE" ;;

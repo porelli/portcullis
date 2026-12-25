@@ -1416,9 +1416,9 @@ def ha_vm_db_upgrade() -> None:
                                "INSERT INTO e2e_dbup SELECT g, md5(g::text) FROM generate_series(1, 20000) g;")
     before = e2e_ha.pg_data_digest()
     note(f"ha_vm_db_upgrade: on 18 ({c['spec']['imageName'].split('@')[0]}), archive {srv0}; {len(before['keycloak_users'])} Keycloak users, lldap {before['lldap']}")
-    # This checkout's images.json (PostgreSQL 19) onto vm1's install.
-    with open("charts/portcullis/images.json") as f:
-        vm("vm1", "cat > ~/portcullis/charts/portcullis/images.json", inp=f.read())
+    # This checkout's kube-images.json (PostgreSQL 19) onto vm1's install.
+    with open("charts/portcullis/kube-images.json") as f:
+        vm("vm1", "cat > ~/portcullis/charts/portcullis/kube-images.json", inp=f.read())
     res: dict = {}
 
     def run():

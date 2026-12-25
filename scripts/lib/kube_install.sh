@@ -694,13 +694,83 @@ KUBE_POLICY_FILES="policies.yaml nodeadm-tokens.yaml"
 KUBE_INGRESS_NS="portcullis-ingress"
 KUBE_NODEADM_SA="system:serviceaccount:portcullis-nodeadm:nodeadm"
 
+# ── The chart's images (K1): docker-compose.yml is their one source ──
+#
+# kube_image_pins — the images map ({svc: ref | {tag_ref: ref}}, JSON) of
+# every docker-compose.yml service that exists on Kubernetes, read from
+# compose at render time (no committed copy: a compose bump moves the chart
+# with it):
+#   - a third-party image: compose's ref, fully qualified, tag@sha256;
+#   - a core-built image (build:, or image portcullis-<x>; dns-tool on
+#     domains') and the Hub / Keycloak defaults (${HUB_IMAGE:-…:edge}):
+#     {tag_ref: ghcr.io/porelli/portcullis-<x>:edge}, which
+#     kube_resolve_images resolves to a digest;
+# plus charts/portcullis/kube-images.json, the images with no compose
+# service of their own: CloudNativePG's Postgres (it replaces compose's
+# postgres there) and the descheduler. The socket proxies and the mail
+# slot's one-shot have no Kubernetes form. Anything else (an unpinned or
+# short ref, an unknown local build, no image) fails with the reason on
+# stderr: nothing is guessed, never a floating tag.
+KUBE_CORE_BUILT_IMAGES="group-gate enroll domains mcp-gate wg pyhelper"
+KUBE_COMPOSE_ABSENT="socket-proxy-traefik socket-proxy-hub mail mailctl mail-resolver mail-cert"
+KUBE_PINNED_RE='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'
+KUBE_DEFAULT_RE='^\$\{[A-Z_]+:-(ghcr\.io/porelli/portcullis-[a-z-]+:edge)\}$'
+kube_image_pins() {
+  local compose extra kext rows out='{}' name build image base ref k
+  compose="${PORTCULLIS_HOME:?}/docker-compose.yml" extra="$PORTCULLIS_HOME/charts/portcullis/kube-images.json"
+  [ -r "$compose" ] || { echo "image pins: $compose is unreadable" >&2; return 1; }
+  kext="$(jq -ce '.images | select(type == "object")' "$extra" 2>/dev/null)" \
+    || { echo "image pins: $extra is unreadable or has no images object" >&2; return 1; }
+  for k in $(printf '%s' "$kext" | jq -r 'keys[]'); do
+    ref="$(printf '%s' "$kext" | K="$k" jq -r '.[env.K] | strings')"
+    [[ "$ref" =~ $KUBE_PINNED_RE ]] || { echo "image pins: kube-images.json's $k (${ref:-not a string}) isn't fully qualified and pinned tag@sha256" >&2; return 1; }
+  done
+  # One line per service: name, has build:, its image: (quotes and a
+  # trailing comment dropped). Only the top-level services: block.
+  rows="$(awk '
+    function emit() { if (n != "") printf "%s\t%d\t%s\n", n, b, (i == "" ? "-" : i); n = "" }
+    /^services:[[:space:]]*$/ { s = 1; next }
+    s && /^[^[:space:]#]/ { emit(); s = 0 }
+    !s { next }
+    /^  [a-z0-9][a-z0-9_.-]*:[[:space:]]*$/ { emit(); n = $1; sub(/:$/, "", n); b = 0; i = ""; next }
+    n != "" && /^    build:/ { b = 1 }
+    n != "" && /^    image:/ { i = $0; sub(/^    image:[[:space:]]*/, "", i); sub(/[[:space:]]+#.*$/, "", i); gsub(/^["\047]|["\047][[:space:]]*$/, "", i) }
+    END { emit() }' "$compose")" || { echo "image pins: $compose is unreadable" >&2; return 1; }
+  [ -n "$rows" ] || { echo "image pins: no services in $compose" >&2; return 1; }
+  while IFS=$'\t' read -r name build image; do
+    [ "$image" != "-" ] || image=""
+    case " $KUBE_COMPOSE_ABSENT " in *" $name "*) continue ;; esac
+    ref="$(printf '%s' "$kext" | K="$name" jq -r '.[env.K] // empty')"
+    if [ -n "$ref" ]; then
+      :
+    elif [ "$build" = 1 ] || [[ "$image" == portcullis-* ]]; then
+      base="${image#portcullis-}"; [ -n "$image" ] || base="$name"
+      case " $KUBE_CORE_BUILT_IMAGES " in
+        *" $base "*) ref="{\"tag_ref\":\"ghcr.io/porelli/portcullis-$base:edge\"}" ;;
+        *) echo "image pins: $name: a locally built image (${image:-$name}) that isn't one of $KUBE_CORE_BUILT_IMAGES" >&2; return 1 ;;
+      esac
+    elif [[ "$image" =~ $KUBE_DEFAULT_RE ]]; then
+      ref="{\"tag_ref\":\"${BASH_REMATCH[1]}\"}"
+    elif [[ "$image" =~ $KUBE_PINNED_RE ]]; then
+      ref="$image"
+    else
+      echo "image pins: $name: docker-compose.yml's image '${image:-none}' isn't fully qualified and pinned tag@sha256" >&2; return 1
+    fi
+    case "$ref" in
+      '{'*) out="$(printf '%s' "$out" | K="$name" R="$ref" jq -c '.[env.K] = (env.R | fromjson)')" ;;
+      *) out="$(printf '%s' "$out" | K="$name" R="$ref" jq -c '.[env.K] = env.R')" ;;
+    esac
+  done <<< "$rows"
+  # The Kubernetes-only images (no compose service of that name).
+  printf '%s' "$out" | jq -cS --argjson x "$kext" '$x + .'
+}
+
 # kube_traefik_image — Traefik's image by digest for params traefikImage:
-# the resolved one (_K_IMAGES), else images.json's pin (name:tag@sha256:…).
+# the resolved one (_K_IMAGES), else compose's pin (name:tag@sha256:…).
 kube_traefik_image() {
   local t
   t="$(printf '%s' "${_K_IMAGES:-}" | jq -r '.traefik // empty' 2>/dev/null || true)"
-  [ -n "$t" ] || t="$(jq -r '.images.traefik | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' \
-    "$PORTCULLIS_HOME/charts/portcullis/images.json" 2>/dev/null || true)"
+  [ -n "$t" ] || t="$(kube_image_pins 2>/dev/null | jq -r '.traefik | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' 2>/dev/null || true)"
   [[ "$t" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
     || fail "Traefik's image isn't resolved to a digest (images.traefik=${t:-unset}): refusing to write admission params for portcullis-ingress"
   printf '%s\n' "$t"
@@ -708,12 +778,11 @@ kube_traefik_image() {
 
 # kube_pinned_image <images key> — a third-party image by digest for the
 # admission params (core Task 36 ruling R36-15: descheduler): the resolved one (_K_IMAGES, what the chart gets),
-# else images.json's pin as name@sha256:…; anything else fails.
+# else kube_image_pins' pin as name@sha256:…; anything else fails.
 kube_pinned_image() {
   local t
   t="$(printf '%s' "${_K_IMAGES:-}" | K="$1" jq -r '.[env.K] // empty' 2>/dev/null || true)"
-  [ -n "$t" ] || t="$(K="$1" jq -r '.images[env.K] // empty | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' \
-    "$PORTCULLIS_HOME/charts/portcullis/images.json" 2>/dev/null || true)"
+  [ -n "$t" ] || t="$(kube_image_pins 2>/dev/null | K="$1" jq -r '.[env.K] // empty | if type == "object" then .tag_ref else . end | capture("^(?<n>.+):[^/:@]+@(?<d>sha256:[0-9a-f]{64})$") | .n + "@" + .d' 2>/dev/null || true)"
   [[ "$t" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] \
     || fail "images.$1 isn't resolved to a digest (${t:-unset}): refusing to write admission params"
   printf '%s\n' "$t"
