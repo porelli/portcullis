@@ -23,13 +23,43 @@ pub struct Request {
     /// credentials), zeroed on drop; written in Go's sorted position among
     /// `header`'s keys (a key here replaces the same key there).
     pub secret_header: Vec<SecretHeader>,
-    /// The body (None = Go's nil / `NoBody`).
-    pub body: Option<Zeroizing<Vec<u8>>>,
-    /// The body's length is unknown (Go's `ContentLength` -1, a reader that
-    /// is not one of the in-memory types): written chunked, in 32 KiB
-    /// chunks (io.Copy's buffer), after Go's one-byte probe for the
-    /// methods that usually have no body. `false`: `Content-Length`.
-    pub chunked: bool,
+    /// The body, and how Go's request was given it (its framing, and
+    /// whether Go can rewind it for a retry or a 307 / 308).
+    pub body: Body,
+}
+
+/// Go's `Request.Body` / `ContentLength` / `GetBody` as the caller made
+/// them. Every caller names the Go construction it ports.
+#[derive(Clone)]
+pub enum Body {
+    /// `nil` / `http.NoBody`: `outgoingLength()` 0 (`Content-Length: 0`
+    /// only for POST / PUT / PATCH).
+    None,
+    /// `NewRequest` with a `*bytes.Reader` / `*bytes.Buffer` /
+    /// `*strings.Reader`: `ContentLength` = its length and `GetBody` set
+    /// (rewindable); an empty one is `NoBody`, as [`Body::None`]. enroll,
+    /// hubapi (`bytes.NewReader`).
+    InMemory(Zeroizing<Vec<u8>>),
+    /// Any other reader with `ContentLength` set to its length and no
+    /// `GetBody` (never rewound: no retry, no 307 / 308 followed). A
+    /// non-empty one is `Content-Length` framed; an empty one is
+    /// `outgoingLength()` -1, framed as [`Body::Unknown`]. proxy.go's
+    /// `Hub.Serve` (Task 15): `NewRequestWithContext(…, r.Body)` of the
+    /// gate's `io.NopCloser(bytes.NewReader(body))`, then
+    /// `out.ContentLength = r.ContentLength`.
+    Opaque(Zeroizing<Vec<u8>>),
+    /// A reader of unknown length (`ContentLength` -1, no `GetBody`):
+    /// written chunked, in 32 KiB chunks (io.Copy's buffer), after Go's
+    /// one-byte probe for the methods that usually have no body.
+    Unknown(Zeroizing<Vec<u8>>),
+}
+
+impl Body {
+    /// Go `outgoingLength() == 0 || GetBody != nil`: no body, or one Go
+    /// can rewind (shouldRetryRequest, isReplayable, redirectBehavior).
+    pub fn rewindable(&self) -> bool {
+        matches!(self, Body::None | Body::InMemory(_))
+    }
 }
 
 /// One secret header field: its canonical key and a value that is zeroed
@@ -111,23 +141,27 @@ fn usually_lacks_body(method: &str) -> bool {
 }
 
 fn framing<'a>(req: &'a Request) -> Framing<'a> {
-    match (&req.body, req.chunked) {
-        // outgoingLength 0: shouldSendContentLength's methods.
-        (None, _) => {
+    // outgoingLength(): 0, n, or -1 (unknown).
+    let unknown = |b: &'a [u8]| {
+        let probe = usually_lacks_body(req.method);
+        if probe && b.is_empty() {
+            // probeRequestBody saw EOF: no body at all.
+            Framing::None
+        } else {
+            Framing::Chunked { body: b, probe }
+        }
+    };
+    match &req.body {
+        Body::Opaque(b) | Body::InMemory(b) if !b.is_empty() => Framing::Length(b),
+        // ContentLength 0 with a non-nil Body that isn't NoBody.
+        Body::Opaque(b) | Body::Unknown(b) => unknown(b),
+        // outgoingLength 0 (an empty in-memory reader is NoBody):
+        // shouldSendContentLength's methods.
+        Body::None | Body::InMemory(_) => {
             if matches!(req.method, "POST" | "PUT" | "PATCH") {
                 Framing::Length(&[])
             } else {
                 Framing::None
-            }
-        }
-        (Some(b), false) => Framing::Length(b),
-        (Some(b), true) => {
-            let probe = usually_lacks_body(req.method);
-            if probe && b.is_empty() {
-                // probeRequestBody saw EOF: no body at all.
-                Framing::None
-            } else {
-                Framing::Chunked { body: b, probe }
             }
         }
     }
@@ -331,8 +365,7 @@ mod tests {
             url,
             header,
             secret_header,
-            body: None,
-            chunked: false,
+            body: Body::None,
         }
     }
 

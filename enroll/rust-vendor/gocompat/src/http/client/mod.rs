@@ -38,7 +38,7 @@ mod transport;
 
 use zeroize::Zeroizing;
 
-pub use request::{strip_password, url_error, Request, SecretHeader, SECRET_HEADER_KEYS};
+pub use request::{strip_password, url_error, Body, Request, SecretHeader, SECRET_HEADER_KEYS};
 pub use resolve::dial_tcp;
 pub use response::{gunzip_into, BodyStream, Response};
 pub use transport::{Client, ClientConfig};

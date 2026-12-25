@@ -774,12 +774,11 @@ impl Client {
     }
 }
 
-/// Go `req.outgoingLength() == 0 || req.GetBody != nil`: no body, or one
-/// Go can rewind. An in-memory body (`chunked: false`: Go's bytes / strings
-/// readers, which NewRequest gives a GetBody) is; an unknown-length one
-/// (`chunked: true`, a plain io.Reader, no GetBody) is not.
+/// Go `req.outgoingLength() == 0 || req.GetBody != nil` (`Body::rewindable`):
+/// `Body::None` and `Body::InMemory` are; `Body::Opaque` (proxy.go's
+/// NopCloser) and `Body::Unknown` are not.
 fn rewindable(req: &Request) -> bool {
-    req.body.is_none() || !req.chunked
+    req.body.rewindable()
 }
 
 /// Go `Request.isReplayable`: a rewindable body and an idempotent method,
