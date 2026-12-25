@@ -191,6 +191,7 @@ pub fn page(status: u16, data: &PageData<'_>) -> Reply {
                 body: Body::Plain(body),
             },
             writes: Some(writes),
+            whole_body: false,
         },
         None => gocompat::http::error(Header::new(), b"internal error", 500).into(),
     }
