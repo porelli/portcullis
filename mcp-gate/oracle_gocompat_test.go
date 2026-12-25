@@ -32,6 +32,9 @@ package main
 // TestOracleGocompatStrconv pins strconv.FormatFloat and strconv.Quote /
 // %q (gocompat/strconv_float.json.gz, gocompat/quote.json.gz; see the
 // comment above it).
+//
+// TestOracleGocompatBase64 pins encoding/base64 as the gate and its
+// modules decode (gocompat/base64_mcp.json.gz; see the comment above it).
 
 import (
 	"bufio"
@@ -1696,4 +1699,134 @@ func TestOracleGocompatStrconv(t *testing.T) {
 		qr = append(qr, map[string]any{"r": int(r), "q": strconv.QuoteRune(r), "print": strconv.IsPrint(r)})
 	}
 	writeVectors(t, "gocompat/quote.json.gz", map[string]any{"seed": seed, "print_ranges": ranges, "strings": qs, "runes": qr})
+}
+
+// ---- TestOracleGocompatBase64: gocompat/base64_mcp.json.gz ----
+//
+// encoding/base64's DecodeString and EncodeToString on the eight
+// encodings the gate, go-jose, go-oidc, go-sdk and age use or could: Std
+// (Basic auth's encode), URL (go-sdk's padded cursor, server.go:2508),
+// RawStd (age), RawURL (go-jose / go-oidc: non-zero trailing bits
+// accepted; the log cursor), each also Strict(). Decode inputs: valid
+// encodings in all four forms, every symbol of both alphabets (and '=') as
+// the last data symbol of a 2- or 3-symbol tail (trailing bits), CR / LF /
+// CRLF at every position, padding and garbage errors, and 3000 seeded
+// mutations. A record is "<hex input>\t<result per encoding>", a result
+// "+<hex>" or "-" + err.Error() (Go's partial output on an error is not
+// kept). gocompat::base64 maps the names (tests/base64_mcp.rs).
+
+var b64Encs = []struct {
+	name string
+	enc  *base64.Encoding
+}{
+	{"std", base64.StdEncoding}, {"std_strict", base64.StdEncoding.Strict()},
+	{"url", base64.URLEncoding}, {"url_strict", base64.URLEncoding.Strict()},
+	{"raw_std", base64.RawStdEncoding}, {"raw_std_strict", base64.RawStdEncoding.Strict()},
+	{"raw_url", base64.RawURLEncoding}, {"raw_url_strict", base64.RawURLEncoding.Strict()},
+}
+
+func b64Corpus(seed uint64) (dec, enc [][]byte) {
+	rng := rand.New(rand.NewPCG(seed, 0x623634))
+	rb := func(n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(rng.IntN(256))
+		}
+		return b
+	}
+	add := func(s string) { dec = append(dec, []byte(s)) }
+	forms := []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding}
+	for n := 0; n <= 14; n++ {
+		for k := 0; k < 3; k++ {
+			b := rb(n)
+			if k == 0 {
+				// 0xfb 0xff 0xbf: '+' '/' or '-' '_' symbols.
+				b = bytes.Repeat([]byte{0xfb, 0xff, 0xbf}, 5)[:n]
+			}
+			for _, e := range forms {
+				add(e.EncodeToString(b))
+			}
+		}
+	}
+	syms := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_="
+	for _, base := range []string{"Q?", "QU?", "AAAAQ?", "AAAAQU?", "Q?==", "QU?=", "AAAAQ?==", "AAAAQU?=", "Q?=\n=", "QU?\r\n="} {
+		for _, c := range syms {
+			add(strings.Replace(base, "?", string(c), 1))
+		}
+	}
+	for _, v := range []string{"QUJD", "QUI=", "QQ==", "QUI", "QQ", "QUJDRA==", "QUJDRA", "_-8", "+/8=", "QR", "QUJ"} {
+		for i := 0; i <= len(v); i++ {
+			for _, nl := range []string{"\n", "\r", "\r\n", "\n\n\r"} {
+				add(v[:i] + nl + v[i:])
+			}
+		}
+	}
+	for _, s := range []string{"", "\n", "\r\n", "\r\r\n\n", "=", "==", "===", "Q", "Q=", "Q==", "QQ=", "QQ===", "QUI==",
+		"QQ=\n=", "QQ=\r\n=", "QQ\n==\n", "QQ==\nQQ==", "QQ==QQ==", "QQ=a", "QQ=\n", "QUJD=", "QUJD==", "QUJDQQ", "QUJDQ",
+		" QUJD", "QUJD ", "QU JD", "\tQUJD", "QUJD\x00", "\x00", "\xff", "QUJD\x80", ".", "QUJD.", "QU*D", "Zm9vYmFy",
+		"Zm9vYmFy\r\n", "Zm9v\nYmFy\n", "Zm9vYg", "Zm9vYg==", "Zm9vYmE", "Zm9vYmE=", "Zm9vYh", "Zm9vYh==", "Zm9vYmF", "Zm9vYmF=",
+		"eyJhbGciOiJFUzI1NiJ9", "eyJhbGciOiJFUzI1NiJ9==", "YWxpY2U6cGFzcw==", "YWxpY2U6cGFzcw", "-_-_", "+/+/", "-/+_"} {
+		add(s)
+	}
+	seeds := append([][]byte(nil), dec...)
+	ins := []byte("\r\n=+/-_AQz9 \x00\x80")
+	for i := 0; i < 3000; i++ {
+		b := append([]byte(nil), seeds[rng.IntN(len(seeds))]...)
+		for n := 1 + rng.IntN(3); n > 0; n-- {
+			c := ins[rng.IntN(len(ins))]
+			if len(b) == 0 {
+				b = append(b, c)
+				continue
+			}
+			j := rng.IntN(len(b))
+			switch rng.IntN(4) {
+			case 0:
+				b[j] = c
+			case 1:
+				b = append(b[:j], append([]byte{c}, b[j:]...)...)
+			case 2:
+				b = append(b[:j], b[j+1:]...)
+			default:
+				b = b[:j]
+			}
+		}
+		dec = append(dec, b)
+	}
+	for n := 0; n <= 40; n++ {
+		enc = append(enc, rb(n))
+	}
+	for i := 0; i < 200; i++ {
+		enc = append(enc, rb(rng.IntN(100)))
+	}
+	enc = append(enc, []byte("alice:pass"), []byte("user:p@ss:wörd"), []byte(":"), bytes.Repeat([]byte{0xfb, 0xff, 0xbf}, 4))
+	return dec, enc
+}
+
+func TestOracleGocompatBase64(t *testing.T) {
+	seed := oracleSeed(t)
+	dec, enc := b64Corpus(seed)
+	var names, decRecs, encRecs []string
+	for _, e := range b64Encs {
+		names = append(names, e.name)
+	}
+	for _, in := range dec {
+		f := []string{hex.EncodeToString(in)}
+		for _, e := range b64Encs {
+			b, err := e.enc.DecodeString(string(in))
+			if err != nil {
+				f = append(f, "-"+err.Error())
+			} else {
+				f = append(f, "+"+hex.EncodeToString(b))
+			}
+		}
+		decRecs = append(decRecs, strings.Join(f, "\t"))
+	}
+	for _, in := range enc {
+		f := []string{hex.EncodeToString(in)}
+		for _, e := range b64Encs {
+			f = append(f, e.enc.EncodeToString(in))
+		}
+		encRecs = append(encRecs, strings.Join(f, "\t"))
+	}
+	writeVectors(t, "gocompat/base64_mcp.json.gz", map[string]any{"seed": seed, "encodings": names, "decode": decRecs, "encode": encRecs})
 }
