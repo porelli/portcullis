@@ -1049,12 +1049,15 @@ jobs:
       # The same Dockerfile through buildah (Podman's builder): /data's
       # owner and mode must survive it too. The Rust ignore file is passed
       # by name (--ignorefile), not left to buildah's own lookup.
+      # --format docker: the OCI format drops the Dockerfile's HEALTHCHECK;
+      # the CLI's own `podman build` makes the same choice
+      # (scripts/lib/runtime.sh, runtime_build_local).
       - name: Build Docker image (buildah) and check it
         timeout-minutes: 20
         run: |
           command -v buildah >/dev/null || { echo "::error::buildah is not installed on this runner"; exit 1; }
           tar="${RUNNER_TEMP:?}/mcp-gate-buildah.tar"
-          sudo buildah bud --layers=false --ignorefile mcp-gate/Dockerfile.rust.dockerignore \
+          sudo buildah bud --format docker --layers=false --ignorefile mcp-gate/Dockerfile.rust.dockerignore \
             -f mcp-gate/Dockerfile.rust -t localhost/portcullis-mcp-gate:buildah mcp-gate
           sudo buildah push localhost/portcullis-mcp-gate:buildah "docker-archive:$tar:portcullis-mcp-gate:buildah"
           sudo chmod 0644 "$tar"
