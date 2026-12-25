@@ -1,0 +1,452 @@
+package main
+
+// oracle_httpclient_test.go: TestOracleGocompatHTTPClient pins
+// gocompat::http::client (Task 4, spec M23) on Go's net/http client as the
+// gate builds it (gocompat/http_client_mcp.json.gz, ruling D21).
+//
+// Every case runs a fresh http.Client{Transport, CheckRedirect:
+// ErrUseLastResponse} against a fresh recording raw server on 127.0.0.1.
+// The transports are the gate's, value for value:
+//
+//   - proxy: internal/portcullis/proxy.go New (Proxy nil, a 5 s dialer,
+//     DisableCompression, MaxIdleConns 50, IdleConnTimeout 90 s);
+//   - bridge: internal/bridge/bridge.go (the same with MaxIdleConns 100);
+//   - hubapi: internal/hubapi/client.go New (MaxIdleConns 16,
+//     ResponseHeaderTimeout 25 s, TLSHandshakeTimeout 5 s);
+//   - rht: hubapi's with ResponseHeaderTimeout 300 ms, so the timeout
+//     itself is pinned without a 25 s wait (a test value, not the gate's).
+//
+// The server reads each request to its end (the head, then Content-Length
+// bytes or the chunked body and its trailer), records the raw bytes and
+// the connection they came on, and answers the case's raw response (after
+// stall_ms), closing the connection after it when close is set. A case
+// sends its request repeat times, one after the other, each response read
+// to its end with io.ReadAll and closed. Recorded: the request bytes the
+// server saw (nothing for a request the client refused), and per request
+// err.Error() of Client.Do, or the response's Status, StatusCode,
+// ContentLength, header (sorted keys) and body bytes with ReadAll's error.
+// The server's "127.0.0.1:<port>" is written as "127.0.0.1:PORT" in every
+// text and byte string (the port is random).
+//
+// The cases: request writing (Host, User-Agent, Content-Length vs chunked
+// bodies and the probe of GET / DELETE bodies, sorted headers, values
+// trimmed, the excluded keys, Accept-Encoding absent under
+// DisableCompression), Go's refusal of header names and values for every
+// byte 0x00-0xff (in a name; in a value, alone and at both ends: Review
+// Focus 4), redirects never followed, the response framings and their
+// faults, 1xx answers, ResponseHeaderTimeout, and connection reuse.
+
+import (
+	"bufio"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type hcCase struct {
+	name      string
+	transport string // proxy | bridge | hubapi | rht
+	method    string
+	path      string // appended to http://127.0.0.1:PORT
+	host      string // req.Host ("" = the URL's)
+	header    [][2]string
+	body      string
+	bodyMode  string // none | sized | chunked
+	response  string // the server's raw answer to every request
+	close     bool   // the server closes after answering
+	stallMs   int
+	repeat    int
+}
+
+func hcTransport(name string) *http.Transport {
+	tr := &http.Transport{
+		Proxy:              nil,
+		DialContext:        (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		DisableCompression: true,
+		IdleConnTimeout:    90 * time.Second,
+	}
+	switch name {
+	case "proxy":
+		tr.MaxIdleConns = 50
+	case "bridge":
+		tr.MaxIdleConns = 100
+	case "hubapi", "rht":
+		tr.TLSHandshakeTimeout = 5 * time.Second
+		tr.ResponseHeaderTimeout = 25 * time.Second
+		tr.MaxIdleConns = 16
+		if name == "rht" {
+			tr.ResponseHeaderTimeout = 300 * time.Millisecond
+		}
+	default:
+		panic("hcTransport: " + name)
+	}
+	return tr
+}
+
+// hcReadRequest reads one request's raw bytes: the head, then its
+// Content-Length bytes or its chunked body with the trailer.
+func hcReadRequest(br *bufio.Reader) ([]byte, error) {
+	var raw []byte
+	cl, chunked := -1, false
+	for {
+		line, err := br.ReadBytes('\n')
+		raw = append(raw, line...)
+		if err != nil {
+			return raw, err
+		}
+		if string(line) == "\r\n" {
+			break
+		}
+		k, v, ok := strings.Cut(strings.TrimRight(string(line), "\r\n"), ":")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(k) {
+		case "content-length":
+			cl, _ = strconv.Atoi(strings.TrimSpace(v))
+		case "transfer-encoding":
+			chunked = strings.EqualFold(strings.TrimSpace(v), "chunked")
+		}
+	}
+	read := func(n int) error {
+		b := make([]byte, n)
+		_, err := io.ReadFull(br, b)
+		raw = append(raw, b...)
+		return err
+	}
+	switch {
+	case chunked:
+		for {
+			line, err := br.ReadBytes('\n')
+			raw = append(raw, line...)
+			if err != nil {
+				return raw, err
+			}
+			size, _, _ := strings.Cut(strings.TrimRight(string(line), "\r\n"), ";")
+			n, err := strconv.ParseInt(strings.TrimSpace(size), 16, 64)
+			if err != nil {
+				return raw, err
+			}
+			if n == 0 {
+				for {
+					tl, err := br.ReadBytes('\n')
+					raw = append(raw, tl...)
+					if err != nil || string(tl) == "\r\n" {
+						return raw, err
+					}
+				}
+			}
+			if err := read(int(n) + 2); err != nil {
+				return raw, err
+			}
+		}
+	case cl > 0:
+		return raw, read(cl)
+	}
+	return raw, nil
+}
+
+type hcSeen struct {
+	conn int
+	raw  []byte
+}
+
+// hcServe accepts connections until the listener closes; each connection
+// answers its requests in turn.
+func hcServe(ln net.Listener, c hcCase, mu *sync.Mutex, seen *[]hcSeen, wg *sync.WaitGroup) {
+	defer wg.Done()
+	n := 0
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		id := n
+		n++
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+			br := bufio.NewReader(conn)
+			for {
+				raw, err := hcReadRequest(br)
+				if len(raw) > 0 {
+					mu.Lock()
+					*seen = append(*seen, hcSeen{conn: id, raw: raw})
+					mu.Unlock()
+				}
+				if err != nil {
+					return
+				}
+				if c.stallMs > 0 {
+					time.Sleep(time.Duration(c.stallMs) * time.Millisecond)
+				}
+				if _, err := io.WriteString(conn, c.response); err != nil || c.close {
+					return
+				}
+			}
+		}()
+	}
+}
+
+func hcRun(t *testing.T, c hcCase) map[string]any {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	port := func(s string) string { return strings.ReplaceAll(s, addr, "127.0.0.1:PORT") }
+	var mu sync.Mutex
+	var seen []hcSeen
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go hcServe(ln, c, &mu, &seen, &wg)
+	tr := hcTransport(c.transport)
+	client := &http.Client{
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	repeat := c.repeat
+	if repeat == 0 {
+		repeat = 1
+	}
+	var results []map[string]any
+	for i := 0; i < repeat; i++ {
+		results = append(results, hcOnce(client, c, addr, port))
+	}
+	tr.CloseIdleConnections()
+	ln.Close()
+	wg.Wait()
+	var reqs []map[string]any
+	for _, s := range seen {
+		reqs = append(reqs, map[string]any{"conn": s.conn, "raw_hex": hex.EncodeToString([]byte(port(string(s.raw))))})
+	}
+	var header []any
+	for _, kv := range c.header {
+		header = append(header, []any{hex.EncodeToString([]byte(kv[0])), hex.EncodeToString([]byte(kv[1]))})
+	}
+	return map[string]any{
+		"name":         c.name,
+		"transport":    c.transport,
+		"method":       c.method,
+		"path_hex":     hex.EncodeToString([]byte(c.path)),
+		"host":         c.host,
+		"header":       header,
+		"body_hex":     hex.EncodeToString([]byte(c.body)),
+		"body_mode":    c.bodyMode,
+		"response_hex": hex.EncodeToString([]byte(c.response)),
+		"close":        c.close,
+		"stall_ms":     c.stallMs,
+		"repeat":       repeat,
+		"requests":     reqs,
+		"results":      results,
+	}
+}
+
+func hcOnce(client *http.Client, c hcCase, addr string, port func(string) string) map[string]any {
+	var body io.Reader
+	switch c.bodyMode {
+	case "sized":
+		body = strings.NewReader(c.body)
+	case "chunked":
+		// No WriterTo and no known length: ContentLength -1, the body
+		// copied through io.Copy's 32 KiB buffer.
+		body = struct{ io.Reader }{strings.NewReader(c.body)}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, c.method, "http://"+addr+c.path, body)
+	if err != nil {
+		return map[string]any{"new_error": port(err.Error())}
+	}
+	req.Host = c.host
+	for _, kv := range c.header {
+		req.Header[kv[0]] = append(req.Header[kv[0]], kv[1])
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return map[string]any{"error": port(err.Error())}
+	}
+	b, rerr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	berr := ""
+	if rerr != nil {
+		berr = port(rerr.Error())
+	}
+	keys := make([]string, 0, len(resp.Header))
+	for k := range resp.Header {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var header []any
+	for _, k := range keys {
+		var vs []any
+		for _, v := range resp.Header[k] {
+			vs = append(vs, hex.EncodeToString([]byte(port(v))))
+		}
+		header = append(header, []any{hex.EncodeToString([]byte(k)), vs})
+	}
+	return map[string]any{
+		"error":          "",
+		"status":         resp.StatusCode,
+		"status_text":    resp.Status,
+		"content_length": resp.ContentLength,
+		"header":         header,
+		"body_hex":       hex.EncodeToString([]byte(port(string(b)))),
+		"body_error":     berr,
+	}
+}
+
+const hcOK = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+func hcCases() []hcCase {
+	post := func(name string, header [][2]string) hcCase {
+		return hcCase{name: name, transport: "proxy", method: "POST", path: "/mcp", header: header, body: `{"a":1}`, bodyMode: "sized", response: hcOK}
+	}
+	var cs []hcCase
+	// Request writing.
+	cs = append(cs,
+		hcCase{name: "get_none", transport: "proxy", method: "GET", path: "/", response: hcOK},
+		hcCase{name: "get_query", transport: "proxy", method: "GET", path: "/mcp?x=1&y=%20z&x=2", response: hcOK},
+		hcCase{name: "get_escaped_path", transport: "proxy", method: "GET", path: "/a%2Fb/c%20d", response: hcOK},
+		hcCase{name: "post_none", transport: "proxy", method: "POST", path: "/mcp", response: hcOK},
+		hcCase{name: "put_none", transport: "proxy", method: "PUT", path: "/mcp", response: hcOK},
+		hcCase{name: "delete_none", transport: "proxy", method: "DELETE", path: "/mcp", response: hcOK},
+		hcCase{name: "head_none", transport: "proxy", method: "HEAD", path: "/", response: "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"},
+		hcCase{name: "post_sized", transport: "proxy", method: "POST", path: "/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, bodyMode: "sized", response: hcOK},
+		hcCase{name: "delete_sized", transport: "proxy", method: "DELETE", path: "/mcp", body: "abc", bodyMode: "sized", response: hcOK},
+		hcCase{name: "post_chunked", transport: "proxy", method: "POST", path: "/mcp", body: "abc", bodyMode: "chunked", response: hcOK},
+		hcCase{name: "post_chunked_empty", transport: "proxy", method: "POST", path: "/mcp", body: "", bodyMode: "chunked", response: hcOK},
+		hcCase{name: "post_chunked_large", transport: "proxy", method: "POST", path: "/mcp", body: strings.Repeat("0123456789abcdef", 4500), bodyMode: "chunked", response: hcOK},
+		hcCase{name: "put_chunked", transport: "proxy", method: "PUT", path: "/mcp", body: "xyz", bodyMode: "chunked", response: hcOK},
+		hcCase{name: "delete_chunked", transport: "proxy", method: "DELETE", path: "/mcp", body: "abc", bodyMode: "chunked", response: hcOK},
+		hcCase{name: "delete_chunked_one", transport: "proxy", method: "DELETE", path: "/mcp", body: "a", bodyMode: "chunked", response: hcOK},
+		hcCase{name: "delete_chunked_empty", transport: "proxy", method: "DELETE", path: "/mcp", body: "", bodyMode: "chunked", response: hcOK},
+		hcCase{name: "get_chunked", transport: "proxy", method: "GET", path: "/", body: strings.Repeat("q", 40000), bodyMode: "chunked", response: hcOK},
+		hcCase{name: "get_chunked_empty", transport: "proxy", method: "GET", path: "/", body: "", bodyMode: "chunked", response: hcOK},
+		post("headers_sorted", [][2]string{
+			{"Mcp-Session-Id", "s1"}, {"Accept", "application/json, text/event-stream"},
+			{"Content-Type", "application/json"}, {"X-Forwarded-User", "alice"},
+			{"Authorization", "Bearer RDSECRET1"}, {"Mcp-Protocol-Version", "2025-11-25"},
+			{"X-Portcullis-Attr-Tier", "gold"}, {"a-lower", "x"}, {"Z", "z"}, {"_u", "u"},
+		}),
+		post("header_multi_values", [][2]string{{"X-Groups", "a"}, {"X-Groups", "b"}, {"X-Groups", ""}, {"X-Groups", "c"}}),
+		post("header_values_trimmed", [][2]string{{"X-A", "  a b  "}, {"X-B", "\tb\t"}, {"X-C", " "}, {"X-D", "\xc3\xa9t\xc3\xa9"}, {"X-E", "\xff\xfe"}}),
+		post("header_noncanonical_keys", [][2]string{{"x-lower", "1"}, {"X-LOUD", "2"}, {"x-Mixed", "3"}, {"X-Lower", "4"}}),
+		post("user_agent_set", [][2]string{{"User-Agent", "portcullis-mcp-gate"}}),
+		post("user_agent_multi", [][2]string{{"User-Agent", "first"}, {"User-Agent", "second"}}),
+		post("user_agent_empty", [][2]string{{"User-Agent", ""}}),
+		post("user_agent_spaces", [][2]string{{"User-Agent", "  ua  "}}),
+		post("excluded_keys", [][2]string{{"Host", "evil.test"}, {"Content-Length", "99"}, {"Transfer-Encoding", "chunked"}, {"Trailer", "X-T"}, {"X-Kept", "1"}}),
+		post("accept_encoding_set", [][2]string{{"Accept-Encoding", "gzip"}, {"Range", "bytes=0-1"}}),
+		post("header_empty_name", [][2]string{{"", "v"}}),
+		post("header_name_space", [][2]string{{"X A", "v"}}),
+		post("header_name_colon", [][2]string{{"X:A", "v"}}),
+		post("header_value_crlf", [][2]string{{"X-A", "a\r\nX-Injected: 1"}}),
+		post("header_value_lf", [][2]string{{"X-A", "a\nb"}}),
+		post("header_value_del", [][2]string{{"X-A", "a\x7fb"}}),
+		post("authorization_crlf", [][2]string{{"Authorization", "Bearer RDSECRET2\r\nX-Evil: 1"}}),
+		hcCase{name: "host_override", transport: "proxy", method: "GET", path: "/", host: "hub:8890", response: hcOK},
+		hcCase{name: "host_invalid", transport: "proxy", method: "GET", path: "/", host: "bad host", response: hcOK},
+		hcCase{name: "host_zone", transport: "proxy", method: "GET", path: "/", host: "[fe80::1%25eth0]:80", response: hcOK},
+		hcCase{name: "path_control", transport: "proxy", method: "GET", path: "/a\x01b", response: hcOK},
+		hcCase{name: "bridge_post", transport: "bridge", method: "POST", path: "/mcp", body: "{}", bodyMode: "sized", response: hcOK},
+		hcCase{name: "hubapi_post", transport: "hubapi", method: "POST", path: "/api/ai/mint", body: `{"x":1}`, bodyMode: "sized", header: [][2]string{{"Content-Type", "application/json"}, {"X-Portcullis-Gate-Secret", "RDSECRET3"}}, response: hcOK},
+	)
+	// Go's refusal of every byte in a header name, and in a value alone
+	// and at both ends (Review Focus 4).
+	for b := 0; b < 256; b++ {
+		s := string([]byte{byte(b)})
+		cs = append(cs,
+			post(fmt.Sprintf("name_byte_%02x", b), [][2]string{{"X" + s + "y", "v"}}),
+			post(fmt.Sprintf("name_only_byte_%02x", b), [][2]string{{s, "v"}}),
+			post(fmt.Sprintf("value_byte_%02x", b), [][2]string{{"X-V", "a" + s + "z"}}),
+			post(fmt.Sprintf("value_ends_byte_%02x", b), [][2]string{{"X-V", s + "a" + s}}),
+			post(fmt.Sprintf("value_only_byte_%02x", b), [][2]string{{"X-V", s}}),
+		)
+	}
+	// Responses.
+	get := func(name, response string) hcCase {
+		return hcCase{name: name, transport: "proxy", method: "GET", path: "/", response: response}
+	}
+	chunk := func(s string) string { return fmt.Sprintf("%x\r\n%s\r\n", len(s), s) }
+	gz, _ := hex.DecodeString("1f8b08000000000000ffcb48cdc9c90700863ba63605000000")
+	cs = append(cs,
+		get("resp_cl", "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 5\r\n\r\nhello"),
+		get("resp_chunked", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4;ext=1\r\ndefg\r\n0\r\nX-Trailer: t\r\n\r\n"),
+		get("resp_sse", "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"+chunk("event: message\ndata: {}\n\n")+chunk("event: message\ndata: [1,2]\n\n")+"0\r\n\r\n"),
+		hcCase{name: "resp_close_delimited", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the end", close: true},
+		hcCase{name: "resp_http10", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.0 200 OK\r\n\r\nold", close: true},
+		get("resp_100_then_200", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+		get("resp_204", "HTTP/1.1 204 No Content\r\n\r\n"),
+		get("resp_304_cl", "HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n"),
+		get("resp_302", "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n"),
+		get("resp_307_abs", "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://other.test/x\r\nContent-Length: 4\r\n\r\nmove"),
+		get("resp_301_no_location", "HTTP/1.1 301 Moved Permanently\r\nContent-Length: 0\r\n\r\n"),
+		get("resp_302_bad_location", "HTTP/1.1 302 Found\r\nLocation: http://[::1\r\nContent-Length: 0\r\n\r\n"),
+		get("resp_303_ctl_location", "HTTP/1.1 303 See Other\r\nLocation: /a\x01b\r\nContent-Length: 0\r\n\r\n"),
+		get("resp_gzip_not_decoded", "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: "+strconv.Itoa(len(gz))+"\r\n\r\n"+string(gz)),
+		get("resp_set_cookie", "HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nx-lower: v\r\nX-Spaces:   padded  \r\nContent-Length: 0\r\n\r\n"),
+		get("resp_status_text", "HTTP/1.1 418 I'm a teapot really\r\nContent-Length: 0\r\n\r\n"),
+		get("resp_status_no_text", "HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n"),
+		get("resp_bad_status", "HTTP/1.1 abc OK\r\n\r\n"),
+		get("resp_bad_version", "HTTP/2.x 200 OK\r\n\r\n"),
+		get("resp_no_space", "HTTP/1.1\r\n\r\n"),
+		get("resp_bad_header", "HTTP/1.1 200 OK\r\nNo colon here\r\n\r\n"),
+		hcCase{name: "resp_header_name_space", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nBad Name: v\r\n\r\nbody", close: true},
+		get("resp_header_name_ctl", "HTTP/1.1 200 OK\r\nBad\x01Name: v\r\nContent-Length: 0\r\n\r\n"),
+		get("resp_dup_cl", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nok"),
+		get("resp_same_cl", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok"),
+		get("resp_bad_cl", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n"),
+		get("resp_te_gzip_chunked", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"),
+		get("resp_te_and_cl", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 99\r\n\r\n2\r\nok\r\n0\r\n\r\n"),
+		get("resp_bad_chunk_size", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nab\r\n0\r\n\r\n"),
+		get("resp_chunk_bare_lf", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\nab\r\n0\r\n\r\n"),
+		get("resp_chunk_bad_end", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabXY0\r\n\r\n"),
+		get("resp_bad_trailer_key", "HTTP/1.1 200 OK\r\nTrailer: Content-Length\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+		hcCase{name: "resp_short_body", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort", close: true},
+		hcCase{name: "resp_chunked_cut", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab", close: true},
+		hcCase{name: "resp_none_closed", transport: "proxy", method: "POST", path: "/mcp", body: "{}", bodyMode: "sized", response: "", close: true},
+		hcCase{name: "resp_head_cut", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nContent-Le", close: true},
+		hcCase{name: "rht_fires", transport: "rht", method: "POST", path: "/api/ai/mint", body: "{}", bodyMode: "sized", response: hcOK, stallMs: 1500},
+		hcCase{name: "rht_in_time", transport: "rht", method: "POST", path: "/api/ai/mint", body: "{}", bodyMode: "sized", response: hcOK, stallMs: 50},
+		// Connection reuse.
+		hcCase{name: "reuse_cl", transport: "proxy", method: "POST", path: "/mcp", body: "{}", bodyMode: "sized", response: hcOK, repeat: 3},
+		hcCase{name: "reuse_chunked", transport: "bridge", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", repeat: 3},
+		hcCase{name: "reuse_conn_close", transport: "proxy", method: "GET", path: "/", response: "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok", close: true, repeat: 3},
+		hcCase{name: "reuse_http10_keepalive", transport: "hubapi", method: "GET", path: "/", response: "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nok", repeat: 3},
+		hcCase{name: "reuse_http10_plain", transport: "hubapi", method: "GET", path: "/", response: "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok", close: true, repeat: 3},
+		hcCase{name: "reuse_head", transport: "proxy", method: "HEAD", path: "/", response: "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n", repeat: 2},
+		hcCase{name: "reuse_204", transport: "proxy", method: "DELETE", path: "/mcp", response: "HTTP/1.1 204 No Content\r\n\r\n", repeat: 2},
+	)
+	return cs
+}
+
+func TestOracleGocompatHTTPClient(t *testing.T) {
+	seed := oracleSeed(t)
+	cases := hcCases()
+	seenNames := map[string]bool{}
+	var out []map[string]any
+	for _, c := range cases {
+		if seenNames[c.name] {
+			t.Fatalf("duplicate case %s", c.name)
+		}
+		seenNames[c.name] = true
+		out = append(out, hcRun(t, c))
+	}
+	if len(out) == 0 {
+		t.Fatal(errors.New("no cases"))
+	}
+	writeVectors(t, "gocompat/http_client_mcp.json.gz", map[string]any{"seed": seed, "cases": out})
+}
