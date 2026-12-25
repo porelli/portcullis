@@ -17,6 +17,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
+    clippy::string_slice,
     clippy::arithmetic_side_effects,
     clippy::as_conversions
 )]
@@ -134,6 +135,121 @@ fn vectors_manifest() {
         }
     }
     assert!(bad.is_empty(), "vectors_manifest:\n  {}", bad.join("\n  "));
+}
+
+/// The README rows that pin no class: the harness's and the replay's pin
+/// sets (their pins name the classes).
+const PIN_SETS: [&str; 2] = ["harness.json", "replay.json"];
+
+/// The bold class names (`- **\`name\`**`) of PORTING.md's "Deny-side
+/// classes" section.
+fn porting_classes() -> Vec<String> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("PORTING.md");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let start = text
+        .find("\n## Deny-side classes\n")
+        .expect("PORTING.md: no Deny-side classes section");
+    let rest = &text[start + 1..];
+    let end = rest[3..].find("\n## ").map_or(rest.len(), |i| i + 3);
+    rest[..end]
+        .lines()
+        .filter_map(|l| l.strip_prefix("- **`"))
+        .filter_map(|l| l.split_once("`**").map(|(c, _)| c.to_string()))
+        .collect()
+}
+
+/// The README table's rows: (file, class), the class None for a row
+/// whose Class cell names none (doesn't start with a backticked name
+/// and a colon).
+fn readme_rows() -> Vec<(String, Option<String>)> {
+    let p = vector_files::dir().join("accepted/README.md");
+    let text = std::fs::read_to_string(&p).unwrap();
+    text.lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| {
+            let cells: Vec<&str> = l.split(" | ").collect();
+            let file = cells[0].trim_start_matches("| ").trim_matches('`');
+            let class = cells.get(1).and_then(|c| {
+                let c = c.strip_prefix('`')?;
+                let (name, after) = c.split_once('`')?;
+                after.starts_with(':').then(|| name.to_string())
+            });
+            (file.to_string(), class)
+        })
+        .collect()
+}
+
+/// Final review C-I1: every bold class of PORTING.md's "Deny-side
+/// classes" has exactly one README row and a pin file under accepted/;
+/// every README row names a class of that section (but the two pin sets)
+/// and a file that exists; every accepted/*.json has a row; a pin's
+/// `class` is its row's; a case's `test` names a function of its file,
+/// which reads that pin.
+#[test]
+fn deny_side_classes_pinned() {
+    let classes = porting_classes();
+    assert!(classes.len() >= 29, "{classes:?}");
+    let rows = readme_rows();
+    let dir = vector_files::dir().join("accepted");
+    let mut bad = Vec::new();
+    for c in &classes {
+        let n = rows.iter().filter(|(_, k)| k.as_deref() == Some(c)).count();
+        if n != 1 {
+            bad.push(format!("class {c}: {n} README rows (want 1)"));
+        }
+    }
+    for (file, class) in &rows {
+        if !dir.join(file).is_file() {
+            bad.push(format!("README row {file}: no such file under accepted/"));
+        }
+        match class {
+            Some(c) if !classes.contains(c) => bad.push(format!(
+                "README row {file}: class {c} isn't bold in PORTING.md's Deny-side classes"
+            )),
+            None if !PIN_SETS.contains(&file.as_str()) => {
+                bad.push(format!("README row {file}: no class"))
+            }
+            _ => {}
+        }
+        let Some(c) = class else { continue };
+        let Ok(raw) = std::fs::read(dir.join(file)) else {
+            continue;
+        };
+        let pin: Value = serde_json::from_slice(&raw).unwrap();
+        if pin["class"].as_str() != Some(c.as_str()) {
+            bad.push(format!(
+                "{file}: class {} but its row says {c}",
+                pin["class"]
+            ));
+        }
+        let stem = file.strip_suffix(".json").unwrap_or(file);
+        for list in ["cases", "not_refused"] {
+            for case in pin[list].as_array().into_iter().flatten() {
+                let Some(t) = case["test"].as_str() else {
+                    continue;
+                };
+                let Some((path, func)) = t.split_once("::") else {
+                    bad.push(format!("{file}: test {t} isn't <file>::<fn>"));
+                    continue;
+                };
+                let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                    .unwrap_or_default();
+                if !src.contains(&format!("fn {func}(")) || !src.contains(stem) {
+                    bad.push(format!("{file}: {t} doesn't exist or doesn't read the pin"));
+                }
+            }
+        }
+    }
+    for (rel, _) in files(&dir) {
+        if rel.ends_with(".json") && !rows.iter().any(|(f, _)| *f == rel) {
+            bad.push(format!("accepted/{rel}: no README row"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "deny_side_classes_pinned:\n  {}",
+        bad.join("\n  ")
+    );
 }
 
 #[test]

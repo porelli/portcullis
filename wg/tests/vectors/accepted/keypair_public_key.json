@@ -1,0 +1,31 @@
+{
+  "class": "keypair-public-key",
+  "rule": "Go's PublicKeyOf (curve25519.X25519 with the base point) panics when the result is all zero (a low-order point); Rust returns KeyError: \"wg keypair: deriving the public key failed\", exit 1 (D23). X25519 clamps the scalar and the base point has prime order, so no 32-byte private key reaches it: cases is empty (no input is refused). not_refused: the extreme scalars and RFC 7748's key pair, each derived as Go derives it (the public key, hex). Replayed by tests/cli.rs::deny_side_keypair_public_key_pinned.",
+  "cases": [],
+  "not_refused": [
+    {
+      "name": "rfc7748_alice",
+      "private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "go": {"public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"},
+      "rust": {"public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"}
+    },
+    {
+      "name": "all_zero_scalar",
+      "private_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "go": {"public_hex": "2fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74"},
+      "rust": {"public_hex": "2fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74"}
+    },
+    {
+      "name": "all_ones_scalar",
+      "private_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "go": {"public_hex": "847c0d2c375234f365e660955187a3735a0f7613d1609d3a6a4d8c53aeaa5a22"},
+      "rust": {"public_hex": "847c0d2c375234f365e660955187a3735a0f7613d1609d3a6a4d8c53aeaa5a22"}
+    },
+    {
+      "name": "cofactor_scalar_8",
+      "private_hex": "0800000000000000000000000000000000000000000000000000000000000000",
+      "go": {"public_hex": "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"},
+      "rust": {"public_hex": "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"}
+    }
+  ]
+}

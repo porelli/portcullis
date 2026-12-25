@@ -46,6 +46,8 @@ use wg::gocompat::strconv::quote;
 use wg::goport::expfmt;
 use wg::goport::http1::{self, BufReader, SliceSource};
 use wg::goport::prom::{self, Family, Gatherer, Gatherers, GaugeVec, Registry, Value as PValue};
+use wg::governor::{Config as GovConfig, Governor, Role};
+use wg::link::agent::gather::ScrapeGate;
 use wg::link::agent::{self, AgentGatherer, AgentLink, Conn, DialFuture};
 use wg::linkdoc::{self, Doc};
 
@@ -302,18 +304,38 @@ fn agent_label_cap_128() {
         format!("portcullis_agent_l{{{}{extra}}} 1\n", ls.join(","))
     };
     assert_eq!(agent::MAX_AGENT_LABELS, 128);
-    assert!(agent::gather::parse_agent(line(128, "").as_bytes()).is_ok());
-    assert_eq!(
-        agent::gather::parse_agent(line(129, "").as_bytes()).unwrap_err(),
-        expfmt::TOO_MANY_LABELS
-    );
-    let s = format!(
-        "# TYPE portcullis_agent_l summary\n{}",
-        line(128, ",quantile=\"0.5\"")
-    );
-    assert!(agent::gather::parse_agent(s.as_bytes()).is_ok());
-    // Go has no cap: the unlimited parse reads 129.
-    assert!(expfmt::parse_text(line(129, "").as_bytes()).is_ok());
+    // The cases of accepted/agent_labels_128.json (C-I1).
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/agent_labels_128")).unwrap();
+    assert_eq!(pin["class"], "agent-labels-128");
+    let mut n = 0;
+    for key in ["cases", "not_refused"] {
+        for c in pin[key].as_array().unwrap() {
+            let name = c["name"].as_str().unwrap();
+            let mut body = line(
+                c["labels"].as_u64().unwrap() as usize,
+                c["extra"].as_str().unwrap(),
+            );
+            if let Some(t) = c.get("type").and_then(Value::as_str) {
+                body = format!("# TYPE portcullis_agent_l {t}\n{body}");
+            }
+            // Go has no cap: the unlimited parse reads every case.
+            assert_eq!(c["go"]["outcome"], "ok", "{name}");
+            assert!(expfmt::parse_text(body.as_bytes()).is_ok(), "{name}");
+            let got = agent::gather::parse_agent(body.as_bytes());
+            match c["rust"]["outcome"].as_str().unwrap() {
+                "ok" => assert!(got.is_ok(), "{name}: {got:?}"),
+                "refused" => {
+                    assert_eq!(c["rust"]["error"], "too_many_labels", "{name}");
+                    assert_eq!(got.unwrap_err(), expfmt::TOO_MANY_LABELS, "{name}");
+                }
+                o => panic!("{name}: {o}"),
+            }
+            assert_eq!(key == "cases", c["rust"]["outcome"] == "refused", "{name}");
+            n += 1;
+        }
+    }
+    assert_eq!(n, 4);
 }
 
 /// The caps stop the parse as soon as they are passed, with Go's
@@ -1177,6 +1199,7 @@ async fn run_gather_case(v: &Value, c: &Value) -> Vec<GatherOut> {
         key_file: key,
         ca_file: ca,
         timeout: Duration::from_millis(c["timeout_ms"].as_u64().unwrap()),
+        gate: ScrapeGate::ungoverned(),
     });
     let reg: Arc<dyn Gatherer> = role_registry();
     let gs = Gatherers(vec![reg, g]);
@@ -1467,6 +1490,7 @@ async fn agent_metrics_relabelled() {
         key_file: key,
         ca_file: ca,
         timeout: Duration::from_secs(5),
+        gate: ScrapeGate::ungoverned(),
     };
     let reg = role_registry();
     for c in real.collectors() {
@@ -1480,6 +1504,7 @@ async fn agent_metrics_relabelled() {
             key_file: g.key_file.clone(),
             ca_file: g.ca_file.clone(),
             timeout: g.timeout,
+            gate: ScrapeGate::ungoverned(),
         });
         let gs = Gatherers(vec![reg, g2]);
         tokio::task::spawn_blocking(move || lines_of(&gs))
@@ -1541,6 +1566,7 @@ async fn files_reread_every_gather() {
         key_file: key.clone(),
         ca_file: ca.clone(),
         timeout: Duration::from_secs(5),
+        gate: ScrapeGate::ungoverned(),
     });
     let ok = vec![
         "wg_link_agent_scrape_ok{server=a} 1".to_string(),
@@ -1583,7 +1609,17 @@ async fn files_reread_every_gather() {
 /// it; Rust refuses that agent's scrape (class `agent-body-parser-panic`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parser_panic_body_refused() {
-    let body = "# TYPE portcullis_agent_s summary\n# TYPE portcullis_agent_g gauge\n{\"portcullis_agent_s\",b=\"1\"} 1\n";
+    // The case of accepted/agent_parser_panic.json (C-I1).
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/agent_parser_panic")).unwrap();
+    assert_eq!(pin["class"], "agent-body-parser-panic");
+    let cases = pin["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 1);
+    assert!(pin["not_refused"].as_array().unwrap().is_empty());
+    let c = &cases[0];
+    assert_eq!(c["go"]["outcome"], "process_killed");
+    assert_eq!(c["rust"]["parse_error"], "panic");
+    let body = c["body"].as_str().unwrap();
     assert_eq!(
         expfmt::parse_text(body.as_bytes()).unwrap_err(),
         expfmt::PANIC
@@ -1596,17 +1632,21 @@ async fn parser_panic_body_refused() {
         key_file: key,
         ca_file: ca,
         timeout: Duration::from_secs(5),
+        gate: ScrapeGate::ungoverned(),
     });
     let all = tokio::task::spawn_blocking(move || lines_of(&*g))
         .await
         .unwrap();
-    assert_eq!(
-        all,
-        vec![
-            "wg_link_agent_scrape_ok{server=a} 0".to_string(),
-            "wg_link_agent_scrape_ok{server=b} 0".to_string()
-        ]
-    );
+    let want: Vec<String> = ["a", "b"]
+        .iter()
+        .map(|s| {
+            format!(
+                "wg_link_agent_scrape_ok{{server={s}}} {}",
+                c["rust"]["scrape_ok"][s]
+            )
+        })
+        .collect();
+    assert_eq!(all, want);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1620,6 +1660,7 @@ async fn live_must_be_applied_doc_same_value() {
         key_file: key,
         ca_file: ca,
         timeout: Duration::from_secs(5),
+        gate: ScrapeGate::ungoverned(),
     });
     assert_eq!(scrape_ok_lines(g.clone()).await.len(), 2);
     // An equal document that isn't the applied one: nothing scraped.
@@ -1652,7 +1693,223 @@ fn gather_on_current_thread_runtime_fails_closed() {
             key_file: PathBuf::from("/nonexistent"),
             ca_file: PathBuf::from("/nonexistent"),
             timeout: Duration::ZERO,
+            gate: ScrapeGate::ungoverned(),
         };
         assert!(g.gather().families.is_empty());
     });
+}
+
+// ------------------------------------------------ scrape memory (B-I1)
+
+/// A link that counts its dials.
+struct CountingLink {
+    inner: Arc<dyn AgentLink>,
+    dials: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AgentLink for CountingLink {
+    fn docs(&self) -> (Option<Arc<Doc>>, Option<Arc<Doc>>) {
+        self.inner.docs()
+    }
+    fn dial(&self, to: SocketAddrV4) -> DialFuture {
+        self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.dial(to)
+    }
+}
+
+fn counting(inner: Arc<dyn AgentLink>) -> (Arc<CountingLink>, Arc<std::sync::atomic::AtomicUsize>) {
+    let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    (
+        Arc::new(CountingLink {
+            inner,
+            dials: dials.clone(),
+        }),
+        dials,
+    )
+}
+
+fn link_only(floor: usize, pool: usize) -> Arc<Governor> {
+    Governor::with_config(GovConfig {
+        floors: [floor, 0, 0],
+        reserves: [0, 0, 0],
+        pool,
+        share: pool,
+    })
+}
+
+/// `agent-scrape-memory` (accepted/agent_scrape_memory.json): a refused
+/// charge gives that agent scrape_ok 0, before the dial when the body's
+/// bytes don't fit; every charge is back after the gather.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deny_side_agent_scrape_memory_pinned() {
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/agent_scrape_memory")).unwrap();
+    assert_eq!(pin["class"], "agent-scrape-memory");
+    assert_eq!(agent::gather::AGENT_PARSE_BOUND, 48 << 20);
+    let v = vectors("agent_gather");
+    let mut n = 0;
+    for key in ["cases", "not_refused"] {
+        for c in pin[key].as_array().unwrap() {
+            let name = c["name"].as_str().unwrap();
+            let (link, _dir, cert, key_file, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+            let (link, dials) = counting(link);
+            let gov = link_only(
+                c["link_floor"].as_u64().unwrap() as usize,
+                c["pool"].as_u64().unwrap() as usize,
+            );
+            let g = Arc::new(AgentGatherer::new(
+                link,
+                cert,
+                key_file,
+                ca,
+                Duration::from_secs(5),
+                ScrapeGate::new(Some(gov.clone())),
+            ));
+            let got = scrape_ok_lines(g).await;
+            let want: Vec<String> = ["a", "b"]
+                .iter()
+                .map(|s| {
+                    format!(
+                        "wg_link_agent_scrape_ok{{server={s}}} {}",
+                        c["rust"]["scrape_ok"][s]
+                    )
+                })
+                .collect();
+            assert_eq!(got, want, "{name}");
+            assert_eq!(
+                dials.load(std::sync::atomic::Ordering::SeqCst) as u64,
+                c["rust"]["dials"].as_u64().unwrap(),
+                "{name}: dials"
+            );
+            assert_eq!(gov.used(Role::Link), 0, "{name}: a charge kept");
+            if key == "not_refused" {
+                assert_eq!(c["rust"]["scrape_ok"], c["go"]["scrape_ok"], "{name}");
+                assert_eq!(gov.refused(Role::Link), 0, "{name}");
+            } else {
+                assert_ne!(c["rust"]["scrape_ok"], c["go"]["scrape_ok"], "{name}");
+                assert!(gov.refused(Role::Link) > 0, "{name}");
+            }
+            n += 1;
+        }
+    }
+    assert_eq!(n, 3);
+}
+
+/// A link whose dials never complete.
+struct HangLink(Arc<Doc>);
+
+impl AgentLink for HangLink {
+    fn docs(&self) -> (Option<Arc<Doc>>, Option<Arc<Doc>>) {
+        (Some(self.0.clone()), Some(self.0.clone()))
+    }
+    fn dial(&self, _: SocketAddrV4) -> DialFuture {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// `n` ready peers at 10.214.0.20.. (ids h0..) whose dials hang.
+fn hanging_agents(n: u8) -> Arc<HangLink> {
+    let mut peers = Vec::new();
+    for i in 0..n {
+        let ip = Ipv4Addr::new(10, 214, 0, 20 + i);
+        peers.push(format!(
+            r#"{{"id":"h{i}","public_key":"{}","ip":"{ip}","state":"ready"}}"#,
+            base64::std_encode(&[10 + i; 32])
+        ));
+    }
+    let doc = format!(
+        r#"{{"version":1,"written_at":"2026-12-01T00:00:00Z","subnet":"10.214.0.0/24","peers":[{}],"relays":[]}}"#,
+        peers.join(",")
+    );
+    Arc::new(HangLink(Arc::new(linkdoc::parse(doc.as_bytes()).unwrap())))
+}
+
+/// B-I1: at most two scrapes at once, each charged (MAX_AGENT_BODY while
+/// it reads) and every charge back on each path: success (a), a failed
+/// handshake (b), a timeout (hanging agents), a panic in the parser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scrape_charges_held_and_refunded_on_every_path() {
+    let v = vectors("agent_gather");
+    let gov = Governor::new();
+    // Success and error.
+    let (link, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    let mk = |link: Arc<dyn AgentLink>, t: Duration| {
+        Arc::new(AgentGatherer::new(
+            link,
+            cert.clone(),
+            key.clone(),
+            ca.clone(),
+            t,
+            ScrapeGate::new(Some(gov.clone())),
+        ))
+    };
+    let g = mk(link.clone(), Duration::from_secs(5));
+    assert_eq!(
+        scrape_ok_lines(g.clone()).await,
+        vec![
+            "wg_link_agent_scrape_ok{server=a} 1".to_string(),
+            "wg_link_agent_scrape_ok{server=b} 0".to_string()
+        ]
+    );
+    assert_eq!(gov.used(Role::Link), 0, "success / error path");
+    // A panic in the parser.
+    g.gate.set_parse_panic(true);
+    let got = scrape_ok_lines(g.clone()).await;
+    g.gate.set_parse_panic(false);
+    assert_eq!(got[0], "wg_link_agent_scrape_ok{server=a} 0");
+    assert_eq!(gov.used(Role::Link), 0, "panic path");
+    // Timeouts: four agents that never answer, two at a time.
+    let g = mk(hanging_agents(4), Duration::from_millis(600));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sampler = {
+        let (gov, stop) = (gov.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut max = 0;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                max = max.max(gov.used(Role::Link));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            max
+        })
+    };
+    let t0 = std::time::Instant::now();
+    let got = scrape_ok_lines(g).await;
+    let took = t0.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let max = sampler.join().unwrap();
+    assert_eq!(got.len(), 4);
+    assert!(got.iter().all(|l| l.ends_with(" 0")), "{got:?}");
+    assert_eq!(max, 2 * agent::MAX_AGENT_BODY, "scrapes at once × body");
+    assert!(
+        took >= Duration::from_millis(1200),
+        "not two waves: {took:?}"
+    );
+    assert_eq!(gov.used(Role::Link), 0, "timeout path");
+}
+
+/// B-I1 (a): a /metrics while a gather is in flight shares it: one
+/// scrape per agent for both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_gathers_share_one_flight() {
+    let v = vectors("agent_gather");
+    let (_l, _dir, cert, key, ca) = two_agents(&v, "portcullis_agent_up 1\n").await;
+    let (link, dials) = counting(hanging_agents(2));
+    let g = Arc::new(AgentGatherer::new(
+        link,
+        cert,
+        key,
+        ca,
+        Duration::from_millis(500),
+        ScrapeGate::ungoverned(),
+    ));
+    let first = tokio::spawn(scrape_ok_lines(g.clone()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = tokio::spawn(scrape_ok_lines(g.clone()));
+    let (a, b) = (first.await.unwrap(), second.await.unwrap());
+    assert_eq!(a, b);
+    assert_eq!(a.len(), 2);
+    assert_eq!(dials.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // Once it ended, the next gather scrapes again.
+    let _ = scrape_ok_lines(g).await;
+    assert_eq!(dials.load(std::sync::atomic::Ordering::SeqCst), 4);
 }

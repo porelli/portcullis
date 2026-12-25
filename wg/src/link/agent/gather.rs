@@ -11,16 +11,30 @@
 //!   a `server` label other than the agent's id is dropped, the others get
 //!   `server=<id>` (labels sorted by name); a family whose type differs
 //!   from the one an earlier agent gave is skipped.
+//! - Memory (final review B-I1, deny-side class `agent-scrape-memory`):
+//!   one gather at a time (a concurrent `/metrics` waits for the one in
+//!   flight and gets its families), at most [`MAX_AGENT_SCRAPES`] scrapes
+//!   at once, each charged to the governor as `Role::Link` before it uses
+//!   the memory: [`MAX_AGENT_BODY`] before the dial (refused: no dial, no
+//!   body read), [`AGENT_PARSE_BOUND`] more before the parse (one parse at
+//!   a time); after the parse the charge shrinks to the parsed families'
+//!   size and is held until the merge. A refused charge fails that agent's
+//!   scrape (`wg_link_agent_scrape_ok` 0). The charges ride in the parse's
+//!   blocking task, so they come back when it ends on every path (an
+//!   error, a timeout that dropped the scrape, a panic in the parser).
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustls::ClientConfig;
+use tokio::sync::{watch, Semaphore};
+
+use crate::governor::{Charge, Governor, Role};
 
 use super::tls::{self, Conn, TlsStream};
 use super::{
@@ -51,6 +65,136 @@ pub struct AgentGatherer {
     pub ca_file: PathBuf,
     /// Zero: [`AGENT_TIMEOUT`].
     pub timeout: Duration,
+    /// The single flight, the scrape and parse limits and the governor.
+    pub gate: ScrapeGate,
+}
+
+/// The parse's measured peak growth on the largest agent body, the caps
+/// stopping it (`tests/agent_alloc.rs` holds every case under it: its
+/// `BOUND` is this constant; the largest measured, ~230k TYPE-only
+/// families, 32.3 MiB).
+pub const AGENT_PARSE_BOUND: usize = 48 << 20;
+
+/// A scrape's whole charge at its peak: the body and its parse.
+pub const AGENT_SCRAPE_CHARGE: usize = MAX_AGENT_BODY + AGENT_PARSE_BOUND;
+
+/// Agent scrapes at once (a gather with more targets waits for a place;
+/// each scrape's timeout starts when it has one).
+pub const MAX_AGENT_SCRAPES: usize = 2;
+
+/// Parses at once: two whole scrape charges (2 × 52 MiB) never fit the
+/// link's floor and the pool (70.4 MiB) together, two bodies and one parse
+/// (56 MiB) do.
+const MAX_AGENT_PARSES: usize = 1;
+
+type Flight = watch::Receiver<Option<Arc<Vec<Family>>>>;
+
+/// [`AgentGatherer`]'s limits: one gather in flight, the scrape and parse
+/// places, the governor (None: ungoverned, tests only; the link role
+/// passes its governor).
+pub struct ScrapeGate {
+    governor: Option<Arc<Governor>>,
+    scrapes: Arc<Semaphore>,
+    parses: Arc<Semaphore>,
+    flight: Mutex<Option<Flight>>,
+    #[cfg(feature = "test-hooks")]
+    parse_panic: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ScrapeGate {
+    /// The gate charging `governor` (None: ungoverned).
+    pub fn new(governor: Option<Arc<Governor>>) -> ScrapeGate {
+        ScrapeGate {
+            governor,
+            scrapes: Arc::new(Semaphore::new(MAX_AGENT_SCRAPES)),
+            parses: Arc::new(Semaphore::new(MAX_AGENT_PARSES)),
+            flight: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            parse_panic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Ungoverned (tests).
+    pub fn ungoverned() -> ScrapeGate {
+        ScrapeGate::new(None)
+    }
+
+    fn flight(&self) -> std::sync::MutexGuard<'_, Option<Flight>> {
+        self.flight.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `n` bytes charged to the link (Some(None) ungoverned), or None:
+    /// refused.
+    fn charge(&self, n: usize) -> Option<Option<Charge>> {
+        match &self.governor {
+            Some(g) => g.charge(Role::Link, None, n, false).map(Some),
+            None => Some(None),
+        }
+    }
+}
+
+/// Clears the gate's flight when the gather that started it ends (also
+/// when it is dropped half-way: its waiters then start their own).
+struct FlightEnd<'a>(&'a ScrapeGate);
+
+impl Drop for FlightEnd<'_> {
+    fn drop(&mut self) {
+        *self.0.flight() = None;
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl ScrapeGate {
+    /// Test hook: every parse within this gate panics (the refund check).
+    pub fn set_parse_panic(&self, on: bool) {
+        self.parse_panic
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+fn parse_hook(on: &std::sync::atomic::AtomicBool) {
+    if on.load(std::sync::atomic::Ordering::SeqCst) {
+        #[allow(clippy::panic)]
+        {
+            panic!("agent parse test hook");
+        }
+    }
+}
+
+/// The bytes the parsed families hold (an estimate from their capacities
+/// and sizes; what the scrape's charge shrinks to until the merge).
+pub fn families_bytes(fams: &BTreeMap<String, Family>) -> usize {
+    use std::mem::size_of;
+    /// A BTreeMap entry's share of its node, roughly.
+    const ENTRY: usize = 64;
+    let mut n = 0usize;
+    let mut add = |x: usize| n = n.saturating_add(x);
+    for (k, f) in fams {
+        add(ENTRY);
+        add(k.capacity());
+        add(size_of::<Family>());
+        add(f.name.capacity());
+        add(f.help.as_ref().map_or(0, String::capacity));
+        add(f.metric.capacity().saturating_mul(size_of::<Metric>()));
+        for m in &f.metric {
+            add(m.label.capacity().saturating_mul(size_of::<LabelPair>()));
+            for l in &m.label {
+                add(l.name.capacity());
+                add(l.value.capacity());
+            }
+            match &m.value {
+                Value::Summary { quantile, .. } => add(quantile
+                    .capacity()
+                    .saturating_mul(size_of::<crate::goport::prom::Quantile>())),
+                Value::Histogram { bucket, .. } => add(bucket
+                    .capacity()
+                    .saturating_mul(size_of::<crate::goport::prom::Bucket>())),
+                _ => {}
+            }
+        }
+    }
+    n
 }
 
 /// The request bytes for `GET /v1/metrics`: Go 1.27.4's Transport's
@@ -65,24 +209,60 @@ pub fn request_bytes(host: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// One agent's parsed families and the charge that covers them.
+type Scraped = (BTreeMap<String, Family>, Option<Charge>);
+
+/// The governor refused a scrape's charge.
+pub const SCRAPE_MEMORY: &str = "the memory governor refused the scrape";
+
 async fn scrape_inner(
     cfg: Arc<ClientConfig>,
     link: &dyn AgentLink,
+    gate: &ScrapeGate,
     id: &str,
     addr: Ipv4Addr,
-) -> Result<BTreeMap<String, Family>, String> {
+) -> Result<Scraped, String> {
+    // The body's bytes before the dial: refused, nothing is read.
+    let mut charge = gate.charge(MAX_AGENT_BODY).ok_or(SCRAPE_MEMORY)?;
     let name = format!("{id}.{NODE_DOMAIN}");
     let conn = link.dial(SocketAddrV4::new(addr, CONTROL_PORT)).await?;
     let mut tls = TlsStream::connect(conn, cfg, &name).await?;
     tls.write_all(&request_bytes(&name)).await?;
     let body = read_agent_body(&mut BufReader::new(tls), MAX_AGENT_BODY).await?;
+    // One parse at a time, its bound charged before it starts.
+    let parse = gate
+        .parses
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| "the parse places are closed".to_string())?;
+    if let Some(c) = charge.as_mut() {
+        if !c.grow(AGENT_PARSE_BOUND) {
+            return Err(SCRAPE_MEMORY.to_string());
+        }
+    }
+    #[cfg(feature = "test-hooks")]
+    let hook = gate.parse_panic.clone();
     // The parse is CPU only (linear, bounded by the body and the caps):
     // off the runtime's threads, so it never stalls the other scrapes. A
     // timeout drops this future and the parse's result with it; the
-    // blocking parse itself runs on to its bounded end.
-    tokio::task::spawn_blocking(move || parse_agent(&body))
-        .await
-        .map_err(|_| "the parse task failed".to_string())?
+    // blocking parse itself runs on to its bounded end, holding the body,
+    // its charge and the parse place until then (a panic drops them as
+    // it unwinds).
+    tokio::task::spawn_blocking(move || {
+        let held = (parse, body);
+        #[cfg(feature = "test-hooks")]
+        parse_hook(&hook);
+        let fams = parse_agent(&held.1)?;
+        drop(held);
+        if let Some(c) = charge.as_mut() {
+            let keep = families_bytes(&fams);
+            c.shrink(c.bytes().saturating_sub(keep));
+        }
+        Ok((fams, charge))
+    })
+    .await
+    .map_err(|_| "the parse task failed".to_string())?
 }
 
 /// The parse limits of an agent's body: Go's family and series caps
@@ -109,7 +289,7 @@ pub async fn read_agent<S: Source>(
     parse_agent(&body)
 }
 
-/// Go `scrape`: one agent's families, or why not.
+/// Go `scrape`: one agent's families, or why not (ungoverned, no gate).
 pub async fn scrape(
     cfg: Arc<ClientConfig>,
     link: &dyn AgentLink,
@@ -117,7 +297,28 @@ pub async fn scrape(
     addr: Ipv4Addr,
     timeout: Duration,
 ) -> Result<BTreeMap<String, Family>, String> {
-    match tokio::time::timeout(timeout, scrape_inner(cfg, link, id, addr)).await {
+    let gate = ScrapeGate::ungoverned();
+    scrape_gated(cfg, link, &gate, id, addr, timeout)
+        .await
+        .map(|(f, _)| f)
+}
+
+/// [`scrape`] within `gate`: a scrape place first (its timeout starts
+/// once it has one), then the charges.
+async fn scrape_gated(
+    cfg: Arc<ClientConfig>,
+    link: &dyn AgentLink,
+    gate: &ScrapeGate,
+    id: &str,
+    addr: Ipv4Addr,
+    timeout: Duration,
+) -> Result<Scraped, String> {
+    let _place = gate
+        .scrapes
+        .acquire()
+        .await
+        .map_err(|_| "the scrape places are closed".to_string())?;
+    match tokio::time::timeout(timeout, scrape_inner(cfg, link, gate, id, addr)).await {
         Ok(r) => r,
         Err(_) => Err("timeout".to_string()),
     }
@@ -139,8 +340,67 @@ fn relabel(m: &mut Metric, id: &str) {
 }
 
 impl AgentGatherer {
-    /// Go `Gather` (the families; Go's error is always nil).
+    /// A gatherer within `gate` (its timeout zero: [`AGENT_TIMEOUT`]).
+    pub fn new(
+        link: Arc<dyn AgentLink>,
+        cert_file: PathBuf,
+        key_file: PathBuf,
+        ca_file: PathBuf,
+        timeout: Duration,
+        gate: ScrapeGate,
+    ) -> AgentGatherer {
+        AgentGatherer {
+            link,
+            cert_file,
+            key_file,
+            ca_file,
+            timeout,
+            gate,
+        }
+    }
+
+    /// Go `Gather` (the families; Go's error is always nil). One gather at
+    /// a time: a call while one is in flight waits for it and gets its
+    /// families (B-I1 single flight; the in-flight gather started before
+    /// this call, as Go's would have).
     pub async fn gather_families(&self) -> Vec<Family> {
+        loop {
+            // Join the flight in the air, or start one (the lock is held
+            // only for this choice).
+            let joined: Result<Flight, watch::Sender<Option<Arc<Vec<Family>>>>> = {
+                let mut f = self.gate.flight();
+                match &*f {
+                    Some(rx) => Ok(rx.clone()),
+                    None => {
+                        let (tx, rx) = watch::channel(None);
+                        *f = Some(rx);
+                        Err(tx)
+                    }
+                }
+            };
+            let mut rx = match joined {
+                Ok(rx) => rx,
+                Err(tx) => {
+                    let end = FlightEnd(&self.gate);
+                    let out = Arc::new(self.gather_once().await);
+                    let _ = tx.send(Some(out.clone()));
+                    drop(end);
+                    drop(tx);
+                    return Arc::try_unwrap(out).unwrap_or_else(|a| (*a).clone());
+                }
+            };
+            let got = match rx.wait_for(Option::is_some).await {
+                Ok(v) => v.as_ref().map(|a| (**a).clone()),
+                Err(_) => None,
+            };
+            if let Some(f) = got {
+                return f;
+            }
+            // The gather it waited for was dropped half-way: start one.
+        }
+    }
+
+    async fn gather_once(&self) -> Vec<Family> {
         let (live, cur) = self.link.docs();
         // Every ready peer is a target, as Go's. linkdoc::parse accepts only
         // an unzoned IPv4 worker address, so `None` (no such address) can't
@@ -173,23 +433,34 @@ impl AgentGatherer {
             self.timeout
         };
         let link = &*self.link;
+        let gate = &self.gate;
         let scrapes = targets.iter().map(|(id, addr)| {
             let cfg = cfg.clone();
             async move {
                 match addr {
-                    Some(a) => scrape(cfg, link, id, *a, timeout).await,
+                    Some(a) => scrape_gated(cfg, link, gate, id, *a, timeout).await,
                     None => Err("no IPv4 link address".to_string()),
                 }
             }
         });
         let results = join_all(scrapes.collect()).await;
-        merge(
+        // The charges stay until the merge has the families.
+        let mut charges = Vec::new();
+        let out = merge(
             targets
                 .into_iter()
                 .zip(results)
-                .map(|((id, _), r)| (id, r.ok()))
+                .map(|((id, _), r)| {
+                    let fams = r.ok().map(|(f, c)| {
+                        charges.push(c);
+                        f
+                    });
+                    (id, fams)
+                })
                 .collect(),
-        )
+        );
+        drop(charges);
+        out
     }
 }
 

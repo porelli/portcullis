@@ -89,7 +89,8 @@ impl Forwarder {
         let mut last = "no upstream".to_string();
         for u in &self.upstreams {
             let mut r = client::exchange(q, u, Net::Udp, timeout, ctx).await;
-            if matches!(&r, Ok(m) if m.hdr.truncated) {
+            let over_cap = matches!(&r, Err(e) if e == client::UDP_OVER_CAP);
+            if over_cap || matches!(&r, Ok(m) if m.hdr.truncated) {
                 r = client::exchange(q, u, Net::Tcp, timeout, ctx).await;
             }
             match r {

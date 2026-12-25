@@ -32,6 +32,25 @@ pub fn bytes(name: &str) -> Vec<u8> {
     }
 }
 
+/// The case `name` of the deny-side pin `accepted/<file>.json` (under
+/// `cases` or `not_refused`), with its list's name: the test that replays
+/// it reads its inputs and answers from here, so the pin is what is
+/// tested (final review C-I1).
+pub fn pin_case(file: &str, name: &str) -> (&'static str, serde_json::Value) {
+    let v: serde_json::Value = serde_json::from_slice(&bytes(&format!("accepted/{file}"))).unwrap();
+    for list in ["cases", "not_refused"] {
+        let found = v[list]
+            .as_array()
+            .unwrap_or_else(|| panic!("accepted/{file}: no {list} list"))
+            .iter()
+            .find(|c| c["name"] == name);
+        if let Some(c) = found {
+            return (list, c.clone());
+        }
+    }
+    panic!("accepted/{file}: no case {name}");
+}
+
 /// One gzip member, strictly: the frame's header (mtime 0, no file name,
 /// no comment, no extra field) and nothing after the member.
 pub fn gunzip(gz: &[u8]) -> Result<Vec<u8>, String> {

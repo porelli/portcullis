@@ -1,0 +1,13 @@
+{
+  "class": "agent-body-parser-panic",
+  "rule": "A body Go's text parser panics on (a nil map write in startLabelValue: a summary family named inside braces after a TYPE line that never reset currentLabels) kills the Go process: the scrape goroutine has no recover, so the oracle can't record it (go: process_killed). Rust's parser returns expfmt::PANIC as an error and refuses that agent's scrape: wg_link_agent_scrape_ok 0. expfmt_parse_vectors requires Rust's PANIC exactly where Go panics (expfmt_parse.json corpus 56 and 57, both answers \"P\": not pinned there). Replayed by tests/agent.rs::parser_panic_body_refused, which serves body as agent a of the two_agents fixture (agent b's certificate is a's: refused in Go too) and requires the scrape_ok lines exactly. not_refused is empty: every body Go parses, Rust parses as Go (expfmt_parse_vectors).",
+  "cases": [
+    {
+      "name": "summary_named_inside_braces_after_type",
+      "body": "# TYPE portcullis_agent_s summary\n# TYPE portcullis_agent_g gauge\n{\"portcullis_agent_s\",b=\"1\"} 1\n",
+      "go": {"outcome": "process_killed"},
+      "rust": {"parse_error": "panic", "scrape_ok": {"a": 0, "b": 0}}
+    }
+  ],
+  "not_refused": []
+}

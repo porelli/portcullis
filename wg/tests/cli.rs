@@ -987,6 +987,33 @@ fn keypair_never_logs() {
     assert_eq!(format!("{:?}", wg::tunnel::KeyError), "KeyError");
 }
 
+/// `keypair-public-key` (accepted/keypair_public_key.json): no private key
+/// reaches the refusal (X25519 clamps; the base point has prime order), so
+/// the pin has no refused case; its `not_refused` scalars derive Go's
+/// public keys.
+#[test]
+fn deny_side_keypair_public_key_pinned() {
+    let pin: serde_json::Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/keypair_public_key")).unwrap();
+    assert_eq!(pin["class"], "keypair-public-key");
+    assert!(pin["cases"].as_array().unwrap().is_empty());
+    let cases = pin["not_refused"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let k: [u8; 32] = hex::decode(c["private_hex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(c["go"], c["rust"], "{name}");
+        assert_eq!(
+            hex::encode(wg::tunnel::public_key_of(&k).unwrap()),
+            c["rust"]["public_hex"].as_str().unwrap(),
+            "{name}"
+        );
+    }
+}
+
 /// tunnel's keys: Go's clamp and X25519 with the base point.
 #[test]
 fn tunnel_keys() {

@@ -1,0 +1,29 @@
+{
+  "class": "agent-scrape-memory",
+  "rule": "final review B-I1: each agent scrape is charged to the process-wide governor as role link before it uses the memory: MAX_AGENT_BODY (4194304) before the dial, AGENT_PARSE_BOUND (50331648, tests/agent_alloc.rs's measured bound) more before the parse (one parse at a time, at most 2 scrapes at once, one gather in flight). A refused charge fails that agent's scrape: wg_link_agent_scrape_ok 0 for this gather (refused before the dial: no connection, no body read). Go charges nothing and scrapes every ready peer at once (each body up to 4 MiB plus its parse, uncharged under the 128 MiB limit). Each case runs tests/agent.rs's two_agents fixture (agent a answers portcullis_agent_up 1; agent b's certificate is a's, so b's scrape fails in Go too) with a governor whose link floor is link_floor and whose pool is pool (the other roles' floors 0); replayed by tests/agent.rs::deny_side_agent_scrape_memory_pinned, which requires each case's scrape_ok lines and dial count exactly and the link role's charge back at 0 after the gather. not_refused: the boundary, two bodies and one parse (58720256 bytes), where Rust answers as Go.",
+  "cases": [
+    {
+      "name": "body_charge_refused_no_dial",
+      "link_floor": 4194303,
+      "pool": 0,
+      "go": {"scrape_ok": {"a": 1, "b": 0}},
+      "rust": {"scrape_ok": {"a": 0, "b": 0}, "dials": 0}
+    },
+    {
+      "name": "parse_charge_refused_after_the_body",
+      "link_floor": 8388608,
+      "pool": 0,
+      "go": {"scrape_ok": {"a": 1, "b": 0}},
+      "rust": {"scrape_ok": {"a": 0, "b": 0}, "dials": 2}
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "two_bodies_and_one_parse_fit",
+      "link_floor": 58720256,
+      "pool": 0,
+      "go": {"scrape_ok": {"a": 1, "b": 0}},
+      "rust": {"scrape_ok": {"a": 1, "b": 0}, "dials": 2}
+    }
+  ]
+}

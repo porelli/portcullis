@@ -1,0 +1,41 @@
+{
+  "class": "resolver-inflight-cap",
+  "rule": "final review B-I2: the people resolver serves at most 256 UDP queries at once (UDP_INFLIGHT), at most 32 from one source address (UDP_INFLIGHT_PER_SOURCE, by IP); past either a datagram is dropped unread: no answer, a lost packet to the client. Go's serveUDP spawns a goroutine per datagram without bound (each holding its upstream socket and read buffer for the upstream's timeout) and answers it. Each case sends the held datagrams (held: from = one source, count datagrams; or spread_from = the first of sources consecutive IPv4 addresses, one each) to serve_udp_capped with a handler that holds every query until released, then one probe query from probe; rust.in_flight is the number of queries the handler holds, rust.probe whether the probe reached it (answered) or was dropped. Replayed by tests/resolver.rs::deny_side_resolver_inflight_cap_pinned, which requires each case's answer exactly, every held query answered once released and every place back at 0 after. The upstream read: an upstream UDP answer longer than 4096 bytes (UDP_READ_CAP) is not read over UDP; the same upstream is asked over TCP as for a truncated answer (Go reads up to the client's EDNS size, 65535): the answer is the same when the upstream speaks TCP; an upstream that answers such a size only over UDP gets SERVFAIL where Go answers, which is this class too (udp_over_cap below; tests/resolver.rs::upstream_udp_answer_over_4096_retried_over_tcp). not_refused: the boundaries, where Rust answers as Go.",
+  "cases": [
+    {
+      "name": "one_source_past_32",
+      "held": [{"from": "10.213.0.5", "count": 40}],
+      "probe": "10.213.0.5",
+      "go": {"in_flight": 41, "probe": "answered"},
+      "rust": {"in_flight": 32, "probe": "dropped"}
+    },
+    {
+      "name": "every_source_past_256",
+      "held": [{"spread_from": "10.214.1.1", "sources": 300}],
+      "probe": "10.213.0.9",
+      "go": {"in_flight": 301, "probe": "answered"},
+      "rust": {"in_flight": 256, "probe": "dropped"}
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "a_second_source_while_the_first_is_capped",
+      "held": [{"from": "10.213.0.5", "count": 40}],
+      "probe": "10.213.0.6",
+      "go": {"in_flight": 41, "probe": "answered"},
+      "rust": {"in_flight": 33, "probe": "answered"}
+    },
+    {
+      "name": "one_source_at_32",
+      "held": [{"from": "10.213.0.5", "count": 31}],
+      "probe": "10.213.0.5",
+      "go": {"in_flight": 32, "probe": "answered"},
+      "rust": {"in_flight": 32, "probe": "answered"}
+    }
+  ],
+  "udp_over_cap": {
+    "answer_bytes_over": 4096,
+    "go": "the UDP answer",
+    "rust": "the same upstream over TCP (its answer; SERVFAIL when it has no TCP)"
+  }
+}

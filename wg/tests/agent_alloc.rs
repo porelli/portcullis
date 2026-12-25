@@ -59,8 +59,10 @@ fn fill(prefix: &str, line: impl Fn(usize) -> String) -> Vec<u8> {
 /// 9.7, families 0.6, empty families 32.3 (~230k TYPE-only families,
 /// kept as Go keeps them for its second-TYPE / HELP errors, then
 /// dropped), summary reuse 6.0, long value 15.8, many labels ~0; the
-/// uncapped series parse 336 MiB.
-const BOUND: u64 = 48 << 20;
+/// uncapped series parse 336 MiB. It is the governor's parse charge
+/// (`gather::AGENT_PARSE_BOUND`, final review B-I1): a parse past it would
+/// use memory the scrape's charge doesn't cover.
+const BOUND: u64 = agent::gather::AGENT_PARSE_BOUND as u64;
 
 #[test]
 fn capped_parse_peak_memory() {

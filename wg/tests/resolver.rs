@@ -1277,3 +1277,285 @@ async fn dns_over_the_tunnel() {
     st.abort();
     h.abort();
 }
+
+// ------------------------------------------- in-flight cap (B-I2)
+
+/// A port that yields queued (datagram, source) pairs, then fails closed.
+struct SrcConn {
+    rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<(Vec<u8>, SocketAddr)>>,
+    sent: Arc<Mutex<Vec<SocketAddr>>>,
+}
+
+impl dns_server::PacketConn for SrcConn {
+    async fn recv_from(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        match self.rx.lock().await.recv().await {
+            Some((d, from)) => {
+                let n = d.len().min(buf.len());
+                buf[..n].copy_from_slice(&d[..n]);
+                Ok((n, from))
+            }
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "closed",
+            )),
+        }
+    }
+
+    async fn send_to(&self, _: &[u8], to: SocketAddr) -> std::io::Result<usize> {
+        self.sent.lock().unwrap().push(to);
+        Ok(0)
+    }
+}
+
+/// Holds every query until released; counts the ones it got.
+struct Hold {
+    got: std::sync::atomic::AtomicUsize,
+    gate: tokio::sync::Semaphore,
+}
+
+impl dns_server::Handler for Hold {
+    async fn serve_dns(&self, req: Msg, _: bool) -> Msg {
+        self.got.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.gate.acquire().await;
+        let mut m = req;
+        m.hdr.response = true;
+        m
+    }
+}
+
+fn src(ip: Ipv4Addr) -> SocketAddr {
+    SocketAddr::from((ip, 40_000))
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(std::time::Instant::now() < end, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// `resolver-inflight-cap` (accepted/resolver_inflight_cap.json).
+#[tokio::test(flavor = "multi_thread")]
+async fn deny_side_resolver_inflight_cap_pinned() {
+    let pin: Value =
+        serde_json::from_slice(&vector_files::bytes("accepted/resolver_inflight_cap")).unwrap();
+    assert_eq!(pin["class"], "resolver-inflight-cap");
+    assert_eq!(dns_server::UDP_INFLIGHT, 256);
+    assert_eq!(dns_server::UDP_INFLIGHT_PER_SOURCE, 32);
+    let q = query("app.example.org.", 1).pack().unwrap();
+    let mut n = 0;
+    for key in ["cases", "not_refused"] {
+        for c in pin[key].as_array().unwrap() {
+            let name = c["name"].as_str().unwrap();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let conn = SrcConn {
+                rx: tokio::sync::Mutex::new(rx),
+                sent: sent.clone(),
+            };
+            let hold = Arc::new(Hold {
+                got: std::sync::atomic::AtomicUsize::new(0),
+                gate: tokio::sync::Semaphore::new(0),
+            });
+            let places = Arc::new(dns_server::UdpInflight::default());
+            let server = tokio::spawn(dns_server::serve_udp_capped(
+                conn,
+                hold.clone(),
+                places.clone(),
+            ));
+            let mut held = 0usize;
+            for h in c["held"].as_array().unwrap() {
+                if let Some(from) = h.get("from") {
+                    let ip: Ipv4Addr = from.as_str().unwrap().parse().unwrap();
+                    for _ in 0..h["count"].as_u64().unwrap() {
+                        tx.send((q.clone(), src(ip))).unwrap();
+                        held += 1;
+                    }
+                } else {
+                    let first: Ipv4Addr = h["spread_from"].as_str().unwrap().parse().unwrap();
+                    for i in 0..h["sources"].as_u64().unwrap() as u32 {
+                        tx.send((q.clone(), src(Ipv4Addr::from(u32::from(first) + i))))
+                            .unwrap();
+                        held += 1;
+                    }
+                }
+            }
+            let probe_answers = c["rust"]["probe"] == "answered";
+            let want_held =
+                c["rust"]["in_flight"].as_u64().unwrap() as usize - usize::from(probe_answers);
+            assert!(want_held <= held, "{name}");
+            let h2 = hold.clone();
+            until(name, || {
+                h2.got.load(std::sync::atomic::Ordering::SeqCst) >= want_held
+            })
+            .await;
+            let probe: Ipv4Addr = c["probe"].as_str().unwrap().parse().unwrap();
+            tx.send((q.clone(), src(probe))).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let got = hold.got.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                got as u64,
+                c["rust"]["in_flight"].as_u64().unwrap(),
+                "{name}: in flight"
+            );
+            let probe_in = got > want_held;
+            assert_eq!(
+                if probe_in { "answered" } else { "dropped" },
+                c["rust"]["probe"].as_str().unwrap(),
+                "{name}: probe"
+            );
+            assert_eq!(places.in_flight(), got, "{name}: places");
+            if key == "not_refused" {
+                assert_eq!(c["rust"]["probe"], c["go"]["probe"], "{name}");
+            }
+            hold.gate.add_permits(100_000);
+            drop(tx);
+            let _ = server.await.unwrap();
+            assert_eq!(sent.lock().unwrap().len(), got, "{name}: answers");
+            assert_eq!(
+                (places.in_flight(), places.sources()),
+                (0, 0),
+                "{name}: places back"
+            );
+            n += 1;
+        }
+    }
+    assert_eq!(n, 4);
+}
+
+/// Panics in its handler.
+struct Boom;
+
+impl dns_server::Handler for Boom {
+    async fn serve_dns(&self, _: Msg, _: bool) -> Msg {
+        panic!("handler test panic");
+    }
+}
+
+/// B-I2: every place comes back: answered, upstream error, upstream
+/// timeout (both answered SERVFAIL by the Forwarder), a panicking handler.
+#[tokio::test(flavor = "multi_thread")]
+async fn inflight_places_back_on_every_path() {
+    let (ok_addr, h) = fake_upstream(|q| Some(reply_with(q, None))).await;
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap().to_string();
+    let q = query("app.example.org.", 1).pack().unwrap();
+    for (what, upstream) in [
+        ("answer", ok_addr),
+        ("error", "127.0.0.1:1".to_string()),
+        ("timeout", silent_addr),
+    ] {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let conn = SrcConn {
+            rx: tokio::sync::Mutex::new(rx),
+            sent: sent.clone(),
+        };
+        let f = Arc::new(Forwarder {
+            upstreams: vec![upstream],
+            rewriter: rw_fn(rw()),
+            timeout: Duration::from_millis(300),
+        });
+        // One place per source: a place not given back drops the next
+        // query, and its answer never comes.
+        let places = Arc::new(dns_server::UdpInflight::new(1, 1));
+        let server = tokio::spawn(dns_server::serve_udp_capped(conn, f, places.clone()));
+        for i in 0..5usize {
+            tx.send((q.clone(), src(Ipv4Addr::new(10, 213, 0, 5))))
+                .unwrap();
+            let s2 = sent.clone();
+            until(what, || s2.lock().unwrap().len() == i + 1).await;
+            let p2 = places.clone();
+            until(what, || p2.in_flight() == 0).await;
+        }
+        drop(tx);
+        let _ = server.await.unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 5, "{what}: answers");
+        assert_eq!((places.in_flight(), places.sources()), (0, 0), "{what}");
+    }
+    // A panicking handler.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let conn = SrcConn {
+        rx: tokio::sync::Mutex::new(rx),
+        sent: Arc::new(Mutex::new(Vec::new())),
+    };
+    let places = Arc::new(dns_server::UdpInflight::new(4, 2));
+    let server = tokio::spawn(dns_server::serve_udp_capped(
+        conn,
+        Arc::new(Boom),
+        places.clone(),
+    ));
+    for _ in 0..10 {
+        tx.send((q.clone(), src(Ipv4Addr::new(10, 213, 0, 5))))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let p2 = places.clone();
+    until("panic", || p2.in_flight() == 0).await;
+    drop(tx);
+    let _ = server.await.unwrap();
+    assert_eq!((places.in_flight(), places.sources()), (0, 0), "panic");
+    drop(silent);
+    h.abort();
+}
+
+/// B-I2: an upstream UDP answer over 4096 bytes isn't read over UDP; the
+/// same upstream is asked over TCP and its answer used.
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_udp_answer_over_4096_retried_over_tcp() {
+    assert_eq!(wg::resolver::client::UDP_READ_CAP, 4096);
+    let (u, t) = bind_both().await;
+    let addr = u.local_addr().unwrap().to_string();
+    let big = |q: &Msg, n: u16| {
+        let mut w = Wire(Vec::new());
+        w.u16(q.hdr.id).u16(0x8180).u16(1).u16(n).u16(0).u16(0);
+        w.name(&q.question[0].name).u16(1).u16(1);
+        for i in 0..n {
+            w.raw(&[0xc0, 0x0c]).u16(1).u16(1).u32(60).u16(4);
+            w.raw(&[203, 0, (i >> 8) as u8, i as u8]);
+        }
+        w.0
+    };
+    let su = tokio::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        while let Ok((n, from)) = u.recv_from(&mut buf).await {
+            let q = Msg::unpack(&buf[..n]).unwrap();
+            let b = big(&q, 300);
+            assert!(b.len() > 4096);
+            let _ = u.send_to(&b, from).await;
+        }
+    });
+    let tcp_used = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let used = tcp_used.clone();
+    let st = tokio::spawn(async move {
+        while let Ok((mut s, _)) = t.accept().await {
+            used.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut l = [0u8; 2];
+            s.read_exact(&mut l).await.unwrap();
+            let mut m = vec![0u8; u16::from_be_bytes(l) as usize];
+            s.read_exact(&mut m).await.unwrap();
+            let q = Msg::unpack(&m).unwrap();
+            let b = big(&q, 300);
+            s.write_all(&(b.len() as u16).to_be_bytes()).await.unwrap();
+            s.write_all(&b).await.unwrap();
+        }
+    });
+    // A query with EDNS 65535 for a name outside the rewrite's domains.
+    let mut w = Wire(Vec::new());
+    w.u16(0x4243).u16(0x0100).u16(1).u16(0).u16(0).u16(1);
+    w.name("big.other.test.").u16(1).u16(1);
+    w.raw(&[0]).u16(41).u16(65535).u32(0).u16(0);
+    let q = Msg::unpack(&w.0).unwrap();
+    let f = Forwarder {
+        upstreams: vec![addr],
+        rewriter: rw_fn(rw()),
+        timeout: Duration::from_secs(2),
+    };
+    let (got, err) = f.exchange(&q).await;
+    assert_eq!(err, None);
+    assert_eq!(got.answer.len(), 300);
+    assert_eq!(tcp_used.load(std::sync::atomic::Ordering::SeqCst), 1);
+    su.abort();
+    st.abort();
+}

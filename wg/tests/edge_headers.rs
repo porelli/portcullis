@@ -354,6 +354,22 @@ async fn deny_side_header_stage_cap_pinned() {
     }
 }
 
+/// The case `name` of accepted/edge_header_pool.json (C-I1: the pin is
+/// what the test replays) with its pool size and header timeout; Go
+/// admits every case.
+fn pool_pin(name: &str) -> (serde_json::Value, usize, Duration) {
+    let (list, c) = vector_files::pin_case("edge_header_pool", name);
+    assert_eq!(c["go"]["outcome"], "admit", "{name}");
+    let want = if list == "cases" { "reject" } else { "admit" };
+    assert_eq!(c["rust"]["outcome"], want, "{name}");
+    if list == "cases" {
+        assert_eq!(c["rust"]["reason"], "slow_header", "{name}");
+    }
+    let pool = c["header_pool"].as_u64().unwrap() as usize;
+    let timeout = Duration::from_millis(c["timeout_ms"].as_u64().unwrap());
+    (c, pool, timeout)
+}
+
 // I1: a flood of header-stage connections from several providers holds
 // at most the pool's permits (so at most that many 4 KiB readers); the
 // rest wait holding no reader, and every one ends slow_header at its
@@ -361,36 +377,52 @@ async fn deny_side_header_stage_cap_pinned() {
 // the reader allocated before (no pool): nothing waits.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_header_flood_never_passes_the_pool() {
-    let mut f = fixture(94, Duration::from_millis(1500)).await;
+    let (c, pool, timeout) = pool_pin("a_header_flood_never_passes_the_pool");
+    let mut f = fixture(pool, timeout).await;
     let tm = f.serve_also("tm", 9002).await;
     let yy = f.serve_also("yy", 9004).await;
     let mut held = Vec::new();
-    for addr in [f.addr, tm, yy] {
-        held.extend(stallers(addr, 40).await);
+    let mut total = 0;
+    for h in c["held"].as_array().unwrap() {
+        let addr = match h[0].as_str().unwrap() {
+            "hs" => f.addr,
+            "tm" => tm,
+            "yy" => yy,
+            p => panic!("{p}"),
+        };
+        let n = h[1].as_u64().unwrap() as usize;
+        held.extend(stallers(addr, n).await);
+        total += n;
     }
+    let (permits, waiting, rejected) = (
+        c["rust"]["permits"].as_u64().unwrap() as usize,
+        c["rust"]["waiting"].as_u64().unwrap() as usize,
+        c["rust"]["rejected"].as_u64().unwrap() as f64,
+    );
     let e = f.edge.clone();
-    soon("120 at the header stage", || {
-        e.header_permits_in_use() + e.header_waiting() == 120
+    soon("all of them at the header stage", || {
+        e.header_permits_in_use() + e.header_waiting() == total
     })
     .await;
     assert_eq!(
         e.header_permits_in_use(),
-        3 + 47,
+        permits,
         "the 3 reserves + every shared"
     );
-    assert_eq!(e.header_waiting(), 70);
+    assert_eq!(e.header_waiting(), waiting);
     // While they wait, never more permits than the pool's.
     let end = Instant::now() + Duration::from_millis(500);
     while Instant::now() < end {
-        assert!(e.header_permits_in_use() <= 50);
+        assert!(e.header_permits_in_use() <= permits);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    let reason = c["rust"]["reason"].as_str().unwrap().to_string();
     soon("every one rejected", || {
         ["hs", "tm", "yy"]
             .iter()
-            .map(|p| rejected_count(&e, p, "slow_header"))
+            .map(|p| rejected_count(&e, p, &reason))
             .sum::<f64>()
-            == 120.0
+            == rejected
     })
     .await;
     drop(held);
@@ -403,12 +435,18 @@ async fn a_header_flood_never_passes_the_pool() {
 // out its timeout.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_provider_holding_nothing_gets_its_header_reserve() {
-    let mut f = fixture(94, Duration::from_millis(2000)).await;
+    let (c, pool, timeout) = pool_pin("a_provider_holding_nothing_gets_its_header_reserve");
+    let mut f = fixture(pool, timeout).await;
     let yy = f.serve_also("yy", 9004).await;
-    let held = stallers(f.addr, 60).await;
+    assert_eq!(c["held"][0][0], "hs");
+    let held = stallers(f.addr, c["held"][0][1].as_u64().unwrap() as usize).await;
+    let (permits, waiting) = (
+        c["rust"]["permits"].as_u64().unwrap() as usize,
+        c["rust"]["waiting"].as_u64().unwrap() as usize,
+    );
     let e = f.edge.clone();
     soon("hs's reserve and every shared permit taken", || {
-        e.header_permits_in_use() == 48 && e.header_waiting() == 12
+        e.header_permits_in_use() == permits && e.header_waiting() == waiting
     })
     .await;
     let start = Instant::now();
@@ -434,8 +472,10 @@ async fn a_provider_holding_nothing_gets_its_header_reserve() {
 // the test hook that holds a permit past its header.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_permit_wait_ends_slow_header_at_the_timeout() {
-    let timeout = Duration::from_millis(800);
-    let f = fixture(1, timeout).await;
+    let (c, pool, timeout) = pool_pin("a_permit_wait_ends_slow_header_at_the_timeout");
+    assert_eq!(c["rust"]["close"], "rst");
+    assert_eq!(c["rust"]["rejected"], 1);
+    let f = fixture(pool, timeout).await;
     f.edge.set_header_hold(Some(Duration::from_secs(3)));
     let e = f.edge.clone();
     let mut a = TcpStream::connect(f.addr).await.unwrap();
@@ -465,8 +505,9 @@ async fn a_permit_wait_ends_slow_header_at_the_timeout() {
 // within its timeout.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_freed_permit_admits_the_waiter() {
-    let f = fixture(1, Duration::from_secs(5)).await;
-    let held = stallers(f.addr, 1).await;
+    let (c, pool, timeout) = pool_pin("a_freed_permit_admits_the_waiter");
+    let f = fixture(pool, timeout).await;
+    let held = stallers(f.addr, c["held"][0][1].as_u64().unwrap() as usize).await;
     let e = f.edge.clone();
     soon("the staller holds the permit", || {
         e.header_permits_in_use() == 1

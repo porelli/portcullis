@@ -31,6 +31,13 @@ const MIN_MSG_SIZE: usize = 512;
 const MAX_MSG_SIZE: usize = 65535;
 /// `headerSize`.
 const HEADER_SIZE: usize = 12;
+/// The largest upstream UDP answer read (final review B-I2, class
+/// `resolver-inflight-cap`): Go reads up to the client's EDNS size (65535),
+/// held per query for the upstream's timeout.
+pub const UDP_READ_CAP: usize = 4096;
+/// An upstream UDP answer longer than [`UDP_READ_CAP`]: the forwarder
+/// asks the same upstream over TCP, as for a truncated answer.
+pub const UDP_OVER_CAP: &str = "dns: udp answer over the read cap";
 
 /// `Client.Net`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +152,11 @@ async fn exchange_udp(
     timeout: Duration,
     ctx: Option<Instant>,
 ) -> Result<Msg, String> {
-    let size = read_size(q);
+    // B-I2: the read buffer is at most UDP_READ_CAP (+1 to see a longer
+    // datagram), whatever EDNS size the client asked for; a longer answer
+    // is retried over TCP (`UDP_OVER_CAP`, forward.rs).
+    let want = read_size(q);
+    let size = want.min(UDP_READ_CAP.saturating_add(1));
     let deadline = later(Instant::now(), timeout, ctx);
     let out = query_bytes(q)?;
     timeout_at(deadline, s.send(&out))
@@ -158,6 +169,9 @@ async fn exchange_udp(
             .await
             .map_err(|_| timeout_err())?
             .map_err(|e| e.to_string())?;
+        if n > UDP_READ_CAP {
+            return Err(UDP_OVER_CAP.to_string());
+        }
         let r = read_msg(buf.get(..n).unwrap_or_default())?;
         // Replies with another id may answer an earlier query.
         if r.hdr.id == q.hdr.id {

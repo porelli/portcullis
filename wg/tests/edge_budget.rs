@@ -17,6 +17,8 @@
 
 #[path = "support/edge.rs"]
 mod support;
+#[path = "support/vectors.rs"]
+mod vector_files;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -253,7 +255,10 @@ async fn a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full()
             ("10.52.0.1", "yy", "kim"),
         ],
     );
-    let mut f = fixture(&doc, 96).await;
+    let (_, pn) = pin("a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full");
+    let (_, pc) = pin("a_provider_past_its_reserve_with_the_shared_slots_full");
+    assert_eq!(slots(&pn), slots(&pc));
+    let mut f = fixture(&doc, slots(&pn)).await;
     let tm = f.serve_also("tm", 9002).await;
     let xp = f.serve_also("xp", 9003).await;
     let yy = f.serve_also("yy", 9004).await;
@@ -275,9 +280,11 @@ async fn a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full()
         }
     }
     assert_eq!(f.edge.splice_slots_in_use(), 51, "3 reserves + 48 shared");
-    cs.push(pings_at(yy, &format!("10.52.0.1:{}", next())).await);
-    refused_at(yy, &format!("10.52.0.1:{}", next())).await;
-    refused_at(f.addr, &format!("100.64.0.9:{}", next())).await;
+    let admitted = strs(&pn["admitted"]);
+    let refused = strs(&pc["refused"]);
+    cs.push(pings_at(yy, &format!("{}:{}", admitted[0], next())).await);
+    refused_at(yy, &format!("{}:{}", refused[0], next())).await;
+    refused_at(f.addr, &format!("{}:{}", refused[1], next())).await;
     assert_eq!(rejected_count(&f.edge, "yy", "busy"), 1.0);
     assert_eq!(rejected_count(&f.edge, "hs", "busy"), 1.0);
     for c in &mut cs {
@@ -335,17 +342,20 @@ async fn a_spent_budget_refuses_busy_until_a_session_ends() {
             ("10.50.0.2", "tm", "dave"),
         ],
     );
-    let mut f = fixture(&doc, 2).await;
+    let (_, pc) = pin("a_spent_budget_refuses_busy_until_a_session_ends");
+    let (_, pn) = pin("the_slot_of_an_ended_session_admits_the_next");
+    let refused = strs(&pc["refused"]);
+    let mut f = fixture(&doc, slots(&pc)).await;
     let tm = f.serve_also("tm", 9002).await;
     let a = pings_at(f.addr, "100.64.0.7:40000").await;
-    refused_at(f.addr, "100.64.0.9:40001").await;
+    refused_at(f.addr, &refused[0]).await;
     let c = pings_at(tm, "10.50.0.1:40002").await;
-    refused_at(tm, "10.50.0.2:40003").await;
+    refused_at(tm, &refused[1]).await;
     assert_eq!(rejected_count(&f.edge, "hs", "busy"), 1.0);
     assert_eq!(rejected_count(&f.edge, "tm", "busy"), 1.0);
     drop(a);
-    slots_soon(&f.edge, 1).await;
-    let b = pings_at(f.addr, "100.64.0.9:40004").await;
+    slots_soon(&f.edge, slots(&pn) - 1).await;
+    let b = pings_at(f.addr, &strs(&pn["admitted"])[0]).await;
     no_closes(&f.edge, &["hs", "tm"]);
     drop((b, c));
     all_returned(&f.edge).await;
@@ -391,8 +401,38 @@ async fn the_built_in_path_refuses_busy_without_a_slot() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_budget_without_slots_refuses_every_session() {
     let _one = one_at_a_time().await;
-    let f = fixture(&three_devices(), 0).await;
-    refused_at(f.addr, "100.64.0.7:40000").await;
-    assert_eq!(f.rejected("busy"), 1.0);
+    let (_, c) = pin("a_budget_without_slots_refuses_every_session");
+    let f = fixture(&three_devices(), slots(&c)).await;
+    for src in strs(&c["refused"]) {
+        refused_at(f.addr, &src).await;
+    }
+    assert_eq!(f.rejected(c["rust"]["reason"].as_str().unwrap()), 1.0);
     all_returned(&f.edge).await;
+}
+
+/// The case `name` of accepted/edge_session_buffers.json (C-I1: the pin
+/// is what the test replays): Go admits each, Rust refuses `cases`
+/// busy with a plain close (what `refused_at` asserts).
+fn pin(name: &str) -> (&'static str, serde_json::Value) {
+    let (list, c) = vector_files::pin_case("edge_session_buffers", name);
+    assert_eq!(c["go"]["outcome"], "admit", "{name}");
+    if list == "cases" {
+        assert_eq!(c["rust"]["reason"], "busy", "{name}");
+        assert_eq!(c["rust"]["close"], "fin", "{name}");
+    } else {
+        assert_eq!(c["rust"]["outcome"], "admit", "{name}");
+    }
+    (list, c)
+}
+
+fn slots(c: &serde_json::Value) -> usize {
+    c["slots"].as_u64().unwrap() as usize
+}
+
+fn strs(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
 }

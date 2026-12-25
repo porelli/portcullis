@@ -260,10 +260,120 @@ async fn drain(mut set: JoinSet<()>) {
     while set.join_next().await.is_some() {}
 }
 
+/// UDP queries served at once (final review B-I2, deny-side class
+/// `resolver-inflight-cap`): Go spawns a goroutine per datagram without
+/// bound; past this a datagram is dropped unread (no answer, a lost
+/// packet to the client).
+pub const UDP_INFLIGHT: usize = 256;
+/// UDP queries at once from one source address (its IP), within
+/// [`UDP_INFLIGHT`]: one client can't take every place.
+pub const UDP_INFLIGHT_PER_SOURCE: usize = 32;
+
+#[derive(Debug, Default)]
+struct InflightState {
+    total: usize,
+    by_source: std::collections::HashMap<std::net::IpAddr, usize>,
+}
+
+/// The UDP queries in flight: [`UDP_INFLIGHT`] in all,
+/// [`UDP_INFLIGHT_PER_SOURCE`] per source address. A place is an RAII
+/// [`InflightPermit`], given back when the query's task ends on any path
+/// (answered, upstream error or timeout, a panic, an abort).
+#[derive(Debug)]
+pub struct UdpInflight {
+    state: std::sync::Mutex<InflightState>,
+    total: usize,
+    per_source: usize,
+}
+
+impl Default for UdpInflight {
+    fn default() -> UdpInflight {
+        UdpInflight::new(UDP_INFLIGHT, UDP_INFLIGHT_PER_SOURCE)
+    }
+}
+
+impl UdpInflight {
+    /// Other sizes (tests).
+    pub fn new(total: usize, per_source: usize) -> UdpInflight {
+        UdpInflight {
+            state: std::sync::Mutex::new(InflightState::default()),
+            total,
+            per_source,
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, InflightState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A place for a query from `src`, or None (drop the datagram).
+    pub fn try_take(self: &Arc<Self>, src: std::net::IpAddr) -> Option<InflightPermit> {
+        let mut s = self.state();
+        let mine = s.by_source.get(&src).copied().unwrap_or(0);
+        if s.total >= self.total || mine >= self.per_source {
+            return None;
+        }
+        s.total = s.total.saturating_add(1);
+        s.by_source.insert(src, mine.saturating_add(1));
+        Some(InflightPermit {
+            of: self.clone(),
+            src,
+        })
+    }
+
+    /// The queries in flight now.
+    pub fn in_flight(&self) -> usize {
+        self.state().total
+    }
+
+    /// The source addresses holding places now.
+    pub fn sources(&self) -> usize {
+        self.state().by_source.len()
+    }
+}
+
+/// One UDP query's place (see [`UdpInflight`]).
+#[derive(Debug)]
+pub struct InflightPermit {
+    of: Arc<UdpInflight>,
+    src: std::net::IpAddr,
+}
+
+impl Drop for InflightPermit {
+    fn drop(&mut self) {
+        let mut s = self.of.state();
+        s.total = s.total.saturating_sub(1);
+        let left = s
+            .by_source
+            .get(&self.src)
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(1);
+        if left == 0 {
+            s.by_source.remove(&self.src);
+        } else {
+            s.by_source.insert(self.src, left);
+        }
+    }
+}
+
 /// `serveUDP` until the port fails (its error), after the datagrams in
 /// flight are answered (Go's `wg.Wait()`). Dropping the future aborts
-/// them instead.
+/// them instead. At most [`UDP_INFLIGHT`] queries at once
+/// ([`UDP_INFLIGHT_PER_SOURCE`] per source address); past that a datagram
+/// is dropped.
 pub async fn serve_udp<P: PacketConn, H: Handler>(conn: P, handler: Arc<H>) -> io::Error {
+    serve_udp_capped(conn, handler, Arc::new(UdpInflight::default())).await
+}
+
+/// [`serve_udp`] within `inflight`.
+pub async fn serve_udp_capped<P: PacketConn, H: Handler>(
+    conn: P,
+    handler: Arc<H>,
+    inflight: Arc<UdpInflight>,
+) -> io::Error {
     let conn = Arc::new(conn);
     let mut buf = vec![0u8; UDP_SIZE];
     let mut tasks = JoinSet::new();
@@ -280,9 +390,13 @@ pub async fn serve_udp<P: PacketConn, H: Handler>(conn: P, handler: Arc<H>) -> i
         let Some(m) = buf.get(..n).filter(|m| m.len() >= HEADER_SIZE) else {
             continue;
         };
+        let Some(place) = inflight.try_take(from.ip()) else {
+            continue;
+        };
         let m = m.to_vec();
         let (c, h) = (conn.clone(), handler.clone());
         tasks.spawn(async move {
+            let _place = place;
             if let Some(b) = handle(&m, &*h, true).await {
                 let _ = c.send_to(&b, from).await;
             }

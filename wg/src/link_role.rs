@@ -36,6 +36,7 @@ use zeroize::Zeroizing;
 use crate::config::Config;
 use crate::goport::prom::{Collector, ConstMetric, Desc, Gathered, Gatherer};
 use crate::governor::Governor;
+use crate::link::agent::gather::ScrapeGate;
 use crate::link::agent::{AgentGatherer, AGENT_TIMEOUT};
 use crate::link::{Link, MTU};
 use crate::linkdoc::{self, Doc};
@@ -369,6 +370,7 @@ fn start_registered(
         key_file: cfg.tls_key.clone(),
         ca_file: cfg.ca_file.clone(),
         timeout: AGENT_TIMEOUT,
+        gate: ScrapeGate::new(gov.clone()),
     });
     *reg.peers.cur.lock().unwrap_or_else(PoisonError::into_inner) = Some(link.peer_collector());
     *reg.agent.cur.lock().unwrap_or_else(PoisonError::into_inner) = Some(gatherer.clone());

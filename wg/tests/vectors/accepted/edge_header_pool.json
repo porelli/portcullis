@@ -1,0 +1,44 @@
+{
+  "class": "edge-header-pool",
+  "rule": "Task 10 fix round 4, I1 (\"Edge memory\"): a gateway connection that passed Go's accept-stage checks when the header readers' pool (header_pool permits of 4096 bytes, a reserve of min(8, header_pool / 94) per edge provider, the rest shared) has no permit for it waits for one holding no reader (FIFO), inside the same deadline as Go's header read. No permit by the deadline: rejected slow_header (Go's label, counted rejected{provider,slow_header}), an RST as Go's slow_header; nothing reaches Traefik. Go allocates its 4096-byte reader at once and reads the header (bounded only by the provider cap). Each case is one test of tests/edge_headers.rs (test), which reads header_pool, the header timeout (timeout_ms), the stallers per provider (held) and the pinned counts from here. not_refused: a provider holding nothing gets its reserve at once while another floods the pool; a freed permit admits the waiter.",
+  "cases": [
+    {
+      "name": "a_header_flood_never_passes_the_pool",
+      "test": "tests/edge_headers.rs::a_header_flood_never_passes_the_pool",
+      "header_pool": 94,
+      "timeout_ms": 1500,
+      "held": [["hs", 40], ["tm", 40], ["yy", 40]],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "slow_header", "permits": 50, "waiting": 70, "rejected": 120}
+    },
+    {
+      "name": "a_permit_wait_ends_slow_header_at_the_timeout",
+      "test": "tests/edge_headers.rs::a_permit_wait_ends_slow_header_at_the_timeout",
+      "header_pool": 1,
+      "timeout_ms": 800,
+      "held": [["hs", 1]],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "reject", "reason": "slow_header", "close": "rst", "rejected": 1}
+    }
+  ],
+  "not_refused": [
+    {
+      "name": "a_provider_holding_nothing_gets_its_header_reserve",
+      "test": "tests/edge_headers.rs::a_provider_holding_nothing_gets_its_header_reserve",
+      "header_pool": 94,
+      "timeout_ms": 2000,
+      "held": [["hs", 60]],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit", "permits": 48, "waiting": 12}
+    },
+    {
+      "name": "a_freed_permit_admits_the_waiter",
+      "test": "tests/edge_headers.rs::a_freed_permit_admits_the_waiter",
+      "header_pool": 1,
+      "timeout_ms": 5000,
+      "held": [["hs", 1]],
+      "go": {"outcome": "admit"},
+      "rust": {"outcome": "admit"}
+    }
+  ]
+}

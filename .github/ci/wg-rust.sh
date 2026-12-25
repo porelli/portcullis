@@ -19,7 +19,9 @@
 #              (the fuzzing itself: CI wg-fuzz).
 #   crate      fmt, clippy, tests of wg; vectors_manifest (every .json.gz
 #              decompresses to its MANIFEST.json sha256 / length) and
-#              vectors_budget (tests/vectors ≤ 25 MiB, spec D21) must run.
+#              vectors_budget (tests/vectors ≤ 25 MiB, spec D21) and
+#              deny_side_classes_pinned (every PORTING.md deny-side class
+#              has its accepted/ pin and README row, both ways) must run.
 #   scripts    rust-toolchains-match.sh, gocompat-copies.sh,
 #              porting-go-tests.sh --strict wg (every Go test mapped, no
 #              TODO / PARTIAL row).
@@ -51,7 +53,7 @@ case "$stage" in
     bash "$ci/rust-hardening.sh" seeds wg
     ;;
   crate)
-    RUST_CHECK_REQUIRE_TESTS="vectors_manifest vectors_budget" \
+    RUST_CHECK_REQUIRE_TESTS="vectors_manifest vectors_budget deny_side_classes_pinned" \
       bash "$ci/rust-crate-check.sh" wg
     ;;
   scripts)

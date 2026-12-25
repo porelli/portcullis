@@ -1206,7 +1206,11 @@ accepts, controller ruling) are listed here as each task records them.
 - **`keypair-public-key`** (Task 7, D23): Go's `PublicKeyOf` panics on a
   low-order X25519 result; Rust returns `KeyError` ("wg keypair: deriving
   the public key failed", exit 1). Unreachable with a clamped key (the
-  base point has prime order); no vector.
+  base point has prime order; X25519 clamps every key), so no input is
+  refused. Pinned (final review C-I1):
+  `tests/vectors/accepted/keypair_public_key.json` (no refused case; 4
+  `not_refused` scalars with Go's public keys), replayed by
+  `tests/cli.rs::deny_side_keypair_public_key_pinned`.
 
 Task 16 (agent metrics). Each class only makes Rust scrape fewer agents
 or read fewer families than Go: `agent_tls_vectors` fails on any case
@@ -1240,8 +1244,9 @@ answers; a stale pin fails).
   `expfmt::PANIC` as an error and refuses that agent's scrape.
   `expfmt_parse_vectors` requires Rust's `PANIC` exactly where Go
   panics (`corpus 56`, `corpus 57`; not pinned: both answers are "P");
-  `tests/agent.rs::parser_panic_body_refused` scrapes one. See "Go-side
-  notes".
+  `tests/agent.rs::parser_panic_body_refused` scrapes one, read from its
+  pin `tests/vectors/accepted/agent_parser_panic.json` (final review
+  C-I1). See "Go-side notes".
 - **`agent-http-head-1mib`** (Task 16).
   - *Input:* an agent response whose head (status line and headers,
     1xx responses included) is over 1 MiB.
@@ -1278,8 +1283,10 @@ answers; a stale pin fails).
     runtime}`, `portcullis_agent_container_unhealthy{app,service}`) and
     the link adds `server`, so 128 is far above any real series.
   - *Pinned:* no oracle case has more than 128 labels (every case's
-    outcome is Go's); `tests/agent.rs::agent_label_cap_128` and the
-    `agent_body` fuzz seeds (128 pass, 129 refused).
+    outcome is Go's); `tests/vectors/accepted/agent_labels_128.json` (129
+    pairs, with and without a quantile; `not_refused`: 128), replayed by
+    `tests/agent.rs::agent_label_cap_128`, and the `agent_body` fuzz seeds
+    (128 pass, 129 refused).
 - **`agent-tls-eku-any`** (Task 16): a server leaf or intermediate whose
   only EKU is anyExtendedKeyUsage. Go's `Verify` counts it as
   serverAuth; webpki needs serverAuth, so the handshake fails. *Pinned:*
@@ -1396,7 +1403,9 @@ Task 10 (the edge):
     back or closed for memory (no wait, no yield, no eviction), so every
     `pressure` close is Go's `relieve`'s. Fix round 2's
     `edge-buffer-pressure` class (closes for buffers) is gone.
-  - *Pinned:* `tests/edge_budget.rs`
+  - *Pinned:* `tests/vectors/accepted/edge_session_buffers.json` (final
+    review C-I1: the slots, sources and answers the tests below read),
+    `tests/edge_budget.rs`
     (`a_spent_budget_refuses_busy_until_a_session_ends`,
     `a_budget_without_slots_refuses_every_session`,
     `a_provider_holding_nothing_is_admitted_when_the_shared_slots_are_full`),
@@ -1432,7 +1441,9 @@ Task 10 (the edge):
     instant to its slot) or more than 47 providers hold permits (the hard
     bound). A provider holding fewer than 8 header-stage connections is
     never made to wait (its reserve), however others flood the pool.
-  - *Pinned:* `tests/edge_headers.rs`
+  - *Pinned:* `tests/vectors/accepted/edge_header_pool.json` (final
+    review C-I1: the pool sizes, timeouts, stallers and counts the tests
+    below read), `tests/edge_headers.rs`
     (`a_header_flood_never_passes_the_pool`,
     `a_provider_holding_nothing_gets_its_header_reserve`,
     `a_permit_wait_ends_slow_header_at_the_timeout` — through the test
@@ -1621,6 +1632,69 @@ Task 10 (the edge):
     `tests/governor.rs` (`deny_side_process_memory_budget_pinned`;
     `the_pin_holds_the_governor_constants` fails on a stale pin) and
     `tests/link.rs::governor_charges_each_stream_and_refuses_as_dial`.
+- **`agent-scrape-memory`** (final review B-I1, controller ruling
+  2026-12-24).
+  - *Input:* an agent scrape while the governor has no room for its
+    charge (role link): `MAX_AGENT_BODY` (4 MiB) before the dial, then
+    `AGENT_PARSE_BOUND` (48 MiB, `tests/agent_alloc.rs`'s measured
+    `BOUND`) before the parse.
+  - *Go:* scrapes every ready peer at once, each body up to 4 MiB plus a
+    parse of up to ~32-48 MiB, all uncharged; two Prometheus jobs gather
+    at once.
+  - *Rust:* one gather in flight (a concurrent `/metrics` waits for it and
+    gets its families: no observable change), at most 2 scrapes at once
+    (`MAX_AGENT_SCRAPES`; a scrape's timeout starts once it has a place),
+    one parse at a time; a refused charge fails that agent's scrape for
+    this gather: `wg_link_agent_scrape_ok{server} 0` (refused before the
+    dial: no connection, no body read). After the parse the charge shrinks
+    to the parsed families' estimated size (`families_bytes`) and is held
+    until the merge. The charges travel in the parse's blocking task, so
+    they come back when it ends on every path (success, error, timeout,
+    a panic in the parser).
+  - *Why:* fail closed on memory under the 128 MiB limit. Ruling on the
+    split charge (the fixer's, within B-I1): two whole charges (2 × 52
+    MiB) never fit the link floor + pool (8 + 62.375 MiB), so charging the
+    whole 52 MiB before each scrape would refuse every second agent of a
+    gather; the body charge first and the parse's after, one parse at a
+    time, keeps every byte charged before it is used and lets two scrapes
+    (56 MiB) run.
+  - *Pinned:* `tests/vectors/accepted/agent_scrape_memory.json` (2
+    refused cases: the body charge refused, no dial; the parse charge
+    refused after the body; `not_refused`: two bodies and one parse fit),
+    replayed by `tests/agent.rs::deny_side_agent_scrape_memory_pinned`;
+    `scrape_charges_held_and_refunded_on_every_path` (at most 2 × 4 MiB
+    charged while four hanging agents are scraped in two waves, 0 after a
+    success, a failed handshake, a parser panic through the test hook
+    `gather::set_parse_panic`, timeouts) and
+    `concurrent_gathers_share_one_flight`.
+- **`resolver-inflight-cap`** (final review B-I2, controller ruling
+  2026-12-24).
+  - *Input:* a UDP query to the people resolver while 256 queries are in
+    flight (`UDP_INFLIGHT`), or 32 from its source address
+    (`UDP_INFLIGHT_PER_SOURCE`, by IP); and an upstream UDP answer over
+    4096 bytes (`UDP_READ_CAP`).
+  - *Go:* a goroutine per datagram without bound, each holding a host UDP
+    socket and a read buffer of the client's EDNS size (up to 65535) for
+    the upstream's timeout (6-10 s); the upstream's UDP answer is read
+    whole.
+  - *Rust:* past either cap the datagram is dropped unread (no answer, a
+    lost packet to the client); the place (`InflightPermit`) comes back
+    when the query's task ends on any path. The upstream read buffer is
+    at most 4096 bytes (+1 to see a longer one): a longer UDP answer is
+    asked again of the same upstream over TCP, the existing truncation
+    retry (`client::UDP_OVER_CAP`); the answer is the same when the
+    upstream speaks TCP, SERVFAIL where it doesn't (Go answers from the
+    UDP read): the same class.
+  - *Why:* bounds the resolver's memory, sockets and tasks per client
+    and in all.
+  - *Pinned:* `tests/vectors/accepted/resolver_inflight_cap.json` (2
+    refused cases: one source past 32, every source past 256;
+    `not_refused`: a second source while the first is capped, one source
+    at 32), replayed by
+    `tests/resolver.rs::deny_side_resolver_inflight_cap_pinned`;
+    `inflight_places_back_on_every_path` (answer, upstream error, upstream
+    timeout, a panicking handler) and
+    `upstream_udp_answer_over_4096_retried_over_tcp`.
 
 Not tightened (controller ruling 2026-12-23, Go already refuses or the
 ruling says keep): two link.json peers whose keys decode to the same 32
