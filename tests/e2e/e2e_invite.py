@@ -42,8 +42,8 @@ Chromium and WebKit at 390 and 1440 px, dark and light: the link's landing
 and an unknown token (/invite/ + 43 x, a 404) as invite-404. The Chromium
 contexts always verify certificates; the WebKit ones ignore certificate
 errors only with E2E_IGNORE_HTTPS_ERRORS=1 (as e2e_gate_pages.py does).
-Then 30 /invite/_assets/ GETs back to back (six of each file) must all
-answer 200: the files are on the general rate limit, not rate-limit-auth.
+Then 60 /invite/_assets/ GETs back to back (twelve of each file) must all
+answer 200, in under 4 s: the files are on the general rate limit, not rate-limit-auth.
 
 Every run records each request's URL and headers in memory only (no trace,
 no HAR) and asserts that every /invite/_assets/ request carries no Referer,
@@ -486,24 +486,31 @@ def pages(pw) -> None:
     asset_burst(pw)
 
 
-# enroll/src/assets.rs ASSETS (k8s_parity.py holds the routers to that list).
-ASSET_NAMES = ("portcullis-tokens.css", "portcullis-base.css", "fonts/portcullis-fonts.css",
-               "fonts/inter-latin-wght-normal.woff2", "fonts/jetbrains-mono-latin-wght-normal.woff2")
+# enroll/src/assets.rs ASSETS, read from the checkout (k8s_parity.py holds
+# the routers to the same list).
+_ASSETS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "enroll", "src", "assets.rs")
+with open(_ASSETS_RS) as _f:
+    ASSET_NAMES = tuple(re.findall(r'name: "([^"]+)"', _f.read()))
 
 
 def asset_burst(pw) -> None:
     """The asset files are on the general rate limit (enroll-invite-assets,
     rate-limit@file 50/s burst 100), not enroll-invite's rate-limit-auth
-    (burst 20): 30 back-to-back GETs, six of each file (a person reloading
-    the page five times in a second), all answer 200. Only asset paths: no
+    (burst 20, 10/s): 60 back-to-back GETs, twelve of each file, all
+    answer 200; and they take under 4 s, so the same burst through
+    rate-limit-auth would have run out (20 + 10/s × 4 s = 60). Only asset paths: no
     page request, so enroll's own per-address limiter is never touched."""
     b = pw.chromium.launch()
     try:
         req = b.new_context().request
-        got = [req.get(f"{ENROLL}/invite/_assets/{n}", max_redirects=0).status for _ in range(6) for n in ASSET_NAMES]
+        expect(len(ASSET_NAMES) == 5, f"asset burst: enroll/src/assets.rs lists {len(ASSET_NAMES)} files, want 5")
+        t0 = time.monotonic()
+        got = [req.get(f"{ENROLL}/invite/_assets/{n}", max_redirects=0).status for _ in range(12) for n in ASSET_NAMES]
+        took = time.monotonic() - t0
         bad = [s for s in got if s != 200]
         expect(not bad, f"asset burst: {len(got)} /invite/_assets/ GETs in a row, all 200 (the general rate limit)"
                + (f" ({len(bad)} answered {sorted(set(bad))})" if bad else ""))
+        expect(took < 4.0, f"asset burst: {len(got)} GETs in {took:.1f} s, under 4 s (else the burst proves nothing)")
     except PWError as e:
         expect(False, f"asset burst: {type(e).__name__}: {str(e)[:300]}")
     finally:

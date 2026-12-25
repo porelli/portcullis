@@ -4,8 +4,9 @@ image, uid/gid and groups, capabilities, read-only root, memory, environment
 keys, mount targets (every one of the 53 project binds a ConfigMap / Secret
 mount), probes (Task 4's mapping, K17), network labels; then every core
 router's entrypoints for vpn mode apps|admin|server, its rule, priority,
-middlewares and service; enroll's five static files the only enroll.<domain>
-paths off rate-limit-auth (both sides, against enroll/src/assets.rs); the entrypoint middlewares; the Traefik CRD bundle
+middlewares and service; enroll's five static files the only
+enroll.<domain> paths off rate-limit-auth (both sides, against
+enroll/src/assets.rs); the entrypoint middlewares; the Traefik CRD bundle
 at the compose Traefik version (K14); the published documents (contract §4:
 "ha: every reader mounts its published documents through a projected
 volume, never subPath", in every render). Reviewed differences live in
