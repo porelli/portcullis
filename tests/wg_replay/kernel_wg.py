@@ -428,8 +428,11 @@ def probe_tcp(host, ports, src=None, timeout=2.0, width=512):
 
 def probe_udp(host, ports, src=None):
     """Per port: unreachable (ICMP), reply or silent; four at a time,
-    paced (ICMP errors are rate-limited on both stacks' paths)."""
-    res = {"unreachable": [], "reply": [], "silent": []}
+    paced (ICMP errors are rate-limited on both stacks' paths). no_route:
+    the client's own kernel had no route (outside its AllowedIPs, e.g. the
+    link address from a people client in the runner's netns): nothing was
+    sent, so the same on both sides."""
+    res = {"unreachable": [], "reply": [], "silent": [], "no_route": []}
     fam = _family(host)
     for i in range(0, len(ports), 4):
         socks = []
@@ -437,7 +440,12 @@ def probe_udp(host, ports, src=None):
             s = socket.socket(fam, socket.SOCK_DGRAM)
             if src:
                 s.bind((src, 0))
-            s.connect((host, p))
+            try:
+                s.connect((host, p))
+            except OSError:
+                s.close()
+                res["no_route"].append(p)
+                continue
             try:
                 s.send(b"\0")
             except OSError:
@@ -468,7 +476,8 @@ def _csum(b):
 
 
 def probe_icmp(host, src=None, wait=1.5):
-    """An echo request (IPv4): echo (a reply from host) or silent."""
+    """An echo request (IPv4): echo (a reply from host), silent, or
+    no_route (the client's kernel had no route: nothing sent)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
     if src:
         s.bind((src, 0))
@@ -476,7 +485,11 @@ def probe_icmp(host, src=None, wait=1.5):
     body = b"wg-replay-echo"
     hdr = struct.pack("!BBHHH", 8, 0, 0, ident, 1)
     pkt = struct.pack("!BBHHH", 8, 0, _csum(hdr + body), ident, 1) + body
-    s.sendto(pkt, (host, 0))
+    try:
+        s.sendto(pkt, (host, 0))
+    except OSError:
+        s.close()
+        return "no_route"
     deadline = time.monotonic() + wait
     try:
         while True:

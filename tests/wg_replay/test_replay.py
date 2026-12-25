@@ -263,6 +263,36 @@ class Shapes(unittest.TestCase):
         self.assertEqual(kw.pattern(n), hashlib.sha256(b"".join(kw.pattern_chunks(n))).hexdigest())
         self.assertEqual(kw.summarize(b"ab"), {"recv": "6162"})
 
+    def test_no_route_is_recorded_and_allows_nothing(self):
+        """CI run 51723623280: the netns client has no route to the link
+        address, connect() raised ENETUNREACH and broke the run."""
+        class NoRoute:
+            def __init__(self, *a):
+                pass
+
+            def bind(self, a):
+                pass
+
+            def connect(self, a):
+                raise OSError(101, "Network is unreachable")
+
+            def sendto(self, b, a):
+                raise OSError(101, "Network is unreachable")
+
+            def close(self):
+                pass
+
+        real, real_sleep = kw.socket.socket, kw.time.sleep
+        kw.socket.socket, kw.time.sleep = NoRoute, lambda s: None
+        try:
+            u = kw.probe_udp("10.214.0.1", [53, 9], "10.213.0.6")
+            i = kw.probe_icmp("10.214.0.1", "10.213.0.6")
+        finally:
+            kw.socket.socket, kw.time.sleep = real, real_sleep
+        self.assertEqual(u, {"unreachable": [], "reply": [], "silent": [], "no_route": [53, 9]})
+        self.assertEqual(i, "no_route")
+        self.assertEqual(R.allows({"do": "probe", "outcome": {"udp": u, "icmp": i}}), set())
+
 
 class Cases(unittest.TestCase):
     def test_cases_valid(self):
