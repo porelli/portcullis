@@ -1321,6 +1321,9 @@ mod linux {
         }
     }
 
+    /// generators.MIN_KEY_DER.
+    const MIN_KEY_DER: usize = 32;
+
     /// generators.tls_key_secrets over every `*.key` of dir: each PEM
     /// block's DER, its OCTET STRINGs of 16 bytes or more (PKCS#8's SEC1
     /// key, the raw scalar), in every secret form.
@@ -1337,12 +1340,17 @@ mod linux {
             let text = std::fs::read(&p).unwrap_or_default();
             let mut rest: &[u8] = &text;
             while let Some((b, r)) = gocompat::pem::decode(rest) {
+                rest = r;
+                // generators.MIN_KEY_DER: only a DER SEQUENCE of a key's
+                // size is a key (a fixture's placeholder isn't).
+                if b.bytes.len() < MIN_KEY_DER || b.bytes.first() != Some(&0x30) {
+                    continue;
+                }
                 let mut parts = vec![b.bytes.clone()];
                 der_octets(&b.bytes, &mut parts);
                 for s in parts.iter().filter(|s| s.len() >= 16) {
                     out.extend(secret_forms(s));
                 }
-                rest = r;
             }
         }
         out
@@ -1382,8 +1390,18 @@ mod linux {
             ),
         )
         .unwrap();
+        // A fixture's placeholder block ("fake") is no key: no form of it.
+        std::fs::write(
+            dir.join("w2.key"),
+            "-----BEGIN X-----\nZmFrZQ==\n-----END X-----\n",
+        )
+        .unwrap();
         let tls = key_der_forms(&dir);
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !hit(b"fake_edge 66616b65", &tls),
+            "a placeholder block is no key"
+        );
         assert!(hit(hex::encode(&sec1).as_bytes(), &tls), "the DER in hex");
         assert!(hit(hex::encode(&d).as_bytes(), &tls), "the scalar in hex");
         assert!(hit(&d, &tls), "the raw scalar");
