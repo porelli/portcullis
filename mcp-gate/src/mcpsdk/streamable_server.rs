@@ -140,7 +140,7 @@ fn accepts(values: &[Vec<u8>]) -> (bool, bool) {
 }
 
 /// `baseMediaType`.
-fn base_media_type(v: &[u8]) -> Vec<u8> {
+pub(crate) fn base_media_type(v: &[u8]) -> Vec<u8> {
     match form::parse_media_type(v) {
         (m, None) => m,
         _ => Vec::new(),

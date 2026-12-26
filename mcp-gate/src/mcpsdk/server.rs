@@ -168,7 +168,7 @@ impl RpcError {
     }
 
     /// `fmt.Errorf("%w: …", jsonrpc2.ErrNotHandled)`.
-    fn not_handled(rest: &str) -> RpcError {
+    pub(crate) fn not_handled(rest: &str) -> RpcError {
         RpcError {
             not_handled: true,
             ..RpcError::plain(format!("JSON RPC not handled: {rest}"))
@@ -186,7 +186,7 @@ impl RpcError {
     }
 
     /// `withInternalErrorCode`.
-    fn with_internal_code(self) -> RpcError {
+    pub(crate) fn with_internal_code(self) -> RpcError {
         if self.wire || self.not_handled {
             return self;
         }
@@ -1317,7 +1317,7 @@ const SUBSCHEMA_MAP_KEYWORDS: &[&str] = &[
 /// `validateParamHeaderAnnotations` (streamable_headers.go:312). Whether
 /// it refuses doesn't depend on Go's map order; which text it picks
 /// does (D3): here the first in key order.
-fn validate_param_header_annotations(schema: &Value) -> Result<(), String> {
+pub(crate) fn validate_param_header_annotations(schema: &Value) -> Result<(), String> {
     if let Value::Object(m) = schema {
         if m.contains_key("x-mcp-header") {
             return Err("x-mcp-header cannot be applied to the schema root".to_string());
@@ -2334,8 +2334,8 @@ fn validate_request_meta(is_call: bool, params: Option<&[u8]>) -> Result<Validat
     })
 }
 
-const NOTIFICATION: u8 = 1;
-const MISSING_PARAMS_OK: u8 = 2;
+pub(crate) const NOTIFICATION: u8 = 1;
+pub(crate) const MISSING_PARAMS_OK: u8 = 2;
 
 /// `serverMethodInfos`' flags.
 fn method_flags(method: &str) -> Option<u8> {
@@ -2391,7 +2391,7 @@ pub fn check_request(method: &str, is_call: bool, params: Option<&[u8]>) -> Resu
 
 /// `newMethodInfo`'s `unmarshalParams`: segmentio into `*P`; `null`
 /// leaves the pointer nil.
-fn decode_into<T: GoDecode + Default>(
+pub(crate) fn decode_into<T: GoDecode + Default>(
     raw: Option<&[u8]>,
     flags: u8,
     go_type: &str,

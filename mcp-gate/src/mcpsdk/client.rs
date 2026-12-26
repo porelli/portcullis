@@ -1,0 +1,2149 @@
+//! go-sdk v1.9.1's client (`mcp/client.go`, the client half of
+//! `mcp/shared.go` / `mcp/transport.go`, `mcp/cache.go`) over its
+//! `internal/jsonrpc2` connection (`conn.go`), as the gate uses it: the
+//! bridge's client to a companion and the people client to the Hub.
+//!
+//! - [`Client::connect`]: for 2026-07-28 `server/discover` (at most twice:
+//!   a -32022 with `data.supported` renegotiates), falling back to
+//!   `initialize` 2025-11-25 on any other outcome; then `initialize`
+//!   (no version header), the version check, `notifications/initialized`.
+//!   On 2026-07-28 with a tool list-changed handler and a server that
+//!   offers it, `subscriptions/listen` runs until [`ClientSession::close`].
+//! - The calls: every one through jsonrpc2's `Call` / `Await` and
+//!   transport.go's `call` (`calling "<m>": …`, `connection closed:
+//!   calling "<m>": …`, the caller's context error with
+//!   `notifications/cancelled` sent off its path). Results are decoded
+//!   as go-sdk's `Await` decodes them: `internal/json` (segmentio, exact
+//!   keys) for plain structs, the types' own `UnmarshalJSON` otherwise
+//!   ([`super::protocol::SdkResult`]). They are passed through as
+//!   decoded: multi round-trip is off, an `inputRequests` result is the
+//!   caller's (Tasks 17 / 18).
+//! - 2026-07-28: the request `_meta` on every call, the list / read
+//!   caches (`cache.go`; the tools cache is go-sdk's unbounded `put`, the
+//!   others `putCacheable`, 512 entries), invalid tools dropped from
+//!   `tools/list`, the `Mcp-Param-*` headers from the cached tool and one
+//!   retry after -32020 with a refreshed tool whose bindings differ.
+//! - Requests from the server (`clientMethodInfos`): `ping`,
+//!   `elicitation/create` (the form / URL checks, `validateElicitSchema`,
+//!   the handler, the answer's schema check: [`super::elicit_schema`]),
+//!   `roots/list` and `sampling/createMessage` refused as go-sdk refuses
+//!   them without roots / a sampling handler, the receiving
+//!   [`ClientOptions::middleware`] first (the gate's decline);
+//!   notifications invalidate the caches and call
+//!   [`ClientOptions::on_tool_list_changed`]. `completion/complete` is
+//!   refused (-32601): go-sdk sends it back to the server (PORTING
+//!   reviewed exception, deny side).
+//!
+//! go-sdk's logger is a discard logger here (the gate passes none), so
+//! nothing is logged; [`ClientError::log_text`] is the text a caller logs
+//! (E10: no decoder text, upstream fragments clipped).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+use std::time::Duration;
+
+use gocompat::http::server::Ctx as CancelCtx;
+use gocompat::json::{self, DecodeError, Encoder, GoDecode, GoEncode, GoMap, RawMessage, Value};
+use gocompat::strconv;
+use tokio::sync::{oneshot, Mutex};
+use tokio::time::Instant;
+
+use super::elicit_schema;
+use super::jsonrpc::{self, Id, Message, WireError};
+use super::protocol::{
+    self, sdk_unmarshal, CallToolResult, ElicitParams, ElicitResult, GetPromptResult, GoAny,
+    Implementation, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
+    ListResourcesResult, ListToolsResult, Meta, ReadResourceResult, SdkResult, ServerCapabilities,
+    Tool,
+};
+use super::server::{
+    self, BoxFuture, RpcError, CODE_CONN_CLOSING, CODE_HEADER_MISMATCH, CODE_INVALID_PARAMS,
+    CODE_REJECTED, CODE_UNSUPPORTED_PROTOCOL_VERSION, META_KEY_CLIENT_CAPABILITIES,
+    META_KEY_CLIENT_INFO, META_KEY_PROTOCOL_VERSION, META_KEY_SERVER_INFO, MISSING_PARAMS_OK,
+    NOTIFICATION, V20241105, V20250326, V20250618, V20251125, V20260728,
+};
+use super::streamable_client::{self, Incoming, StreamConn, Transport};
+
+/// `supportedProtocolVersions`, newest first.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] =
+    [V20260728, V20251125, V20250618, V20250326, V20241105];
+/// `latestProtocolVersion`.
+pub const LATEST_PROTOCOL_VERSION: &str = V20251125;
+/// `codeUnsupportedMethod`.
+pub const CODE_UNSUPPORTED_METHOD: i64 = -31001;
+/// `notifyCancellationTimeout`.
+const NOTIFY_CANCELLATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// `maxCacheEntries`.
+const MAX_CACHE_ENTRIES: usize = 512;
+
+fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+// ------------------------------------------------------------------ errors
+
+/// What an error is besides its text (`errors.Is` targets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Plain,
+    /// `context.DeadlineExceeded`.
+    Deadline,
+    /// `context.Canceled`.
+    Canceled,
+    /// `io.EOF`.
+    Eof,
+    /// `mcp.ErrSessionMissing`.
+    SessionMissing,
+    /// `mcp.ErrConnectionClosed`.
+    ConnectionClosed,
+}
+
+impl Kind {
+    /// A context error's text.
+    pub fn ctx_text(self) -> &'static str {
+        match self {
+            Kind::Deadline => "context deadline exceeded",
+            _ => "context canceled",
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Node {
+    /// A `*jsonrpc.Error` (`errors.As` finds it; `Is` compares codes).
+    Wire(WireError),
+    Leaf {
+        text: String,
+        log: String,
+        kind: Kind,
+    },
+    /// `fmt.Errorf` with `%w`s (one child: `Unwrap() error`; more:
+    /// `Unwrap() []error`), or `errors.Join`.
+    Wrap {
+        text: String,
+        log: String,
+        children: Vec<ClientError>,
+    },
+}
+
+/// A Go `error` tree as go-sdk's client returns it.
+#[derive(Clone)]
+pub struct ClientError(Arc<Node>);
+
+impl std::fmt::Debug for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.log_text())
+    }
+}
+
+impl ClientError {
+    /// A `*jsonrpc.Error`.
+    pub fn wire(we: WireError) -> ClientError {
+        ClientError(Arc::new(Node::Wire(we)))
+    }
+
+    /// `errors.New(text)`: a text without upstream bytes.
+    pub fn leaf(text: impl Into<String>) -> ClientError {
+        let text = text.into();
+        ClientError(Arc::new(Node::Leaf {
+            log: text.clone(),
+            text,
+            kind: Kind::Plain,
+        }))
+    }
+
+    /// A text and the text the gate logs for it (E10).
+    pub fn leaf_log(text: impl Into<String>, log: impl Into<String>) -> ClientError {
+        ClientError(Arc::new(Node::Leaf {
+            text: text.into(),
+            log: log.into(),
+            kind: Kind::Plain,
+        }))
+    }
+
+    /// A sentinel (`context.DeadlineExceeded`, `io.EOF`, …) or an error
+    /// wrapping one.
+    pub fn kind(kind: Kind, text: impl Into<String>) -> ClientError {
+        let text = text.into();
+        ClientError(Arc::new(Node::Leaf {
+            log: text.clone(),
+            text,
+            kind,
+        }))
+    }
+
+    /// `fmt.Errorf` wrapping `children` (logged as `text`).
+    pub fn wrap(text: impl Into<String>, children: Vec<ClientError>) -> ClientError {
+        let text = text.into();
+        ClientError(Arc::new(Node::Wrap {
+            log: text.clone(),
+            text,
+            children,
+        }))
+    }
+
+    /// [`ClientError::wrap`] with its own log text.
+    pub fn wrap_log(
+        text: impl Into<String>,
+        log: impl Into<String>,
+        children: Vec<ClientError>,
+    ) -> ClientError {
+        ClientError(Arc::new(Node::Wrap {
+            text: text.into(),
+            log: log.into(),
+            children,
+        }))
+    }
+
+    /// `fmt.Errorf("%w: %w", a, b)`.
+    pub fn wrap2(a: ClientError, b: ClientError) -> ClientError {
+        ClientError::wrap_log(
+            format!("{}: {}", a.text(), b.text()),
+            format!("{}: {}", a.log_text(), b.log_text()),
+            vec![a, b],
+        )
+    }
+
+    /// `jsonrpc2.ErrRejected`.
+    pub fn rejected() -> ClientError {
+        ClientError::wire(WireError {
+            code: CODE_REJECTED,
+            message: "rejected by transport".to_string(),
+            data: None,
+        })
+    }
+
+    /// `jsonrpc2.ErrConnClosing`.
+    pub fn conn_closing() -> ClientError {
+        ClientError::wire(WireError {
+            code: CODE_CONN_CLOSING,
+            message: "connection is closing".to_string(),
+            data: None,
+        })
+    }
+
+    /// `err.Error()`.
+    pub fn text(&self) -> String {
+        match &*self.0 {
+            Node::Wire(w) => w.message.clone(),
+            Node::Leaf { text, .. } | Node::Wrap { text, .. } => text.clone(),
+        }
+    }
+
+    /// E10: the text to log. go-sdk's texts as they are; an upstream's
+    /// JSON-RPC error message clipped ([`protocol::LOG_FRAGMENT_MAX`]);
+    /// no decoder text.
+    pub fn log_text(&self) -> String {
+        match &*self.0 {
+            Node::Wire(w) => protocol::quote_clipped(&w.message),
+            Node::Leaf { log, .. } | Node::Wrap { log, .. } => log.clone(),
+        }
+    }
+
+    /// `errors.As(err, &*jsonrpc.Error)`: the first wire error, depth
+    /// first.
+    pub fn rpc_error(&self) -> Option<&WireError> {
+        match &*self.0 {
+            Node::Wire(w) => Some(w),
+            Node::Leaf { .. } => None,
+            Node::Wrap { children, .. } => children.iter().find_map(ClientError::rpc_error),
+        }
+    }
+
+    /// `errors.Is(err, <a wire error with code>)`.
+    pub fn is_code(&self, code: i64) -> bool {
+        match &*self.0 {
+            Node::Wire(w) => w.code == code,
+            Node::Leaf { .. } => false,
+            Node::Wrap { children, .. } => children.iter().any(|c| c.is_code(code)),
+        }
+    }
+
+    /// `errors.Is(err, jsonrpc2.ErrRejected)`.
+    pub fn is_rejected(&self) -> bool {
+        self.is_code(CODE_REJECTED)
+    }
+
+    /// `errors.Is(err, <sentinel>)`.
+    pub fn is(&self, kind: Kind) -> bool {
+        match &*self.0 {
+            Node::Wire(_) => false,
+            Node::Leaf { kind: k, .. } => *k == kind,
+            Node::Wrap { children, .. } => children.iter().any(|c| c.is(kind)),
+        }
+    }
+
+    /// `errors.Is(err, context.DeadlineExceeded)`.
+    pub fn is_deadline(&self) -> bool {
+        self.is(Kind::Deadline)
+    }
+
+    /// `errors.Is(err, context.Canceled)`.
+    pub fn is_canceled(&self) -> bool {
+        self.is(Kind::Canceled)
+    }
+
+    /// `errors.Is(err, mcp.ErrConnectionClosed)`.
+    pub fn is_connection_closed(&self) -> bool {
+        self.is(Kind::ConnectionClosed)
+    }
+
+    /// `withoutClosingErrors`.
+    fn without_closing(&self) -> Option<ClientError> {
+        if !self.is_code(CODE_CONN_CLOSING) {
+            return Some(self.clone());
+        }
+        match &*self.0 {
+            Node::Wrap { children, .. } if children.len() > 1 => {
+                let causes: Vec<ClientError> = children
+                    .iter()
+                    .filter_map(ClientError::without_closing)
+                    .collect();
+                if causes.is_empty() {
+                    return None;
+                }
+                let text = causes
+                    .iter()
+                    .map(ClientError::text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let log = causes
+                    .iter()
+                    .map(ClientError::log_text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some(ClientError::wrap_log(text, log, causes))
+            }
+            Node::Wrap { children, .. } => children.first().and_then(ClientError::without_closing),
+            _ => None,
+        }
+    }
+}
+
+/// A result's decode error (`calling "<m>": <err>`): E10 log text.
+fn decode_error(e: &DecodeError) -> ClientError {
+    let t = e.text();
+    ClientError::leaf_log(t.clone(), protocol::upstream_log_text(&t))
+}
+
+// ----------------------------------------------------------------- context
+
+/// The caller's `context.Context`: cancellation, a deadline, and the
+/// values go-sdk reads (the protocol-version header, the called tool).
+#[derive(Clone, Default)]
+pub struct Ctx {
+    cancel: Option<CancelCtx>,
+    deadline: Option<Instant>,
+    header_version: Option<String>,
+    tool: Option<Arc<Tool>>,
+}
+
+impl Ctx {
+    /// `context.Background()`.
+    pub fn background() -> Ctx {
+        Ctx::default()
+    }
+
+    /// A context cancelled with `c`.
+    pub fn from_cancel(c: CancelCtx) -> Ctx {
+        Ctx {
+            cancel: Some(c),
+            ..Ctx::default()
+        }
+    }
+
+    /// `context.WithDeadline` (the earlier deadline wins).
+    pub fn with_deadline(mut self, d: Instant) -> Ctx {
+        self.deadline = Some(match self.deadline {
+            Some(old) if old < d => old,
+            _ => d,
+        });
+        self
+    }
+
+    /// `context.WithTimeout`.
+    pub fn with_timeout(self, d: Duration) -> Ctx {
+        self.with_deadline(streamable_client::add_instant(Instant::now(), d))
+    }
+
+    /// `context.WithoutCancel`: the values, no cancellation or deadline.
+    pub fn without_cancel(&self) -> Ctx {
+        Ctx {
+            cancel: None,
+            deadline: None,
+            header_version: self.header_version.clone(),
+            tool: self.tool.clone(),
+        }
+    }
+
+    fn with_header_version(mut self, v: &str) -> Ctx {
+        self.header_version = Some(v.to_string());
+        self
+    }
+
+    fn with_tool(mut self, t: Option<Arc<Tool>>) -> Ctx {
+        if t.is_some() {
+            self.tool = t;
+        }
+        self
+    }
+
+    /// `ctx.Err()`.
+    pub fn err(&self) -> Option<Kind> {
+        if self.cancel.as_ref().is_some_and(CancelCtx::is_done) {
+            return Some(Kind::Canceled);
+        }
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            return Some(Kind::Deadline);
+        }
+        None
+    }
+
+    /// `<-ctx.Done()`, then `ctx.Err()`.
+    pub async fn done(&self) -> Kind {
+        let cancelled = async {
+            match &self.cancel {
+                Some(c) => c.done().await,
+                None => std::future::pending().await,
+            }
+        };
+        let expired = async {
+            match self.deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = cancelled => Kind::Canceled,
+            () = expired => Kind::Deadline,
+        }
+    }
+
+    /// The deadline.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// `protocolVersionFromContext` (`None` = unset).
+    pub fn header_version(&self) -> Option<&str> {
+        self.header_version.as_deref()
+    }
+
+    /// The tool `CallTool` put in the context.
+    pub fn tool(&self) -> Option<&Tool> {
+        self.tool.as_deref()
+    }
+
+    fn err_value(k: Kind) -> ClientError {
+        ClientError::kind(k, k.ctx_text())
+    }
+}
+
+// ------------------------------------------------------------------ options
+
+/// `ElicitationCapabilities`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ElicitationCapabilities {
+    pub form: bool,
+    pub url: bool,
+}
+
+/// `ClientCapabilities`, the fields the gate sets (always explicit: the
+/// nil default with roots isn't reachable).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClientCapabilities {
+    pub elicitation: Option<ElicitationCapabilities>,
+}
+
+impl GoEncode for ClientCapabilities {
+    fn encode_go(&self, e: &mut Encoder) {
+        e.begin_object();
+        if let Some(el) = self.elicitation {
+            let mut first = true;
+            e.key(&mut first, "elicitation");
+            e.begin_object();
+            let mut f2 = true;
+            if el.form {
+                e.key(&mut f2, "form");
+                e.raw_bytes(b"{}");
+            }
+            if el.url {
+                e.key(&mut f2, "url");
+                e.raw_bytes(b"{}");
+            }
+            e.end_object();
+        }
+        e.end_object();
+    }
+}
+
+/// The elicitation handler: the request's params (mode as sent), the
+/// answer or a Go error (a plain one answers -32603).
+pub type ElicitationHandler =
+    Arc<dyn Fn(Ctx, ElicitParams) -> BoxFuture<Result<ElicitResult, RpcError>> + Send + Sync>;
+
+/// A receiving middleware as the gate writes them: called with each
+/// received method after its params decoded; `Some` answers with that
+/// error instead of go-sdk's handler.
+pub type Middleware = Arc<dyn Fn(&str) -> Option<RpcError> + Send + Sync>;
+
+/// `ClientOptions` (the fields the gate sets).
+#[derive(Clone, Default)]
+pub struct ClientOptions {
+    pub capabilities: ClientCapabilities,
+    pub elicitation_handler: Option<ElicitationHandler>,
+    pub on_tool_list_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub middleware: Option<Middleware>,
+}
+
+/// `mcp.Client`.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<ClientInner>,
+}
+
+struct ClientInner {
+    impl_json: Vec<u8>,
+    opts: ClientOptions,
+}
+
+impl Client {
+    /// `mcp.NewClient(impl, opts)` (multi round-trip off).
+    pub fn new(implementation: Implementation, opts: ClientOptions) -> Client {
+        Client {
+            inner: Arc::new(ClientInner {
+                impl_json: json::marshal_no_html(&implementation),
+                opts,
+            }),
+        }
+    }
+
+    /// `capabilities(protocolVersion)`.
+    fn capabilities(&self, version: &str) -> ClientCapabilities {
+        let mut caps = self.inner.opts.capabilities;
+        if self.inner.opts.elicitation_handler.is_some() && caps.elicitation.is_none() {
+            caps.elicitation = Some(ElicitationCapabilities {
+                form: version >= V20251125,
+                url: false,
+            });
+        }
+        caps
+    }
+
+    /// `Client.Connect(ctx, transport, &ClientSessionOptions{ProtocolVersion:
+    /// version})` ("" = the latest).
+    pub async fn connect(
+        &self,
+        ctx: &Ctx,
+        transport: &Transport,
+        version: &str,
+    ) -> Result<ClientSession, ClientError> {
+        let t = transport.connect();
+        let cs = ClientSession::start(self.clone(), t);
+        let mut pv = if version.is_empty() {
+            LATEST_PROTOCOL_VERSION.to_string()
+        } else {
+            version.to_string()
+        };
+        if pv.as_str() >= V20260728 {
+            let mut dctx = ctx.clone().with_header_version(&pv);
+            for _ in 0..2 {
+                match cs.discover(&dctx).await {
+                    Ok(res) => {
+                        let tools_changed = res
+                            .capabilities
+                            .as_ref()
+                            .and_then(|c| c.tools.as_ref())
+                            .is_some_and(|t| t.list_changed);
+                        let v = res.protocol_version.clone();
+                        cs.inner.set_init(res);
+                        cs.inner.conn.t.session_updated(Some(v)).await;
+                        if self.inner.opts.on_tool_list_changed.is_some() && tools_changed {
+                            cs.start_listen();
+                        }
+                        return Ok(cs);
+                    }
+                    Err(e) => {
+                        let next = e.rpc_error().and_then(|w| {
+                            if w.code != CODE_UNSUPPORTED_PROTOCOL_VERSION {
+                                return None;
+                            }
+                            let data = w.data.as_deref().filter(|d| !d.is_empty())?;
+                            let mut d = SupportedData::default();
+                            json::unmarshal_bytes(data, &mut d).ok()?;
+                            let v = negotiate(d.supported.as_slice())?;
+                            (v >= V20260728).then(|| v.to_string())
+                        });
+                        match next {
+                            Some(v) => dctx = ctx.clone().with_header_version(&v),
+                            None => break,
+                        }
+                    }
+                }
+            }
+            pv = V20251125.to_string();
+        }
+        let params = InitializeOut {
+            client_info: &self.inner.impl_json,
+            protocol_version: &pv,
+            capabilities: self.capabilities(&pv),
+        };
+        let ictx = ctx.clone().with_header_version("");
+        let res: Result<InitializeResult, ClientError> = cs
+            .inner
+            .call(
+                &ictx,
+                "initialize",
+                json::marshal_no_html(&params),
+                plain_decode,
+            )
+            .await;
+        let res = match res {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = cs.close().await;
+                return Err(e);
+            }
+        };
+        if !SUPPORTED_PROTOCOL_VERSIONS.contains(&res.protocol_version.as_str()) {
+            let _ = cs.close().await;
+            return Err(ClientError::leaf(format!(
+                "unsupported protocol version: {}",
+                strconv::quote(&res.protocol_version)
+            )));
+        }
+        let v = res.protocol_version.clone();
+        cs.inner.set_init(res);
+        cs.inner.conn.t.session_updated(Some(v)).await;
+        if let Err(e) = cs
+            .inner
+            .notify(ctx, "notifications/initialized", b"{}".to_vec())
+            .await
+        {
+            let _ = cs.close().await;
+            return Err(e);
+        }
+        Ok(cs)
+    }
+}
+
+/// `negotiateMutuallySupportedVersion`.
+fn negotiate(supported: &[String]) -> Option<&'static str> {
+    SUPPORTED_PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|v| supported.iter().any(|s| s == v))
+}
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    struct SupportedData: "mcp.UnsupportedProtocolVersionData", "UnsupportedProtocolVersionData" {
+        supported: json::Slice<String> => "supported",
+    }
+}
+
+gocompat::go_struct! {
+    decode:
+    /// `DiscoverResult` as the client decodes it.
+    #[derive(Debug, Default)]
+    struct DiscoverResultIn: "mcp.DiscoverResult", "DiscoverResult" {
+        result_type: String => "resultType,omitempty",
+        meta: Meta => "_meta,omitempty",
+        ttl_ms: i64 => "ttlMs",
+        cache_scope: String => "cacheScope",
+        supported_versions: json::Slice<String> => "supportedVersions",
+        capabilities: Option<ServerCapabilities> => "capabilities",
+        instructions: String => "instructions,omitempty",
+    }
+}
+
+/// `initializeParamsV2` as go-sdk writes it.
+struct InitializeOut<'a> {
+    client_info: &'a [u8],
+    protocol_version: &'a str,
+    capabilities: ClientCapabilities,
+}
+
+impl GoEncode for InitializeOut<'_> {
+    fn encode_go(&self, e: &mut Encoder) {
+        let mut first = true;
+        e.begin_object();
+        e.key(&mut first, "clientInfo");
+        e.raw_bytes(self.client_info);
+        e.key(&mut first, "protocolVersion");
+        e.string(self.protocol_version.as_bytes());
+        e.key(&mut first, "capabilities");
+        self.capabilities.encode_go(e);
+        e.end_object();
+    }
+}
+
+/// Plain result structs: `internal/json` (segmentio, exact keys).
+fn plain_decode<T: GoDecode + Default>(raw: &[u8]) -> Result<T, DecodeError> {
+    let mut v = T::default();
+    sdk_unmarshal(raw, &mut v)?;
+    Ok(v)
+}
+
+fn sdk_result<T: SdkResult>(raw: &[u8]) -> Result<T, DecodeError> {
+    T::decode(raw)
+}
+
+// ------------------------------------------------------------- the params
+
+/// `ListToolsParams` / `ListPromptsParams` / `ListResourcesParams` /
+/// `ListResourceTemplatesParams`.
+#[derive(Default)]
+pub struct ListParams {
+    pub meta: Meta,
+    pub cursor: String,
+}
+
+/// `CallToolParams`: `arguments` raw JSON (`None` = `{}`, as go-sdk
+/// sets a nil one); `input_responses` raw (`None` = omitted).
+#[derive(Default)]
+pub struct CallToolParams {
+    pub meta: Meta,
+    pub name: String,
+    pub arguments: Option<Vec<u8>>,
+    pub input_responses: Option<Vec<u8>>,
+    pub request_state: String,
+}
+
+/// `GetPromptParams`.
+#[derive(Default)]
+pub struct GetPromptParams {
+    pub meta: Meta,
+    pub name: String,
+    pub arguments: Option<BTreeMap<String, String>>,
+    pub input_responses: Option<Vec<u8>>,
+    pub request_state: String,
+}
+
+/// `ReadResourceParams`.
+#[derive(Default)]
+pub struct ReadResourceParams {
+    pub meta: Meta,
+    pub uri: String,
+    pub input_responses: Option<Vec<u8>>,
+    pub request_state: String,
+}
+
+/// One JSON object written member by member (go-sdk's `jsonMarshal`:
+/// no HTML escaping).
+struct Obj {
+    buf: Vec<u8>,
+}
+
+impl Obj {
+    fn new() -> Obj {
+        Obj { buf: vec![b'{'] }
+    }
+
+    fn raw(&mut self, k: &str, v: &[u8]) {
+        if self.buf.len() > 1 {
+            self.buf.push(b',');
+        }
+        self.buf.extend_from_slice(&enc(k));
+        self.buf.push(b':');
+        self.buf.extend_from_slice(v);
+    }
+
+    fn str(&mut self, k: &str, v: &str) {
+        let b = enc(v);
+        self.raw(k, &b);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.buf.push(b'}');
+        self.buf
+    }
+}
+
+/// A value encoded as go-sdk's `jsonMarshal` writes it.
+fn enc<T: GoEncode + ?Sized>(v: &T) -> Vec<u8> {
+    json::marshal_no_html(v)
+}
+
+/// `injectRequestMeta` merged into the caller's `_meta` (`None` = the old
+/// protocol: the caller's `_meta` alone).
+fn meta_bytes(meta: &Meta, inject: Option<&[(&str, Vec<u8>)]>) -> Option<Vec<u8>> {
+    let mut m: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    if let Some(src) = &meta.0 {
+        for (k, v) in src {
+            m.insert(k.clone(), enc(v));
+        }
+    }
+    match inject {
+        Some(add) => {
+            for (k, v) in add {
+                m.entry((*k).to_string()).or_insert_with(|| v.clone());
+            }
+        }
+        None if meta.0.as_ref().is_none_or(BTreeMap::is_empty) => return None,
+        None => {}
+    }
+    let mut o = Obj::new();
+    for (k, v) in &m {
+        o.raw(k, v);
+    }
+    Some(o.finish())
+}
+
+// ------------------------------------------------------------------ caches
+
+struct CacheEntry<R> {
+    result: Arc<R>,
+    ttl_ms: i64,
+    received_at: Instant,
+}
+
+impl<R> CacheEntry<R> {
+    fn is_valid(&self) -> bool {
+        let ttl = Duration::from_millis(u64::try_from(self.ttl_ms).unwrap_or(0));
+        Instant::now().saturating_duration_since(self.received_at) < ttl
+    }
+}
+
+/// `methodCache`.
+struct MethodCache<R>(StdMutex<HashMap<String, CacheEntry<R>>>);
+
+impl<R> Default for MethodCache<R> {
+    fn default() -> Self {
+        MethodCache(StdMutex::new(HashMap::new()))
+    }
+}
+
+impl<R> MethodCache<R> {
+    fn get(&self, key: &str) -> Option<Arc<R>> {
+        let mut m = lock(&self.0);
+        let e = m.get(key)?;
+        if e.ttl_ms <= 0 || !e.is_valid() {
+            m.remove(key);
+            return None;
+        }
+        Some(e.result.clone())
+    }
+
+    fn put(&self, key: &str, result: Arc<R>, ttl_ms: i64) {
+        lock(&self.0).insert(
+            key.to_string(),
+            CacheEntry {
+                result,
+                ttl_ms,
+                received_at: Instant::now(),
+            },
+        );
+    }
+
+    fn put_cacheable(&self, key: &str, result: Arc<R>, ttl_ms: i64) {
+        if ttl_ms <= 0 {
+            self.invalidate_key(key);
+            return;
+        }
+        let mut m = lock(&self.0);
+        if !m.contains_key(key) && m.len() >= MAX_CACHE_ENTRIES {
+            m.retain(|_, e| e.is_valid());
+            if m.len() >= MAX_CACHE_ENTRIES {
+                let oldest = m
+                    .iter()
+                    .min_by_key(|(_, e)| e.received_at)
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = oldest {
+                    m.remove(&k);
+                }
+            }
+        }
+        m.insert(
+            key.to_string(),
+            CacheEntry {
+                result,
+                ttl_ms,
+                received_at: Instant::now(),
+            },
+        );
+    }
+
+    fn invalidate(&self) {
+        lock(&self.0).clear();
+    }
+
+    fn invalidate_key(&self, key: &str) {
+        lock(&self.0).remove(key);
+    }
+}
+
+// -------------------------------------------------------------- jsonrpc2
+
+/// A request the peer sent.
+struct InReq {
+    id: Id,
+    method: String,
+    params: Option<Vec<u8>>,
+    cancel: CancelCtx,
+}
+
+type CallResult = Result<Vec<u8>, ClientError>;
+
+#[derive(Default)]
+struct State {
+    conn_closing: bool,
+    read_err: Option<ClientError>,
+    write_err: Option<ClientError>,
+    closer_used: bool,
+    close_err: Option<ClientError>,
+    outgoing: HashMap<i64, oneshot::Sender<CallResult>>,
+    outgoing_notifications: i64,
+    incoming: i64,
+    incoming_by_id: HashMap<Id, CancelCtx>,
+    handler_queue: VecDeque<InReq>,
+    handler_running: bool,
+    reading: bool,
+}
+
+impl State {
+    fn idle(&self) -> bool {
+        self.outgoing.is_empty()
+            && self.outgoing_notifications == 0
+            && self.incoming == 0
+            && !self.handler_running
+    }
+
+    /// `shuttingDown(ErrConnClosing)`.
+    fn shutting_down(&self) -> Option<ClientError> {
+        if self.conn_closing {
+            return Some(ClientError::conn_closing());
+        }
+        if let Some(e) = &self.read_err {
+            return Some(ClientError::wrap2(ClientError::conn_closing(), e.clone()));
+        }
+        if let Some(e) = &self.write_err {
+            return Some(ClientError::wrap2(ClientError::conn_closing(), e.clone()));
+        }
+        None
+    }
+}
+
+/// `jsonrpc2.Connection` over the streamable connection.
+struct Conn {
+    t: Arc<StreamConn>,
+    seq: std::sync::atomic::AtomicI64,
+    st: Mutex<State>,
+    done: CancelCtx,
+}
+
+impl Conn {
+    /// `updateInFlight`: `f` under the lock, then the close once idle
+    /// and shutting down (the closer runs under the lock, as Go's).
+    async fn update<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        let mut s = self.st.lock().await;
+        let r = f(&mut s);
+        if self.done.is_done() {
+            return r;
+        }
+        if s.idle() && s.shutting_down().is_some() {
+            if !s.closer_used {
+                s.closer_used = true;
+                s.close_err = self.t.close().await;
+            }
+            if !s.reading {
+                self.done.cancel();
+            }
+        }
+        r
+    }
+
+    /// `write`.
+    async fn write(&self, ctx: &Ctx, live: bool, msg: Message) -> Result<(), ClientError> {
+        let is_note = matches!(&msg, Message::Request { id, .. } if !id.is_valid());
+        let err = self
+            .update(|s| {
+                if is_note && s.outgoing_notifications > 0 {
+                    None
+                } else {
+                    s.shutting_down()
+                }
+            })
+            .await;
+        let res = match err {
+            Some(e) => Err(e),
+            None => self.t.write(ctx, &msg).await,
+        };
+        if let Err(e) = &res {
+            let ctx_live = !live || ctx.err().is_none();
+            if ctx_live && !e.is_rejected() {
+                let e = e.clone();
+                self.update(|s| {
+                    if s.write_err.is_none() {
+                        s.write_err = Some(e);
+                        for c in s.incoming_by_id.values() {
+                            c.cancel();
+                        }
+                    }
+                })
+                .await;
+            }
+        }
+        res
+    }
+
+    /// `Notify`.
+    async fn notify(&self, ctx: &Ctx, method: &str, params: Vec<u8>) -> Result<(), ClientError> {
+        let refused = self
+            .update(|s| {
+                if s.outgoing.is_empty() && s.incoming_by_id.is_empty() {
+                    if let Some(e) = s.shutting_down() {
+                        return Some(e);
+                    }
+                }
+                s.outgoing_notifications = s.outgoing_notifications.saturating_add(1);
+                None
+            })
+            .await;
+        if let Some(e) = refused {
+            return Err(e);
+        }
+        let msg = Message::Request {
+            id: Id::None,
+            method: method.to_string(),
+            params: Some(params),
+        };
+        let r = self.write(ctx, true, msg).await;
+        self.update(|s| s.outgoing_notifications = s.outgoing_notifications.saturating_sub(1))
+            .await;
+        r
+    }
+
+    /// `Call`: the id and the channel its answer comes on.
+    async fn start_call(
+        &self,
+        ctx: &Ctx,
+        method: &str,
+        params: Vec<u8>,
+    ) -> (i64, oneshot::Receiver<CallResult>) {
+        let id = self
+            .seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .wrapping_add(1);
+        let (tx, rx) = oneshot::channel();
+        let refused = self
+            .update(|s| match s.shutting_down() {
+                Some(e) => Err((tx, e)),
+                None => {
+                    s.outgoing.insert(id, tx);
+                    Ok(())
+                }
+            })
+            .await;
+        if let Err((tx, e)) = refused {
+            let _ = tx.send(Err(e));
+            return (id, rx);
+        }
+        let msg = Message::Request {
+            id: Id::Int(id),
+            method: method.to_string(),
+            params: Some(params),
+        };
+        if let Err(e) = self.write(ctx, true, msg).await {
+            self.retire(id, e).await;
+        }
+        (id, rx)
+    }
+
+    /// `Retire`.
+    async fn retire(&self, id: i64, err: ClientError) {
+        self.update(|s| {
+            if let Some(tx) = s.outgoing.remove(&id) {
+                let _ = tx.send(Err(err));
+            }
+        })
+        .await;
+    }
+
+    /// `Close`: no new work, then wait until done.
+    async fn close(&self) -> Option<ClientError> {
+        self.update(|s| s.conn_closing = true).await;
+        self.done.done().await;
+        self.st.lock().await.close_err.clone()
+    }
+}
+
+// ---------------------------------------------------------------- session
+
+/// `mcp.ClientSession`.
+#[derive(Clone)]
+pub struct ClientSession {
+    inner: Arc<SessionInner>,
+}
+
+struct SessionInner {
+    client: Client,
+    conn: Conn,
+    init: StdMutex<Option<Arc<InitializeResult>>>,
+    listen_cancel: StdMutex<Option<CancelCtx>>,
+    tools_cache: MethodCache<ListToolsResult>,
+    prompts_cache: MethodCache<ListPromptsResult>,
+    resources_cache: MethodCache<ListResourcesResult>,
+    templates_cache: MethodCache<ListResourceTemplatesResult>,
+    read_cache: MethodCache<ReadResourceResult>,
+}
+
+impl ClientSession {
+    fn start(client: Client, t: Arc<StreamConn>) -> ClientSession {
+        let inner = Arc::new(SessionInner {
+            client,
+            conn: Conn {
+                t,
+                seq: std::sync::atomic::AtomicI64::new(0),
+                st: Mutex::new(State {
+                    reading: true,
+                    ..State::default()
+                }),
+                done: CancelCtx::new(),
+            },
+            init: StdMutex::new(None),
+            listen_cancel: StdMutex::new(None),
+            tools_cache: MethodCache::default(),
+            prompts_cache: MethodCache::default(),
+            resources_cache: MethodCache::default(),
+            templates_cache: MethodCache::default(),
+            read_cache: MethodCache::default(),
+        });
+        let reader = inner.clone();
+        tokio::spawn(async move { reader.read_incoming().await });
+        ClientSession { inner }
+    }
+
+    /// `InitializeResult()`.
+    pub fn initialize_result(&self) -> Option<Arc<InitializeResult>> {
+        lock(&self.inner.init).clone()
+    }
+
+    /// `ID()`: the session id.
+    pub fn id(&self) -> String {
+        self.inner.conn.t.session_id()
+    }
+
+    /// `Close`: the listen call cancelled, then the connection (DELETE).
+    pub async fn close(&self) -> Option<ClientError> {
+        if let Some(c) = lock(&self.inner.listen_cancel).take() {
+            c.cancel();
+        }
+        self.inner.conn.close().await
+    }
+
+    /// `discover`.
+    async fn discover(&self, ctx: &Ctx) -> Result<InitializeResult, ClientError> {
+        let pv = ctx.header_version().unwrap_or_default().to_string();
+        let caps = self.inner.client.capabilities(&pv);
+        let inject = [
+            (META_KEY_CLIENT_CAPABILITIES, enc(&caps)),
+            (
+                META_KEY_CLIENT_INFO,
+                self.inner.client.inner.impl_json.clone(),
+            ),
+            (META_KEY_PROTOCOL_VERSION, enc(pv.as_str())),
+        ];
+        let mut o = Obj::new();
+        if let Some(m) = meta_bytes(&Meta::default(), Some(&inject)) {
+            o.raw("_meta", &m);
+        }
+        let res: DiscoverResultIn = self
+            .inner
+            .call(ctx, "server/discover", o.finish(), plain_decode)
+            .await?;
+        let sv = res.supported_versions.as_slice();
+        let negotiated = if sv.contains(&pv) {
+            Some(pv.clone())
+        } else {
+            negotiate(sv).map(str::to_string)
+        };
+        let negotiated = match negotiated {
+            Some(v) if v.as_str() >= V20260728 => v,
+            _ => {
+                return Err(ClientError::wire(WireError {
+                    code: CODE_UNSUPPORTED_PROTOCOL_VERSION,
+                    message: "unsupported protocol version".to_string(),
+                    data: None,
+                }))
+            }
+        };
+        let server_info = res
+            .meta
+            .0
+            .as_ref()
+            .and_then(|m| m.get(META_KEY_SERVER_INFO))
+            .and_then(|v| {
+                let mut i: Option<Implementation> = None;
+                json::unmarshal_bytes(&enc(v), &mut i).ok()?;
+                i
+            });
+        Ok(InitializeResult {
+            capabilities: res.capabilities,
+            instructions: res.instructions,
+            protocol_version: negotiated,
+            server_info,
+            ..InitializeResult::default()
+        })
+    }
+
+    /// The listen call (`awaitSubscriptionsListen`) until Close.
+    fn start_listen(&self) {
+        let c = CancelCtx::new();
+        *lock(&self.inner.listen_cancel) = Some(c.clone());
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let ctx = Ctx::from_cancel(c);
+            let mut o = Obj::new();
+            if let Some(m) = meta_bytes(&Meta::default(), inner.inject().as_deref()) {
+                o.raw("_meta", &m);
+            }
+            o.raw("notifications", b"{\"toolsListChanged\":true}");
+            let _: Result<Ignored, ClientError> = inner
+                .call(&ctx, "subscriptions/listen", o.finish(), plain_decode)
+                .await;
+        });
+    }
+
+    /// `ListTools`.
+    pub async fn list_tools(
+        &self,
+        ctx: &Ctx,
+        p: &ListParams,
+    ) -> Result<Arc<ListToolsResult>, ClientError> {
+        let s = &self.inner;
+        let newp = s.uses_new_protocol();
+        if newp {
+            if let Some(r) = s.tools_cache.get(&p.cursor) {
+                return Ok(r);
+            }
+        }
+        let mut r: ListToolsResult = s
+            .call(ctx, "tools/list", s.list_params(p), plain_decode)
+            .await?;
+        let tools: Vec<Option<Tool>> = std::mem::take(&mut r.tools)
+            .into_vec()
+            .into_iter()
+            .filter(|t| {
+                t.as_ref().is_some_and(|t| {
+                    server::validate_param_header_annotations(&t.input_schema.0).is_ok()
+                })
+            })
+            .collect();
+        r.tools = json::Slice::from_vec(tools);
+        let ttl = r.ttl_ms;
+        let r = Arc::new(r);
+        if newp {
+            s.tools_cache.put(&p.cursor, r.clone(), ttl);
+        }
+        Ok(r)
+    }
+
+    /// `ListPrompts`.
+    pub async fn list_prompts(
+        &self,
+        ctx: &Ctx,
+        p: &ListParams,
+    ) -> Result<Arc<ListPromptsResult>, ClientError> {
+        let s = &self.inner;
+        let newp = s.uses_new_protocol();
+        if newp {
+            if let Some(r) = s.prompts_cache.get(&p.cursor) {
+                return Ok(r);
+            }
+        }
+        let r: ListPromptsResult = s
+            .call(ctx, "prompts/list", s.list_params(p), plain_decode)
+            .await?;
+        let ttl = r.ttl_ms;
+        let r = Arc::new(r);
+        if newp {
+            s.prompts_cache.put_cacheable(&p.cursor, r.clone(), ttl);
+        }
+        Ok(r)
+    }
+
+    /// `ListResources`.
+    pub async fn list_resources(
+        &self,
+        ctx: &Ctx,
+        p: &ListParams,
+    ) -> Result<Arc<ListResourcesResult>, ClientError> {
+        let s = &self.inner;
+        let newp = s.uses_new_protocol();
+        if newp {
+            if let Some(r) = s.resources_cache.get(&p.cursor) {
+                return Ok(r);
+            }
+        }
+        let r: ListResourcesResult = s
+            .call(ctx, "resources/list", s.list_params(p), plain_decode)
+            .await?;
+        let ttl = r.ttl_ms;
+        let r = Arc::new(r);
+        if newp {
+            s.resources_cache.put_cacheable(&p.cursor, r.clone(), ttl);
+        }
+        Ok(r)
+    }
+
+    /// `ListResourceTemplates`.
+    pub async fn list_resource_templates(
+        &self,
+        ctx: &Ctx,
+        p: &ListParams,
+    ) -> Result<Arc<ListResourceTemplatesResult>, ClientError> {
+        let s = &self.inner;
+        let newp = s.uses_new_protocol();
+        if newp {
+            if let Some(r) = s.templates_cache.get(&p.cursor) {
+                return Ok(r);
+            }
+        }
+        let r: ListResourceTemplatesResult = s
+            .call(
+                ctx,
+                "resources/templates/list",
+                s.list_params(p),
+                plain_decode,
+            )
+            .await?;
+        let ttl = r.ttl_ms;
+        let r = Arc::new(r);
+        if newp {
+            s.templates_cache.put_cacheable(&p.cursor, r.clone(), ttl);
+        }
+        Ok(r)
+    }
+
+    /// `ReadResource`.
+    pub async fn read_resource(
+        &self,
+        ctx: &Ctx,
+        p: &ReadResourceParams,
+    ) -> Result<Arc<ReadResourceResult>, ClientError> {
+        let s = &self.inner;
+        let newp = s.uses_new_protocol();
+        let use_cache = newp && p.input_responses.is_none() && p.request_state.is_empty();
+        if use_cache {
+            if let Some(r) = s.read_cache.get(&p.uri) {
+                return Ok(r);
+            }
+        }
+        let mut o = Obj::new();
+        if let Some(m) = meta_bytes(&p.meta, s.inject().as_deref()) {
+            o.raw("_meta", &m);
+        }
+        o.str("uri", &p.uri);
+        add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
+        let r: ReadResourceResult = s
+            .call(ctx, "resources/read", o.finish(), sdk_result)
+            .await?;
+        let ttl = r.ttl_ms;
+        let needs = r.needs_input();
+        let r = Arc::new(r);
+        if use_cache && !needs {
+            s.read_cache.put_cacheable(&p.uri, r.clone(), ttl);
+        }
+        Ok(r)
+    }
+
+    /// `GetPrompt`.
+    pub async fn get_prompt(
+        &self,
+        ctx: &Ctx,
+        p: &GetPromptParams,
+    ) -> Result<GetPromptResult, ClientError> {
+        let s = &self.inner;
+        let mut o = Obj::new();
+        if let Some(m) = meta_bytes(&p.meta, s.inject().as_deref()) {
+            o.raw("_meta", &m);
+        }
+        if let Some(a) = p.arguments.as_ref().filter(|a| !a.is_empty()) {
+            o.raw("arguments", &enc(&GoMap(Some(a.clone()))));
+        }
+        o.str("name", &p.name);
+        add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
+        s.call(ctx, "prompts/get", o.finish(), sdk_result).await
+    }
+
+    /// `CallTool`: the cached tool's `Mcp-Param-*` bindings; on
+    /// 2026-07-28 a -32020 refreshes the tool and retries once when its
+    /// bindings changed.
+    pub async fn call_tool(
+        &self,
+        ctx: &Ctx,
+        p: &CallToolParams,
+    ) -> Result<CallToolResult, ClientError> {
+        let s = &self.inner;
+        let mut o = Obj::new();
+        if let Some(m) = meta_bytes(&p.meta, s.inject().as_deref()) {
+            o.raw("_meta", &m);
+        }
+        o.str("name", &p.name);
+        let args = match &p.arguments {
+            Some(a) => enc(&RawMessage(Some(a.clone()))),
+            None => b"{}".to_vec(),
+        };
+        o.raw("arguments", &args);
+        add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
+        let params = o.finish();
+        let tool = s.lookup_tool(&p.name);
+        let res = s
+            .call(
+                &ctx.clone().with_tool(tool.clone()),
+                "tools/call",
+                params.clone(),
+                sdk_result,
+            )
+            .await;
+        if let Err(e) = &res {
+            if s.uses_new_protocol()
+                && e.rpc_error()
+                    .is_some_and(|w| w.code == CODE_HEADER_MISMATCH)
+            {
+                if let Some(fresh) = self.refresh_tool(ctx, &p.name).await {
+                    if param_header_paths(tool.as_deref()) != param_header_paths(Some(&fresh)) {
+                        return s
+                            .call(
+                                &ctx.clone().with_tool(Some(fresh)),
+                                "tools/call",
+                                params,
+                                sdk_result,
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+        res
+    }
+
+    /// `refreshTool`: the tools cache dropped, every page listed until
+    /// the tool (go-sdk's pagination: bounded by the context only).
+    async fn refresh_tool(&self, ctx: &Ctx, name: &str) -> Option<Arc<Tool>> {
+        self.inner.tools_cache.invalidate();
+        let mut p = ListParams::default();
+        loop {
+            let r = self.list_tools(ctx, &p).await.ok()?;
+            for t in r.tools.as_slice().iter().flatten() {
+                if t.name == name {
+                    return Some(Arc::new(clone_tool(t)));
+                }
+            }
+            if r.next_cursor.is_empty() {
+                return None;
+            }
+            p.cursor.clone_from(&r.next_cursor);
+        }
+    }
+}
+
+/// A tool copied through its JSON (the protocol types aren't `Clone`).
+fn clone_tool(t: &Tool) -> Tool {
+    let mut out = Tool::default();
+    let _ = json::unmarshal_bytes(&json::marshal(t), &mut out);
+    out
+}
+
+/// `paramHeaderPaths`: lowercased header → path (`maps.EqualFunc` holds
+/// a nil map equal to an empty one).
+fn param_header_paths(t: Option<&Tool>) -> BTreeMap<String, Vec<String>> {
+    let mut m = BTreeMap::new();
+    if let Some(t) = t {
+        for (path, header) in server::header_bindings(&t.input_schema.0) {
+            m.insert(gocompat::strings::to_lower_str(&header), path);
+        }
+    }
+    m
+}
+
+/// The multi round-trip fields (`omitempty`).
+fn add_mrtr(o: &mut Obj, input_responses: Option<&[u8]>, request_state: &str) {
+    if let Some(r) = input_responses {
+        let b = enc(&RawMessage(Some(r.to_vec())));
+        if b != b"{}" && b != b"null" {
+            o.raw("inputResponses", &b);
+        }
+    }
+    if !request_state.is_empty() {
+        o.str("requestState", request_state);
+    }
+}
+
+gocompat::go_struct! {
+    decode:
+    /// A result nobody reads (`subscriptions/listen`'s).
+    #[derive(Debug, Default)]
+    struct Ignored: "mcp.SubscriptionsListenResult", "SubscriptionsListenResult" {}
+}
+
+impl SessionInner {
+    fn set_init(&self, r: InitializeResult) {
+        *lock(&self.init) = Some(Arc::new(r));
+    }
+
+    fn version(&self) -> Option<String> {
+        lock(&self.init)
+            .as_ref()
+            .map(|r| r.protocol_version.clone())
+    }
+
+    /// `usesNewProtocol`.
+    fn uses_new_protocol(&self) -> bool {
+        self.version().is_some_and(|v| v.as_str() >= V20260728)
+    }
+
+    /// `injectRequestMeta`'s keys on the new protocol.
+    fn inject(&self) -> Option<Vec<(&'static str, Vec<u8>)>> {
+        let v = self.version().filter(|v| v.as_str() >= V20260728)?;
+        let caps = self.client.capabilities(&v);
+        Some(vec![
+            (META_KEY_CLIENT_CAPABILITIES, enc(&caps)),
+            (META_KEY_CLIENT_INFO, self.client.inner.impl_json.clone()),
+            (META_KEY_PROTOCOL_VERSION, enc(v.as_str())),
+        ])
+    }
+
+    fn list_params(&self, p: &ListParams) -> Vec<u8> {
+        let mut o = Obj::new();
+        if let Some(m) = meta_bytes(&p.meta, self.inject().as_deref()) {
+            o.raw("_meta", &m);
+        }
+        if !p.cursor.is_empty() {
+            o.str("cursor", &p.cursor);
+        }
+        o.finish()
+    }
+
+    /// `lookupTool`: the first cached tool of that name.
+    fn lookup_tool(&self, name: &str) -> Option<Arc<Tool>> {
+        let m = lock(&self.tools_cache.0);
+        m.values().find_map(|e| {
+            e.result
+                .tools
+                .as_slice()
+                .iter()
+                .flatten()
+                .find(|t| t.name == name)
+                .map(|t| Arc::new(clone_tool(t)))
+        })
+    }
+
+    /// transport.go's `call` with `Await`'s decode.
+    async fn call<T>(
+        self: &Arc<Self>,
+        ctx: &Ctx,
+        method: &str,
+        params: Vec<u8>,
+        decode: fn(&[u8]) -> Result<T, DecodeError>,
+    ) -> Result<T, ClientError> {
+        let (id, rx) = self.conn.start_call(ctx, method, params).await;
+        let answer: CallResult = tokio::select! {
+            biased;
+            r = rx => r.unwrap_or_else(|_| Err(ClientError::conn_closing())),
+            k = ctx.done() => Err(Ctx::err_value(k)),
+        };
+        let err = match answer {
+            Ok(raw) => match decode(&raw) {
+                Ok(v) => return Ok(v),
+                Err(e) => decode_error(&e),
+            },
+            Err(e) => e,
+        };
+        let q = strconv::quote(method);
+        if err.is_code(CODE_CONN_CLOSING) {
+            return Err(match err.without_closing() {
+                Some(cause) => ClientError::wrap_log(
+                    format!("connection closed: calling {q}: {}", cause.text()),
+                    format!("connection closed: calling {q}: {}", cause.log_text()),
+                    vec![
+                        ClientError::kind(Kind::ConnectionClosed, "connection closed"),
+                        cause,
+                    ],
+                ),
+                None => ClientError::wrap(
+                    format!("connection closed: calling {q}"),
+                    vec![ClientError::kind(
+                        Kind::ConnectionClosed,
+                        "connection closed",
+                    )],
+                ),
+            });
+        }
+        if let Some(k) = ctx.err() {
+            let ce = Ctx::err_value(k);
+            self.conn.retire(id, ce.clone()).await;
+            let nctx = ctx
+                .without_cancel()
+                .with_timeout(NOTIFY_CANCELLATION_TIMEOUT);
+            let mut o = Obj::new();
+            o.str("reason", k.ctx_text());
+            o.raw("requestId", id.to_string().as_bytes());
+            let params = o.finish();
+            let me = self.clone();
+            tokio::spawn(async move {
+                let _ = me
+                    .conn
+                    .notify(&nctx, "notifications/cancelled", params)
+                    .await;
+            });
+            return Err(ce);
+        }
+        Err(ClientError::wrap_log(
+            format!("calling {q}: {}", err.text()),
+            format!("calling {q}: {}", err.log_text()),
+            vec![err],
+        ))
+    }
+
+    /// `handleNotify` (`connection closed: …` when closing).
+    async fn notify(&self, ctx: &Ctx, method: &str, params: Vec<u8>) -> Result<(), ClientError> {
+        match self.conn.notify(ctx, method, params).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.is_code(CODE_CONN_CLOSING) => Err(match e.without_closing() {
+                Some(cause) => ClientError::wrap_log(
+                    format!("connection closed: {}", cause.text()),
+                    format!("connection closed: {}", cause.log_text()),
+                    vec![
+                        ClientError::kind(Kind::ConnectionClosed, "connection closed"),
+                        cause,
+                    ],
+                ),
+                None => ClientError::kind(Kind::ConnectionClosed, "connection closed"),
+            }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+// ------------------------------------------------------- the receive side
+
+/// `clientMethodInfos`' flags.
+fn client_method_flags(method: &str) -> Option<u8> {
+    Some(match method {
+        "completion/complete" | "sampling/createMessage" | "elicitation/create" => 0,
+        "ping" | "roots/list" => MISSING_PARAMS_OK,
+        "notifications/cancelled"
+        | "notifications/tools/list_changed"
+        | "notifications/prompts/list_changed"
+        | "notifications/resources/list_changed"
+        | "notifications/subscriptions/acknowledged" => NOTIFICATION | MISSING_PARAMS_OK,
+        "notifications/resources/updated"
+        | "notifications/message"
+        | "notifications/progress"
+        | "notifications/elicitation/complete" => NOTIFICATION,
+        _ => return None,
+    })
+}
+
+/// `checkRequest(req, clientMethodInfos)`.
+fn check_client_request(
+    method: &str,
+    is_call: bool,
+    params: Option<&[u8]>,
+) -> Result<u8, RpcError> {
+    let q = strconv::quote(method);
+    let Some(flags) = client_method_flags(method) else {
+        return Err(RpcError::not_handled(&format!("{q} unsupported")));
+    };
+    if flags & NOTIFICATION != 0 && is_call {
+        return Err(RpcError::invalid_request(&format!("unexpected id for {q}")));
+    }
+    if flags & NOTIFICATION == 0 && !is_call {
+        return Err(RpcError::invalid_request(&format!("missing id for {q}")));
+    }
+    if flags & MISSING_PARAMS_OK == 0 && params.is_none_or(<[u8]>::is_empty) {
+        return Err(RpcError::invalid_request("missing required \"params\""));
+    }
+    Ok(flags)
+}
+
+macro_rules! client_meta_params {
+    ($($name:ident: $gotype:literal, $goname:literal;)*) => {$(
+        gocompat::go_struct! {
+            decode:
+            #[derive(Debug, Default)]
+            struct $name: $gotype, $goname {
+                meta: GoMap<json::Any> => "_meta,omitempty",
+            }
+        }
+    )*};
+}
+
+client_meta_params! {
+    ToolListChangedParams: "mcp.ToolListChangedParams", "ToolListChangedParams";
+    PromptListChangedParams: "mcp.PromptListChangedParams", "PromptListChangedParams";
+    ResourceListChangedParams: "mcp.ResourceListChangedParams", "ResourceListChangedParams";
+    SubscriptionsAcknowledgedParams: "mcp.SubscriptionsAcknowledgedParams", "SubscriptionsAcknowledgedParams";
+}
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    struct ResourceUpdatedParams: "mcp.ResourceUpdatedNotificationParams", "ResourceUpdatedNotificationParams" {
+        meta: GoMap<json::Any> => "_meta,omitempty",
+        uri: String => "uri",
+    }
+}
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    struct LoggingMessageParams: "mcp.LoggingMessageParams", "LoggingMessageParams" {
+        meta: GoMap<json::Any> => "_meta,omitempty",
+        data: json::Any => "data",
+        level: String => "level",
+        logger: String => "logger,omitempty",
+    }
+}
+
+gocompat::go_struct! {
+    decode:
+    #[derive(Debug, Default)]
+    struct ElicitationCompleteParams: "mcp.ElicitationCompleteParams", "ElicitationCompleteParams" {
+        meta: GoMap<json::Any> => "_meta,omitempty",
+        elicitation_id: String => "elicitationId",
+    }
+}
+
+/// A received request's decoded params.
+enum Decoded {
+    None,
+    Elicit(Option<ElicitParams>),
+    ResourceUpdated(Option<ResourceUpdatedParams>),
+}
+
+/// `newMethodInfo`'s `unmarshalParams` for the client's methods.
+fn decode_client_params(method: &str, flags: u8, raw: Option<&[u8]>) -> Result<Decoded, RpcError> {
+    use server::decode_into as d;
+    Ok(match method {
+        "ping" => {
+            d::<server::PingParams>(raw, flags, "*mcp.PingParams")?;
+            Decoded::None
+        }
+        "roots/list" => {
+            d::<protocol::ListRootsParams>(raw, flags, "*mcp.ListRootsParams")?;
+            Decoded::None
+        }
+        "sampling/createMessage" => {
+            d::<protocol::CreateMessageWithToolsParams>(
+                raw,
+                flags,
+                "*mcp.CreateMessageWithToolsParams",
+            )?;
+            Decoded::None
+        }
+        "completion/complete" => {
+            d::<server::CompleteParams>(raw, flags, "*mcp.CompleteParams")?;
+            Decoded::None
+        }
+        "elicitation/create" => {
+            Decoded::Elicit(d::<ElicitParams>(raw, flags, "*mcp.ElicitParams")?)
+        }
+        "notifications/cancelled" => {
+            d::<server::CancelledParams>(raw, flags, "*mcp.CancelledParams")?;
+            Decoded::None
+        }
+        "notifications/tools/list_changed" => {
+            d::<ToolListChangedParams>(raw, flags, "*mcp.ToolListChangedParams")?;
+            Decoded::None
+        }
+        "notifications/prompts/list_changed" => {
+            d::<PromptListChangedParams>(raw, flags, "*mcp.PromptListChangedParams")?;
+            Decoded::None
+        }
+        "notifications/resources/list_changed" => {
+            d::<ResourceListChangedParams>(raw, flags, "*mcp.ResourceListChangedParams")?;
+            Decoded::None
+        }
+        "notifications/subscriptions/acknowledged" => {
+            d::<SubscriptionsAcknowledgedParams>(
+                raw,
+                flags,
+                "*mcp.SubscriptionsAcknowledgedParams",
+            )?;
+            Decoded::None
+        }
+        "notifications/resources/updated" => Decoded::ResourceUpdated(d::<ResourceUpdatedParams>(
+            raw,
+            flags,
+            "*mcp.ResourceUpdatedNotificationParams",
+        )?),
+        "notifications/message" => {
+            d::<LoggingMessageParams>(raw, flags, "*mcp.LoggingMessageParams")?;
+            Decoded::None
+        }
+        "notifications/progress" => {
+            d::<server::ProgressNotificationParams>(raw, flags, "*mcp.ProgressNotificationParams")?;
+            Decoded::None
+        }
+        "notifications/elicitation/complete" => {
+            d::<ElicitationCompleteParams>(raw, flags, "*mcp.ElicitationCompleteParams")?;
+            Decoded::None
+        }
+        _ => Decoded::None,
+    })
+}
+
+type HandlerResult = Result<Option<Vec<u8>>, RpcError>;
+
+fn invalid_params(msg: impl Into<String>) -> RpcError {
+    RpcError::wire(CODE_INVALID_PARAMS, msg)
+}
+
+impl SessionInner {
+    /// `readIncoming`.
+    async fn read_incoming(self: Arc<Self>) {
+        let err = loop {
+            match self.conn.t.read().await {
+                Ok(Incoming::Msg(Message::Request { id, method, params })) => {
+                    self.accept_request(id, method, params).await;
+                }
+                Ok(Incoming::Msg(Message::Response { id, result, error })) => {
+                    let r = match error {
+                        Some(we) => Err(ClientError::wire(we)),
+                        None => Ok(result.unwrap_or_else(|| b"null".to_vec())),
+                    };
+                    self.answer(&id, r).await;
+                }
+                Ok(Incoming::Fail { id, err }) => self.answer(&id, Err(err)).await,
+                Err(e) => break e,
+            }
+        };
+        self.conn
+            .update(|s| {
+                s.reading = false;
+                s.read_err = Some(err.clone());
+                for (_, tx) in s.outgoing.drain() {
+                    let _ = tx.send(Err(ClientError::wrap2(
+                        ClientError::conn_closing(),
+                        err.clone(),
+                    )));
+                }
+                for c in s.incoming_by_id.values() {
+                    c.cancel();
+                }
+            })
+            .await;
+    }
+
+    async fn answer(&self, id: &Id, r: CallResult) {
+        let Id::Int(n) = id else { return };
+        let n = *n;
+        self.conn
+            .update(|s| {
+                if let Some(tx) = s.outgoing.remove(&n) {
+                    let _ = tx.send(r);
+                }
+            })
+            .await;
+    }
+
+    /// `acceptRequest`.
+    async fn accept_request(self: &Arc<Self>, id: Id, method: String, params: Option<Vec<u8>>) {
+        let cancel = CancelCtx::new();
+        let mut req = InReq {
+            id,
+            method,
+            params,
+            cancel,
+        };
+        let is_call = req.id.is_valid();
+        let rid = req.id.clone();
+        let c = req.cancel.clone();
+        let (err, dup) = self
+            .conn
+            .update(|s| {
+                s.incoming = s.incoming.saturating_add(1);
+                if !is_call {
+                    return (None, false);
+                }
+                if s.incoming_by_id.contains_key(&rid) {
+                    return (
+                        Some(RpcError::invalid_request(&format!(
+                            "request ID {} already in use",
+                            id_text(&rid)
+                        ))),
+                        true,
+                    );
+                }
+                s.incoming_by_id.insert(rid.clone(), c);
+                (s.shutting_down().map(|e| RpcError::plain(e.text())), false)
+            })
+            .await;
+        if dup {
+            req.id = Id::None;
+        }
+        if let Some(e) = err {
+            self.process_result(req, Err(e)).await;
+            return;
+        }
+        if req.method == "notifications/cancelled" {
+            // The preempter: cancels the named incoming request.
+            let r = self.preempt_cancelled(req.params.as_deref()).await;
+            self.process_result(req, r.map(|()| None)).await;
+            return;
+        }
+        let me = self.clone();
+        let refused = self
+            .conn
+            .update(move |s| match s.shutting_down() {
+                Some(e) => Err(Box::new((req, RpcError::plain(e.text())))),
+                None => {
+                    s.handler_queue.push_back(req);
+                    let start = !s.handler_running;
+                    s.handler_running = true;
+                    Ok(start)
+                }
+            })
+            .await;
+        match refused {
+            Err(b) => {
+                let (req, e) = *b;
+                self.process_result(req, Err(e)).await;
+            }
+            Ok(true) => {
+                tokio::spawn(async move { me.handle_async().await });
+            }
+            Ok(false) => {}
+        }
+    }
+
+    /// `canceller.Preempt`.
+    async fn preempt_cancelled(&self, params: Option<&[u8]>) -> Result<(), RpcError> {
+        let mut cp = server::CancelledParams::default();
+        json::unmarshal_opts(
+            params.unwrap_or_default(),
+            &mut cp,
+            json::UnmarshalOpts {
+                mode: json::Mode::Segmentio,
+                use_number: true,
+                max_depth: 0,
+            },
+        )
+        .map_err(|e| RpcError::plain(e.text()))?;
+        let target = jsonrpc::make_id(&cp.request_id.0).map_err(|e| RpcError::plain(e.text()))?;
+        if target.is_valid() {
+            let c = self
+                .conn
+                .st
+                .lock()
+                .await
+                .incoming_by_id
+                .get(&target)
+                .cloned();
+            if let Some(c) = c {
+                c.cancel();
+            }
+        }
+        Ok(())
+    }
+
+    /// `handleAsync`: calls run concurrently (`jsonrpc2.Async`),
+    /// notifications one after another.
+    async fn handle_async(self: Arc<Self>) {
+        loop {
+            let next = self
+                .conn
+                .update(|s| {
+                    let r = s.handler_queue.pop_front();
+                    if r.is_none() {
+                        s.handler_running = false;
+                    }
+                    r
+                })
+                .await;
+            let Some(req) = next else { return };
+            if req.cancel.is_done() {
+                self.process_result(req, Err(RpcError::plain("context canceled")))
+                    .await;
+                continue;
+            }
+            if req.id.is_valid() {
+                let me = self.clone();
+                tokio::spawn(async move {
+                    let r = me.handle(&req).await;
+                    me.process_result(req, r).await;
+                });
+            } else {
+                let r = self.handle(&req).await;
+                self.process_result(req, r).await;
+            }
+        }
+    }
+
+    /// `processResult`: a call's response written (a notification's
+    /// result dropped).
+    async fn process_result(&self, req: InReq, res: HandlerResult) {
+        if req.id.is_valid() {
+            let msg = match res {
+                Ok(Some(r)) => Message::Response {
+                    id: req.id.clone(),
+                    result: Some(r),
+                    error: None,
+                },
+                Ok(None) => Message::Response {
+                    id: req.id.clone(),
+                    result: None,
+                    error: Some(WireError {
+                        code: server::CODE_INTERNAL,
+                        message: format!(
+                            "internal error: nil result and nil error for a {} Request that requires a Response",
+                            strconv::quote(&req.method)
+                        ),
+                        data: None,
+                    }),
+                },
+                Err(e) => Message::Response {
+                    id: req.id.clone(),
+                    result: None,
+                    error: Some(e.to_wire(&req.method)),
+                },
+            };
+            let id = req.id.clone();
+            self.conn
+                .update(|s| {
+                    s.incoming_by_id.remove(&id);
+                })
+                .await;
+            let _ = self.conn.write(&Ctx::background(), false, msg).await;
+        }
+        req.cancel.cancel();
+        self.conn
+            .update(|s| s.incoming = s.incoming.saturating_sub(1))
+            .await;
+    }
+
+    /// `ClientSession.handle` → `handleReceive`.
+    async fn handle(&self, req: &InReq) -> HandlerResult {
+        let method = req.method.as_str();
+        let params = req.params.as_deref();
+        let flags = check_client_request(method, req.id.is_valid(), params)?;
+        let decoded = decode_client_params(method, flags, params)
+            .map_err(|e| e.prefixed(&format!("handling '{method}'")))?;
+        if let Some(mw) = &self.client.inner.opts.middleware {
+            if let Some(e) = mw(method) {
+                return Err(e.with_internal_code());
+            }
+        }
+        let ctx = Ctx::from_cancel(req.cancel.clone());
+        self.dispatch(&ctx, method, decoded)
+            .await
+            .map_err(RpcError::with_internal_code)
+    }
+
+    async fn dispatch(&self, ctx: &Ctx, method: &str, decoded: Decoded) -> HandlerResult {
+        let opts = &self.client.inner.opts;
+        match method {
+            "ping" => Ok(Some(b"{}".to_vec())),
+            "roots/list" => Err(RpcError::wire(
+                CODE_UNSUPPORTED_METHOD,
+                "client does not support roots",
+            )),
+            "sampling/createMessage" => Err(RpcError::wire(
+                CODE_UNSUPPORTED_METHOD,
+                "client does not support CreateMessage",
+            )),
+            // go-sdk sends it back to the server: refused here (PORTING,
+            // reviewed exception, deny side).
+            "completion/complete" => Err(RpcError::not_handled(&format!(
+                "{} unsupported",
+                strconv::quote(method)
+            ))),
+            "elicitation/create" => {
+                let Decoded::Elicit(Some(p)) = decoded else {
+                    return Err(RpcError::invalid_request("missing required \"params\""));
+                };
+                self.elicit(ctx, p).await.map(Some)
+            }
+            "notifications/tools/list_changed" => {
+                self.tools_cache.invalidate();
+                if let Some(h) = &opts.on_tool_list_changed {
+                    h();
+                }
+                Ok(None)
+            }
+            "notifications/prompts/list_changed" => {
+                self.prompts_cache.invalidate();
+                Ok(None)
+            }
+            "notifications/resources/list_changed" => {
+                self.resources_cache.invalidate();
+                self.templates_cache.invalidate();
+                Ok(None)
+            }
+            "notifications/resources/updated" => {
+                if let Decoded::ResourceUpdated(Some(p)) = decoded {
+                    self.read_cache.invalidate_key(&p.uri);
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `Client.elicit`.
+    async fn elicit(&self, ctx: &Ctx, mut p: ElicitParams) -> Result<Vec<u8>, RpcError> {
+        let Some(h) = &self.client.inner.opts.elicitation_handler else {
+            return Err(invalid_params("client does not support elicitation"));
+        };
+        let mode = if p.mode.is_empty() {
+            "form".to_string()
+        } else {
+            p.mode.clone()
+        };
+        let has_schema = !matches!(p.requested_schema.0, Value::Null);
+        match mode.as_str() {
+            "form" => {
+                if !p.url.is_empty() {
+                    return Err(invalid_params("URL must not be set for form elicitation"));
+                }
+                elicit_schema::precheck(&p.requested_schema.0).map_err(invalid_params)?;
+                let schema = std::mem::take(&mut p.requested_schema);
+                let mut sent = ElicitParams::default();
+                std::mem::swap(&mut sent, &mut p);
+                sent.requested_schema = GoAny(clone_value(&schema.0));
+                let mut res = h(ctx.clone(), sent).await?;
+                if res.action == "accept" && has_schema {
+                    if let Some(content) = res.content.0.as_mut() {
+                        elicit_schema::check(&schema.0, content).map_err(invalid_params)?;
+                    }
+                }
+                Ok(enc(&res))
+            }
+            "url" => {
+                if has_schema {
+                    return Err(invalid_params(
+                        "requestedSchema must not be set for URL elicitation",
+                    ));
+                }
+                if p.url.is_empty() {
+                    return Err(invalid_params("URL must be set for URL elicitation"));
+                }
+                let res = h(ctx.clone(), p).await?;
+                Ok(enc(&res))
+            }
+            _ => Err(invalid_params(format!(
+                "unsupported elicitation mode: {}",
+                strconv::quote(&mode)
+            ))),
+        }
+    }
+}
+
+/// A value copied through its JSON (`Value` isn't `Clone`).
+fn clone_value(v: &Value) -> Value {
+    let mut out = Value::Null;
+    let _ = json::unmarshal_bytes(&json::marshal(v), &mut out);
+    out
+}
+
+/// Go `%v` of an ID.
+fn id_text(id: &Id) -> String {
+    match id {
+        Id::None => "<nil>".to_string(),
+        Id::Str(s) => s.clone(),
+        Id::Int(i) => i.to_string(),
+    }
+}

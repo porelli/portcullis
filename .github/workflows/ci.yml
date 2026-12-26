@@ -557,9 +557,9 @@ jobs:
           bash ../.github/ci/mcp-gate-oracle-stale.sh "$RUNNER_TEMP/mcp-gate-oracle.log"
           bash ../.github/ci/mcp-gate-oracle-frame.sh
           # Every go-sdk function reachable from the gate's main is in
-          # PORTING.md's table (MG5); report-only until Task 15 sets
-          # MCP_GATE_SDK_REACH_STRICT=1.
-          bash ../.github/ci/mcp-gate-sdk-reach.sh
+          # PORTING.md's table (MG5); strict: a missing, malformed or
+          # stale row fails.
+          MCP_GATE_SDK_REACH_STRICT=1 bash ../.github/ci/mcp-gate-sdk-reach.sh
       - name: wg unit tests (vpn.json reader, userspace WireGuard tunnel, edge, people role, resolver; contract §16)
         working-directory: wg
         run: |

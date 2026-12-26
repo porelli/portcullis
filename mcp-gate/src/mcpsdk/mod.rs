@@ -4,9 +4,13 @@
 //! they decode into ([`params`]). Task 13 ports go-sdk's wire layer:
 //! JSON-RPC messages ([`jsonrpc`]), the result types the gate relays
 //! ([`protocol`]), SSE framing ([`sse`]) and list cursors with the gate's
-//! cursor envelope ([`cursor`], ruling R8).
+//! cursor envelope ([`cursor`], ruling R8). Task 14 ports the server
+//! ([`server`], [`streamable_server`], [`features`], [`elicit_schema`]),
+//! Task 15 the client and its streamable HTTP transport ([`client`],
+//! [`streamable_client`]).
 
 pub mod auth;
+pub mod client;
 pub mod cursor;
 pub mod elicit_schema;
 pub mod features;
@@ -16,6 +20,7 @@ pub mod protocol;
 pub mod sdk;
 pub mod server;
 pub mod sse;
+pub mod streamable_client;
 pub mod streamable_server;
 
 pub use sdk::{

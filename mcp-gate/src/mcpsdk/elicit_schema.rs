@@ -672,6 +672,26 @@ fn validate(root: &Root, content: &BTreeMap<String, GoAny>) -> Result<(), String
     Ok(())
 }
 
+/// The client's `validateElicitSchema` (client.go:814-1019) before its
+/// handler runs: a nil schema passes; `Err` is Go's text, or an R13
+/// refusal outside the ported subset.
+pub fn precheck(schema: &Value) -> Result<(), String> {
+    if matches!(schema, Value::Null) {
+        return Ok(());
+    }
+    let root = parse_root(schema)?;
+    if !root.typ.is_empty() && root.typ != "object" {
+        return Err(format!(
+            "elicit schema must be of type 'object', got {}",
+            strconv::quote(&root.typ)
+        ));
+    }
+    for (name, p) in &root.properties {
+        check_property(name, p)?;
+    }
+    Ok(())
+}
+
 /// The check `ServerSession.Elicit` runs on an accepted answer with
 /// content to a request whose `requestedSchema` isn't nil: `Err` is
 /// Elicit's error text (Go's, or an R13 refusal); `Ok` leaves `content`
