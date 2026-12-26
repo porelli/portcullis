@@ -39,12 +39,14 @@
 //! (E10: no decoder text, upstream fragments clipped).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
 use gocompat::http::server::Ctx as CancelCtx;
 use gocompat::json::{self, DecodeError, Encoder, GoDecode, GoEncode, GoMap, RawMessage, Value};
 use gocompat::strconv;
+use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex};
 use tokio::time::Instant;
 
@@ -80,10 +82,14 @@ const MAX_CACHE_ENTRIES: usize = 512;
 pub const MAX_TOOL_PAGES: usize = 100;
 /// R15: the tools cache keeps at most this many pages…
 pub const MAX_TOOLS_CACHE_PAGES: usize = 100;
-/// …and at most this many bytes of results (as received); the oldest
-/// other pages go first, the newest always stays. go-sdk's tools cache
-/// has no bound.
-pub const MAX_TOOLS_CACHE_BYTES: usize = 32 << 20;
+/// …and at most this many bytes of results as received plus their keys
+/// (the request cursors); the oldest other pages go first, and a page
+/// over the cap alone isn't kept. go-sdk's tools cache has no bound.
+/// A decoded page holds about 28× its raw bytes (the fix round 1
+/// re-review measured 28.2× on a 4 MB page of numbers: each `Value` is
+/// 32 bytes plus its own heap string), so a full cache holds about
+/// 85 MiB decoded, well under the 1 GiB container limit.
+pub const MAX_TOOLS_CACHE_BYTES: usize = 3 << 20;
 
 fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -105,6 +111,11 @@ pub enum Kind {
     SessionMissing,
     /// `mcp.ErrConnectionClosed`.
     ConnectionClosed,
+    /// R15 (Rust only): a page of the tools cache was dropped at its cap,
+    /// so the call or list is refused rather than sent without its
+    /// `Mcp-Param-*` headers or refetched (the bridge logs
+    /// `deny:tools_cache`).
+    ToolsCache,
 }
 
 impl Kind {
@@ -297,6 +308,13 @@ impl ClientError {
         self.is(Kind::ConnectionClosed)
     }
 
+    /// R15: refused because the tools cache dropped a page (the bridge
+    /// maps it to `deny:tools_cache` and its own text naming the
+    /// companion).
+    pub fn is_tools_cache(&self) -> bool {
+        self.is(Kind::ToolsCache)
+    }
+
     /// `withoutClosingErrors`.
     fn without_closing(&self) -> Option<ClientError> {
         if !self.is_code(CODE_CONN_CLOSING) {
@@ -316,11 +334,13 @@ impl ClientError {
                     .map(ClientError::text)
                     .collect::<Vec<_>>()
                     .join("\n");
+                // errors.Join's "\n" is Go's text; the log joins with
+                // "; " so one log line stays one line (E10).
                 let log = causes
                     .iter()
                     .map(ClientError::log_text)
                     .collect::<Vec<_>>()
-                    .join("\n");
+                    .join("; ");
                 Some(ClientError::wrap_log(text, log, causes))
             }
             Node::Wrap { children, .. } => children.first().and_then(ClientError::without_closing),
@@ -829,16 +849,23 @@ impl<R> CacheEntry<R> {
     }
 }
 
-/// `methodCache`.
-struct MethodCache<R>(StdMutex<HashMap<String, CacheEntry<R>>>);
+/// `methodCache`. The flag (tools cache, R15) says a page was lost since
+/// the last `invalidate`; it changes only under the map's lock.
+struct MethodCache<R>(StdMutex<HashMap<String, CacheEntry<R>>>, AtomicBool);
 
 impl<R> Default for MethodCache<R> {
     fn default() -> Self {
-        MethodCache(StdMutex::new(HashMap::new()))
+        MethodCache(StdMutex::new(HashMap::new()), AtomicBool::new(false))
     }
 }
 
 impl<R> MethodCache<R> {
+    /// R15: whether a tools page was lost since the last `invalidate`.
+    fn lost(&self) -> bool {
+        let _m = lock(&self.0);
+        self.1.load(Ordering::SeqCst)
+    }
+
     fn get(&self, key: &str) -> Option<Arc<R>> {
         let mut m = lock(&self.0);
         let e = m.get(key)?;
@@ -854,8 +881,18 @@ impl<R> MethodCache<R> {
     /// [`MAX_TOOLS_CACHE_BYTES`] bytes, `size` being the page's result as
     /// received. The oldest other pages are dropped first; the new one
     /// always stays.
-    fn put(&self, key: &str, result: Arc<R>, ttl_ms: i64, size: usize) {
+    ///
+    /// Returns whether a page was lost: one dropped, or this one not kept
+    /// because alone it is over the byte cap (the caller then refuses
+    /// what would need it, R15).
+    fn put(&self, key: &str, result: Arc<R>, ttl_ms: i64, size: usize) -> bool {
         let mut m = lock(&self.0);
+        let size = size.saturating_add(key.len());
+        if size > MAX_TOOLS_CACHE_BYTES {
+            m.remove(key);
+            self.1.store(true, Ordering::SeqCst);
+            return true;
+        }
         m.insert(
             key.to_string(),
             CacheEntry {
@@ -865,10 +902,11 @@ impl<R> MethodCache<R> {
                 received_at: Instant::now(),
             },
         );
+        let mut lost = false;
         loop {
             let bytes = m.values().fold(0usize, |a, e| a.saturating_add(e.size));
             if m.len() <= MAX_TOOLS_CACHE_PAGES && bytes <= MAX_TOOLS_CACHE_BYTES {
-                return;
+                return lost;
             }
             let oldest = m
                 .iter()
@@ -878,8 +916,10 @@ impl<R> MethodCache<R> {
             match oldest {
                 Some(k) => {
                     m.remove(&k);
+                    lost = true;
+                    self.1.store(true, Ordering::SeqCst);
                 }
-                None => return,
+                None => return lost,
             }
         }
     }
@@ -914,7 +954,9 @@ impl<R> MethodCache<R> {
     }
 
     fn invalidate(&self) {
-        lock(&self.0).clear();
+        let mut m = lock(&self.0);
+        m.clear();
+        self.1.store(false, Ordering::SeqCst);
     }
 
     fn invalidate_key(&self, key: &str) {
@@ -1268,6 +1310,11 @@ impl ClientSession {
             if let Some(r) = s.tools_cache.get(&p.cursor) {
                 return Ok(r);
             }
+            // R15: a dropped page may be this one, which go-sdk would
+            // answer from its cache: refused, never refetched.
+            if s.tools_cache.lost() {
+                return Err(s.tools_cache_refused());
+            }
         }
         let (mut r, size): (ListToolsResult, usize) = s
             .call(ctx, "tools/list", s.list_params(p), sized_decode)
@@ -1440,6 +1487,12 @@ impl ClientSession {
         add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
         let params = o.finish();
         let tool = s.lookup_tool(&p.name);
+        // R15: the tool may be on a dropped page, whose Mcp-Param-*
+        // bindings go-sdk would still send: refused, never sent without
+        // them and never refetched.
+        if tool.is_none() && s.uses_new_protocol() && s.tools_cache.lost() {
+            return Err(s.tools_cache_refused());
+        }
         let res = s
             .call(
                 &ctx.clone().with_tool(tool.clone()),
@@ -1481,9 +1534,12 @@ impl ClientSession {
     async fn refresh_tool(&self, ctx: &Ctx, name: &str) -> Option<Arc<Tool>> {
         self.inner.tools_cache.invalidate();
         let mut p = ListParams::default();
-        let mut asked: HashSet<String> = HashSet::new();
+        // Each cursor kept as its SHA-256 (a cursor can be megabytes); a
+        // collision only stops the refresh early.
+        let mut asked: HashSet<Vec<u8>> = HashSet::new();
         for _ in 0..MAX_TOOL_PAGES {
-            if ctx.err().is_some() || !asked.insert(p.cursor.clone()) {
+            let digest = Sha256::digest(p.cursor.as_bytes()).to_vec();
+            if ctx.err().is_some() || !asked.insert(digest) {
                 return None;
             }
             let r = self.list_tools(ctx, &p).await.ok()?;
@@ -1576,6 +1632,16 @@ impl SessionInner {
             o.str("cursor", &p.cursor);
         }
         o.finish()
+    }
+
+    /// R15's refusal once the tools cache lost a page: the cache is
+    /// emptied so that the person's retry lists afresh.
+    fn tools_cache_refused(&self) -> ClientError {
+        self.tools_cache.invalidate();
+        ClientError::kind(
+            Kind::ToolsCache,
+            "too many tools for Portcullis to keep track of; try again",
+        )
     }
 
     /// `lookupTool`: the first cached tool of that name.
@@ -2230,22 +2296,30 @@ mod tests {
         assert_eq!(keys(&c), MAX_TOOLS_CACHE_PAGES);
         let last = format!("c{MAX_TOOLS_CACHE_PAGES}");
         assert!(lock(&c.0).contains_key(&last));
+        assert!(c.lost());
     }
 
-    /// R15: the tools cache keeps at most 32 MiB of result bytes; a page
-    /// over the cap alone stays (the call that fetched it uses it).
+    /// R15: the tools cache keeps at most `MAX_TOOLS_CACHE_BYTES` of
+    /// results and keys; a page over the cap alone isn't kept; every loss
+    /// sets the flag, which `invalidate` clears.
     #[test]
     fn tools_cache_byte_cap() {
         let c: MethodCache<u8> = MethodCache::default();
-        let half = MAX_TOOLS_CACHE_BYTES / 2;
-        c.put("a", Arc::new(0), 0, half);
-        c.put("b", Arc::new(0), 0, half);
+        let half = (MAX_TOOLS_CACHE_BYTES >> 1).saturating_sub(1);
+        assert!(!c.put("a", Arc::new(0), 0, half));
+        assert!(!c.put("b", Arc::new(0), 0, half));
         assert_eq!(keys(&c), 2);
-        c.put("c", Arc::new(0), 0, 1);
+        assert!(!c.lost());
+        assert!(c.put("c", Arc::new(0), 0, 1));
         assert_eq!(keys(&c), 2);
         assert!(lock(&c.0).contains_key("c"));
-        c.put("d", Arc::new(0), 0, MAX_TOOLS_CACHE_BYTES.saturating_add(1));
-        assert_eq!(keys(&c), 1);
-        assert!(lock(&c.0).contains_key("d"));
+        assert!(c.lost());
+        c.invalidate();
+        assert!(!c.lost());
+        // The key's bytes count: a page exactly at the cap with a
+        // one-byte key is over it.
+        assert!(c.put("d", Arc::new(0), 0, MAX_TOOLS_CACHE_BYTES));
+        assert_eq!(keys(&c), 0);
+        assert!(c.lost());
     }
 }

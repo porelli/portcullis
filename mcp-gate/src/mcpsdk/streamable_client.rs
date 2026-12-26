@@ -74,6 +74,9 @@ const RECONNECT_INITIAL_DELAY: Duration = Duration::from_secs(1);
 pub const CLOSE_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The default `MaxRetries` (0 → 5).
 pub const DEFAULT_MAX_RETRIES: u64 = 5;
+/// R15: the reconnects of one SSE stream (a call's or the standalone
+/// one), progress or not; go-sdk has no such cap.
+pub const MAX_SSE_RECONNECTS: u64 = 100;
 /// The incoming queue's capacity (`make(chan jsonrpc.Message, 10)`).
 const INCOMING_CAP: usize = 10;
 
@@ -441,7 +444,7 @@ impl StreamConn {
         if (400..500).contains(&resp.status) {
             return;
         }
-        let summary = "standalone SSE stream".to_string();
+        let summary = Summary::plain("standalone SSE stream");
         let resp = match self.check_response(&ctx, &summary, resp).await {
             Ok(r) => r,
             Err(e) => {
@@ -527,7 +530,7 @@ impl StreamConn {
         let msg_version = version_from_message(msg);
         let (summary, for_call, method) = match msg {
             Message::Request { id, method, .. } => {
-                let s = format!("sending {}", strconv::quote(method));
+                let s = Summary::plain(format!("sending {}", strconv::quote(method)));
                 if id.is_valid() {
                     (
                         s,
@@ -542,7 +545,10 @@ impl StreamConn {
                 }
             }
             Message::Response { id, .. } => (
-                format!("sending jsonrpc response #{}", id_raw(id)),
+                Summary {
+                    text: format!("sending jsonrpc response #{}", id_raw(id)),
+                    log: format!("sending jsonrpc response #{}", quote_clipped(&id_raw(id))),
+                },
                 None,
                 "",
             ),
@@ -628,11 +634,13 @@ impl StreamConn {
             _ => {
                 return Err(ClientError::leaf_log(
                     format!(
-                        "{summary}: unsupported content type {}",
+                        "{}: unsupported content type {}",
+                        summary.text,
                         strconv::quote_bytes(&ct)
                     ),
                     format!(
-                        "{summary}: unsupported content type {}",
+                        "{}: unsupported content type {}",
+                        summary.log,
                         quote_clipped(&String::from_utf8_lossy(&ct))
                     ),
                 ));
@@ -656,7 +664,7 @@ impl StreamConn {
     async fn handle_json(
         self: Arc<Self>,
         ctx: Ctx,
-        summary: String,
+        summary: Summary,
         mut resp: RtResponse,
         call: ForCall,
     ) {
@@ -664,8 +672,8 @@ impl StreamConn {
             Ok(b) => b,
             Err(e) => {
                 let err = ClientError::leaf_log(
-                    format!("{summary}: failed to read body: {}", e.text()),
-                    format!("{summary}: failed to read body: {}", e.log_text()),
+                    format!("{}: failed to read body: {}", summary.text, e.text()),
+                    format!("{}: failed to read body: {}", summary.log, e.log_text()),
                 );
                 self.end_call(Some(&call), err).await;
                 return;
@@ -676,8 +684,12 @@ impl StreamConn {
             Ok(m) => m,
             Err(e) => {
                 let err = ClientError::leaf_log(
-                    format!("{summary}: failed to decode response: {}", e.text()),
-                    format!("{summary}: failed to decode response: {}", e.log_text()),
+                    format!("{}: failed to decode response: {}", summary.text, e.text()),
+                    format!(
+                        "{}: failed to decode response: {}",
+                        summary.log,
+                        e.log_text()
+                    ),
                 );
                 self.end_call(Some(&call), err).await;
                 return;
@@ -694,12 +706,14 @@ impl StreamConn {
     async fn handle_sse(
         self: Arc<Self>,
         ctx: Ctx,
-        summary: String,
+        summary: Summary,
         mut resp: RtResponse,
         call: Option<ForCall>,
     ) {
         let mut prev_last: Vec<u8> = Vec::new();
         let mut retries_without_progress: u64 = 0;
+        // R15: every reconnect of this stream counted, progress or not.
+        let mut reconnects: u64 = 0;
         loop {
             let (last, delay, client_closed) = self
                 .process_stream(&ctx, &summary, resp, call.as_ref())
@@ -710,28 +724,34 @@ impl StreamConn {
             if last.is_empty() && call.is_some() {
                 return;
             }
-            if !last.is_empty() && last != prev_last {
+            let exceeded = if !last.is_empty() && last != prev_last {
                 retries_without_progress = 0;
                 prev_last.clone_from(&last);
+                None
             } else {
                 retries_without_progress = retries_without_progress.saturating_add(1);
-                if retries_without_progress > self.max_retries {
-                    if ctx.err().is_none() {
-                        let sid = self.session();
-                        self.fail_connection(ClientError::leaf_log(
-                            format!(
-                                "{summary}: exceeded {} retries without progress (session ID: {sid})",
-                                self.max_retries
-                            ),
-                            format!(
-                                "{summary}: exceeded {} retries without progress (session ID: {})",
-                                self.max_retries,
-                                quote_clipped(&sid)
-                            ),
-                        ));
-                    }
-                    return;
+                (retries_without_progress > self.max_retries).then_some(self.max_retries)
+            };
+            reconnects = reconnects.saturating_add(1);
+            // Past R15's cap, Go's text with the cap's count.
+            let exceeded =
+                exceeded.or((reconnects > MAX_SSE_RECONNECTS).then_some(MAX_SSE_RECONNECTS));
+            if let Some(n) = exceeded {
+                if ctx.err().is_none() {
+                    let sid = self.session();
+                    self.fail_connection(ClientError::leaf_log(
+                        format!(
+                            "{}: exceeded {n} retries without progress (session ID: {sid})",
+                            summary.text
+                        ),
+                        format!(
+                            "{}: exceeded {n} retries without progress (session ID: {})",
+                            summary.log,
+                            quote_clipped(&sid)
+                        ),
+                    ));
                 }
+                return;
             }
             let new_resp = match self.connect_sse(&ctx, &last, delay, false).await {
                 Ok(r) => r,
@@ -740,11 +760,13 @@ impl StreamConn {
                         let sid = self.session();
                         self.fail_connection(ClientError::leaf_log(
                             format!(
-                                "{summary}: failed to reconnect (session ID: {sid}): {}",
+                                "{}: failed to reconnect (session ID: {sid}): {}",
+                                summary.text,
                                 e.text()
                             ),
                             format!(
-                                "{summary}: failed to reconnect (session ID: {}): {}",
+                                "{}: failed to reconnect (session ID: {}): {}",
+                                summary.log,
                                 quote_clipped(&sid),
                                 e.log_text()
                             ),
@@ -767,13 +789,22 @@ impl StreamConn {
     async fn check_response(
         &self,
         ctx: &Ctx,
-        summary: &str,
+        summary: &Summary,
         mut resp: RtResponse,
     ) -> Result<RtResponse, ClientError> {
         let code = resp.status;
         if is_transient(code) {
-            return Err(ClientError::wrap(
-                format!("rejected by transport: {summary}: {}", status_text(code)),
+            return Err(ClientError::wrap_log(
+                format!(
+                    "rejected by transport: {}: {}",
+                    summary.text,
+                    status_text(code)
+                ),
+                format!(
+                    "rejected by transport: {}: {}",
+                    summary.log,
+                    status_text(code)
+                ),
                 vec![ClientError::rejected()],
             ));
         }
@@ -784,13 +815,15 @@ impl StreamConn {
             }) = jsonrpc::decode_message(&body)
             {
                 let text = format!(
-                    "{summary}: {}: rejected by transport: {}",
+                    "{}: {}: rejected by transport: {}",
+                    summary.text,
                     we.message,
                     status_text(code)
                 );
                 // E10: the companion's message is quoted and clipped.
                 let log = format!(
-                    "{summary}: {}: rejected by transport: {}",
+                    "{}: {}: rejected by transport: {}",
+                    summary.log,
                     quote_clipped(&we.message),
                     status_text(code)
                 );
@@ -804,19 +837,23 @@ impl StreamConn {
         let sid = self.session();
         if code == 404 && !sid.is_empty() {
             return Err(ClientError::wrap_log(
-                format!("{summary}: failed to connect (session ID: {sid}): session not found"),
                 format!(
-                    "{summary}: failed to connect (session ID: {}): session not found",
+                    "{}: failed to connect (session ID: {sid}): session not found",
+                    summary.text
+                ),
+                format!(
+                    "{}: failed to connect (session ID: {}): session not found",
+                    summary.log,
                     quote_clipped(&sid)
                 ),
                 vec![ClientError::kind(Kind::SessionMissing, "session not found")],
             ));
         }
         if !(200..300).contains(&code) {
-            return Err(ClientError::leaf(format!(
-                "{summary}: {}",
-                status_text(code)
-            )));
+            return Err(ClientError::leaf_log(
+                format!("{}: {}", summary.text, status_text(code)),
+                format!("{}: {}", summary.log, status_text(code)),
+            ));
         }
         Ok(resp)
     }
@@ -826,7 +863,7 @@ impl StreamConn {
     async fn process_stream(
         &self,
         ctx: &Ctx,
-        summary: &str,
+        summary: &Summary,
         mut resp: RtResponse,
         call: Option<&ForCall>,
     ) -> (Vec<u8>, i64, bool) {
@@ -839,7 +876,7 @@ impl StreamConn {
     async fn scan_stream(
         &self,
         ctx: &Ctx,
-        summary: &str,
+        summary: &Summary,
         resp: &mut RtResponse,
         call: Option<&ForCall>,
     ) -> (Vec<u8>, i64, bool) {
@@ -864,8 +901,11 @@ impl StreamConn {
                         if ctx.err().is_some() {
                             return (Vec::new(), 0, true);
                         }
-                        self.end_call(call, ClientError::leaf(format!("{summary}: {}", e.text())))
-                            .await;
+                        let err = ClientError::leaf_log(
+                            format!("{}: {}", summary.text, e.text()),
+                            format!("{}: {}", summary.log, e.text()),
+                        );
+                        self.end_call(call, err).await;
                         return (Vec::new(), 0, true);
                     }
                 };
@@ -887,8 +927,8 @@ impl StreamConn {
                     Ok(m) => m,
                     Err(e) => {
                         let err = ClientError::leaf_log(
-                            format!("{summary}: failed to decode event: {}", e.text()),
-                            format!("{summary}: failed to decode event: {}", e.log_text()),
+                            format!("{}: failed to decode event: {}", summary.text, e.text()),
+                            format!("{}: failed to decode event: {}", summary.log, e.log_text()),
                         );
                         self.end_call(call, err).await;
                         return (Vec::new(), 0, true);
@@ -1012,11 +1052,30 @@ impl StreamConn {
 
 pub(crate) use super::server::add_instant;
 
+/// A request summary (`requestSummary`): Go's text, and the one the log
+/// gets (E10: a companion's request id quoted and clipped).
+#[derive(Clone)]
+struct Summary {
+    text: String,
+    log: String,
+}
+
+impl Summary {
+    /// A summary without companion bytes.
+    fn plain(s: impl Into<String>) -> Summary {
+        let text = s.into();
+        Summary {
+            log: text.clone(),
+            text,
+        }
+    }
+}
+
 /// `fmt.Errorf("%s: %w: %w", requestSummary, jsonrpc2.ErrRejected, err)`.
-fn rejected_wrap(summary: &str, err: ClientError) -> ClientError {
+fn rejected_wrap(summary: &Summary, err: ClientError) -> ClientError {
     ClientError::wrap_log(
-        format!("{summary}: rejected by transport: {}", err.text()),
-        format!("{summary}: rejected by transport: {}", err.log_text()),
+        format!("{}: rejected by transport: {}", summary.text, err.text()),
+        format!("{}: rejected by transport: {}", summary.log, err.log_text()),
         vec![ClientError::rejected(), err],
     )
 }

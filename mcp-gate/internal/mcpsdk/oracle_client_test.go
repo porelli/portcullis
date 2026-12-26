@@ -99,6 +99,12 @@ type scCase struct {
 	Get      []scResp   `json:"get"`
 	Ops      []*scOp    `json:"ops"`
 	Elicit   []scElicit `json:"elicit,omitempty"`
+	// D3: outcomes jsonrpc2 races on (conn.go:283 Notify's
+	// shuttingDown, :344 Call's retired call): "connect_err" or
+	// "ops.<i>", whose error text may also be "connection closed: " +
+	// the recorded text, whichever of readIncoming and the writer gets
+	// there first. The generator sees one; both are Go's.
+	RaceClosed []string `json:"race_closed,omitempty"`
 
 	Connect      string   `json:"connect"`
 	ConnectErr   *string  `json:"connect_err,omitempty"`
@@ -692,6 +698,7 @@ func scScripts() []*scCase {
 	add(scOps(scLegacy("get_200_not_sse", scV1, caps, scJSON(`{}`), scJSON(scRes(2, `{"tools":[]}`))), op("list_tools")))
 	add(scOps(scLegacy("get_sse_500_fails", scV1, caps,
 		scResp{Status: 500, Headers: [][2]string{{"Content-Type", "text/event-stream"}}})))
+	cs[len(cs)-1].RaceClosed = []string{"connect_err"}
 	// The standalone stream delivers list_changed and a server ping, and is
 	// reconnected (Last-Event-ID) when it ends.
 	add(scOps(scLegacy("get_stream_notifications", scV1, caps,
@@ -733,6 +740,27 @@ func scScripts() []*scCase {
 			c.Get = append(c.Get, scSSE(scEvID("e1", "1", "")))
 		}
 		add(scOps(c, opCall("t", ""), opCall("t", "")))
+	}
+	// Progress every time: go-sdk reconnects without a count cap (R15:
+	// Rust fails after 100 reconnects of one stream). The call's stream
+	// ends 101 times with a new id before the result; the standalone
+	// stream 101 times before it hangs.
+	{
+		c := scLegacy("reconnect_progress_over_cap", scV1, caps, get405, scSSE(scEvID("e0", "1", "")))
+		for i := 1; i <= 100; i++ {
+			c.Get = append(c.Get, scSSE(scEvID(fmt.Sprintf("e%d", i), "1", "")))
+		}
+		c.Get = append(c.Get, scSSE(scEvID("e101", "1", scRes(2, scText))))
+		add(scOps(c, opCall("t", "")))
+	}
+	{
+		c := scLegacy("standalone_progress_over_cap", scV1, caps, scSSE(scEvID("g0", "1", "")),
+			scJSON(scRes(2, `{"tools":[]}`)))
+		for i := 1; i <= 100; i++ {
+			c.Get = append(c.Get, scSSE(scEvID(fmt.Sprintf("g%d", i), "1", "")))
+		}
+		c.Get = append(c.Get, scSSE(scPart{Hang: true}))
+		add(scOps(c, &scOp{Op: "wait_gets", N: 101}, &scOp{Op: "sleep", N: 100}, op("list_tools")))
 	}
 	// A reconnect refused (404 with a session: the session is gone).
 	{
@@ -788,16 +816,21 @@ func scScripts() []*scCase {
 	add(scOps(scLegacy("no_redirect", scV1, caps, get405,
 		scStatus(301, [2]string{"Location", "http://127.0.0.1:1/x"}), scStatus(200)),
 		opCall("t", ""), op("list_tools")))
+	cs[len(cs)-1].RaceClosed = []string{"ops.0"}
 	add(scOps(scLegacy("call_http_404_session_gone", scV1, caps, get405, scStatus(404)),
 		opCall("t", ""), op("list_tools")))
+	cs[len(cs)-1].RaceClosed = []string{"ops.0"}
 	add(scOps(scLegacy("call_http_401", scV1, caps, get405, scStatus(401), scStatus(200)),
 		opCall("t", ""), op("list_tools")))
+	cs[len(cs)-1].RaceClosed = []string{"ops.0"}
 	add(scOps(scLegacy("call_content_type", scV1, caps, get405,
 		scResp{Status: 200, Headers: [][2]string{{"Content-Type", "text/html"}}, Parts: []scPart{{Data: "<p>"}}}, scStatus(200)),
 		opCall("t", ""), op("list_tools")))
+	cs[len(cs)-1].RaceClosed = []string{"ops.0"}
 	add(scOps(scLegacy("session_id_mismatch", scV1, caps, get405,
 		scJSON(scRes(2, `{"tools":[]}`), [2]string{"Mcp-Session-Id", "other"}), scStatus(200)),
 		op("list_tools"), op("list_tools")))
+	cs[len(cs)-1].RaceClosed = []string{"ops.0"}
 	add(scOps(scLegacy("notify_answered_200", scV1, caps, get405, scJSON(scRes(2, `{"tools":[]}`))), op("list_tools")))
 	cs[len(cs)-1].Post[1] = scJSON(`{}`)
 
@@ -934,6 +967,30 @@ func scScripts() []*scCase {
 		scJSON(scRes(5, `{"tools":[],"nextCursor":"a"}`)),
 		scJSON(scErr(6, -32603, "enough")),
 	), opCall("h", `{"a":"v"}`)))
+	// The tools cache past 100 pages (R15: Rust drops the oldest page and
+	// then refuses what may need it). 101 cached pages, each with one
+	// tool and its x-mcp-header binding; go-sdk keeps them all, so the
+	// call to t0 carries Mcp-Param-A and a list of page "" is a cache hit.
+	for _, last := range []string{"call", "list"} {
+		var posts []scResp
+		var ops []*scOp
+		for i := 0; i <= 100; i++ {
+			cur := ""
+			if i > 0 {
+				cur = fmt.Sprintf("c%d", i)
+			}
+			posts = append(posts, scJSON(scRes(2+i, fmt.Sprintf(
+				`{"ttlMs":60000,"tools":[{"name":"t%d","inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}}],"nextCursor":"c%d"}`, i, i+1))))
+			ops = append(ops, &scOp{Op: "list_tools", Cursor: cur})
+		}
+		if last == "call" {
+			posts = append(posts, scJSON(scRes(103, scText)))
+			ops = append(ops, opCall("t0", `{"a":"v"}`))
+		} else {
+			ops = append(ops, op("list_tools"))
+		}
+		add(scOps(v2("v2_tools_cache_over_cap_"+last, scDisc, posts...), ops...))
+	}
 	add(scOps(v2("v2_discover_unsupported_fallback", `{"supportedVersions":["2025-11-25"]}`,
 		scJSON(scInitID(2, scV1, caps), scSID), scStatus(202), scJSON(scRes(3, `{"tools":[]}`)), scStatus(200)), op("list_tools")))
 	cs[len(cs)-1].Get = []scResp{get405}
@@ -976,6 +1033,39 @@ func scScripts() []*scCase {
 	return cs
 }
 
+// scRaces adds the D3 race marks the outcome itself shows: a failed
+// write of a call fails the connection (streamable Write's c.fail), and
+// readIncoming may retire that call first with "connection closed: "
+// (conn.go:344, :578). That is a connect error from the initialize call
+// (`calling "initialize": sending …`), and an op's error when a later op
+// reads "connection closed: …".
+func scRaces(c *scCase) {
+	has := map[string]bool{}
+	for _, r := range c.RaceClosed {
+		has[r] = true
+	}
+	mark := func(r string) {
+		if !has[r] {
+			has[r] = true
+			c.RaceClosed = append(c.RaceClosed, r)
+		}
+	}
+	if c.ConnectErr != nil && strings.HasPrefix(*c.ConnectErr, `calling "initialize": sending "initialize": `) {
+		mark("connect_err")
+	}
+	for i, o := range c.Ops {
+		if o.Err == nil || strings.HasPrefix(*o.Err, "connection closed: ") {
+			continue
+		}
+		for _, later := range c.Ops[i+1:] {
+			if later.Err != nil && strings.HasPrefix(*later.Err, "connection closed: ") {
+				mark(fmt.Sprintf("ops.%d", i))
+				break
+			}
+		}
+	}
+}
+
 func TestOracleClient(t *testing.T) {
 	oracleSeed(t)
 	cases := scScripts()
@@ -992,6 +1082,7 @@ func TestOracleClient(t *testing.T) {
 				t.Fatalf("%s varies between runs:\n%s\n%s", c.Name, want, got)
 			}
 		}
+		scRaces(first)
 		out = append(out, first)
 	}
 	writeVectors(t, "streamable_client.json.gz", map[string]any{"cases": out})

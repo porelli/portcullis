@@ -519,11 +519,13 @@ fn cases() -> Vec<Json> {
 }
 
 /// The pin files (PORTING.md "Reviewed exceptions").
-const PIN_FILES: [&str; 4] = [
+const PIN_FILES: [&str; 6] = [
     "accepted/client_elicit_r13_array.json",
     "accepted/client_elicit_r13_go_accepts.json",
     "accepted/client_completion_refused.json",
     "accepted/client_refresh_r15.json",
+    "accepted/client_reconnect_r15.json",
+    "accepted/client_tools_cache_r15.json",
 ];
 
 /// The pinned deny-side differences: each case's Go value (one request,
@@ -537,10 +539,13 @@ fn expected(c: &Json) -> Json {
             if pin["name"] != name {
                 continue;
             }
-            if let Some(i) = pin.get("posts_from") {
+            let tail_of = ["posts", "gets", "ops"]
+                .into_iter()
+                .find_map(|k| pin.get(format!("{k}_from")).map(|i| (k, i)));
+            if let Some((k, i)) = tail_of {
                 // The tail of the requests from index i (Go sends more).
                 let i = i.as_u64().unwrap() as usize;
-                let posts = want["posts"].as_array_mut().unwrap();
+                let posts = want[k].as_array_mut().unwrap();
                 let tail: Vec<Json> = posts.split_off(i);
                 assert_eq!(
                     Json::from(tail),
@@ -565,7 +570,31 @@ fn expected(c: &Json) -> Json {
     want
 }
 
+/// D3: an outcome the vector marks `race_closed` (jsonrpc2's
+/// readIncoming against the writer, conn.go:283 / :344) is Go's either
+/// way: the recorded error text, or `connection closed: ` + it.
+fn with_races(mut want: Json, got: &Json) -> Json {
+    let races: Vec<String> = want["race_closed"]
+        .as_array()
+        .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default();
+    for r in races {
+        let (w, g) = if r == "connect_err" {
+            (&mut want["connect_err"], &got["connect_err"])
+        } else {
+            let i: usize = r.strip_prefix("ops.").unwrap().parse().unwrap();
+            (&mut want["ops"][i]["err"], &got["ops"][i]["err"])
+        };
+        let alt = format!("connection closed: {}", w.as_str().unwrap());
+        if g.as_str() == Some(alt.as_str()) {
+            *w = Json::from(alt);
+        }
+    }
+    want
+}
+
 fn diff(want: &Json, got: &Json) -> Vec<String> {
+    let want = &with_races(want.clone(), got);
     let mut out = Vec::new();
     for k in [
         "connect",
@@ -642,6 +671,45 @@ async fn max_event_size_enforced() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refresh_over_cap() {
     check_named("v2_refresh_over_cap").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnect_progress_over_cap() {
+    check_named("reconnect_progress_over_cap").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn standalone_progress_over_cap() {
+    check_named("standalone_progress_over_cap").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_cache_over_cap() {
+    check_named("v2_tools_cache_over_cap_call").await;
+    check_named("v2_tools_cache_over_cap_list").await;
+}
+
+/// R15's byte cap: one page past `MAX_TOOLS_CACHE_BYTES` isn't kept, so
+/// a call to its tool is refused (go-sdk would send it with its
+/// `Mcp-Param-*` headers) and nothing more is sent; the refusal empties
+/// the cache, so the retry lists afresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_cache_byte_cap_refuses_call() {
+    let mut c = case_named("v2_tools_cache_over_cap_call");
+    let big = "d".repeat(mcp_gate::mcpsdk::client::MAX_TOOLS_CACHE_BYTES);
+    c["post"][1]["parts"][0]["data"] = Json::from(format!(
+        r#"{{"jsonrpc":"2.0","id":2,"result":{{"ttlMs":60000,"tools":[{{"name":"t0","description":"{big}","inputSchema":{{"type":"object","properties":{{"a":{{"type":"string","x-mcp-header":"A"}}}}}}}}]}}}}"#
+    ));
+    let call = c["ops"][101].clone();
+    c["ops"] = Json::from(vec![serde_json::json!({"op": "list_tools"}), call]);
+    let got = run_case(&c).await;
+    assert!(got["ops"][0]["result"].is_string(), "{}", got["ops"][0]);
+    assert_eq!(
+        got["ops"][1]["err"],
+        "too many tools for Portcullis to keep track of; try again"
+    );
+    // The discover and the one list; no call went out.
+    assert_eq!(got["posts"].as_array().unwrap().len(), 2);
 }
 
 // ------------------------------------------------------- Rust-only cases
@@ -731,6 +799,22 @@ async fn log_text_rpc_body_message() {
     let l = got["_logs"][0].as_str().unwrap();
     assert!(l.contains(r#""bad\nRDSECRET1""#), "{l}");
     assert!(!l.contains('\n'), "{l}");
+}
+
+/// The companion's own request id in the answer's summary (`sending
+/// jsonrpc response #<id>`): the error text keeps it, the log quotes and
+/// clips it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn log_text_response_id() {
+    let mut c = case_named("elicit_r13_go_accepts_pattern");
+    let id = format!("x\n{}RDSECRET9", "z".repeat(300));
+    let data = c["post"][2]["parts"][0]["data"].as_str().unwrap().replace(
+        r#""id":"s1""#,
+        &format!(r#""id":{}"#, Json::from(id.as_str())),
+    );
+    c["post"][2]["parts"][0]["data"] = Json::from(data);
+    c["post"][3] = serde_json::json!({"status": 400});
+    assert_logs_clipped(&c, "RDSECRET9").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
