@@ -1029,8 +1029,11 @@ func scScripts() []*scCase {
 	// cache, also those go-sdk sends (R15, deny-side): "next" lists the
 	// never-fetched page c101 after the 101 pages (go-sdk sends it); "ttl0"
 	// has pages without ttlMs, the common case, so go-sdk's get drops page
-	// "" and lists it again (cache.go get) where Rust refuses.
-	for _, kind := range []string{"next", "ttl0"} {
+	// "" and lists it again (cache.go get) where Rust refuses. "hit" lists
+	// c100, a page both caches still hold: go-sdk answers it from its cache
+	// and Rust refuses it with nothing sent (fix round 6: once diverged,
+	// every list is refused, cache hits too).
+	for _, kind := range []string{"next", "ttl0", "hit"} {
 		ttl := `"ttlMs":60000,`
 		if kind == "ttl0" {
 			ttl = ""
@@ -1046,11 +1049,15 @@ func scScripts() []*scCase {
 				`{%s"tools":[{"name":"t%d","inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}}],"nextCursor":"c%d"}`, ttl, i, i+1))))
 			ops = append(ops, &scOp{Op: "list_tools", Cursor: cur})
 		}
-		posts = append(posts, scJSON(scRes(103, `{"tools":[]}`)))
-		if kind == "next" {
+		switch kind {
+		case "next":
+			posts = append(posts, scJSON(scRes(103, `{"tools":[]}`)))
 			ops = append(ops, &scOp{Op: "list_tools", Cursor: "c101"})
-		} else {
+		case "ttl0":
+			posts = append(posts, scJSON(scRes(103, `{"tools":[]}`)))
 			ops = append(ops, op("list_tools"))
+		default:
+			ops = append(ops, &scOp{Op: "list_tools", Cursor: "c100"})
 		}
 		add(scOps(v2("v2_tools_cache_lost_list_"+kind, scDisc, posts...), ops...))
 	}

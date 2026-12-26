@@ -708,11 +708,13 @@ async fn tools_cache_over_cap() {
 }
 
 /// R15's deny-side lists (fix round 5): while lost, a list go-sdk sends
-/// (a page never fetched, a page without ttlMs) is refused too.
+/// (a page never fetched, a page without ttlMs) is refused too, and so is
+/// a cache hit (fix round 6: c100, which both caches still hold).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tools_cache_lost_lists() {
     check_named("v2_tools_cache_lost_list_next").await;
     check_named("v2_tools_cache_lost_list_ttl0").await;
+    check_named("v2_tools_cache_lost_list_hit").await;
 }
 
 /// R15's byte cap: one page past `MAX_TOOLS_CACHE_BYTES` isn't kept, so
