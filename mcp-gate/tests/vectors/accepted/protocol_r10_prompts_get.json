@@ -1,0 +1,43 @@
+{
+  "class": "R10",
+  "what": "prompts/get's params: mcp.GetPromptParams, decoded by Name on 2026-07-28 only (on other versions only protocol.go's _meta struct is the gate's): a key that folds onto a field without being spelled so, or an exact duplicate, is refused; the exact spelling is Go's outcome",
+  "vector": "mcp-gate/tests/vectors/oracle/protocol.json.gz cases[headers = level.headers, body = level.before + case.member + level.after]",
+  "levels": [
+    {
+      "level": "mcp.GetPromptParams (Name) on 2026-07-28",
+      "headers": [["MCP-Protocol-Version", "2026-07-28"], ["Mcp-Method", "prompts/get"], ["Mcp-Name", "a"]],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/get\",\"params\":{",
+      "after": "\"name\":\"a\"}}",
+      "cases": [
+        {"member": "", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"arguments\":{},", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"argumentſ\":{},", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"ARGUMENTS\":{},", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"requestState\":\"s\",", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"requeſtState\":\"s\",", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"inputResponses\":{},", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"INPUTRESPONSES\":{},", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"NAME\":\"a\",", "version": "2026-07-28", "decoy": true, "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"arguments\":{},\"arguments\":{},", "version": "2026-07-28", "r10": "duplicate", "rust": "duplicate_key"},
+        {"member": "\"name\":\"a\",", "version": "2026-07-28", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "protocol.go struct { _meta } only, on 2025-11-25",
+      "headers": [["MCP-Protocol-Version", "2025-11-25"]],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/get\",\"params\":{",
+      "after": "\"name\":\"a\"}}",
+      "cases": [
+        {"member": "", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"ARGUMENTS\":{},", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"argumentſ\":{},", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"arguments\":{},\"arguments\":{},", "version": "2025-11-25", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    }
+  ],
+  "rust": {
+    "decoy_key": {"status": 400, "code": -32600, "message": "request params hold a key that differs from a checked field only in letter case", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params hold a key that differs from a checked field only in letter case\"}}"},
+    "duplicate_key": {"status": 400, "code": -32600, "message": "request params repeat a key", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params repeat a key\"}}"}
+  },
+  "test": "mcp-gate/tests/protocol.rs r10_pins, protocol_vectors"
+}

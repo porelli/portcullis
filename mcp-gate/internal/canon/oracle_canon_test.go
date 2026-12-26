@@ -124,6 +124,8 @@ var canonStrings = []string{
 	"\"\u2029\"", `"\u2027"`, `"\u202a"`, `"\uffff"`, `"\ufffe"`, `"\ufeff"`, "\"\xef\xbb\xbf\"", `"\x"`, `"\a"`, `"\'"`,
 	`"\u12"`, `"\u12g4"`, `"\u+123"`, `"\U0041"`, "\"\t\"", "\"\n\"", "\"a\x00b\"", "\"\xff\"", "\"\xc3\"", "\"\xed\xa0\x80\"",
 	"\"\xf4\x90\x80\x80\"", "\"\xc0\xaf\"", `"€"`, `"\u20ac"`, `"𝄞"`, `"\ud834\udd1e"`, `"ﬀ"`, `"Å"`, `"Å"`,
+	// The HTML-escape trap (json.Marshal would write \u003c \u003e \u0026; JCS never does).
+	`"<>&"`, `"\u003c\u003e\u0026"`, `"a<b>c&d"`,
 }
 
 func canonHostile(rng *rand.Rand) [][]byte {
@@ -169,7 +171,7 @@ func canonHostile(rng *rand.Rand) [][]byte {
 
 // canonRandom: seeded random documents over the hostile pieces.
 func canonRandom(rng *rand.Rand, n int) [][]byte {
-	keys := []string{`"a"`, `"b"`, `"A"`, `"é"`, `"\u00e9"`, `"😀"`, `"\ud83d\ude00"`, `""`, `"\n"`, `"\u0000"`, `"z"`, `"aa"`, `"ﬀ"`, `"€"`, `"1"`}
+	keys := []string{`"a"`, `"b"`, `"A"`, `"é"`, `"\u00e9"`, `"😀"`, `"\ud83d\ude00"`, `""`, `"\n"`, `"\u0000"`, `"z"`, `"aa"`, `"ﬀ"`, `"€"`, `"1"`, `"<>&"`}
 	var gen func(depth int) string
 	gen = func(depth int) string {
 		switch k := rng.IntN(10); {

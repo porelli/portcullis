@@ -10,5 +10,5 @@ pub mod target;
 pub use check::{
     check, Admitted, Decision, DenyReason, Refusal, IMPERSONATED_MESSAGE, OFF_MESSAGE,
 };
-pub use protocol::{check_protocol, ProtoInfo, ProtoRefusal, DECOY_MESSAGE};
+pub use protocol::{check_protocol, ProtoInfo, ProtoRefusal, DECOY_MESSAGE, DUPLICATE_MESSAGE};
 pub use target::{from_http, normalize_host, target, BadTarget, Request};

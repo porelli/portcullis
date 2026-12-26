@@ -1,0 +1,46 @@
+{
+  "class": "R10",
+  "what": "tools/call's params: mcp.CallToolParamsRaw (parseCall's CallParams, every version) and mcp.CallToolParams (Name, 2026-07-28). uniqueFoldedKeys already refuses ASCII case variants and exact duplicates at the top (strings.ToLower), so those are Go's refusal (parseCall, right after CheckProtocol) and R10 adds nothing to such a call; the long s (ToLower keeps ſ, encoding/json folds it to s) and a duplicate inside _meta reach the SDK, and R10 refuses them",
+  "vector": "mcp-gate/tests/vectors/oracle/protocol.json.gz cases[headers = level.headers, body = level.before + case.member + level.after]",
+  "levels": [
+    {
+      "level": "mcp.CallToolParamsRaw on 2025-11-25",
+      "headers": [["MCP-Protocol-Version", "2025-11-25"]],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{",
+      "after": "\"name\":\"a\"}}",
+      "cases": [
+        {"member": "", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"arguments\":{},", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"argumentſ\":{},", "version": "2025-11-25", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"ARGUMENTS\":{},", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"inputResponses\":{},", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"inputReſponses\":{},", "version": "2025-11-25", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"requestState\":\"s\",", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"requeſtState\":\"s\",", "version": "2025-11-25", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"_meta\":{},", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"_META\":{},", "version": "2025-11-25", "decoy": true, "rust": "decoy_key"},
+        {"member": "\"NAME\":\"b\",", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"arguments\":{},\"arguments\":{},", "version": "2025-11-25", "rust": "accepted"},
+        {"member": "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2025-11-25\",\"io.modelcontextprotocol/protocolVersion\":\"2025-11-25\"},", "version": "2025-11-25", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    },
+    {
+      "level": "mcp.CallToolParams (Name) and mcp.CallToolParamsRaw on 2026-07-28",
+      "headers": [["MCP-Protocol-Version", "2026-07-28"], ["Mcp-Method", "tools/call"], ["Mcp-Name", "a"]],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{",
+      "after": "\"name\":\"a\"}}",
+      "cases": [
+        {"member": "", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"arguments\":{},", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"argumentſ\":{},", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"inputReſponses\":{},", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"NAME\":\"a\",", "version": "2026-07-28", "decoy": true, "rust": "decoy_key"}
+      ]
+    }
+  ],
+  "rust": {
+    "decoy_key": {"status": 400, "code": -32600, "message": "request params hold a key that differs from a checked field only in letter case", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params hold a key that differs from a checked field only in letter case\"}}"},
+    "duplicate_key": {"status": 400, "code": -32600, "message": "request params repeat a key", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params repeat a key\"}}"}
+  },
+  "test": "mcp-gate/tests/protocol.rs r10_pins, protocol_vectors"
+}

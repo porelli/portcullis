@@ -143,6 +143,20 @@ fn refuses_what_cant_round_trip() {
     assert_eq!(canon::arguments(safe).expect("safe integers").bytes(), safe);
 }
 
+/// The HTML-escape trap: JCS writes `<`, `>` and `&` as themselves, in
+/// keys and values, whichever way the input spelled them (json.Marshal
+/// would write `\u003c`...; the oracle's corpus holds both spellings).
+#[test]
+fn html_characters_unescaped() {
+    for input in [
+        r#"{"<>&":"<>&"}"#,
+        r#"{"\u003c\u003e\u0026":"\u003c\u003e\u0026"}"#,
+    ] {
+        let c = canon::arguments(input.as_bytes()).unwrap();
+        assert_eq!(c.bytes(), br#"{"<>&":"<>&"}"#, "{input}");
+    }
+}
+
 /// Depth 64 / 65 exactly (the spec's hostile list): 65 nested containers
 /// pass, 66 don't.
 #[test]

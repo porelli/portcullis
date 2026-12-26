@@ -4945,6 +4945,69 @@
     },
     {
       "input": {
+        "text": "{\"s\":\"\u003c\u003e\u0026\"}"
+      },
+      "canonical": "{\"s\":\"\u003c\u003e\u0026\"}",
+      "sha256": "a7df8d4dfb8acdc3ae8d7231114ab6f04258b6fff2250ae790622cc43f3bed07"
+    },
+    {
+      "input": {
+        "text": "{\"\u003c\u003e\u0026\":1}"
+      },
+      "canonical": "{\"\u003c\u003e\u0026\":1}",
+      "sha256": "ab9b49c824aa3ec0c5966b92d2125262eca205070aea9edcc7a21c17245529e8"
+    },
+    {
+      "input": {
+        "text": "{\"s\":[\"\u003c\u003e\u0026\"]}"
+      },
+      "canonical": "{\"s\":[\"\u003c\u003e\u0026\"]}",
+      "sha256": "b9d5320796c4a9fe2dfdd87d52175a75797af5053e62c98f57ad8de8a8c6e40f"
+    },
+    {
+      "input": {
+        "text": "{\"s\":\"\\u003c\\u003e\\u0026\"}"
+      },
+      "canonical": "{\"s\":\"\u003c\u003e\u0026\"}",
+      "sha256": "a7df8d4dfb8acdc3ae8d7231114ab6f04258b6fff2250ae790622cc43f3bed07"
+    },
+    {
+      "input": {
+        "text": "{\"\\u003c\\u003e\\u0026\":1}"
+      },
+      "canonical": "{\"\u003c\u003e\u0026\":1}",
+      "sha256": "ab9b49c824aa3ec0c5966b92d2125262eca205070aea9edcc7a21c17245529e8"
+    },
+    {
+      "input": {
+        "text": "{\"s\":[\"\\u003c\\u003e\\u0026\"]}"
+      },
+      "canonical": "{\"s\":[\"\u003c\u003e\u0026\"]}",
+      "sha256": "b9d5320796c4a9fe2dfdd87d52175a75797af5053e62c98f57ad8de8a8c6e40f"
+    },
+    {
+      "input": {
+        "text": "{\"s\":\"a\u003cb\u003ec\u0026d\"}"
+      },
+      "canonical": "{\"s\":\"a\u003cb\u003ec\u0026d\"}",
+      "sha256": "21bc6e14fd1435bd01fe5fb3b5b981290dd05ec966e4781c907aa2bf24d07c3e"
+    },
+    {
+      "input": {
+        "text": "{\"a\u003cb\u003ec\u0026d\":1}"
+      },
+      "canonical": "{\"a\u003cb\u003ec\u0026d\":1}",
+      "sha256": "2b3ee93731c954f054979515e703150e1d56b7e03a6ef5503409b4d2ff0d35ce"
+    },
+    {
+      "input": {
+        "text": "{\"s\":[\"a\u003cb\u003ec\u0026d\"]}"
+      },
+      "canonical": "{\"s\":[\"a\u003cb\u003ec\u0026d\"]}",
+      "sha256": "4696f49fba7b2dad7421ab6fbfd7f7ed432ac76ffead789aaf46afbf1d07e247"
+    },
+    {
+      "input": {
         "text": ""
       },
       "canonical": "{}",

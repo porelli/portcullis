@@ -1,0 +1,27 @@
+{
+  "class": "R10",
+  "what": "resources/read's params: mcp.ReadResourceParams, decoded by Name on 2026-07-28: a key that folds onto a field without being spelled so, or an exact duplicate, is refused; the exact spelling is Go's outcome",
+  "vector": "mcp-gate/tests/vectors/oracle/protocol.json.gz cases[headers = level.headers, body = level.before + case.member + level.after]",
+  "levels": [
+    {
+      "level": "mcp.ReadResourceParams (Name) on 2026-07-28",
+      "headers": [["MCP-Protocol-Version", "2026-07-28"], ["Mcp-Method", "resources/read"], ["Mcp-Name", "a"]],
+      "before": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{",
+      "after": "\"uri\":\"a\"}}",
+      "cases": [
+        {"member": "", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"URI\":\"a\",", "version": "2026-07-28", "decoy": true, "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"inputResponses\":{},", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"inputReſponses\":{},", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"requestState\":\"s\",", "version": "2026-07-28", "rust": "accepted"},
+        {"member": "\"REQUESTSTATE\":\"s\",", "version": "2026-07-28", "r10": "fold", "rust": "decoy_key"},
+        {"member": "\"uri\":\"a\",", "version": "2026-07-28", "r10": "duplicate", "rust": "duplicate_key"}
+      ]
+    }
+  ],
+  "rust": {
+    "decoy_key": {"status": 400, "code": -32600, "message": "request params hold a key that differs from a checked field only in letter case", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params hold a key that differs from a checked field only in letter case\"}}"},
+    "duplicate_key": {"status": 400, "code": -32600, "message": "request params repeat a key", "answer": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"request params repeat a key\"}}"}
+  },
+  "test": "mcp-gate/tests/protocol.rs r10_pins, protocol_vectors"
+}

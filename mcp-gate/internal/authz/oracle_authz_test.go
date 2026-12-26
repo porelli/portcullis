@@ -10,6 +10,7 @@ package authz
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -21,10 +22,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/portcullis/mcp-gate/internal/config"
 	"github.com/portcullis/mcp-gate/internal/mcpsdk"
@@ -196,6 +201,8 @@ func azSnapshots(t *testing.T) (map[string]azSnapshot, map[string]*config.Snapsh
 	f = load(base)
 	f.Enabled = false
 	put("disabled", azEncode(t, f), true)
+	// The file says enabled: false but the snapshot isn't marked Off.
+	put("disabled_not_off", azEncode(t, f), false)
 	put("bok", strings.ReplaceAll(base, `"bob"`, `"bok"`), false)
 	f = load(base)
 	giteaRule(f, signin.Rule{Op: signin.OpAny, Items: []signin.Rule{{Leaf: signin.YubiKeyCert}, {Leaf: signin.SecurityKey}}})
@@ -360,6 +367,7 @@ func (g *azGen) ported(k *azKeys) {
 	g.gitea(G, "Origin listed", "origins", append(tok(base), azHeader{"Origin", "https://claude.ai"}), now)
 	g.gitea(G, "Origin null", "base", append(tok(base), azHeader{"Origin", "null"}), now)
 	g.gitea(G, "enabled false", "disabled", tok(base), now)
+	g.gitea("generated_snapshots", "enabled false, not off", "disabled_not_off", tok(base), now)
 	g.gitea(G, "missing file", "missing", tok(base), now)
 	g.gitea(G, "corrupt file", "corrupt", tok(base), now)
 	g.run(G, "unknown resource", "base", "gitea.example.com", "/other", tok(base), now)
@@ -547,7 +555,7 @@ func (g *azGen) generated(k *azKeys, rng *rand.Rand) {
 		}
 		g.gitea(G, fmt.Sprintf("now#%d", i), "base", bearerH(rs(c)), at)
 	}
-	for _, snap := range []string{"password_totp", "origins", "disabled", "bok", "cert_rule", "missing", "corrupt"} {
+	for _, snap := range []string{"password_totp", "origins", "disabled", "disabled_not_off", "bok", "cert_rule", "missing", "corrupt"} {
 		for i, amr := range [][]string{{"hwk"}, {"pwd"}, {"pwd", "otp"}, {"spk"}, {"mtls", "hwk"}} {
 			g.gitea("generated_snapshots", fmt.Sprintf("%s#%d", snap, i), snap, bearerH(rs(with(base, "amr", amr))), now)
 		}
@@ -582,6 +590,7 @@ type azProto struct {
 	Msg     string     `json:"msg,omitempty"`
 	Answer  string     `json:"answer,omitempty"`
 	Decoy   bool       `json:"decoy,omitempty"`
+	R10     string     `json:"r10,omitempty"`
 }
 
 type joseSegs2 = []joseSeg
@@ -626,6 +635,276 @@ func azDecoy(method string, params json.RawMessage, version string, h http.Heade
 	return false
 }
 
+// ---- R10 (PORTING "Reviewed exceptions"), written independently of
+// Rust's: the levels come from the go-sdk types by reflection. ----
+
+// r10Level: an object the gate decodes with encoding/json's field
+// matching: its fields by exact JSON name, in struct order.
+type r10Level struct {
+	names    []string
+	children map[string]r10Child
+}
+
+// r10Child: what a field's value is to R10: another level (an object, or
+// an array of them), the `_meta` map (its protocolVersion key), or
+// nothing (a scalar, a map, any, json.RawMessage, a type with its own
+// UnmarshalJSON).
+type r10Child struct {
+	level *r10Level
+	array bool
+	meta  bool
+}
+
+var r10Unmarshaler = reflect.TypeFor[json.Unmarshaler]()
+
+func r10Build(t reflect.Type) *r10Level {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || reflect.PointerTo(t).Implements(r10Unmarshaler) {
+		return nil
+	}
+	l := &r10Level{children: map[string]r10Child{}}
+	var walk func(t reflect.Type)
+	walk = func(t reflect.Type) {
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
+				walk(f.Type)
+				continue
+			}
+			if name == "-" || !f.IsExported() {
+				continue
+			}
+			if name == "" {
+				name = f.Name
+			}
+			l.names = append(l.names, name)
+			ft := f.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			switch {
+			case name == "_meta" && ft.Kind() == reflect.Map:
+				l.children[name] = r10Child{meta: true}
+			case ft.Kind() == reflect.Struct:
+				if sub := r10Build(ft); sub != nil {
+					l.children[name] = r10Child{level: sub}
+				}
+			case ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array:
+				if sub := r10Build(ft.Elem()); sub != nil {
+					l.children[name] = r10Child{level: sub, array: true}
+				}
+			}
+		}
+	}
+	walk(t)
+	return l
+}
+
+var (
+	r10ProtoMeta = r10Build(reflect.TypeFor[struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}]())
+	r10Initialize   = r10Build(reflect.TypeFor[mcp.InitializeParams]())
+	r10CallTool     = r10Build(reflect.TypeFor[mcp.CallToolParams]())
+	r10GetPrompt    = r10Build(reflect.TypeFor[mcp.GetPromptParams]())
+	r10ReadResource = r10Build(reflect.TypeFor[mcp.ReadResourceParams]())
+	r10CallToolRaw  = r10Build(reflect.TypeFor[mcp.CallToolParamsRaw]())
+)
+
+// r10Paths: every level as sorted paths (`root.field=kind`), compared by
+// tests/protocol.rs with Rust's own tables.
+func r10Paths() []string {
+	var out []string
+	var walk func(prefix string, l *r10Level)
+	walk = func(prefix string, l *r10Level) {
+		for _, n := range l.names {
+			c := l.children[n]
+			p := prefix + "." + n
+			switch {
+			case c.meta:
+				out = append(out, p+"=meta")
+			case c.level != nil && c.array:
+				out = append(out, p+"=array")
+				walk(p+"[]", c.level)
+			case c.level != nil:
+				out = append(out, p+"=object")
+				walk(p, c.level)
+			default:
+				out = append(out, p+"=leaf")
+			}
+		}
+		if len(l.names) == 0 {
+			out = append(out, prefix+"=empty")
+		}
+	}
+	for _, r := range []struct {
+		name string
+		l    *r10Level
+	}{{"protocol_meta", r10ProtoMeta}, {"initialize", r10Initialize}, {"call_tool", r10CallTool},
+		{"get_prompt", r10GetPrompt}, {"read_resource", r10ReadResource}, {"call_tool_raw", r10CallToolRaw}} {
+		walk(r.name, r.l)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// r10Object walks one object of level l: a key repeated exactly
+// (duplicate), a key that bytes.EqualFold (= encoding/json's foldName)
+// matches to a field but isn't spelled so (fold); exact fields recurse.
+func r10Object(raw []byte, l *r10Level, fold, dup *bool) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return
+		}
+		k, _ := t.(string)
+		if seen[k] {
+			*dup = true
+		}
+		seen[k] = true
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return
+		}
+		c, exact := l.children[k]
+		if !exact && !slices.Contains(l.names, k) {
+			for _, n := range l.names {
+				if bytes.EqualFold([]byte(k), []byte(n)) {
+					*fold = true
+				}
+			}
+			continue
+		}
+		switch {
+		case c.meta:
+			r10Meta(v, fold, dup)
+		case c.level != nil && c.array:
+			var items []json.RawMessage
+			if json.Unmarshal(v, &items) == nil {
+				for _, it := range items {
+					r10Object(it, c.level, fold, dup)
+				}
+			}
+		case c.level != nil:
+			r10Object(v, c.level, fold, dup)
+		}
+	}
+}
+
+// r10Meta: `_meta`'s one key the gate reads.
+func r10Meta(raw []byte, fold, dup *bool) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return
+	}
+	seen := false
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return
+		}
+		k, _ := t.(string)
+		if k == mcpsdk.MetaKeyProtocolVersion {
+			if seen {
+				*dup = true
+			}
+			seen = true
+		} else if bytes.EqualFold([]byte(k), []byte(mcpsdk.MetaKeyProtocolVersion)) {
+			*fold = true
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return
+		}
+	}
+}
+
+// azR10: the levels the gate decoded for an accepted request (protocol.go's
+// _meta struct always; initialize's params; Name's params on 2026-07-28;
+// tools/call's CallToolParamsRaw) and what R10 finds in them: "fold" (any
+// fold), else "duplicate", else "". A tools/call that parseCall refuses
+// (main.go, right after CheckProtocol) gets nothing from R10: Go refuses it.
+func azR10(method string, params json.RawMessage, version string) string {
+	if method == "tools/call" {
+		if _, _, err := mcpsdk.CallParams(params); err != nil {
+			return ""
+		}
+	}
+	levels := []*r10Level{r10ProtoMeta}
+	if method == "initialize" {
+		levels = append(levels, r10Initialize)
+	}
+	if version == "2026-07-28" {
+		switch method {
+		case "tools/call":
+			levels = append(levels, r10CallTool)
+		case "prompts/get":
+			levels = append(levels, r10GetPrompt)
+		case "resources/read":
+			levels = append(levels, r10ReadResource)
+		}
+	}
+	if method == "tools/call" {
+		levels = append(levels, r10CallToolRaw)
+	}
+	var fold, dup bool
+	for _, l := range levels {
+		r10Object(params, l, &fold, &dup)
+	}
+	switch {
+	case fold:
+		return "fold"
+	case dup:
+		return "duplicate"
+	}
+	return ""
+}
+
+// r10Pins: the requests of every tests/vectors/accepted/protocol_r10_*.json
+// pin (body = before + member + after), so the vector holds Go's own
+// outcome for each.
+func r10Pins(t *testing.T) [][2]any {
+	files, err := filepath.Glob(filepath.Join("..", "..", "tests", "vectors", "accepted", "protocol_r10_*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("oracle: no R10 pins: %v", err)
+	}
+	sort.Strings(files)
+	var out [][2]any
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pin struct {
+			Levels []struct {
+				Headers []azHeader `json:"headers"`
+				Before  string     `json:"before"`
+				After   string     `json:"after"`
+				Cases   []struct {
+					Member string `json:"member"`
+				} `json:"cases"`
+			} `json:"levels"`
+		}
+		if err := json.Unmarshal(b, &pin); err != nil || len(pin.Levels) == 0 {
+			t.Fatalf("oracle: %s: %v", f, err)
+		}
+		for _, l := range pin.Levels {
+			for _, c := range l.Cases {
+				out = append(out, [2]any{l.Headers, l.Before + c.Member + l.After})
+			}
+		}
+	}
+	return out
+}
+
 func azBodies(rng *rand.Rand) []string {
 	req := func(method, params string) string {
 		if params == "" {
@@ -656,6 +935,17 @@ func azBodies(rng *rand.Rand) []string {
 		req("initialize", `{"protocolVersion":"2025-11-25","protocolVersion":"2025-06-18"}`),
 		req("initialize", `{"protocolVersion":5}`), req("initialize", `5`), req("initialize", `null`), req("initialize", ""),
 		req("initialize", `{"protocolVersion":"2025-11-25","capabilities":5}`),
+		// R10 inside initialize's nested levels (the pins hold the edges).
+		req("initialize", `{"protocolVersion":"2025-11-25","capabilities":{"roots":{"liſtChanged":true}}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","clientInfo":{"name":"c","NAME":"d","version":"1"}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","clientInfo":{"icons":[{"src":"a"},{"SRC":"b"}]}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","clientInfo":{"icons":[{"src":"a","src":"b"}]}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","capabilities":{"sampling":{"tools":{},"tools":{}}}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","capabilities":{"experimental":{"a":1,"a":2,"A":3}}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"url":{"x":1,"x":2}}}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","clientInfo":{"ｎａｍｅ":"d","na\u212ae":"e"}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","clientInfo":{"icons":5}}`),
+		req("initialize", `{"protocolVersion":"2025-11-25","capabilities":{"roots":[{"listChanged":true}]}}`),
 		`{"jsonrpc":"2.0","method":"initialize","params":`+initP("2025-11-25", "")+`}`,
 		`{"jsonrpc":"2.0","id":1,"result":{}}`, `{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"x"}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`, `{`, `[`+req("tools/list", "")+`]`, `{"jsonrpc":"1.0","id":1,"method":"x"}`,
@@ -674,7 +964,9 @@ func azBodies(rng *rand.Rand) []string {
 		title := strings.ToUpper(field[:1]) + field[1:]
 		for _, p := range []string{
 			`{"` + field + `":"a","` + upper + `":"b"}`, `{"` + upper + `":"b","` + field + `":"a"}`, `{"` + title + `":"b"}`,
-			`{"` + field + `":"a","` + field + `":"b"}`, `{"` + strings.ReplaceAll(field, "n", "\u212a") + `":"b"}`,
+			`{"` + field + `":"a","` + field + `":"b"}`, `{"` + field + `":"a","argumentſ":{"x":1}}`,
+			`{"` + field + `":"a","requeſtState":"s","requestState":"t"}`, `{"` + field + `":"a","_meta":{},"_meta":{}}`,
+			`{"` + field + `":"a","_meta":{"io.modelcontextprotocol/protocolVerſion":"x"}}`,
 			`{"` + field + `":5}`, `{"` + field + `":null}`, `{}`, `5`, `null`, `[]`, `{"` + field + `":"a","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}`,
 			`{"` + field + `":"a","_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}`,
 			`{"` + field + `":"a","_META":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}`,
@@ -710,7 +1002,7 @@ func azBodies(rng *rand.Rand) []string {
 	return out
 }
 
-func (g *azGen) protocol(rng *rand.Rand) []azProto {
+func (g *azGen) protocol(t *testing.T, rng *rand.Rand) []azProto {
 	var out []azProto
 	run := func(headers []azHeader, body string) {
 		h := http.Header{}
@@ -729,6 +1021,7 @@ func (g *azGen) protocol(rng *rand.Rand) []azProto {
 			c.Version = &v
 			if msg, derr := mcpsdk.Decode([]byte(body)); derr == nil && msg.IsRequest && len(msg.Params) > 0 {
 				c.Decoy = azDecoy(msg.Method, msg.Params, v, h)
+				c.R10 = azR10(msg.Method, msg.Params, v)
 			}
 		}
 		out = append(out, c)
@@ -739,6 +1032,10 @@ func (g *azGen) protocol(rng *rand.Rand) []azProto {
 	}
 	for _, v := range []string{"2025-03-26", "2024-11-05", "", "2026-07-28x"} {
 		run([]azHeader{{"MCP-Protocol-Version", v}}, toolsList)
+	}
+	// R10's pinned edges (Go's own outcome for each pinned request).
+	for _, p := range r10Pins(t) {
+		run(p[0].([]azHeader), p[1].(string))
 	}
 	run(nil, "")
 	run([]azHeader{{"MCP-Protocol-Version", "2025-06-18"}}, "")
@@ -818,5 +1115,5 @@ func TestOracleAuthz(t *testing.T) {
 		"cases":     g.cases,
 	})
 
-	writeVectors(t, "protocol.json.gz", map[string]any{"cases": g.protocol(rng)})
+	writeVectors(t, "protocol.json.gz", map[string]any{"cases": g.protocol(t, rng), "r10_levels": r10Paths()})
 }

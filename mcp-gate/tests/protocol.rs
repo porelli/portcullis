@@ -176,27 +176,43 @@ fn hdr(kv: &[&str]) -> Header {
     h
 }
 
+/// The refusal Rust adds to a case Go accepts (R5's `decoy`, R10's `r10`
+/// as the oracle computed them), or None.
+fn added(c: &Value) -> Option<ProtoRefusal> {
+    match (c.get("decoy"), c.get("r10").and_then(Value::as_str)) {
+        (Some(Value::Bool(true)), _) | (_, Some("fold")) => Some(ProtoRefusal::DecoyKey),
+        (_, Some("duplicate")) => Some(ProtoRefusal::DuplicateKey),
+        (None, None) => None,
+        other => panic!("bad decoy / r10 marks {other:?}"),
+    }
+}
+
 /// Every CheckProtocol vector: Go's refusals exactly (status, code,
 /// message and main.go's answer body), Go's version where Go accepts, and
-/// R5's refusal exactly where the case holds a decoy key.
+/// R5's / R10's refusal exactly where the oracle marks the case.
 #[test]
 fn protocol_vectors() {
     let v = load_obj_gz("oracle/protocol.json.gz");
     let mut m = Mismatches::default();
-    let mut decoys = 0;
+    let (mut decoys, mut folds, mut dups) = (0, 0, 0);
     for c in v["cases"].as_array().unwrap() {
         m.checked();
         let h = headers(&c["headers"]);
         let body = common::input(&c["body"]);
         let got = authz::check_protocol(&h, &body);
         let show = format!("{} {:?}", c["headers"], String::from_utf8_lossy(&body));
+        let add = added(c);
         match (c["version"].as_str(), &got) {
-            (Some(_), Err(ProtoRefusal::DecoyKey))
-                if c.get("decoy") == Some(&Value::Bool(true)) =>
-            {
-                decoys += 1
+            (Some(_), Err(r)) if add.as_ref() == Some(r) => {
+                if c.get("decoy").is_some() {
+                    decoys += 1;
+                } else if *r == ProtoRefusal::DecoyKey {
+                    folds += 1;
+                } else {
+                    dups += 1;
+                }
             }
-            (Some(want), Ok(info)) if c.get("decoy").is_none() && info.version == want => {}
+            (Some(want), Ok(info)) if add.is_none() && info.version == want => {}
             (None, Err(r)) => {
                 let fine = u64::from(r.status()) == c["status"].as_u64().unwrap()
                     && r.code() == c["code"].as_i64().unwrap()
@@ -210,22 +226,134 @@ fn protocol_vectors() {
                 }
             }
             _ => m.add(format!(
-                "{show}: got {got:?}, want {} decoy={:?}",
+                "{show}: got {got:?}, want {} decoy={:?} r10={:?}",
                 c["version"],
-                c.get("decoy")
+                c.get("decoy"),
+                c.get("r10")
             )),
         }
     }
     assert!(decoys > 100, "{decoys} decoy cases");
+    assert!(folds > 20, "{folds} R10 fold cases");
+    assert!(dups > 20, "{dups} R10 duplicate cases");
     m.finish("protocol");
 }
 
+/// The case of `protocol.json.gz` with these headers and body (each pin
+/// must be backed by Go's own recorded outcome).
+fn vector_case<'a>(v: &'a [Value], headers: &Value, body: &[u8]) -> &'a Value {
+    let want_h = headers.as_array().map(Vec::as_slice).unwrap_or_default();
+    v.iter()
+        .find(|c| {
+            c["headers"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                == want_h
+                && common::input(&c["body"]) == body
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no protocol vector for {headers} {:?}",
+                String::from_utf8_lossy(body)
+            )
+        })
+}
+
+/// R10's levels: Rust's tables equal the oracle's, which the generator
+/// derives from the go-sdk types by reflection.
+#[test]
+fn r10_levels_match_go() {
+    let v = load_obj_gz("oracle/protocol.json.gz");
+    let want: Vec<String> = v["r10_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(authz::protocol::r10_paths(), want);
+}
+
+/// R10 (main session's ruling): every protocol_r10_*.json pin's case is
+/// in the oracle with Go's outcome (accepted, the version, the decoy /
+/// r10 marks the pin states), and Rust's outcome is the pin's: the exact
+/// spelling accepted as Go, the folded key refused with
+/// [`authz::DECOY_MESSAGE`], the duplicate with
+/// [`authz::DUPLICATE_MESSAGE`].
+#[test]
+fn r10_pins() {
+    let vectors = load_obj_gz("oracle/protocol.json.gz");
+    let cases = vectors["cases"].as_array().unwrap();
+    let dir = common::vectors().join("accepted");
+    let (mut files, mut n, mut kinds) = (0, 0, std::collections::BTreeSet::new());
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let path = e.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.starts_with("protocol_r10_") {
+            continue;
+        }
+        files += 1;
+        let pin: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(pin["class"], "R10", "{name}");
+        for (kind, want) in [
+            ("decoy_key", ProtoRefusal::DecoyKey),
+            ("duplicate_key", ProtoRefusal::DuplicateKey),
+        ] {
+            let r = &pin["rust"][kind];
+            assert_eq!(r["status"].as_u64().unwrap(), u64::from(want.status()));
+            assert_eq!(r["code"].as_i64().unwrap(), want.code(), "{name}");
+            assert_eq!(r["message"].as_str().unwrap(), want.message(), "{name}");
+            assert_eq!(
+                r["answer"].as_str().unwrap().as_bytes(),
+                want.body(),
+                "{name}"
+            );
+        }
+        for l in pin["levels"].as_array().unwrap() {
+            let h = headers(&l["headers"]);
+            for c in l["cases"].as_array().unwrap() {
+                n += 1;
+                let body = format!(
+                    "{}{}{}",
+                    l["before"].as_str().unwrap(),
+                    c["member"].as_str().unwrap(),
+                    l["after"].as_str().unwrap()
+                );
+                let at = format!("{name} {}: {body}", l["level"]);
+                let go = vector_case(cases, &l["headers"], body.as_bytes());
+                assert_eq!(go["version"], c["version"], "Go's outcome, {at}");
+                assert_eq!(go.get("decoy"), c.get("decoy"), "Go's decoy mark, {at}");
+                assert_eq!(go.get("r10"), c.get("r10"), "Go's r10 mark, {at}");
+                let got = authz::check_protocol(&h, body.as_bytes());
+                let rust = c["rust"].as_str().unwrap();
+                kinds.insert(rust.to_string());
+                match rust {
+                    "accepted" => assert_eq!(
+                        got.map(|i| i.version).as_deref(),
+                        Ok(c["version"].as_str().unwrap()),
+                        "{at}"
+                    ),
+                    "decoy_key" => assert_eq!(got, Err(ProtoRefusal::DecoyKey), "{at}"),
+                    "duplicate_key" => assert_eq!(got, Err(ProtoRefusal::DuplicateKey), "{at}"),
+                    other => panic!("{at}: bad rust outcome {other}"),
+                }
+            }
+        }
+    }
+    assert_eq!(files, 5, "the five R10 pin files");
+    assert!(n > 100, "{n} R10 pin cases");
+    assert_eq!(kinds.len(), 3, "{kinds:?}");
+}
+
 /// R5 (user ruling Q6): the pins under tests/vectors/accepted/
-/// (protocol_r5_*.json): Go accepts each, Rust refuses it 400 with
-/// CodeInvalidRequest and [`authz::DECOY_MESSAGE`]; and the same request
-/// without the decoy key passes in both.
+/// (protocol_r5_*.json): Go accepts each (the oracle's own record, marked
+/// `decoy`), Rust refuses it 400 with CodeInvalidRequest and
+/// [`authz::DECOY_MESSAGE`]; and the same request without the decoy key
+/// passes in both.
 #[test]
 fn r5_decoy_keys_refused() {
+    let vectors = load_obj_gz("oracle/protocol.json.gz");
+    let cases = vectors["cases"].as_array().unwrap();
     let dir = common::vectors().join("accepted");
     let mut n = 0;
     for e in std::fs::read_dir(&dir).unwrap() {
@@ -255,6 +383,13 @@ fn r5_decoy_keys_refused() {
         );
         // Go's outcome, as the protocol vectors hold it.
         assert_eq!(pin["go"]["outcome"], "accepted", "{name}");
+        let go = vector_case(cases, &pin["request"]["headers"], body);
+        assert_eq!(go["version"], pin["go"]["version"], "{name}: Go's version");
+        assert_eq!(
+            go["decoy"],
+            Value::Bool(true),
+            "{name}: the oracle's decoy mark"
+        );
         let clean = pin["request"]["without_decoy"].as_str().unwrap().as_bytes();
         let ok =
             authz::check_protocol(&h, clean).unwrap_or_else(|e| panic!("{name}: clean body {e:?}"));

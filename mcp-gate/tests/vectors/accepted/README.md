@@ -1,6 +1,6 @@
 # Accepted differences
 
-Each file pins one case where Rust refuses what Go does differently (PORTING.md "Deny-side classes" and "Reviewed exceptions"): the input (a cursor's base64url and hex, or a recipe with its length and FNV-1a 64), Go's outcome, Rust's refusal kind and text, and the test that replays it. Never regenerated.
+Each file pins one case where Rust refuses what Go does differently (PORTING.md "Deny-side classes" and "Reviewed exceptions"): the input (a cursor's base64url and hex, or a recipe with its length and FNV-1a 64), Go's outcome, Rust's refusal kind and text, and the test that replays it. An R10 file pins the edges of one or more levels (each request = the level's `before` + a case's `member` + `after`; the oracle generator replays those requests through Go, so Go's outcome for each is in `protocol.json.gz`). Never regenerated.
 
 | File | Class | Go | Rust | Test |
 |------|-------|----|------|------|
@@ -16,3 +16,8 @@ Each file pins one case where Rust refuses what Go does differently (PORTING.md 
 | `protocol_r5_initialize_protocolversion.json` | R5 | accepted: checks `PROTOCOLVERSION` 2025-06-18, the SDK reads `protocolVersion` 2026-07-28x | 400, -32600, the decoy-key text | mcp-gate/tests/protocol.rs `r5_decoy_keys_refused`, `protocol_vectors` |
 | `protocol_r5_meta.json` | R5 | accepted: the `_meta` check reads `_META`'s 2025-11-25 (maps merged), the SDK `_meta`'s 2026-07-28 | 400, -32600, the decoy-key text | `r5_decoy_keys_refused`, `protocol_vectors` |
 | `protocol_r5_mcp_name.json` | R5 | accepted: `Mcp-Name: b` checked against `NAME`, the SDK serves `name` a | 400, -32600, the decoy-key text | `r5_decoy_keys_refused`, `protocol_vectors` |
+| `protocol_r10_meta.json` | R10 | accepted: `_meta` folded (`_META`) or repeated, `_meta`'s protocolVersion key folded (`ſ`, case) or repeated, on tools/list | the folded key 400 / -32600 / the decoy-key text, the duplicate 400 / -32600 / "request params repeat a key"; exact spellings accepted as Go | mcp-gate/tests/protocol.rs `r10_pins`, `protocol_vectors` |
+| `protocol_r10_initialize.json` | R10 | accepted: a folded (case, `ſ`) or repeated key in `mcp.InitializeParams` and every object under it (capabilities, roots, sampling, elicitation and their empty structs, clientInfo, icons[]) | as above, per field; Kelvin and full-width keys accepted as Go (they fold onto no field) | `r10_pins`, `protocol_vectors` |
+| `protocol_r10_tools_call.json` | R10 | accepted: `argumentſ`, `inputReſponses`, `requeſtState` (strings.ToLower keeps ſ, so uniqueFoldedKeys passes), a repeated `_meta` protocolVersion key; ASCII variants and top-level duplicates are Go's own parseCall refusal (accepted here, as CheckProtocol) | as above | `r10_pins`, `protocol_vectors` |
+| `protocol_r10_prompts_get.json` | R10 | accepted: a folded or repeated key in `mcp.GetPromptParams` (Name, 2026-07-28); on 2025-11-25 only the `_meta` struct is the gate's | as above | `r10_pins`, `protocol_vectors` |
+| `protocol_r10_resources_read.json` | R10 | accepted: a folded or repeated key in `mcp.ReadResourceParams` (Name, 2026-07-28) | as above | `r10_pins`, `protocol_vectors` |
