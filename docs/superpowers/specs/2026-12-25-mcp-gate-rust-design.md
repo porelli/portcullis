@@ -700,7 +700,9 @@ never the half of the queue kept for admitted lines).
   - **`mcp-gate.json`:** missing means off;
   - **strict decode** (`checkShape` + `validate`, every rule of the file):
     a non-UTF-8 or invalid file, trailing data, a duplicate key, a missing
-    field, a null or an unknown key refuses it;
+    field, a null or an unknown key refuses it (erratum 2026-12-25: Go
+    replaces invalid UTF-8 in strings and keys with U+FFFD, it doesn't
+    refuse; Rust follows);
   - **`mcp-credentials.json`** (`store.go` `loadCreds`, `decrypt`):
     - only active entries whose (instance, companion) is a companion in
       `mcp-gate.json` are age-decrypted (armored);
