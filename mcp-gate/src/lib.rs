@@ -15,13 +15,11 @@ pub mod cli;
 
 /// `newServer`, `newHandler`, gate.go: the pipeline and the dispatch.
 pub mod server {}
-pub mod authz;
-pub mod jose;
-/// internal/config: the Hub's files.
-pub mod config {}
 pub mod age;
-/// internal/signin: the sign-in rules.
-pub mod signin {}
+pub mod authz;
+pub mod config;
+pub mod jose;
+pub mod signin;
 /// internal/meta: RFC 9728 resource metadata.
 pub mod meta {}
 /// internal/canon: canonical tool arguments.
@@ -48,5 +46,4 @@ pub mod mcpsdk {}
 pub mod singleflight {}
 /// Supervised long-lived tasks (design E1).
 pub mod supervise {}
-/// Secrets in zeroed buffers that print `<redacted>`.
-pub mod secret {}
+pub mod secret;
