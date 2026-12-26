@@ -91,20 +91,22 @@ func (sl *ssSlow) add(s *mcp.Server) {
 		}()
 		return &mcp.CallToolResult{StructuredContent: map[string]any{"closing": true}}, nil
 	})
-	// hold is slow for 2 s: counted with slow's.
-	s.AddTool(&mcp.Tool{Name: "hold", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		select {
-		case <-time.After(2 * time.Second):
-		case <-ctx.Done():
-		}
-		sl.mu.Lock()
-		sl.done++
-		if ctx.Err() != nil {
-			sl.cancelled++
-		}
-		sl.mu.Unlock()
-		return &mcp.CallToolResult{StructuredContent: map[string]any{"slow": true}}, nil
-	})
+	// hold (2 s) and mid (450 ms) are slow ones: counted with slow's.
+	for name, d := range map[string]time.Duration{"hold": 2 * time.Second, "mid": 450 * time.Millisecond} {
+		s.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+			}
+			sl.mu.Lock()
+			sl.done++
+			if ctx.Err() != nil {
+				sl.cancelled++
+			}
+			sl.mu.Unlock()
+			return &mcp.CallToolResult{StructuredContent: map[string]any{"slow": true}}, nil
+		})
+	}
 	s.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		select {
 		case <-time.After(200 * time.Millisecond):
@@ -613,6 +615,26 @@ func ssScripts() []*ssCase {
 	steps = append(steps, ssInitSteps("2025-11-25", "tok-alice")...)
 	steps = append(steps, state(2, "2025-11-25", sid()))
 	add("close with a call queued (R16)", "stateful", steps...)
+	// R16's ordering (polish 3): mid (450 ms) runs, Close begins, slow
+	// is queued behind the notification until ~345 ms. Go starts slow
+	// unwritten; mid ends first, uncancelled, and its refused answer
+	// cancels slow (done 2, cancelled 1). Rust refuses slow at dequeue,
+	// and that refused write cancels mid (done 1, cancelled 1; the
+	// second case of accepted/server_r16_queued_call.json).
+	mid := ssPost("a", call(2, "tools/call", `{"name":"mid","arguments":{}}`), "tok-alice", "2025-11-25", sid())
+	mid.Op = "send"
+	steps = append([]*ssStep{{Op: "addslow"}}, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps,
+		mid,
+		ssPost("", call(3, "tools/call", `{"name":"closelater","arguments":{}}`), "tok-alice", "2025-11-25", sid()),
+		ssPost("", `{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`, "tok-alice", "2025-11-25", sid()),
+		slow(4, "b", "2025-11-25", sid()),
+		&ssStep{Op: "recv", H: "a"},
+		&ssStep{Op: "recv", H: "b"},
+	)
+	steps = append(steps, ssInitSteps("2025-11-25", "tok-alice")...)
+	steps = append(steps, state(2, "2025-11-25", sid()))
+	add("close with a call running and one queued (R16 ordering)", "stateful", steps...)
 	return cases
 }
 

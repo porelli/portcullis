@@ -39,6 +39,9 @@ use mcp_gate::mcpsdk::server::{
     BoxFuture, Capabilities, Connection, Ctx, InitInfo, Middleware, RpcError, Server,
     ServerOptions, SessionState, ToolHandler, WriteError,
 };
+use mcp_gate::mcpsdk::streamable_client::{
+    BoxFuture as RtFuture, RoundTrip, RtResponse, Transport,
+};
 use mcp_gate::mcpsdk::streamable_server::{Handler, HandlerOptions};
 
 // ------------------------------------------------------------- the server
@@ -154,8 +157,9 @@ fn add_slow(s: &Server) {
     s.add_tool(tool("closelater", ""), Some(closelater))
         .expect("add");
     let counts = Arc::new(std::sync::Mutex::new((0u32, 0u32)));
-    // slow (200 ms) and hold (2 s), each until its context ends.
-    for (name, ms) in [("slow", 200), ("hold", 2000)] {
+    // slow (200 ms), mid (450 ms) and hold (2 s), each until its
+    // context ends.
+    for (name, ms) in [("slow", 200), ("mid", 450), ("hold", 2000)] {
         let c1 = counts.clone();
         let h: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
             let counts = c1.clone();
@@ -1369,6 +1373,176 @@ async fn cancelled_as_a_call_answers_the_canceller_error() {
             other => panic!("{params}: {other:?}"),
         }
     }
+}
+
+/// The gate's identity transport, reduced to the bearer.
+struct Bearer(gocompat::http::client::Client);
+
+impl RoundTrip for Bearer {
+    fn round_trip(
+        &self,
+        method: &'static str,
+        mut req: gocompat::http::client::Request,
+        deadline: Option<tokio::time::Instant>,
+    ) -> RtFuture<'static, Result<RtResponse, gocompat::http::client::ClientError>> {
+        req.secret_header
+            .push(gocompat::http::client::SecretHeader::new(
+                b"Authorization",
+                b"Bearer tok-alice",
+            ));
+        RoundTrip::round_trip(&self.0, method, req, deadline)
+    }
+}
+
+/// Polish 3, R16's ordering: the session is closing, call A runs (its
+/// handler holds an upstream tools/call, as the bridge does), call B is
+/// queued behind a serial handler (the 300 ms notification). B's R16
+/// refusal at dequeue is the first refused write: A's context ends
+/// (the in-flight cause `connection is closing: connection is closing`,
+/// which nothing outside the entry reads), and A's upstream gets
+/// `notifications/cancelled` for its call. Neither answer is written.
+/// Go starts B instead, so A finishes uncancelled when it ends before B
+/// does (`accepted/server_r16_queued_call.json`, the second case).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r16_refusal_cancels_the_running_call_upstream() {
+    use mcp_gate::mcpsdk::client::{self, CallToolParams, Client, ClientOptions};
+    // The upstream: uphold waits 5 s or until its context ends; the
+    // middleware records every notification's method and params.
+    let up_server = ss_server();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s2 = seen.clone();
+    let mw: Middleware = Arc::new(move |ctx, method, req, next| -> BoxFuture<_> {
+        if !req.id.is_valid() {
+            let p = req
+                .params
+                .as_deref()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .unwrap_or_default();
+            s2.lock().unwrap().push(format!("{method} {p}"));
+        }
+        next(ctx, method, req)
+    });
+    up_server.add_receiving_middleware(mw);
+    let up_state: Arc<Mutex<(bool, Option<bool>)>> = Arc::default();
+    let u2 = up_state.clone();
+    let uphold: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
+        let st = u2.clone();
+        Box::pin(async move {
+            st.lock().unwrap().0 = true;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = ctx.cancel.done() => {}
+            }
+            st.lock().unwrap().1 = Some(ctx.cancel.is_done());
+            Ok(CallToolResult::default())
+        })
+    });
+    up_server
+        .add_tool(tool("uphold", ""), Some(uphold))
+        .unwrap();
+    let up = start_with(up_server, false).await;
+    let url = format!("http://{}/mcp", up.addr);
+
+    // The gate's server: A calls uphold upstream under its own context.
+    let server = ss_server();
+    add_slow(&server);
+    let a_state: Arc<Mutex<Option<(bool, String)>>> = Arc::default();
+    let a2 = a_state.clone();
+    let a: ToolHandler = Arc::new(move |ctx, _req| -> BoxFuture<_> {
+        let st = a2.clone();
+        let url = url.clone();
+        Box::pin(async move {
+            let http = gocompat::http::client::Client::new(
+                gocompat::http::client::ClientConfig::default(),
+            );
+            let tr = Transport::with_round_trip(&url, Arc::new(Bearer(http)), 0);
+            let c = Client::new(
+                Implementation {
+                    name: "portcullis-mcp-gate".to_string(),
+                    version: "1".to_string(),
+                    ..Implementation::default()
+                },
+                ClientOptions::default(),
+            );
+            let cs = c
+                .connect(&client::Ctx::background(), &tr, "2025-11-25")
+                .await
+                .expect("connect upstream");
+            let p = CallToolParams {
+                name: "uphold".to_string(),
+                ..CallToolParams::default()
+            };
+            let res = cs
+                .call_tool(&client::Ctx::from_cancel(ctx.cancel.clone()), &p)
+                .await;
+            let err = res.err().map(|e| e.text()).unwrap_or_default();
+            *st.lock().unwrap() = Some((ctx.cancel.is_done(), err));
+            Ok(CallToolResult::default())
+        })
+    });
+    server.add_tool(tool("a", ""), Some(a)).unwrap();
+    let (rec, ss) = recorded_session(&server);
+    let call = |id: i64, name: &str| Message::Request {
+        id: Id::Int(id),
+        method: "tools/call".to_string(),
+        params: Some(format!(r#"{{"name":"{name}","arguments":{{}}}}"#).into_bytes()),
+    };
+    assert!(ss.deliver(call(2, "a"), None, Ctx::default()).await);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !up_state.lock().unwrap().0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "uphold never started"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // B queued behind the 300 ms notification, then Close begins.
+    let note = Message::Request {
+        id: Id::None,
+        method: "notifications/roots/list_changed".to_string(),
+        params: None,
+    };
+    assert!(ss.deliver(note, None, Ctx::default()).await);
+    assert!(ss.deliver(call(3, "slow"), None, Ctx::default()).await);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let closing = ss.clone();
+    let closed = tokio::spawn(async move { closing.close().await });
+    // Before B's dequeue nothing is cancelled.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        a_state.lock().unwrap().is_none(),
+        "A ended before B's dequeue"
+    );
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("close drains")
+        .unwrap();
+    let (a_cancelled, a_err) = a_state.lock().unwrap().clone().expect("A ended");
+    assert!(a_cancelled, "A's context ended (R16's refused write)");
+    assert_eq!(a_err, "context canceled");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while up_state.lock().unwrap().1.is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "uphold never ended");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(up_state.lock().unwrap().1, Some(true), "uphold cancelled");
+    let notes = seen.lock().unwrap().clone();
+    assert!(
+        notes.contains(
+            &r#"notifications/cancelled {"reason":"context canceled","requestId":2}"#.to_string()
+        ),
+        "upstream notifications: {notes:?}"
+    );
+    // Neither A's nor B's answer is written (refused while closing).
+    assert!(
+        rec.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|m| !matches!(m, Message::Response { .. })),
+        "an answer was written"
+    );
+    up.handler.close_all().await;
 }
 
 /// I1 against C1 (polish 2): an answer the transport rejects
