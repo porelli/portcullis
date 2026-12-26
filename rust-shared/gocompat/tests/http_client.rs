@@ -892,6 +892,52 @@ async fn idle_pool_reuse_and_expiry() {
     s.finish().await;
 }
 
+/// Transport.roundTrip checks ctx.Done() before anything: a deadline
+/// already passed sends nothing, on a pooled connection (whose write
+/// would otherwise go out before the timer is polled) and on a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_deadline_sends_nothing() {
+    let s = ok_server().await;
+    let client = Client::new(config("hubapi"));
+    get(&client, s.port).await;
+    assert_eq!(client.idle_count(), 1);
+    let past = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap();
+    for body in [Body::None, Body::InMemory(Zeroizing::new(b"{}".to_vec()))] {
+        let req = Request {
+            method: "POST",
+            url: gocompat::url::parse(format!("http://127.0.0.1:{}/x", s.port).as_bytes()).unwrap(),
+            host: Vec::new(),
+            header: Header::new(),
+            secret_header: Vec::new(),
+            body,
+        };
+        assert_eq!(
+            client.send(req, Some(past)).await.err(),
+            Some(ClientError::Deadline)
+        );
+    }
+    // The deadline exactly now counts as passed (ctx.Done is closed at it).
+    let now = Instant::now();
+    let req = Request {
+        method: "GET",
+        url: gocompat::url::parse(format!("http://127.0.0.1:{}/", s.port).as_bytes()).unwrap(),
+        host: Vec::new(),
+        header: Header::new(),
+        secret_header: Vec::new(),
+        body: Body::None,
+    };
+    assert_eq!(
+        client.send(req, Some(now)).await.err(),
+        Some(ClientError::Deadline)
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    client.close_idle();
+    let seen = s.finish().await;
+    assert_eq!(seen.len(), 1, "an expired request reached the server");
+}
+
 /// One gzip member of `n` zero bytes (best compression: ~1 KiB per MiB).
 fn gzip_zeros(n: usize) -> Vec<u8> {
     use std::io::Write;
