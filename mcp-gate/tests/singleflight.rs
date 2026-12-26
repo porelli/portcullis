@@ -14,7 +14,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::{oneshot, Notify};
 
@@ -45,20 +44,24 @@ async fn do_chan_survives_first_cancel() {
     let g: Group<String, u32> = Group::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let (release, wait) = oneshot::channel::<()>();
+    let (started_tx, started) = oneshot::channel::<()>();
     let c = Arc::clone(&calls);
     let first = g.do_chan("res\x00alice".into(), move || async move {
         c.fetch_add(1, Ordering::SeqCst);
+        let _ = started_tx.send(());
         let _ = wait.await;
         7
     });
-    // The first caller's context ends: its receiver is dropped.
+    // The flight is running.
+    started.await.expect("the flight started");
+    // The first caller's context ends mid-flight: its receiver is dropped.
     drop(first);
     let c2 = Arc::clone(&calls);
     let second = g.do_chan("res\x00alice".into(), move || async move {
         c2.fetch_add(1, Ordering::SeqCst);
         99
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(g.in_flight(), 1, "the flight outlived its first caller");
     release.send(()).unwrap();
     let r = second.await.expect("the flight survived");
     assert_eq!(

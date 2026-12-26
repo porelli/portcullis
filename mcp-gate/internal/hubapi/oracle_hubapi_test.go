@@ -195,7 +195,8 @@ func (s *haServer) run(t *testing.T, c *haCase) haOut {
 		cl.timeout = time.Duration(c.TimeoutMS) * time.Millisecond
 	}
 	ctx := context.Background()
-	if c.CallerMS > 0 {
+	if c.CallerMS != 0 {
+		// A negative caller_ms is a deadline already past.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.CallerMS)*time.Millisecond)
 		defer cancel()
@@ -406,6 +407,9 @@ func haCases(rng *rand.Rand) []*haCase {
 		{"http:///", haSecret},
 		{"https://hub:8890", haSecret},
 		{"https://hub", haSecret},
+		// R1: Go unescapes a non-ASCII byte in the host (%41 is refused).
+		{"http://h%C3%BCb:8890", haSecret},
+		{"https://hüb:8890", haSecret},
 	} {
 		cases = append(cases, &haCase{Name: fmt.Sprintf("new %02d %s", i, tc.url), Op: "new", Base: tc.url, Secret: tc.sec})
 	}
@@ -789,6 +793,26 @@ func haCases(rng *rand.Rand) []*haCase {
 			c.Resp = nil
 		}
 		c.TimeoutMS = 150
+	}
+	// Consume framing faults: the answer cut short, then the close.
+	for name, part := range map[string]string{
+		"404 short cl":     haStatusLine(404) + "Content-Length: 10\r\n\r\nabc",
+		"409 short cl":     haStatusLine(409) + "Content-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"state\":\"pending\"}",
+		"200 chunked cut":  haStatusLine(200) + "Transfer-Encoding: chunked\r\n\r\n2a\r\n{\"id\":\"" + haCid[:10],
+		"200 chunked open": haStatusLine(200) + "Transfer-Encoding: chunked\r\n\r\n" + fmt.Sprintf("%x\r\n{\"id\":\"%s\"}\r\n", len(haCid)+9, haCid),
+		"200 cut body":     haStatusLine(200) + "Content-Length: 40\r\n\r\n{\"id\":\"" + haCid,
+		"200 cut head":     haStatusLine(200) + "Content-Length: 40\r\n",
+	} {
+		add("consume frame "+name, "consume", haHex(part), "")
+	}
+	// A caller ctx already done: nothing is dialed or written
+	// (Transport.roundTrip's ctx check before the request goes out).
+	for _, tc := range []struct{ op, resp string }{
+		{"mint", haCL(200, ok)},
+		{"create", haCL(201, haCreated(haCid, cu, haExp))},
+		{"consume", haCL(200, `{"id":"`+haCid+`"}`)},
+	} {
+		add(tc.op+" caller expired", tc.op, haHex(tc.resp), "").CallerMS = -1
 	}
 
 	// Seeded mutations of each success answer: flipped, dropped and

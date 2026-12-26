@@ -57,8 +57,11 @@ const DEFAULT_LIMIT: Duration = Duration::from_secs(25);
 const ERR_SECRET: &str = "hubapi: the hub secret must be at least 32 printable ASCII characters";
 const ERR_URL: &str = "hubapi: the hub URL must be http(s)://host[:port]";
 /// R1: Go accepts an https hub URL; the gate has no TLS stack.
-const ERR_HTTPS: &str =
-    "hubapi: the hub URL must be http://host[:port] (https is not supported: the gate has no TLS)";
+const ERR_HTTPS: &str = "hubapi: MCP_GATE_HUB_URL must be http://host[:port] (https is not supported: the gate has no TLS)";
+/// R1: Go accepts a non-ASCII host (raw or %-escaped, which url.Parse
+/// unescapes); the Hub's address is an ASCII name or an IP.
+const ERR_HOST: &str =
+    "hubapi: MCP_GATE_HUB_URL must name an ASCII host (a non-ASCII host is not supported)";
 
 /// The outcomes: Go's sentinel errors (`errors.Is`), `Display` = Go's
 /// `err.Error()`.
@@ -365,7 +368,8 @@ fn transport() -> ClientConfig {
 
 impl Client {
     /// `New`: `base_url` is `http://host[:port]` (MCP_GATE_HUB_URL; Go also
-    /// takes https, R1); `secret` is HUB_MCP_GATE_SECRET (≥ 32 printable
+    /// takes https and a non-ASCII host, R1: refused here after Go's own
+    /// checks); `secret` is HUB_MCP_GATE_SECRET (≥ 32 printable
     /// ASCII characters). The error texts are Go's and never hold the
     /// secret.
     pub fn new(base_url: &str, secret: &Secret) -> Result<Client, String> {
@@ -388,6 +392,9 @@ impl Client {
         }
         if u.scheme == b"https" {
             return Err(ERR_HTTPS.to_string());
+        }
+        if !u.host.is_ascii() {
+            return Err(ERR_HOST.to_string());
         }
         u.path.clear();
         Ok(Client {
@@ -429,6 +436,12 @@ impl Client {
             (Some(a), None) => a,
             (None, d) => d.unwrap_or_else(Instant::now),
         };
+        // Go's `Do` on a done ctx returns before anything is written
+        // (Transport.roundTrip's ctx check); the client checks it too, this
+        // keeps it out of the request's build.
+        if Instant::now() >= dl {
+            return Err(unavailable("timeout"));
+        }
         let mut u = self.base.clone();
         u.path = path.as_bytes().to_vec();
         let mut header = Header::new();

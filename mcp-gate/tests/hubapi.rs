@@ -33,7 +33,8 @@ use mcp_gate::hubapi::{
 };
 use mcp_gate::secret::Secret;
 
-const SECRET: &str = "0123456789abcdef0123456789abcdef-hub";
+/// A fixture secret (marker RDSECRET12), ≥ 32 printable ASCII characters.
+const SECRET: &str = "RDSECRET12-0123456789abcdef0123456789abcdef-hub";
 const GITEA: &str = "https://gitea.example.com/mcp";
 const CID: &str = "7Q2MK7WXABCDEFGHIJKLMNOPQR";
 
@@ -408,6 +409,73 @@ async fn fail_closed() {
     );
 }
 
+/// I1: a caller deadline already past sends nothing, not even on a pooled
+/// connection (Go's `Do` returns `ctx.Err()` before writing): one request
+/// pools the connection, the expired calls answer `timeout` and the Hub
+/// sees no second request.
+#[tokio::test]
+async fn expired_deadline_sends_nothing() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let reqs: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let conns: Arc<Mutex<usize>> = Arc::default();
+    let (reqs2, conns2) = (Arc::clone(&reqs), Arc::clone(&conns));
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            *conns2.lock().unwrap() += 1;
+            let reqs3 = Arc::clone(&reqs2);
+            tokio::spawn(async move {
+                loop {
+                    let req = read_request(&mut s).await;
+                    if req.is_empty() {
+                        return;
+                    }
+                    reqs3.lock().unwrap().push(req);
+                    let body = r#"{"id":"7"}"#;
+                    let a = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if s.write_all(a.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let c = Client::new(&format!("http://{addr}"), &secret(SECRET)).unwrap();
+    assert_eq!(c.credentials(&mint_req(), None).await.unwrap().id, "7");
+    let past = Instant::now() - Duration::from_millis(1);
+    let creq = ConsumeRequest {
+        user: "alice".into(),
+        resource: GITEA.into(),
+        tool: "delete_repo".into(),
+        args_sha256: "0".repeat(64),
+    };
+    let timeout = HubError::Unavailable("timeout".into());
+    assert_eq!(
+        c.consume(&creq, Some(past)).await.err(),
+        Some(timeout.clone()),
+        "consume"
+    );
+    assert_eq!(
+        c.credentials(&mint_req(), Some(Instant::now())).await.err(),
+        Some(timeout.clone()),
+        "credentials"
+    );
+    assert_eq!(
+        c.create_confirmation(&valid_confirm(), Some(past))
+            .await
+            .err(),
+        Some(timeout),
+        "create_confirmation"
+    );
+    // The pooled connection is still usable: the next live call goes on it.
+    assert_eq!(c.credentials(&mint_req(), None).await.unwrap().id, "7");
+    assert_eq!(reqs.lock().unwrap().len(), 2, "an expired call was sent");
+    assert_eq!(*conns.lock().unwrap(), 1, "an expired call dialed");
+}
+
 #[test]
 fn new_refuses() {
     for (u, sec) in [
@@ -427,9 +495,16 @@ fn new_refuses() {
     }
     Client::new("http://hub:8890", &secret(SECRET)).expect("plain");
     Client::new("http://hub:8890/", &secret(SECRET)).expect("slash");
-    // R1: Go accepts an https hub URL; Rust refuses it at start.
+    // R1: Go accepts an https hub URL and a non-ASCII host (raw or
+    // %-escaped); Rust refuses them at start, naming the variable.
     let e = Client::new("https://hub:8890", &secret(SECRET)).unwrap_err();
     assert!(e.contains("https is not supported"), "{e}");
+    assert!(e.contains("MCP_GATE_HUB_URL"), "{e}");
+    for u in ["http://hüb:8890", "http://h%C3%BCb:8890"] {
+        let e = Client::new(u, &secret(SECRET)).unwrap_err();
+        assert!(e.contains("non-ASCII host"), "{u}: {e}");
+        assert!(e.contains("MCP_GATE_HUB_URL"), "{u}: {e}");
+    }
 }
 
 fn valid_confirm() -> ConfirmRequest {
@@ -779,10 +854,14 @@ async fn run_case(h: &FakeHub, secret_text: &str, c: &Map<String, Value>) -> Val
     if let Some(ms) = c.get("timeout_ms").and_then(Value::as_u64) {
         cl.set_timeout_for_tests(Duration::from_millis(ms));
     }
-    let deadline = c
-        .get("caller_ms")
-        .and_then(Value::as_u64)
-        .map(|ms| Instant::now() + Duration::from_millis(ms));
+    // A negative caller_ms is a deadline already past.
+    let deadline = c.get("caller_ms").and_then(Value::as_i64).map(|ms| {
+        if ms < 0 {
+            Instant::now() - Duration::from_millis(ms.unsigned_abs())
+        } else {
+            Instant::now() + Duration::from_millis(ms.unsigned_abs())
+        }
+    });
     let parts: Vec<Vec<u8>> = c
         .get("resp")
         .and_then(Value::as_array)
@@ -899,9 +978,78 @@ fn replace(hay: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The R1 pin: an https base URL Go accepts, refused by Rust.
-fn r1(c: &Map<String, Value>) -> bool {
-    s(c, "op") == "new" && s(c, "base").to_ascii_lowercase().starts_with("https:")
+/// The R1 classes of a `new` case (only those Go accepted count): an
+/// https base URL, else a host with a non-ASCII byte, raw or %-escaped
+/// (`%8x`–`%Fx`: url.Parse unescapes it). The text Rust must refuse with.
+fn r1(c: &Map<String, Value>) -> Option<&'static str> {
+    if s(c, "op") != "new" {
+        return None;
+    }
+    let b = s(c, "base");
+    if b.to_ascii_lowercase().starts_with("https:") {
+        return Some(
+            "hubapi: MCP_GATE_HUB_URL must be http://host[:port] (https is not supported: the gate has no TLS)",
+        );
+    }
+    let raw = b.as_bytes();
+    let escaped = raw
+        .windows(3)
+        .any(|w| w[0] == b'%' && matches!(w[1], b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F'));
+    if !b.is_ascii() || escaped {
+        return Some(
+            "hubapi: MCP_GATE_HUB_URL must name an ASCII host (a non-ASCII host is not supported)",
+        );
+    }
+    None
+}
+
+/// R1's pins (`tests/vectors/accepted/hubapi_*.json`): Go's recorded
+/// acceptance in the vector, Rust's refusal at `Client::new`.
+#[test]
+fn hubapi_accepted_pins() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/accepted");
+    let v = load_obj_gz("oracle/hubapi_answers.json.gz");
+    let mut n = 0;
+    for e in std::fs::read_dir(&dir).expect("accepted/") {
+        let file = e.unwrap().file_name().into_string().unwrap();
+        if !(file.starts_with("hubapi_") && file.ends_with(".json")) {
+            continue;
+        }
+        n += 1;
+        let p: Value = serde_json::from_slice(&std::fs::read(dir.join(&file)).unwrap()).unwrap();
+        let p = p.as_object().unwrap();
+        assert_eq!(s(p, "class"), "R1", "{file}");
+        let vec = s(p, "vector");
+        let case = vec
+            .strip_prefix("mcp-gate/tests/vectors/oracle/hubapi_answers.json.gz cases[name=")
+            .and_then(|r| r.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("{file}: vector {vec}"));
+        let c = v["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == case)
+            .unwrap_or_else(|| panic!("{file}: no case {case}"))
+            .as_object()
+            .unwrap();
+        assert_eq!(s(c, "op"), "new", "{file}");
+        assert_eq!(s(c, "base"), s(p, "input"), "{file}");
+        let go = p["go"].as_object().unwrap();
+        assert_eq!(s(go, "outcome"), "accepted", "{file}");
+        assert_eq!(c["want"]["err"], json!(""), "{file}: Go refused");
+        assert_eq!(c["want"]["base"], go["base"], "{file}: Go's base");
+        let rust = p["rust"].as_object().unwrap();
+        assert_eq!(
+            r1(c),
+            Some(s(rust, "text").as_str()),
+            "{file}: the R1 class"
+        );
+        match Client::new(&s(p, "input"), &secret(&s(c, "secret"))) {
+            Ok(_) => panic!("{file}: Rust accepted"),
+            Err(e) => assert_eq!(e, s(rust, "text"), "{file}"),
+        }
+    }
+    assert_eq!(n, 2, "the hubapi R1 pins");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -910,7 +1058,7 @@ async fn hubapi_answer_vectors() {
     let sec = v["secret"].as_str().unwrap().to_string();
     let h = FakeHub::start().await;
     let mut mm = Mismatches::default();
-    let mut r1_seen = 0;
+    let (mut r1_https, mut r1_host) = (0, 0);
     for c in v["cases"].as_array().unwrap() {
         let c = c.as_object().unwrap();
         let name = s(c, "name");
@@ -921,12 +1069,17 @@ async fn hubapi_answer_vectors() {
         wo.entry("sent").or_insert(json!(false));
         let got = run_case(&h, &sec, c).await;
         mm.checked();
-        if r1(c) && want.get("base").is_some() {
-            r1_seen += 1;
-            let err = got["err"].as_str().unwrap_or_default();
-            if !err.contains("https is not supported") {
+        if let Some(text) = r1(c).filter(|_| want.get("base").is_some()) {
+            if text.contains("https") {
+                r1_https += 1;
+            } else {
+                r1_host += 1;
+            }
+            // Deny-side: Go accepted, Rust refuses with nothing sent.
+            let refused = json!({"err": text, "kind": "", "sent": false});
+            if got != refused {
                 mm.add(format!(
-                    "{name}: R1: Rust must refuse an https hub URL, got {got}"
+                    "{name}: R1: Rust must refuse with {refused}, got {got}"
                 ));
             }
             continue;
@@ -935,6 +1088,10 @@ async fn hubapi_answer_vectors() {
             mm.add(format!("{name}:\n    go   {want}\n    rust {got}"));
         }
     }
-    assert!(r1_seen >= 2, "the R1 cases are in the vector");
+    assert!(r1_https >= 3, "the R1 https cases are in the vector");
+    assert!(
+        r1_host >= 2,
+        "the R1 non-ASCII host cases are in the vector"
+    );
     mm.finish("hubapi_answers");
 }

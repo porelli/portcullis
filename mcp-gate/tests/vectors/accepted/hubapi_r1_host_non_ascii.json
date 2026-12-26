@@ -1,0 +1,17 @@
+{
+  "class": "R1",
+  "what": "MCP_GATE_HUB_URL with a raw non-ASCII host (hüb, UTF-8 c3 bc): Go's url.Parse keeps it and New accepts it",
+  "vector": "mcp-gate/tests/vectors/oracle/hubapi_answers.json.gz cases[name=new 40 http://hüb:8890]",
+  "input": "http://hüb:8890",
+  "go": {
+    "outcome": "accepted",
+    "base": "http://h%C3%BCb:8890",
+    "effect": "the client starts; every call dials the non-ASCII name through the resolver"
+  },
+  "rust": {
+    "kind": "start_refused",
+    "text": "hubapi: MCP_GATE_HUB_URL must name an ASCII host (a non-ASCII host is not supported)",
+    "effect": "hubapi::Client::new refuses: the gate does not start (start-up step 3)"
+  },
+  "test": "mcp-gate/tests/hubapi.rs hubapi_accepted_pins, hubapi_answer_vectors, new_refuses"
+}

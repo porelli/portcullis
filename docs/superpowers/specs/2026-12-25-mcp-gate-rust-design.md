@@ -1408,7 +1408,9 @@ changes an allow.
 ruling (question Q3), as with enroll's precedent. Each is unreachable in
 shipped configs:
 - **R1:** an `https://` `MCP_GATE_JWKS_URL` or `MCP_GATE_HUB_URL` is
-  refused at start (M17).
+  refused at start (M17), and so is a `MCP_GATE_HUB_URL` whose host holds
+  a non-ASCII byte, raw or %-escaped (Go's url.Parse unescapes it; Task 11
+  fix round 1).
 - **R2:** a host name, rather than an IP or empty host, in
   `MCP_GATE_LISTEN` or `MCP_GATE_LOG_LISTEN` is refused at start (Go would
   resolve it).
