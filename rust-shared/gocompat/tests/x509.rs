@@ -454,3 +454,36 @@ fn signature_table_exactly_go() {
         Err("crypto/rsa: verification error".into())
     );
 }
+
+/// The helpers mcp-gate's JWK checks use (go-jose's x5t, Ed25519 `d`, EC
+/// `IsOnCurve`): RFC 8032's test 1, FIPS 180's "abc", the P-256 base point.
+#[test]
+fn jwk_helpers() {
+    use gocompat::x509::{ed25519_public_from_seed, parse_uncompressed_ecdsa, sha1_sum, Curve};
+    let seed: [u8; 32] =
+        hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    assert_eq!(
+        hex::encode(ed25519_public_from_seed(&seed)),
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    );
+    assert_eq!(
+        hex::encode(sha1_sum(b"abc")),
+        "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
+    let g = hex::decode(concat!(
+        "04",
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+    ))
+    .unwrap();
+    assert!(parse_uncompressed_ecdsa(Curve::P256, &g).is_ok());
+    let mut off = g.clone();
+    *off.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        parse_uncompressed_ecdsa(Curve::P256, &off),
+        Err("P256 point not on curve".into())
+    );
+}

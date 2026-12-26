@@ -28,7 +28,10 @@ mod sig;
 
 pub use cert::{parse_certificate, Cert};
 pub use csr::{parse_csr, Csr};
-pub use key::{marshal_pkix_public_key, Curve, MlDsaParams, PublicKey};
+pub use key::{
+    ed25519_public_from_seed, marshal_pkix_public_key, parse_uncompressed_ecdsa, sha1_sum, Curve,
+    MlDsaParams, PublicKey,
+};
 pub use name::{AttrValue, Atv, Name};
 pub use sig::{check_signature, SignatureAlgorithm};
 
