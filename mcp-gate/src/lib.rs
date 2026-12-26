@@ -15,20 +15,17 @@ pub mod cli;
 
 /// `newServer`, `newHandler`, gate.go: the pipeline and the dispatch.
 pub mod server {}
+pub mod accesslog;
 pub mod age;
 pub mod authz;
 pub mod canon;
 pub mod config;
 pub mod confirm;
 pub mod jose;
+pub mod limits;
+pub mod logport;
 pub mod meta;
 pub mod signin;
-/// internal/limits: per-person rate limits, in-flight and body budgets.
-pub mod limits {}
-/// internal/accesslog: the access log.
-pub mod accesslog {}
-/// logport.go: the log port.
-pub mod logport {}
 /// internal/hubapi: the Hub client.
 pub mod hubapi {}
 /// internal/portcullis: forwarding to the Portcullis MCP resources.

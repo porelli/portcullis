@@ -1,0 +1,199 @@
+//! log.go's `Line`, its wire form (contract §15.8, the contract's key
+//! order, `confirmation_id` only when set), `clean` (redact every secret,
+//! then clip to 512 bytes on a rune boundary) and `ParseLine` (strict:
+//! every key known, one document, the time RFC 3339). Pinned by
+//! `tests/vectors/oracle/line_encode.json.gz` and the shared
+//! `tests/vectors/shared/accesslog_wire.json` (MG8).
+
+use gocompat::gotime::{self, Time};
+use gocompat::json::{self, DecodeOpts, Decoder, Encoder, GoEncode, Int64};
+
+use crate::secret::Secret;
+
+/// `maxField`: every string field's bound (bytes, after redaction).
+pub const MAX_FIELD: usize = 512;
+/// `redacted`.
+pub const REDACTED: &str = "[redacted]";
+
+/// One access-log line. Every key is always written but
+/// `confirmation_id` (empty = absent). `time` = [`Time::ZERO`] means the
+/// log's clock at encode. Callers pass only the §15.8 fields: never
+/// arguments, results, tokens or credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub time: Time,
+    pub user: String,
+    pub client: String,
+    pub resource: String,
+    pub instance: String,
+    pub companion: String,
+    pub via: String,
+    pub method: String,
+    pub tool: String,
+    pub args_sha256: String,
+    pub decision: String,
+    pub upstream_status: i64,
+    pub duration_ms: i64,
+    pub confirmation_id: String,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Line {
+            time: Time::ZERO,
+            user: String::new(),
+            client: String::new(),
+            resource: String::new(),
+            instance: String::new(),
+            companion: String::new(),
+            via: String::new(),
+            method: String::new(),
+            tool: String::new(),
+            args_sha256: String::new(),
+            decision: String::new(),
+            upstream_status: 0,
+            duration_ms: 0,
+            confirmation_id: String::new(),
+        }
+    }
+}
+
+/// `clip`: s cut to n bytes on a rune boundary (s is valid UTF-8, so
+/// Go's "drop bytes until valid" is the last boundary at or before n).
+pub fn clip(s: &str, n: usize) -> &str {
+    if s.len() <= n {
+        return s;
+    }
+    let mut end = n;
+    while end > 0 && !s.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    s.get(..end).unwrap_or_default()
+}
+
+/// `clean`: every non-empty secret replaced (in order) by `[redacted]`,
+/// then clipped.
+pub fn clean(s: &str, secrets: &[Secret]) -> String {
+    let mut out = s.to_string();
+    for sec in secrets {
+        let sec = sec.expose();
+        if !sec.is_empty() && out.contains(sec) {
+            out = out.replace(sec, REDACTED);
+        }
+    }
+    clip(&out, MAX_FIELD).to_string()
+}
+
+/// The wire struct's fields in the contract's order.
+struct Wire {
+    time: String,
+    strings: [(&'static str, String); 10],
+    upstream_status: i64,
+    duration_ms: i64,
+    confirmation_id: String,
+}
+
+impl GoEncode for Wire {
+    fn encode_go(&self, e: &mut Encoder) {
+        e.begin_object();
+        let mut first = true;
+        e.field(&mut first, "time", &self.time);
+        for (tag, v) in &self.strings {
+            e.field(&mut first, tag, v);
+        }
+        e.field(&mut first, "upstream_status", &self.upstream_status);
+        e.field(&mut first, "duration_ms", &self.duration_ms);
+        e.field(
+            &mut first,
+            "confirmation_id,omitempty",
+            &self.confirmation_id,
+        );
+        e.end_object();
+    }
+}
+
+/// `Log.encode`: the line's bytes with the trailing newline; `now` stands
+/// in for a zero time.
+pub fn encode(ln: &Line, secrets: &[Secret], now: Time) -> Vec<u8> {
+    let t = if ln.time.is_zero() { now } else { ln.time };
+    let c = |s: &str| clean(s, secrets);
+    let w = Wire {
+        time: gotime::format_rfc3339(t),
+        strings: [
+            ("user", c(&ln.user)),
+            ("client", c(&ln.client)),
+            ("resource", c(&ln.resource)),
+            ("instance", c(&ln.instance)),
+            ("companion", c(&ln.companion)),
+            ("via", c(&ln.via)),
+            ("method", c(&ln.method)),
+            ("tool", c(&ln.tool)),
+            ("args_sha256", c(&ln.args_sha256)),
+            ("decision", c(&ln.decision)),
+        ],
+        upstream_status: ln.upstream_status,
+        duration_ms: ln.duration_ms,
+        confirmation_id: c(&ln.confirmation_id),
+    };
+    let mut b = json::marshal(&w);
+    b.push(b'\n');
+    b
+}
+
+gocompat::go_struct! {
+    decode:
+    /// log.go's `wire` as ParseLine decodes it (stdlib encoding/json,
+    /// DisallowUnknownFields).
+    #[derive(Default)]
+    struct WireIn: "accesslog.wire", "wire" {
+        time: String => "time",
+        user: String => "user",
+        client: String => "client",
+        resource: String => "resource",
+        instance: String => "instance",
+        companion: String => "companion",
+        via: String => "via",
+        method: String => "method",
+        tool: String => "tool",
+        args_sha256: String => "args_sha256",
+        decision: String => "decision",
+        upstream_status: i64 => "upstream_status",
+        duration_ms: Int64 => "duration_ms",
+        confirmation_id: String => "confirmation_id,omitempty",
+    }
+}
+
+/// `ParseLine`: one line decoded strictly (every key known, nothing after
+/// the document), the time RFC 3339 (returned in UTC). The error text is
+/// not Go's (nobody shows it: a refused line is skipped or pruned).
+pub fn parse_line(b: &[u8]) -> Result<Line, String> {
+    // JSON mode: stdlib (encoding/json's Decoder, DisallowUnknownFields).
+    let mut d = Decoder::new(
+        b,
+        DecodeOpts {
+            disallow_unknown_fields: true,
+        },
+    );
+    let mut w = WireIn::default();
+    d.decode(&mut w).map_err(|e| e.text())?;
+    if d.more() {
+        return Err("trailing data".to_string());
+    }
+    let t = gotime::parse_rfc3339(w.time.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Line {
+        time: Time { offset: 0, ..t },
+        user: w.user,
+        client: w.client,
+        resource: w.resource,
+        instance: w.instance,
+        companion: w.companion,
+        via: w.via,
+        method: w.method,
+        tool: w.tool,
+        args_sha256: w.args_sha256,
+        decision: w.decision,
+        upstream_status: w.upstream_status,
+        duration_ms: w.duration_ms.0,
+        confirmation_id: w.confirmation_id,
+    })
+}

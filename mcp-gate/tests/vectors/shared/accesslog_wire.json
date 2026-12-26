@@ -1,0 +1,2403 @@
+{
+  "about": "mcp-gate's access-log lines (contract §15.8; internal/accesslog): encode = a Line (time null = the log's clock now_ns; unix / nsec / offset otherwise) with the secrets redacted then each string clipped to 512 bytes, as the exact wire bytes (with the newline); parse = ParseLine over the input (ok false = refused), the line read back",
+  "encode": [
+    {
+      "line": {
+        "args_sha256": "abababababababababababababababababababababababababababababababab",
+        "client": "portcullis-ai-claude",
+        "companion": "gitea",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "gitea",
+        "method": "tools/call",
+        "resource": "https://gitea.example.com/mcp",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "list_issues",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"portcullis-ai-claude\",\"resource\":\"https://gitea.example.com/mcp\",\"instance\":\"gitea\",\"companion\":\"gitea\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"list_issues\",\"args_sha256\":\"abababababababababababababababababababababababababababababababab\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "deny:token",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "initialize",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"initialize\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"deny:token\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "abababababababababababababababababababababababababababababababab",
+        "client": "portcullis-ai-claude",
+        "companion": "gitea",
+        "confirmation_id": "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "gitea",
+        "method": "tools/call",
+        "resource": "https://gitea.example.com/mcp",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "list_issues",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"portcullis-ai-claude\",\"resource\":\"https://gitea.example.com/mcp\",\"instance\":\"gitea\",\"companion\":\"gitea\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"list_issues\",\"args_sha256\":\"abababababababababababababababababababababababababababababababab\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184,\"confirmation_id\":\"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ\"}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": null,
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 999999999,
+          "offset": -25200,
+          "unix": 1793898962
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T17:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééés3cr3t-credential-RDSECRET1",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "s3cr3t-credential-RDSECRET1",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "xs3cr3t-credential-RDSECRET1y",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [
+        "s3cr3t-credential-RDSECRET1",
+        ""
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"[redacted]\",\"tool\":\"x[redacted]y\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaas3cr3t-credential-RDSECRET1",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [
+        "s3cr3t-credential-RDSECRET1"
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa[redacted]\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "deny:x",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "\u003cscript\u003e\u0026\u2028\u2029\"\\\n\r\t\b\f\u0000\u001f",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\\u003cscript\\u003e\\u0026\\u2028\\u2029\\\"\\\\\\n\\r\\t\\b\\f\\u0000\\u001f\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"deny:x\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": -9223372036854775808,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": -1,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":-1,\"duration_ms\":-9223372036854775808}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 9223372036854775807,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 9223372036854775807,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"\",\"upstream_status\":9223372036854775807,\"duration_ms\":9223372036854775807}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      },
+      "secrets": [],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "aaaa",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [
+        "aa"
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"[redacted][redacted]\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "abcabc",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [
+        "bca",
+        "abc"
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"a[redacted]bc\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "xRDSECRET2y",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [
+        "RDSECRET2",
+        "[redacted]"
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"x[redacted]y\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "[x]RDSECRET3",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [
+        "RDSECRET3",
+        "d]"
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"[x][redacte[redacted]\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "RDSECRET4",
+        "decision": "allowRDSECRET4",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      },
+      "secrets": [
+        "RDSECRET4"
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow[redacted]\",\"upstream_status\":0,\"duration_ms\":0,\"confirmation_id\":\"[redacted]\"}\n"
+    },
+    {
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": "RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5RDSECRET5"
+      },
+      "secrets": [
+        "RDSECRET5"
+      ],
+      "now_ns": 1793873762000000000,
+      "wire": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"[redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][r\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}\n"
+    }
+  ],
+  "parse": [
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "c",
+        "companion": "p",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "i",
+        "method": "tools/call",
+        "resource": "r",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "t",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184,\"confirmation_id\":\"X\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "c",
+        "companion": "p",
+        "confirmation_id": "X",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "i",
+        "method": "tools/call",
+        "resource": "r",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "t",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      }
+    },
+    {
+      "input": {
+        "text": " {\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184} \n\t"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "c",
+        "companion": "p",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "i",
+        "method": "tools/call",
+        "resource": "r",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "t",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184} x"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}\r"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "c",
+        "companion": "p",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "i",
+        "method": "tools/call",
+        "resource": "r",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "t",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      }
+    },
+    {
+      "input": {
+        "text": ""
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "null"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "[]"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"extra\":1}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"TIME\":\"2026-11-05T10:16:02Z\",\"USER\":\"bob\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "bob",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"a\",\"user\":\"b\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "b",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"Upstream_Status\":7}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 7,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"upstream_status\":\"7\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"upstream_status\":7.0}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"duration_ms\":1e3}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"duration_ms\":9223372036854775808}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":null}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":null}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":5}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02.5Z\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 500000000,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02+01:00\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793870162
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05 10:16:02Z\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": null,
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:60Z\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\\u00e9\\ud800x\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "é�x",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "hex": "7b2274696d65223a22323032362d31312d30355431303a31363a30325a222c2275736572223a22fffe227d"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "��",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "hex": "7b2274696d65223a22323032362d31312d30355431303a31363a30325a222c227573ff6572223a317d"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"tool\":{\"a\":1}}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\""
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "﻿{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"c\",\"resource\":\"r\",\"instance\":\"i\",\"companion\":\"p\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"t\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"confirmation_id\":\"\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"ſuser\":\"x\"}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"upstream_status\":-0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"upstream_status\":01}"
+      },
+      "ok": false
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"portcullis-ai-claude\",\"resource\":\"https://gitea.example.com/mcp\",\"instance\":\"gitea\",\"companion\":\"gitea\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"list_issues\",\"args_sha256\":\"abababababababababababababababababababababababababababababababab\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "abababababababababababababababababababababababababababababababab",
+        "client": "portcullis-ai-claude",
+        "companion": "gitea",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "gitea",
+        "method": "tools/call",
+        "resource": "https://gitea.example.com/mcp",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "list_issues",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"initialize\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"deny:token\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "deny:token",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "initialize",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"alice\",\"client\":\"portcullis-ai-claude\",\"resource\":\"https://gitea.example.com/mcp\",\"instance\":\"gitea\",\"companion\":\"gitea\",\"via\":\"direct\",\"method\":\"tools/call\",\"tool\":\"list_issues\",\"args_sha256\":\"abababababababababababababababababababababababababababababababab\",\"decision\":\"allow\",\"upstream_status\":200,\"duration_ms\":184,\"confirmation_id\":\"ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "abababababababababababababababababababababababababababababababab",
+        "client": "portcullis-ai-claude",
+        "companion": "gitea",
+        "confirmation_id": "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ",
+        "decision": "allow",
+        "duration_ms": 184,
+        "instance": "gitea",
+        "method": "tools/call",
+        "resource": "https://gitea.example.com/mcp",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "list_issues",
+        "upstream_status": 200,
+        "user": "alice",
+        "via": "direct"
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T17:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793898962
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"[redacted]\",\"tool\":\"x[redacted]y\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "[redacted]",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "x[redacted]y",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa[redacted]\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa[redacted]",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\\u003cscript\\u003e\\u0026\\u2028\\u2029\\\"\\\\\\n\\r\\t\\b\\f\\u0000\\u001f\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"deny:x\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "deny:x",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "\u003cscript\u003e\u0026\u2028\u2029\"\\\n\r\t\b\f\u0000\u001f",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":-1,\"duration_ms\":-9223372036854775808}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": -9223372036854775808,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": -1,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"\",\"upstream_status\":9223372036854775807,\"duration_ms\":9223372036854775807}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "",
+        "duration_ms": 9223372036854775807,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 9223372036854775807,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"[redacted][redacted]\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "[redacted][redacted]",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"a[redacted]bc\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "a[redacted]bc",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"x[redacted]y\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "x[redacted]y",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"[x][redacte[redacted]\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "[x][redacte[redacted]",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow[redacted]\",\"upstream_status\":0,\"duration_ms\":0,\"confirmation_id\":\"[redacted]\"}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "[redacted]",
+        "decision": "allow[redacted]",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": ""
+      }
+    },
+    {
+      "input": {
+        "text": "{\"time\":\"2026-11-05T10:16:02Z\",\"user\":\"\",\"client\":\"\",\"resource\":\"\",\"instance\":\"\",\"companion\":\"\",\"via\":\"[redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][r\",\"method\":\"\",\"tool\":\"\",\"args_sha256\":\"\",\"decision\":\"allow\",\"upstream_status\":0,\"duration_ms\":0}"
+      },
+      "ok": true,
+      "line": {
+        "args_sha256": "",
+        "client": "",
+        "companion": "",
+        "confirmation_id": "",
+        "decision": "allow",
+        "duration_ms": 0,
+        "instance": "",
+        "method": "",
+        "resource": "",
+        "time": {
+          "nsec": 0,
+          "offset": 0,
+          "unix": 1793873762
+        },
+        "tool": "",
+        "upstream_status": 0,
+        "user": "",
+        "via": "[redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][redacted][r"
+      }
+    }
+  ]
+}
