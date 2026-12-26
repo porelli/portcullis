@@ -1,0 +1,4722 @@
+{
+  "match": [
+    {
+      "method": "",
+      "pattern": "create_*",
+      "tool": "create_issue",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "create_*",
+      "tool": "CREATE_Issue",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "CREATE_*",
+      "tool": "create_issue",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "*_write",
+      "tool": "repo_write",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "*_write",
+      "tool": "repo_writer",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*",
+      "tool": "anything",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "delete_*",
+      "tool": "undelete_x",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "a*b*c",
+      "tool": "aXXbYYc",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "a*b*c",
+      "tool": "aXXcYYb",
+      "want": false
+    },
+    {
+      "method": "delete",
+      "pattern": "repo_write:delete",
+      "tool": "repo_write",
+      "want": true
+    },
+    {
+      "method": "DELETE",
+      "pattern": "repo_write:delete",
+      "tool": "repo_write",
+      "want": true
+    },
+    {
+      "method": "read",
+      "pattern": "repo_write:delete",
+      "tool": "repo_write",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "repo_write:delete",
+      "tool": "repo_write",
+      "want": false
+    },
+    {
+      "method": "delete",
+      "pattern": "repo_write:delete",
+      "tool": "repo_read",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "list_issues",
+      "tool": "list_issues",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "list_issues",
+      "tool": "list_issue",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "merge_*",
+      "tool": "MERGE_pr",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "delete_*",
+      "tool": "delete_K",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "x:*",
+      "tool": "x",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "x:*",
+      "tool": "X",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "x:get",
+      "tool": "x",
+      "want": false
+    },
+    {
+      "method": "a:b",
+      "pattern": "x:a:b",
+      "tool": "x",
+      "want": true
+    },
+    {
+      "method": "a",
+      "pattern": "x:a:b",
+      "tool": "x",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "**",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "*",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "a**b",
+      "tool": "ab",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "*a*",
+      "tool": "a",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "a*a",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "a*a",
+      "tool": "aa",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "*:*",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": ":",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "x:",
+      "tool": "x",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "İ*",
+      "tool": "i̇x",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "*ß",
+      "tool": "SS",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "σ",
+      "tool": "Σ",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "ς",
+      "tool": "Σ",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "x:σ",
+      "tool": "x",
+      "want": true
+    },
+    {
+      "method": "A-A",
+      "pattern": "A*_b-",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "kK",
+      "pattern": "-σ",
+      "tool": "B",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "bΣ*σK",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "ß*b",
+      "pattern": "ßA",
+      "tool": "*:ß",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "k_σ",
+      "tool": "*ßßa",
+      "want": false
+    },
+    {
+      "method": "ςσß",
+      "pattern": "-İς:",
+      "tool": "*iKKß",
+      "want": false
+    },
+    {
+      "method": "K*",
+      "pattern": "ß:i*",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "iİ",
+      "pattern": "aßA*",
+      "tool": "Σ-kaK",
+      "want": false
+    },
+    {
+      "method": "Kkb",
+      "pattern": "aİ-Ab",
+      "tool": "İaİKk",
+      "want": false
+    },
+    {
+      "method": "σ*:",
+      "pattern": "",
+      "tool": "İ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*ΣΣ",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "σ",
+      "pattern": "",
+      "tool": "İİİ",
+      "want": false
+    },
+    {
+      "method": "KKb",
+      "pattern": "i",
+      "tool": "aiAK",
+      "want": false
+    },
+    {
+      "method": "aK_",
+      "pattern": "BkΣaİ",
+      "tool": "B_*Σ",
+      "want": false
+    },
+    {
+      "method": "::K",
+      "pattern": "*:İA",
+      "tool": "ς*",
+      "want": false
+    },
+    {
+      "method": "bbİ",
+      "pattern": "B",
+      "tool": "-",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "",
+      "tool": "σΣßΣi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "*ßσi",
+      "want": false
+    },
+    {
+      "method": "İ*_",
+      "pattern": "Aa",
+      "tool": "-σ",
+      "want": false
+    },
+    {
+      "method": "kΣ",
+      "pattern": "",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "bA",
+      "pattern": "σA",
+      "tool": "Aσσσ",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "",
+      "tool": "σkbkΣ",
+      "want": false
+    },
+    {
+      "method": "BKς",
+      "pattern": "AK",
+      "tool": "-aA:",
+      "want": false
+    },
+    {
+      "method": "KK",
+      "pattern": "i:_ς_",
+      "tool": "ς-:kς",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "kKA",
+      "tool": "AA**σ",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": "*",
+      "tool": "-İAς",
+      "want": true
+    },
+    {
+      "method": "Σ",
+      "pattern": "ς*B:k",
+      "tool": "iß",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "",
+      "tool": "k_:İ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "İ",
+      "tool": "-Bkσ",
+      "want": false
+    },
+    {
+      "method": "iσ*",
+      "pattern": "-",
+      "tool": "ßßaİß",
+      "want": false
+    },
+    {
+      "method": "σBİ",
+      "pattern": "i*Kσb",
+      "tool": "σσKB",
+      "want": false
+    },
+    {
+      "method": "b",
+      "pattern": ":ß",
+      "tool": "*σb",
+      "want": false
+    },
+    {
+      "method": "KBß",
+      "pattern": "kK--A",
+      "tool": "_ςikK",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "KK-ςİ",
+      "tool": "_**_",
+      "want": false
+    },
+    {
+      "method": ":*",
+      "pattern": "σAς*a",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "KA",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "bß",
+      "tool": "ß:",
+      "want": false
+    },
+    {
+      "method": "_:A",
+      "pattern": "ikς*",
+      "tool": "σ",
+      "want": false
+    },
+    {
+      "method": "*:a",
+      "pattern": "",
+      "tool": "-ii",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":kkß",
+      "tool": "**a",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": ":aσb*",
+      "tool": "-Σi*k",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "b*",
+      "tool": "kBa*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "iB*:*",
+      "tool": "Aß",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "Kİ",
+      "tool": "b*_aß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*:ς",
+      "tool": "σσ:",
+      "want": false
+    },
+    {
+      "method": "ςς",
+      "pattern": "ς-A",
+      "tool": "i*iİ",
+      "want": false
+    },
+    {
+      "method": "kbi",
+      "pattern": "",
+      "tool": "İB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Σk",
+      "tool": "K*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "AB",
+      "tool": "**Σ*",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "σ",
+      "tool": "b*Σ-",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "BK",
+      "tool": "BK",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "*-K",
+      "tool": "_",
+      "want": false
+    },
+    {
+      "method": "ß",
+      "pattern": "BA:",
+      "tool": "kA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "kKk",
+      "tool": "ς",
+      "want": false
+    },
+    {
+      "method": "KB",
+      "pattern": "",
+      "tool": "bKσσİ",
+      "want": false
+    },
+    {
+      "method": "*K",
+      "pattern": "ßA-_K",
+      "tool": "B",
+      "want": false
+    },
+    {
+      "method": "İkb",
+      "pattern": "-ABK_",
+      "tool": "İ-*a:",
+      "want": false
+    },
+    {
+      "method": "aİ-",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "*",
+      "pattern": "*iς*K",
+      "tool": "_ς",
+      "want": false
+    },
+    {
+      "method": "ςi",
+      "pattern": "ßß",
+      "tool": "BiK:",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "**i_B",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "K:",
+      "pattern": ":",
+      "tool": "_",
+      "want": false
+    },
+    {
+      "method": "-ς",
+      "pattern": "",
+      "tool": "İ",
+      "want": false
+    },
+    {
+      "method": "ςiB",
+      "pattern": ":AσKİ",
+      "tool": "_ς-a",
+      "want": false
+    },
+    {
+      "method": "-ßB",
+      "pattern": "baΣ",
+      "tool": "bk-Σi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Bi:",
+      "tool": "A_BBk",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "Aς:Σ",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "ib",
+      "pattern": "kaKa",
+      "tool": "iKσk",
+      "want": false
+    },
+    {
+      "method": "biς",
+      "pattern": "",
+      "tool": "b",
+      "want": false
+    },
+    {
+      "method": "-i*",
+      "pattern": "",
+      "tool": "aσ",
+      "want": false
+    },
+    {
+      "method": "AKİ",
+      "pattern": "",
+      "tool": "ΣBakİ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "KK**",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*ß",
+      "tool": "ς-",
+      "want": false
+    },
+    {
+      "method": "BBσ",
+      "pattern": "bς",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "b",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "İbi",
+      "tool": "ß*",
+      "want": false
+    },
+    {
+      "method": "Ka",
+      "pattern": "a",
+      "tool": "ΣB*",
+      "want": false
+    },
+    {
+      "method": "ßa",
+      "pattern": "Kßaß:",
+      "tool": "ß-σ",
+      "want": false
+    },
+    {
+      "method": "**_",
+      "pattern": "",
+      "tool": "bKİ-K",
+      "want": false
+    },
+    {
+      "method": "ς-a",
+      "pattern": ":**iB",
+      "tool": ":",
+      "want": false
+    },
+    {
+      "method": "B*b",
+      "pattern": "ςb",
+      "tool": "İi",
+      "want": false
+    },
+    {
+      "method": "ba",
+      "pattern": "b",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "AbΣς",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "*-",
+      "pattern": "****",
+      "tool": "Σb",
+      "want": true
+    },
+    {
+      "method": "_aK",
+      "pattern": "KB",
+      "tool": "σKΣΣA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "KkİaA",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "BabKς",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":AaßK",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "AkßΣ",
+      "tool": "Σ_",
+      "want": false
+    },
+    {
+      "method": ":-",
+      "pattern": "ςi",
+      "tool": "iσKB*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "iςaB",
+      "tool": "σßσB:",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "Kß-",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "*ς",
+      "want": false
+    },
+    {
+      "method": "bİ",
+      "pattern": "İaİB",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "iiA",
+      "pattern": "_İK:",
+      "tool": "Σ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "__",
+      "tool": "aKσß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ς_bς:",
+      "tool": "*a:i",
+      "want": false
+    },
+    {
+      "method": "İKB",
+      "pattern": "aKKß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "σς_",
+      "tool": "*kk",
+      "want": false
+    },
+    {
+      "method": "*i",
+      "pattern": "İKb",
+      "tool": "Bİ",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "aΣßKk",
+      "tool": "_AΣσ*",
+      "want": false
+    },
+    {
+      "method": "**σ",
+      "pattern": "*Σk_B",
+      "tool": "Σ*i",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ß",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "σi",
+      "pattern": "*",
+      "tool": "Abi",
+      "want": true
+    },
+    {
+      "method": "bB-",
+      "pattern": "**",
+      "tool": "Σ",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "-aB:",
+      "tool": "A",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":",
+      "tool": "aς",
+      "want": false
+    },
+    {
+      "method": "_İ",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "-BB",
+      "pattern": "**K*",
+      "tool": "Kİ:",
+      "want": true
+    },
+    {
+      "method": "b*A",
+      "pattern": "i-Kß",
+      "tool": "σ*:",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "İ",
+      "tool": "ßKaK",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "Kk",
+      "tool": "Kςςσς",
+      "want": false
+    },
+    {
+      "method": "*Σ",
+      "pattern": "Aaaσ-",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "a:ß",
+      "pattern": "Bςß:_",
+      "tool": "*Ka*",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "-_",
+      "tool": "Aß",
+      "want": false
+    },
+    {
+      "method": "aa",
+      "pattern": "",
+      "tool": "b*İka",
+      "want": false
+    },
+    {
+      "method": "B",
+      "pattern": "",
+      "tool": "*i:iσ",
+      "want": false
+    },
+    {
+      "method": "bσa",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": ":",
+      "pattern": ":İB*ß",
+      "tool": "aaKiK",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*A",
+      "tool": "_ς",
+      "want": false
+    },
+    {
+      "method": "ß",
+      "pattern": "K",
+      "tool": "a_ς",
+      "want": false
+    },
+    {
+      "method": "Σ:İ",
+      "pattern": "Σ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "*K",
+      "pattern": "iAa*",
+      "tool": "i",
+      "want": false
+    },
+    {
+      "method": "aß",
+      "pattern": "bΣ",
+      "tool": "ςß",
+      "want": false
+    },
+    {
+      "method": "ABi",
+      "pattern": "σa*",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "_ΣAk",
+      "tool": "-ßΣ:-",
+      "want": false
+    },
+    {
+      "method": "İς-",
+      "pattern": "σ",
+      "tool": "σ",
+      "want": true
+    },
+    {
+      "method": "-",
+      "pattern": "-*",
+      "tool": "B_i:K",
+      "want": false
+    },
+    {
+      "method": "İς*",
+      "pattern": "",
+      "tool": "Σ:",
+      "want": false
+    },
+    {
+      "method": "iBA",
+      "pattern": "",
+      "tool": "K_Kσ_",
+      "want": false
+    },
+    {
+      "method": "k--",
+      "pattern": "σσ:K",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "-a",
+      "tool": "A",
+      "want": false
+    },
+    {
+      "method": "ς**",
+      "pattern": "aİσa",
+      "tool": "Kς*_*",
+      "want": false
+    },
+    {
+      "method": "İ-a",
+      "pattern": "_:",
+      "tool": "a-İΣ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Kß_-b",
+      "tool": "ςab",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": "aß**K",
+      "tool": "bςA*B",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "_i",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Kb",
+      "tool": "*ςσİ*",
+      "want": false
+    },
+    {
+      "method": "*ς:",
+      "pattern": "ßİb",
+      "tool": "ςΣ",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "σςßΣB",
+      "tool": "aiς",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": ":b:",
+      "tool": "BßiΣ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "B",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Σ_ς_İ",
+      "tool": "Ka",
+      "want": false
+    },
+    {
+      "method": "K-",
+      "pattern": "*kA**",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "A_a",
+      "pattern": ":aß",
+      "tool": "Σ_K",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Kςİ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "*i",
+      "pattern": "k",
+      "tool": "aİ:k",
+      "want": false
+    },
+    {
+      "method": "a",
+      "pattern": "ß",
+      "tool": "bσΣk",
+      "want": false
+    },
+    {
+      "method": "-Σk",
+      "pattern": "ς",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "aK_",
+      "pattern": "ßA",
+      "tool": "*kK",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "Σ",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "iK:",
+      "pattern": "aß",
+      "tool": "iςBiA",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "*bİ-",
+      "tool": "ba:",
+      "want": false
+    },
+    {
+      "method": "σ",
+      "pattern": "İK-",
+      "tool": "Aςς",
+      "want": false
+    },
+    {
+      "method": ":a",
+      "pattern": "*ςK",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "AaK",
+      "pattern": "aiB",
+      "tool": "σσσİB",
+      "want": false
+    },
+    {
+      "method": "i*ς",
+      "pattern": "σik:",
+      "tool": "ςB*ß-",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*Σ_Σ:",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "k",
+      "tool": "ßİi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":**iσ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "kbΣ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "-*",
+      "pattern": "K",
+      "tool": "ςİ",
+      "want": false
+    },
+    {
+      "method": "A*:",
+      "pattern": "a",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "İ",
+      "tool": "Σ",
+      "want": false
+    },
+    {
+      "method": "σAσ",
+      "pattern": "aB",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "-_*B",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "BB",
+      "tool": "σς_aσ",
+      "want": false
+    },
+    {
+      "method": "AσK",
+      "pattern": "İKA",
+      "tool": "ßB-",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "aΣΣ_",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "Σσς",
+      "pattern": "",
+      "tool": "iaßAA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "a-*",
+      "pattern": "A",
+      "tool": "σİ:",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "",
+      "tool": "Ka*",
+      "want": false
+    },
+    {
+      "method": "*k",
+      "pattern": "ßK",
+      "tool": "İς_Ka",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "iİİBΣ",
+      "tool": "ςBK",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ςİ",
+      "tool": "Biσ",
+      "want": false
+    },
+    {
+      "method": "σ",
+      "pattern": "bK:-",
+      "tool": "σßa",
+      "want": false
+    },
+    {
+      "method": "K-",
+      "pattern": "B",
+      "tool": "σkAAK",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "kσ--",
+      "tool": "a-Bς",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "k",
+      "tool": "Aa",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "kΣß",
+      "tool": "k_bΣa",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "K*ςi",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ßa",
+      "pattern": "K_ABb",
+      "tool": "ΣςA*",
+      "want": false
+    },
+    {
+      "method": "B-σ",
+      "pattern": "İ",
+      "tool": "ςB",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "*",
+      "tool": "Kς:İ",
+      "want": true
+    },
+    {
+      "method": "K",
+      "pattern": "ς*:k",
+      "tool": "Abßa",
+      "want": false
+    },
+    {
+      "method": "ΣΣ",
+      "pattern": "b*",
+      "tool": "KkbK:",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "--:bK",
+      "tool": "-_i",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":",
+      "tool": "*ς",
+      "want": false
+    },
+    {
+      "method": "B",
+      "pattern": "kB*:B",
+      "tool": "İ",
+      "want": false
+    },
+    {
+      "method": "-:",
+      "pattern": "*ii",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "b_",
+      "pattern": "b",
+      "tool": "ΣB",
+      "want": false
+    },
+    {
+      "method": "*K",
+      "pattern": "σa-K",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ai",
+      "pattern": "k-bK:",
+      "tool": "*-ßς",
+      "want": false
+    },
+    {
+      "method": "--*",
+      "pattern": "Kßİ",
+      "tool": "_İ",
+      "want": false
+    },
+    {
+      "method": "a",
+      "pattern": "*",
+      "tool": "BbKß_",
+      "want": true
+    },
+    {
+      "method": "ß:",
+      "pattern": "Kki",
+      "tool": "İb*İ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "AσςKσ",
+      "want": false
+    },
+    {
+      "method": "bK",
+      "pattern": ":",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ki",
+      "pattern": "*ΣΣ",
+      "tool": "ik",
+      "want": false
+    },
+    {
+      "method": "__-",
+      "pattern": "İKİaσ",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "ΣKς",
+      "pattern": ":",
+      "tool": "iß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "bb",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "A*K",
+      "pattern": "İAK_",
+      "tool": "-*K:ς",
+      "want": false
+    },
+    {
+      "method": "*aA",
+      "pattern": "aK",
+      "tool": "K*-İ",
+      "want": false
+    },
+    {
+      "method": "-:",
+      "pattern": "B",
+      "tool": "-σ",
+      "want": false
+    },
+    {
+      "method": ":aA",
+      "pattern": "iA",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "İ_i",
+      "pattern": "",
+      "tool": "Σ",
+      "want": false
+    },
+    {
+      "method": "b",
+      "pattern": "*ßς*σ",
+      "tool": "ΣΣ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "-σ",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "K*-i",
+      "tool": "aakB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "AK",
+      "tool": "Σ_b*σ",
+      "want": false
+    },
+    {
+      "method": "B:İ",
+      "pattern": "",
+      "tool": "Ab:Bß",
+      "want": false
+    },
+    {
+      "method": "k-",
+      "pattern": "*",
+      "tool": "K*",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "_ßiσ",
+      "tool": ":a",
+      "want": false
+    },
+    {
+      "method": "ß:",
+      "pattern": "b",
+      "tool": "ςΣiς",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "k_*İK",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "Σ",
+      "tool": "_K-",
+      "want": false
+    },
+    {
+      "method": "ς",
+      "pattern": "ΣK-",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "KςΣi",
+      "tool": "ΣAb",
+      "want": false
+    },
+    {
+      "method": "ς",
+      "pattern": "kß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ς*",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "-Σa",
+      "pattern": "*",
+      "tool": "kİA",
+      "want": true
+    },
+    {
+      "method": "B",
+      "pattern": "iK",
+      "tool": "ςς",
+      "want": false
+    },
+    {
+      "method": "KςΣ",
+      "pattern": "Bi",
+      "tool": "aki",
+      "want": false
+    },
+    {
+      "method": "B-*",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "ςΣ",
+      "pattern": "k*K*:",
+      "tool": "σiA-*",
+      "want": false
+    },
+    {
+      "method": "AAK",
+      "pattern": "",
+      "tool": "AbA",
+      "want": false
+    },
+    {
+      "method": "-iB",
+      "pattern": "*aK",
+      "tool": "KKiBA",
+      "want": false
+    },
+    {
+      "method": "K*",
+      "pattern": "bB",
+      "tool": "**:",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "kσ",
+      "pattern": "--",
+      "tool": "_",
+      "want": false
+    },
+    {
+      "method": "σ**",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "i",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "_",
+      "pattern": "biΣß*",
+      "tool": "*-ß",
+      "want": false
+    },
+    {
+      "method": "Bi",
+      "pattern": "K*ΣΣ",
+      "tool": "iσσİ",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "kΣiaİ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*Σσ",
+      "tool": "ςA",
+      "want": false
+    },
+    {
+      "method": "__A",
+      "pattern": "_Σ",
+      "tool": "*:_*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "bKaK",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "B",
+      "pattern": "",
+      "tool": "bA*",
+      "want": false
+    },
+    {
+      "method": "*Kς",
+      "pattern": "kK",
+      "tool": "İ**_A",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "İΣi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Kbb*Σ",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "KB",
+      "pattern": "bσßKİ",
+      "tool": "σib-K",
+      "want": false
+    },
+    {
+      "method": "iB",
+      "pattern": "KK-ßb",
+      "tool": "*baςK",
+      "want": false
+    },
+    {
+      "method": "-ς",
+      "pattern": "İBkßk",
+      "tool": "İ-",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "ς",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Kiß",
+      "tool": "-:σ",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "Aab",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "iKß",
+      "pattern": "-K_ςi",
+      "tool": "B_ΣΣ*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "A:σAİ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "A:",
+      "pattern": "*-",
+      "tool": "_k*ΣB",
+      "want": false
+    },
+    {
+      "method": ":İb",
+      "pattern": "",
+      "tool": "*:*i",
+      "want": false
+    },
+    {
+      "method": "İi",
+      "pattern": "İi*K",
+      "tool": "bab*",
+      "want": false
+    },
+    {
+      "method": "_",
+      "pattern": "K",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "iİ",
+      "pattern": "B",
+      "tool": "σKAΣΣ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*aς",
+      "tool": "BkaK",
+      "want": false
+    },
+    {
+      "method": "BbA",
+      "pattern": ":ß",
+      "tool": "--",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "B",
+      "tool": "a*K*",
+      "want": false
+    },
+    {
+      "method": "BK",
+      "pattern": "ς",
+      "tool": "*İ:Kk",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Σßσ-K",
+      "tool": "AΣςiς",
+      "want": false
+    },
+    {
+      "method": "*K",
+      "pattern": "İ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "*k",
+      "pattern": "ΣAİ",
+      "tool": "i*b",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "aσΣbk",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ς*",
+      "pattern": "σ",
+      "tool": "KA*i-",
+      "want": false
+    },
+    {
+      "method": "ß",
+      "pattern": "*i",
+      "tool": "ΣkB_",
+      "want": false
+    },
+    {
+      "method": "Σ:i",
+      "pattern": "-*b_*",
+      "tool": ":*KK*",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "σσ",
+      "tool": "bb",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "aB",
+      "tool": "σΣς*",
+      "want": false
+    },
+    {
+      "method": "*_k",
+      "pattern": "kKς",
+      "tool": "Σςς",
+      "want": false
+    },
+    {
+      "method": "kß",
+      "pattern": "ς*Σba",
+      "tool": "ß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*",
+      "tool": "k",
+      "want": true
+    },
+    {
+      "method": "ßbB",
+      "pattern": "",
+      "tool": "σkAKK",
+      "want": false
+    },
+    {
+      "method": "i*_",
+      "pattern": "*:-",
+      "tool": "Bk",
+      "want": false
+    },
+    {
+      "method": "σ*",
+      "pattern": "ς*ςİa",
+      "tool": "ßς*i*",
+      "want": false
+    },
+    {
+      "method": "aiA",
+      "pattern": "AB_σ",
+      "tool": "**",
+      "want": false
+    },
+    {
+      "method": "-K",
+      "pattern": "_σ",
+      "tool": "i",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "aBb",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "σ",
+      "pattern": "",
+      "tool": "_KΣ",
+      "want": false
+    },
+    {
+      "method": "-*σ",
+      "pattern": "*σiİ",
+      "tool": ":bB*a",
+      "want": false
+    },
+    {
+      "method": "Bß",
+      "pattern": "ΣB",
+      "tool": "k",
+      "want": false
+    },
+    {
+      "method": "kBß",
+      "pattern": "Σ_*A",
+      "tool": "σa",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "-σb",
+      "tool": "ς:",
+      "want": false
+    },
+    {
+      "method": "AΣσ",
+      "pattern": "İß-σk",
+      "tool": "kBßk",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "**",
+      "tool": "i",
+      "want": true
+    },
+    {
+      "method": "KB_",
+      "pattern": "ς-",
+      "tool": "ΣKσ",
+      "want": false
+    },
+    {
+      "method": "ka",
+      "pattern": "ςΣKKΣ",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "*i",
+      "pattern": "KσiK",
+      "tool": "-*",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "",
+      "tool": "Σßßİ",
+      "want": false
+    },
+    {
+      "method": "ςAΣ",
+      "pattern": "K_-K",
+      "tool": "aΣißa",
+      "want": false
+    },
+    {
+      "method": ":Σk",
+      "pattern": "**k",
+      "tool": "kßi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "K*",
+      "want": false
+    },
+    {
+      "method": "B",
+      "pattern": "",
+      "tool": "σ*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "İ",
+      "tool": "İ",
+      "want": true
+    },
+    {
+      "method": "**",
+      "pattern": "b",
+      "tool": "ςi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "K",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "-ς-AB",
+      "tool": "*ς",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "σς",
+      "tool": "KAk-",
+      "want": false
+    },
+    {
+      "method": "k*",
+      "pattern": "_Kσ-a",
+      "tool": "σA",
+      "want": false
+    },
+    {
+      "method": ":A",
+      "pattern": "-",
+      "tool": "A",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "BΣσΣ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "iς:-a",
+      "tool": "_K",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "σik_K",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "K-",
+      "pattern": "bßiKB",
+      "tool": "Bß",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "AσKσ",
+      "tool": "σi*_K",
+      "want": false
+    },
+    {
+      "method": "i:",
+      "pattern": "",
+      "tool": "_",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "biKb",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": "",
+      "tool": "AΣAB*",
+      "want": false
+    },
+    {
+      "method": "ßK",
+      "pattern": "σkkB*",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "-",
+      "tool": "ςΣaς",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "kKaİ:",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "σ:",
+      "pattern": "k",
+      "tool": "BKiAİ",
+      "want": false
+    },
+    {
+      "method": "ßİ",
+      "pattern": "ß*bσ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ß",
+      "pattern": "",
+      "tool": "_-",
+      "want": false
+    },
+    {
+      "method": "*-",
+      "pattern": "_",
+      "tool": "ςß",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "σ",
+      "tool": "aA",
+      "want": false
+    },
+    {
+      "method": "σ",
+      "pattern": "Kσi",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "kςΣ",
+      "tool": "_",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "iAAk*",
+      "tool": "*ς*A",
+      "want": false
+    },
+    {
+      "method": "ßσ",
+      "pattern": "_ßKσ",
+      "tool": "iB",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "K*b_",
+      "tool": "kσßA",
+      "want": false
+    },
+    {
+      "method": "__*",
+      "pattern": "Bk:İİ",
+      "tool": "Kİς",
+      "want": false
+    },
+    {
+      "method": "aσ",
+      "pattern": "a",
+      "tool": "σKk*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*iΣ",
+      "tool": "_bAA",
+      "want": false
+    },
+    {
+      "method": "ς",
+      "pattern": "İ",
+      "tool": "AK:A-",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "Aσ",
+      "tool": ":σ*AΣ",
+      "want": false
+    },
+    {
+      "method": "ß_-",
+      "pattern": "A*",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "İ",
+      "tool": "BKΣΣ*",
+      "want": false
+    },
+    {
+      "method": "K-A",
+      "pattern": "-σA",
+      "tool": "ΣΣ",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "ßA--",
+      "tool": "ςbk:ß",
+      "want": false
+    },
+    {
+      "method": "bba",
+      "pattern": "aKςΣ",
+      "tool": "Kßb",
+      "want": false
+    },
+    {
+      "method": "Σ*K",
+      "pattern": "K_KB",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "-i_",
+      "pattern": "ΣiKİ",
+      "tool": "*Σi",
+      "want": false
+    },
+    {
+      "method": ":K",
+      "pattern": "σKς*",
+      "tool": "ςK",
+      "want": false
+    },
+    {
+      "method": "ß*k",
+      "pattern": "Σ:Bß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "B",
+      "pattern": "-",
+      "tool": "ßbΣKσ",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "",
+      "tool": "a",
+      "want": false
+    },
+    {
+      "method": "_",
+      "pattern": "σaiB",
+      "tool": "*ß",
+      "want": false
+    },
+    {
+      "method": "kB",
+      "pattern": "AbK",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "ς",
+      "pattern": "İςß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "K",
+      "tool": "σAß",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": ":Σ-",
+      "tool": "b_bA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "BKi",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "Kσ",
+      "pattern": "*",
+      "tool": "*k",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "AσAσ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "aK",
+      "pattern": "İ",
+      "tool": "-",
+      "want": false
+    },
+    {
+      "method": "σİ",
+      "pattern": "B",
+      "tool": "Σ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ß*",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ΣßςßB",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ςka*B",
+      "tool": ":Σ",
+      "want": false
+    },
+    {
+      "method": "K*",
+      "pattern": "ii",
+      "tool": "B_bK",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "bi",
+      "tool": "_σσK*",
+      "want": false
+    },
+    {
+      "method": "Σ:",
+      "pattern": "A",
+      "tool": "AKK:",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "İKσ",
+      "tool": "B-B",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "",
+      "tool": "Baς*",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "BBAK",
+      "tool": "KBkß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "K-",
+      "tool": "i",
+      "want": false
+    },
+    {
+      "method": "_",
+      "pattern": "",
+      "tool": ":",
+      "want": false
+    },
+    {
+      "method": "Σ*",
+      "pattern": "K**B",
+      "tool": "b:",
+      "want": false
+    },
+    {
+      "method": "-Σß",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "*K*",
+      "pattern": "K_*",
+      "tool": "İ",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "k",
+      "tool": "A*",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "ab",
+      "tool": "*σΣ",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": "*",
+      "tool": "σKσ",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "ki*:K",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "--BKk",
+      "tool": "Aςςaß",
+      "want": false
+    },
+    {
+      "method": "Σσ",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "ßK",
+      "pattern": "Σ-kk",
+      "tool": "bkKa",
+      "want": false
+    },
+    {
+      "method": "aba",
+      "pattern": "K*İBb",
+      "tool": "b",
+      "want": false
+    },
+    {
+      "method": "*:A",
+      "pattern": "Kb*",
+      "tool": "ςİ*_İ",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": "A",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "b",
+      "pattern": "_*",
+      "tool": "ς:",
+      "want": false
+    },
+    {
+      "method": "ikς",
+      "pattern": "",
+      "tool": "*-k",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "ßσ",
+      "pattern": "a",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "*K",
+      "pattern": "Σ*KB",
+      "tool": "ς",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Σi*ß:",
+      "tool": "ςİkaß",
+      "want": false
+    },
+    {
+      "method": "aKA",
+      "pattern": "",
+      "tool": "-b-KΣ",
+      "want": false
+    },
+    {
+      "method": "K-ς",
+      "pattern": "ς-_ς",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": "AσKKB",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "bß:",
+      "pattern": ":İ",
+      "tool": "_-a_",
+      "want": false
+    },
+    {
+      "method": "BA-",
+      "pattern": "İ",
+      "tool": "Bk",
+      "want": false
+    },
+    {
+      "method": "ΣA*",
+      "pattern": "ς:A_",
+      "tool": "İΣ*K",
+      "want": false
+    },
+    {
+      "method": "ΣK",
+      "pattern": "ςA",
+      "tool": "BA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Kb",
+      "tool": "Kς*ςİ",
+      "want": false
+    },
+    {
+      "method": "b",
+      "pattern": "K*Aß",
+      "tool": "bA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "K*Kσ",
+      "tool": "-",
+      "want": false
+    },
+    {
+      "method": "KBa",
+      "pattern": "b",
+      "tool": "ΣßBς",
+      "want": false
+    },
+    {
+      "method": "*:a",
+      "pattern": "K:kσ",
+      "tool": "-Σa",
+      "want": false
+    },
+    {
+      "method": "-A",
+      "pattern": "*",
+      "tool": "Aςb:",
+      "want": true
+    },
+    {
+      "method": "*Ai",
+      "pattern": "ςAi-b",
+      "tool": "İ-_-*",
+      "want": false
+    },
+    {
+      "method": "*ßK",
+      "pattern": "b*K:İ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ß",
+      "pattern": "Kßk-A",
+      "tool": "Bkk*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "-AKb*",
+      "tool": "AKß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "σ",
+      "tool": "σKςKb",
+      "want": false
+    },
+    {
+      "method": "-K",
+      "pattern": "Σ*",
+      "tool": "*ςİi",
+      "want": false
+    },
+    {
+      "method": "*:",
+      "pattern": "Ai:_",
+      "tool": "ςςk",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "σ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "BΣ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "_ak",
+      "pattern": "σ",
+      "tool": "ς:",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "ßK*",
+      "pattern": "",
+      "tool": "kkΣ",
+      "want": false
+    },
+    {
+      "method": "*-a",
+      "pattern": "ßσ",
+      "tool": "Bσ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "aİ_kß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "ς-A",
+      "pattern": "Kka",
+      "tool": "İİbBa",
+      "want": false
+    },
+    {
+      "method": "Σbß",
+      "pattern": "A",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "a",
+      "pattern": "",
+      "tool": "BK-*",
+      "want": false
+    },
+    {
+      "method": "σak",
+      "pattern": "Σik*-",
+      "tool": "kK",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "k:i",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "AßK",
+      "pattern": ":",
+      "tool": "KK:",
+      "want": false
+    },
+    {
+      "method": "*ß-",
+      "pattern": "aAσak",
+      "tool": "*Σ*K*",
+      "want": false
+    },
+    {
+      "method": "a_",
+      "pattern": "iAΣ*",
+      "tool": ":_ςK-",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "K",
+      "tool": "KKK",
+      "want": false
+    },
+    {
+      "method": "::",
+      "pattern": "_Kςß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "BB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*ς*i",
+      "tool": "*İ::k",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "aB_ςi",
+      "tool": "__",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "σ",
+      "pattern": "_i-iB",
+      "tool": "BςΣ-",
+      "want": false
+    },
+    {
+      "method": "Σ*ς",
+      "pattern": "",
+      "tool": "k",
+      "want": false
+    },
+    {
+      "method": "-",
+      "pattern": "İ",
+      "tool": "aBσb",
+      "want": false
+    },
+    {
+      "method": "ςς:",
+      "pattern": "*:i",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "ßBi",
+      "pattern": "-k",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ΣΣB",
+      "pattern": "",
+      "tool": "BKσ*ς",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "a",
+      "tool": "σΣ_",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "aσaAK",
+      "tool": "ςK",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "_Σ",
+      "tool": "B*-",
+      "want": false
+    },
+    {
+      "method": "σ",
+      "pattern": "İb",
+      "tool": "aA:ß",
+      "want": false
+    },
+    {
+      "method": "b",
+      "pattern": "ß",
+      "tool": ":-",
+      "want": false
+    },
+    {
+      "method": ":İ",
+      "pattern": "İ",
+      "tool": "i",
+      "want": true
+    },
+    {
+      "method": "Ka",
+      "pattern": "ΣK",
+      "tool": "Akİi",
+      "want": false
+    },
+    {
+      "method": "_ß",
+      "pattern": "_Kİß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "B*",
+      "tool": "ßς",
+      "want": false
+    },
+    {
+      "method": "KσΣ",
+      "pattern": "-BKiK",
+      "tool": "*K_:ß",
+      "want": false
+    },
+    {
+      "method": "kB",
+      "pattern": "kKΣ*İ",
+      "tool": "**B",
+      "want": false
+    },
+    {
+      "method": "ß",
+      "pattern": "*BB*_",
+      "tool": "A",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*Kİςb",
+      "tool": "-KBß",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "*K",
+      "tool": "Kß",
+      "want": false
+    },
+    {
+      "method": "Σ*",
+      "pattern": "BςbK",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "İ",
+      "tool": "KKK:K",
+      "want": false
+    },
+    {
+      "method": "bAK",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ßk",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "BΣİ",
+      "pattern": "bßİ-",
+      "tool": "bbAA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "kK-_a",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "aσKK",
+      "tool": "ßbA",
+      "want": false
+    },
+    {
+      "method": "*σ",
+      "pattern": "b_*k",
+      "tool": "Kk",
+      "want": false
+    },
+    {
+      "method": "ς",
+      "pattern": "KΣi",
+      "tool": "ßİİ",
+      "want": false
+    },
+    {
+      "method": "İB",
+      "pattern": "k*",
+      "tool": "-K_ß",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*Abb",
+      "tool": "Aσ--",
+      "want": false
+    },
+    {
+      "method": "a-K",
+      "pattern": "kΣςi*",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ΣB",
+      "pattern": "BkßσΣ",
+      "tool": "AaaΣ",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": ":",
+      "tool": ":AK",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "σ-",
+      "tool": "A_Ab",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "İKAK",
+      "tool": "ςßß:",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "ΣΣ*-",
+      "tool": "ßΣ*ki",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":",
+      "tool": "ßiK",
+      "want": false
+    },
+    {
+      "method": "ß_",
+      "pattern": "*",
+      "tool": "abß",
+      "want": true
+    },
+    {
+      "method": "_",
+      "pattern": "KaΣK",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "A",
+      "tool": "B",
+      "want": false
+    },
+    {
+      "method": "bσ",
+      "pattern": "İ",
+      "tool": "ßK*",
+      "want": false
+    },
+    {
+      "method": "*Σi",
+      "pattern": "ß",
+      "tool": ":K_b",
+      "want": false
+    },
+    {
+      "method": "*_ς",
+      "pattern": "K*σ",
+      "tool": "ß",
+      "want": false
+    },
+    {
+      "method": "σςK",
+      "pattern": "İ",
+      "tool": "*AkiΣ",
+      "want": false
+    },
+    {
+      "method": ":b",
+      "pattern": "kkσΣ",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "ς",
+      "pattern": "ßςΣi",
+      "tool": "kb",
+      "want": false
+    },
+    {
+      "method": "Σ:",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": "*Σ",
+      "pattern": "BΣ",
+      "tool": "iςb",
+      "want": false
+    },
+    {
+      "method": "-*a",
+      "pattern": "",
+      "tool": "Σ**ß:",
+      "want": false
+    },
+    {
+      "method": "İΣ",
+      "pattern": "Σk:İ",
+      "tool": ":ßK",
+      "want": false
+    },
+    {
+      "method": "ςΣ",
+      "pattern": "_i",
+      "tool": "ka-İ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "biςß",
+      "tool": ":ba",
+      "want": false
+    },
+    {
+      "method": "_",
+      "pattern": "K",
+      "tool": "AbBB",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "K",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":bς",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "*i*",
+      "pattern": "ΣbKK",
+      "tool": "σK",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "σKA",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*ςi",
+      "tool": "ßA",
+      "want": false
+    },
+    {
+      "method": "σ:*",
+      "pattern": "B_B",
+      "tool": "_Ak",
+      "want": false
+    },
+    {
+      "method": "KaK",
+      "pattern": "AσKß",
+      "tool": "*",
+      "want": false
+    },
+    {
+      "method": "σ",
+      "pattern": "aKKi",
+      "tool": "-b",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "iKςB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":",
+      "tool": "K-",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ki",
+      "tool": "ibΣk",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*i-K",
+      "tool": "Ai-",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "-σ-:",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "_",
+      "tool": "kςka",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "b",
+      "tool": ":ς",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Ak",
+      "tool": "b*-ß",
+      "want": false
+    },
+    {
+      "method": "b",
+      "pattern": "*iKς",
+      "tool": "ia",
+      "want": false
+    },
+    {
+      "method": "Aσ",
+      "pattern": "ς*ibi",
+      "tool": "ßaς",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "a",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": ":*",
+      "pattern": "Σ*İ*A",
+      "tool": "iΣΣ:",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": ":BB",
+      "tool": "-KKAB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "iaB",
+      "tool": ":B",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Akσσ",
+      "tool": "σ*ςß",
+      "want": false
+    },
+    {
+      "method": "i_-",
+      "pattern": "-",
+      "tool": "b",
+      "want": false
+    },
+    {
+      "method": "ςς",
+      "pattern": "",
+      "tool": "iaa*",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "bΣİB",
+      "tool": "B*b",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "Kbb",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "aςb",
+      "pattern": "",
+      "tool": "",
+      "want": true
+    },
+    {
+      "method": ":K",
+      "pattern": "-",
+      "tool": "BBi",
+      "want": false
+    },
+    {
+      "method": "Kσi",
+      "pattern": "*",
+      "tool": "Σİ_",
+      "want": true
+    },
+    {
+      "method": "ß_σ",
+      "pattern": "a",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "B_a",
+      "pattern": "K",
+      "tool": ":İ-*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "i",
+      "tool": "Bİİ*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "-i",
+      "tool": "σa*",
+      "want": false
+    },
+    {
+      "method": "İ*",
+      "pattern": "a",
+      "tool": "ςA",
+      "want": false
+    },
+    {
+      "method": "ςkİ",
+      "pattern": "i:bb",
+      "tool": "ßKK",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "AK*",
+      "tool": "b",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "K_Aς",
+      "tool": "_",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "ς",
+      "tool": "*σΣ:a",
+      "want": false
+    },
+    {
+      "method": "k",
+      "pattern": "",
+      "tool": "*iaiB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "A:_B",
+      "tool": "ßb",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "kσ",
+      "tool": "Σ",
+      "want": false
+    },
+    {
+      "method": "iςς",
+      "pattern": "σBK*",
+      "tool": "aßςİ",
+      "want": false
+    },
+    {
+      "method": "K-K",
+      "pattern": "_",
+      "tool": "*ki",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "ςß",
+      "tool": "b*Bςİ",
+      "want": false
+    },
+    {
+      "method": "ßK",
+      "pattern": "*ß_K",
+      "tool": "σΣ",
+      "want": false
+    },
+    {
+      "method": "İK_",
+      "pattern": "K",
+      "tool": "*a",
+      "want": false
+    },
+    {
+      "method": "_",
+      "pattern": "",
+      "tool": "ςbb*",
+      "want": false
+    },
+    {
+      "method": "ΣΣk",
+      "pattern": "bß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "ΣΣa",
+      "pattern": "ς_bİ",
+      "tool": "_:ς",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "B-*",
+      "tool": "B_-*k",
+      "want": false
+    },
+    {
+      "method": "kß",
+      "pattern": "*",
+      "tool": "σ*ib",
+      "want": true
+    },
+    {
+      "method": "",
+      "pattern": "ß",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "k_A",
+      "pattern": "",
+      "tool": "kİ-*-",
+      "want": false
+    },
+    {
+      "method": "*iK",
+      "pattern": "ß:σσK",
+      "tool": "σΣ",
+      "want": false
+    },
+    {
+      "method": "_",
+      "pattern": "Σ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "iσ",
+      "pattern": "ςißİ-",
+      "tool": "-İ-",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "KaK",
+      "tool": "İ",
+      "want": false
+    },
+    {
+      "method": "KßΣ",
+      "pattern": "İ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "Σß",
+      "pattern": "",
+      "tool": "kAbΣ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "A",
+      "tool": "A",
+      "want": true
+    },
+    {
+      "method": "-iK",
+      "pattern": "İ",
+      "tool": "Σi*b",
+      "want": false
+    },
+    {
+      "method": ":",
+      "pattern": "ßß",
+      "tool": "BK",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "iKB",
+      "tool": "İßßςK",
+      "want": false
+    },
+    {
+      "method": "i_",
+      "pattern": "*",
+      "tool": "σςAAi",
+      "want": true
+    },
+    {
+      "method": "σ",
+      "pattern": "kk",
+      "tool": "A-K",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "-A",
+      "tool": "_KbA",
+      "want": false
+    },
+    {
+      "method": "Σ*",
+      "pattern": "Kk*a:",
+      "tool": "-AKi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "bA",
+      "tool": "σß*ς",
+      "want": false
+    },
+    {
+      "method": "Σ_",
+      "pattern": "Ab",
+      "tool": "ςΣA",
+      "want": false
+    },
+    {
+      "method": "ςİß",
+      "pattern": "_",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "**B",
+      "pattern": "KkAςi",
+      "tool": "_*:k",
+      "want": false
+    },
+    {
+      "method": "İk",
+      "pattern": "",
+      "tool": "σK",
+      "want": false
+    },
+    {
+      "method": "ΣΣσ",
+      "pattern": ":*",
+      "tool": "i*_i",
+      "want": false
+    },
+    {
+      "method": "İ",
+      "pattern": "Ki-ia",
+      "tool": "b",
+      "want": false
+    },
+    {
+      "method": "Aß",
+      "pattern": "_a",
+      "tool": "ßi",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "*İΣß",
+      "tool": "ßB",
+      "want": false
+    },
+    {
+      "method": "*a",
+      "pattern": "ß*k",
+      "tool": "_b_",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "ßaab",
+      "tool": "AA*",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "iAk*",
+      "want": false
+    },
+    {
+      "method": "ς",
+      "pattern": "ςİ",
+      "tool": "K",
+      "want": false
+    },
+    {
+      "method": "B",
+      "pattern": "İςK",
+      "tool": "*σ_",
+      "want": false
+    },
+    {
+      "method": "bb",
+      "pattern": "*σ*",
+      "tool": "İ",
+      "want": false
+    },
+    {
+      "method": "kς",
+      "pattern": "ßKAσ",
+      "tool": "σ",
+      "want": false
+    },
+    {
+      "method": "*İ",
+      "pattern": "",
+      "tool": "kkkBB",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "*İ",
+      "tool": "a*",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "",
+      "tool": "k:i_a",
+      "want": false
+    },
+    {
+      "method": "Kßς",
+      "pattern": "-b:-A",
+      "tool": "σİ",
+      "want": false
+    },
+    {
+      "method": "a",
+      "pattern": "A",
+      "tool": "bσİ",
+      "want": false
+    },
+    {
+      "method": "KΣ",
+      "pattern": "K:ß-Σ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": ":b",
+      "pattern": "A_bΣk",
+      "tool": "*_İ--",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": "a*:-",
+      "tool": "b-ς",
+      "want": false
+    },
+    {
+      "method": "Σ",
+      "pattern": "σσσİİ",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "BaA",
+      "pattern": "σ-",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": ":*K",
+      "pattern": "*a*bK",
+      "tool": "_σ*ki",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "ßa",
+      "tool": "_AΣk",
+      "want": false
+    },
+    {
+      "method": "ςK",
+      "pattern": "*",
+      "tool": "*_İAİ",
+      "want": true
+    },
+    {
+      "method": "ς",
+      "pattern": "**İ*",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "bKk*Σ",
+      "tool": "kak",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "",
+      "tool": "İb*σb",
+      "want": false
+    },
+    {
+      "method": "k*σ",
+      "pattern": "ßß-",
+      "tool": "aΣİ",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "KKς",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "İ*",
+      "pattern": "σ:",
+      "tool": "ß-:a",
+      "want": false
+    },
+    {
+      "method": "_Kb",
+      "pattern": "K",
+      "tool": "*:",
+      "want": false
+    },
+    {
+      "method": ":σς",
+      "pattern": "ik",
+      "tool": "iaKa",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "*ςß",
+      "tool": "k_a",
+      "want": false
+    },
+    {
+      "method": "K",
+      "pattern": "ia*_",
+      "tool": "",
+      "want": false
+    },
+    {
+      "method": "Bß",
+      "pattern": "-ΣBKİ",
+      "tool": "K_k",
+      "want": false
+    },
+    {
+      "method": "_:",
+      "pattern": ":abΣ",
+      "tool": "*σaB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "K*ßİ",
+      "tool": "ßB",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "-*ßσ",
+      "tool": "BkB",
+      "want": false
+    },
+    {
+      "method": "i",
+      "pattern": ":",
+      "tool": "k",
+      "want": false
+    },
+    {
+      "method": "Ka",
+      "pattern": "a*B",
+      "tool": "ς_",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "akΣa",
+      "tool": "bKB*İ",
+      "want": false
+    },
+    {
+      "method": "A",
+      "pattern": "b",
+      "tool": "aΣİAA",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "K",
+      "tool": "bBßki",
+      "want": false
+    },
+    {
+      "method": "*İσ",
+      "pattern": "ςk",
+      "tool": "Ak",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Σ:_K:",
+      "tool": "ς*",
+      "want": false
+    },
+    {
+      "method": "B",
+      "pattern": "Σ-i*σ",
+      "tool": "İßKς",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "*ß_a_",
+      "tool": "ß",
+      "want": false
+    },
+    {
+      "method": "*iΣ",
+      "pattern": "*BΣib",
+      "tool": "σKİKK",
+      "want": false
+    },
+    {
+      "method": "",
+      "pattern": "Ba*",
+      "tool": "Bakİi",
+      "want": true
+    },
+    {
+      "method": "-",
+      "pattern": "ßb*İ",
+      "tool": "ςi",
+      "want": false
+    },
+    {
+      "method": "b",
+      "pattern": "ςİ",
+      "tool": "kKb",
+      "want": false
+    },
+    {
+      "method": "*",
+      "pattern": "KKi*b",
+      "tool": "bbİ",
+      "want": false
+    }
+  ],
+  "valid_tool_name": [
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "a",
+      "want": true
+    },
+    {
+      "name": "list_issues",
+      "want": true
+    },
+    {
+      "name": "bad:name",
+      "want": false
+    },
+    {
+      "name": "a b",
+      "want": false
+    },
+    {
+      "name": "a/b",
+      "want": true
+    },
+    {
+      "name": "a.b-c_d",
+      "want": true
+    },
+    {
+      "name": "Ä",
+      "want": false
+    },
+    {
+      "name": "a\n",
+      "want": false
+    },
+    {
+      "name": "\na",
+      "want": false
+    },
+    {
+      "name": "a\u0000",
+      "want": false
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "want": true
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "want": true
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "want": false
+    },
+    {
+      "name": "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ\n",
+      "want": false
+    },
+    {
+      "name": "K",
+      "want": true
+    },
+    {
+      "name": "tool*",
+      "want": false
+    },
+    {
+      "name": "x\ty",
+      "want": false
+    },
+    {
+      "name": "é",
+      "want": false
+    },
+    {
+      "name": "-",
+      "want": true
+    },
+    {
+      "name": "/",
+      "want": true
+    },
+    {
+      "name": ".",
+      "want": true
+    },
+    {
+      "name": "-:İ ",
+      "want": false
+    },
+    {
+      "name": "*:é.",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "\néİé\n*",
+      "want": false
+    },
+    {
+      "name": "\n0",
+      "want": false
+    },
+    {
+      "name": "/:.\n",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "b é",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "-/",
+      "want": true
+    },
+    {
+      "name": ".",
+      "want": true
+    },
+    {
+      "name": "\n. Z_",
+      "want": false
+    },
+    {
+      "name": " /0.b",
+      "want": false
+    },
+    {
+      "name": "00*",
+      "want": false
+    },
+    {
+      "name": ".Z.İ ",
+      "want": false
+    },
+    {
+      "name": "KZb",
+      "want": false
+    },
+    {
+      "name": "a*__/",
+      "want": false
+    },
+    {
+      "name": "Kb:",
+      "want": false
+    },
+    {
+      "name": "0\n.",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "Kİé",
+      "want": false
+    },
+    {
+      "name": "/_-K",
+      "want": false
+    },
+    {
+      "name": "_İK",
+      "want": false
+    },
+    {
+      "name": " **/",
+      "want": false
+    },
+    {
+      "name": "-:İZ-_",
+      "want": false
+    },
+    {
+      "name": "_\nbZ",
+      "want": false
+    },
+    {
+      "name": "é-Z\n:",
+      "want": false
+    },
+    {
+      "name": "*\n",
+      "want": false
+    },
+    {
+      "name": "K/aé..",
+      "want": false
+    },
+    {
+      "name": "aé .İ_",
+      "want": false
+    },
+    {
+      "name": "/*",
+      "want": false
+    },
+    {
+      "name": "/",
+      "want": true
+    },
+    {
+      "name": "/-/",
+      "want": true
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "İ0_İ/-",
+      "want": false
+    },
+    {
+      "name": "-:",
+      "want": false
+    },
+    {
+      "name": "b_a 0",
+      "want": false
+    },
+    {
+      "name": "a-a::",
+      "want": false
+    },
+    {
+      "name": "aa*",
+      "want": false
+    },
+    {
+      "name": "İ ",
+      "want": false
+    },
+    {
+      "name": "0**/",
+      "want": false
+    },
+    {
+      "name": ":\n.KZb",
+      "want": false
+    },
+    {
+      "name": ":_",
+      "want": false
+    },
+    {
+      "name": "aİ",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "Zéé\n",
+      "want": false
+    },
+    {
+      "name": ".",
+      "want": true
+    },
+    {
+      "name": "bZb",
+      "want": true
+    },
+    {
+      "name": "Z0bé",
+      "want": false
+    },
+    {
+      "name": " /K_é",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": ": bZ",
+      "want": false
+    },
+    {
+      "name": "_",
+      "want": true
+    },
+    {
+      "name": ".b0",
+      "want": true
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "_",
+      "want": true
+    },
+    {
+      "name": "\n*",
+      "want": false
+    },
+    {
+      "name": "\n*bİ",
+      "want": false
+    },
+    {
+      "name": ":",
+      "want": false
+    },
+    {
+      "name": "é./0Z",
+      "want": false
+    },
+    {
+      "name": "/a-",
+      "want": true
+    },
+    {
+      "name": "-0Z_",
+      "want": true
+    },
+    {
+      "name": "é\n",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": ":0",
+      "want": false
+    },
+    {
+      "name": "ba",
+      "want": false
+    },
+    {
+      "name": "ZaK0",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": ":*:",
+      "want": false
+    },
+    {
+      "name": "a/",
+      "want": true
+    },
+    {
+      "name": " İ/éZ",
+      "want": false
+    },
+    {
+      "name": "é /aZ",
+      "want": false
+    },
+    {
+      "name": "KK*",
+      "want": false
+    },
+    {
+      "name": "/Z",
+      "want": true
+    },
+    {
+      "name": "_*",
+      "want": false
+    },
+    {
+      "name": "-Z-İ.",
+      "want": false
+    },
+    {
+      "name": "Zé_",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "-",
+      "want": true
+    },
+    {
+      "name": "* -Z",
+      "want": false
+    },
+    {
+      "name": "Z",
+      "want": true
+    },
+    {
+      "name": ":0",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "İ0bZbé",
+      "want": false
+    },
+    {
+      "name": "aKK:",
+      "want": false
+    },
+    {
+      "name": " -\n:",
+      "want": false
+    },
+    {
+      "name": "Z",
+      "want": true
+    },
+    {
+      "name": "\nb*",
+      "want": false
+    },
+    {
+      "name": "0Z",
+      "want": true
+    },
+    {
+      "name": "b",
+      "want": true
+    },
+    {
+      "name": "a_ab",
+      "want": true
+    },
+    {
+      "name": "İé_Z",
+      "want": false
+    },
+    {
+      "name": "*",
+      "want": false
+    },
+    {
+      "name": "Kéé:K",
+      "want": false
+    },
+    {
+      "name": "/b__",
+      "want": true
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": ":",
+      "want": false
+    },
+    {
+      "name": "bb",
+      "want": true
+    },
+    {
+      "name": "*_",
+      "want": false
+    },
+    {
+      "name": "İİ.",
+      "want": false
+    },
+    {
+      "name": "aab.",
+      "want": true
+    },
+    {
+      "name": "0",
+      "want": true
+    },
+    {
+      "name": "bİa\n",
+      "want": false
+    },
+    {
+      "name": "0*é:",
+      "want": false
+    },
+    {
+      "name": "Z_İb",
+      "want": false
+    },
+    {
+      "name": "*0Z",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "aK",
+      "want": false
+    },
+    {
+      "name": " -/K_",
+      "want": false
+    },
+    {
+      "name": "é",
+      "want": false
+    },
+    {
+      "name": " *é",
+      "want": false
+    },
+    {
+      "name": "é\n:Za",
+      "want": false
+    },
+    {
+      "name": "KK.",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "-",
+      "want": true
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": ".ZZ*bb",
+      "want": false
+    },
+    {
+      "name": "/",
+      "want": true
+    },
+    {
+      "name": "Ké",
+      "want": false
+    },
+    {
+      "name": "aİ",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "K0b",
+      "want": false
+    },
+    {
+      "name": ":Zb\n/:",
+      "want": false
+    },
+    {
+      "name": "0İK",
+      "want": false
+    },
+    {
+      "name": "0aa_K",
+      "want": false
+    },
+    {
+      "name": "a\nİ",
+      "want": false
+    },
+    {
+      "name": ".İ*K*",
+      "want": false
+    },
+    {
+      "name": "İ/-",
+      "want": false
+    },
+    {
+      "name": "/Z ",
+      "want": false
+    },
+    {
+      "name": "\n",
+      "want": false
+    },
+    {
+      "name": "İ",
+      "want": false
+    },
+    {
+      "name": "\nZİK*",
+      "want": false
+    },
+    {
+      "name": " /",
+      "want": false
+    },
+    {
+      "name": "\n\n",
+      "want": false
+    },
+    {
+      "name": "é0:ZKa",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": " a\nZ*",
+      "want": false
+    },
+    {
+      "name": "Zİ",
+      "want": false
+    },
+    {
+      "name": "-K0KK",
+      "want": false
+    },
+    {
+      "name": "İéé",
+      "want": false
+    },
+    {
+      "name": "é ",
+      "want": false
+    },
+    {
+      "name": "*Z-aK",
+      "want": false
+    },
+    {
+      "name": "\nb:",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "Kİ é",
+      "want": false
+    },
+    {
+      "name": "Z\n\n",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "/b\nb-",
+      "want": false
+    },
+    {
+      "name": " a 0İ/",
+      "want": false
+    },
+    {
+      "name": "éZ\n0 .",
+      "want": false
+    },
+    {
+      "name": "*.İ.0b",
+      "want": false
+    },
+    {
+      "name": "*",
+      "want": false
+    },
+    {
+      "name": "K.b*.",
+      "want": false
+    },
+    {
+      "name": " ",
+      "want": false
+    },
+    {
+      "name": " _é0b",
+      "want": false
+    },
+    {
+      "name": "Zé",
+      "want": false
+    },
+    {
+      "name": "Zb0",
+      "want": false
+    },
+    {
+      "name": "*",
+      "want": false
+    },
+    {
+      "name": "b*/.*/",
+      "want": false
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "é*.-//",
+      "want": false
+    },
+    {
+      "name": "-",
+      "want": true
+    },
+    {
+      "name": "/ \nİ-",
+      "want": false
+    },
+    {
+      "name": "-//Za",
+      "want": true
+    },
+    {
+      "name": "éKa",
+      "want": false
+    },
+    {
+      "name": "\n/b",
+      "want": false
+    },
+    {
+      "name": "K",
+      "want": false
+    },
+    {
+      "name": "aK-b\n\n",
+      "want": false
+    },
+    {
+      "name": "İ",
+      "want": false
+    },
+    {
+      "name": "K/a_:é",
+      "want": false
+    },
+    {
+      "name": "K",
+      "want": false
+    },
+    {
+      "name": " .b",
+      "want": false
+    },
+    {
+      "name": "*:0",
+      "want": false
+    },
+    {
+      "name": ".",
+      "want": true
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "K.*/_",
+      "want": false
+    },
+    {
+      "name": "-\n:",
+      "want": false
+    },
+    {
+      "name": "*.abb",
+      "want": false
+    },
+    {
+      "name": "0_bbİé",
+      "want": false
+    },
+    {
+      "name": "-Z",
+      "want": true
+    },
+    {
+      "name": "_*",
+      "want": false
+    },
+    {
+      "name": "0* Z",
+      "want": false
+    },
+    {
+      "name": " K 0a",
+      "want": false
+    },
+    {
+      "name": ":",
+      "want": false
+    },
+    {
+      "name": ".",
+      "want": true
+    },
+    {
+      "name": "",
+      "want": false
+    },
+    {
+      "name": "\n0Z",
+      "want": false
+    },
+    {
+      "name": " a0Z",
+      "want": false
+    },
+    {
+      "name": "./",
+      "want": true
+    },
+    {
+      "name": "é.",
+      "want": false
+    },
+    {
+      "name": "\n*Ka",
+      "want": false
+    },
+    {
+      "name": "-a ",
+      "want": false
+    },
+    {
+      "name": "KZaİK",
+      "want": false
+    }
+  ]
+}

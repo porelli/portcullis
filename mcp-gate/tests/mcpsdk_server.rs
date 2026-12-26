@@ -40,7 +40,7 @@ use mcp_gate::mcpsdk::server::{
     ServerOptions, SessionState, ToolHandler, WriteError,
 };
 use mcp_gate::mcpsdk::streamable_client::{
-    BoxFuture as RtFuture, RoundTrip, RtResponse, Transport,
+    BoxFuture as RtFuture, RoundTrip, RtError, RtResponse, Transport,
 };
 use mcp_gate::mcpsdk::streamable_server::{Handler, HandlerOptions};
 
@@ -1384,7 +1384,7 @@ impl RoundTrip for Bearer {
         method: &'static str,
         mut req: gocompat::http::client::Request,
         deadline: Option<tokio::time::Instant>,
-    ) -> RtFuture<'static, Result<RtResponse, gocompat::http::client::ClientError>> {
+    ) -> RtFuture<'static, Result<RtResponse, RtError>> {
         req.secret_header
             .push(gocompat::http::client::SecretHeader::new(
                 b"Authorization",

@@ -115,6 +115,25 @@ impl RtBody for BodyStream {
     }
 }
 
+/// A round trip's error: the HTTP client's, or a typed refusal of the
+/// round-tripper itself (Go: a `RoundTrip` returning its own error type,
+/// which `http.Client.Do` wraps in a `url.Error` and go-sdk in `%w`s, so
+/// the caller's `errors.As` still finds it). `text` is the error's
+/// `Error()`, without upstream bytes.
+pub enum RtError {
+    Http(HttpError),
+    Refused {
+        text: String,
+        cause: Arc<dyn std::any::Any + Send + Sync>,
+    },
+}
+
+impl From<HttpError> for RtError {
+    fn from(e: HttpError) -> RtError {
+        RtError::Http(e)
+    }
+}
+
 /// The transport's `http.Client`: `Do` with `CheckRedirect =
 /// ErrUseLastResponse` (a redirect comes back as it is). A transport error
 /// is Go's `url.Error` text; the deadline is [`HttpError::Deadline`].
@@ -124,7 +143,7 @@ pub trait RoundTrip: Send + Sync + 'static {
         method: &'static str,
         req: goclient::Request,
         deadline: Option<Instant>,
-    ) -> BoxFuture<'static, Result<RtResponse, HttpError>>;
+    ) -> BoxFuture<'static, Result<RtResponse, RtError>>;
 }
 
 impl RoundTrip for goclient::Client {
@@ -133,7 +152,7 @@ impl RoundTrip for goclient::Client {
         _method: &'static str,
         req: goclient::Request,
         deadline: Option<Instant>,
-    ) -> BoxFuture<'static, Result<RtResponse, HttpError>> {
+    ) -> BoxFuture<'static, Result<RtResponse, RtError>> {
         let c = self.clone();
         Box::pin(async move {
             let r = c.send(req, deadline).await?;
@@ -330,10 +349,17 @@ fn ctx_url_error(method: &str, u: &gocompat::url::Url, kind: Kind) -> ClientErro
 }
 
 /// `http.Client.Do`'s error.
-fn http_error(method: &str, u: &gocompat::url::Url, e: HttpError) -> ClientError {
+fn http_error(method: &str, u: &gocompat::url::Url, e: RtError) -> ClientError {
     match e {
-        HttpError::Deadline => ctx_url_error(method, u, Kind::Deadline),
-        HttpError::Text(t) => transport_text(&t),
+        RtError::Http(HttpError::Deadline) => ctx_url_error(method, u, Kind::Deadline),
+        RtError::Http(HttpError::Text(t)) => transport_text(&t),
+        // `&url.Error{Op, URL, Err: cause}`: Go's Error() text, the cause
+        // kept for errors.As.
+        RtError::Refused { text, cause } => {
+            let t = goclient::url_error(method, u, text.as_bytes());
+            let t = String::from_utf8_lossy(&t).into_owned();
+            ClientError::cause(t.clone(), t, cause)
+        }
     }
 }
 

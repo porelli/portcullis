@@ -1,0 +1,712 @@
+//! upstream.go: a link is one upstream SDK client session for a person on
+//! a companion. A downstream session on 2025-06-18 / 2025-11-25 gets its
+//! own link (contract §15.5: the gate's session id maps to (person,
+//! resource, upstream session)), so the companion's in-band requests
+//! reach exactly that session. Sessionless 2026-07-28 clients share one
+//! pooled link per (person, resource) (the pool is the bridge's, Task 17).
+//!
+//! Go's `link.session(ctx)` is [`Link::session`]; the link's Bridge
+//! fields are [`LinkDeps`].
+
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+
+use gocompat::gotime::Time;
+use tokio::sync::Mutex as AsyncMutex;
+
+use super::identity::{
+    lookup_url, Clock, IdentityError, IdentityTransport, MintGate, SnapshotSource, TransportOpts,
+};
+use super::policy::{fold, url_elicitation_allowed, valid_tool_name};
+use crate::config::{Res, Resource, Snapshot, SUPPORTED_PROTOCOLS};
+use crate::mcpsdk::client::{
+    self, Client, ClientError, ClientOptions, ClientSession, Ctx, ElicitationCapabilities,
+    ListParams, SUPPORTED_PROTOCOL_VERSIONS,
+};
+use crate::mcpsdk::protocol::ToolAnnotationsFields;
+use crate::mcpsdk::protocol::{ElicitParams, ElicitResult, Implementation, Tool, ToolAnnotations};
+use crate::mcpsdk::server::{self, RpcError, CODE_METHOD_NOT_FOUND};
+use crate::mcpsdk::streamable_client::{BoxFuture, RoundTrip, Transport};
+
+/// `elicitWait`: the bound on an elicitation relayed downstream (M6).
+pub const ELICIT_WAIT: Duration = Duration::from_secs(60);
+/// `maxDestructive`: destructive-tool names remembered per link.
+pub const MAX_DESTRUCTIVE: usize = 10_000;
+/// `maxToolPages`.
+pub const MAX_TOOL_PAGES: usize = 100;
+/// `errLinkClosed`'s text.
+pub const ERR_LINK_CLOSED: &str = "upstream session closed";
+/// `MethodCreateMessage`.
+const METHOD_CREATE_MESSAGE: &str = "sampling/createMessage";
+/// `MethodListRoots`.
+const METHOD_LIST_ROOTS: &str = "roots/list";
+/// `MethodElicit`.
+const METHOD_ELICIT: &str = "elicitation/create";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `fingerprint`: what a pooled session depends on. A change closes it.
+pub fn fingerprint(res: &Resource) -> String {
+    let id = &res.identity;
+    format!(
+        "{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        res.upstream,
+        id.mode,
+        id.header,
+        id.format,
+        id.basic_user,
+        id.secret_ref,
+        upstream_version(res)
+    )
+}
+
+/// `upstreamVersion`: the newest version in the companion's protocol
+/// list that the gate supports (§15.3). Go compares the strings.
+pub fn upstream_version(res: &Resource) -> String {
+    let mut best = "";
+    for v in res.protocol.as_slice() {
+        if SUPPORTED_PROTOCOLS.contains(&v.as_str())
+            && SUPPORTED_PROTOCOL_VERSIONS.contains(&v.as_str())
+            && v.as_str() > best
+        {
+            best = v;
+        }
+    }
+    best.to_string()
+}
+
+/// A link's access-log line (Go: the `Event` it emits): the decision on a
+/// companion's in-band request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkEvent {
+    pub user: String,
+    pub client: String,
+    pub resource: String,
+    pub instance: String,
+    pub companion: String,
+    pub via: String,
+    pub method: String,
+    pub decision: String,
+    pub request_id: String,
+}
+
+/// Where a link relays an in-band elicitation: the downstream session
+/// (Go `*mcp.ServerSession.Elicit`; a trait so tests can stand in).
+pub trait Downstream: Send + Sync + 'static {
+    fn elicit<'a>(
+        &'a self,
+        ctx: &'a server::Ctx,
+        params: &'a ElicitParams,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Option<ElicitResult>>;
+}
+
+impl Downstream for server::ServerSession {
+    fn elicit<'a>(
+        &'a self,
+        ctx: &'a server::Ctx,
+        params: &'a ElicitParams,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Option<ElicitResult>> {
+        Box::pin(async move {
+            server::ServerSession::elicit(self, ctx, params, timeout)
+                .await
+                .ok()
+        })
+    }
+}
+
+/// What a link takes from its Bridge.
+#[derive(Clone)]
+pub struct LinkDeps {
+    /// The base round trip under every identity transport.
+    pub base: Arc<dyn RoundTrip>,
+    pub snapshot: SnapshotSource,
+    pub gate: Arc<MintGate>,
+    pub now: Clock,
+    /// `maxResult()`.
+    pub max_result: u64,
+    /// `timeout()`: the upstream connect's bound.
+    pub timeout: Duration,
+    /// `emit` (None = no events).
+    pub on_event: Option<Arc<dyn Fn(LinkEvent) + Send + Sync>>,
+}
+
+/// Why [`Link::session`] has no session.
+#[derive(Debug)]
+pub enum LinkError {
+    /// `errLinkClosed`.
+    Closed,
+    /// An identity refusal (Ready, or no common protocol version).
+    Identity(IdentityError),
+    /// The SDK's connect failed (an identity refusal inside it is
+    /// [`LinkError::identity`]).
+    Client(ClientError),
+}
+
+impl LinkError {
+    /// `errors.As(err, &*IdentityError)`.
+    pub fn identity(&self) -> Option<&IdentityError> {
+        match self {
+            LinkError::Identity(e) => Some(e),
+            LinkError::Client(e) => e.find_cause::<IdentityError>(),
+            LinkError::Closed => None,
+        }
+    }
+
+    /// The client's tools-cache refusal (Task 17's business: not a link
+    /// failure).
+    pub fn is_tools_cache(&self) -> bool {
+        matches!(self, LinkError::Client(e) if e.is_tools_cache())
+    }
+
+    /// `err.Error()`.
+    pub fn text(&self) -> String {
+        match self {
+            LinkError::Closed => ERR_LINK_CLOSED.to_string(),
+            LinkError::Identity(e) => e.message.clone(),
+            LinkError::Client(e) => e.text(),
+        }
+    }
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
+/// `inflight`: one downstream request: its context, and the AI client
+/// and gate request id its side-channel lines carry (final review M8).
+struct Inflight {
+    id: u64,
+    ctx: server::Ctx,
+    client: String,
+    request_id: String,
+}
+
+#[derive(Default)]
+struct State {
+    cs: Option<ClientSession>,
+    closed: bool,
+    /// In-flight downstream requests, newest last.
+    active: Vec<Inflight>,
+    last_use: Option<Time>,
+}
+
+#[derive(Default)]
+struct Ann {
+    loaded: bool,
+    /// Folded name → ever annotated destructive (sticky).
+    destructive: std::collections::HashSet<Vec<u8>>,
+    /// The cap was hit: every call through this link is refused.
+    full: bool,
+}
+
+struct LinkInner {
+    deps: LinkDeps,
+    user: String,
+    url: String,
+    fp: String,
+    idt: IdentityTransport,
+    endpoint: String,
+    ss: Option<Arc<dyn Downstream>>,
+    want: String,
+    connect: AsyncMutex<()>,
+    st: Mutex<State>,
+    ann: Mutex<Ann>,
+    too_large: Arc<AtomicBool>,
+    next_inflight: AtomicU64,
+}
+
+/// `link`.
+#[derive(Clone)]
+pub struct Link(Arc<LinkInner>);
+
+impl fmt::Debug for Link {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Link")
+            .field("user", &self.0.user)
+            .field("url", &self.0.url)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Removes its in-flight request when dropped (Go: `enter`'s func).
+pub struct Entered {
+    link: Weak<LinkInner>,
+    id: u64,
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        if let Some(l) = self.link.upgrade() {
+            let now = (l.deps.now)();
+            let mut st = lock(&l.st);
+            st.active.retain(|a| a.id != self.id);
+            st.last_use = Some(now);
+        }
+    }
+}
+
+impl Link {
+    /// `newLink`: for (user, res), downstream `ss` (None = pooled).
+    pub fn new(deps: LinkDeps, user: &str, res: &Res<'_>, ss: Option<Arc<dyn Downstream>>) -> Link {
+        let too_large = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&too_large);
+        let idt = IdentityTransport::new(TransportOpts {
+            base: Arc::clone(&deps.base),
+            snapshot: Arc::clone(&deps.snapshot),
+            resource_url: res.url.clone(),
+            upstream: res.upstream.clone(),
+            user: user.to_string(),
+            gate: Arc::clone(&deps.gate),
+            now: Arc::clone(&deps.now),
+            max_bytes: deps.max_result,
+            too_large: Some(Arc::new(move || flag.store(true, Ordering::SeqCst))),
+        });
+        let endpoint = gocompat::url::parse(res.upstream.as_bytes())
+            .map(|u| String::from_utf8_lossy(&u.string()).into_owned())
+            .unwrap_or_default();
+        let now = (deps.now)();
+        Link(Arc::new(LinkInner {
+            user: user.to_string(),
+            url: res.url.clone(),
+            fp: fingerprint(res),
+            idt,
+            endpoint,
+            ss,
+            want: upstream_version(res),
+            connect: AsyncMutex::new(()),
+            st: Mutex::new(State {
+                last_use: Some(now),
+                ..State::default()
+            }),
+            ann: Mutex::new(Ann::default()),
+            too_large,
+            next_inflight: AtomicU64::new(1),
+            deps,
+        }))
+    }
+
+    /// The resource's fingerprint at creation.
+    pub fn fingerprint(&self) -> &str {
+        &self.0.fp
+    }
+
+    /// The protocol version spoken upstream.
+    pub fn version(&self) -> &str {
+        &self.0.want
+    }
+
+    /// The identity transport (Ready, the DELETE identity).
+    pub fn transport(&self) -> &IdentityTransport {
+        &self.0.idt
+    }
+
+    /// A response through this link exceeded the result limit.
+    pub fn too_large(&self) -> bool {
+        self.0.too_large.load(Ordering::SeqCst)
+    }
+
+    /// Clears the result-limit flag (one call's check).
+    pub fn reset_too_large(&self) {
+        self.0.too_large.store(false, Ordering::SeqCst);
+    }
+
+    /// When the link was last used.
+    pub fn last_use(&self) -> Option<Time> {
+        lock(&self.0.st).last_use
+    }
+
+    /// `session`: connects on first use (identity first: never
+    /// anonymous).
+    pub async fn session(&self, ctx: &Ctx) -> Result<ClientSession, LinkError> {
+        let l = &self.0;
+        let _g = l.connect.lock().await;
+        let cs = {
+            let now = (l.deps.now)();
+            let mut st = lock(&l.st);
+            if st.closed {
+                return Err(LinkError::Closed);
+            }
+            st.last_use = Some(now);
+            st.cs.clone()
+        };
+        l.idt.ready(ctx).await.map_err(LinkError::Identity)?;
+        if let Some(cs) = cs {
+            return Ok(cs);
+        }
+        if l.want.is_empty() {
+            return Err(LinkError::Identity(IdentityError {
+                reason: "protocol",
+                message: "no common protocol version with this app".to_string(),
+                tool: false,
+            }));
+        }
+        let client = self.client();
+        let max_event =
+            usize::try_from(l.deps.max_result.saturating_add(1 << 20)).unwrap_or(usize::MAX);
+        let tr = Transport::with_round_trip(&l.endpoint, Arc::new(l.idt.clone()), max_event);
+        let cctx = ctx.clone().with_timeout(l.deps.timeout);
+        let cs = client
+            .connect(&cctx, &tr, &l.want)
+            .await
+            .map_err(LinkError::Client)?;
+        let closed = {
+            let mut st = lock(&l.st);
+            if st.closed {
+                true
+            } else {
+                st.cs = Some(cs.clone());
+                false
+            }
+        };
+        if closed {
+            let _ = cs.close().await;
+            return Err(LinkError::Closed);
+        }
+        Ok(cs)
+    }
+
+    fn client(&self) -> Client {
+        let weak = Arc::downgrade(&self.0);
+        let (w1, w2, w3) = (weak.clone(), weak.clone(), weak);
+        let handler: client::ElicitationHandler = Arc::new(move |_ctx, params| {
+            let w = w1.clone();
+            Box::pin(async move {
+                let Some(l) = w.upgrade() else {
+                    return Ok(decline());
+                };
+                Ok(Link(l).elicit(params).await)
+            })
+        });
+        Client::new(
+            Implementation {
+                name: "portcullis-mcp-gate".to_string(),
+                version: "1".to_string(),
+                ..Implementation::default()
+            },
+            ClientOptions {
+                // No sampling or roots capability: a companion never
+                // drives the person's model or sees their files (§15.5).
+                capabilities: client::ClientCapabilities {
+                    elicitation: Some(ElicitationCapabilities {
+                        form: true,
+                        url: true,
+                    }),
+                },
+                elicitation_handler: Some(handler),
+                on_tool_list_changed: Some(Arc::new(move || {
+                    if let Some(l) = w2.upgrade() {
+                        lock(&l.ann).loaded = false;
+                    }
+                })),
+                middleware: Some(Arc::new(move |method: &str| match w3.upgrade() {
+                    Some(l) => Link(l).decline_method(method),
+                    None => decline_rpc(method),
+                })),
+            },
+        )
+    }
+
+    /// `declineMiddleware`: refuses sampling and roots from the companion
+    /// (the gate declares neither capability; a companion asking anyway
+    /// is logged). `None` = go-sdk's own handler.
+    pub fn decline_method(&self, method: &str) -> Option<RpcError> {
+        let decision = match method {
+            METHOD_CREATE_MESSAGE => "deny:sampling",
+            METHOD_LIST_ROOTS => "deny:roots",
+            _ => return None,
+        };
+        self.event(method, decision);
+        decline_rpc(method)
+    }
+
+    /// `close`: ends the upstream session (DELETE for a stateful one).
+    pub async fn close(&self) {
+        let cs = {
+            let mut st = lock(&self.0.st);
+            st.closed = true;
+            st.cs.take()
+        };
+        if let Some(cs) = cs {
+            let _ = cs.close().await;
+        }
+    }
+
+    /// `broken`: drops a failed upstream session so the next call
+    /// reconnects; the old one is closed in the background.
+    pub fn broken(&self, cs: &ClientSession) {
+        let old = {
+            let mut st = lock(&self.0.st);
+            match &st.cs {
+                Some(c) if c.same(cs) => st.cs.take(),
+                _ => None,
+            }
+        };
+        let cs = old.unwrap_or_else(|| cs.clone());
+        tokio::spawn(async move {
+            let _ = cs.close().await;
+        });
+    }
+
+    pub fn is_closed(&self) -> bool {
+        lock(&self.0.st).closed
+    }
+
+    /// `enter`: records an in-flight downstream request; in-band requests
+    /// from the companion go to the newest one (its own response stream).
+    pub fn enter(&self, ctx: &server::Ctx, client: &str, request_id: &str) -> Entered {
+        let id = self.0.next_inflight.fetch_add(1, Ordering::SeqCst);
+        let now = (self.0.deps.now)();
+        let mut st = lock(&self.0.st);
+        st.active.push(Inflight {
+            id,
+            ctx: ctx.clone(),
+            client: client.to_string(),
+            request_id: request_id.to_string(),
+        });
+        st.last_use = Some(now);
+        Entered {
+            link: Arc::downgrade(&self.0),
+            id,
+        }
+    }
+
+    /// `downstream`: the session and the newest in-flight request's
+    /// context.
+    fn downstream(&self) -> Option<(Arc<dyn Downstream>, server::Ctx)> {
+        let st = lock(&self.0.st);
+        let ss = self.0.ss.as_ref()?;
+        let last = st.active.last()?;
+        Some((Arc::clone(ss), last.ctx.clone()))
+    }
+
+    fn snapshot(&self) -> Option<Arc<Snapshot>> {
+        (self.0.deps.snapshot)()
+    }
+
+    /// `event`.
+    fn event(&self, method: &str, decision: &str) {
+        let sn = self.snapshot();
+        let res = sn
+            .as_ref()
+            .filter(|s| s.err.is_none() && s.file.is_some())
+            .and_then(|s| lookup_url(s, &self.0.url));
+        let mut e = LinkEvent {
+            user: self.0.user.clone(),
+            resource: self.0.url.clone(),
+            via: "direct".to_string(),
+            method: method.to_string(),
+            decision: decision.to_string(),
+            ..LinkEvent::default()
+        };
+        {
+            let st = lock(&self.0.st);
+            if let Some(a) = st.active.last() {
+                e.client = a.client.clone();
+                e.request_id = a.request_id.clone();
+            }
+        }
+        if let Some(r) = res {
+            e.instance = r.instance.clone();
+            e.companion = r.companion.clone();
+        }
+        if let Some(f) = &self.0.deps.on_event {
+            f(e);
+        }
+    }
+
+    /// `screenElicit`: form mode is passed through; URL mode only to the
+    /// resource's own hosts or people.<main domain> (G54). False for a
+    /// refused one.
+    pub fn screen_elicit(&self, p: &ElicitParams) -> bool {
+        match p.inferred_mode() {
+            "form" => p.url.is_empty(),
+            "url" => {
+                let sn = self.snapshot();
+                let ok = sn.as_ref().is_some_and(|s| {
+                    if s.err.is_some() {
+                        return false;
+                    }
+                    let Some(f) = s.file.as_ref() else {
+                        return false;
+                    };
+                    lookup_url(s, &self.0.url).is_some_and(|res| {
+                        url_elicitation_allowed(res.hosts.as_slice(), &f.file().main_domain, &p.url)
+                    })
+                });
+                if !ok {
+                    self.event(METHOD_ELICIT, "deny:url_elicitation");
+                }
+                ok
+            }
+            _ => {
+                self.event(METHOD_ELICIT, "deny:elicitation");
+                false
+            }
+        }
+    }
+
+    /// `elicit`: an in-band elicitation/create from a 2025-x companion.
+    pub async fn elicit(&self, params: ElicitParams) -> ElicitResult {
+        if !self.screen_elicit(&params) {
+            return decline();
+        }
+        // Nobody to ask: a sessionless client or no call in flight.
+        let Some((ss, dctx)) = self.downstream() else {
+            return decline();
+        };
+        ss.elicit(&dctx, &params, ELICIT_WAIT)
+            .await
+            .unwrap_or_else(decline)
+    }
+
+    // ---- annotations (G23): the gate's own cached tools/list per link
+
+    /// `recordTools`.
+    pub fn record_tools(&self, tools: &[Option<Tool>]) {
+        let mut a = lock(&self.0.ann);
+        for t in tools.iter().flatten() {
+            let destructive = t
+                .annotations
+                .as_ref()
+                .is_some_and(|x| x.0.destructive_hint == Some(true));
+            if !valid_tool_name(&t.name) || !destructive {
+                continue;
+            }
+            let n = fold(&t.name);
+            if a.destructive.contains(&n) {
+                continue;
+            }
+            if a.destructive.len() >= MAX_DESTRUCTIVE {
+                a.full = true; // can't remember it: fail closed
+                continue;
+            }
+            a.destructive.insert(n);
+        }
+    }
+
+    /// `annotation`: what the gate knows about the tool's
+    /// destructiveness, fetched first when the link has no list yet. A
+    /// fetch failure fails the call (closed); a tool missing from the
+    /// list has no annotation. `cs` None (Go's nil) works only once the
+    /// list is loaded; otherwise it is refused (Go would dereference it).
+    pub async fn annotation(
+        &self,
+        ctx: &Ctx,
+        cs: Option<&ClientSession>,
+        tool: &str,
+    ) -> Result<Option<ToolAnnotations>, AnnotationError> {
+        let loaded = lock(&self.0.ann).loaded;
+        if !loaded {
+            let Some(cs) = cs else {
+                return Err(AnnotationError::NoSession);
+            };
+            let mut cursor = String::new();
+            let mut i = 0usize;
+            loop {
+                if i == MAX_TOOL_PAGES {
+                    return Err(AnnotationError::TooManyPages);
+                }
+                i = i.saturating_add(1);
+                let r = cs
+                    .list_tools(
+                        ctx,
+                        &ListParams {
+                            cursor: cursor.clone(),
+                            ..ListParams::default()
+                        },
+                    )
+                    .await
+                    .map_err(AnnotationError::Client)?;
+                self.record_tools(r.tools.as_slice());
+                if r.next_cursor.is_empty() {
+                    break;
+                }
+                cursor = r.next_cursor.clone();
+            }
+            lock(&self.0.ann).loaded = true;
+        }
+        let a = lock(&self.0.ann);
+        if a.full {
+            return Err(AnnotationError::Identity(IdentityError {
+                reason: "too_many_tools",
+                message: "this app lists more tools than Portcullis can check".to_string(),
+                tool: true,
+            }));
+        }
+        if a.destructive.contains(&fold(tool)) {
+            return Ok(Some(ToolAnnotations(ToolAnnotationsFields {
+                destructive_hint: Some(true),
+                ..ToolAnnotationsFields::default()
+            })));
+        }
+        Ok(None)
+    }
+
+    /// `resetAnnotations`.
+    pub fn reset_annotations(&self) {
+        lock(&self.0.ann).loaded = false;
+    }
+
+    /// The destructive names remembered (tests).
+    pub fn destructive_len(&self) -> usize {
+        lock(&self.0.ann).destructive.len()
+    }
+
+    /// Go's test `annLoaded: true`.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_annotations_loaded(&self) {
+        lock(&self.0.ann).loaded = true;
+    }
+}
+
+/// Why [`Link::annotation`] has no answer.
+#[derive(Debug)]
+pub enum AnnotationError {
+    /// "too many tool pages".
+    TooManyPages,
+    /// The link's annotation cap was hit (`too_many_tools`).
+    Identity(IdentityError),
+    /// ListTools failed (a tools-cache refusal stays distinguishable:
+    /// [`ClientError::is_tools_cache`]).
+    Client(ClientError),
+    /// No session to list with (Rust's own: fail closed).
+    NoSession,
+}
+
+impl AnnotationError {
+    /// The client's tools-cache refusal (Task 17's `deny:tools_cache`).
+    pub fn is_tools_cache(&self) -> bool {
+        matches!(self, AnnotationError::Client(e) if e.is_tools_cache())
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            AnnotationError::NoSession => ERR_LINK_CLOSED.to_string(),
+            AnnotationError::TooManyPages => "too many tool pages".to_string(),
+            AnnotationError::Identity(e) => e.message.clone(),
+            AnnotationError::Client(e) => e.text(),
+        }
+    }
+}
+
+/// The decline middleware's answer (a link already gone still declines).
+fn decline_rpc(method: &str) -> Option<RpcError> {
+    matches!(method, METHOD_CREATE_MESSAGE | METHOD_LIST_ROOTS)
+        .then(|| RpcError::wire(CODE_METHOD_NOT_FOUND, "declined by Portcullis"))
+}
+
+/// `decline`.
+fn decline() -> ElicitResult {
+    ElicitResult {
+        action: "decline".to_string(),
+        ..ElicitResult::default()
+    }
+}

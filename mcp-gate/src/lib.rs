@@ -18,6 +18,7 @@ pub mod server {}
 pub mod accesslog;
 pub mod age;
 pub mod authz;
+pub mod bridge;
 pub mod canon;
 pub mod config;
 pub mod confirm;
@@ -28,8 +29,6 @@ pub mod logport;
 pub mod meta;
 pub mod portcullis;
 pub mod signin;
-/// internal/bridge: the per-app MCP endpoint.
-pub mod bridge {}
 /// internal/aggregate: "All my apps".
 pub mod aggregate {}
 pub mod mcpsdk;

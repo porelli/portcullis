@@ -154,6 +154,24 @@ enum Node {
         log: String,
         children: Vec<ClientError>,
     },
+    /// A typed error a round-tripper returned (Task 16: the bridge's
+    /// `*IdentityError`, which Go's `errors.As` finds through `url.Error`
+    /// and go-sdk's `%w` wraps).
+    Cause {
+        text: String,
+        log: String,
+        cause: Cause,
+    },
+}
+
+/// The value of a [`Node::Cause`] (never printed: `Debug` names nothing).
+#[derive(Clone)]
+pub struct Cause(pub Arc<dyn std::any::Any + Send + Sync>);
+
+impl std::fmt::Debug for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cause")
+    }
 }
 
 /// A Go `error` tree as go-sdk's client returns it.
@@ -252,11 +270,36 @@ impl ClientError {
         })
     }
 
+    /// A typed cause (a round-tripper's own error) with its text and log
+    /// text.
+    pub fn cause(
+        text: impl Into<String>,
+        log: impl Into<String>,
+        cause: Arc<dyn std::any::Any + Send + Sync>,
+    ) -> ClientError {
+        ClientError(Arc::new(Node::Cause {
+            text: text.into(),
+            log: log.into(),
+            cause: Cause(cause),
+        }))
+    }
+
+    /// `errors.As(err, &*T)` for a typed cause: the first, depth first.
+    pub fn find_cause<T: std::any::Any>(&self) -> Option<&T> {
+        match &*self.0 {
+            Node::Cause { cause, .. } => cause.0.downcast_ref::<T>(),
+            Node::Wrap { children, .. } => children.iter().find_map(ClientError::find_cause::<T>),
+            _ => None,
+        }
+    }
+
     /// `err.Error()`.
     pub fn text(&self) -> String {
         match &*self.0 {
             Node::Wire(w) => w.message.clone(),
-            Node::Leaf { text, .. } | Node::Wrap { text, .. } => text.clone(),
+            Node::Leaf { text, .. } | Node::Wrap { text, .. } | Node::Cause { text, .. } => {
+                text.clone()
+            }
         }
     }
 
@@ -266,7 +309,9 @@ impl ClientError {
     pub fn log_text(&self) -> String {
         match &*self.0 {
             Node::Wire(w) => protocol::quote_clipped(&w.message),
-            Node::Leaf { log, .. } | Node::Wrap { log, .. } => log.clone(),
+            Node::Leaf { log, .. } | Node::Wrap { log, .. } | Node::Cause { log, .. } => {
+                log.clone()
+            }
         }
     }
 
@@ -275,7 +320,7 @@ impl ClientError {
     pub fn rpc_error(&self) -> Option<&WireError> {
         match &*self.0 {
             Node::Wire(w) => Some(w),
-            Node::Leaf { .. } => None,
+            Node::Leaf { .. } | Node::Cause { .. } => None,
             Node::Wrap { children, .. } => children.iter().find_map(ClientError::rpc_error),
         }
     }
@@ -284,7 +329,7 @@ impl ClientError {
     pub fn is_code(&self, code: i64) -> bool {
         match &*self.0 {
             Node::Wire(w) => w.code == code,
-            Node::Leaf { .. } => false,
+            Node::Leaf { .. } | Node::Cause { .. } => false,
             Node::Wrap { children, .. } => children.iter().any(|c| c.is_code(code)),
         }
     }
@@ -297,7 +342,7 @@ impl ClientError {
     /// `errors.Is(err, <sentinel>)`.
     pub fn is(&self, kind: Kind) -> bool {
         match &*self.0 {
-            Node::Wire(_) => false,
+            Node::Wire(_) | Node::Cause { .. } => false,
             Node::Leaf { kind: k, .. } => *k == kind,
             Node::Wrap { children, .. } => children.iter().any(|c| c.is(kind)),
         }
@@ -1241,6 +1286,11 @@ impl ClientSession {
         let reader = inner.clone();
         tokio::spawn(async move { reader.read_incoming().await });
         ClientSession { inner }
+    }
+
+    /// Go `cs1 == cs2` (the same `*ClientSession`).
+    pub fn same(&self, other: &ClientSession) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// `InitializeResult()`.

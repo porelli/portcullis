@@ -1,0 +1,1243 @@
+{
+  "cases": [
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_only",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "list_issues",
+        "get_file",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_only",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "get_file",
+        "drop_db",
+        "w1"
+      ],
+      "want": [
+        "get_file",
+        "w1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_only",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "update_write"
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_only",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "create_issue",
+        "x",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bad:name",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "update_write"
+      ],
+      "want": [
+        "x"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_only",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "",
+        "X"
+      ],
+      "want": [
+        "X"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_only",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "drop_db",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "X",
+        "create_issue",
+        "w1",
+        "w1"
+      ],
+      "want": [
+        "X",
+        "w1",
+        "w1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "get_file",
+        "w1",
+        "drop_db",
+        "c1",
+        "create_issue",
+        "X"
+      ],
+      "want": [
+        "get_file",
+        "w1",
+        "c1",
+        "create_issue",
+        "X"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "get_file"
+      ],
+      "want": [
+        "get_file"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "create_issue"
+      ],
+      "want": [
+        "create_issue"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "c1",
+        "w1",
+        "y",
+        "y",
+        null,
+        "y"
+      ],
+      "want": [
+        "c1",
+        "w1",
+        "y",
+        "y",
+        "y"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "drop_*",
+          "repo_write:delete"
+        ],
+        "writes": [
+          "*_write",
+          "create_*"
+        ]
+      },
+      "tools": [
+        "x",
+        null,
+        "bad:name",
+        "X"
+      ],
+      "want": [
+        "x",
+        "X"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*",
+          "repo_write:delete"
+        ],
+        "mode": "read_write",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*",
+          "repo_write:delete"
+        ],
+        "mode": "read_write",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "c1",
+        "Create_Label",
+        "X",
+        null
+      ],
+      "want": [
+        "c1",
+        "Create_Label",
+        "X"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*",
+          "repo_write:delete"
+        ],
+        "mode": "read_write",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "w1",
+        "list_issues",
+        "c1",
+        "repo_write",
+        "list_issues",
+        "n1",
+        "get_file"
+      ],
+      "want": [
+        "w1",
+        "list_issues",
+        "c1",
+        "repo_write",
+        "list_issues",
+        "n1",
+        "get_file"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*",
+          "repo_write:delete"
+        ],
+        "mode": "read_write",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "w1",
+        "drop_db",
+        "",
+        "list_issues",
+        "get_file",
+        "c1",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "w1",
+        "drop_db",
+        "list_issues",
+        "get_file",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*",
+          "repo_write:delete"
+        ],
+        "mode": "read_write",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "c1",
+        "drop_db",
+        "X",
+        "n1"
+      ],
+      "want": [
+        "c1",
+        "drop_db",
+        "X",
+        "n1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*",
+          "repo_write:delete"
+        ],
+        "mode": "read_write",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": null,
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*"
+        ],
+        "mode": "read_only",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "list_issues",
+        "create_issue",
+        "Create_Label",
+        "drop_db",
+        "get_file",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*"
+        ],
+        "mode": "read_only",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "n1",
+        null,
+        ""
+      ],
+      "want": [
+        "n1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*"
+        ],
+        "mode": "read_only",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "n1",
+        "DROP_K",
+        "c1",
+        "x"
+      ],
+      "want": [
+        "n1",
+        "c1",
+        "x"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*"
+        ],
+        "mode": "read_only",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": null,
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*"
+        ],
+        "mode": "read_only",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": null,
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": [
+          "delete_*"
+        ],
+        "mode": "read_only",
+        "never": null,
+        "writes": [
+          "*_write"
+        ]
+      },
+      "tools": [
+        "get_file",
+        "update_write",
+        "Create_Label",
+        "DROP_K",
+        null,
+        "create_issue",
+        null
+      ],
+      "want": [
+        "get_file",
+        "Create_Label",
+        "create_issue"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "x:*"
+        ],
+        "writes": null
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "x:*"
+        ],
+        "writes": null
+      },
+      "tools": [
+        "get_file",
+        "list_issues",
+        "w1",
+        "drop_db",
+        null,
+        "drop_db",
+        "x"
+      ],
+      "want": [
+        "get_file",
+        "list_issues",
+        "w1",
+        "drop_db",
+        "drop_db",
+        "x"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "x:*"
+        ],
+        "writes": null
+      },
+      "tools": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        null
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "x:*"
+        ],
+        "writes": null
+      },
+      "tools": [
+        "drop_db",
+        "DROP_K",
+        "get_file",
+        "list_issues",
+        "n1"
+      ],
+      "want": [
+        "drop_db",
+        "get_file",
+        "list_issues",
+        "n1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "x:*"
+        ],
+        "writes": null
+      },
+      "tools": [
+        "bad:name",
+        "repo_write",
+        "y",
+        "bad:name",
+        null,
+        "create_issue"
+      ],
+      "want": [
+        "repo_write",
+        "y",
+        "create_issue"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "read_write",
+        "never": [
+          "x:*"
+        ],
+        "writes": null
+      },
+      "tools": [
+        "get_file",
+        "n1",
+        "x"
+      ],
+      "want": [
+        "get_file",
+        "n1",
+        "x"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "",
+        "never": null,
+        "writes": [
+          "*"
+        ]
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "",
+        "never": null,
+        "writes": [
+          "*"
+        ]
+      },
+      "tools": [
+        "x",
+        "x",
+        "update_write",
+        "x",
+        "get_file"
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "",
+        "never": null,
+        "writes": [
+          "*"
+        ]
+      },
+      "tools": [
+        "DROP_K",
+        "create_issue"
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "",
+        "never": null,
+        "writes": [
+          "*"
+        ]
+      },
+      "tools": [
+        "create_issue"
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "",
+        "never": null,
+        "writes": [
+          "*"
+        ]
+      },
+      "tools": [
+        "update_write",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": null,
+        "mode": "",
+        "never": null,
+        "writes": [
+          "*"
+        ]
+      },
+      "tools": null,
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": [
+          "c*"
+        ],
+        "mode": "READ_WRITE",
+        "never": [
+          "n*"
+        ],
+        "writes": [
+          "w*"
+        ]
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "c*"
+        ],
+        "mode": "READ_WRITE",
+        "never": [
+          "n*"
+        ],
+        "writes": [
+          "w*"
+        ]
+      },
+      "tools": null,
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": [
+          "c*"
+        ],
+        "mode": "READ_WRITE",
+        "never": [
+          "n*"
+        ],
+        "writes": [
+          "w*"
+        ]
+      },
+      "tools": [
+        "x",
+        "y"
+      ],
+      "want": [
+        "x",
+        "y"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "c*"
+        ],
+        "mode": "READ_WRITE",
+        "never": [
+          "n*"
+        ],
+        "writes": [
+          "w*"
+        ]
+      },
+      "tools": [
+        "get_file",
+        "list_issues"
+      ],
+      "want": [
+        "get_file",
+        "list_issues"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "c*"
+        ],
+        "mode": "READ_WRITE",
+        "never": [
+          "n*"
+        ],
+        "writes": [
+          "w*"
+        ]
+      },
+      "tools": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": [
+          "c*"
+        ],
+        "mode": "READ_WRITE",
+        "never": [
+          "n*"
+        ],
+        "writes": [
+          "w*"
+        ]
+      },
+      "tools": [
+        "y",
+        "c1",
+        "update_write",
+        "y",
+        "c1",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "get_file"
+      ],
+      "want": [
+        "y",
+        "c1",
+        "update_write",
+        "y",
+        "c1",
+        "get_file"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "*:get",
+          "x*:*"
+        ],
+        "mode": "read_write",
+        "never": [
+          "y:"
+        ],
+        "writes": [
+          "repo_write:DELETE",
+          "*:put"
+        ]
+      },
+      "tools": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "bad:name",
+        "",
+        null,
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1",
+        "DROP_K",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "want": [
+        "list_issues",
+        "create_issue",
+        "repo_write",
+        "Create_Label",
+        "drop_db",
+        "get_file",
+        "update_write",
+        "x",
+        "X",
+        "y",
+        "w1",
+        "n1",
+        "c1"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "*:get",
+          "x*:*"
+        ],
+        "mode": "read_write",
+        "never": [
+          "y:"
+        ],
+        "writes": [
+          "repo_write:DELETE",
+          "*:put"
+        ]
+      },
+      "tools": [
+        "bad:name",
+        "w1",
+        "create_issue"
+      ],
+      "want": [
+        "w1",
+        "create_issue"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "*:get",
+          "x*:*"
+        ],
+        "mode": "read_write",
+        "never": [
+          "y:"
+        ],
+        "writes": [
+          "repo_write:DELETE",
+          "*:put"
+        ]
+      },
+      "tools": [
+        "x",
+        "create_issue",
+        "",
+        "c1",
+        "bad:name",
+        "drop_db",
+        "update_write"
+      ],
+      "want": [
+        "x",
+        "create_issue",
+        "c1",
+        "drop_db",
+        "update_write"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "*:get",
+          "x*:*"
+        ],
+        "mode": "read_write",
+        "never": [
+          "y:"
+        ],
+        "writes": [
+          "repo_write:DELETE",
+          "*:put"
+        ]
+      },
+      "tools": null,
+      "want": []
+    },
+    {
+      "policy": {
+        "confirm": [
+          "*:get",
+          "x*:*"
+        ],
+        "mode": "read_write",
+        "never": [
+          "y:"
+        ],
+        "writes": [
+          "repo_write:DELETE",
+          "*:put"
+        ]
+      },
+      "tools": [
+        "X",
+        "X",
+        "create_issue",
+        "Create_Label",
+        "repo_write",
+        "n1",
+        "list_issues"
+      ],
+      "want": [
+        "X",
+        "X",
+        "create_issue",
+        "Create_Label",
+        "repo_write",
+        "n1",
+        "list_issues"
+      ]
+    },
+    {
+      "policy": {
+        "confirm": [
+          "*:get",
+          "x*:*"
+        ],
+        "mode": "read_write",
+        "never": [
+          "y:"
+        ],
+        "writes": [
+          "repo_write:DELETE",
+          "*:put"
+        ]
+      },
+      "tools": [
+        "n1",
+        null
+      ],
+      "want": [
+        "n1"
+      ]
+    }
+  ]
+}
