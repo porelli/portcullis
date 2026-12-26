@@ -29,8 +29,10 @@
 //! host names (Go would punycode them) and proxies (no environment is
 //! read). A response body is read with [`BodyStream::read_all`] or chunk
 //! by chunk with [`BodyStream::next_chunk`]; a gzip body (only when
-//! compression is on) is decompressed whole.
+//! compression is on) is decompressed as it streams, at most 32 KiB per
+//! chunk, the raw body read only as the gzip reader needs it.
 
+mod gunzip;
 mod request;
 mod resolve;
 mod response;
@@ -38,9 +40,10 @@ mod transport;
 
 use zeroize::Zeroizing;
 
+pub use gunzip::gunzip_into;
 pub use request::{strip_password, url_error, Body, Request, SecretHeader, SECRET_HEADER_KEYS};
 pub use resolve::dial_tcp;
-pub use response::{gunzip_into, BodyStream, Response};
+pub use response::{BodyStream, Response};
 pub use transport::{Client, ClientConfig};
 
 /// An error of the client: the request's context expired, or Go's
