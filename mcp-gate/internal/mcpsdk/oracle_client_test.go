@@ -956,8 +956,11 @@ func scScripts() []*scCase {
 	}
 	overCap = append(overCap,
 		scJSON(scRes(103, `{"tools":[{"name":"h","inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}}]}`)),
-		scJSON(scRes(104, scText)))
-	add(scOps(v2("v2_refresh_over_cap", scDisc, overCap...), opCall("h", `{"a":"v"}`)))
+		scJSON(scRes(104, scText)), scJSON(scRes(105, scText)))
+	// A second call to h: go-sdk's refresh cached page 101, so it sends
+	// Mcp-Param-A; Rust's refresh stopped at 100 pages with pages left, so
+	// its cache is lost again and the call is refused (R15).
+	add(scOps(v2("v2_refresh_over_cap", scDisc, overCap...), opCall("h", `{"a":"v"}`), opCall("h", `{"a":"v"}`)))
 	add(scOps(v2("v2_refresh_cursor_repeats", scDisc,
 		scJSON(scErr(2, -32020, "header mismatch")),
 		scJSON(scRes(3, `{"tools":[],"nextCursor":"a"}`)),
@@ -990,6 +993,35 @@ func scScripts() []*scCase {
 			ops = append(ops, op("list_tools"), op("list_tools"))
 		}
 		add(scOps(v2("v2_tools_cache_over_cap_"+last, scDisc, posts...), ops...))
+	}
+	// While lost, Rust refuses every tools/list it can't answer from its
+	// cache, also those go-sdk sends (R15, deny-side): "next" lists the
+	// never-fetched page c101 after the 101 pages (go-sdk sends it); "ttl0"
+	// has pages without ttlMs, the common case, so go-sdk's get drops page
+	// "" and lists it again (cache.go get) where Rust refuses.
+	for _, kind := range []string{"next", "ttl0"} {
+		ttl := `"ttlMs":60000,`
+		if kind == "ttl0" {
+			ttl = ""
+		}
+		var posts []scResp
+		var ops []*scOp
+		for i := 0; i <= 100; i++ {
+			cur := ""
+			if i > 0 {
+				cur = fmt.Sprintf("c%d", i)
+			}
+			posts = append(posts, scJSON(scRes(2+i, fmt.Sprintf(
+				`{%s"tools":[{"name":"t%d","inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"}}}}],"nextCursor":"c%d"}`, ttl, i, i+1))))
+			ops = append(ops, &scOp{Op: "list_tools", Cursor: cur})
+		}
+		posts = append(posts, scJSON(scRes(103, `{"tools":[]}`)))
+		if kind == "next" {
+			ops = append(ops, &scOp{Op: "list_tools", Cursor: "c101"})
+		} else {
+			ops = append(ops, op("list_tools"))
+		}
+		add(scOps(v2("v2_tools_cache_lost_list_"+kind, scDisc, posts...), ops...))
 	}
 	add(scOps(v2("v2_discover_unsupported_fallback", `{"supportedVersions":["2025-11-25"]}`,
 		scJSON(scInitID(2, scV1, caps), scSID), scStatus(202), scJSON(scRes(3, `{"tools":[]}`)), scStatus(200)), op("list_tools")))
@@ -1157,4 +1189,76 @@ func TestOracleClient(t *testing.T) {
 		out = append(out, first)
 	}
 	writeVectors(t, "streamable_client.json.gz", map[string]any{"cases": out})
+}
+
+// TestOracleClientRaceSides checks the generator itself (no oracle
+// environment needed): scRaces gives the same record whichever side of
+// jsonrpc2's race a run lands on, and leaves the outcomes that don't
+// race alone (fix round 4's flake, CI run 51991853232).
+func TestOracleClientRaceSides(t *testing.T) {
+	s := func(v string) *string { return &v }
+	mk := func(marks []string, conn *string, ops ...*string) *scCase {
+		c := &scCase{Name: "x", ConnectErr: conn, RaceClosed: marks}
+		for _, e := range ops {
+			c.Ops = append(c.Ops, &scOp{Op: "call_tool", Err: e})
+		}
+		return c
+	}
+	const cc = "connection closed: "
+	both := func(name string, marks []string, conn string, ops ...string) {
+		t.Helper()
+		var a, b *scCase
+		if conn != "" {
+			a, b = mk(marks, s(conn)), mk(marks, s(cc+conn))
+		} else {
+			var oa, ob []*string
+			for i, o := range ops {
+				oa = append(oa, s(o))
+				if i == 0 {
+					o = cc + o
+				}
+				ob = append(ob, s(o))
+			}
+			a, b = mk(marks, nil, oa...), mk(marks, nil, ob...)
+		}
+		scRaces(a)
+		scRaces(b)
+		if scMarshal(a) != scMarshal(b) {
+			t.Errorf("%s: the two sides give different records:\n%s\n%s", name, scMarshal(a), scMarshal(b))
+		}
+		if len(a.RaceClosed) == 0 {
+			t.Errorf("%s: not marked", name)
+		}
+		if a.ConnectErr != nil && strings.HasPrefix(*a.ConnectErr, cc) || len(a.Ops) > 0 && strings.HasPrefix(*a.Ops[0].Err, cc) {
+			t.Errorf("%s: not recorded bare: %s", name, scMarshal(a))
+		}
+	}
+	both("init 307", nil, `calling "initialize": sending "initialize": Temporary Redirect`)
+	both("init 401", nil, `calling "initialize": sending "initialize": Unauthorized`)
+	both("get_sse_500 hand mark", []string{"connect_err"}, `rejected by transport: standalone SSE stream: Internal Server Error`)
+	both("op 301", nil, "", `calling "tools/call": sending "tools/call": Moved Permanently`,
+		cc+`calling "tools/list": sending "tools/call": Moved Permanently`)
+	both("op 404 session gone", nil, "", `calling "tools/call": sending "tools/call": failed to connect (session ID: s1): session not found`,
+		cc+`calling "tools/list": sending "tools/call": failed to connect (session ID: s1): session not found`)
+	// Not races: never marked, never rewritten (a run on the other text
+	// would still fail the generator).
+	for name, c := range map[string]*scCase{
+		"init rpc body":       mk(nil, s(`calling "initialize": sending "initialize": bad: rejected by transport: Bad Request`)),
+		"init content type":   mk(nil, s(`calling "initialize": sending "initialize": unsupported content type "text/plain"`)),
+		"init prefixed other": mk(nil, s(cc+`calling "initialize": sending "initialize": unsupported content type "text/plain"`)),
+		"call content type": mk(nil, nil, s(`calling "tools/call": sending "tools/call": unsupported content type "text/html"`),
+			s(cc+`calling "tools/list": EOF`)),
+		"session id mismatch": mk(nil, nil, s(`calling "tools/list": mismatching session IDs "s1" and "other"`),
+			s(cc+`calling "tools/list": EOF`)),
+		"bad json body (reader side)": mk(nil, nil, s(cc+`calling "tools/call": sending "tools/call": failed to decode response: x`),
+			s(cc+`calling "tools/list": sending "tools/call": failed to decode response: x`)),
+		"later op of a race": mk(nil, nil, s(cc+`calling "tools/list": sending "tools/call": Moved Permanently`),
+			s(cc+`calling "tools/list": sending "tools/call": Moved Permanently`)),
+	} {
+		before := scMarshal(c)
+		scRaces(c)
+		if len(c.RaceClosed) != 0 || scMarshal(c) != before {
+			t.Errorf("%s: not a race, but marked: %s", name, scMarshal(c))
+		}
+	}
 }

@@ -697,6 +697,14 @@ async fn tools_cache_over_cap() {
     check_named("v2_tools_cache_over_cap_list").await;
 }
 
+/// R15's deny-side lists (fix round 5): while lost, a list go-sdk sends
+/// (a page never fetched, a page without ttlMs) is refused too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_cache_lost_lists() {
+    check_named("v2_tools_cache_lost_list_next").await;
+    check_named("v2_tools_cache_lost_list_ttl0").await;
+}
+
 /// R15's byte cap: one page past `MAX_TOOLS_CACHE_BYTES` isn't kept, so
 /// a call to its tool is refused (go-sdk would send it with its
 /// `Mcp-Param-*` headers) and nothing more is sent. The lost state stays:
@@ -734,7 +742,9 @@ fn case_named(name: &str) -> Json {
 /// R15: a cached page (ttlMs > 0) whose nextCursor repeats. go-sdk's
 /// refresh would take it from the cache for ever without checking the
 /// context (the oracle can't record it); the Rust client stops at the
-/// repeated cursor and answers the call's -32020 error.
+/// repeated cursor and answers the call's -32020 error. That stop leaves
+/// pages unfetched, so the cache is lost again (fix round 5): a second
+/// call is refused with nothing sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refresh_stops_on_cached_repeating_cursor() {
     let mut c = case_named("v2_refresh_cursor_repeats");
@@ -743,16 +753,71 @@ async fn refresh_stops_on_cached_repeating_cursor() {
             r#"{{"jsonrpc":"2.0","id":{id},"result":{{"ttlMs":60000,"tools":[],"nextCursor":"a"}}}}"#
         ));
     }
+    let call = c["ops"][0].clone();
+    c["ops"] = Json::from(vec![call.clone(), call]);
     let got = tokio::time::timeout(Duration::from_secs(20), run_case(&c))
         .await
         .expect("the refresh must end");
     assert_eq!(got["ops"][0]["code"], -32020, "{}", got["ops"]);
+    assert_eq!(
+        got["ops"][1]["err"],
+        mcp_gate::mcpsdk::client::TOOLS_CACHE_REFUSED,
+        "{}",
+        got["ops"]
+    );
     assert_eq!(
         got["posts"].as_array().unwrap().len(),
         4,
         "{}",
         got["posts"]
     );
+}
+
+/// R15, fix round 5: a refresh that ends the way go-sdk's ends (an empty
+/// cursor) leaves the cache whole, so nothing is marked: after the
+/// -32020 retry a second call goes out with its headers, as go-sdk's.
+/// And a refresh cut by a failed list (go-sdk stops there too) marks
+/// nothing either: the next call is sent, as go-sdk sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refresh_marks_lost_only_when_cut_by_r15() {
+    // v2_header_mismatch_retry: list, call → -32020 → refresh (one page,
+    // empty cursor) → retry. A second call: the fake answers it.
+    let mut c = case_named("v2_header_mismatch_retry");
+    let n = c["post"].as_array().unwrap().len();
+    c["post"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"status": 200, "headers": [["Content-Type", "application/json"]], "parts": [{"data": format!(r#"{{"jsonrpc":"2.0","id":{},"result":{{"content":[]}}}}"#, n + 1)}]}));
+    let call = c["ops"][1].clone();
+    c["ops"].as_array_mut().unwrap().push(call);
+    let got = run_case(&c).await;
+    assert!(got["ops"][2]["result"].is_string(), "{}", got["ops"]);
+    let last = got["posts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        last.contains("Mcp-Name: h\r\n") && last.contains("Mcp-Param-B: v\r\n"),
+        "{last}"
+    );
+
+    // v2_refresh_cursor_repeats with its second page an error: the
+    // refresh stops on the failed list, as go-sdk's; a second call is
+    // sent (no tool: no headers, as go-sdk).
+    let mut c = case_named("v2_refresh_cursor_repeats");
+    c["post"][2]["parts"][0]["data"] =
+        Json::from(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"nope"}}"#);
+    let call = c["ops"][0].clone();
+    c["ops"] = Json::from(vec![call.clone(), call]);
+    c["post"][3]["parts"][0]["data"] =
+        Json::from(r#"{"jsonrpc":"2.0","id":4,"result":{"content":[]}}"#);
+    let got = run_case(&c).await;
+    assert_eq!(got["ops"][0]["code"], -32020, "{}", got["ops"]);
+    assert!(got["ops"][1]["result"].is_string(), "{}", got["ops"]);
 }
 
 /// Runs `c` and checks E10 on every error: Go's text keeps the

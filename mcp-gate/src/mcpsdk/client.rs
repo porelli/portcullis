@@ -966,6 +966,12 @@ impl<R> MethodCache<R> {
         self.1.store(false, Ordering::SeqCst);
     }
 
+    /// R15: pages go-sdk would hold are missing (a refresh cut short).
+    fn mark_lost(&self) {
+        let _m = lock(&self.0);
+        self.1.store(true, Ordering::SeqCst);
+    }
+
     fn invalidate_key(&self, key: &str) {
         lock(&self.0).remove(key);
     }
@@ -1493,11 +1499,11 @@ impl ClientSession {
         o.raw("arguments", &args);
         add_mrtr(&mut o, p.input_responses.as_deref(), &p.request_state);
         let params = o.finish();
-        let tool = s.lookup_tool(&p.name);
-        // R15: the tool may be on a dropped page, whose Mcp-Param-*
-        // bindings go-sdk would still send: refused, never sent without
-        // them and never refetched.
-        if tool.is_none() && s.uses_new_protocol() && s.tools_cache.lost() {
+        let (tool, lost) = s.lookup_tool(&p.name);
+        // R15: the tool may be on a dropped page (or one a cut refresh
+        // never fetched), whose Mcp-Param-* bindings go-sdk would still
+        // send: refused, never sent without them and never refetched.
+        if tool.is_none() && lost && s.uses_new_protocol() {
             return Err(s.tools_cache_refused());
         }
         let res = s
@@ -1538,15 +1544,29 @@ impl ClientSession {
     /// context). Here it stops at a cursor already asked for, after
     /// [`MAX_TOOL_PAGES`] pages, and when the context is done (checked
     /// every round, a cache hit included).
+    ///
+    /// A stop of R15's own (the page cap, or a cursor already asked for)
+    /// leaves pages go-sdk would have fetched and cached, so the cache is
+    /// marked lost again (fix round 5): a later call to a tool on one of
+    /// them is refused rather than sent without its `Mcp-Param-*` headers.
+    /// A done context or a failed list stops go-sdk's refresh at the same
+    /// page, so the cache is go-sdk's and nothing is marked (a list
+    /// refused because the cache is already lost keeps it lost).
     async fn refresh_tool(&self, ctx: &Ctx, name: &str) -> Option<Arc<Tool>> {
         self.inner.tools_cache.invalidate();
         let mut p = ListParams::default();
         // Each cursor kept as its SHA-256 (a cursor can be megabytes); a
-        // collision only stops the refresh early.
+        // collision only stops the refresh early (and marks the cache
+        // lost, as a real repeat does).
         let mut asked: HashSet<Vec<u8>> = HashSet::new();
         for _ in 0..MAX_TOOL_PAGES {
+            if ctx.err().is_some() {
+                return None;
+            }
             let digest = Sha256::digest(p.cursor.as_bytes()).to_vec();
-            if ctx.err().is_some() || !asked.insert(digest) {
+            if !asked.insert(digest) {
+                // Only a non-empty cursor can repeat: pages are left.
+                self.inner.tools_cache.mark_lost();
                 return None;
             }
             let r = self.list_tools(ctx, &p).await.ok()?;
@@ -1560,6 +1580,8 @@ impl ClientSession {
             }
             p.cursor.clone_from(&r.next_cursor);
         }
+        // The page cap with a next cursor still to fetch.
+        self.inner.tools_cache.mark_lost();
         None
     }
 }
@@ -1651,10 +1673,12 @@ impl SessionInner {
         ClientError::kind(Kind::ToolsCache, TOOLS_CACHE_REFUSED)
     }
 
-    /// `lookupTool`: the first cached tool of that name.
-    fn lookup_tool(&self, name: &str) -> Option<Arc<Tool>> {
+    /// `lookupTool`: the first cached tool of that name, and whether the
+    /// cache had lost a page (R15), both read under one lock so that an
+    /// invalidation can't fall between them.
+    fn lookup_tool(&self, name: &str) -> (Option<Arc<Tool>>, bool) {
         let m = lock(&self.tools_cache.0);
-        m.values().find_map(|e| {
+        let tool = m.values().find_map(|e| {
             e.result
                 .tools
                 .as_slice()
@@ -1662,7 +1686,8 @@ impl SessionInner {
                 .flatten()
                 .find(|t| t.name == name)
                 .map(|t| Arc::new(clone_tool(t)))
-        })
+        });
+        (tool, self.tools_cache.1.load(Ordering::SeqCst))
     }
 
     /// transport.go's `call` with `Await`'s decode.
